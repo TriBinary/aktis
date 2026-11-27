@@ -27,7 +27,10 @@ pub use model::{
 };
 pub use pack::{Compatibility, FormatRange, PackFormat};
 pub use source::{AssetSource, AssetStack, PackMeta, PackWarning, PackWarningKind};
-pub use texture::{AlphaKind, MISSING_LAYER, TextureArray, referenced_textures};
+pub use texture::{
+    AlphaKind, DEFAULT_MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE_CAP, MIN_TEXTURE_SIZE_CAP, MISSING_LAYER,
+    TextureArray, clamp_texture_size_cap, referenced_textures, texture_array_bytes,
+};
 
 /// Errors produced while loading assets.
 #[derive(Debug, thiserror::Error)]

@@ -182,13 +182,17 @@ elements (air, fluids, block entities…).
 
 ### Textures
 
-`TextureArray::build(stack, textures)` loads `assets/<ns>/textures/<path>.png` for each
-location (use `referenced_textures(models)` to collect them) into one RGBA8 sRGB array.
+`TextureArray::build_capped(stack, textures, max_size)` loads
+`assets/<ns>/textures/<path>.png` for each location (use `referenced_textures(models)` to
+collect them) into one RGBA8 sRGB array; `build` uses `DEFAULT_MAX_TEXTURE_SIZE` (128). Why
+one array with a cap: ADR 0009.
 
 | Rule | Detail |
 |---|---|
 | Layer 0 | `MISSING_LAYER`: Aktis' own 16 px magenta/black checker. Unknown, unreadable or bad-frame textures map to it (logged). |
-| Layer size | Largest frame, rounded up to a power of two (minimum 16). Smaller textures are scaled up nearest-neighbour. |
+| Layer size | Largest frame, rounded up to a power of two (minimum 16), **at most the cap** (`clamp_texture_size_cap`: 16–512, rounded down to a power of two). Smaller textures are scaled up nearest-neighbour. |
+| Bigger than the layer | Scaled nearest-neighbour to a power-of-two square, then halved with the mip filter until it fits, so it equals that texture's own mip level. Counted in `downscaled()`; `natural_size()` is the size without the cap |
+| Memory | `bytes()`; `texture_array_bytes(layers, size)` estimates it beforehand (1 250 layers: 104 MiB at 128 px, 416 MiB at 256 px) |
 | Animation | `.png.mcmeta` `animation`: first frame (`frames[0]`, number or `{index}`, else 0). Frame size = `width`/`height`, default a square of the image's smaller side; frames run left→right, top→bottom. |
 | Mips | Full chain down to 1 px. 2×2 box filter in linear light; colour weighted by alpha so transparent texels don't darken edges; alpha averaged. |
 | Alpha kind | Per layer from the original pixels: `Opaque` (all 255), `Cutout` (only 0/255), `Translucent` (anything between). Drives the opaque/cutout/translucent split in meshing. |
@@ -208,8 +212,8 @@ each, rows top to bottom; one `write_texture` per mip level.
 - `scan_dir` on a single Prism instance assumes the default `InstanceDir` (data folder =
   grandparent of the instance) to find the client jar.
 - One large texture sets the size of every layer (26.3: one 64 px texture makes the array 16×
-  bigger than at 16 px). Options: one array per size class, or a 2D atlas. (Default: keep
-  one array for M1; revisit with high-resolution packs in M3.)
+  bigger than at 16 px). **Decided for M3** (ADR 0009): one array with a size cap. Packs
+  mixing sizes still waste memory on small textures; size classes if that becomes a problem.
 - Multi-axis element rotation order (X→Y→Z) is a guess; check the hanging sign in the viewport
   (not checked yet). Same for the overall look of `uvlock` and 22.5° elements.
 - Weighted variants (grass, stone, sand…) pick different models than in-game at the same

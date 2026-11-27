@@ -74,8 +74,9 @@ reopens the last world loaded from the panel.
 Loading progress shows in the viewport. When it finishes the world replaces the previous one,
 the camera moves to an overview of the centre, and the "Loaded" box lists quads, draws, GPU
 memory, the path tracer's GPU memory ("unavailable" if its upload failed; the preview still
-works and an error explains why), the number of resource packs ("vanilla" for none) and load
-time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
+works and an error explains why), the number of resource packs ("vanilla" for none), the
+texture array ("1250 × 128 px · 104 MiB", plus "(37 scaled down from up to 512 px)" when the
+cap applied) and load time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
 version) in the warning colour.
 
 ### Resource packs
@@ -89,12 +90,13 @@ saved per instance (`project.packs`, keyed by game folder).
 | Available | The instance's `resourcepacks/` (zips and folders with `pack.mcmeta`) plus added packs, sorted by name; + enables a pack on top; ✕ forgets an added pack |
 | Add pack… | Zip file… or Folder… (native dialog); the pack is remembered for this instance and enabled on top |
 | Rescan | Re-reads `resourcepacks/` and every pack's `pack.mcmeta` |
-| Apply | Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled list differs from the one it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and keeps the camera, without reading chunks again (see below) |
+| Max texture size | 16–512 px (default 128; `project.max_texture_size`, for all instances and also for command-line loads). Textures larger than this are scaled down (ADR 0009). With a world on screen it shows "Up to N MiB per texture map" for its layer count; warns above 256 px |
+| Apply | Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled packs or the texture size differ from what it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and texture size and keeps the camera, without reading chunks again (see below) |
 
 Each pack shows its file or folder name; hover for its description, path and any format note.
 A ⚠ in the warning colour marks a pack that is missing, can't be opened (it will be left out)
 or was made for another game version (pack formats: `subsystems/assets.md`). Without a world
-of this instance on screen the section says "Packs are used on the next Load."
+of this instance on screen the section says "Used on the next Load."
 
 **Apply reuses the blocks.** The world on screen keeps its block grid (`Reuse`: name, centre,
 `Arc<BlockGrid>`; at most 8 KiB per stored section, ~20 MiB for radius 8). When the Apply
@@ -118,6 +120,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `project.selection` | Centre, radius, min/max Y |
 | `project.reopen` | A world from the panel was shown at exit |
 | `project.packs` | Per game folder: `enabled` (highest priority first) and `added` packs |
+| `project.max_texture_size` | Texture layer cap in px (default 128; clamped on use) |
 | `scene` | Camera, sun, sky, fog |
 | `speed` | Fly speed |
 | `engine` | Selected engine (`Preview` or `PathTracer`) |

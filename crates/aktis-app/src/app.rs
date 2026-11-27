@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{Args, LARGE_RADIUS};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
-use crate::project::{PanelAction, ProjectPanel, ProjectSettings};
+use crate::project::{PanelAction, ProjectPanel, ProjectSettings, Shown};
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
 use crate::viewport::{Engines, Source, Viewport, pixel_size};
 
@@ -66,6 +66,47 @@ struct WorldInfo {
     blocks: Reuse,
     /// This load reused the previous load's blocks.
     reused: bool,
+    /// Texture array: layers, layer size, size without the cap, layers scaled down, bytes.
+    textures: TextureInfo,
+}
+
+/// Summary of a world's texture array.
+#[derive(Debug, Clone, Copy)]
+struct TextureInfo {
+    layers: u32,
+    size: u32,
+    natural_size: u32,
+    downscaled: u32,
+    bytes: u64,
+}
+
+impl TextureInfo {
+    fn of(t: &aktis_assets::TextureArray) -> Self {
+        Self {
+            layers: t.layer_count(),
+            size: t.size(),
+            natural_size: t.natural_size(),
+            downscaled: t.downscaled(),
+            bytes: t.bytes(),
+        }
+    }
+
+    /// "1250 × 128 px · 104 MiB", plus "(37 scaled down from 512 px)" when capped.
+    fn label(&self) -> String {
+        let mut s = format!(
+            "{} × {} px · {:.0} MiB",
+            self.layers,
+            self.size,
+            self.bytes as f64 / 1048576.0
+        );
+        if self.downscaled > 0 {
+            s.push_str(&format!(
+                " ({} scaled down from up to {} px)",
+                self.downscaled, self.natural_size
+            ));
+        }
+        s
+    }
 }
 
 /// A load in progress and what to do when it finishes.
@@ -195,6 +236,9 @@ impl AktisApp {
             let request = LoadRequest {
                 jar,
                 packs: args.packs,
+                max_texture_size: aktis_assets::clamp_texture_size_cap(
+                    app.project.settings.max_texture_size,
+                ),
                 world,
                 radius: args.radius,
                 center: args.center,
@@ -303,6 +347,7 @@ impl AktisApp {
                 grid: w.grid,
             },
             reused: w.reused,
+            textures: TextureInfo::of(w.assets.textures()),
             name: w.name,
             radius: pending.request.radius,
             quads: stats.quads,
@@ -363,10 +408,17 @@ impl AktisApp {
     fn project_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Project");
         let loading = self.load.is_some();
-        let shown = self.world.as_ref().map(|w| w.request.clone());
+        let shown = self
+            .world
+            .as_ref()
+            .map(|w| (w.request.clone(), w.textures.layers));
+        let shown = shown.as_ref().map(|(request, layers)| Shown {
+            request,
+            texture_layers: *layers,
+        });
         match self
             .project
-            .ui(ui, loading, self.scene.camera.position, shown.as_ref())
+            .ui(ui, loading, self.scene.camera.position, shown)
         {
             Some(PanelAction::Load(request)) => self.start_load(request, true, None, None),
             Some(PanelAction::Apply(request)) => {
@@ -416,6 +468,9 @@ impl AktisApp {
                     0 => "vanilla".to_owned(),
                     n => n.to_string(),
                 });
+                ui.end_row();
+                ui.label("Textures");
+                ui.label(w.textures.label());
                 ui.end_row();
                 ui.label("Load time");
                 ui.label(if w.reused {

@@ -95,6 +95,9 @@ uses [Semantic Versioning](https://semver.org/).
   and a warning for missing or other-version packs, and Apply them to the world on screen
   (keeps the camera and reuses the loaded blocks instead of reading chunks again). Choices
   are saved per instance.
+- "Max texture size" in the Resource Packs section (16–512 px, default 128): high-resolution
+  pack textures are scaled down to it to bound GPU memory, with a memory estimate; the
+  "Loaded" box shows the texture array's size and memory (ADR 0009).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

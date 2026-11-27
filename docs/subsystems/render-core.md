@@ -58,6 +58,9 @@ MeshAssets::build(stack, grid.states())   blockstates → baked models (every we
 mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → SectionMesh
 ```
 
+`MeshAssets::build_capped(stack, states, max_texture_size)` limits the texture layer size
+(ADR 0009); `build` uses the default 128 px.
+
 - **Output:** `WorldMesh { origin, sections: Vec<SectionMesh>, stats }`. Each `SectionMesh`
   has `opaque`, `cutout` and `translucent` `MeshData` (four vertices per quad, CCW; no index
   data: `quad_indices(n)` gives the shared pattern `4k + [0,1,2, 0,2,3]`). A vertex's world

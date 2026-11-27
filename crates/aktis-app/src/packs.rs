@@ -188,20 +188,15 @@ impl PacksCache {
     }
 }
 
-/// Draws the Resource Packs section for `instance`. `applied` is the stack order the shown
-/// world was loaded with, if it came from the panel with this instance (Apply is offered when
-/// the choice differs); `can_apply` is false while a load runs. Returns true when Apply was
-/// clicked. Changes to `choice` are saved with the rest of the app state.
+/// Draws the pack lists for `instance`. Changes to `choice` are saved with the rest of the
+/// app state; the project panel offers Apply below.
 pub fn ui(
     ui: &mut egui::Ui,
     instance: &GameInstance,
     choice: &mut PackChoice,
     cache: &mut PacksCache,
-    applied: Option<&[PathBuf]>,
-    can_apply: bool,
-) -> bool {
+) {
     cache.refresh(instance);
-    let mut apply = false;
     let warn = ui.visuals().warn_fg_color;
 
     ui.label("Enabled (top wins)");
@@ -300,25 +295,6 @@ pub fn ui(
             Op::Forget(p) => choice.forget(&p),
         }
     }
-
-    if let Some(applied) = applied {
-        let pending = applied != choice.stack_order().as_slice();
-        if ui
-            .add_enabled(pending && can_apply, egui::Button::new("Apply"))
-            .on_hover_text("Reload the world with these packs")
-            .on_disabled_hover_text(if pending {
-                "Wait for the current load to finish"
-            } else {
-                "The world already uses these packs"
-            })
-            .clicked()
-        {
-            apply = true;
-        }
-    } else {
-        ui.weak("Packs are used on the next Load.");
-    }
-    apply
 }
 
 fn pack_label(ui: &mut egui::Ui, path: &Path, info: &PackInfo, warn: egui::Color32) {

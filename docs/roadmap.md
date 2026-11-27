@@ -160,9 +160,13 @@ mismatches only warn.
       `real_world_reuse_timing`: on the 26.3 test world a full load takes 0.15 s at radius 8
       (1.38 M quads) and 0.51 s at radius 16 (4.35 M), a rebuild 0.11 s and 0.38 s (warm disk
       cache), with identical meshes.
-- [ ] 4. **High-res textures** (assets): layer-size cap setting, larger textures box-downscaled;
-      memory estimate shown; ADR. *Verify:* tests: a 512 px texture with a 128 cap → 128 px
-      layer; mips still correct.
+- [x] 4. **High-res textures** (assets, render, app): layer-size cap (`build_capped`, default
+      128 px, 16–512) in the Resource Packs section, part of the load request (Apply rebuilds);
+      larger textures halved with the mip filter; memory estimate and Loaded-box texture stats;
+      ADR 0009. *Verify:* tests: a 512 px texture under a 128 px cap → 128 px layer equal to
+      its uncapped mip 2 (colour, alpha, averaged stripes), small textures still nearest,
+      alpha kind from the original; cap clamping and the memory formula; default/clamped
+      setting in the load request and old saved settings.
 - [ ] 5. **LabPBR map loading** (assets): `_n` and `_s` arrays aligned with the albedo layers,
       linear format, defaults for missing maps, renormalized normal mips, same animation-frame
       rule. *Verify:* generated PNG tests: decoding, defaults, metal range, emission 255 rule,

@@ -15,3 +15,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0006](0006-preview-rasterizer-in-render-core.md) | Preview rasterizer and compact meshes live in aktis-render | Accepted |
 | [0007](0007-path-tracer-traces-mesher-quads.md) | The path tracer traces the mesher's quads in a brick grid | Accepted |
 | [0008](0008-path-tracer-colour-pipeline.md) | Path-tracer colour pipeline: linear f32 accumulation, exposure, ACES fit, sRGB | Accepted |
+| [0009](0009-texture-arrays-with-a-size-cap.md) | Block textures stay in one array per map, with a layer-size cap | Accepted |

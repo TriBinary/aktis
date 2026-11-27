@@ -16,6 +16,7 @@
 | **Cullface** | Face direction whose neighbour, if it fully covers it, hides the face. |
 | **uvlock** | Blockstate flag: keep textures world-aligned when the model is rotated. |
 | **Texture array** | One GPU texture with many same-sized layers; Aktis puts every block texture in one (`aktis_assets::TextureArray`). |
+| **Texture size cap** | Largest layer size of the block texture arrays ("Max texture size", default 128 px); bigger pack textures are scaled down to it (ADR 0009). |
 | **Mip / mip level** | Pre-shrunk copy of a texture (½, ¼ … size) used when it is drawn small, to avoid shimmering. |
 | **LabPBR** | Common PBR convention for resource packs: `_n` (normal + AO + height) and `_s` (smoothness, F0/metal, porosity, emission) textures. |
 | **Region file** | `.mca` file holding 32×32 chunks of a world. |

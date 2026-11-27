@@ -12,6 +12,10 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{DEFAULT_RADIUS, LARGE_RADIUS};
 use crate::loader::LoadRequest;
 use crate::packs::{self, PackChoice, PacksCache};
+use aktis_assets::{
+    DEFAULT_MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE_CAP, MIN_TEXTURE_SIZE_CAP, clamp_texture_size_cap,
+    texture_array_bytes,
+};
 
 /// Lowest block of 1.18+ overworlds.
 pub const WORLD_MIN_Y: i32 = -64;
@@ -68,7 +72,7 @@ impl SelectionSettings {
 }
 
 /// Everything the panel remembers between runs.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectSettings {
     /// Install folders the user added (scanned with `install::scan_dir`).
@@ -83,6 +87,34 @@ pub struct ProjectSettings {
     pub reopen: bool,
     /// Resource packs per instance, keyed by game folder.
     pub packs: BTreeMap<PathBuf, PackChoice>,
+    /// Largest texture layer size in pixels (clamped on use).
+    pub max_texture_size: u32,
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self {
+            extra_dirs: Vec::new(),
+            instance: None,
+            world: None,
+            selection: SelectionSettings::default(),
+            reopen: false,
+            packs: BTreeMap::new(),
+            max_texture_size: DEFAULT_MAX_TEXTURE_SIZE,
+        }
+    }
+}
+
+/// Texture sizes above this use a lot of GPU memory; the panel warns.
+pub const LARGE_TEXTURE_SIZE: u32 = 256;
+
+/// The world on screen, as the panel needs it.
+#[derive(Debug, Clone, Copy)]
+pub struct Shown<'a> {
+    /// What was loaded.
+    pub request: &'a LoadRequest,
+    /// Texture layers it uses (for the memory estimate).
+    pub texture_layers: u32,
 }
 
 impl ProjectSettings {
@@ -104,6 +136,7 @@ impl ProjectSettings {
                 .get(&instance.game_dir)
                 .map(PackChoice::stack_order)
                 .unwrap_or_default(),
+            max_texture_size: clamp_texture_size_cap(self.max_texture_size),
             world: world.clone(),
             radius: sel.radius,
             center: sel.center,
@@ -225,14 +258,14 @@ impl ProjectPanel {
     }
 
     /// Draws the panel. `loading` is true while a load runs; `camera` is the current camera
-    /// position (for "Use camera position"); `shown` is the request of the world on screen
+    /// position (for "Use camera position"); `shown` is the world on screen
     /// (Apply reloads it with the chosen packs when it is this instance's jar and world).
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
         loading: bool,
         camera: glam::Vec3,
-        shown: Option<&LoadRequest>,
+        shown: Option<Shown<'_>>,
     ) -> Option<PanelAction> {
         let mut action = None;
 
@@ -337,8 +370,9 @@ impl ProjectPanel {
 
         ui.add_space(6.0);
         if let Some(instance) = self.chosen_instance().cloned() {
-            let shown = shown.filter(|r| {
-                r.jar == instance.client_jar && Some(&r.world) == self.settings.world.as_ref()
+            let this_world = shown.filter(|s| {
+                s.request.jar == instance.client_jar
+                    && Some(&s.request.world) == self.settings.world.as_ref()
             });
             egui::CollapsingHeader::new("Resource packs")
                 .default_open(true)
@@ -348,14 +382,34 @@ impl ProjectPanel {
                         .packs
                         .entry(instance.game_dir.clone())
                         .or_default();
-                    let applied = shown.map(|r| r.packs.as_slice());
-                    if packs::ui(ui, &instance, choice, &mut self.packs, applied, !loading)
-                        && let Some(r) = shown
-                    {
-                        action = Some(PanelAction::Apply(LoadRequest {
-                            packs: choice.stack_order(),
-                            ..r.clone()
-                        }));
+                    packs::ui(ui, &instance, choice, &mut self.packs);
+                    let packs = choice.stack_order();
+                    let size = texture_size_ui(
+                        ui,
+                        &mut self.settings.max_texture_size,
+                        shown.map(|s| s.texture_layers),
+                    );
+                    if let Some(s) = this_world {
+                        let wanted = LoadRequest {
+                            packs,
+                            max_texture_size: size,
+                            ..s.request.clone()
+                        };
+                        let pending = &wanted != s.request;
+                        if ui
+                            .add_enabled(pending && !loading, egui::Button::new("Apply"))
+                            .on_hover_text("Reload the world with these packs and texture size")
+                            .on_disabled_hover_text(if pending {
+                                "Wait for the current load to finish"
+                            } else {
+                                "The world already uses these settings"
+                            })
+                            .clicked()
+                        {
+                            action = Some(PanelAction::Apply(wanted));
+                        }
+                    } else {
+                        ui.weak("Used on the next Load.");
                     }
                 });
             ui.add_space(6.0);
@@ -432,6 +486,42 @@ impl ProjectPanel {
     }
 }
 
+/// Texture size picker with a GPU memory estimate (`layers` from the world on screen).
+/// Returns the clamped size.
+fn texture_size_ui(ui: &mut egui::Ui, size: &mut u32, layers: Option<u32>) -> u32 {
+    *size = clamp_texture_size_cap(*size);
+    ui.horizontal(|ui| {
+        ui.label("Max texture size");
+        egui::ComboBox::from_id_salt("max_texture_size")
+            .selected_text(format!("{size} px"))
+            .show_ui(ui, |ui| {
+                let mut s = MIN_TEXTURE_SIZE_CAP;
+                while s <= MAX_TEXTURE_SIZE_CAP {
+                    ui.selectable_value(size, s, format!("{s} px"));
+                    s *= 2;
+                }
+            });
+    })
+    .response
+    .on_hover_text(
+        "Larger textures (from high-resolution packs) are scaled down to this size. \
+         Every texture layer uses the largest size in the world, up to this cap.",
+    );
+    if let Some(layers) = layers {
+        let mib = texture_array_bytes(layers, *size) as f64 / f64::from(1 << 20);
+        ui.weak(format!(
+            "Up to {mib:.0} MiB per texture map ({layers} layers)"
+        ));
+    }
+    if *size > LARGE_TEXTURE_SIZE {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!("Above {LARGE_TEXTURE_SIZE} px: lots of GPU memory."),
+        );
+    }
+    *size
+}
+
 fn instance_label(i: &GameInstance) -> String {
     let launcher = match i.launcher {
         LauncherKind::Vanilla => "Minecraft",
@@ -467,6 +557,13 @@ mod tests {
         assert_eq!(s.radius, MAX_RADIUS);
         assert_eq!((s.min_y, s.max_y), (WORLD_MIN_Y, WORLD_MAX_Y));
         assert_eq!(SelectionSettings::default().chunk_count(), 17 * 17);
+    }
+
+    #[test]
+    fn old_saved_settings_get_the_default_texture_size() {
+        let s: ProjectSettings = serde_json::from_str(r#"{"reopen": true}"#).unwrap();
+        assert_eq!(s.max_texture_size, DEFAULT_MAX_TEXTURE_SIZE);
+        assert!(s.reopen);
     }
 
     #[test]
@@ -510,6 +607,12 @@ mod tests {
             s.request(&instances).unwrap().packs,
             [PathBuf::from("/p/low.zip"), PathBuf::from("/p/high")]
         );
+        // Texture size: default 128, clamped to a power of two in range.
+        assert_eq!(s.request(&instances).unwrap().max_texture_size, 128);
+        s.max_texture_size = 300;
+        assert_eq!(s.request(&instances).unwrap().max_texture_size, 256);
+        s.max_texture_size = 0;
+        assert_eq!(s.request(&instances).unwrap().max_texture_size, 16);
         // Unknown instance.
         s.instance = Some(tmp.join("elsewhere"));
         assert_eq!(s.request(&instances), None);

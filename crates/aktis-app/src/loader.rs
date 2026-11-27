@@ -25,6 +25,8 @@ pub struct LoadRequest {
     pub jar: PathBuf,
     /// Resource packs (zip or folder) stacked on the jar, lowest priority first.
     pub packs: Vec<PathBuf>,
+    /// Largest texture layer size in pixels.
+    pub max_texture_size: u32,
     /// Save folder.
     pub world: PathBuf,
     /// Chunk radius around the centre.
@@ -228,7 +230,7 @@ fn load(
     let (stack, warnings) = AssetStack::open(&req.jar, &req.packs)
         .with_context(|| format!("opening client jar {}", req.jar.display()))?;
     let packs_used = stack.by_priority().count() - 1;
-    let assets = MeshAssets::build(&stack, grid.states());
+    let assets = MeshAssets::build_capped(&stack, grid.states(), req.max_texture_size);
     if !assets.unknown_blocks().is_empty() {
         log::warn!(
             "{} block states have no model: {:?}",
@@ -387,6 +389,7 @@ mod tests {
         LoadRequest {
             jar: jar.to_path_buf(),
             packs,
+            max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
             // Never opened when blocks are reused: loading it would fail.
             world: PathBuf::from("/no/such/save"),
             radius: 0,
@@ -487,6 +490,7 @@ mod tests {
         let req = LoadRequest {
             jar: jar.into(),
             packs: Vec::new(),
+            max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
             world: world.into(),
             radius,
             center: None,

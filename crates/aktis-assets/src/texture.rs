@@ -8,6 +8,34 @@ use crate::{AssetError, AssetStack, BakedModel, ResourceLocation};
 /// Layer used for missing or unreadable textures (a magenta/black checkerboard).
 pub const MISSING_LAYER: u32 = 0;
 
+/// Default largest layer size in pixels (see [`TextureArray::build_capped`]).
+pub const DEFAULT_MAX_TEXTURE_SIZE: u32 = 128;
+/// Smallest allowed layer-size cap (vanilla textures are 16 px).
+pub const MIN_TEXTURE_SIZE_CAP: u32 = 16;
+/// Largest allowed layer-size cap.
+pub const MAX_TEXTURE_SIZE_CAP: u32 = 512;
+
+/// Clamps a layer-size cap to [`MIN_TEXTURE_SIZE_CAP`]..=[`MAX_TEXTURE_SIZE_CAP`] and rounds
+/// it down to a power of two.
+pub fn clamp_texture_size_cap(cap: u32) -> u32 {
+    let c = cap.clamp(MIN_TEXTURE_SIZE_CAP, MAX_TEXTURE_SIZE_CAP);
+    1 << c.ilog2()
+}
+
+/// Bytes of one RGBA8 array of `layers` layers at `size` px with a full mip chain (an
+/// estimate for the UI; exact for power-of-two sizes).
+pub fn texture_array_bytes(layers: u32, size: u32) -> u64 {
+    let mut bytes = 0u64;
+    let mut s = u64::from(size.max(1));
+    loop {
+        bytes += s * s * 4 * u64::from(layers);
+        if s == 1 {
+            return bytes;
+        }
+        s /= 2;
+    }
+}
+
 /// How a texture uses alpha; decides which render pass its quads go in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AlphaKind {
@@ -23,6 +51,10 @@ pub enum AlphaKind {
 #[derive(Debug, Clone)]
 pub struct TextureArray {
     size: u32,
+    /// Layer size the textures would need without the cap.
+    natural_size: u32,
+    /// Layers scaled down to fit the cap.
+    downscaled: u32,
     mips: Vec<Vec<u8>>,
     alpha: Vec<AlphaKind>,
     index: HashMap<ResourceLocation, u32>,
@@ -33,10 +65,25 @@ impl TextureArray {
     ///
     /// - Layer 0 is the missing-texture checkerboard; unreadable textures map to it (logged).
     /// - Animated textures (`.png.mcmeta` with `animation`) contribute their first frame.
-    /// - The layer size is the largest frame size, rounded up to a power of two; smaller
-    ///   textures are scaled up with nearest-neighbour sampling so pixels stay crisp.
+    /// - The layer size is the largest frame size, rounded up to a power of two, at most
+    ///   [`DEFAULT_MAX_TEXTURE_SIZE`]; see [`Self::build_capped`].
     /// - Mips are box-filtered in linear space with alpha-weighted colour.
     pub fn build(stack: &AssetStack, textures: impl IntoIterator<Item = ResourceLocation>) -> Self {
+        Self::build_capped(stack, textures, DEFAULT_MAX_TEXTURE_SIZE)
+    }
+
+    /// Like [`Self::build`] with the layer size limited to `max_size` (clamped with
+    /// [`clamp_texture_size_cap`]).
+    ///
+    /// Textures smaller than the layer size are scaled up nearest-neighbour so pixels stay
+    /// crisp. Larger ones are first scaled nearest-neighbour to a power-of-two square, then
+    /// halved with the mip filter until they fit, so a 512 px texture under a 128 px cap looks
+    /// like its own mip 2.
+    pub fn build_capped(
+        stack: &AssetStack,
+        textures: impl IntoIterator<Item = ResourceLocation>,
+        max_size: u32,
+    ) -> Self {
         let unique: BTreeSet<ResourceLocation> = textures.into_iter().collect();
         let mut images = vec![Image::missing()];
         let mut index = HashMap::with_capacity(unique.len());
@@ -52,18 +99,40 @@ impl TextureArray {
                 }
             }
         }
-        Self::from_images(images, index)
+        Self::from_images(images, index, clamp_texture_size_cap(max_size))
     }
 
-    fn from_images(images: Vec<Image>, index: HashMap<ResourceLocation, u32>) -> Self {
-        let size = images
+    fn from_images(images: Vec<Image>, index: HashMap<ResourceLocation, u32>, cap: u32) -> Self {
+        let natural_size = images
             .iter()
             .map(|i| i.width.max(i.height))
             .max()
             .unwrap_or(1)
             .next_power_of_two();
+        let size = natural_size.min(cap);
         let alpha = images.iter().map(Image::alpha_kind).collect();
-        let base: Vec<Image> = images.into_iter().map(|i| i.resize_nearest(size)).collect();
+        let mut downscaled = 0;
+        let base: Vec<Image> = images
+            .into_iter()
+            .map(|i| {
+                let own = i.width.max(i.height).next_power_of_two();
+                if own <= size {
+                    return i.resize_nearest(size);
+                }
+                downscaled += 1;
+                let mut i = i.resize_nearest(own);
+                while i.width > size {
+                    i = i.downsample();
+                }
+                i
+            })
+            .collect();
+        if downscaled > 0 {
+            log::info!(
+                "{downscaled} textures scaled down to the {size} px layer size \
+                 (largest needs {natural_size} px)"
+            );
+        }
 
         let mip_levels = size.ilog2() + 1;
         let mut mips = Vec::with_capacity(mip_levels as usize);
@@ -77,10 +146,27 @@ impl TextureArray {
         }
         Self {
             size,
+            natural_size,
+            downscaled,
             mips,
             alpha,
             index,
         }
+    }
+
+    /// Layer size the largest texture would need without the cap (a power of two).
+    pub fn natural_size(&self) -> u32 {
+        self.natural_size
+    }
+
+    /// Number of layers that were scaled down to fit the cap.
+    pub fn downscaled(&self) -> u32 {
+        self.downscaled
+    }
+
+    /// Bytes of all mip levels.
+    pub fn bytes(&self) -> u64 {
+        self.mips.iter().map(|m| m.len() as u64).sum()
     }
 
     /// Edge length of mip level 0 in pixels (a power of two).
@@ -561,5 +647,76 @@ mod tests {
         let a = TextureArray::build(&stack, [loc("block/broken")]);
         assert_eq!(a.layer(&loc("block/broken")), MISSING_LAYER);
         assert_eq!(a.layer_count(), 1);
+    }
+
+    #[test]
+    fn cap_scales_big_textures_down_with_the_mip_filter() {
+        let pack = Pack::new("cap");
+        // 512 px: left half red, right half transparent; 1 px green/black stripes below.
+        pack.png("block/big", 512, 512, |x, y| {
+            if y < 256 {
+                if x < 256 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 0, 0, 0]
+                }
+            } else if x % 2 == 0 {
+                [0, 255, 0, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        });
+        pack.png("block/small", 16, 16, |x, _| {
+            if x < 8 {
+                [0, 0, 255, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        });
+        let stack = pack.stack();
+        let a = TextureArray::build_capped(&stack, ["block/big", "block/small"].map(loc), 128);
+        assert_eq!(a.size(), 128);
+        assert_eq!(a.natural_size(), 512);
+        assert_eq!(a.downscaled(), 1);
+        assert_eq!(a.mip_level_count(), 8); // 128 … 1
+        assert_eq!(a.bytes(), texture_array_bytes(3, 128));
+
+        let big = a.layer(&loc("block/big"));
+        // Opaque red stays red; transparent stays transparent (colour weighted by alpha).
+        assert_eq!(pixel(&a, 0, big, 10, 10), [255, 0, 0, 255]);
+        assert_eq!(pixel(&a, 0, big, 100, 10)[3], 0);
+        // The stripes average to linear 50 % green: sRGB 188.
+        assert_eq!(pixel(&a, 0, big, 10, 100), [0, 188, 0, 255]);
+        // Alpha kind comes from the original pixels.
+        assert_eq!(a.alpha(big), AlphaKind::Cutout);
+        // Small textures are still scaled up nearest-neighbour.
+        let small = a.layer(&loc("block/small"));
+        assert_eq!(pixel(&a, 0, small, 63, 0), [0, 0, 255, 255]);
+        assert_eq!(pixel(&a, 0, small, 64, 0), [255, 255, 255, 255]);
+
+        // Same input, cap above the natural size: no scaling down.
+        let full = TextureArray::build_capped(&stack, ["block/big"].map(loc), 512);
+        assert_eq!((full.size(), full.downscaled()), (512, 0));
+        // Mip 2 of the uncapped array equals level 0 of the capped one.
+        let b = full.layer(&loc("block/big"));
+        for (x, y) in [(10, 10), (10, 100), (127, 127), (64, 64)] {
+            assert_eq!(
+                pixel(&full, 2, b, x, y),
+                pixel(&a, 0, big, x, y),
+                "({x}, {y})"
+            );
+        }
+    }
+
+    #[test]
+    fn cap_values_are_clamped_to_powers_of_two() {
+        assert_eq!(clamp_texture_size_cap(0), 16);
+        assert_eq!(clamp_texture_size_cap(100), 64);
+        assert_eq!(clamp_texture_size_cap(128), 128);
+        assert_eq!(clamp_texture_size_cap(4096), 512);
+        // 1 250 layers at 128 px ≈ 109 MiB, at 256 px ≈ 437 MiB.
+        assert_eq!(texture_array_bytes(1250, 128) / (1 << 20), 104);
+        assert_eq!(texture_array_bytes(1, 1), 4);
+        assert_eq!(texture_array_bytes(1, 2), 20);
     }
 }

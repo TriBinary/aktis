@@ -69,6 +69,12 @@ impl MeshAssets {
     /// [`unknown_blocks`](Self::unknown_blocks). Models that fail to load are logged and
     /// skipped.
     pub fn build(stack: &AssetStack, states: &BlockStates) -> Self {
+        Self::build_capped(stack, states, aktis_assets::DEFAULT_MAX_TEXTURE_SIZE)
+    }
+
+    /// Like [`Self::build`] with the texture layer size limited to `max_texture_size` (see
+    /// [`TextureArray::build_capped`]).
+    pub fn build_capped(stack: &AssetStack, states: &BlockStates, max_texture_size: u32) -> Self {
         let mut baker = ModelBaker::new(stack);
         let mut defs: HashMap<String, Option<BlockStateDef>> = HashMap::new();
         let mut unknown = Vec::new();
@@ -148,7 +154,7 @@ impl MeshAssets {
                 wanted.insert(kind.texture());
             }
         }
-        let textures = TextureArray::build(stack, wanted);
+        let textures = TextureArray::build_capped(stack, wanted, max_texture_size);
         let fluid_layers = [FluidKind::Water, FluidKind::Lava]
             .map(|k| u16::try_from(textures.layer(&k.texture())).unwrap_or(u16::MAX));
         for entry in &mut entries {
