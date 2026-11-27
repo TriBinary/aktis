@@ -56,6 +56,8 @@ uses [Semantic Versioning](https://semver.org/).
 - Preetham daylight sky for the path tracer: sky colour and brightness from the sun's
   position and haze, sunlight dimmed and reddened by the atmosphere, a visible sun disk and
   soft shadows from its size; fades to black after sunset.
+- PNG export: "Save PNG…" in the Render panel saves the selected engine's current image at
+  the viewport's size (`aktis_render::export`); `EngineOutput` now carries its texture.
 - Path-tracer materials: cutout textures (leaves, flowers) let light through their holes for
   shadows and bounces; translucent blocks (glass, water) are partly see-through and tint the
   light and shadows behind them; emissive surfaces (lava) glow and light their surroundings.

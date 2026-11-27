@@ -1,4 +1,4 @@
-//! Reading rendered images back to the CPU (for tests now, PNG export later).
+//! Reading rendered images back to the CPU (tests and PNG export, see [`crate::export`]).
 
 use crate::{GpuContext, RenderError};
 

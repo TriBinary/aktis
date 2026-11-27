@@ -777,3 +777,33 @@ fn emissive_blocks_glow_and_light_their_surroundings() {
         "far floor {far:?} vs beside {floor:?}"
     );
 }
+
+// ---- Export ----
+
+#[test]
+fn saved_png_matches_the_rendered_image() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(0, 64, 0);
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(0, 1, 0)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 8;
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(4.0, 4.0, -3.0);
+    scene.camera.yaw = 45.0;
+    scene.camera.pitch = 30.0;
+    passes(&gpu, &mut pt, &scene, (40, 30), 8);
+
+    let out = pt.output().unwrap();
+    let path = std::env::temp_dir().join(format!("aktis-pt-export-{}.png", std::process::id()));
+    aktis_render::export::save_png(&gpu, &out.texture, &path).unwrap();
+    let saved = image::open(&path).unwrap().to_rgba8();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(saved.dimensions(), (40, 30));
+    let shown = readback::read_rgba8(&gpu, &out.texture).unwrap();
+    assert_eq!(
+        saved.into_raw(),
+        shown,
+        "the PNG must hold exactly the displayed pixels"
+    );
+}

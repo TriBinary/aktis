@@ -1,6 +1,8 @@
 //! Top-level application state and layout: project panel on the left, render and scene
 //! settings on the right, viewport in the centre.
 
+use std::path::PathBuf;
+
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{GpuContext, RenderEngine};
@@ -110,6 +112,8 @@ pub struct AktisApp {
     frame_rate: FrameRate,
     /// Where a right-drag look started (points); the cursor is held there while it lasts.
     look_anchor: Option<egui::Pos2>,
+    /// Result of the last "Save PNG…": the file written, or an error message.
+    export_status: Option<Result<PathBuf, String>>,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -159,6 +163,7 @@ impl AktisApp {
             error: None,
             frame_rate: FrameRate::default(),
             look_anchor: None,
+            export_status: None,
         };
         let sel = app.project.settings.selection.normalized();
         if let (Some(jar), Some(world)) = (args.jar, args.world) {
@@ -394,6 +399,7 @@ impl AktisApp {
             ui.add_enabled(false, egui::RadioButton::new(false, engine.name()))
                 .on_disabled_hover_text("Not built yet");
         }
+        self.export_ui(ui);
 
         ui.separator();
         ui.heading("Camera");
@@ -432,6 +438,52 @@ impl AktisApp {
             ui.label("Right-drag: look around");
             ui.label("Scroll: change speed");
         });
+    }
+
+    /// "Save PNG…": saves the selected engine's current image at viewport size.
+    fn export_ui(&mut self, ui: &mut egui::Ui) {
+        let (output, samples) = match self.engine {
+            EngineChoice::Preview => (self.preview.output(), None),
+            EngineChoice::PathTracer => (
+                self.path_tracer.output(),
+                self.path_tracer.progress().map(|p| p.samples),
+            ),
+        };
+        let clicked = ui
+            .add_enabled(output.is_some(), egui::Button::new("Save PNG…"))
+            .on_hover_text(
+                "Saves the image shown for the selected engine (path tracer: its current \
+                 samples) at the viewport's size.",
+            )
+            .clicked();
+        if clicked && let Some(out) = output {
+            let world = self.world.as_ref().map_or("aktis", |w| w.name.as_str());
+            let picked = rfd::FileDialog::new()
+                .set_title("Save image")
+                .add_filter("PNG image", &["png"])
+                .set_file_name(default_image_name(world, samples))
+                .save_file();
+            if let Some(path) = picked {
+                let path = with_png_extension(path);
+                self.export_status = Some(
+                    aktis_render::export::save_png(&self.gpu, &out.texture, &path)
+                        .map(|()| path)
+                        .map_err(|e| {
+                            log::error!("export failed: {e}");
+                            e.to_string()
+                        }),
+                );
+            }
+        }
+        match &self.export_status {
+            Some(Ok(path)) => {
+                ui.weak(format!("Saved {}", path.display()));
+            }
+            Some(Err(e)) => {
+                ui.colored_label(egui::Color32::from_rgb(255, 120, 120), e);
+            }
+            None => {}
+        }
     }
 
     fn viewport_ui(&mut self, ui: &mut egui::Ui) {
@@ -554,6 +606,45 @@ impl AktisApp {
     }
 }
 
+/// Suggested file name for a saved image: the world name made file-safe, plus the sample
+/// count for path-traced images (`None` = preview).
+fn default_image_name(world: &str, samples: Option<u32>) -> String {
+    let safe: String = world
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let stem = if safe.trim().is_empty() {
+        "aktis".to_owned()
+    } else {
+        safe.trim().to_owned()
+    };
+    match samples {
+        Some(n) => format!("{stem} {n}spp.png"),
+        None => format!("{stem} preview.png"),
+    }
+}
+
+/// Adds `.png` unless the path already ends in it (any case).
+fn with_png_extension(path: PathBuf) -> PathBuf {
+    let is_png = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    if is_png {
+        path
+    } else {
+        let mut s = path.into_os_string();
+        s.push(".png");
+        PathBuf::from(s)
+    }
+}
+
 /// Label of a path-tracer view in the UI.
 fn view_label(view: PtView) -> &'static str {
     match view {
@@ -627,6 +718,30 @@ mod tests {
         let to_target = (target - cam.position).normalize();
         assert!(cam.forward().abs_diff_eq(to_target, 1e-5));
         assert_eq!(cam.fov_y, Camera::default().fov_y);
+    }
+
+    #[test]
+    fn image_names_are_file_safe() {
+        assert_eq!(
+            default_image_name("My World", Some(256)),
+            "My World 256spp.png"
+        );
+        assert_eq!(default_image_name("a/b:c*", None), "a_b_c_ preview.png");
+        assert_eq!(default_image_name("  ", Some(1)), "aktis 1spp.png");
+        assert_eq!(default_image_name("Höhle", None), "Höhle preview.png");
+    }
+
+    #[test]
+    fn png_extension_is_added_once() {
+        assert_eq!(with_png_extension("a/b".into()), PathBuf::from("a/b.png"));
+        assert_eq!(
+            with_png_extension("a/b.PNG".into()),
+            PathBuf::from("a/b.PNG")
+        );
+        assert_eq!(
+            with_png_extension("a/b.jpg".into()),
+            PathBuf::from("a/b.jpg.png")
+        );
     }
 
     #[test]

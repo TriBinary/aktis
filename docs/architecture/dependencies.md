@@ -27,7 +27,7 @@ used.
 | `serde_json` | 1 | assets | Used | Blockstate/model JSON. |
 | `toml` | 1 | scene | Used | Scene/project files. |
 | `zip` | 9 | assets | Used | Reading the client jar and zipped packs (`deflate` only). |
-| `image` | 0.25 | assets (render, pt: tests only) | Used | PNG decode/encode (`png` only). |
+| `image` | 0.25 | assets, render (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export. |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
 | `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |

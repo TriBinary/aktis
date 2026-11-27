@@ -102,7 +102,7 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
 - [x] 6. **Materials** (pt): cutout alpha on every ray, tinted pass-through for translucent
       blocks, emissive blocks glow when hit. *Verify:* GPU tests: sunlight through glass is
       tinted; cutout holes let light through.
-- [ ] 7. **PNG export** (render, app): `export::write_png`, tonemapped readback, "Save PNG…",
+- [x] 7. **PNG export** (render, app): `export::write_png`, tonemapped readback, "Save PNG…",
       stop at target spp. *Verify:* PNG round-trip unit test; by hand.
 - [ ] 8. **Path-tracer settings UI** (app): target spp, bounces, exposure, debug view;
       spp/time progress; pause, continue, restart. *Verify:* unit tests for settings; by hand.

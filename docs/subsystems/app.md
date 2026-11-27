@@ -125,6 +125,11 @@ shares eframe's device and queue with the engines through `GpuContext`.
   the path tracer selected: **View** (Path traced / Albedo (debug); not saved yet) and
   **Exposure** (−6…+6 EV, `scene.camera.exposure`). Switching engine or view forgets the
   current images so the new one renders at once.
+- **Save PNG…** (Render panel): native save dialog (`rfd`); saves the selected engine's
+  current image at the viewport's pixel size (the path tracer's image as far as it has
+  converged, tonemapped). Suggested name: the world name made file-safe plus `<n>spp` or
+  `preview`; `.png` is added if missing. The panel shows "Saved <path>" or the error.
+  Disabled until the engine has rendered once.
 - While the path tracer is on screen the overlay shows its progress ("Path Tracer 37 / 256
   spp"); it adds one sample per frame until the target and then idles.
 - When a world finishes loading, the camera is put 40 blocks south-east of the centre and 30

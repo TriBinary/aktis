@@ -40,7 +40,8 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
    only the GPU upload happens on the UI thread.
 5. **Render:** the active engine renders into a texture shown in the egui viewport (today the
    rasterized Preview, ADR 0006). The path tracer will accumulate samples progressively.
-6. **Export:** `aktis-render` reads the image back; the app saves it (PNG first).
+6. **Export:** `aktis_render::export::save_png` reads the selected engine's output back and
+   writes an 8-bit PNG at viewport size; the app's "Save PNG…" picks the file (Working).
 
 Animation (M7) will add a timeline that produces a `Scene` per frame and loops steps 5–6. No
 other layer needs to change; that's why scene values are plain data.

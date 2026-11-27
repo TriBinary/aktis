@@ -22,7 +22,7 @@ wgpu.workspace = true
 bytemuck.workspace = true
 thiserror.workspace = true
 log.workspace = true
+image.workspace = true
 
 [dev-dependencies]
-image.workspace = true
 pollster.workspace = true

@@ -499,6 +499,7 @@ impl RenderEngine for PreviewRenderer {
     fn output(&self) -> Option<EngineOutput> {
         self.target.as_ref().map(|t| EngineOutput {
             view: t.display_view.clone(),
+            texture: t.color.clone(),
             size: t.size,
             generation: t.generation,
         })

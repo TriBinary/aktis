@@ -500,6 +500,7 @@ impl RenderEngine for PathTracer {
     fn output(&self) -> Option<EngineOutput> {
         self.target.as_ref().map(|t| EngineOutput {
             view: t.view.clone(),
+            texture: t.texture.clone(),
             size: t.size,
             generation: t.generation,
         })

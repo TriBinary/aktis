@@ -3,9 +3,11 @@
 //! Responsibilities (see `docs/subsystems/render-core.md`):
 //! - Own the wgpu device and queue (shared with the egui viewport).
 //! - Define the [`RenderEngine`] trait that both engines implement.
-//! - Mesh world data on the CPU ([`mesh`]), upload it to the GPU and read rendered images back.
+//! - Mesh world data on the CPU ([`mesh`]), upload it to the GPU, read rendered images back
+//!   and save them ([`export`]).
 
 pub mod camera;
+pub mod export;
 pub mod mesh;
 pub mod preview;
 pub mod readback;
@@ -61,6 +63,9 @@ pub struct EngineOutput {
     /// View of the output colour texture for display: sRGB-encoded values in a non-sRGB
     /// format (`Rgba8Unorm`), so samplers return them undecoded, which is what egui expects.
     pub view: wgpu::TextureView,
+    /// The output texture itself (`Rgba8*`, `COPY_SRC`), for readback and export
+    /// ([`export::save_png`]).
+    pub texture: wgpu::Texture,
     /// Size in pixels.
     pub size: (u32, u32),
     /// Changes whenever the texture is recreated (e.g. on resize), so the UI knows to

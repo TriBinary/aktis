@@ -9,7 +9,7 @@ reading images back.
 
 **In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError`, the `RenderEngine`
 trait (with `output()`, `reset()`, `progress()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including simple water and lava), the rasterized
-preview engine (`preview`) and RGBA8 readback (`readback`). PNG export is `Planned`.
+preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`).
 
 ## Design
 
@@ -17,7 +17,8 @@ preview engine (`preview`) and RGBA8 readback (`readback`). PNG export is `Plann
   `GpuContext`, so engines render into textures the egui viewport can show without copies.
 - **`RenderEngine` trait:** `name()`, `render(gpu, input)`, `output()`, `reset()` and
   `progress()`. `render` (re)creates the output texture at `input.resolution`; `output()`
-  returns an `EngineOutput { view, size, generation }` (the generation changes when the
+  returns an `EngineOutput { view, texture, size, generation }` (`texture` for readback and
+  export; the generation changes when the
   texture is recreated, so the UI re-registers it). Default `output()` is `None` (the stub
   engines). Three engines exist: Preview (here), Path Tracer and Shader Pack (stubs). See
   ADR 0006.
@@ -42,7 +43,12 @@ preview engine (`preview`) and RGBA8 readback (`readback`). PNG export is `Plann
   every engine: the preview draws it (**Working**), the path tracer sorts the same quads into
   its own grid (`aktis_pt::accel`, ADR 0007), and the shader-pack engine will draw it (M5).
 - **Readback:** `readback::read_rgba8(gpu, texture)` copies an RGBA8 texture into tightly
-  packed bytes (blocking). PNG encoding/export is `Planned` (M2; 16-bit/EXR later).
+  packed bytes (blocking).
+- **Export (`export`):** `write_png(path, w, h, rgba)` writes 8-bit sRGB RGBA as PNG (checks
+  the buffer size); `save_png(gpu, texture, path)` = readback + `write_png`. Errors:
+  `ExportError::{Readback, Size, Write}` (the message names the file). Saves exactly the
+  displayed pixels (for the path tracer: tonemapped, ADR 0008). 16-bit PNG/EXR from the
+  accumulation buffer later.
 
 ### CPU meshing (`mesh`)
 
