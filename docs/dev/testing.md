@@ -15,7 +15,7 @@ when they are unset:
 | Variable | Meaning |
 |---|---|
 | `AKTIS_TEST_LAUNCHER_DIR` | Vanilla `.minecraft`, Prism data folder or Prism instance folder (`aktis-assets/tests/install_real.rs`) |
-| `AKTIS_TEST_CLIENT_JAR` | Path to a Minecraft client jar |
+| `AKTIS_TEST_CLIENT_JAR` | Path to a Minecraft client jar (`aktis-assets/tests/stack_real.rs`) |
 | `AKTIS_TEST_WORLD` | Path to a save folder |
 
 These never run in CI.
@@ -29,5 +29,5 @@ none is found**, logging that they were skipped.
 
 | Crate | What's covered |
 |---|---|
-| aktis-assets | Resource location parsing/paths; asset stack priority; install discovery (vanilla + Prism layouts built in temp folders, `InstanceDir`, fallbacks, broken instances) |
+| aktis-assets | Resource location parsing/paths; asset stack priority; install discovery (vanilla + Prism layouts built in temp folders, `InstanceDir`, fallbacks, broken instances); asset stack reads over a generated jar, zip pack and folder pack (priority, listing, `pack.mcmeta`, path validation, bad zips) |
 | aktis-scene | TOML round-trip; defaults for missing fields |

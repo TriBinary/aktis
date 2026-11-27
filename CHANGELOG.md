@@ -14,6 +14,11 @@ uses [Semantic Versioning](https://semver.org/).
 - Resource location parsing and resource-pack priority stack.
 - Minecraft install discovery for the vanilla launcher and Prism Launcher: lists instances,
   their version, client jar, saves and resource packs (`aktis_assets::install`).
+- Reading asset files from the client jar and resource packs (zip or folder), highest-priority
+  source first, with listing and `pack.mcmeta` descriptions (`AssetStack::read`, `list`).
 - egui application shell (`aktis`).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
+
+### Changed
+- `AssetStack::push` now opens the source and returns a `Result`.

@@ -7,6 +7,7 @@
 | **Game folder** | The folder holding `saves/` and `resourcepacks/` (vanilla root, or a Prism instance's `.minecraft`/`minecraft`). |
 | **Resource pack** | Zip or folder that overrides assets (textures, models, blockstates). |
 | **Asset stack** | Ordered list of sources (jar at the bottom, packs above); the top wins. |
+| **Asset path** | Zip-style path of a file inside a jar or pack, e.g. `assets/minecraft/blockstates/stone.json`. |
 | **Blockstate** | JSON mapping a block's property values to models (`assets/<ns>/blockstates`). |
 | **Block model** | JSON describing cuboid elements and texture faces (`assets/<ns>/models`). |
 | **LabPBR** | Common PBR convention for resource packs: `_n` (normal + AO + height) and `_s` (smoothness, F0/metal, porosity, emission) textures. |

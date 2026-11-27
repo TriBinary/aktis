@@ -32,7 +32,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
 
 - [x] 1. **Install discovery** (assets): vanilla and Prism Launcher folders, chosen folder;
       list versions/instances with a client jar, their saves and resource packs.
-- [ ] 2. **Asset file reading** (assets): files from the client jar and packs (zip or folder);
+- [x] 2. **Asset file reading** (assets): files from the client jar and packs (zip or folder);
       top-of-stack lookup.
 - [ ] 3. **Blockstates** (assets): `variants` + `multipart`; model choice from properties;
       position-seeded weighted variants.

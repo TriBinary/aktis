@@ -8,16 +8,17 @@ installation and resource packs.
 ## Status
 
 **In progress.** Implemented: install discovery (`install` module), `ResourceLocation`
-(parsing, asset paths) and `AssetStack` (priority ordering). Everything else is `Planned`.
+(parsing, asset paths) and `AssetStack` (reading files from the client jar and resource packs,
+top of stack first). Everything from blockstates on is `Planned`.
 
 ## Design
 
 | Piece | Status | Notes |
 |---|---|---|
 | Minecraft install discovery | Working | See "Install discovery" below. |
-| Client jar reader | Planned | Read `assets/**` from the jar zip; never extract it into the repo. |
-| Resource pack reader | Planned | Zip or folder; read `pack.mcmeta` for format/description. |
-| Asset stack lookup | Working (ordering only) | Top of stack wins, like the in-game pack screen. |
+| Client jar reader | Working | Read straight from the jar zip; never extracted. |
+| Resource pack reader | Working | Zip or folder; `pack.mcmeta` description is read (format checks `Planned`). |
+| Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
 | Blockstates | Planned | `variants` and `multipart`; weighted random variants (seeded by position). |
 | Block models | Planned | Parent inheritance, texture variables (`#side`), elements, rotations, `uvlock`, tint indices. |
 | Texture atlas | Planned | Pack textures into GPU arrays; handle `.mcmeta` animations (first frame for stills). |
@@ -47,6 +48,30 @@ version from the `net.minecraft` component in `mmc-pack.json` (`version`, then
 skipped with a log message. A Prism client jar only exists after the instance was launched
 once, so `GameInstance::has_client_jar()` must be checked before loading.
 
+### Asset stack
+
+`AssetStack::push(AssetSource)` opens a source and puts it on top; the client jar goes in
+first, then packs from lowest to highest priority.
+
+| Method | Does |
+|---|---|
+| `read(path)` | Bytes from the highest source that has `path`, else `FileNotFound` |
+| `read_asset(loc, kind, ext)` | `read` of `assets/<ns>/<kind>/<path>.<ext>`, else `NotFound(loc)` |
+| `contains(path)` | Whether any source has `path` |
+| `list(prefix)` | All files under a folder, merged over sources, sorted, deduplicated |
+| `namespaces()` | Namespaces under `assets/` |
+| `pack_meta(source)` | Description from a pack's `pack.mcmeta` (text components flattened) |
+
+- **Paths** are zip-style: relative, `/`-separated. Empty, absolute, `\`, `.` and `..` paths
+  are rejected (`InvalidPath`), so a folder pack can't be escaped. Folder sources join path
+  components one by one, which keeps Windows working.
+- **Zips** (jar or pack) have their entry names indexed when opened, so `contains`/`list`
+  don't touch the file. Decompressing takes a per-zip `Mutex`; the stack is `Send + Sync`.
+- **Folders** are checked on disk at lookup time (no index), so edits to an unpacked pack show
+  up on the next read.
+- A missing or invalid `pack.mcmeta` is logged, not an error. A file that isn't a valid zip
+  is an error (`Zip`).
+
 ## Open questions
 
 - Which Minecraft versions to support first? **Decided for M1:** 26.3 only; older versions
@@ -55,4 +80,9 @@ once, so `GameInstance::has_client_jar()` must be checked before loading.
   only reachable via `scan_dir` if they use one of the two layouts above.
 - `scan_dir` on a single Prism instance assumes the default `InstanceDir` (data folder =
   grandparent of the instance) to find the client jar.
+- Per-zip lock serialises parallel reads from one jar. Fine for M1; if loading becomes
+  lock-bound, give each worker its own `ZipArchive` handle. (Default: revisit when Task 5/7
+  profiling shows it.)
+- Should `pack_format` / `supported_formats` be checked against the game version? (Default:
+  warn only, `Planned`.)
 - How to load modded assets (Fabric/Forge mod jars as extra sources)?

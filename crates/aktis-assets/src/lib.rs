@@ -13,7 +13,7 @@ mod source;
 
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use location::{ResourceLocation, ResourceLocationError};
-pub use source::{AssetSource, AssetStack};
+pub use source::{AssetSource, AssetStack, PackMeta};
 
 /// Errors produced while loading assets.
 #[derive(Debug, thiserror::Error)]
@@ -21,6 +21,15 @@ pub enum AssetError {
     /// The requested asset does not exist in any source of the stack.
     #[error("asset not found: {0}")]
     NotFound(ResourceLocation),
+    /// No source in the stack has a file at this path.
+    #[error("file not found in any asset source: {0}")]
+    FileNotFound(String),
+    /// The path is empty, absolute, or contains `\\`, `.` or `..` components.
+    #[error("invalid asset path: {0:?}")]
+    InvalidPath(String),
+    /// A zip file (client jar or zipped pack) could not be read.
+    #[error("cannot read zip {0}: {1}")]
+    Zip(std::path::PathBuf, #[source] zip::result::ZipError),
     /// The folder is not a recognised Minecraft installation.
     #[error("not a Minecraft installation: {0}")]
     NotAnInstall(std::path::PathBuf),
