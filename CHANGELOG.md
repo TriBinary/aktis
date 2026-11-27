@@ -49,6 +49,9 @@ uses [Semantic Versioning](https://semver.org/).
   dialog) and a world, set the selection centre, chunk radius and Y range, then load in the
   background with progress and Cancel. Choices, camera, sun and fly speed are saved, and the
   last world reopens on start.
+- Simple water and lava in the preview: fluid blocks, waterlogged blocks and seagrass/kelp get
+  a box with a level-based surface height; water is translucent and tinted, lava is opaque and
+  glows.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

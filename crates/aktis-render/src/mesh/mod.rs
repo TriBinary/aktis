@@ -7,6 +7,7 @@
 //! no index data is stored (see [`quad_indices`]).
 
 mod assets;
+mod fluid;
 mod tint;
 
 use aktis_assets::{AlphaKind, Direction};
@@ -237,10 +238,13 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
                     continue;
                 }
                 let entry = assets.entry(id);
-                if entry.parts.is_empty() {
+                if entry.parts.is_empty() && entry.fluid.is_none() {
                     continue;
                 }
                 let local = (pos - base).as_vec3();
+                if let Some(f) = entry.fluid {
+                    culled += mesh_fluid(grid, assets, pos, local, f, &mut mesh);
+                }
                 for part in &entry.parts {
                     for q in &part.pick(pos.to_array()).quads {
                         if let Some(d) = q.cull_face {
@@ -268,6 +272,45 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
         }
     }
     (mesh, culled)
+}
+
+/// Adds the visible faces of the fluid at `pos`; returns how many faces were culled.
+///
+/// A face is skipped when the neighbour holds the same fluid or has a full opaque face
+/// towards it. The top is at the fluid's height, or 1 when the same fluid is above (then
+/// there's no top face). Water goes to the translucent pass, lava to the opaque one.
+fn mesh_fluid(
+    grid: &BlockGrid,
+    assets: &MeshAssets,
+    pos: IVec3,
+    local: Vec3,
+    f: fluid::Fluid,
+    mesh: &mut SectionMesh,
+) -> usize {
+    let same = |p: IVec3| {
+        assets
+            .entry(grid.get(p))
+            .fluid
+            .is_some_and(|n| n.kind == f.kind)
+    };
+    let height = if same(pos + IVec3::Y) { 1.0 } else { f.height };
+    let layer = assets.fluid_layer(f.kind);
+    let target = match f.kind {
+        fluid::FluidKind::Water => &mut mesh.translucent,
+        fluid::FluidKind::Lava => &mut mesh.opaque,
+    };
+    let mut culled = 0;
+    for d in Direction::ALL {
+        let npos = pos + d.normal().as_ivec3();
+        let hidden = same(npos)
+            || (d != Direction::Up && assets.entry(grid.get(npos)).occludes[opposite(d) as usize]);
+        if hidden {
+            culled += 1;
+            continue;
+        }
+        target.push_quad(fluid::face_vertices(f.kind, d, height, local, layer));
+    }
+    culled
 }
 
 fn quad_vertices(

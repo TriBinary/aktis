@@ -170,16 +170,14 @@ each, rows top to bottom; one `write_texture` per mip level.
 - One large texture sets the size of every layer (26.3: one 64 px texture makes the array 16×
   bigger than at 16 px). Options: one array per size class, or a 2D atlas. (Default: keep
   one array for M1; revisit with high-resolution packs in M3.)
-- 1 250 layers exceed wgpu's default `max_texture_array_layers` (256); Metal and DX12 adapters
-  allow 2 048. Task 8 must request the adapter's limit and fail clearly if a pack needs more.
 - Multi-axis element rotation order (X→Y→Z) is a guess; check the hanging sign in the viewport
-  (Task 9/10). Same for the overall look of `uvlock` and 22.5° elements.
+  (not checked yet). Same for the overall look of `uvlock` and 22.5° elements.
 - Weighted variants (grass, stone, sand…) pick different models than in-game at the same
   position. Is matching the game worth deriving its position hash? (Default: no; revisit if
   side-by-side comparisons matter.)
 - Per-zip lock serialises parallel reads from one jar. Fine for M1; if loading becomes
-  lock-bound, give each worker its own `ZipArchive` handle. (Default: revisit when Task 5/7
-  profiling shows it.)
+  lock-bound, give each worker its own `ZipArchive` handle. (Default: revisit if profiling
+  shows it; radius 8 builds assets in ~10 ms.)
 - Should `pack_format` / `supported_formats` be checked against the game version? (Default:
   warn only, `Planned`.)
 - How to load modded assets (Fabric/Forge mod jars as extra sources)?

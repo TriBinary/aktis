@@ -33,11 +33,13 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
    asset stack (jar + resource packs) and resolves blockstates → models → textures.
 2. **World:** `aktis-world` opens a save and reads the chunks inside the selection.
 3. **Scene:** `aktis-scene` holds camera, sun, sky and fog (saved as TOML).
-4. **Upload:** `aktis-render` turns world + assets into GPU buffers that both engines share
-   (it depends on `aktis-assets` directly for baked models and the texture array)
-   (voxel grid and texture atlas for the path tracer; meshes for rasterization).
-5. **Render:** the active engine renders into a texture shown in the egui viewport. The path
-   tracer accumulates samples progressively.
+4. **Upload:** `aktis-render` turns world + assets into GPU data (it depends on
+   `aktis-assets` directly for baked models and the texture array): section meshes + one
+   block texture array for the preview (Working) and the shader-pack engine; a voxel grid for
+   the path tracer (Planned). Steps 1–4 up to meshing run on a background thread in the app;
+   only the GPU upload happens on the UI thread.
+5. **Render:** the active engine renders into a texture shown in the egui viewport (today the
+   rasterized Preview, ADR 0006). The path tracer will accumulate samples progressively.
 6. **Export:** `aktis-render` reads the image back; the app saves it (PNG first).
 
 Animation (M7) will add a timeline that produces a `Scene` per frame and loops steps 5–6. No

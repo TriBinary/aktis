@@ -36,6 +36,29 @@ none is found**, logging that they were skipped.
 |---|---|
 | aktis-assets | Resource location parsing/paths; asset stack priority; install discovery (vanilla + Prism layouts built in temp folders, `InstanceDir`, fallbacks, broken instances); asset stack reads over a generated jar, zip pack and folder pack (priority, listing, `pack.mcmeta`, path validation, bad zips); blockstates (variant order and subsets, multipart `OR`/`AND`/`|`/`!`, weighted spread and determinism, invalid files); block models via a temp folder pack (parent chains, texture variables and objects, default UVs, face/element/blockstate rotation, `rescale`, `uvlock`, shading fields, cycles and bad files); texture array via generated PNGs (layers, alpha kinds, missing/corrupt textures, nearest upscaling, animation frames, linear alpha-weighted mips) |
 | aktis-scene | TOML round-trip; defaults for missing fields; camera forward/right and sun direction conventions; default camera looks slightly down |
-| aktis-render | Meshing on a handmade pack: face counts (single cube, neighbours, section borders, slabs, glass/glass and glass/stone), pass split, tint/shade/emission in vertices, selection edges, unknown blocks; 16-byte vertex round trip; quad index pattern; tint table. GPU: preview render + readback |
+| aktis-render | Meshing on a handmade pack: face counts (single cube, neighbours, section borders, slabs, glass/glass and glass/stone), pass split, tint/shade/emission in vertices, selection edges, unknown blocks; fluids (water box height and tint, culling against water/stone, waterlogged blocks, glowing opaque lava, level → height, face winding); 16-byte vertex round trip; quad index pattern; tint table. GPU: preview render + readback |
 | aktis-app | Command-line parsing (flags, `=` form, errors, help); fly camera (movement directions, sprint, diagonal speed, look clamping, scroll speed range); viewport pixel size; frame-rate readout; selection clamping and chunk count; load request only with an existing instance, client jar and `level.dat`; overview camera. The window itself is checked by hand |
 | aktis-world | `level.dat` (26.x and old spawn fields, gzip errors); selection helpers; block-state interning; grid clipping; palette unpacking; loading a generated 26.x world (all palette forms, region grouping, negative coordinates, not-full/missing/corrupt chunks, height and column clipping) |
+
+## Manual smoke test (per platform)
+
+Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
+covers what automated tests can't: the window, input and the real GPU backend.
+
+```sh
+cargo run --release
+```
+
+| # | Check | Expected |
+|---|---|---|
+| 1 | Start-up log (`RUST_LOG=info`) | `GPU: <name> (<backend>)` with `max texture array layers` ≥ 2048 (Windows: `Dx12`) |
+| 2 | Project panel → Minecraft | Your installs are listed; versions never launched are greyed out |
+| 3 | Pick a world, radius 8, Load | Progress text, then the world appears within a few seconds; "Loaded" box shows quads and GPU memory |
+| 4 | Look at the image | Same look as on macOS: textures, tinted grass/leaves, translucent water, glowing lava, sky |
+| 5 | W A S D, Space, Shift, Ctrl, right-drag, scroll | Moves/turns as in `docs/subsystems/app.md`; FPS readout shows a rate while moving, "idle" when still |
+| 6 | Resize the window, move it to a display with another scale | Image stays sharp and fills the viewport |
+| 7 | Change radius / Y range, Load again; Cancel a big load | The new selection replaces the old; Cancel stops it |
+| 8 | Quit, start again without arguments | The last world reopens with the same camera |
+| 9 | `aktis --help`; `aktis --jar <jar> --world <save>` | Usage text; the world loads directly |
+
+Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

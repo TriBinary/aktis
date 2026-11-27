@@ -23,6 +23,7 @@
 | **Palette** | Per-section list of the block states used; blocks store indices into it. |
 | **Data version** | Number identifying the save format (26.3 = 5023), in `level.dat` and every chunk. |
 | **Chunk status** | Generation stage of a chunk; only `minecraft:full` chunks are complete. |
+| **Waterlogged** | A block that also holds water (`waterlogged=true`, or always for seagrass/kelp); the preview draws water around it. |
 | **Pass (opaque / cutout / translucent)** | Group of quads drawn the same way: no transparency, alpha-tested, or blended. |
 | **Face culling (meshing)** | Skipping a block face that a neighbouring block hides completely. |
 | **Preview** | Aktis' rasterized fly-through engine (`aktis_render::preview`), the default viewport in M1. |

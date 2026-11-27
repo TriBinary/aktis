@@ -12,6 +12,7 @@ use std::path::PathBuf;
 /// - `tinted_glass`: full cube, translucent texture
 /// - `grass_block`: full cube, top face tinted
 /// - `torch`: one small element without cullfaces, emits light
+/// - `water`, `lava`: models without elements (fluids are meshed in code)
 struct Pack(PathBuf);
 
 impl Pack {
@@ -80,6 +81,23 @@ impl Pack {
             r#"{"variants": {"": {"model": "block/torch"}}}"#,
         );
 
+        // Fluids: like the game, their models have no elements, only a particle texture.
+        for fluid in ["water", "lava"] {
+            pack.write(
+                &format!("assets/minecraft/models/block/{fluid}.json"),
+                &format!(r#"{{"textures": {{"particle": "block/{fluid}_still"}}}}"#),
+            );
+            pack.write(
+                &format!("assets/minecraft/blockstates/{fluid}.json"),
+                &format!(r#"{{"variants": {{"": {{"model": "block/{fluid}"}}}}}}"#),
+            );
+        }
+        pack.png(
+            "block/water_still",
+            [180, 180, 180, 170],
+            [180, 180, 180, 170],
+        );
+        pack.png("block/lava_still", [220, 90, 20, 255], [220, 90, 20, 255]);
         pack.png("block/stone", [120, 120, 120, 255], [120, 120, 120, 255]);
         pack.png("block/grass", [200, 200, 200, 255], [200, 200, 200, 255]);
         pack.png("block/glass", [255, 255, 255, 0], [200, 220, 255, 255]); // cutout
@@ -332,4 +350,90 @@ fn vertex_is_16_bytes_and_round_trips() {
 #[test]
 fn quad_index_pattern() {
     assert_eq!(quad_indices(2), [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+}
+
+fn water(level: u8) -> BlockState {
+    b("water").with("level", level.to_string())
+}
+
+fn max_y(data: &MeshData) -> f32 {
+    data.vertices
+        .iter()
+        .map(|v| v.local_position().y)
+        .fold(f32::MIN, f32::max)
+}
+
+#[test]
+fn water_is_a_translucent_tinted_box_below_full_height() {
+    let pack = Pack::new("water");
+    let (m, assets, _) = mesh(&pack, &[(IVec3::ZERO, water(0))]);
+    assert_eq!(totals(&m), (0, 0, 6));
+    let t = &m.sections[0].translucent;
+    assert!((max_y(t) - 8.0 / 9.0).abs() < 1e-3);
+    assert!(t.vertices.iter().all(|v| v.tint() == WATER && v.shaded()));
+    let layer = assets
+        .textures()
+        .layer(&aktis_assets::ResourceLocation::parse("block/water_still").unwrap());
+    assert!(t.vertices.iter().all(|v| u32::from(v.layer) == layer));
+    assert_ne!(layer, aktis_assets::MISSING_LAYER);
+}
+
+#[test]
+fn water_culls_against_water_and_stone() {
+    let pack = Pack::new("water-cull");
+    // Two side by side, one above the first, stone below the first.
+    let (m, _, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, water(0)),
+            (IVec3::X, water(3)),
+            (IVec3::Y, water(0)),
+            (IVec3::NEG_Y, b("stone")),
+        ],
+    );
+    let (opaque, _, translucent) = totals(&m);
+    // Stone keeps all 6 faces: water hides nothing.
+    assert_eq!(opaque, 6);
+    // Bottom water: 6 − east (water) − up (water) − down (stone) = 3.
+    // East water: 6 − west = 5. Top water: 6 − down = 5.
+    assert_eq!(translucent, 3 + 5 + 5);
+    // The flowing block (level 3) is lower than a source.
+    let t = &m
+        .sections
+        .iter()
+        .find(|s| s.key == IVec3::ZERO)
+        .unwrap()
+        .translucent;
+    let at = |x: f32| {
+        t.vertices
+            .iter()
+            .filter(|v| (v.local_position().x - x).abs() < 1e-3 && v.local_position().y < 1.5)
+            .map(|v| v.local_position().y)
+            .fold(f32::MIN, f32::max)
+    };
+    assert!((at(2.0) - 5.0 / 9.0).abs() < 1e-3, "{}", at(2.0));
+}
+
+#[test]
+fn waterlogged_blocks_hold_water_and_merge_with_it() {
+    let pack = Pack::new("waterlogged");
+    let slab = b("slab").with("type", "bottom").with("waterlogged", "true");
+    let (m, _, _) = mesh(&pack, &[(IVec3::ZERO, slab), (IVec3::X, water(0))]);
+    let (opaque, _, translucent) = totals(&m);
+    assert_eq!(opaque, 6); // the slab itself
+    // Two water boxes, the shared face between them hidden.
+    assert_eq!(translucent, 5 + 5);
+}
+
+#[test]
+fn lava_is_opaque_and_glows() {
+    let pack = Pack::new("lava");
+    let (m, _, _) = mesh(&pack, &[(IVec3::ZERO, b("lava").with("level", "0"))]);
+    assert_eq!(totals(&m), (6, 0, 0));
+    let o = &m.sections[0].opaque;
+    assert!(
+        o.vertices
+            .iter()
+            .all(|v| v.emission() == 15 && v.tint() == [255; 3])
+    );
 }

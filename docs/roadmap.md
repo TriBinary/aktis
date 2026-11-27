@@ -52,6 +52,9 @@ world, and fly around a rasterized preview of it in the app window. Target versi
 - [x] 10. **Project panel + loading** (app): pick install/version and world, centre + chunk
       radius selection, background loading with progress, persisted choices.
 - [ ] 11. **Polish + close M1**: simple water/lava, docs pass, Windows (DX12) smoke test.
+      Water/lava and the docs pass are done. Still open: the manual smoke test
+      (`docs/dev/testing.md` → "Manual smoke test") on macOS (window checks) and Windows DX12,
+      run by the maintainer.
 
 Out of scope for M1: biome-correct tints (fixed plains tint instead), block entities,
 shadows, AO, translucency sorting, map-based selection.

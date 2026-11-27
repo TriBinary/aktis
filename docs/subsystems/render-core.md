@@ -8,8 +8,8 @@ reading images back.
 ## Status
 
 **In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError`, the `RenderEngine`
-trait (with `output()`), CPU meshing (`mesh`), the rasterized preview engine (`preview`) and
-RGBA8 readback (`readback`). The path-tracer voxel upload and PNG export are `Planned`.
+trait (with `output()`), CPU meshing (`mesh`, including simple water and lava), the rasterized
+preview engine (`preview`) and RGBA8 readback (`readback`). The path-tracer voxel upload and PNG export are `Planned`.
 
 ## Design
 
@@ -60,6 +60,17 @@ mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → Sec
 - **Tints (M1):** fixed plains colours, no biomes: grass `#91BD59`, foliage `#77AB2F`, water
   `#3F76E4`, plus birch/spruce leaves, lily pad, redstone wire (by power) and stems (by age).
   Unknown tinted blocks: `*_leaves` → foliage, anything else → grass.
+- **Fluids** (`mesh/fluid.rs`): fluid block models have no geometry (the game draws fluids in
+  code), so the mesher adds a box per fluid block:
+
+  | Rule | Detail |
+  |---|---|
+  | Which blocks | `water`, `lava`; any state with `waterlogged=true`; always-underwater plants (`seagrass`, `tall_seagrass`, `kelp`, `kelp_plant`, `bubble_column`) hold a water source |
+  | Height | `level` 0 or ≥ 8 → 8/9; 1–7 → (8 − level)/9; 1.0 when the same fluid is above (then no top face) |
+  | Culling | A face is skipped next to the same fluid or a full opaque neighbour face; the top is kept under an opaque block if the surface is below 1 |
+  | Look | `block/water_still` (translucent pass, water tint) / `block/lava_still` (opaque pass, light 15); first animation frame; flat top, no flow textures or sloped corners |
+
+  The fluid texture is added to the texture array only when the grid contains that fluid.
 - **Air** never gets geometry. Blocks without a blockstate file are invisible, hide nothing,
   and are listed in `MeshAssets::unknown_blocks()`.
 
@@ -89,14 +100,17 @@ At radius 8, 88 % of the quads are below y = 64 (cave walls): 990 k below 0, 908
 | Lighting | Shaded faces: per-face brightness (up 1.0, down 0.5, N/S 0.8, W/E 0.6) × (0.6 + 0.4 × sun diffuse × intensity). Unshaded faces: 1.0. Emission raises the factor to at least light/15. Tint converted sRGB → linear. No shadows, AO or fog. |
 | Sky | Clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity` |
 
-Radius 8 of the 26.3 test world: 2.16 M quads in 3 363 draws, 132 MiB on the GPU, upload
-22 ms, ~3 ms per 1280×720 frame (M5 Max, Metal, release).
+Radius 8 of the 26.3 test world: 2.26 M quads (2.16 M blocks + ~100 k fluid faces) in
+4 125 draws, 138 MiB on the GPU, upload 21 ms, ~3.6 ms per 1280×720 frame (M5 Max, Metal,
+release).
 
 ## Open questions
 
 - Vertex memory: the 16-byte format halved it (radius 8 = 132 MiB), but most quads are still
   cave walls. The selection's min Y (project panel, default −64) cuts them when needed; hiding
   unlit caves is a later option. (Default: keep full height.)
+- Water surfaces are invisible from below (back-face culled) and have no flow direction or
+  sloped edges between levels. (Default: accept for M1; revisit with M4 water.)
 - Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
   order. (Default: accept for M1.)
 

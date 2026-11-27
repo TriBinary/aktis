@@ -10,6 +10,7 @@ use aktis_assets::{
 };
 use aktis_world::{AIR, BlockId, BlockStates};
 
+use super::fluid::{Fluid, FluidKind, fluid_of};
 use super::tint::tint_color;
 
 /// One weighted list of a block state, with every choice baked.
@@ -46,6 +47,8 @@ pub(crate) struct Entry {
     pub(crate) full: [bool; 6],
     /// Colour for quads with a tint index.
     pub(crate) tint: [u8; 3],
+    /// Water or lava in this state (fluid blocks and waterlogged blocks).
+    pub(crate) fluid: Option<Fluid>,
 }
 
 /// Everything the mesher needs from the assets for one block-state table: models per state
@@ -54,6 +57,8 @@ pub(crate) struct Entry {
 pub struct MeshAssets {
     pub(crate) entries: Vec<Entry>,
     textures: TextureArray,
+    /// Texture layers of water and lava (`FluidKind as usize`).
+    fluid_layers: [u16; 2],
     unknown: Vec<String>,
 }
 
@@ -90,6 +95,7 @@ impl MeshAssets {
             });
             let mut entry = Entry {
                 tint: tint_color(&state.name, &state.properties),
+                fluid: fluid_of(state),
                 ..Entry::default()
             };
             if let Some(def) = def {
@@ -119,14 +125,22 @@ impl MeshAssets {
             entries.push(entry);
         }
 
-        let textures = TextureArray::build(
-            stack,
-            referenced_textures(
-                entries
-                    .iter()
-                    .flat_map(|e| e.parts.iter().flat_map(|p| p.baked.iter().map(|m| &**m))),
-            ),
+        let mut wanted = referenced_textures(
+            entries
+                .iter()
+                .flat_map(|e| e.parts.iter().flat_map(|p| p.baked.iter().map(|m| &**m))),
         );
+        for kind in [FluidKind::Water, FluidKind::Lava] {
+            if entries
+                .iter()
+                .any(|e| e.fluid.is_some_and(|f| f.kind == kind))
+            {
+                wanted.insert(kind.texture());
+            }
+        }
+        let textures = TextureArray::build(stack, wanted);
+        let fluid_layers = [FluidKind::Water, FluidKind::Lava]
+            .map(|k| u16::try_from(textures.layer(&k.texture())).unwrap_or(u16::MAX));
         for entry in &mut entries {
             (entry.occludes, entry.full) = face_coverage(&entry.parts, &textures);
         }
@@ -139,6 +153,7 @@ impl MeshAssets {
         Self {
             entries,
             textures,
+            fluid_layers,
             unknown,
         }
     }
@@ -151,6 +166,11 @@ impl MeshAssets {
     /// Block names that had no blockstate file.
     pub fn unknown_blocks(&self) -> &[String] {
         &self.unknown
+    }
+
+    /// Texture layer for a fluid's faces.
+    pub(crate) fn fluid_layer(&self, kind: FluidKind) -> u16 {
+        self.fluid_layers[kind as usize]
     }
 
     pub(crate) fn entry(&self, id: BlockId) -> &Entry {
