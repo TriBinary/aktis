@@ -20,6 +20,17 @@ cargo run --release       # full optimisation
 RUST_LOG=aktis=debug cargo run   # verbose logs (PowerShell: $env:RUST_LOG="aktis=debug")
 ```
 
+To open a world (until the project panel lands), pass the client jar and a save folder.
+Prism Launcher on macOS, for example:
+
+```sh
+P="$HOME/Library/Application Support/PrismLauncher"
+cargo run --release -- --jar "$P/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar" \
+  --world "$P/instances/26.3/minecraft/saves/<save>" --radius 8
+```
+
+`aktis --help` lists all flags; controls are in `docs/subsystems/app.md`.
+
 ## Checks (same as CI)
 
 ```sh

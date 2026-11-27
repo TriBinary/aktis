@@ -29,7 +29,7 @@ TOML, extension `.aktis-scene.toml` (planned). Example:
 [camera]
 position = [0.0, 80.0, 0.0]
 yaw = 0.0
-pitch = -20.0
+pitch = 20.0
 fov_y = 70.0
 
 [sun]

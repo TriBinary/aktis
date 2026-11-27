@@ -97,13 +97,8 @@ Radius 8 of the 26.3 test world: 2.16 M quads in 3 363 draws, 132 MiB on the GPU
 - Vertex memory: the 16-byte format halved it (radius 8 = 132 MiB), but most quads are still
   cave walls. Raising the selection's default bottom Y is the next lever. (Default: decide in
   Task 10.)
-- The default `Camera` pitch is −20, which in the Minecraft convention looks 20° *up*. Was
-  "looking down" intended? (Default: the app sets the camera when a world loads, so leave it.)
 - Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
   order. (Default: accept for M1.)
 
-- Texture array size: 26.3 needs ~1 250 layers but wgpu's default limit is 256. The preview
-  reports `DeviceLimit` if the device is too small; the app's eframe wgpu setup must request
-  the adapter's `max_texture_array_layers` (2 048 on Metal and DX12). (Default: Task 9.)
 - Output colour pipeline: linear HDR internally with tonemapping at the end? (Default: yes;
   `Rgba16Float` accumulation, ACES/AgX tonemap options.)

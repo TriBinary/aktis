@@ -47,7 +47,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
 - [x] 8. **GPU preview renderer** (render): `preview` module, WGSL pipeline, texture array,
       depth, camera uniform, offscreen target; `RenderEngine` gains resize/output texture
       (ADR 0006).
-- [ ] 9. **Viewport + fly camera** (app): offscreen texture in the central panel;
+- [x] 9. **Viewport + fly camera** (app): offscreen texture in the central panel;
       WASD/Space/Shift, right-drag look, scroll speed; FPS readout.
 - [ ] 10. **Project panel + loading** (app): pick install/version and world, centre + chunk
       radius selection, background loading with progress, persisted choices.

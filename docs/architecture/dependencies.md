@@ -22,7 +22,7 @@ used.
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `glam` | 0.34 | assets, world, scene, render, pt | Used | Vector/matrix math (`serde`, `bytemuck` features). |
+| `glam` | 0.34 | assets, world, scene, render, pt, app | Used | Vector/matrix math (`serde`, `bytemuck` features). |
 | `serde` | 1 | assets, world, scene | Used | Serialization derive. |
 | `serde_json` | 1 | assets | Used | Blockstate/model JSON. |
 | `toml` | 1 | scene | Used | Scene/project files. |

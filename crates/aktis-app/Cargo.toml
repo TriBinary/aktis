@@ -21,6 +21,7 @@ aktis-pt.workspace = true
 aktis-sp.workspace = true
 eframe.workspace = true
 egui.workspace = true
+glam.workspace = true
 anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true

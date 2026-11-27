@@ -40,12 +40,18 @@ uses [Semantic Versioning](https://semver.org/).
   texture readback (`aktis_render::readback`).
 - `Camera::forward()`, `Camera::right()` and `Sun::direction()` with documented conventions.
 - egui application shell (`aktis`).
+- Viewer: `aktis --jar <client.jar> --world <save> [--radius N] [--center x,z]` loads the
+  area around spawn on a background thread and shows it in the preview viewport; fly camera
+  (WASD, Space/Shift, Ctrl to sprint, right-drag to look, scroll for speed), frame-rate
+  readout and world stats. The app requests the adapter's full wgpu limits so large block
+  texture arrays fit.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 
 ### Changed
 - `AssetStack::push` now opens the source and returns a `Result`.
 - `World::open` now reads `level.dat` and fails on a corrupt one.
+- The default camera pitch is now +20 (looking slightly down) instead of −20 (up).
 - Mesh vertices are now 16 bytes with section-local positions and no index data (half the
   memory).
 

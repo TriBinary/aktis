@@ -96,7 +96,7 @@ impl Default for Camera {
         Self {
             position: Vec3::new(0.0, 80.0, 0.0),
             yaw: 0.0,
-            pitch: -20.0,
+            pitch: 20.0,
             fov_y: 70.0,
         }
     }
@@ -184,6 +184,12 @@ mod tests {
         assert!(close(sun(0.0, 0.0).direction(), Vec3::NEG_Z));
         assert!(close(sun(90.0, 0.0).direction(), Vec3::X));
         assert!(close(sun(0.0, 90.0).direction(), Vec3::Y));
+    }
+
+    #[test]
+    fn default_camera_looks_slightly_down() {
+        let f = Camera::default().forward();
+        assert!(f.y < -0.3 && f.y > -0.4, "{f}");
     }
 
     #[test]
