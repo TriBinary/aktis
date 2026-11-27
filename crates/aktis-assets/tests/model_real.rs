@@ -1,9 +1,11 @@
 //! Opt-in test: bake every model referenced by every blockstate in a real client jar.
-//! Set `AKTIS_TEST_CLIENT_JAR`. Skips otherwise.
+//! Set `AKTIS_TEST_CLIENT_JAR` (and optionally `AKTIS_TEST_PACKS`, resource packs separated
+//! like `PATH`, lowest priority first; `AKTIS_TEST_TEXTURE_SIZE` for the layer cap). Skips
+//! otherwise.
 
 use aktis_assets::{
-    AssetSource, AssetStack, BlockStateDef, MISSING_LAYER, ModelBaker, ModelRef, ResourceLocation,
-    TextureArray, referenced_textures,
+    AssetStack, BlockStateDef, DEFAULT_MAX_TEXTURE_SIZE, MISSING_LAYER, ModelBaker, ModelRef,
+    ResourceLocation, TextureArray, referenced_textures,
 };
 
 #[test]
@@ -12,8 +14,13 @@ fn bakes_every_real_block_model() {
         eprintln!("AKTIS_TEST_CLIENT_JAR not set; skipping");
         return;
     };
-    let mut stack = AssetStack::new();
-    stack.push(AssetSource::ClientJar(jar.into())).unwrap();
+    let packs: Vec<std::path::PathBuf> = std::env::var_os("AKTIS_TEST_PACKS")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let (stack, warnings) = AssetStack::open(jar.as_ref(), &packs).unwrap();
+    for w in &warnings {
+        eprintln!("pack warning: {w}");
+    }
     let mut baker = ModelBaker::new(&stack);
 
     let mut refs: Vec<ModelRef> = Vec::new();
@@ -66,17 +73,23 @@ fn bakes_every_real_block_model() {
 
     let textures = referenced_textures(models.iter().map(|m| m.as_ref()));
     let start = std::time::Instant::now();
-    let array = TextureArray::build(&stack, textures.iter().cloned());
-    let bytes: usize = (0..array.mip_level_count())
-        .map(|l| array.mip_data(l).len())
-        .sum();
+    let cap = std::env::var("AKTIS_TEST_TEXTURE_SIZE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_MAX_TEXTURE_SIZE);
+    let array = TextureArray::build_capped(&stack, textures.iter().cloned(), cap);
     eprintln!(
-        "{} textures -> {} layers of {}px, {} mips, {:.1} MiB, built in {:?}",
+        "{} textures with {} packs -> {} layers of {}px (needs {}px, {} scaled down), {} mips, \
+         {:.1} MiB incl. PBR, LabPBR maps (normal, specular): {:?}, built in {:?}",
         textures.len(),
+        packs.len(),
         array.layer_count(),
         array.size(),
+        array.natural_size(),
+        array.downscaled(),
         array.mip_level_count(),
-        bytes as f64 / (1024.0 * 1024.0),
+        array.bytes() as f64 / (1024.0 * 1024.0),
+        array.pbr_layer_counts(),
         start.elapsed()
     );
     for t in &textures {

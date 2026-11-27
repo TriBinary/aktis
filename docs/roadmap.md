@@ -167,10 +167,13 @@ mismatches only warn.
       its uncapped mip 2 (colour, alpha, averaged stripes), small textures still nearest,
       alpha kind from the original; cap clamping and the memory formula; default/clamped
       setting in the load request and old saved settings.
-- [ ] 5. **LabPBR map loading** (assets): `_n` and `_s` arrays aligned with the albedo layers,
-      linear format, defaults for missing maps, renormalized normal mips, same animation-frame
-      rule. *Verify:* generated PNG tests: decoding, defaults, metal range, emission 255 rule,
-      normal mips.
+- [x] 5. **LabPBR map loading** (assets): `_n` and `_s` arrays aligned with the albedo layers
+      (built only when a pack has maps), linear, defaults for missing maps, renormalized
+      normal mips and code-preserving specular mips, the albedo's animation frame; decoders
+      (`decode_normal`, `decode_specular`, `Metal`) checked against the v1.3 spec. *Verify:*
+      generated PNG tests: decoding (DirectX normals, every `_s` range, metals 230–237 and
+      238–255, emission 255), defaults, map resolution ≠ albedo, animation frames, normal and
+      specular mips, broken maps; real 26.3 jar unchanged (no PBR arrays, 26 MiB).
 - [ ] 6. **GPU material plumbing** (render, pt): the two arrays bound in the path tracer; debug
       views Normals and Material. *Verify:* naga validation; GPU test: handmade maps appear
       exactly in the debug views.

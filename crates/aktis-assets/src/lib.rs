@@ -12,6 +12,7 @@ pub mod install;
 mod location;
 mod model;
 mod pack;
+mod pbr;
 mod source;
 mod texture;
 
@@ -26,6 +27,10 @@ pub use model::{
     TextureValue, bake,
 };
 pub use pack::{Compatibility, FormatRange, PackFormat};
+pub use pbr::{
+    DEFAULT_NORMAL, DEFAULT_SPECULAR, LabPbrNormal, LabPbrSpecular, Metal, Reflectance,
+    decode_normal, decode_specular,
+};
 pub use source::{AssetSource, AssetStack, PackMeta, PackWarning, PackWarningKind};
 pub use texture::{
     AlphaKind, DEFAULT_MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE_CAP, MIN_TEXTURE_SIZE_CAP, MISSING_LAYER,

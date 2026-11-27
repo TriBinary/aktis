@@ -75,8 +75,9 @@ Loading progress shows in the viewport. When it finishes the world replaces the 
 the camera moves to an overview of the centre, and the "Loaded" box lists quads, draws, GPU
 memory, the path tracer's GPU memory ("unavailable" if its upload failed; the preview still
 works and an error explains why), the number of resource packs ("vanilla" for none), the
-texture array ("1250 × 128 px · 104 MiB", plus "(37 scaled down from up to 512 px)" when the
-cap applied) and load time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
+texture array ("1250 × 128 px · 104 MiB", plus ", LabPBR: 900 normal, 1100 specular maps"
+when a pack has maps and "(37 scaled down from up to 512 px)" when the cap applied; memory
+includes the maps) and load time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
 version) in the warning colour.
 
 ### Resource packs

@@ -78,6 +78,8 @@ struct TextureInfo {
     natural_size: u32,
     downscaled: u32,
     bytes: u64,
+    /// Layers with a LabPBR normal / specular map.
+    pbr: (u32, u32),
 }
 
 impl TextureInfo {
@@ -88,10 +90,12 @@ impl TextureInfo {
             natural_size: t.natural_size(),
             downscaled: t.downscaled(),
             bytes: t.bytes(),
+            pbr: t.pbr_layer_counts(),
         }
     }
 
-    /// "1250 × 128 px · 104 MiB", plus "(37 scaled down from 512 px)" when capped.
+    /// "1250 × 128 px · 104 MiB", plus LabPBR map counts and "(37 scaled down from up to
+    /// 512 px)" when they apply. Memory includes the PBR maps.
     fn label(&self) -> String {
         let mut s = format!(
             "{} × {} px · {:.0} MiB",
@@ -99,6 +103,12 @@ impl TextureInfo {
             self.size,
             self.bytes as f64 / 1048576.0
         );
+        if self.pbr != (0, 0) {
+            s.push_str(&format!(
+                ", LabPBR: {} normal, {} specular maps",
+                self.pbr.0, self.pbr.1
+            ));
+        }
         if self.downscaled > 0 {
             s.push_str(&format!(
                 " ({} scaled down from up to {} px)",

@@ -98,6 +98,11 @@ uses [Semantic Versioning](https://semver.org/).
 - "Max texture size" in the Resource Packs section (16–512 px, default 128): high-resolution
   pack textures are scaled down to it to bound GPU memory, with a memory estimate; the
   "Loaded" box shows the texture array's size and memory (ADR 0009).
+- LabPBR maps: `<texture>_n.png` (normal, AO, height) and `<texture>_s.png` (smoothness,
+  F0/metals, porosity/SSS, emission) from resource packs are loaded into arrays aligned with
+  the block textures, with defaults for textures without maps and decoders following LabPBR
+  1.3 (`aktis_assets::decode_normal`, `decode_specular`). The "Loaded" box counts the maps.
+  Rendering with them comes next.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

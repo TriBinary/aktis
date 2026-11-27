@@ -11,8 +11,8 @@ installation and resource packs.
 (parsing, asset paths) and `AssetStack` (reading files from the client jar and resource packs,
 top of stack first, `AssetStack::open` for a jar plus packs with pack-format checks),
 blockstate parsing/model selection (`BlockStateDef`) and block model resolution + baking
-(`ModelBaker`) and the block texture array (`TextureArray`). LabPBR, pack overlays, tints and
-special blocks are `Planned`.
+(`ModelBaker`), the block texture array (`TextureArray`) with LabPBR normal/specular maps
+aligned to its layers. Pack overlays, tints and special blocks are `Planned`.
 
 ## Design
 
@@ -26,7 +26,7 @@ special blocks are `Planned`.
 | Blockstates | Working | See "Blockstates" below. |
 | Block models | Working | See "Block models" below. |
 | Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
-| LabPBR | Planned | `_n` (normal, AO, height) and `_s` (smoothness, F0/metal, porosity/SSS, emission). |
+| LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |
 | Biome tints | Planned | Grass/foliage/water colormaps. |
 | Special-case blocks | Planned | Water/lava, chests, signs, banners, beds etc., which have no plain JSON model. |
 
@@ -201,7 +201,39 @@ Upload layout: `mip_data(level)` holds all layers back to back, `(size >> level)
 each, rows top to bottom; one `write_texture` per mip level.
 
 26.3 numbers: 1 249 referenced textures → 1 250 layers at **64 px** (because of
-`block/straw_bed.png`; everything else is 16 or 32 px), 7 mips, 26 MiB, built in ~75 ms.
+`block/straw_bed.png`; everything else is 16 or 32 px), 7 mips, 26 MiB, built in ~40–75 ms.
+Vanilla has no LabPBR maps, so no PBR arrays are built.
+
+### LabPBR maps
+
+Reference: LabPBR Material Standard v1.3 (shaderlabs.org wiki). For each albedo layer,
+`TextureArray::build_capped` also looks for `<texture>_n.png` and `<texture>_s.png` in the
+stack (highest pack first, like any asset). If **any** layer has a map, two more arrays with
+the **same layer count, size and mip count** are built (`normal_mip_data(level)`,
+`specular_mip_data(level)`, linear RGBA8, not sRGB); otherwise `has_pbr()` is false and
+nothing extra is stored. `pbr_layer_counts()` gives (normal, specular) maps found; `bytes()`
+includes the maps.
+
+| Rule | Detail |
+|---|---|
+| Missing map | `DEFAULT_NORMAL` = (128, 128, 255, 255): flat, no AO, no depth. `DEFAULT_SPECULAR` = (0, 0, 0, 255): rough, F0 0 (plain diffuse, the vanilla look), no emission. The missing-texture layer gets the defaults too |
+| Broken map | Unreadable PNG or bad `.mcmeta`: logged, treated as missing |
+| Size | Fitted to the albedo layer size like albedo textures (nearest up; halved with the map's own filter if bigger). Maps never raise the layer size |
+| Animation | The map's own `.png.mcmeta` picks its first frame; without one, an animated albedo's frame rectangle is cut at the same relative position (scaled by map width ÷ albedo width) |
+| `_n` mips | Normals decoded, averaged as vectors and renormalized; AO and height averaged |
+| `_s` mips | Smoothness averaged. F0: ≥ 2 metal texels (≥ 230) → the most common metal code (lowest on a tie); else the dielectric values averaged. Porosity/SSS averaged within the range ≥ 2 texels use (SSS on a tie). Emission averaged with 255 as 0; a result of 0 is stored as 255 |
+
+**Decoders** (`decode_normal`, `decode_specular`), the reference for the shaders:
+
+| Channel | Meaning |
+|---|---|
+| `_n` R, G | Normal x, y = v / 255 × 2 − 1, **DirectX convention**: +x = texture right (+u), +y = texture down (+v); z = √(1 − x² − y²) (x, y rescaled if longer than 1) |
+| `_n` B | AO, linear: 255 = none, 0 = full |
+| `_n` A | Height: 255 = surface, 0 = 25 % depth (not used yet) |
+| `_s` R | Perceptual smoothness; roughness = (1 − R/255)² |
+| `_s` G | 0–229: dielectric F0 = G/255. 230–237: `Metal` (iron, gold, aluminum, chrome, copper, lead, platinum, silver) with the spec's n, k per RGB channel (`Metal::n_k`, `Metal::f0`). 238–255: `AlbedoMetal` (255 per spec; 238–254 are unlisted and treated the same, as many shader packs do) |
+| `_s` B | 0–64: porosity 0–1; 65–255: subsurface scattering 0–1 (neither used yet) |
+| `_s` A | Emission 0–254 → 0–1; 255 = none |
 
 ## Open questions
 
@@ -231,3 +263,8 @@ each, rows top to bottom; one `write_texture` per mip level.
   isn't in the override list shows in the wrong state. Fix by adding an override when seen;
   reading the game's generated data reports would need the server jar. (Default: overrides.)
 - How to load modded assets (Fabric/Forge mod jars as extra sources)?
+- Normal maps decode 128 as +0.004 rather than exactly 0 (the usual v / 255 × 2 − 1), so a
+  "flat" map tilts by ~0.2°. (Default: accept; invisible.)
+- Packs in older LabPBR versions (F0 stored as √F0 before 1.3) or other PBR formats (old
+  SEUS/"specular" layouts) are read as 1.3. (Default: 1.3 only.)
+- Height (POM), porosity and SSS are loaded but not used. (Default: out of scope for M3.)

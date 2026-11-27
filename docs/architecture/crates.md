@@ -2,7 +2,7 @@
 
 | Crate | Kind | Role | Depends on (internal) | Status |
 |---|---|---|---|---|
-| `aktis-assets` | lib | Install discovery, client jar + resource packs; blockstates, models, textures, LabPBR | — | In progress (discovery, jar/packs, blockstates, models, textures) |
+| `aktis-assets` | lib | Install discovery, client jar + resource packs; blockstates, models, textures, LabPBR | — | In progress (discovery, jar/packs, blockstates, models, textures, LabPBR maps) |
 | `aktis-world` | lib | Save folders, region/NBT, chunks, block states, selection | assets | Working (blocks; biomes/block entities planned) |
 | `aktis-scene` | lib | Camera, sun, sky, fog; TOML scene files | — | Working (data + TOML) |
 | `aktis-render` | lib | wgpu context, `RenderEngine` trait, camera math, CPU meshing, preview engine, readback, PNG export | scene, world, assets | In progress (trait, camera, meshing, preview, readback, export) |

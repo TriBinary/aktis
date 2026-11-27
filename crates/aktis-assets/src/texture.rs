@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::pbr::PbrMaps;
 use crate::{AssetError, AssetStack, BakedModel, ResourceLocation};
 
 /// Layer used for missing or unreadable textures (a magenta/black checkerboard).
@@ -58,6 +59,8 @@ pub struct TextureArray {
     mips: Vec<Vec<u8>>,
     alpha: Vec<AlphaKind>,
     index: HashMap<ResourceLocation, u32>,
+    /// LabPBR maps aligned with the layers; `None` when no texture has one.
+    pbr: Option<PbrMaps>,
 }
 
 impl TextureArray {
@@ -68,6 +71,8 @@ impl TextureArray {
     /// - The layer size is the largest frame size, rounded up to a power of two, at most
     ///   [`DEFAULT_MAX_TEXTURE_SIZE`]; see [`Self::build_capped`].
     /// - Mips are box-filtered in linear space with alpha-weighted colour.
+    /// - LabPBR maps (`<texture>_n.png`, `<texture>_s.png`) are loaded into two more arrays
+    ///   with the same layers, if any texture has one (see [`Self::has_pbr`]).
     pub fn build(stack: &AssetStack, textures: impl IntoIterator<Item = ResourceLocation>) -> Self {
         Self::build_capped(stack, textures, DEFAULT_MAX_TEXTURE_SIZE)
     }
@@ -86,11 +91,13 @@ impl TextureArray {
     ) -> Self {
         let unique: BTreeSet<ResourceLocation> = textures.into_iter().collect();
         let mut images = vec![Image::missing()];
+        let mut sources = vec![None];
         let mut index = HashMap::with_capacity(unique.len());
         for loc in unique {
             match load_first_frame(stack, &loc) {
-                Ok(img) => {
-                    index.insert(loc, images.len() as u32);
+                Ok((img, frame)) => {
+                    index.insert(loc.clone(), images.len() as u32);
+                    sources.push(Some((loc, frame)));
                     images.push(img);
                 }
                 Err(e) => {
@@ -99,7 +106,9 @@ impl TextureArray {
                 }
             }
         }
-        Self::from_images(images, index, clamp_texture_size_cap(max_size))
+        let mut array = Self::from_images(images, index, clamp_texture_size_cap(max_size));
+        array.pbr = PbrMaps::build(stack, &sources, array.size);
+        array
     }
 
     fn from_images(images: Vec<Image>, index: HashMap<ResourceLocation, u32>, cap: u32) -> Self {
@@ -120,11 +129,7 @@ impl TextureArray {
                     return i.resize_nearest(size);
                 }
                 downscaled += 1;
-                let mut i = i.resize_nearest(own);
-                while i.width > size {
-                    i = i.downsample();
-                }
-                i
+                i.fit(size, albedo_filter)
             })
             .collect();
         if downscaled > 0 {
@@ -142,7 +147,10 @@ impl TextureArray {
             if level[0].width == 1 {
                 break;
             }
-            level = level.iter().map(Image::downsample).collect();
+            level = level
+                .iter()
+                .map(|i| i.downsample_with(albedo_filter))
+                .collect();
         }
         Self {
             size,
@@ -151,7 +159,37 @@ impl TextureArray {
             mips,
             alpha,
             index,
+            pbr: None,
         }
+    }
+
+    /// Whether any texture has a LabPBR map (then [`Self::normal_mip_data`] and
+    /// [`Self::specular_mip_data`] are available).
+    pub fn has_pbr(&self) -> bool {
+        self.pbr.is_some()
+    }
+
+    /// LabPBR `_n` texels (linear RGBA8: normal X/Y, AO, height) of mip `level`, laid out
+    /// like [`Self::mip_data`]; layers without a map hold [`crate::DEFAULT_NORMAL`].
+    pub fn normal_mip_data(&self, level: u32) -> Option<&[u8]> {
+        self.pbr
+            .as_ref()
+            .map(|p| p.normal[level as usize].as_slice())
+    }
+
+    /// LabPBR `_s` texels (linear RGBA8: smoothness, F0/metal, porosity/SSS, emission) of mip
+    /// `level`; layers without a map hold [`crate::DEFAULT_SPECULAR`].
+    pub fn specular_mip_data(&self, level: u32) -> Option<&[u8]> {
+        self.pbr
+            .as_ref()
+            .map(|p| p.specular[level as usize].as_slice())
+    }
+
+    /// Layers that have a `_n` map and a `_s` map.
+    pub fn pbr_layer_counts(&self) -> (u32, u32) {
+        self.pbr
+            .as_ref()
+            .map_or((0, 0), |p| (p.normal_layers, p.specular_layers))
     }
 
     /// Layer size the largest texture would need without the cap (a power of two).
@@ -164,9 +202,16 @@ impl TextureArray {
         self.downscaled
     }
 
-    /// Bytes of all mip levels.
+    /// Bytes of all mip levels, including the PBR maps.
     pub fn bytes(&self) -> u64 {
-        self.mips.iter().map(|m| m.len() as u64).sum()
+        let maps = self.pbr.as_ref().map_or(0, |p| {
+            p.normal
+                .iter()
+                .chain(&p.specular)
+                .map(|m| m.len() as u64)
+                .sum()
+        });
+        self.mips.iter().map(|m| m.len() as u64).sum::<u64>() + maps
     }
 
     /// Edge length of mip level 0 in pixels (a power of two).
@@ -216,10 +261,34 @@ pub fn referenced_textures<'a>(
 
 /// An RGBA8 image.
 #[derive(Debug, Clone, PartialEq)]
-struct Image {
-    width: u32,
-    height: u32,
-    rgba: Vec<u8>,
+pub(crate) struct Image {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+}
+
+/// A 2×2 mip filter: four texels (top-left, top-right, bottom-left, bottom-right) → one.
+pub(crate) type MipFilter = fn(&[[u8; 4]; 4]) -> [u8; 4];
+
+/// Albedo filter: box filter in linear light, colours weighted by alpha (so transparent
+/// pixels don't darken edges), alpha averaged.
+fn albedo_filter(t: &[[u8; 4]; 4]) -> [u8; 4] {
+    let lut = srgb_to_linear_lut();
+    let mut sum = [0.0f32; 3];
+    let mut alpha = 0.0f32;
+    for p in t {
+        let a = f32::from(p[3]) / 255.0;
+        for c in 0..3 {
+            sum[c] += lut[usize::from(p[c])] * a;
+        }
+        alpha += a;
+    }
+    let mut out = [0u8; 4];
+    for c in 0..3 {
+        out[c] = linear_to_srgb(if alpha > 0.0 { sum[c] / alpha } else { 0.0 });
+    }
+    out[3] = (alpha / 4.0 * 255.0).round() as u8;
+    out
 }
 
 impl Image {
@@ -255,8 +324,31 @@ impl Image {
         kind
     }
 
+    /// An image of one colour.
+    pub(crate) fn solid(size: u32, texel: [u8; 4]) -> Self {
+        Self {
+            width: size,
+            height: size,
+            rgba: texel.repeat((size * size) as usize),
+        }
+    }
+
+    /// Scales to a `size`×`size` layer: up nearest-neighbour, or (if bigger) nearest to a
+    /// power-of-two square and then halved with `filter` until it fits.
+    pub(crate) fn fit(self, size: u32, filter: MipFilter) -> Self {
+        let own = self.width.max(self.height).next_power_of_two();
+        if own <= size {
+            return self.resize_nearest(size);
+        }
+        let mut i = self.resize_nearest(own);
+        while i.width > size {
+            i = i.downsample_with(filter);
+        }
+        i
+    }
+
     /// Nearest-neighbour scale to `size`×`size`.
-    fn resize_nearest(self, size: u32) -> Self {
+    pub(crate) fn resize_nearest(self, size: u32) -> Self {
         if self.width == size && self.height == size {
             return self;
         }
@@ -276,29 +368,24 @@ impl Image {
         }
     }
 
-    /// Halves a square power-of-two image: 2×2 box filter in linear light, colours weighted
-    /// by alpha (so transparent pixels don't darken edges), alpha averaged.
-    fn downsample(&self) -> Self {
+    /// Halves a square power-of-two image with a 2×2 `filter`.
+    pub(crate) fn downsample_with(&self, filter: MipFilter) -> Self {
         let half = self.width / 2;
-        let lut = srgb_to_linear_lut();
         let mut rgba = Vec::with_capacity((half * half * 4) as usize);
+        let texel = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * self.width + x) * 4) as usize;
+            self.rgba[i..i + 4].try_into().expect("4 bytes")
+        };
         for y in 0..half {
             for x in 0..half {
-                let mut sum = [0.0f32; 3];
-                let mut alpha = 0.0f32;
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let i = (((2 * y + dy) * self.width + 2 * x + dx) * 4) as usize;
-                    let a = f32::from(self.rgba[i + 3]) / 255.0;
-                    for c in 0..3 {
-                        sum[c] += lut[usize::from(self.rgba[i + c])] * a;
-                    }
-                    alpha += a;
-                }
-                for s in sum {
-                    let linear = if alpha > 0.0 { s / alpha } else { 0.0 };
-                    rgba.push(linear_to_srgb(linear));
-                }
-                rgba.push((alpha / 4.0 * 255.0).round() as u8);
+                let (x2, y2) = (2 * x, 2 * y);
+                let quad = [
+                    texel(x2, y2),
+                    texel(x2 + 1, y2),
+                    texel(x2, y2 + 1),
+                    texel(x2 + 1, y2 + 1),
+                ];
+                rgba.extend_from_slice(&filter(&quad));
             }
         }
         Self {
@@ -333,68 +420,136 @@ fn linear_to_srgb(l: f32) -> u8 {
     (c * 255.0).round() as u8
 }
 
-/// Decodes a texture and cuts out its first animation frame if it has a `.mcmeta`.
-fn load_first_frame(stack: &AssetStack, loc: &ResourceLocation) -> Result<Image, AssetError> {
+/// Where the first animation frame sits in a texture image.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Frame {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) w: u32,
+    pub(crate) h: u32,
+    /// Width of the whole image the rectangle refers to.
+    pub(crate) image_w: u32,
+}
+
+impl Frame {
+    /// The same frame in an image `image_w` pixels wide (a map with another resolution).
+    pub(crate) fn scaled_to(&self, image_w: u32) -> Self {
+        let s = |v: u32| (u64::from(v) * u64::from(image_w) / u64::from(self.image_w)) as u32;
+        Self {
+            x: s(self.x),
+            y: s(self.y),
+            w: s(self.w),
+            h: s(self.h),
+            image_w,
+        }
+    }
+
+    /// Cuts the frame out of `img`; `None` if it lies outside.
+    pub(crate) fn cut(&self, img: Image) -> Option<Image> {
+        if self.w == 0 || self.h == 0 || self.x + self.w > img.width || self.y + self.h > img.height
+        {
+            return None;
+        }
+        if (self.w, self.h) == (img.width, img.height) {
+            return Some(img);
+        }
+        let mut rgba = Vec::with_capacity((self.w * self.h * 4) as usize);
+        for y in self.y..self.y + self.h {
+            let start = ((y * img.width + self.x) * 4) as usize;
+            rgba.extend_from_slice(&img.rgba[start..start + (self.w * 4) as usize]);
+        }
+        Some(Image {
+            width: self.w,
+            height: self.h,
+            rgba,
+        })
+    }
+}
+
+/// Decodes `assets/<ns>/textures/<path>.png`.
+pub(crate) fn read_png(stack: &AssetStack, loc: &ResourceLocation) -> Result<Image, AssetError> {
     let png = stack.read_asset(loc, "textures", "png")?;
     let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
         .map_err(|e| AssetError::Image(loc.to_string(), e))?
         .into_rgba8();
     let (width, height) = decoded.dimensions();
-    let img = Image {
+    Ok(Image {
         width,
         height,
         rgba: decoded.into_raw(),
-    };
+    })
+}
 
+/// The first animation frame of a `width`×`height` texture, from its `.png.mcmeta`; `None`
+/// if it has no `.mcmeta` or no `animation`. An error if the frame lies outside the image.
+pub(crate) fn read_frame(
+    stack: &AssetStack,
+    loc: &ResourceLocation,
+    width: u32,
+    height: u32,
+) -> Result<Option<Frame>, AssetError> {
     let meta_path = format!("{}.mcmeta", loc.asset_path("textures", "png"));
-    let animation = if stack.contains(&meta_path) {
-        let bytes = stack.read(&meta_path)?;
-        let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-        let meta: TextureMeta =
-            serde_json::from_slice(bytes).map_err(|e| AssetError::Json(meta_path.into(), e))?;
-        meta.animation
-    } else {
-        None
+    if !stack.contains(&meta_path) {
+        return Ok(None);
+    }
+    let bytes = stack.read(&meta_path)?;
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let meta: TextureMeta =
+        serde_json::from_slice(bytes).map_err(|e| AssetError::Json(meta_path.into(), e))?;
+    let Some(anim) = meta.animation else {
+        return Ok(None);
     };
-    match animation {
-        Some(anim) => first_frame(img, &anim).ok_or_else(|| AssetError::InvalidAsset {
+    first_frame(width, height, &anim)
+        .map(Some)
+        .ok_or_else(|| AssetError::InvalidAsset {
             name: loc.to_string(),
             reason: "animation frame outside the image".into(),
-        }),
-        None => Ok(img),
+        })
+}
+
+/// Decodes a texture and cuts out its first animation frame if it has a `.mcmeta`; also
+/// returns that frame's rectangle (for the PBR maps).
+fn load_first_frame(
+    stack: &AssetStack,
+    loc: &ResourceLocation,
+) -> Result<(Image, Option<Frame>), AssetError> {
+    let img = read_png(stack, loc)?;
+    match read_frame(stack, loc, img.width, img.height)? {
+        Some(frame) => {
+            let cut = frame.cut(img).ok_or_else(|| AssetError::InvalidAsset {
+                name: loc.to_string(),
+                reason: "animation frame outside the image".into(),
+            })?;
+            Ok((cut, Some(frame)))
+        }
+        None => Ok((img, None)),
     }
 }
 
-/// Cuts frame `frames[0]` (or 0). Frames run left to right, then top to bottom; the frame size
+/// Frame `frames[0]` (or 0). Frames run left to right, then top to bottom; the frame size
 /// defaults to a square of the image's smaller side.
-fn first_frame(img: Image, anim: &Animation) -> Option<Image> {
-    let side = img.width.min(img.height);
+fn first_frame(width: u32, height: u32, anim: &Animation) -> Option<Frame> {
+    let side = width.min(height);
     let fw = anim.width.unwrap_or(side);
     let fh = anim.height.unwrap_or(side);
-    if fw == 0 || fh == 0 || fw > img.width || fh > img.height {
+    if fw == 0 || fh == 0 || fw > width || fh > height {
         return None;
     }
     let index = match anim.frames.first() {
         Some(FrameRef::Index(i)) | Some(FrameRef::Timed { index: i }) => *i,
         None => 0,
     };
-    let cols = img.width / fw;
-    let (fx, fy) = ((index % cols) * fw, (index / cols) * fh);
-    if fy + fh > img.height {
+    let cols = width / fw;
+    let (x, y) = ((index % cols) * fw, (index / cols) * fh);
+    if y + fh > height {
         return None;
     }
-    if (fw, fh) == (img.width, img.height) {
-        return Some(img);
-    }
-    let mut rgba = Vec::with_capacity((fw * fh * 4) as usize);
-    for y in fy..fy + fh {
-        let start = ((y * img.width + fx) * 4) as usize;
-        rgba.extend_from_slice(&img.rgba[start..start + (fw * 4) as usize]);
-    }
-    Some(Image {
-        width: fw,
-        height: fh,
-        rgba,
+    Some(Frame {
+        x,
+        y,
+        w: fw,
+        h: fh,
+        image_w: width,
     })
 }
 
@@ -718,5 +873,121 @@ mod tests {
         assert_eq!(texture_array_bytes(1250, 128) / (1 << 20), 104);
         assert_eq!(texture_array_bytes(1, 1), 4);
         assert_eq!(texture_array_bytes(1, 2), 20);
+    }
+
+    #[test]
+    fn pbr_maps_follow_their_albedo_layers() {
+        let pack = Pack::new("pbr");
+        pack.png("block/plain", 16, 16, |_, _| [200, 200, 200, 255]);
+        pack.png("block/shiny", 16, 16, |_, _| [255, 215, 0, 255]);
+        // Normal map at twice the albedo resolution: tilted right everywhere.
+        pack.png("block/shiny_n", 32, 32, |_, _| [200, 128, 180, 255]);
+        pack.png("block/shiny_s", 16, 16, |x, _| {
+            if x < 8 {
+                [255, 231, 0, 255]
+            } else {
+                [0, 10, 0, 100]
+            }
+        });
+        // Specular map only.
+        pack.png("block/glow", 16, 16, |_, _| [255, 255, 255, 255]);
+        pack.png("block/glow_s", 16, 16, |_, _| [0, 0, 0, 254]);
+        let stack = pack.stack();
+        let a = TextureArray::build(
+            &stack,
+            ["block/plain", "block/shiny", "block/glow"].map(loc),
+        );
+        assert!(a.has_pbr());
+        assert_eq!(a.pbr_layer_counts(), (1, 2));
+        assert_eq!(a.size(), 16); // maps never raise the layer size
+        let px = |data: &[u8], level: u32, layer: u32, x: u32, y: u32| -> [u8; 4] {
+            let s = a.size() >> level;
+            let i = ((layer * s * s + y * s + x) * 4) as usize;
+            data[i..i + 4].try_into().unwrap()
+        };
+        let (plain, shiny, glow) = (
+            a.layer(&loc("block/plain")),
+            a.layer(&loc("block/shiny")),
+            a.layer(&loc("block/glow")),
+        );
+        let n0 = a.normal_mip_data(0).unwrap();
+        let s0 = a.specular_mip_data(0).unwrap();
+        assert_eq!(n0.len(), a.mip_data(0).len());
+        // Missing maps (and the missing-texture layer) get the defaults.
+        for layer in [MISSING_LAYER, plain, glow] {
+            assert_eq!(px(n0, 0, layer, 3, 3), crate::DEFAULT_NORMAL);
+        }
+        assert_eq!(px(s0, 0, plain, 3, 3), crate::DEFAULT_SPECULAR);
+        // The 32 px normal map is halved with the normal filter to the 16 px layer.
+        assert_eq!(px(n0, 0, shiny, 5, 5), [200, 128, 180, 255]);
+        assert_eq!(px(s0, 0, shiny, 2, 0), [255, 231, 0, 255]);
+        assert_eq!(px(s0, 0, shiny, 12, 0), [0, 10, 0, 100]);
+        assert_eq!(px(s0, 0, glow, 0, 0), [0, 0, 0, 254]);
+        // Last mip: the specular filter keeps metal codes valid (2 gold of 4 texels).
+        let last = a.mip_level_count() - 1;
+        let s_last = a.specular_mip_data(last).unwrap();
+        assert_eq!(px(s_last, last, shiny, 0, 0)[1], 231);
+        assert_eq!(
+            a.bytes(),
+            3 * texture_array_bytes(a.layer_count(), a.size())
+        );
+    }
+
+    #[test]
+    fn pbr_maps_use_the_albedo_animation_frame() {
+        let pack = Pack::new("pbranim");
+        // Two 16×16 frames stacked vertically; frames: [1] picks the bottom one.
+        pack.png("block/anim", 16, 32, |_, y| {
+            if y < 16 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        });
+        pack.file(
+            "block/anim",
+            "png.mcmeta",
+            r#"{"animation": {"frames": [1]}}"#,
+        );
+        // The normal map has no .mcmeta: cut at the albedo's frame (scaled to 32×64).
+        pack.png("block/anim_n", 32, 64, |_, y| {
+            if y < 32 {
+                [0, 128, 255, 255]
+            } else {
+                [255, 128, 255, 255]
+            }
+        });
+        // The specular map has its own .mcmeta (frame 0).
+        pack.png("block/anim_s", 16, 32, |_, y| {
+            if y < 16 {
+                [10, 0, 0, 255]
+            } else {
+                [20, 0, 0, 255]
+            }
+        });
+        pack.file("block/anim_s", "png.mcmeta", r#"{"animation": {}}"#);
+        let stack = pack.stack();
+        let a = TextureArray::build(&stack, [loc("block/anim")]);
+        let layer = a.layer(&loc("block/anim"));
+        let at = |data: &[u8]| -> [u8; 4] {
+            let i = (layer * 16 * 16 * 4) as usize;
+            data[i..i + 4].try_into().unwrap()
+        };
+        assert_eq!(at(a.mip_data(0)), [0, 0, 255, 255]);
+        assert_eq!(at(a.normal_mip_data(0).unwrap()), [255, 128, 255, 255]);
+        assert_eq!(at(a.specular_mip_data(0).unwrap()), [10, 0, 0, 255]);
+    }
+
+    #[test]
+    fn no_maps_means_no_pbr_arrays() {
+        let pack = Pack::new("nopbr");
+        pack.png("block/plain", 16, 16, |_, _| [1, 2, 3, 255]);
+        // A broken map is ignored, not fatal.
+        pack.file("block/plain_n", "png", "not a png");
+        let a = TextureArray::build(&pack.stack(), [loc("block/plain")]);
+        assert!(!a.has_pbr());
+        assert_eq!(a.normal_mip_data(0), None);
+        assert_eq!(a.pbr_layer_counts(), (0, 0));
+        assert_eq!(a.bytes(), texture_array_bytes(2, 16));
     }
 }
