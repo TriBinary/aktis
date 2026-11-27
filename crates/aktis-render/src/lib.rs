@@ -6,6 +6,8 @@
 //! - Mesh world data on the CPU ([`mesh`]), upload it to the GPU and read rendered images back.
 
 pub mod mesh;
+pub mod preview;
+pub mod readback;
 
 use aktis_scene::Scene;
 
@@ -36,6 +38,31 @@ pub enum RenderError {
     /// The feature is part of the roadmap but not implemented yet.
     #[error("not implemented yet: {0}")]
     NotImplemented(&'static str),
+    /// The device can't hold the data (e.g. too many texture array layers).
+    #[error("GPU limit exceeded: {what} needs {needed}, the device allows {available}")]
+    DeviceLimit {
+        /// What hit the limit.
+        what: &'static str,
+        /// Amount required.
+        needed: u64,
+        /// Device limit.
+        available: u64,
+    },
+    /// A GPU operation failed (mapping, polling).
+    #[error("GPU error: {0}")]
+    Gpu(String),
+}
+
+/// An engine's current output image, ready to show in the UI.
+#[derive(Debug, Clone)]
+pub struct EngineOutput {
+    /// View of the output colour texture.
+    pub view: wgpu::TextureView,
+    /// Size in pixels.
+    pub size: (u32, u32),
+    /// Changes whenever the texture is recreated (e.g. on resize), so the UI knows to
+    /// re-register it.
+    pub generation: u64,
 }
 
 /// A rendering backend. Aktis has two: the path tracer and the shader-pack engine.
@@ -43,6 +70,12 @@ pub trait RenderEngine {
     /// Human-readable engine name shown in the UI.
     fn name(&self) -> &'static str;
 
-    /// Renders one frame (or one progressive sample pass) for `input`.
+    /// Renders one frame (or one progressive sample pass) for `input`. The output texture
+    /// is (re)created at `input.resolution` when the size changes.
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError>;
+
+    /// The latest output image, if the engine has rendered one.
+    fn output(&self) -> Option<EngineOutput> {
+        None
+    }
 }

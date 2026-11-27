@@ -1,8 +1,10 @@
-//! CPU meshing: turns a [`BlockGrid`] plus [`MeshAssets`] into per-section vertex and index
-//! data, split into opaque, cutout and translucent passes.
+//! CPU meshing: turns a [`BlockGrid`] plus [`MeshAssets`] into per-section vertex data, split
+//! into opaque, cutout and translucent passes.
 //!
-//! Positions are relative to the mesh origin (the selection's minimum corner) so they stay
-//! small enough for `f32` precision anywhere in the world.
+//! Vertices are 16 bytes. Positions are fixed-point and relative to their section, so they
+//! are exact enough anywhere in the world; the renderer adds each section's offset from the
+//! mesh origin. Every quad is 4 consecutive vertices drawn as two triangles `0-1-2, 0-2-3`, so
+//! no index data is stored (see [`quad_indices`]).
 
 mod assets;
 mod tint;
@@ -15,47 +17,116 @@ use rayon::prelude::*;
 pub use assets::MeshAssets;
 pub use tint::{FOLIAGE, GRASS, WATER, tint_color};
 
-/// One mesh vertex (32 bytes), laid out for a wgpu vertex buffer.
+/// Scale of [`Vertex::position`]: units per block.
+pub const POSITION_SCALE: f32 = 1024.0;
+/// Bias of [`Vertex::position`] in blocks, so slightly negative positions (oversized model
+/// elements) still fit: `stored = (local + BIAS) × SCALE`, covering −16..48 blocks.
+pub const POSITION_BIAS: f32 = 16.0;
+
+/// One mesh vertex (16 bytes), laid out for a wgpu vertex buffer.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
-    /// Position relative to [`WorldMesh::origin`], in blocks.
-    pub position: [f32; 3],
-    /// Texture coordinates within the layer (0..1).
-    pub uv: [f32; 2],
+    /// Position within the section: `(local + POSITION_BIAS) × POSITION_SCALE`
+    /// (wgpu `Uint16x4` together with `layer`).
+    pub position: [u16; 3],
     /// Texture array layer.
-    pub layer: u32,
-    /// Shading normal ×127 (xyz); `w` = 1 if the face is shaded, 0 if not.
-    pub normal: [i8; 4],
-    /// Tint colour (rgb, 255 = untinted); `a` = emitted light ×17 (0–255).
+    pub layer: u16,
+    /// Texture coordinates within the layer, 0..1 as 0..65535 (`Unorm16x2`).
+    pub uv: [u16; 2],
+    /// `rgb`: tint (255 = untinted). `a`: bits 0–2 face direction (`Direction as u8`),
+    /// bit 3 shaded, bits 4–7 emitted light (0–15) (`Uint8x4`).
     pub color: [u8; 4],
 }
 
-/// Vertices and triangle indices for one pass.
+impl Vertex {
+    /// Builds a vertex; `local` is the position relative to the section's minimum corner.
+    pub fn new(
+        local: Vec3,
+        uv: glam::Vec2,
+        layer: u16,
+        tint: [u8; 3],
+        direction: Direction,
+        shaded: bool,
+        emission: u8,
+    ) -> Self {
+        let p = ((local + POSITION_BIAS) * POSITION_SCALE)
+            .round()
+            .clamp(Vec3::ZERO, Vec3::splat(65535.0));
+        let t = (uv.clamp(glam::Vec2::ZERO, glam::Vec2::ONE) * 65535.0).round();
+        let flags = direction as u8 | (u8::from(shaded) << 3) | (emission.min(15) << 4);
+        Self {
+            position: [p.x as u16, p.y as u16, p.z as u16],
+            layer,
+            uv: [t.x as u16, t.y as u16],
+            color: [tint[0], tint[1], tint[2], flags],
+        }
+    }
+
+    /// Position relative to the section's minimum corner, in blocks.
+    pub fn local_position(&self) -> Vec3 {
+        Vec3::new(
+            f32::from(self.position[0]),
+            f32::from(self.position[1]),
+            f32::from(self.position[2]),
+        ) / POSITION_SCALE
+            - POSITION_BIAS
+    }
+
+    /// Texture coordinates (0..1).
+    pub fn uv(&self) -> glam::Vec2 {
+        glam::Vec2::new(f32::from(self.uv[0]), f32::from(self.uv[1])) / 65535.0
+    }
+
+    /// Face direction used for shading.
+    pub fn direction(&self) -> Direction {
+        Direction::ALL[usize::from(self.color[3] & 7).min(5)]
+    }
+
+    /// Whether directional shading applies.
+    pub fn shaded(&self) -> bool {
+        self.color[3] & 8 != 0
+    }
+
+    /// Emitted light level (0–15).
+    pub fn emission(&self) -> u8 {
+        self.color[3] >> 4
+    }
+
+    /// Tint colour.
+    pub fn tint(&self) -> [u8; 3] {
+        [self.color[0], self.color[1], self.color[2]]
+    }
+}
+
+/// Index pattern for `quads` quads: `4k + [0, 1, 2, 0, 2, 3]`. One shared buffer serves every
+/// section (draw with `base_vertex` = the section's first vertex).
+pub fn quad_indices(quads: u32) -> Vec<u32> {
+    (0..quads)
+        .flat_map(|k| [0, 1, 2, 0, 2, 3].map(|i| 4 * k + i))
+        .collect()
+}
+
+/// Vertices of one pass (four per quad).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeshData {
-    /// Vertices, four per quad.
+    /// Four vertices per quad, counter-clockwise front faces.
     pub vertices: Vec<Vertex>,
-    /// Triangle list, six indices per quad, counter-clockwise front faces.
-    pub indices: Vec<u32>,
 }
 
 impl MeshData {
     /// Whether there is nothing to draw.
     pub fn is_empty(&self) -> bool {
-        self.indices.is_empty()
+        self.vertices.is_empty()
     }
 
     /// Number of quads.
     pub fn quad_count(&self) -> usize {
-        self.indices.len() / 6
+        self.vertices.len() / 4
     }
 
     fn push_quad(&mut self, corners: [Vertex; 4]) {
-        let base = self.vertices.len() as u32;
         self.vertices.extend_from_slice(&corners);
-        self.indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 }
 
@@ -93,7 +164,8 @@ pub struct MeshStats {
 /// Meshes of a whole grid.
 #[derive(Debug, Clone, Default)]
 pub struct WorldMesh {
-    /// World block position that vertex position (0, 0, 0) corresponds to.
+    /// World block position that offsets are measured from (the selection's minimum corner).
+    /// A section's vertices are at `key × 16 − origin + local_position()`.
     pub origin: IVec3,
     /// Non-empty section meshes, sorted by key.
     pub sections: Vec<SectionMesh>,
@@ -113,7 +185,7 @@ pub fn mesh_world(grid: &BlockGrid, assets: &MeshAssets) -> WorldMesh {
 
     let results: Vec<(SectionMesh, usize)> = keys
         .par_iter()
-        .map(|&key| mesh_section(grid, assets, key, origin))
+        .map(|&key| mesh_section(grid, assets, key))
         .collect();
 
     let mut stats = MeshStats::default();
@@ -140,12 +212,7 @@ pub fn mesh_world(grid: &BlockGrid, assets: &MeshAssets) -> WorldMesh {
     }
 }
 
-fn mesh_section(
-    grid: &BlockGrid,
-    assets: &MeshAssets,
-    key: IVec3,
-    origin: IVec3,
-) -> (SectionMesh, usize) {
+fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMesh, usize) {
     let mut mesh = SectionMesh {
         key,
         ..SectionMesh::default()
@@ -173,7 +240,7 @@ fn mesh_section(
                 if entry.parts.is_empty() {
                     continue;
                 }
-                let offset = (pos - origin).as_vec3();
+                let local = (pos - base).as_vec3();
                 for part in &entry.parts {
                     for q in &part.pick(pos.to_array()).quads {
                         if let Some(d) = q.cull_face {
@@ -194,7 +261,7 @@ fn mesh_section(
                             AlphaKind::Cutout => &mut mesh.cutout,
                             AlphaKind::Translucent => &mut mesh.translucent,
                         };
-                        target.push_quad(quad_vertices(q, offset, layer, entry.tint));
+                        target.push_quad(quad_vertices(q, local, layer, entry.tint));
                     }
                 }
             }
@@ -205,25 +272,27 @@ fn mesh_section(
 
 fn quad_vertices(
     q: &aktis_assets::BakedQuad,
-    offset: Vec3,
+    local: Vec3,
     layer: u32,
     tint: [u8; 3],
 ) -> [Vertex; 4] {
-    let shade_normal = q.shade.map_or(q.normal, Direction::normal);
-    let n = (shade_normal * 127.0).round();
-    let normal = [n.x as i8, n.y as i8, n.z as i8, i8::from(q.shade.is_some())];
+    let direction = q.shade.unwrap_or_else(|| Direction::nearest(q.normal));
     let rgb = if q.tint_index.is_some() {
         tint
     } else {
         [255; 3]
     };
-    let color = [rgb[0], rgb[1], rgb[2], q.light_emission.min(15) * 17];
-    std::array::from_fn(|i| Vertex {
-        position: (offset + q.positions[i]).to_array(),
-        uv: q.uvs[i].to_array(),
-        layer,
-        normal,
-        color,
+    let layer = u16::try_from(layer).unwrap_or(u16::MAX);
+    std::array::from_fn(|i| {
+        Vertex::new(
+            local + q.positions[i],
+            q.uvs[i],
+            layer,
+            rgb,
+            direction,
+            q.shade.is_some(),
+            q.light_emission,
+        )
     })
 }
 

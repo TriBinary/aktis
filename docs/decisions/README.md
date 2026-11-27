@@ -12,3 +12,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0003](0003-two-render-engines.md) | Two engines: path tracer and shader-pack engine | Accepted |
 | [0004](0004-shader-pack-translation.md) | Shader packs via GLSL → SPIR-V → naga | Accepted |
 | [0005](0005-docs-and-review-workflow.md) | Docs-with-every-change and review-before-commit workflow | Accepted |
+| [0006](0006-preview-rasterizer-in-render-core.md) | Preview rasterizer and compact meshes live in aktis-render | Accepted |

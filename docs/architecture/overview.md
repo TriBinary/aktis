@@ -49,6 +49,7 @@ other layer needs to change; that's why scene values are plain data.
 |---|---|
 | Use wgpu only; no direct Metal/D3D/Vulkan calls | One codebase for both platforms |
 | Check `adapter.features()` / `limits()` before using optional features, and provide a fallback | Metal and DX12 differ (e.g. binding limits, hardware ray queries) |
+| Direct draws use `base_vertex` and a non-zero first instance (preview, ADR 0006) | Supported on Metal, DX12 and Vulkan |
 | No hardware ray-tracing requirement | Voxel traversal works on every GPU; hardware RT may be an optional speed-up later |
 | Keep shader-pack translation backend-neutral (GLSL → SPIR-V → naga) | Same pipeline on Metal and DX12 |
 | Paths via `std::path` + `directories`; never hard-code `/` or `\` | Windows and macOS file layouts differ |

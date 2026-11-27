@@ -159,15 +159,16 @@ fn single_cube_has_six_faces() {
     assert_eq!(m.stats.quads, 6);
     assert_eq!(m.stats.culled, 0);
     assert_eq!(m.sections.len(), 1);
-    // Positions are relative to the selection origin (-16, -16, -16).
+    // Positions are section-local: block (1, 2, 3) spans 1..2, 2..3, 3..4.
     let s = &m.sections[0];
-    let max = s
-        .opaque
-        .vertices
-        .iter()
-        .fold(Vec3::splat(f32::MIN), |a, v| a.max(Vec3::from(v.position)));
-    assert_eq!(max, Vec3::new(18.0, 19.0, 20.0));
-    assert_eq!(s.opaque.indices.len(), 36);
+    assert_eq!(s.key, IVec3::ZERO);
+    assert_eq!(m.origin, IVec3::splat(-16));
+    let (lo, hi) = s.opaque.vertices.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(lo, hi), v| (lo.min(v.local_position()), hi.max(v.local_position())),
+    );
+    assert_eq!(lo, Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(hi, Vec3::new(2.0, 3.0, 4.0));
     assert_eq!(s.opaque.vertices.len(), 24);
 }
 
@@ -255,20 +256,27 @@ fn tint_shading_and_emission_reach_vertices() {
         ],
     );
     let verts: Vec<&Vertex> = m.sections[0].opaque.vertices.iter().collect();
-    let top: Vec<_> = verts.iter().filter(|v| v.normal[1] == 127).collect();
-    assert!(top.iter().any(|v| v.color[..3] == GRASS));
-    let side = verts.iter().find(|v| v.normal[0] == -127).unwrap();
-    assert_eq!(side.color, [255, 255, 255, 0]);
-    assert_eq!(side.normal[3], 1);
+    let top: Vec<_> = verts
+        .iter()
+        .filter(|v| v.direction() == Direction::Up)
+        .collect();
+    assert!(top.iter().any(|v| v.tint() == GRASS));
+    let side = verts
+        .iter()
+        .find(|v| v.direction() == Direction::West)
+        .unwrap();
+    assert_eq!(side.tint(), [255, 255, 255]);
+    assert!(side.shaded());
+    assert_eq!(side.emission(), 0);
     // The torch's faces are unshaded and glow at level 14.
-    let torch = verts.iter().find(|v| v.color[3] > 0).unwrap();
-    assert_eq!(torch.color[3], 14 * 17);
-    assert_eq!(torch.normal[3], 0);
+    let torch = verts.iter().find(|v| v.emission() > 0).unwrap();
+    assert_eq!(torch.emission(), 14);
+    assert!(!torch.shaded());
     // Layers refer to the shared texture array.
     assert!(
         verts
             .iter()
-            .all(|v| v.layer < assets.textures().layer_count())
+            .all(|v| u32::from(v.layer) < assets.textures().layer_count())
     );
 }
 
@@ -301,6 +309,27 @@ fn unknown_blocks_are_invisible_and_reported() {
 }
 
 #[test]
-fn vertex_is_32_bytes() {
-    assert_eq!(std::mem::size_of::<Vertex>(), 32);
+fn vertex_is_16_bytes_and_round_trips() {
+    assert_eq!(std::mem::size_of::<Vertex>(), 16);
+    let v = Vertex::new(
+        Vec3::new(-0.75, 15.5, 17.0 + 1.0 / 16.0),
+        glam::Vec2::new(0.25, 1.0),
+        1234,
+        [1, 2, 3],
+        Direction::South,
+        true,
+        15,
+    );
+    let p = v.local_position() - Vec3::new(-0.75, 15.5, 17.0625);
+    assert!(p.abs().max_element() < 1e-3);
+    assert!((v.uv() - glam::Vec2::new(0.25, 1.0)).abs().max_element() < 1e-4);
+    assert_eq!(
+        (v.layer, v.tint(), v.direction(), v.shaded(), v.emission()),
+        (1234, [1, 2, 3], Direction::South, true, 15)
+    );
+}
+
+#[test]
+fn quad_index_pattern() {
+    assert_eq!(quad_indices(2), [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
 }

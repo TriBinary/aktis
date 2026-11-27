@@ -44,7 +44,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
       into a block grid for a selection with interned block states.
 - [x] 7. **CPU meshing** (render): per-section vertex/index data, culling against full opaque
       neighbours, opaque/cutout/translucent split.
-- [ ] 8. **GPU preview renderer** (render): `preview` module, WGSL pipeline, texture array,
+- [x] 8. **GPU preview renderer** (render): `preview` module, WGSL pipeline, texture array,
       depth, camera uniform, offscreen target; `RenderEngine` gains resize/output texture
       (ADR 0006).
 - [ ] 9. **Viewport + fly camera** (app): offscreen texture in the central panel;

@@ -15,7 +15,7 @@ used.
 | `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. |
 | `naga` | 30 | sp | Planned | Shader translation/validation (SPIR-V → backend). Same major version as wgpu. |
 | `bytemuck` | 1 | render, pt | Used | Safe casting of GPU buffer structs. |
-| `pollster` | 1 | — | Planned | Blocking on wgpu futures in tools/tests. |
+| `pollster` | 1 | render (tests) | Used | Blocking on wgpu futures in tests. |
 | `shaderc` | 0.10 | sp | Planned | GLSL → SPIR-V via glslang for shader packs. Builds from source: needs CMake, Python 3 and a C++ toolchain (see ADR 0004). |
 
 ## Data & formats

@@ -99,6 +99,7 @@ dependencies = [
  "glam",
  "image 0.25.10",
  "log",
+ "pollster",
  "rayon",
  "thiserror 2.0.21",
  "wgpu",

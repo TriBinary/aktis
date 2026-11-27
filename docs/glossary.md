@@ -25,6 +25,8 @@
 | **Chunk status** | Generation stage of a chunk; only `minecraft:full` chunks are complete. |
 | **Pass (opaque / cutout / translucent)** | Group of quads drawn the same way: no transparency, alpha-tested, or blended. |
 | **Face culling (meshing)** | Skipping a block face that a neighbouring block hides completely. |
+| **Preview** | Aktis' rasterized fly-through engine (`aktis_render::preview`), the default viewport in M1. |
+| **Reverse-Z** | Depth buffer trick: near = 1, far = 0, for better precision with float depth. |
 | **Mesh origin** | World block position that vertex position 0,0,0 stands for (the selection's min corner). |
 | **Block grid** | Aktis' loaded selection: sections of interned block-state ids (`aktis_world::BlockGrid`). |
 | **Selection** | Block-coordinate box chosen for rendering. |

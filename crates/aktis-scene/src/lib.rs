@@ -63,6 +63,34 @@ pub struct Fog {
     pub density: f32,
 }
 
+impl Camera {
+    /// Unit view direction. Minecraft convention: yaw 0 looks south (+Z), 90 west (−X),
+    /// 180 north, 270 east; pitch +90 looks straight down, −90 straight up.
+    pub fn forward(&self) -> Vec3 {
+        let (yaw, pitch) = (self.yaw.to_radians(), self.pitch.to_radians());
+        Vec3::new(
+            -yaw.sin() * pitch.cos(),
+            -pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        )
+    }
+
+    /// Unit vector to the camera's right, parallel to the ground.
+    pub fn right(&self) -> Vec3 {
+        let yaw = self.yaw.to_radians();
+        Vec3::new(-yaw.cos(), 0.0, -yaw.sin())
+    }
+}
+
+impl Sun {
+    /// Unit vector pointing towards the sun. Azimuth is measured clockwise from north
+    /// (0 = north/−Z, 90 = east/+X); altitude is the angle above the horizon.
+    pub fn direction(&self) -> Vec3 {
+        let (az, alt) = (self.azimuth.to_radians(), self.altitude.to_radians());
+        Vec3::new(az.sin() * alt.cos(), alt.sin(), -az.cos() * alt.cos())
+    }
+}
+
 impl Default for Camera {
     fn default() -> Self {
         Self {
@@ -128,6 +156,34 @@ mod tests {
         let scene = Scene::default();
         let text = scene.to_toml().unwrap();
         assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+    }
+
+    #[test]
+    fn camera_and_sun_directions() {
+        let close = |a: Vec3, b: Vec3| (a - b).abs().max_element() < 1e-5;
+        let mut cam = Camera {
+            pitch: 0.0,
+            ..Camera::default()
+        };
+        assert!(close(cam.forward(), Vec3::Z));
+        assert!(close(cam.right(), Vec3::NEG_X)); // facing south, right is west
+        cam.yaw = 90.0;
+        assert!(close(cam.forward(), Vec3::NEG_X));
+        assert!(close(cam.right(), Vec3::NEG_Z));
+        cam.pitch = 90.0;
+        assert!(close(cam.forward(), Vec3::NEG_Y));
+        // right × up = forward-ish check: right and forward are perpendicular.
+        cam.pitch = 30.0;
+        assert!(cam.forward().dot(cam.right()).abs() < 1e-5);
+
+        let sun = |azimuth, altitude| Sun {
+            azimuth,
+            altitude,
+            intensity: 1.0,
+        };
+        assert!(close(sun(0.0, 0.0).direction(), Vec3::NEG_Z));
+        assert!(close(sun(90.0, 0.0).direction(), Vec3::X));
+        assert!(close(sun(0.0, 90.0).direction(), Vec3::Y));
     }
 
     #[test]

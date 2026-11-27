@@ -33,6 +33,12 @@ uses [Semantic Versioning](https://semver.org/).
   (`aktis_render::mesh`).
 - `BlockStateDef::select` and `Selected` for position-independent weighted model lists;
   `BlockGrid::set`.
+- Rasterized preview engine (`PreviewRenderer`): uploads a meshed world and its texture array
+  and renders it with per-face shading, sun diffuse, alpha-tested and blended passes, reverse-Z
+  depth and a sky colour into an offscreen texture (ADR 0006).
+- `RenderEngine::output()` and `EngineOutput`; `RenderError::DeviceLimit` / `Gpu`; RGBA8
+  texture readback (`aktis_render::readback`).
+- `Camera::forward()`, `Camera::right()` and `Sun::direction()` with documented conventions.
 - egui application shell (`aktis`).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
@@ -40,6 +46,8 @@ uses [Semantic Versioning](https://semver.org/).
 ### Changed
 - `AssetStack::push` now opens the source and returns a `Result`.
 - `World::open` now reads `level.dat` and fails on a corrupt one.
+- Mesh vertices are now 16 bytes with section-local positions and no index data (half the
+  memory).
 
 ### Fixed
 - Model faces whose `texture` omits the `#` (vanilla `heavy_core`) now resolve as texture

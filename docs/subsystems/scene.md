@@ -14,6 +14,10 @@ defaults).
 
 - Every field is a plain value (number, vector, enum). No GPU handles, no references.
 - `#[serde(default)]` everywhere, so old scene files keep loading when fields are added.
+- **Conventions:** coordinates are Minecraft's (x east, y up, z south). Camera yaw/pitch follow
+  the game: yaw 0 looks south, 90 west, 180 north, 270 east; pitch +90 looks down, −90 up
+  (`Camera::forward()`, `Camera::right()`). Sun azimuth is clockwise from north (0 north,
+  90 east), altitude above the horizon (`Sun::direction()` points towards the sun).
 - **Animation-ready:** M7 will add a timeline that interpolates these values per frame. Keep
   new fields interpolatable (numbers/vectors/colours), or document how they should step.
 

@@ -8,21 +8,25 @@ reading images back.
 ## Status
 
 **In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError`, the `RenderEngine`
-trait and CPU meshing (`mesh` module). GPU upload and readback are `Planned`.
+trait (with `output()`), CPU meshing (`mesh`), the rasterized preview engine (`preview`) and
+RGBA8 readback (`readback`). The path-tracer voxel upload and PNG export are `Planned`.
 
 ## Design
 
 - **One device.** The app gets the wgpu device from eframe's render state and wraps it in
   `GpuContext`, so engines render into textures the egui viewport can show without copies.
-- **`RenderEngine` trait:** `name()` and `render(gpu, input)`. Progressive engines do one
-  sample pass per call. The trait will gain resize/reset/output-texture methods in M1–M2;
-  keep both engines in sync when it changes.
+- **`RenderEngine` trait:** `name()`, `render(gpu, input)` and `output()`. Progressive
+  engines do one sample pass per call. `render` (re)creates the output texture at
+  `input.resolution`; `output()` returns an `EngineOutput { view, size, generation }` (the
+  generation changes when the texture is recreated, so the UI re-registers it). Default
+  `output()` is `None` (the stub engines). A reset method for progressive engines comes in M2.
+  Three engines exist: Preview (here), Path Tracer and Shader Pack (stubs). See ADR 0006.
 - **World upload (planned):** two representations built from the same world + assets:
   - voxel grid (chunk → 16³ brick) + material table + texture arrays → path tracer
   - meshed geometry (per-section vertex buffers) → preview and shader-pack engine
-    (**CPU meshing: Working**, see below; GPU upload `Planned`)
-- **Readback (planned):** copy the output texture into a buffer, map it, encode PNG
-  (16-bit/EXR later).
+    (**Working** for the preview, see below)
+- **Readback:** `readback::read_rgba8(gpu, texture)` copies an RGBA8 texture into tightly
+  packed bytes (blocking). PNG encoding/export is `Planned` (M2; 16-bit/EXR later).
 
 ### CPU meshing (`mesh`)
 
@@ -33,12 +37,20 @@ mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → Sec
 ```
 
 - **Output:** `WorldMesh { origin, sections: Vec<SectionMesh>, stats }`. Each `SectionMesh`
-  has `opaque`, `cutout` and `translucent` `MeshData` (vertices + `u32` triangle indices, two
-  CCW triangles per quad). Vertex positions are relative to `origin` (the selection's min
-  corner) to keep `f32` precise far from 0,0.
-- **`Vertex` (32 bytes, `Pod`):** `position: [f32; 3]`, `uv: [f32; 2]`, `layer: u32` (texture
-  array layer), `normal: [i8; 4]` (shading normal ×127; `w` = 1 shaded / 0 unshaded),
-  `color: [u8; 4]` (tint rgb; `a` = emitted light ×17).
+  has `opaque`, `cutout` and `translucent` `MeshData` (four vertices per quad, CCW; no index
+  data: `quad_indices(n)` gives the shared pattern `4k + [0,1,2, 0,2,3]`). A vertex's world
+  position is `key × 16 − origin + local_position()`, relative to `origin` (the selection's
+  min corner) to keep `f32` precise far from 0,0.
+- **`Vertex` (16 bytes, `Pod`), ADR 0006:**
+
+  | Bytes | Field | wgpu format | Meaning |
+  |---|---|---|---|
+  | 0–5 | `position: [u16; 3]` | `Uint16x4` (with layer) | `(local + 16) × 1024`: section-local, −16..48 blocks, 1/1024 precision |
+  | 6–7 | `layer: u16` | ″ | Texture array layer |
+  | 8–11 | `uv: [u16; 2]` | `Unorm16x2` | 0..1 |
+  | 12–15 | `color: [u8; 4]` | `Uint8x4` | rgb = tint (sRGB); a = direction (bits 0–2) \| shaded (bit 3) \| light 0–15 (bits 4–7) |
+
+  Helpers: `Vertex::new`, `local_position`, `uv`, `direction`, `shaded`, `emission`, `tint`.
 - **Passes:** from the texture's `AlphaKind`; `force_translucent` textures are translucent.
 - **Culling:** a face with a `cullface` is skipped if the neighbour has a full (covers the
   whole 1×1 side) opaque face towards it, or if the neighbour is the same block state and both
@@ -55,22 +67,43 @@ mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → Sec
 
 | Radius | Chunks | Load | Assets | Mesh | Quads (opaque / cutout) | Vertex data |
 |---|---|---|---|---|---|---|
-| 4 | 81 | 13 ms | 13 ms | 12 ms | 570 k / 102 k | 82 MiB |
-| 8 | 289 | 38 ms | 10 ms | 37 ms | 1.88 M / 284 k | 264 MiB |
+| 4 | 81 | 13 ms | 13 ms | 12 ms | 570 k / 102 k | 41 MiB |
+| 8 | 289 | 38 ms | 10 ms | 37 ms | 1.88 M / 284 k | 132 MiB |
 
 At radius 8, 88 % of the quads are below y = 64 (cave walls): 990 k below 0, 908 k in 0..64,
 266 k above 64.
 
+### Preview engine (`preview`)
+
+`PreviewRenderer::new(gpu)`, `upload_world(gpu, &mesh, assets.textures())`, then
+`render(gpu, &FrameInput)` like any engine. Shader: `shaders/preview.wgsl`.
+
+| Piece | Detail |
+|---|---|
+| Output | `Rgba8UnormSrgb` (`RENDER_ATTACHMENT \| TEXTURE_BINDING \| COPY_SRC`), recreated on resize |
+| Depth | `Depth32Float`, reverse-Z, infinite far plane (near 0.05), compare `Greater`, clear 0 |
+| Camera | `Camera::forward()` (Minecraft yaw/pitch), view relative to the mesh origin; `glam::camera::rh` (`directx` projection = wgpu's 0..1 depth) |
+| Textures | One 2D array (`Rgba8UnormSrgb`, all mips), nearest mag/min, linear between mips, repeat. Upload fails with `DeviceLimit` if layers/size exceed the device limits. |
+| Geometry | Per pass, sections packed into vertex buffers of ≤ 128 MiB (and ≤ `max_buffer_size`); one shared `u32` quad index buffer; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section). |
+| Passes | Opaque (no blend) → cutout (`discard` if alpha < 0.5) → translucent (alpha blend, no depth write). Back faces culled (CCW front). |
+| Lighting | Shaded faces: per-face brightness (up 1.0, down 0.5, N/S 0.8, W/E 0.6) × (0.6 + 0.4 × sun diffuse × intensity). Unshaded faces: 1.0. Emission raises the factor to at least light/15. Tint converted sRGB → linear. No shadows, AO or fog. |
+| Sky | Clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity` |
+
+Radius 8 of the 26.3 test world: 2.16 M quads in 3 363 draws, 132 MiB on the GPU, upload
+22 ms, ~3 ms per 1280×720 frame (M5 Max, Metal, release).
+
 ## Open questions
 
-- Vertex memory: radius 8 is 264 MiB, mostly cave surfaces no one sees from above. Options:
-  default the selection's bottom to a higher Y, a compact vertex format (~16 bytes, positions
-  relative to the section), or cave culling. (Default: decide before Task 8.)
+- Vertex memory: the 16-byte format halved it (radius 8 = 132 MiB), but most quads are still
+  cave walls. Raising the selection's default bottom Y is the next lever. (Default: decide in
+  Task 10.)
+- The default `Camera` pitch is −20, which in the Minecraft convention looks 20° *up*. Was
+  "looking down" intended? (Default: the app sets the camera when a world loads, so leave it.)
 - Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
   order. (Default: accept for M1.)
 
-- Texture array size: 26.3 needs ~1 250 layers but wgpu's default limit is 256. The device
-  (created by eframe) must request the adapter's `max_texture_array_layers` (2 048 on Metal and
-  DX12). (Default: set it in the app's wgpu setup in Task 8/9; error if still too small.)
+- Texture array size: 26.3 needs ~1 250 layers but wgpu's default limit is 256. The preview
+  reports `DeviceLimit` if the device is too small; the app's eframe wgpu setup must request
+  the adapter's `max_texture_array_layers` (2 048 on Metal and DX12). (Default: Task 9.)
 - Output colour pipeline: linear HDR internally with tonemapping at the end? (Default: yes;
   `Rgba16Float` accumulation, ACES/AgX tonemap options.)
