@@ -902,3 +902,112 @@ fn map_views_show_labpbr_texels_exactly() {
     let s = view_pixels(&gpu, &mesh, &assets, &scene, PtView::SpecularMap, size);
     assert_eq!(pixel(&s, 64, 32, 32), [0, 0, 0, 255]);
 }
+
+/// The grey floor pack with a normal map of one texel everywhere.
+fn grey_pack_with_normal(texel: [u8; 4]) -> Pack {
+    let pack = grey_pack();
+    pack.png(
+        "grey_n",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba(texel)),
+    );
+    pack
+}
+
+#[test]
+fn meshed_faces_have_tangent_frames_along_their_texture_axes() {
+    // No GPU needed: the quads the mesher makes, through the CPU mirror of the shader.
+    let pack = grey_pack();
+    let (mesh, _) = world(&pack, IVec3::ZERO, &[("stone", IVec3::ZERO)]);
+    let grid = QuadGrid::build(&mesh);
+    let frame_facing = |n: Vec3| {
+        let q = grid
+            .quads()
+            .iter()
+            .find(|q| q.normal().normalize().dot(n) > 0.99)
+            .expect("face");
+        q.tangent_frame()
+    };
+    let near = |a: Vec3, b: Vec3| (a - b).length() < 1e-3;
+    // Up: default UVs [x1, z1, x2, z2] → u along +x, v along +z.
+    let up = frame_facing(Vec3::Y);
+    assert!(near(up.t, Vec3::X) && near(up.b, Vec3::Z), "{up:?}");
+    // North (−z): u = 16 − x (along −x), v = 16 − y (down the face, −y).
+    let north = frame_facing(-Vec3::Z);
+    assert!(
+        near(north.t, -Vec3::X) && near(north.b, -Vec3::Y),
+        "{north:?}"
+    );
+    // East (+x): u = 16 − z (along −z), v down.
+    let east = frame_facing(Vec3::X);
+    assert!(near(east.t, -Vec3::Z) && near(east.b, -Vec3::Y), "{east:?}");
+}
+
+#[test]
+fn normal_maps_tilt_sunlight_on_the_floor() {
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(-2_000, 64, 900);
+    // Only the sun, as a point, 45° high; no bounces: the floor's radiance is
+    // albedo × E × (n·l) / π exactly, and the image is uniform.
+    let render_floor = |texel: Option<[u8; 4]>, azimuth: f32, exposure: f32| {
+        let pack = match texel {
+            Some(t) => grey_pack_with_normal(t),
+            None => grey_pack(),
+        };
+        let (mesh, assets) = floor(&pack, base, &[]);
+        assert_eq!(assets.textures().has_pbr(), texel.is_some());
+        let mut pt = path_tracer(&gpu, &mesh, &assets);
+        pt.settings.max_bounces = 0;
+        let mut scene = Scene::default();
+        scene.sun.altitude = 45.0;
+        scene.sun.azimuth = azimuth;
+        scene.sun.angular_diameter = 0.0;
+        scene.sky.intensity = 0.0;
+        scene.camera.exposure = exposure;
+        vertical_camera(
+            &mut scene,
+            base.as_vec3() + Vec3::new(0.5, 4.0, 0.5),
+            true,
+            30.0,
+        );
+        passes(&gpu, &mut pt, &scene, (16, 16), 4);
+        mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap())
+    };
+    // 45° tilts (x or y = ±0.7071 → 218 / 37, z = 0.7071).
+    let towards_east = [218, 128, 255, 255];
+    let towards_west = [37, 128, 255, 255];
+    let towards_south = [128, 218, 255, 255]; // +y = +v = +z on a top face
+
+    // Sun in the east (+x): a normal tilted 45° towards it faces it head-on, so the floor
+    // gets 1 / cos 45° = √2 times the flat floor's light: the flat floor at +0.5 EV.
+    let flat_brighter = render_floor(None, 90.0, 0.5);
+    let tilted = render_floor(Some(towards_east), 90.0, 0.0);
+    assert!(
+        near3(
+            tilted,
+            [flat_brighter[0], flat_brighter[1], flat_brighter[2]],
+            2
+        ),
+        "tilted {tilted:?} vs flat +0.5 EV {flat_brighter:?}"
+    );
+    let flat = render_floor(None, 90.0, 0.0);
+    assert!(tilted[0] > flat[0] + 10, "tilted {tilted:?} flat {flat:?}");
+    // Tilted away (perpendicular to the sun): no direct light.
+    let away = render_floor(Some(towards_west), 90.0, 0.0);
+    assert!(near3(away, [0, 0, 0], 1), "away {away:?}");
+    // The map's +y axis (DirectX "down") points along +v = +z (south) on a top face.
+    let south = render_floor(Some(towards_south), 180.0, 0.0);
+    assert!(
+        near3(
+            south,
+            [flat_brighter[0], flat_brighter[1], flat_brighter[2]],
+            2
+        ),
+        "south {south:?} vs flat +0.5 EV {flat_brighter:?}"
+    );
+    // A flat normal map changes nothing.
+    let flat_map = render_floor(Some([128, 128, 255, 255]), 90.0, 0.0);
+    assert!(
+        near3(flat_map, [flat[0], flat[1], flat[2]], 1),
+        "{flat_map:?} vs {flat:?}"
+    );
+}

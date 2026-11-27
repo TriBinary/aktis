@@ -66,14 +66,31 @@ pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
 | Step | Detail |
 |---|---|
 | Camera ray | Jittered position inside the pixel (anti-aliasing); PCG random numbers seeded by pixel index and sample index |
-| Hit | Both faces of every quad are surfaces; normal = `edge_a × edge_b`, flipped towards the ray; colour c = texture (level 0) × tint, linear, alpha a = texture alpha. Cutout texels with a < 0.5 (and fully clear translucent texels) are skipped by the traversal itself, for camera, shadow and bounce rays alike |
+| Hit | Both faces of every quad are surfaces; geometric normal n_g = `edge_a × edge_b`, flipped towards the ray; shading normal n = n_g, or from the normal map when the world has LabPBR maps (see "Normal mapping" below); colour c = texture (level 0) × tint, linear, alpha a = texture alpha. Cutout texels with a < 0.5 (and fully clear translucent texels) are skipped by the traversal itself, for camera, shadow and bounce rays alike |
 | Translucent | With probability a the hit is a diffuse surface of colour c; otherwise the ray continues straight on (no refraction), throughput × c. Pass-throughs aren't bounces; at most 16 per path. Rays that haven't bounced (camera rays, also through glass) still see the sun disk |
 | Emission | Each surface hit adds `throughput × c × light/15 × 4` (`EMISSION_RADIANCE`), light = the vertex's 0–15 level (lava 15, model elements with `light_emission`). Counted on every hit, since emissive surfaces aren't sampled as lights (M4) |
-| Sun | At every hit a shadow ray towards a uniformly sampled point of the sun disk (cone of radius `sun.angular_diameter / 2`; the exact direction for 0) → soft shadows; adds `throughput × c × E_rgb · T · max(n·l, 0) / π`, `E_rgb` = sun irradiance after the atmosphere (see Sky and sun). Transmittance T: 0 at the first opaque/cutout surface, × (1 − a)·c per translucent layer (the expected value of the path choice, so shadows through glass are smooth); up to 16 layers |
-| Bounce | Cosine-weighted direction (Duff et al. basis); throughput × albedo (Lambert BRDF × cos / pdf); up to `max_bounces`; Russian roulette from the 3rd bounce (survival = max throughput channel, 0.05–0.95) |
+| Sun | At every hit a shadow ray towards a uniformly sampled point of the sun disk (cone of radius `sun.angular_diameter / 2`; the exact direction for 0) → soft shadows; adds `throughput × c × E_rgb · T · max(n·l, 0) / π` (only if also n_g·l > 0: light from below the real surface never counts), `E_rgb` = sun irradiance after the atmosphere (see Sky and sun). Transmittance T: 0 at the first opaque/cutout surface, × (1 − a)·c per translucent layer (the expected value of the path choice, so shadows through glass are smooth); up to 16 layers |
+| Bounce | Cosine-weighted direction around n (Duff et al. basis); a direction below the geometric surface (n_g · d ≤ 0, possible with a tilted n) ends the path (absorbed); throughput × albedo (Lambert BRDF × cos / pdf); up to `max_bounces`; Russian roulette from the 3rd bounce (survival = max throughput channel, 0.05–0.95) |
 | Sky | A ray that hits nothing adds `throughput × sky_radiance(dir)` (Preetham). Camera rays (bounce 0) also add the sun disk's radiance inside the disk; bounce rays don't, since the shadow rays already count the sun |
-| Offset | Secondary rays start 10⁻³ blocks off the surface along the normal |
+| Offset | Secondary rays start 10⁻³ blocks off the surface along the geometric normal |
 | Output | NaNs dropped, radiance clamped to 10⁶ (the sun disk is ~4·10⁴ and must pass); added to the accumulation; mean × `2^camera.exposure` → ACES fit → sRGB → output (ADR 0008; CPU mirror `aktis_pt::color`) |
+
+### Normal mapping (`shading`, Working)
+
+`aktis_pt::shading` is the CPU mirror of `tangent_frame` / `decode_normal` /
+`shading_normal` in `trace.wgsl` (keep them in step); `Quad::tangent_frame()` gives a quad's
+frame.
+
+| Step | Detail |
+|---|---|
+| Tangent frame | Solve `edge_a = T·Δuv_a.x + B·Δuv_a.y`, `edge_b = T·Δuv_b.x + B·Δuv_b.y` for T = ∂P/∂u, B = ∂P/∂v; T made orthogonal to N = normalize(`edge_a × edge_b`), B = ±(N × T) on the side of ∂P/∂v (rotated and mirrored UVs keep their orientation). Degenerate UVs: any frame around N. Meshed faces: top u = +x, v = +z; north u = −x, v = −y; east u = −z, v = −y |
+| Map normal | `_n` texel at the hit (level 0) → x, y = v × 2 − 1 (rescaled to the unit circle if longer), z = √(1 − x² − y²). **DirectX**: +x along T (+u), +y along B (+v, down the texture) |
+| Shading normal | normalize(x·T + y·B + z·N); on a quad's back side mirrored through the surface (n − 2(n·N)N) so bumps keep their direction along it; if n · (towards viewer) < 0.01 (`MIN_VIEW_COS`) it is pushed towards the viewer until it equals 0.01 |
+| Used for | Sun term (n·l, plus n_g·l > 0) and the bounce direction. Not for: ray offsets, the "above the surface" tests (n_g), the debug views, translucent pass-through decisions |
+| Without maps | n = n_g; the map isn't sampled (`config.z` = 0), so vanilla worlds render exactly as before |
+
+The `_n` AO and height channels aren't used (AO: the path tracer computes occlusion; height:
+POM is out of scope for M3).
 
 ### Sky and sun (`sky`, Working)
 
@@ -126,7 +143,7 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 |---|---|
 | Traversal | Done (see Engine). No hardware RT required (ADR 0001). |
 | Integrator | Done for sun and sky (see Path view). Emissive blocks as lights (next event estimation) come with block light in M4. |
-| Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR maps are bound and visible in the debug views (M3 task 6); roughness, F0/metals, normal maps and emission maps in the path view come in tasks 7–9. |
+| Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR: maps bound and shown in the debug views (M3 task 6); normal maps light the path view (task 7); roughness, F0/metals and emission maps come in tasks 8–9. |
 | Sky | Done: Preetham (see Sky and sun). HDR skymaps later. |
 | Accumulation | Done (ADR 0008): linear `f32` storage buffer, tonemapped in the same pass. |
 | Denoise | OIDN on final output (M4). |
@@ -161,3 +178,6 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
   (Default: accept; neighbouring faces cover shared edges.)
 - Water and glass: refraction model and caustics budget?
 - Spectral vs RGB rendering? (Default: RGB.)
+- Normal-mapped bounces that point into the surface are absorbed, so strongly bumped
+  surfaces come out slightly darker than an energy-conserving microfacet normal-mapping model
+  would give. (Default: accept; revisit if packs with deep normals look too dark.)

@@ -104,6 +104,9 @@ uses [Semantic Versioning](https://semver.org/).
   1.3 (`aktis_assets::decode_normal`, `decode_specular`). The "Loaded" box counts the maps.
   The path tracer binds them, and two debug views ("Normal map", "Specular map") show the
   stored texels of the surface under each pixel.
+- Normal mapping in the path tracer: LabPBR normal maps tilt how surfaces catch sunlight and
+  scatter bounced light (`aktis_pt::shading` holds the tangent-frame math, mirrored in the
+  shader). Worlds without maps render exactly as before.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

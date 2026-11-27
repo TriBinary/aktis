@@ -179,9 +179,14 @@ mismatches only warn.
       "Specular map" showing the stored texels. *Verify:* naga validation; GPU test (Metal):
       handmade maps appear byte for byte, unmapped blocks and map-less worlds show the
       defaults; saved view round trip.
-- [ ] 7. **Normal mapping** (pt): per-quad tangent frame from UV edges; shading normal from
-      `_n`; geometric normal for offsets and leak prevention. *Verify:* CPU tangent tests
-      (rotated/mirrored UVs); GPU test: tilted normals brighten the side facing the sun.
+- [x] 7. **Normal mapping** (pt): per-quad tangent frame from UV edges (`aktis_pt::shading`,
+      mirrored in WGSL); shading normal from `_n` for the sun term and bounces; geometric
+      normal for offsets, light from below and bounces into the surface; normals facing away
+      from the viewer pulled back. *Verify:* CPU tests (plain, rotated, mirrored, partial and
+      degenerate UVs; DirectX axes; back faces; facing-away fix); meshed top/north/east faces
+      have frames along their texture axes; GPU test (Metal): a 45° tilt towards the sun
+      equals the flat floor at +0.5 EV for both map axes, a tilt away gets no sunlight, a flat
+      map changes nothing. Benchmark without maps unchanged (7.6 ms/spp, 5 bounces).
 - [ ] 8. **Specular BRDF** (pt): GGX + Smith + Fresnel; dielectric F0, hard-coded metals
       (230–254), 255 = albedo as F0; lobe sampling; MIS for the sun; ADR. *Verify:* CPU BRDF
       tests (energy ≤ 1, reciprocity); GPU furnace test; mirror metal reflects the sky colour;

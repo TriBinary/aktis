@@ -7,6 +7,7 @@
 pub mod accel;
 pub mod color;
 mod engine;
+pub mod shading;
 pub mod sky;
 
 pub use engine::{MAX_PIXELS_PER_DISPATCH, PathTracer, PtStats, band_rows};

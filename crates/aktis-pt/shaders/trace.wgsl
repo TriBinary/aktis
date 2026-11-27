@@ -542,6 +542,70 @@ fn sample_sun_dir() -> vec3<f32> {
     return normalize(t * (sin_t * cos(phi)) + bt * (sin_t * sin(phi)) + s * cos_t);
 }
 
+// ---- Normal mapping (mirror of aktis_pt::shading) ----
+
+// Smallest dot(shading normal, towards viewer) a normal map may leave.
+const MIN_VIEW_COS: f32 = 0.01;
+
+struct TangentFrame {
+    t: vec3<f32>,
+    b: vec3<f32>,
+    n: vec3<f32>,
+}
+
+// Directions of increasing u (t) and v (b, down the texture) on a quad, and its front normal.
+fn tangent_frame(q: Quad) -> TangentFrame {
+    let a = quad_a(q);
+    let b = quad_b(q);
+    let uv_a = unpack2x16snorm(q.uv_a);
+    let uv_b = unpack2x16snorm(q.uv_b);
+    let n = normalize(cross(a, b));
+    let det = uv_a.x * uv_b.y - uv_b.x * uv_a.y;
+    if abs(det) < 1e-12 {
+        // Degenerate UVs: any frame around n (same basis as cosine_dir).
+        let sign = select(-1.0, 1.0, n.z >= 0.0);
+        let k = -1.0 / (sign + n.z);
+        let m = n.x * n.y * k;
+        return TangentFrame(vec3<f32>(1.0 + sign * n.x * n.x * k, sign * m, -sign * n.x),
+            vec3<f32>(m, sign + n.y * n.y * k, -n.y), n);
+    }
+    let dp_du = (a * uv_b.y - b * uv_a.y) / det;
+    let dp_dv = (b * uv_a.x - a * uv_b.x) / det;
+    let t = normalize(dp_du - n * dot(n, dp_du));
+    let side = cross(n, t);
+    return TangentFrame(t, select(-side, side, dot(side, dp_dv) >= 0.0), n);
+}
+
+// Decoded LabPBR normal (DirectX: +x = +u, +y = +v) from an `_n` texel.
+fn decode_normal(texel: vec4<f32>) -> vec3<f32> {
+    var xy = texel.xy * 2.0 - vec2<f32>(1.0);
+    let len2 = dot(xy, xy);
+    if len2 > 1.0 {
+        xy = xy / sqrt(len2);
+    }
+    return vec3<f32>(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+}
+
+// Shading normal: the map normal in the quad's frame, mirrored through the surface on its back
+// side, pulled towards the viewer if it faces away. `geometric` faces the ray's side.
+fn shading_normal(f: TangentFrame, m: vec3<f32>, geometric: vec3<f32>, to_viewer: vec3<f32>)
+    -> vec3<f32> {
+    var s = f.t * m.x + f.b * m.y + f.n * m.z;
+    let len = length(s);
+    if len == 0.0 {
+        return geometric;
+    }
+    s = s / len;
+    if dot(geometric, f.n) < 0.0 {
+        s = s - f.n * (2.0 * dot(s, f.n));
+    }
+    let facing = dot(s, to_viewer);
+    if facing < MIN_VIEW_COS {
+        s = normalize(s + to_viewer * (MIN_VIEW_COS - facing));
+    }
+    return s;
+}
+
 // Translucent layers a ray may pass through before it gives up (glass walls, water).
 const MAX_PASS_THROUGH: u32 = 16u;
 // Radiance of an emissive surface at light level 15, times its albedo.
@@ -590,7 +654,8 @@ fn transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 // - surface: emission (light level × albedo, counted on every hit since emissive blocks
 //   aren't sampled as lights yet); the sun via a shadow ray towards a random point of its
 //   disk (soft shadows, attenuated by translucent layers); then a cosine-weighted diffuse
-//   bounce with Russian roulette;
+//   bounce with Russian roulette. Lighting uses the shading normal (normal map); offsets and
+//   the "above the surface" tests use the geometric normal;
 // - miss: Preetham sky; rays that haven't bounced yet (camera, or through glass) also see the
 //   sun disk, bounce rays don't (the shadow rays already count the sun).
 // Both faces of every quad are surfaces.
@@ -625,15 +690,23 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         let emission = f32(q.color >> 28u) / 15.0;
         radiance += throughput * albedo * (emission * EMISSION_RADIANCE);
 
-        var n = normalize(cross(quad_a(q), quad_b(q)));
-        if dot(n, rd) > 0.0 {
-            n = -n;
+        // Geometric normal on the ray's side: ray offsets and what's above the surface.
+        var ng = normalize(cross(quad_a(q), quad_b(q)));
+        if dot(ng, rd) > 0.0 {
+            ng = -ng;
         }
-        let p = ro + rd * h.t + n * RAY_OFFSET;
+        // Shading normal: from the LabPBR normal map when the world has maps.
+        var n = ng;
+        if frame.config.z != 0u {
+            let m = decode_normal(sample_normal_map(q, h.uv, 0.0));
+            n = shading_normal(tangent_frame(q), m, ng, -rd);
+        }
+        let p = ro + rd * h.t + ng * RAY_OFFSET;
         if has_sun {
             let l = sample_sun_dir();
             let n_dot_l = dot(n, l);
-            if n_dot_l > 0.0 {
+            // Light from below the geometric surface can't reach it, whatever the map says.
+            if n_dot_l > 0.0 && dot(ng, l) > 0.0 {
                 radiance += throughput * albedo * sun * transmittance(p, l) * (n_dot_l / PI);
             }
         }
@@ -651,6 +724,10 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         }
         ro = p;
         rd = cosine_dir(n);
+        // A bounce around a tilted shading normal can point into the surface: absorbed.
+        if dot(rd, ng) <= 0.0 {
+            break;
+        }
         bounce++;
     }
     return radiance;
