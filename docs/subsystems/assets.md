@@ -10,7 +10,8 @@ installation and resource packs.
 **In progress.** Implemented: install discovery (`install` module), `ResourceLocation`
 (parsing, asset paths) and `AssetStack` (reading files from the client jar and resource packs,
 top of stack first), blockstate parsing/model selection (`BlockStateDef`) and block model
-resolution + baking (`ModelBaker`). Textures, LabPBR, tints and special blocks are `Planned`.
+resolution + baking (`ModelBaker`) and the block texture array (`TextureArray`). LabPBR, tints
+and special blocks are `Planned`.
 
 ## Design
 
@@ -22,7 +23,7 @@ resolution + baking (`ModelBaker`). Textures, LabPBR, tints and special blocks a
 | Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
 | Blockstates | Working | See "Blockstates" below. |
 | Block models | Working | See "Block models" below. |
-| Texture atlas | Planned | Pack textures into GPU arrays; handle `.mcmeta` animations (first frame for stills). |
+| Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
 | LabPBR | Planned | `_n` (normal, AO, height) and `_s` (smoothness, F0/metal, porosity/SSS, emission). |
 | Biome tints | Planned | Grass/foliage/water colormaps. |
 | Special-case blocks | Planned | Water/lava, chests, signs, banners, beds etc., which have no plain JSON model. |
@@ -104,8 +105,9 @@ first, then packs from lowest to highest priority.
 **Resolution:** walk `parent` up to 32 levels (deeper = cycle → `InvalidAsset`); `builtin/*`
 ends the chain. Textures merge child-first; `elements` come from the nearest model that has
 any (a child's list replaces the parent's); `ambientocclusion` likewise (default true).
-`#var` references are followed through the merged map; an unresolved one gives a quad with
-`texture: None` and a warning.
+A face's `texture` always names a variable; the leading `#` is optional (vanilla `heavy_core`
+writes `"all"`). Variable values are `#other` or a texture location. An unresolved reference
+gives a quad with `texture: None` and a warning.
 
 **`BakedQuad`:**
 
@@ -135,6 +137,25 @@ Ignored keys: `display`, `gui_light`, `groups`, `texture_size`, `name`, `__comme
 Survey of the 26.3 jar: 10 290 blockstate model refs bake into 106 081 quads; 114 models have no
 elements (air, fluids, block entities…).
 
+### Textures
+
+`TextureArray::build(stack, textures)` loads `assets/<ns>/textures/<path>.png` for each
+location (use `referenced_textures(models)` to collect them) into one RGBA8 sRGB array.
+
+| Rule | Detail |
+|---|---|
+| Layer 0 | `MISSING_LAYER`: Aktis' own 16 px magenta/black checker. Unknown, unreadable or bad-frame textures map to it (logged). |
+| Layer size | Largest frame, rounded up to a power of two (minimum 16). Smaller textures are scaled up nearest-neighbour. |
+| Animation | `.png.mcmeta` `animation`: first frame (`frames[0]`, number or `{index}`, else 0). Frame size = `width`/`height`, default a square of the image's smaller side; frames run left→right, top→bottom. |
+| Mips | Full chain down to 1 px. 2×2 box filter in linear light; colour weighted by alpha so transparent texels don't darken edges; alpha averaged. |
+| Alpha kind | Per layer from the original pixels: `Opaque` (all 255), `Cutout` (only 0/255), `Translucent` (anything between). Drives the opaque/cutout/translucent split in meshing. |
+
+Upload layout: `mip_data(level)` holds all layers back to back, `(size >> level)²` texels
+each, rows top to bottom; one `write_texture` per mip level.
+
+26.3 numbers: 1 249 referenced textures → 1 250 layers at **64 px** (because of
+`block/straw_bed.png`; everything else is 16 or 32 px), 7 mips, 26 MiB, built in ~75 ms.
+
 ## Open questions
 
 - Which Minecraft versions to support first? **Decided for M1:** 26.3 only; older versions
@@ -143,6 +164,11 @@ elements (air, fluids, block entities…).
   only reachable via `scan_dir` if they use one of the two layouts above.
 - `scan_dir` on a single Prism instance assumes the default `InstanceDir` (data folder =
   grandparent of the instance) to find the client jar.
+- One large texture sets the size of every layer (26.3: one 64 px texture makes the array 16×
+  bigger than at 16 px). Options: one array per size class, or a 2D atlas. (Default: keep
+  one array for M1; revisit with high-resolution packs in M3.)
+- 1 250 layers exceed wgpu's default `max_texture_array_layers` (256); Metal and DX12 adapters
+  allow 2 048. Task 8 must request the adapter's limit and fail clearly if a pack needs more.
 - Multi-axis element rotation order (X→Y→Z) is a guess; check the hanging sign in the viewport
   (Task 9/10). Same for the overall look of `uvlock` and 22.5° elements.
 - Weighted variants (grass, stone, sand…) pick different models than in-game at the same

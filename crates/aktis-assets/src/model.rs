@@ -175,7 +175,7 @@ pub struct ElementRotation {
 pub struct Face {
     /// `[u1, v1, u2, v2]` in 0..16; `None` = derived from the element's bounds.
     pub uv: Option<[f32; 4]>,
-    /// Texture variable (`#side`) or location.
+    /// Texture variable name (`#side`; the `#` is optional).
     pub texture: String,
     /// Cull direction before blockstate rotation.
     pub cull_face: Option<Direction>,
@@ -346,22 +346,22 @@ pub fn bake(name: &str, model: &ResolvedModel, x: u16, y: u16, uvlock: bool) -> 
     }
 }
 
-/// Follows `#var` references. Returns `None` for an unresolved or cyclic reference.
+/// Resolves a face's `texture` field. It always names a variable; the leading `#` is
+/// optional (vanilla's `heavy_core` omits it). Variable values are either `#other` or a
+/// texture location. Returns `None` for an unresolved or cyclic reference.
 fn resolve_texture(
     textures: &BTreeMap<String, TextureValue>,
-    reference: &str,
+    face_texture: &str,
 ) -> Option<(Option<ResourceLocation>, bool)> {
-    let mut current = reference;
+    let mut var = face_texture.strip_prefix('#').unwrap_or(face_texture);
     let mut force_translucent = false;
     for _ in 0..MAX_PARENT_DEPTH {
-        match current.strip_prefix('#') {
-            Some(var) => {
-                let v = textures.get(var)?;
-                force_translucent |= v.force_translucent;
-                current = &v.sprite;
-            }
+        let v = textures.get(var)?;
+        force_translucent |= v.force_translucent;
+        match v.sprite.strip_prefix('#') {
+            Some(next) => var = next,
             None => {
-                return ResourceLocation::parse(current)
+                return ResourceLocation::parse(&v.sprite)
                     .ok()
                     .map(|l| (Some(l), force_translucent));
             }
@@ -935,6 +935,7 @@ mod tests {
                 "alias": "#line"},
             "elements": [{"from": [0,0,0], "to": [16,0.25,16], "faces": {
                 "up": {"texture": "#alias", "tintindex": 0},
+                "north": {"texture": "line"},
                 "down": {"texture": "#nope"}}}]}"##;
         let pack = Pack::new("texobj", &[("block/dust", m)]);
         let stack = pack.stack();
@@ -946,6 +947,9 @@ mod tests {
         assert!(up.force_translucent);
         let down = b.quads.iter().find(|q| q.normal.y < -0.5).unwrap();
         assert_eq!(down.texture, None);
+        // Bare variable name without `#` (vanilla heavy_core style).
+        let north = b.quads.iter().find(|q| q.normal.z < -0.5).unwrap();
+        assert_eq!(north.texture, Some(loc("block/redstone_dust_line0")));
     }
 
     #[test]
