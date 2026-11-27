@@ -93,7 +93,18 @@ pub struct AktisApp {
     /// Last load or render error, shown in the viewport.
     error: Option<String>,
     frame_rate: FrameRate,
+    /// Where a right-drag look started (points); the cursor is held there while it lasts.
+    look_anchor: Option<egui::Pos2>,
 }
+
+/// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
+/// (and X11) only support confining it to the window, so there the cursor is put back where
+/// the drag started when it ends.
+const LOOK_GRAB: egui::CursorGrab = if cfg!(target_os = "macos") {
+    egui::CursorGrab::Locked
+} else {
+    egui::CursorGrab::Confined
+};
 
 impl AktisApp {
     /// Creates the app on eframe's wgpu device, restores saved choices and starts loading:
@@ -132,6 +143,7 @@ impl AktisApp {
             load: None,
             error: None,
             frame_rate: FrameRate::default(),
+            look_anchor: None,
         };
         let sel = app.project.settings.selection.normalized();
         if let (Some(jar), Some(world)) = (args.jar, args.world) {
@@ -230,6 +242,44 @@ impl AktisApp {
         self.error = None;
     }
 
+    /// Right-drag look: hides and grabs the cursor for the drag and turns the camera by raw
+    /// mouse motion (which keeps coming while the cursor is held still), then shows the cursor
+    /// again where the drag started. Returns whether the camera is being turned.
+    fn mouse_look(&mut self, ctx: &egui::Context, response: &egui::Response) -> bool {
+        if self.look_anchor.is_none() && response.drag_started_by(egui::PointerButton::Secondary) {
+            let anchor = ctx
+                .input(|i| i.pointer.press_origin())
+                .or_else(|| response.interact_pointer_pos());
+            if let Some(anchor) = anchor {
+                self.look_anchor = Some(anchor);
+                ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(LOOK_GRAB));
+                ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(false));
+            }
+        }
+        let Some(anchor) = self.look_anchor else {
+            return false;
+        };
+        let (motion, still_down) = ctx.input(|i| {
+            let motion: egui::Vec2 = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::MouseMoved(d) => Some(*d),
+                    _ => None,
+                })
+                .fold(egui::Vec2::ZERO, |a, d| a + d);
+            (motion, i.pointer.secondary_down())
+        });
+        self.fly.look(&mut self.scene.camera, motion);
+        if !still_down {
+            self.look_anchor = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(egui::CursorGrab::None));
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorPosition(anchor));
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
+        }
+        true
+    }
+
     fn project_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Project");
         let loading = self.load.is_some();
@@ -326,11 +376,7 @@ impl AktisApp {
         } else {
             keys
         };
-        let looking = response.dragged_by(egui::PointerButton::Secondary);
-        if looking {
-            self.fly.look(&mut self.scene.camera, response.drag_delta());
-            ctx.set_cursor_icon(egui::CursorIcon::None);
-        }
+        let looking = self.mouse_look(&ctx, &response);
         if response.hovered() && scroll != 0.0 {
             self.fly.scroll(scroll);
         }

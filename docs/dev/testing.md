@@ -55,7 +55,7 @@ cargo run --release
 | 2 | Project panel → Minecraft | Your installs are listed; versions never launched are greyed out |
 | 3 | Pick a world, radius 8, Load | Progress text, then the world appears within a few seconds; "Loaded" box shows quads and GPU memory |
 | 4 | Look at the image | Same look as on macOS: textures, tinted grass/leaves, translucent water, glowing lava, sky |
-| 5 | W A S D, Space, Shift, Ctrl, right-drag, scroll | Moves/turns as in `docs/subsystems/app.md`; FPS readout shows a rate while moving, "idle" when still |
+| 5 | W A S D, Space, Shift, Ctrl, right-drag, scroll | Moves/turns as in `docs/subsystems/app.md`; FPS readout shows a rate while moving, "idle" when still; after a long right-drag the cursor reappears where the drag started |
 | 6 | Resize the window, move it to a display with another scale | Image stays sharp and fills the viewport |
 | 7 | Change radius / Y range, Load again; Cancel a big load | The new selection replaces the old; Cancel stops it |
 | 8 | Quit, start again without arguments | The last world reopens with the same camera |

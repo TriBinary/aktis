@@ -117,8 +117,15 @@ shares eframe's device and queue with the engines through `GpuContext`.
 | A / D | Left / right, parallel to the ground |
 | Space / Shift | Straight up / down |
 | Ctrl (held) | ×4 speed |
-| Right-drag | Look (0.2° per point; pitch limited to ±89.5°) |
+| Right-drag | Look (0.2° per unit of raw mouse motion; pitch limited to ±89.5°). The cursor is hidden and held where the drag started |
 | Scroll (over viewport) | Speed ×1.2 per wheel notch, 0.5–500 blocks/s (default 10) |
+
+**Mouse look and the cursor:** on a right-drag the app hides the cursor and grabs it
+(`ViewportCommand::CursorGrab`): `Locked` on macOS, `Confined` elsewhere, because winit can't
+lock it on Windows. The camera turns by raw mouse motion (`egui::Event::MouseMoved`), which
+keeps arriving while the cursor is held still or stuck at the window edge. On release the
+grab ends and the cursor is moved back to where the drag started (`CursorPosition`) and
+shown again, so long drags never leave it at the edge.
 
 Keys are ignored while a text field has keyboard focus. The app redraws continuously only
 while the camera moves or turns; the frame rate readout shows "idle" otherwise.
@@ -127,7 +134,7 @@ while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 
 - Changing the selection doesn't reload by itself; press Load. (Default: explicit loads, since
   a big radius takes seconds.)
-- Mouse look uses right-drag with the cursor hidden but not captured, so a long drag stops at
-  the screen edge. (Default: fine for M1; add pointer capture if it bothers in practice.)
+- Raw mouse motion units differ by platform (macOS vs Windows raw input), so look speed may
+  feel different on each. (Default: tune with a sensitivity setting if it does.)
 - Translations (English + Chinese)? (Default: English first, keep strings in one module so
   i18n can be added later.)
