@@ -15,10 +15,20 @@ use crate::cli::{Args, LARGE_RADIUS};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings};
-use crate::viewport::{Engines, Viewport, pixel_size};
+use crate::viewport::{Engines, Source, Viewport, pixel_size};
 
 /// eframe storage key for [`Saved`].
 const STORAGE_KEY: &str = "aktis";
+
+/// The engine shown in the viewport.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum EngineChoice {
+    /// Rasterized preview.
+    #[default]
+    Preview,
+    /// Path tracer (the preview stands in while the camera moves).
+    PathTracer,
+}
 
 /// State kept between runs (eframe storage).
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -27,6 +37,7 @@ struct Saved {
     project: ProjectSettings,
     scene: Scene,
     speed: Option<f32>,
+    engine: EngineChoice,
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -36,6 +47,8 @@ struct WorldInfo {
     quads: u64,
     draws: u64,
     gpu_mib: f64,
+    /// Path-tracer GPU memory; `None` if its upload failed.
+    pt_mib: Option<f64>,
     load_seconds: f32,
     /// Loaded from the project panel (not the command line), so it is reopened next run.
     from_panel: bool,
@@ -83,6 +96,8 @@ pub struct AktisApp {
     render_state: egui_wgpu::RenderState,
     gpu: GpuContext,
     preview: PreviewRenderer,
+    path_tracer: PathTracer,
+    engine: EngineChoice,
     /// Engines that aren't built yet (shown greyed out).
     planned_engines: Vec<Box<dyn RenderEngine>>,
     viewport: Viewport,
@@ -123,6 +138,7 @@ impl AktisApp {
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
         let preview = PreviewRenderer::new(&gpu);
+        let path_tracer = PathTracer::new(&gpu);
         let mut app = Self {
             scene: saved.scene,
             fly: FlyCamera {
@@ -133,10 +149,9 @@ impl AktisApp {
             render_state,
             gpu,
             preview,
-            planned_engines: vec![
-                Box::new(PathTracer::default()),
-                Box::new(ShaderPackEngine::default()),
-            ],
+            path_tracer,
+            engine: saved.engine,
+            planned_engines: vec![Box::new(ShaderPackEngine::default())],
             viewport: Viewport::default(),
             world_version: 0,
             world: None,
@@ -216,6 +231,20 @@ impl AktisApp {
             self.error = Some(format!("Can't show this world: {e}"));
             return;
         }
+        // The preview works without the path tracer, so a failure here only disables it.
+        let pt_mib = match self.path_tracer.upload_world(
+            &self.gpu,
+            &w.quad_grid,
+            w.mesh.origin,
+            w.assets.textures(),
+        ) {
+            Ok(()) => Some(self.path_tracer.stats().gpu_bytes as f64 / 1048576.0),
+            Err(e) => {
+                log::error!("path tracer upload failed: {e}");
+                self.path_tracer.clear_world();
+                None
+            }
+        };
         let stats = self.preview.stats();
         log::info!(
             "world '{}' ready in {:.1} s: {} quads, {:.1} MiB on the GPU",
@@ -235,11 +264,15 @@ impl AktisApp {
             quads: stats.quads,
             draws: stats.draws,
             gpu_mib: stats.gpu_bytes as f64 / 1048576.0,
+            pt_mib,
             load_seconds: w.seconds,
             from_panel: pending.from_panel,
         });
         self.world_version += 1;
-        self.error = None;
+        self.error = pt_mib.is_none().then(|| {
+            "The path tracer can't hold this world (see the log); the preview still works."
+                .to_owned()
+        });
     }
 
     /// Right-drag look: hides and grabs the cursor for the drag and turns the camera by raw
@@ -311,6 +344,12 @@ impl AktisApp {
                 ui.label("GPU memory");
                 ui.label(format!("{:.0} MiB", w.gpu_mib));
                 ui.end_row();
+                ui.label("Path tracer");
+                ui.label(match w.pt_mib {
+                    Some(mib) => format!("{mib:.0} MiB"),
+                    None => "unavailable".to_owned(),
+                });
+                ui.end_row();
                 ui.label("Load time");
                 ui.label(format!("{:.1} s", w.load_seconds));
                 ui.end_row();
@@ -322,7 +361,17 @@ impl AktisApp {
     }
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Render");
-        let _ = ui.radio(true, self.preview.name());
+        let before = self.engine;
+        ui.radio_value(&mut self.engine, EngineChoice::Preview, self.preview.name());
+        ui.radio_value(
+            &mut self.engine,
+            EngineChoice::PathTracer,
+            self.path_tracer.name(),
+        )
+        .on_hover_text("Albedo view for now. The preview is shown while the camera moves.");
+        if self.engine != before {
+            self.viewport.invalidate();
+        }
         for engine in &self.planned_engines {
             ui.add_enabled(false, egui::RadioButton::new(false, engine.name()))
                 .on_disabled_hover_text("Not built yet");
@@ -395,15 +444,19 @@ impl AktisApp {
         let size = pixel_size(rect, ctx.pixels_per_point(), max_dim);
         let engines = Engines {
             preview: &mut self.preview,
-            // Only the preview can be selected until the path tracer renders (M2 task 3).
-            active: None,
+            active: match self.engine {
+                EngineChoice::Preview => None,
+                EngineChoice::PathTracer => Some(&mut self.path_tracer as &mut dyn RenderEngine),
+            },
         };
+        let mut shown_source = Source::Preview;
         let key = (self.scene.clone(), size, self.world_version);
         match self
             .viewport
             .render(&self.render_state, &self.gpu, engines, key, active)
         {
             Ok(shown) => {
+                shown_source = shown.source;
                 if let Some(id) = shown.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     ui.painter().image(id, rect, uv, egui::Color32::WHITE);
@@ -425,8 +478,12 @@ impl AktisApp {
             rect.left_top() + egui::vec2(8.0, 8.0),
             egui::Align2::LEFT_TOP,
             &format!(
-                "{}  ·  speed {:.1} blocks/s",
+                "{}  ·  {}  ·  speed {:.1} blocks/s",
                 self.frame_rate.label(),
+                match shown_source {
+                    Source::Preview => self.preview.name(),
+                    Source::Active => self.path_tracer.name(),
+                },
                 self.fly.speed
             ),
             egui::Color32::WHITE,
@@ -438,6 +495,7 @@ impl AktisApp {
                 LoadStage::Chunks(done, total) => format!("Loading chunks {done} / {total}…"),
                 LoadStage::Assets => "Loading block models and textures…".to_owned(),
                 LoadStage::Meshing => "Building meshes…".to_owned(),
+                LoadStage::Grid => "Preparing the path tracer…".to_owned(),
             };
             Some((text, egui::Color32::WHITE))
         } else if self.world.is_none() {
@@ -496,6 +554,7 @@ impl eframe::App for AktisApp {
             project,
             scene: self.scene.clone(),
             speed: Some(self.fly.speed),
+            engine: self.engine,
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

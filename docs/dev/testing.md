@@ -19,13 +19,18 @@ when they are unset:
 | `AKTIS_TEST_WORLD` | Path to a save folder (`aktis-world/tests/world_real.rs`: loads 9×9 chunks around spawn; `aktis-render/tests/mesh_real.rs` with the jar; `aktis-pt/tests/accel_real.rs` with the jar: quad-grid memory/build time, 160×90 CPU-traced camera rays, spot checks against brute force) |
 | `AKTIS_TEST_RADIUS` | Chunk radius for `mesh_real.rs`, `preview_real.rs` and `accel_real.rs` (default 4); prints timings and counts |
 | `AKTIS_TEST_PNG` | `preview_real.rs` saves its 1280×720 frame here (look at it to check rendering) |
+| `AKTIS_TEST_PNG_DIR` | Folder for comparison images: `pt_real.rs` (preview, path tracer and a diff with differing pixels in magenta, overview camera, 1280×720; reports the differing share and the pass time) and `pt_gpu.rs` (mixed-block scene) |
 
 These never run in CI.
 
 ## GPU tests
 
 Current GPU tests: `aktis-render/tests/preview_gpu.rs` (renders a red cube, checks the face
-and sky pixel colours) and the opt-in `preview_real.rs`.
+and sky pixel colours), `aktis-pt/tests/pt_gpu.rs` (path tracer's albedo view against the
+preview on handmade blocks: a red cube from two angles, a coplanar overlay with holes, a
+cutout block and translucent glass; sky before upload) and the opt-in `preview_real.rs` and
+`pt_real.rs`. Shaders that run only on a GPU should also get a naga validation unit test
+(see `aktis-pt` `shader_is_valid_wgsl`), since CI can't create pipelines.
 
 CI runners have no usable GPU. GPU tests must request an adapter and **return early (pass) if
 none is found**, logging that they were skipped.
@@ -35,7 +40,7 @@ none is found**, logging that they were skipped.
 | Crate | What's covered |
 |---|---|
 | aktis-assets | Resource location parsing/paths; asset stack priority; install discovery (vanilla + Prism layouts built in temp folders, `InstanceDir`, fallbacks, broken instances); asset stack reads over a generated jar, zip pack and folder pack (priority, listing, `pack.mcmeta`, path validation, bad zips); blockstates (variant order and subsets, default properties for bare states incl. overrides and multipart, multipart `OR`/`AND`/`|`/`!`, weighted spread and determinism, invalid files); block models via a temp folder pack (parent chains, texture variables and objects, default UVs, face/element/blockstate rotation, `rescale`, `uvlock`, shading fields, cycles and bad files); texture array via generated PNGs (layers, alpha kinds, missing/corrupt textures, nearest upscaling, animation frames, linear alpha-weighted mips) |
-| aktis-pt | Quad grid on handmade quads (labelled by layer): empty mesh; single-cube layout (cells, list entries, grid min); every cube face from outside (t, parallelogram coordinates, UV); UV mapping; back faces only with `Faces::Both`, front-only rays pass through back faces; slab; rotated cross plane from both sides; coplanar overlay wins unless the accept callback rejects it; pass order breaks ties; ray along a shared edge; far-away rays across empty bricks; `t_min`/`t_max`; packing round trips; degenerate quads; 3 000 random rays (axis-aligned, from outside, front/both, alpha holes) match brute force |
+| aktis-pt | Quad grid on handmade quads (labelled by layer): empty mesh; single-cube layout (cells, list entries, grid min); every cube face from outside (t, parallelogram coordinates, UV); UV mapping; back faces only with `Faces::Both`, front-only rays pass through back faces; slab; rotated cross plane from both sides; coplanar overlay wins unless the accept callback rejects it; pass order breaks ties; ray along a shared edge; far-away rays across empty bricks; `t_min`/`t_max`; packing round trips; degenerate quads; 3 000 random rays (axis-aligned, from outside, front/both, alpha holes) match brute force; WGSL shader validates with naga; frame uniform size. GPU: albedo view matches the preview |
 | aktis-scene | TOML round-trip; defaults for missing fields; camera forward/right and sun direction conventions; default camera looks slightly down |
 | aktis-render | Camera rig (eye relative to origin, centre ray = forward, every primary ray projects back onto its pixel, aspect, behind-camera, zero size); Meshing on a handmade pack: face counts (single cube, neighbours, section borders, slabs, glass/glass and glass/stone), pass split, tint/shade/emission in vertices, selection edges, unknown blocks; fluids (water box height and tint, culling against water/stone, waterlogged blocks, glowing opaque lava, level → height, face winding); 16-byte vertex round trip; quad index pattern; tint table. GPU: preview render + readback; a coplanar alpha-tested face covers the face below |
 | aktis-app | Command-line parsing (flags, `=` form, errors, help); fly camera (movement directions, sprint, diagonal speed, look clamping, scroll speed range); viewport pixel size; viewport scheduling (preview re-renders only on change, one-shot engines, progressive accumulation with reset, preview while moving, holding still, returning to the same view, invalidate); frame-rate readout; selection clamping and chunk count; load request only with an existing instance, client jar and `level.dat`; overview camera. The window itself is checked by hand |

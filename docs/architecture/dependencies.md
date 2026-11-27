@@ -13,9 +13,9 @@ used.
 | `wgpu` | 30 | render, pt, sp | Used | GPU API over Metal / DX12 / Vulkan. **Must match the wgpu major version used by `eframe`** (egui-wgpu shares the device). |
 | `eframe` | 0.37 | app | Used | egui windowing + wgpu integration. Features: `wgpu`, `default_fonts`, `persistence` (+ `x11`, `wayland` on Linux). |
 | `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. |
-| `naga` | 30 | sp | Planned | Shader translation/validation (SPIR-V → backend). Same major version as wgpu. |
+| `naga` | 30 | pt (tests), sp | Used | Shader translation/validation. pt: validates `trace.wgsl` in a unit test (`wgsl-in`), so CI without a GPU catches WGSL errors. sp (planned): SPIR-V → backend. Same major version as wgpu. |
 | `bytemuck` | 1 | render, pt | Used | Safe casting of GPU buffer structs. |
-| `pollster` | 1 | render (tests) | Used | Blocking on wgpu futures in tests. |
+| `pollster` | 1 | render, pt (tests) | Used | Blocking on wgpu futures in tests. |
 | `shaderc` | 0.10 | sp | Planned | GLSL → SPIR-V via glslang for shader packs. Builds from source: needs CMake, Python 3 and a C++ toolchain (see ADR 0004). |
 
 ## Data & formats
@@ -27,7 +27,7 @@ used.
 | `serde_json` | 1 | assets | Used | Blockstate/model JSON. |
 | `toml` | 1 | scene | Used | Scene/project files. |
 | `zip` | 9 | assets | Used | Reading the client jar and zipped packs (`deflate` only). |
-| `image` | 0.25 | assets (render: tests only) | Used | PNG decode/encode (`png` only). |
+| `image` | 0.25 | assets (render, pt: tests only) | Used | PNG decode/encode (`png` only). |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
 | `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |

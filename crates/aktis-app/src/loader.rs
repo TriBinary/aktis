@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
 use aktis_assets::{AssetSource, AssetStack};
+use aktis_pt::accel::QuadGrid;
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_world};
 use aktis_world::{Dimension, Selection, World};
 use anyhow::Context;
@@ -38,6 +39,8 @@ pub struct LoadedWorld {
     pub center: IVec3,
     /// The meshed selection.
     pub mesh: WorldMesh,
+    /// The mesh's quads sorted for the path tracer.
+    pub quad_grid: QuadGrid,
     /// Block assets (owns the texture array to upload).
     pub assets: MeshAssets,
     /// Wall-clock time spent on the worker.
@@ -53,6 +56,8 @@ pub enum LoadStage {
     Assets,
     /// Building meshes.
     Meshing,
+    /// Sorting quads into the path tracer's grid.
+    Grid,
 }
 
 enum Message {
@@ -192,10 +197,15 @@ fn load(
     check()?;
     stage(LoadStage::Meshing);
     let mesh = mesh_world(&grid, &assets);
+
+    check()?;
+    stage(LoadStage::Grid);
+    let quad_grid = QuadGrid::build(&mesh);
     Ok(LoadedWorld {
         name: info.name.clone(),
         center,
         mesh,
+        quad_grid,
         assets,
         seconds: start.elapsed().as_secs_f32(),
     })

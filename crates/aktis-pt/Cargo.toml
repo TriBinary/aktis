@@ -23,3 +23,8 @@ glam.workspace = true
 thiserror.workspace = true
 log.workspace = true
 rayon.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+pollster.workspace = true
+naga = { workspace = true, features = ["wgsl-in"] }

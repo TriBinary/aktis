@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`), shared camera math (`camera`), CPU meshing (`mesh`, including simple water and lava), the rasterized
+trait (with `output()`, `reset()`, `progress()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including simple water and lava), the rasterized
 preview engine (`preview`) and RGBA8 readback (`readback`). PNG export is `Planned`.
 
 ## Design
@@ -34,6 +34,10 @@ preview engine (`preview`) and RGBA8 readback (`readback`). PNG export is `Plann
   coordinates: (0, 0) is the image's top-left corner, y down, pixel centres at `i + 0.5`.
   Both engines use it, so their images line up; a unit test checks that every primary ray
   projects back onto its pixel.
+- **Block textures (`textures`):** `upload(gpu, &TextureArray)` (all mips, `Rgba8UnormSrgb`,
+  `DeviceLimit` if the device's layer count or size is exceeded), `placeholder(gpu)` (1×1
+  magenta, bound before a world loads) and `sampler(device)` (nearest texels, linear between
+  mips, repeat). The preview and the path tracer both use them.
 - **World data:** one representation, the meshed geometry (`WorldMesh`, see below), feeds
   every engine: the preview draws it (**Working**), the path tracer sorts the same quads into
   its own grid (`aktis_pt::accel`, ADR 0007), and the shader-pack engine will draw it (M5).

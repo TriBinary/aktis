@@ -129,7 +129,7 @@ fn ray(origin: Vec3, dir: Vec3) -> Ray {
 }
 
 fn label(grid: &QuadGrid, hit: Option<Hit>) -> Option<u16> {
-    hit.map(|h| grid.quads()[h.quad as usize].layer as u16)
+    hit.map(|h| grid.quads()[h.quad as usize].texture_layer() as u16)
 }
 
 fn trace(grid: &QuadGrid, r: Ray, faces: Faces) -> Option<Hit> {
@@ -274,7 +274,7 @@ fn coplanar_overlay_wins_unless_rejected() {
     assert_eq!(label(&grid, trace(&grid, r, Faces::Front)), Some(2));
     // Alpha test rejects the overlay here: the base shows through.
     let hit = grid.trace(&r, 0.0, f32::INFINITY, Faces::Front, |q, _| {
-        grid.quads()[q as usize].layer != 2
+        grid.quads()[q as usize].texture_layer() != 2
     });
     assert_eq!(label(&grid, hit), Some(1));
 }
@@ -287,8 +287,10 @@ fn passes_order_ties_like_the_preview() {
     tr.pass = Pass::Translucent;
     let op = face(Vec3::ZERO, Vec3::ONE, Direction::Up, 1);
     let grid = QuadGrid::build(&mesh(&[tr, cut, op]));
-    let labels: Vec<u32> = grid.quads().iter().map(|q| q.layer).collect();
+    let labels: Vec<u32> = grid.quads().iter().map(|q| q.texture_layer()).collect();
     assert_eq!(labels, [1, 2, 3]);
+    let passes: Vec<u32> = grid.quads().iter().map(|q| q.pass()).collect();
+    assert_eq!(passes, [PASS_OPAQUE, PASS_CUTOUT, PASS_TRANSLUCENT]);
     let r = ray(Vec3::new(0.5, 3.0, 0.5), Vec3::NEG_Y);
     assert_eq!(label(&grid, trace(&grid, r, Faces::Front)), Some(3));
 }
@@ -426,7 +428,8 @@ fn matches_brute_force_on_random_scenes() {
     }
     let grid = QuadGrid::build(&mesh(&quads));
     // "Alpha test": cutout quads have a hole where u < 0.3.
-    let accept = |q: u32, uv: Vec2| grid.quads()[q as usize].layer < 10_000 || uv.x >= 0.3;
+    let accept =
+        |q: u32, uv: Vec2| grid.quads()[q as usize].texture_layer() < 10_000 || uv.x >= 0.3;
 
     let (mut hits, mut tolerated) = (0, 0);
     for i in 0..3000 {

@@ -1,12 +1,13 @@
 //! Aktis path-tracing engine.
 //!
-//! Progressive, physically based rendering in wgpu compute shaders: voxel ray traversal
-//! (chunk → block), PBR materials from LabPBR resource packs, sun/sky sampling and
-//! denoising (see `docs/subsystems/path-tracer.md`).
+//! Progressive, physically based rendering in wgpu compute shaders. Rays are traced through
+//! the preview's quads sorted into a brick grid ([`accel`], ADR 0007); see
+//! `docs/subsystems/path-tracer.md`.
 
 pub mod accel;
+mod engine;
 
-use aktis_render::{FrameInput, GpuContext, RenderEngine, RenderError};
+pub use engine::{PathTracer, PtStats};
 
 /// Path-tracer settings.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,22 +24,5 @@ impl Default for PathTracerSettings {
             target_spp: 256,
             max_bounces: 5,
         }
-    }
-}
-
-/// The path-tracing engine.
-#[derive(Debug, Default)]
-pub struct PathTracer {
-    /// Current settings.
-    pub settings: PathTracerSettings,
-}
-
-impl RenderEngine for PathTracer {
-    fn name(&self) -> &'static str {
-        "Path Tracer"
-    }
-
-    fn render(&mut self, _gpu: &GpuContext, _input: &FrameInput<'_>) -> Result<(), RenderError> {
-        Err(RenderError::NotImplemented("path tracer (milestone M2)"))
     }
 }

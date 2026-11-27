@@ -39,6 +39,7 @@
 | **Quad grid** | The path tracer's acceleration structure: the mesher's quads sorted into bricks and cells (`aktis_pt::accel::QuadGrid`, ADR 0007). |
 | **Brick** | 8×8×8 cells of the quad grid with an occupancy mask; empty bricks are skipped in one step. |
 | **DDA** | Grid walk that visits, in order, every cell a ray passes through (Amanatides–Woo). |
+| **Albedo view** | The path tracer's debug view: the preview's colours (texture × tint × face lighting), traced one ray per pixel, to check geometry against the preview. |
 | **spp** | Samples per pixel, accumulated progressively by the path tracer. |
 | **Shader pack** | OptiFine/Iris package of GLSL programs (`shaders/`) that defines a real-time pipeline. |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |

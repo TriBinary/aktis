@@ -37,6 +37,15 @@ const EDGE_SLACK: f32 = 1e-5;
 /// Largest corner mismatch (blocks) still treated as a parallelogram: two fixed-point steps.
 const SKEW_LIMIT: f32 = 2.0 / 1024.0;
 
+/// Bit position of the pass in [`Quad::layer`].
+pub const PASS_SHIFT: u32 = 16;
+/// [`Quad::pass`] of opaque quads.
+pub const PASS_OPAQUE: u32 = 0;
+/// [`Quad::pass`] of alpha-tested quads.
+pub const PASS_CUTOUT: u32 = 1;
+/// [`Quad::pass`] of blended quads.
+pub const PASS_TRANSLUCENT: u32 = 2;
+
 /// Distance within which two hits count as a tie (higher quad index wins).
 pub fn tie_epsilon(t: f32) -> f32 {
     (t * 2e-6).max(1e-4)
@@ -63,17 +72,17 @@ pub struct Quad {
     pub uv_a: u32,
     /// UV change along `edge_b`, snorm16 × 2.
     pub uv_b: u32,
-    /// Texture array layer.
+    /// Texture array layer (bits 0–15) and pass (bits 16–17, [`PASS_OPAQUE`] …).
     pub layer: u32,
     /// [`Vertex::color`] as little-endian bytes: tint rgb, then the direction/shade/light byte.
     pub color: u32,
 }
 
 impl Quad {
-    /// Builds a quad from four mesh vertices, offset by `offset` (the section's position
-    /// relative to the mesh origin). Returns the quad and whether its corners or UVs aren't an
+    /// Builds a quad from four mesh vertices of `pass`, offset by `offset` (the section's
+    /// position relative to the mesh origin). Returns the quad and whether its corners or UVs aren't an
     /// exact parallelogram (more than two fixed-point steps off), or `None` if it has no area.
-    pub fn from_vertices(v: &[Vertex; 4], offset: Vec3) -> Option<(Self, bool)> {
+    pub fn from_vertices(v: &[Vertex; 4], offset: Vec3, pass: u32) -> Option<(Self, bool)> {
         let c: [Vec3; 4] = std::array::from_fn(|i| offset + v[i].local_position());
         let uv: [Vec2; 4] = std::array::from_fn(|i| v[i].uv());
         let (a, b) = (c[2] - c[1], c[0] - c[1]);
@@ -90,10 +99,20 @@ impl Quad {
             uv_origin: pack_unorm16x2(uv[1]),
             uv_a: pack_snorm16x2(du),
             uv_b: pack_snorm16x2(dv),
-            layer: u32::from(v[1].layer),
+            layer: u32::from(v[1].layer) | pass << PASS_SHIFT,
             color: u32::from_le_bytes(v[1].color),
         };
         Some((quad, skewed))
+    }
+
+    /// Texture array layer.
+    pub fn texture_layer(&self) -> u32 {
+        self.layer & 0xFFFF
+    }
+
+    /// Pass: [`PASS_OPAQUE`], [`PASS_CUTOUT`] or [`PASS_TRANSLUCENT`].
+    pub fn pass(&self) -> u32 {
+        self.layer >> PASS_SHIFT
     }
 
     /// Front normal `edge_a × edge_b` (not normalized).
@@ -247,11 +266,11 @@ impl QuadGrid {
         let mut quads = Vec::with_capacity(mesh.stats.quads);
         let passes: [fn(&aktis_render::mesh::SectionMesh) -> &MeshData; 3] =
             [|s| &s.opaque, |s| &s.cutout, |s| &s.translucent];
-        for pass in passes {
+        for (pass_index, pass) in passes.into_iter().enumerate() {
             for section in &mesh.sections {
                 let offset = (section.key * 16 - mesh.origin).as_vec3();
                 for v in pass(section).vertices.as_chunks::<4>().0 {
-                    match Quad::from_vertices(v, offset) {
+                    match Quad::from_vertices(v, offset, pass_index as u32) {
                         Some((q, skewed)) => {
                             stats.skewed += usize::from(skewed);
                             quads.push(q);

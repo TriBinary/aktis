@@ -67,7 +67,9 @@ reopens the last world loaded from the panel.
 
 Loading progress shows in the viewport. When it finishes the world replaces the previous one,
 the camera moves to an overview of the centre, and the "Loaded" box lists quads, draws, GPU
-memory and load time.
+memory, the path tracer's GPU memory ("unavailable" if its upload failed; the preview still
+works and an error explains why) and load time. The worker also builds the path tracer's quad
+grid after meshing ("Preparing the path tracer…"); both engines are uploaded on load.
 
 ### Saved state
 
@@ -82,6 +84,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `project.reopen` | A world from the panel was shown at exit |
 | `scene` | Camera, sun, sky, fog |
 | `speed` | Fly speed |
+| `engine` | Selected engine (`Preview` or `PathTracer`) |
 
 On start without arguments, if `reopen` is set and the instance (with its client jar) and the
 save still exist, the world is loaded again and the saved camera restored.
@@ -107,15 +110,18 @@ shares eframe's device and queue with the engines through `GpuContext`.
 
   "Moves" means W/A/S/D/Space/Shift held or a right-drag look in progress. Returning to the
   exact same view keeps the accumulation. A render error forgets the current images, so the
-  next frame starts over. Until M2 task 3 only the preview can be selected.
+  next frame starts over.
 - The shown engine's `EngineOutput` view is registered once with egui-wgpu
   (`register_native_texture`, nearest filtering, 1:1 pixels) and re-pointed with
   `update_egui_texture_from_wgpu_texture` when its `generation` changes (resize).
 - The preview submits its command buffer on the shared queue before egui's, so egui samples
   the finished frame.
-- Overlays: frame rate and speed (top left); loading progress, errors or the no-world hint
+- Overlays: frame rate, the engine whose image is on screen ("Preview" also while it stands
+  in for the path tracer) and speed (top left); loading progress, errors or the no-world hint
   (centre).
-- Engine selector: Preview is active; Path Tracer and Shader Pack are shown greyed out.
+- Engine selector (Render panel): Preview or Path Tracer (albedo view until M2 task 4);
+  Shader Pack is greyed out. Switching forgets the current images so the new engine renders
+  at once.
 - When a world finishes loading, the camera is put 40 blocks south-east of the centre and 30
   up, looking at it.
 

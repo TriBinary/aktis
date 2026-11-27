@@ -45,6 +45,11 @@ uses [Semantic Versioning](https://semver.org/).
 - Path-tracer acceleration structure (`aktis_pt::accel::QuadGrid`): the preview's quads sorted
   into an 8³-brick grid, with a CPU reference ray traversal (front/both faces, alpha-test
   callback, preview-matching ties for coplanar faces) (ADR 0007).
+- Path Tracer engine on the GPU (`aktis_pt::PathTracer`): uploads the quad grid and block
+  textures and traces it in a compute shader. Its albedo view matches the preview pixel for
+  pixel on test blocks; select "Path Tracer" in the Render panel (the preview is shown while
+  the camera moves). The engine choice is saved.
+- Shared block texture upload (`aktis_render::textures`).
 - Shared camera math (`aktis_render::camera::CameraRig`): view/projection matrices and primary
   rays from the same camera, used by every engine.
 - egui application shell (`aktis`).

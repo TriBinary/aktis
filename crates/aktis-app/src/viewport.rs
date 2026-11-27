@@ -133,6 +133,8 @@ struct Registered {
 pub struct Shown {
     /// Texture to draw, if the engine has an output.
     pub texture: Option<egui::TextureId>,
+    /// Whose output it is.
+    pub source: Source,
     /// Request another frame even without input (accumulation still running).
     pub wants_redraw: bool,
 }
@@ -196,8 +198,14 @@ impl Viewport {
         };
         Ok(Shown {
             texture: output.map(|out| self.show(render_state, source, out)),
+            source,
             wants_redraw: wants_redraw(&plan, progress),
         })
+    }
+
+    /// Forgets the current images, e.g. after switching engines.
+    pub fn invalidate(&mut self) {
+        self.scheduler.invalidate();
     }
 
     fn show(

@@ -87,7 +87,7 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
       buffer; CPU reference traversal (hit quad, distance, UV); ADR 0007. *Verify:* unit tests
       on handmade fixtures (cube, slab, rotated element, coplanar overlay tie-break, rays
       along grid edges and from outside the selection); opt-in real-world memory stats.
-- [ ] 3. **GPU upload + primary rays** (pt, app): WGSL compute traversal, "Albedo" debug view
+- [x] 3. **GPU upload + primary rays** (pt, app): WGSL compute traversal, "Albedo" debug view
       (texture × tint, alpha test, preview face shading); Path Tracer selectable in the app.
       *Verify:* GPU test renders the red cube in both engines and compares pixels; opt-in
       `pt_real.rs` saves PT and preview PNGs and reports the differing-pixel share; A/B in the

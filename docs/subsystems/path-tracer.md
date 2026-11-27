@@ -7,8 +7,9 @@ Photoreal, progressive, GPU path tracing of Minecraft scenes, with PBR materials
 ## Status
 
 **In progress** (M2). Working: the acceleration structure (`accel::QuadGrid`) with a CPU
-reference traversal. `PathTracer` and `PathTracerSettings` are still stubs; `render` returns
-`NotImplemented`. GPU traversal, integrator, sky and materials are `Planned` (M2 tasks 3–6).
+reference traversal; the `PathTracer` engine with GPU upload, the WGSL traversal and the
+**albedo view** (matches the preview); selectable in the app. Integrator, sky, materials and
+the settings UI are `Planned` (M2 tasks 4–8).
 
 ## Design
 
@@ -37,11 +38,36 @@ Measurements: `cargo test -p aktis-pt --test accel_real -- --nocapture` with the
 variables (see `docs/dev/testing.md`) prints memory, build time and CPU trace speed; numbers
 are recorded here once measured (M2 task 9).
 
+### Engine (`PathTracer`, Working)
+
+```text
+PathTracer::new(gpu)
+pt.upload_world(gpu, &quad_grid, mesh.origin, assets.textures())   replaces the world
+pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
+```
+
+| Piece | Detail |
+|---|---|
+| Shader | `shaders/trace.wgsl`: `trace()` is a line-by-line port of `QuadGrid::trace` (keep them in step); `BIG = 1e30` replaces infinity. A unit test validates it with naga, so CI (no GPU) catches WGSL errors. |
+| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample, view, sun, sky); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture |
+| Output | `Rgba8Unorm` storage texture (`STORAGE_BINDING \| TEXTURE_BINDING \| COPY_SRC`) holding sRGB-encoded values, the same convention as the preview's display view; recreated on resize |
+| Limits | `upload_world` fails with `DeviceLimit` if a buffer exceeds `max_storage_buffer_binding_size`/`max_buffer_size`; with no world (or no quads) only the sky is drawn |
+| Progress | `progress()` = passes / target; `reset()` restarts. The albedo view's target is 1 pass |
+| Alpha | `accept`: opaque quads always; cutout where alpha ≥ 0.5; translucent where alpha > 0 (sampled at the hit's mip level) |
+| Mip level | Primary hits estimate the preview's level: pixel footprint `t · (2·tan(fov/2)/height) / abs(cos θ)` × UV per block × layer size, `log2` |
+
+**Albedo view** (the only view until task 4): one ray per pixel centre, front faces only
+(like the preview's culling), colour = texture × tint × the preview's face lighting (fixed
+face brightness × (0.6 + 0.4 × sun diffuse), emission floor), translucent layers blended front
+to back (up to 8) over the first opaque/cutout hit, preview sky colour behind. It exists to
+check geometry against the preview; the GPU tests require the two to match pixel for pixel on
+handmade blocks.
+
 ### Rendering (Planned)
 
 | Piece | Notes |
 |---|---|
-| Traversal | WGSL port of `QuadGrid::trace` (M2 task 3). No hardware RT required (ADR 0001). |
+| Traversal | Done (see Engine). No hardware RT required (ADR 0001). |
 | Integrator | Unidirectional path tracing with next event estimation for sun and emissive blocks; Russian roulette. |
 | Materials | Vanilla albedo + LabPBR (roughness from smoothness, F0/metals, normal maps, emission). |
 | Sky | Analytic sky model plus optional HDR skymaps. |
@@ -54,6 +80,10 @@ are recorded here once measured (M2 task 9).
 - Memory: quads are stored per instance (~56 B each plus lists), on top of the preview's
   meshes. Instancing by block state or dropping the preview's copy may be needed for big
   worlds. (Default: accept for M2; revisit in M8.)
+- The albedo view picks mip levels from an estimate, so distant textures can differ slightly
+  from the preview. (Default: accept; the path-traced views will accumulate jittered samples.)
+- Both engines upload their own world copy and texture array, even when the path tracer
+  isn't selected. (Default: accept for M2; upload lazily if memory gets tight.)
 - Rays exactly along a free edge (no neighbouring face) can miss it (half-open cells).
   (Default: accept; neighbouring faces cover shared edges.)
 - Water and glass: refraction model and caustics budget?

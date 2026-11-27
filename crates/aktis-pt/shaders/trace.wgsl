@@ -1,0 +1,379 @@
+// Aktis path tracer: ray traversal through the quad grid (a port of
+// `aktis_pt::accel::QuadGrid::trace`; keep the two in step) and the albedo debug view.
+//
+// Buffers (see `docs/subsystems/path-tracer.md`):
+//   quads       56-byte parallelograms, preview draw order
+//   bricks      one u32 per 8³ brick: offset into brick_data, or EMPTY_BRICK
+//   brick_data  per filled brick: 16 mask words, start offsets of occupied cells, end offset
+//   lists       quad indices per cell
+
+struct Frame {
+    // xyz = eye relative to the mesh origin, w = tan(fov_y / 2).
+    eye: vec4<f32>,
+    // xyz = unit forward, w = aspect (width / height).
+    forward: vec4<f32>,
+    // xyz = unit right.
+    right: vec4<f32>,
+    // xyz = unit up.
+    up: vec4<f32>,
+    // xyz = mesh-origin position of grid cell (0, 0, 0).
+    grid_min: vec4<f32>,
+    // xyz = grid size in bricks, w = quad count (0 = no world).
+    dims: vec4<u32>,
+    // xy = image size in pixels, z = sample index, w = view mode.
+    size: vec4<u32>,
+    // xyz = direction towards the sun, w = sun intensity.
+    sun: vec4<f32>,
+    // rgb = linear sky colour.
+    sky: vec4<f32>,
+}
+
+struct Quad {
+    ox: f32, oy: f32, oz: f32,
+    ax: f32, ay: f32, az: f32,
+    bx: f32, by: f32, bz: f32,
+    uv_origin: u32,
+    uv_a: u32,
+    uv_b: u32,
+    // bits 0-15 texture layer, bits 16-17 pass
+    layer: u32,
+    // tint rgb (sRGB bytes), top byte: direction (bits 0-2) | shaded (bit 3) | light (bits 4-7)
+    color: u32,
+}
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<storage, read> quads: array<Quad>;
+@group(0) @binding(2) var<storage, read> bricks: array<u32>;
+@group(0) @binding(3) var<storage, read> brick_data: array<u32>;
+@group(0) @binding(4) var<storage, read> lists: array<u32>;
+@group(0) @binding(5) var blocks: texture_2d_array<f32>;
+@group(0) @binding(6) var blocks_sampler: sampler;
+@group(0) @binding(7) var output: texture_storage_2d<rgba8unorm, write>;
+
+const BRICK: i32 = 8;
+const EMPTY_BRICK: u32 = 0xffffffffu;
+const MASK_WORDS: u32 = 16u;
+const EDGE_SLACK: f32 = 1e-5;
+// Stand-in for infinity (WGSL has no portable infinity).
+const BIG: f32 = 1e30;
+
+const PASS_OPAQUE: u32 = 0u;
+const PASS_CUTOUT: u32 = 1u;
+const PASS_TRANSLUCENT: u32 = 2u;
+
+struct Hit {
+    found: bool,
+    quad: u32,
+    t: f32,
+    ab: vec2<f32>,
+    uv: vec2<f32>,
+    front: bool,
+    // Mip level the hit was sampled at.
+    lod: f32,
+}
+
+fn no_hit() -> Hit {
+    return Hit(false, 0u, BIG, vec2<f32>(0.0), vec2<f32>(0.0), true, 0.0);
+}
+
+fn tie_epsilon(t: f32) -> f32 {
+    return max(t * 2e-6, 1e-4);
+}
+
+fn quad_origin(q: Quad) -> vec3<f32> { return vec3<f32>(q.ox, q.oy, q.oz); }
+fn quad_a(q: Quad) -> vec3<f32> { return vec3<f32>(q.ax, q.ay, q.az); }
+fn quad_b(q: Quad) -> vec3<f32> { return vec3<f32>(q.bx, q.by, q.bz); }
+
+fn quad_uv(q: Quad, ab: vec2<f32>) -> vec2<f32> {
+    return unpack2x16unorm(q.uv_origin) + unpack2x16snorm(q.uv_a) * ab.x
+        + unpack2x16snorm(q.uv_b) * ab.y;
+}
+
+// Mip level for a primary-ray hit: the pixel footprint at distance t (stretched by the
+// viewing angle) in texels, like the preview's derivative-based level.
+fn hit_lod(q: Quad, t: f32, dir: vec3<f32>) -> f32 {
+    let a = quad_a(q);
+    let b = quad_b(q);
+    let n = normalize(cross(a, b));
+    let cos_theta = max(abs(dot(n, dir)), 0.05);
+    let pixel = 2.0 * frame.eye.w / f32(frame.size.y);
+    let footprint = t * pixel / cos_theta;
+    let uv_per_block = max(
+        length(unpack2x16snorm(q.uv_a)) / max(length(a), 1e-6),
+        length(unpack2x16snorm(q.uv_b)) / max(length(b), 1e-6),
+    );
+    let texels = footprint * uv_per_block * f32(textureDimensions(blocks).x);
+    return max(log2(max(texels, 1e-8)), 0.0);
+}
+
+fn sample_quad(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    return textureSampleLevel(blocks, blocks_sampler, uv, q.layer & 0xffffu, lod);
+}
+
+// Alpha test: opaque quads always count; cutout quads where alpha ≥ 0.5; translucent quads
+// where they aren't fully clear.
+fn accept(q: Quad, uv: vec2<f32>, lod: f32) -> bool {
+    let kind = q.layer >> 16u;
+    if kind == PASS_OPAQUE {
+        return true;
+    }
+    let a = sample_quad(q, uv, lod).a;
+    if kind == PASS_CUTOUT {
+        return a >= 0.5;
+    }
+    return a > 0.0;
+}
+
+// Tests quad `qi` and makes it the best hit if it is nearer (or tied with a lower index)
+// and accepted.
+fn consider(qi: u32, ro: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool,
+            best: ptr<function, Hit>) {
+    let q = quads[qi];
+    let o = quad_origin(q);
+    let a = quad_a(q);
+    let b = quad_b(q);
+    let n = cross(a, b);
+    let denom = dot(d, n);
+    if denom == 0.0 {
+        return;
+    }
+    let front = denom < 0.0;
+    if !both && !front {
+        return;
+    }
+    let t = dot(o - ro, n) / denom;
+    if t < t_min || t > t_max {
+        return;
+    }
+    let p = ro + d * t - o;
+    let nn = dot(n, n);
+    let alpha = dot(cross(p, b), n) / nn;
+    let beta = dot(cross(a, p), n) / nn;
+    if alpha < -EDGE_SLACK || alpha > 1.0 + EDGE_SLACK || beta < -EDGE_SLACK
+        || beta > 1.0 + EDGE_SLACK {
+        return;
+    }
+    if (*best).found {
+        let eps = tie_epsilon((*best).t);
+        let beats = t < (*best).t - eps || (t <= (*best).t + eps && qi > (*best).quad);
+        if !beats {
+            return;
+        }
+    }
+    let ab = vec2<f32>(alpha, beta);
+    let uv = quad_uv(q, ab);
+    let lod = hit_lod(q, t, d);
+    if accept(q, uv, lod) {
+        *best = Hit(true, qi, t, ab, uv, front, lod);
+    }
+}
+
+struct Dda {
+    cell: vec3<i32>,
+    step: vec3<i32>,
+    t_next: vec3<f32>,
+    t_delta: vec3<f32>,
+    // Distance at which the ray entered `cell`.
+    t: f32,
+}
+
+// Starts a grid walk at distance t; `ro` in grid coordinates, `lo`/`hi` in units of `size`.
+fn dda_new(ro: vec3<f32>, d: vec3<f32>, t: f32, size: f32, lo: vec3<i32>, hi: vec3<i32>) -> Dda {
+    let cell = clamp(vec3<i32>(floor((ro + d * t) / size)), lo, hi);
+    let pos = d > vec3<f32>(0.0);
+    let moving = d != vec3<f32>(0.0);
+    let step = select(select(vec3<i32>(0), vec3<i32>(-1), d < vec3<f32>(0.0)), vec3<i32>(1), pos);
+    let boundary = (vec3<f32>(cell) + select(vec3<f32>(0.0), vec3<f32>(1.0), pos)) * size;
+    let safe_d = select(vec3<f32>(1.0), d, moving);
+    let t_next = select(vec3<f32>(BIG), (boundary - ro) / safe_d, moving);
+    let t_delta = select(vec3<f32>(BIG), vec3<f32>(size) / abs(safe_d), moving);
+    return Dda(cell, step, t_next, t_delta, t);
+}
+
+fn dda_exit(dda: Dda) -> f32 {
+    return min(dda.t_next.x, min(dda.t_next.y, dda.t_next.z));
+}
+
+// Moves to the next cell; false when it leaves lo..=hi.
+fn dda_step(dda: ptr<function, Dda>, lo: vec3<i32>, hi: vec3<i32>) -> bool {
+    let tn = (*dda).t_next;
+    var k = 2;
+    if tn.x <= tn.y && tn.x <= tn.z {
+        k = 0;
+    } else if tn.y <= tn.z {
+        k = 1;
+    }
+    (*dda).cell[k] += (*dda).step[k];
+    (*dda).t = tn[k];
+    (*dda).t_next[k] += (*dda).t_delta[k];
+    let c = (*dda).cell[k];
+    return c >= lo[k] && c <= hi[k];
+}
+
+fn brick_index(b: vec3<i32>) -> u32 {
+    return u32(b.x) + frame.dims.x * (u32(b.y) + frame.dims.y * u32(b.z));
+}
+
+// Nearest accepted hit with t_min ≤ t ≤ t_max (see QuadGrid::trace).
+fn trace(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
+    var best = no_hit();
+    if frame.dims.w == 0u {
+        return best;
+    }
+    let ro = origin - frame.grid_min.xyz;
+    let dims = vec3<i32>(frame.dims.xyz);
+    let size = vec3<f32>(dims * BRICK);
+
+    // Clip to the grid box.
+    var t0 = t_min;
+    var t1 = t_max;
+    for (var k = 0; k < 3; k++) {
+        if d[k] == 0.0 {
+            if ro[k] < 0.0 || ro[k] > size[k] {
+                return best;
+            }
+            continue;
+        }
+        let a = (0.0 - ro[k]) / d[k];
+        let b = (size[k] - ro[k]) / d[k];
+        t0 = max(t0, min(a, b));
+        t1 = min(t1, max(a, b));
+    }
+    if t0 > t1 {
+        return best;
+    }
+
+    let brick_hi = dims - vec3<i32>(1);
+    var outer = dda_new(ro, d, t0, f32(BRICK), vec3<i32>(0), brick_hi);
+    loop {
+        let brick_exit = min(dda_exit(outer), t1);
+        let entry = bricks[brick_index(outer.cell)];
+        if entry != EMPTY_BRICK {
+            let lo = outer.cell * BRICK;
+            let hi = lo + vec3<i32>(BRICK - 1);
+            var inner = dda_new(ro, d, outer.t, 1.0, lo, hi);
+            loop {
+                let cell_exit = min(dda_exit(inner), brick_exit);
+                let local = inner.cell - lo;
+                let bit = u32(local.x + BRICK * (local.y + BRICK * local.z));
+                let word_index = bit / 32u;
+                let word = brick_data[entry + word_index];
+                let mask = 1u << (bit % 32u);
+                if (word & mask) != 0u {
+                    var rank = countOneBits(word & (mask - 1u));
+                    for (var w = 0u; w < word_index; w++) {
+                        rank += countOneBits(brick_data[entry + w]);
+                    }
+                    let s = entry + MASK_WORDS + rank;
+                    let first = brick_data[s];
+                    let end = brick_data[s + 1u];
+                    for (var i = first; i < end; i++) {
+                        consider(lists[i], origin, d, t_min, t_max, both, &best);
+                    }
+                }
+                if best.found && best.t <= cell_exit + tie_epsilon(best.t) {
+                    return best;
+                }
+                if cell_exit >= brick_exit || !dda_step(&inner, lo, hi) {
+                    break;
+                }
+            }
+        }
+        if brick_exit >= t1 || !dda_step(&outer, vec3<i32>(0), brick_hi) {
+            return best;
+        }
+    }
+    return best;
+}
+
+fn direction_normal(dir: u32) -> vec3<f32> {
+    switch dir {
+        case 0u: { return vec3<f32>(0.0, -1.0, 0.0); }
+        case 1u: { return vec3<f32>(0.0, 1.0, 0.0); }
+        case 2u: { return vec3<f32>(0.0, 0.0, -1.0); }
+        case 3u: { return vec3<f32>(0.0, 0.0, 1.0); }
+        case 4u: { return vec3<f32>(-1.0, 0.0, 0.0); }
+        default: { return vec3<f32>(1.0, 0.0, 0.0); }
+    }
+}
+
+// Same per-face brightness as the preview.
+fn face_shade(dir: u32) -> f32 {
+    switch dir {
+        case 0u: { return 0.5; }
+        case 1u: { return 1.0; }
+        case 2u, 3u: { return 0.8; }
+        default: { return 0.6; }
+    }
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = x * 12.92;
+    let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
+// Albedo view colour of a hit: texture × tint × the preview's face lighting (linear).
+fn albedo_shade(q: Quad, h: Hit) -> vec4<f32> {
+    let flags = q.color >> 24u;
+    let dir = flags & 7u;
+    let shaded = (flags >> 3u) & 1u;
+    let emission = f32(flags >> 4u) / 15.0;
+    var light = 1.0;
+    if shaded == 1u {
+        let diffuse = max(dot(direction_normal(dir), frame.sun.xyz), 0.0) * frame.sun.w;
+        light = face_shade(dir) * (0.6 + 0.4 * diffuse);
+    }
+    light = max(light, emission);
+    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
+    let tex = sample_quad(q, h.uv, h.lod);
+    return vec4<f32>(tex.rgb * tint * light, tex.a);
+}
+
+fn primary_dir(pixel: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(frame.size.xy);
+    let ndc = vec2<f32>(2.0 * pixel.x / size.x - 1.0, 1.0 - 2.0 * pixel.y / size.y);
+    let tan_half = frame.eye.w;
+    return normalize(frame.forward.xyz + frame.right.xyz * (ndc.x * tan_half * frame.forward.w)
+        + frame.up.xyz * (ndc.y * tan_half));
+}
+
+// Albedo view: what the preview shows, traced. Front faces only (the preview culls back
+// faces); translucent layers are blended front to back over the first opaque/cutout hit.
+fn albedo(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    var color = vec3<f32>(0.0);
+    var transmit = 1.0;
+    var t_min = 0.0;
+    for (var layer = 0; layer < 8; layer++) {
+        let h = trace(origin, d, t_min, BIG, false);
+        if !h.found {
+            return color + transmit * frame.sky.rgb;
+        }
+        let q = quads[h.quad];
+        let c = albedo_shade(q, h);
+        if (q.layer >> 16u) != PASS_TRANSLUCENT {
+            return color + transmit * c.rgb;
+        }
+        color += transmit * c.a * c.rgb;
+        transmit *= 1.0 - c.a;
+        t_min = h.t + tie_epsilon(h.t);
+    }
+    return color + transmit * frame.sky.rgb;
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= frame.size.x || gid.y >= frame.size.y {
+        return;
+    }
+    let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+    let color = albedo(frame.eye.xyz, primary_dir(pixel));
+    textureStore(output, vec2<i32>(gid.xy), vec4<f32>(linear_to_srgb(color), 1.0));
+}
