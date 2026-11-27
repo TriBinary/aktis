@@ -29,6 +29,19 @@ const VIEW_PATH: u32 = 1;
 const ROULETTE_START: u32 = 3;
 /// Bytes of accumulation per pixel (`vec4<f32>`).
 const ACCUM_BYTES_PER_PIXEL: u64 = 16;
+/// Most pixels traced by one dispatch. A pass is split into bands of rows, each submitted on
+/// its own, so no single GPU submission runs long enough to trip a driver watchdog (Windows
+/// TDR, ~2 s) on slow GPUs or large images.
+pub const MAX_PIXELS_PER_DISPATCH: u32 = 1 << 19;
+/// Bytes of one band's uniform (`Band` in the shader).
+const BAND_BYTES: u64 = 16;
+
+/// Rows per band for an image `width` pixels wide: as many as fit in
+/// [`MAX_PIXELS_PER_DISPATCH`], a multiple of the workgroup height, at least one workgroup.
+pub fn band_rows(width: u32) -> u32 {
+    let rows = MAX_PIXELS_PER_DISPATCH / width.max(1);
+    (rows / WORKGROUP * WORKGROUP).max(WORKGROUP)
+}
 
 /// GPU memory of the uploaded world.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -74,12 +87,17 @@ struct GpuWorld {
     stats: PtStats,
 }
 
-/// Output texture and accumulation buffer.
+/// Output texture, accumulation buffer and per-band offsets.
 struct Target {
     size: (u32, u32),
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     accum: wgpu::Buffer,
+    /// One `Band` uniform per band, `band_stride` bytes apart (dynamic offsets).
+    bands: wgpu::Buffer,
+    band_stride: u32,
+    band_rows: u32,
+    band_count: u32,
     generation: u64,
 }
 
@@ -182,6 +200,16 @@ impl PathTracer {
                         ty: wgpu::BufferBindingType::Storage { read_only: false },
                         has_dynamic_offset: false,
                         min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(BAND_BYTES),
                     },
                     count: None,
                 },
@@ -366,6 +394,26 @@ impl PathTracer {
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
+        // Band offsets never change for a size: write them once.
+        let rows = band_rows(size.0);
+        let band_count = size.1.div_ceil(rows);
+        let band_stride = limits
+            .min_uniform_buffer_offset_alignment
+            .max(BAND_BYTES as u32);
+        let mut band_data = vec![0u8; (band_stride * band_count) as usize];
+        for b in 0..band_count {
+            let first = b * rows;
+            let end = (first + rows).min(size.1);
+            let at = (b * band_stride) as usize;
+            band_data[at..at + 8].copy_from_slice(bytemuck::cast_slice(&[first, end]));
+        }
+        let bands = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("aktis path tracer bands"),
+                contents: &band_data,
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
         self.generations += 1;
         self.samples = 0;
         self.target = Some(Target {
@@ -373,6 +421,10 @@ impl PathTracer {
             view: texture.create_view(&Default::default()),
             texture,
             accum,
+            bands,
+            band_stride,
+            band_rows: rows,
+            band_count,
             generation: self.generations,
         });
         Ok(())
@@ -472,27 +524,38 @@ impl RenderEngine for PathTracer {
                     binding: 8,
                     resource: target.accum.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &target.bands,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(BAND_BYTES),
+                    }),
+                },
             ],
         });
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("aktis path tracer pass"),
-            });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("aktis path tracer trace"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(
-                target.size.0.div_ceil(WORKGROUP),
-                target.size.1.div_ceil(WORKGROUP),
-                1,
-            );
+        // One submission per band of rows (see MAX_PIXELS_PER_DISPATCH).
+        for band in 0..target.band_count {
+            let mut encoder = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("aktis path tracer band"),
+                });
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("aktis path tracer trace"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &bind_group, &[band * target.band_stride]);
+                pass.dispatch_workgroups(
+                    target.size.0.div_ceil(WORKGROUP),
+                    target.band_rows.div_ceil(WORKGROUP),
+                    1,
+                );
+            }
+            gpu.queue.submit([encoder.finish()]);
         }
-        gpu.queue.submit([encoder.finish()]);
         self.samples = (self.samples + 1).min(self.target_samples());
         Ok(())
     }
@@ -536,6 +599,25 @@ mod tests {
         )
         .validate(&module)
         .unwrap_or_else(|e| panic!("{e:?}"));
+    }
+
+    #[test]
+    fn bands_cover_images_within_the_pixel_budget() {
+        use super::{MAX_PIXELS_PER_DISPATCH, WORKGROUP, band_rows};
+        for w in [1, 7, 640, 1280, 1920, 3840, 8192, 20000] {
+            let rows = band_rows(w);
+            assert!(
+                rows >= WORKGROUP && rows.is_multiple_of(WORKGROUP),
+                "width {w}: {rows}"
+            );
+            assert!(
+                w * rows <= MAX_PIXELS_PER_DISPATCH || rows == WORKGROUP,
+                "width {w}"
+            );
+        }
+        // 1280×720 fits in two bands; 4K needs several.
+        assert_eq!(720u32.div_ceil(band_rows(1280)), 2);
+        assert!(2160u32.div_ceil(band_rows(3840)) >= 16);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 | `aktis-world` | lib | Save folders, region/NBT, chunks, block states, selection | assets | Working (blocks; biomes/block entities planned) |
 | `aktis-scene` | lib | Camera, sun, sky, fog; TOML scene files | — | Working (data + TOML) |
 | `aktis-render` | lib | wgpu context, `RenderEngine` trait, camera math, CPU meshing, preview engine, readback, PNG export | scene, world, assets | In progress (trait, camera, meshing, preview, readback, export) |
-| `aktis-pt` | lib | Path-tracing engine | render, scene, world, assets | In progress (quad grid, GPU traversal, albedo view) |
+| `aktis-pt` | lib | Path-tracing engine | render, scene, world, assets | Working for M2 (quad grid, GPU traversal, path + albedo views, Preetham sky, materials) |
 | `aktis-sp` | lib | Shader-pack engine | render, scene, world, assets | Planned (stub) |
 | `aktis-app` | bin `aktis` | egui desktop app | all | In progress (project panel, background loading, fly-through preview) |
 

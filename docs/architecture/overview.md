@@ -39,7 +39,8 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
    sorts the same quads into a brick grid (`aktis-pt`, ADR 0007; Working). Steps 1–4 up to meshing run on a background thread in the app;
    only the GPU upload happens on the UI thread.
 5. **Render:** the active engine renders into a texture shown in the egui viewport (today the
-   rasterized Preview, ADR 0006). The path tracer will accumulate samples progressively.
+   rasterized Preview, ADR 0006). The path tracer accumulates samples progressively, one pass
+   per frame, and the preview stands in while the camera moves.
 6. **Export:** `aktis_render::export::save_png` reads the selected engine's output back and
    writes an 8-bit PNG at viewport size; the app's "Save PNG…" picks the file (Working).
 

@@ -19,14 +19,14 @@ preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`
   `progress()`. `render` (re)creates the output texture at `input.resolution`; `output()`
   returns an `EngineOutput { view, texture, size, generation }` (`texture` for readback and
   export; the generation changes when the
-  texture is recreated, so the UI re-registers it). Default `output()` is `None` (the stub
-  engines). Three engines exist: Preview (here), Path Tracer and Shader Pack (stubs). See
-  ADR 0006.
+  texture is recreated, so the UI re-registers it). Default `output()` is `None` (the Shader
+  Pack stub). Three engines exist: Preview (here), Path Tracer (`aktis-pt`) and Shader Pack
+  (stub). See ADR 0006.
 
   | Kind | `progress()` | `render` adds | Caller |
   |---|---|---|---|
   | One-shot (Preview) | `None` (default) | A finished frame | Renders when scene, size or world change |
-  | Progressive (Path Tracer, M2) | `Some(Progress { samples, target })` | One sample pass to the accumulation | Calls `reset()` when the input changes, then `render` until `Progress::is_done()` |
+  | Progressive (Path Tracer) | `Some(Progress { samples, target })` | One sample pass to the accumulation | Calls `reset()` when the input changes, then `render` until `Progress::is_done()` |
 
 - **Camera (`camera`):** `CameraRig::new(&camera, origin, size)` gives the eye relative to
   the mesh origin, an orthonormal basis (`forward`, `right`, `up`), `view()`, `proj()`

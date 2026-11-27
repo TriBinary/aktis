@@ -9,7 +9,7 @@ pub mod color;
 mod engine;
 pub mod sky;
 
-pub use engine::{PathTracer, PtStats};
+pub use engine::{MAX_PIXELS_PER_DISPATCH, PathTracer, PtStats, band_rows};
 
 /// What the path tracer shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

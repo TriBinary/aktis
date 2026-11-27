@@ -48,6 +48,8 @@
 | **Turbidity** | Haze of the atmosphere (2 very clear … 10 very hazy): a whiter sky and dimmer, redder sun. |
 | **Air mass** | How much atmosphere sunlight crosses relative to an overhead sun (≈38 at the horizon). |
 | **Transmittance** | Fraction of light (per colour channel) that gets through along a ray: 0 behind an opaque block, partly coloured through glass or water. |
+| **Band (dispatch)** | A horizontal strip of the image traced by one GPU submission; passes are split into bands to keep each submission short. |
+| **TDR** | Windows' GPU watchdog (Timeout Detection and Recovery): resets the driver if one GPU job runs longer than ~2 s. |
 | **spp** | Samples per pixel, accumulated progressively by the path tracer. |
 | **Shader pack** | OptiFine/Iris package of GLSL programs (`shaders/`) that defines a real-time pipeline. |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |

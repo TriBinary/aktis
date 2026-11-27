@@ -6,13 +6,13 @@ Photoreal, progressive, GPU path tracing of Minecraft scenes, with PBR materials
 
 ## Status
 
-**In progress** (M2). Working: the acceleration structure (`accel::QuadGrid`) with a CPU
+**Working** (M2 scope; LabPBR, denoising and block light come in M3–M4). Working: the acceleration structure (`accel::QuadGrid`) with a CPU
 reference traversal; the `PathTracer` engine with GPU upload, the WGSL traversal and the
 **path-traced view** (sun disk with soft shadow rays, Preetham sky, diffuse bounces,
 accumulation and tonemapping) and the **albedo view** (matches the preview); selectable in
 the app, with M2 materials: cutout holes on every ray, tinted see-through translucent
 blocks, glowing emissive surfaces. PNG export (`aktis_render::export`) and the app's
-path-tracer controls work too; performance measurements are `Planned` (M2 task 9).
+path-tracer controls work too. Performance: see "Performance" below.
 
 ## Design
 
@@ -37,9 +37,9 @@ grid.trace(&ray, t_min, t_max, faces, accept) → Option<Hit { quad, t, ab, uv, 
 | Build | Parallel (rayon): bounds, (cell, quad) pairs, parallel sort, emit |
 | Reference | `trace_brute_force` tests every quad; tests compare the two |
 
-Measurements: `cargo test -p aktis-pt --test accel_real -- --nocapture` with the real-asset
-variables (see `docs/dev/testing.md`) prints memory, build time and CPU trace speed; numbers
-are recorded here once measured (M2 task 9).
+Measurements: `cargo test --release -p aktis-pt --test accel_real -- --nocapture` with the
+real-asset variables (see `docs/dev/testing.md`) prints memory, build time and CPU trace
+speed for a real world; generated-world numbers are under "Performance".
 
 ### Engine (`PathTracer`, Working)
 
@@ -55,6 +55,7 @@ pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
 | Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit) |
 | Output | `Rgba8Unorm` storage texture (`STORAGE_BINDING \| TEXTURE_BINDING \| COPY_SRC`) holding sRGB-encoded values, the same convention as the preview's display view; recreated on resize |
 | Limits | `upload_world` fails with `DeviceLimit` if a buffer exceeds `max_storage_buffer_binding_size`/`max_buffer_size`; with no world (or no quads) only the sky is drawn |
+| Bands | A pass is split into bands of rows of at most `MAX_PIXELS_PER_DISPATCH` (2¹⁹ ≈ 524 k) pixels, a multiple of the 8-row workgroup; each band is its own submission, selected by a dynamic offset into a small uniform buffer of `(first_row, end_row)` pairs written once per size. No single submission runs long enough to trip the Windows GPU watchdog (TDR, ~2 s) on slow GPUs or big images. 1280×720 = 2 bands, 3840×2160 = 16 |
 | Progress | `progress()` = passes / target; `reset()` restarts (the next pass overwrites the sum). Target: `settings.target_spp` (default 256) for the path view, 1 for the albedo view |
 | Settings | `PathTracerSettings { view: Path \| Albedo, target_spp, max_bounces (5) }`; changing view or bounces needs a reset (the app invalidates the viewport); a higher `target_spp` just continues. The app's controls: `docs/subsystems/app.md` |
 | Alpha | `accept`: opaque quads always; cutout where alpha ≥ 0.5; translucent where alpha > 0 (sampled at the hit's mip level) |
@@ -94,7 +95,25 @@ to back (up to 8) over the first opaque/cutout hit, preview sky colour behind. I
 check geometry against the preview; the GPU tests require the two to match pixel for pixel on
 handmade blocks.
 
-### Rendering (Planned)
+### Performance
+
+Generated world (`tests/pt_bench.rs`: radius 8, hills, caves, trees and translucent ice;
+1.22 M quads), Apple M5 Max (Metal), release build, 1280×720:
+
+| Step | Result |
+|---|---|
+| Quad grid | 82 MiB (1.67 M occupied cells, 2.44 M list entries, 16.6 k of 24.5 k bricks filled); built in 33 ms, uploaded in 8 ms |
+| Albedo view | 0.9–1.5 ms per pass |
+| Path view | 1.5–1.7 ms/spp (0 bounces), 5.7–7.2 ms/spp (2), 5.9–7.4 ms/spp (5) |
+
+So 256 spp take ~2 s of GPU time at 1280×720. The app adds one sample per frame, so on a
+60 Hz display 256 spp take ~4.3 s. Real-world numbers: run `pt_real.rs` (see testing.md)
+and add them here.
+
+To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark command; it saves
+`pt_bench_256spp.png` (images aren't committed).
+
+### Rendering
 
 | Piece | Notes |
 |---|---|
@@ -121,13 +140,14 @@ handmade blocks.
 - The Preetham model is poor for the sun near and below the horizon (no real twilight
   colours, no night sky). (Default: fade to black by −6°; night lighting with moon/stars
   later.)
-- One sample per pixel per frame; large images converge slowly and long passes risk the
-  Windows GPU watchdog (TDR). (Default: measure and bound work per dispatch in task 9.)
+- One sample per pixel per frame: the display rate (e.g. 60 Hz) limits how fast an image
+  converges even when the GPU could do more. (Default: several passes per frame within a
+  time budget, later.)
 - Memory: quads are stored per instance (~56 B each plus lists), on top of the preview's
   meshes. Instancing by block state or dropping the preview's copy may be needed for big
   worlds. (Default: accept for M2; revisit in M8.)
 - The albedo view picks mip levels from an estimate, so distant textures can differ slightly
-  from the preview. (Default: accept; the path-traced views will accumulate jittered samples.)
+  from the preview. (Default: accept; the path view samples full-resolution texels with jittered rays.)
 - Both engines upload their own world copy and texture array, even when the path tracer
   isn't selected. (Default: accept for M2; upload lazily if memory gets tight.)
 - Rays exactly along a free edge (no neighbouring face) can miss it (half-open cells).

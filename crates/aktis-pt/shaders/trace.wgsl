@@ -69,6 +69,13 @@ struct Quad {
 // Per pixel: rgb = sum of sample radiance, a = sample count.
 @group(0) @binding(8) var<storage, read_write> accum: array<vec4<f32>>;
 
+// The rows this dispatch traces (a pass is split into bands, one submission each).
+struct Band {
+    first_row: u32,
+    end_row: u32,
+}
+@group(0) @binding(9) var<uniform> band: Band;
+
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
 const MASK_WORDS: u32 = 16u;
@@ -619,8 +626,9 @@ fn aces(x: vec3<f32>) -> vec3<f32> {
 }
 
 @compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x >= frame.size.x || gid.y >= frame.size.y {
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let gid = vec2<u32>(id.x, id.y + band.first_row);
+    if gid.x >= frame.size.x || gid.y >= band.end_row || gid.y >= frame.size.y {
         return;
     }
     if frame.size.w == VIEW_ALBEDO {

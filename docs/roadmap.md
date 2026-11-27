@@ -106,9 +106,15 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
       stop at target spp. *Verify:* PNG round-trip unit test; by hand.
 - [x] 8. **Path-tracer settings UI** (app): target spp, bounces, exposure, debug view;
       spp/time progress; pause, continue, restart. *Verify:* unit tests for settings; by hand.
-- [ ] 9. **Performance + close M2**: ms/spp at radius 8, 1280×720; bounded work per dispatch
+- [x] 9. **Performance + close M2**: ms/spp at radius 8, 1280×720; bounded work per dispatch
       (Windows TDR); path-tracer checks in the smoke test; docs pass. *Verify:* numbers in
       `path-tracer.md`; smoke test on macOS (and Windows if possible).
+
+Task 9 results: generated radius-8 world (1.22 M quads), M5 Max, 1280×720: 7.4 ms/spp with 5
+bounces, 1.5 ms per albedo pass, 82 MiB quad grid (details in `subsystems/path-tracer.md`).
+**Still open before M2 is Done:** the maintainer's smoke test (rows 10–17 of
+`dev/testing.md` → manual smoke test) on macOS, ideally Windows too, and real-world timings
+from `pt_real.rs`.
 
 Out of scope for M2: LabPBR maps (M3), denoising, refraction, block light and fog (M4),
 headless rendering, fixed export resolution, 16-bit PNG/EXR.

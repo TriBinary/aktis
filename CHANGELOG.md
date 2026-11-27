@@ -56,6 +56,10 @@ uses [Semantic Versioning](https://semver.org/).
 - Preetham daylight sky for the path tracer: sky colour and brightness from the sun's
   position and haze, sunlight dimmed and reddened by the atmosphere, a visible sun disk and
   soft shadows from its size; fades to black after sunset.
+- The path tracer splits each pass into bands of rows (at most ~524 k pixels each, one GPU
+  submission per band), so large images don't trip the Windows GPU watchdog.
+- Opt-in path-tracer benchmark on a generated world (`AKTIS_BENCH=1`, no game assets needed)
+  and path-view timing in the real-world test.
 - Path-tracer controls in the Render panel: samples target, bounces, a progress bar with
   render time and ms per sample, Pause/Resume, Restart and "Continue ×2"; view, samples and
   bounces are remembered between runs.
@@ -93,6 +97,8 @@ uses [Semantic Versioning](https://semver.org/).
   memory).
 
 ### Fixed
+- The opt-in real-world path-tracer test compared the path view instead of the albedo view
+  with the preview (broken since the path view became the default).
 - Blocks saved in their default state (26.x stores them as a bare name without properties)
   were invisible: grass blocks, logs, deepslate, tall plants and more. Missing properties now
   get default values before the model is chosen (`BlockStateDef::fill_defaults`).

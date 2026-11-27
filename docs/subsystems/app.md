@@ -17,8 +17,8 @@ command line can load a world directly. The viewport can show the progressive pa
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
   in the central panel.
 - **Layout:** left = project (instance, world, selection; asset stack Planned); centre =
-  viewport; right = engine + camera + sun settings; bottom = render progress / queue
-  (Planned, M2).
+  viewport (overlay: frame rate, engine, samples); right = engine, path-tracer controls with
+  progress, Save PNG, camera, sun. A render queue (bottom panel) is `Planned`.
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
   "Advanced" sections.
 - **Persistence:** window state and the app's choices through eframe `persistence`

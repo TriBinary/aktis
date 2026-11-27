@@ -807,3 +807,22 @@ fn saved_png_matches_the_rendered_image() {
         "the PNG must hold exactly the displayed pixels"
     );
 }
+
+#[test]
+fn large_images_are_traced_in_bands_covering_every_row() {
+    let Some(gpu) = gpu() else { return };
+    // 1100×1000 pixels: more than one band (aktis_pt's MAX_PIXELS_PER_DISPATCH), with an odd
+    // last band. Sky only: every pixel must be sky-coloured, none left black.
+    let size = (1100, 1000);
+    assert!(size.1 > aktis_pt::band_rows(size.0) * 2);
+    let mut pt = PathTracer::new(&gpu);
+    let scene = Scene::default();
+    render(&gpu, &mut pt, &scene, size);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let black = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .position(|p| p[..3] == [0, 0, 0]);
+    assert_eq!(black, None, "pixel {black:?} was never traced");
+}

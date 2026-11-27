@@ -3,14 +3,16 @@
 //! `AKTIS_TEST_CLIENT_JAR`, `AKTIS_TEST_WORLD` and a GPU; skips otherwise.
 //! `AKTIS_TEST_RADIUS` (default 4) sets the chunk radius; with `AKTIS_TEST_PNG_DIR` set, saves
 //! `pt_real_preview.png`, `pt_real_pt.png` and `pt_real_diff.png` (differing pixels in
-//! magenta) there.
+//! magenta) there. Then times the path-traced view (ms per sample at 1280×720 for 0, 2 and 5
+//! bounces) and, with `AKTIS_TEST_PNG_DIR`, saves a 256-spp `pt_real_path.png`. Run in
+//! `--release` for meaningful times.
 
 use std::path::Path;
 use std::time::Instant;
 
 use aktis_assets::{AssetSource, AssetStack};
-use aktis_pt::PathTracer;
 use aktis_pt::accel::QuadGrid;
+use aktis_pt::{PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, mesh_world};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
@@ -90,6 +92,7 @@ fn albedo_view_matches_preview_on_real_world() {
     let a = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
 
     let mut pt = PathTracer::new(&gpu);
+    pt.settings.view = PtView::Albedo;
     pt.upload_world(&gpu, &quad_grid, mesh.origin, assets.textures())
         .unwrap();
     // Warm-up pass (pipeline compilation), then a timed one.
@@ -131,6 +134,38 @@ fn albedo_view_matches_preview_on_real_world() {
         save("pt_real_diff.png", diff);
         eprintln!("saved pt_real_*.png in {dir}");
     }
+    // Path-traced view: time per sample pass (blocking at the end of each batch).
+    pt.settings.view = PtView::Path;
+    for bounces in [0, 2, 5] {
+        pt.settings.max_bounces = bounces;
+        pt.reset();
+        pt.render(&gpu, &input).unwrap();
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let t = Instant::now();
+        for _ in 0..16 {
+            pt.render(&gpu, &input).unwrap();
+        }
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        eprintln!(
+            "path view, {bounces} bounces: {:.2} ms/spp",
+            t.elapsed().as_secs_f64() * 1e3 / 16.0
+        );
+    }
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        pt.settings.target_spp = 256;
+        pt.reset();
+        for _ in 0..256 {
+            pt.render(&gpu, &input).unwrap();
+        }
+        let path = Path::new(&dir).join("pt_real_path.png");
+        aktis_render::export::save_png(&gpu, &pt.output().unwrap().texture, &path).unwrap();
+        eprintln!("saved {}", path.display());
+    }
+
     // Texture filtering differs slightly (one ray per pixel and an estimated mip level versus
     // hardware derivatives); geometry differences would show up as much larger areas.
     assert!(share < 0.05, "{:.2} % of pixels differ", share * 100.0);
