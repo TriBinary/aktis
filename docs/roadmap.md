@@ -96,7 +96,7 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
       roulette, f32 accumulation, exposure + tonemap display pass (constant sky for now);
       ADR 0008. *Verify:* GPU tests: white plane under a uniform sky converges to the expected
       value; a cube's shadow lands where the sun predicts; accumulation resets on camera move.
-- [ ] 5. **Sky** (pt, scene): Preetham sky, sun disk with angular size, sun colour by
+- [x] 5. **Sky** (pt, scene): Preetham sky, sun disk with angular size, sun colour by
       altitude; scene fields. *Verify:* CPU tests of the sky function (zenith/horizon, sun
       below horizon → dark); TOML round trip, old files still load.
 - [ ] 6. **Materials** (pt): cutout alpha on every ray, tinted pass-through for translucent

@@ -1,7 +1,7 @@
 //! The path-tracing engine on the GPU: uploads a [`QuadGrid`] and the block textures, and
 //! traces one pass per [`RenderEngine::render`] call in a compute shader (`shaders/trace.wgsl`).
 //!
-//! Two views ([`PtView`]): **path** (sun with shadow rays, constant sky, diffuse bounces;
+//! Two views ([`PtView`]): **path** (sun with soft shadow rays, Preetham sky, diffuse bounces;
 //! one sample per pixel per pass, accumulated in an `f32` buffer and tonemapped, ADR 0008)
 //! and **albedo** (debug: the preview's colours traced, one pass, should match the preview).
 
@@ -13,7 +13,8 @@ use glam::IVec3;
 use wgpu::util::DeviceExt;
 
 use crate::accel::{EMPTY_BRICK, Quad, QuadGrid};
-use crate::color::{SKY_SRGB, SUN_IRRADIANCE, sky_radiance, srgb_to_linear};
+use crate::color::{SKY_SRGB, srgb_to_linear};
+use crate::sky::SkyModel;
 use crate::{PathTracerSettings, PtView};
 
 /// Format of the output texture: sRGB-encoded values in a non-sRGB format (storage textures
@@ -53,6 +54,10 @@ struct FrameUniform {
     sky: [f32; 4],
     params: [f32; 4],
     config: [u32; 4],
+    sun_light: [f32; 4],
+    sun_disk: [f32; 4],
+    perez: [[f32; 4]; 5],
+    zenith: [f32; 4],
 }
 
 /// The uploaded world.
@@ -395,19 +400,12 @@ impl RenderEngine for PathTracer {
         let rig = CameraRig::new(&input.scene.camera, world.origin, target.size);
         let scene = input.scene;
         let sun = scene.sun.direction();
-        let (view, sky) = match self.settings.view {
-            PtView::Path => (VIEW_PATH, sky_radiance(scene.sky.intensity).to_array()),
-            PtView::Albedo => (
-                VIEW_ALBEDO,
-                SKY_SRGB.map(|c| srgb_to_linear(c) * scene.sky.intensity.max(0.0)),
-            ),
+        let view = match self.settings.view {
+            PtView::Path => VIEW_PATH,
+            PtView::Albedo => VIEW_ALBEDO,
         };
-        // The sun lights nothing once it is below the horizon.
-        let sun_irradiance = if sun.y > 0.0 {
-            SUN_IRRADIANCE * scene.sun.intensity.max(0.0)
-        } else {
-            0.0
-        };
+        let sky = SKY_SRGB.map(|c| srgb_to_linear(c) * scene.sky.intensity.max(0.0));
+        let model = SkyModel::new(scene);
         let g = world.grid_min.as_vec3();
         let frame = FrameUniform {
             eye: rig.eye.extend(rig.tan_half_fov).to_array(),
@@ -424,8 +422,12 @@ impl RenderEngine for PathTracer {
             size: [target.size.0, target.size.1, self.samples, view],
             sun: sun.extend(scene.sun.intensity.max(0.0)).to_array(),
             sky: [sky[0], sky[1], sky[2], 0.0],
-            params: [scene.camera.exposure.exp2(), sun_irradiance, 0.0, 0.0],
+            params: [scene.camera.exposure.exp2(), 0.0, 0.0, 0.0],
             config: [self.settings.max_bounces, ROULETTE_START, 0, 0],
+            sun_light: model.sun_irradiance.extend(model.sun_cos_radius).to_array(),
+            sun_disk: model.sun_disk_radiance().extend(0.0).to_array(),
+            perez: model.perez.map(|p| p.extend(0.0).to_array()),
+            zenith: model.zenith.extend(0.0).to_array(),
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));

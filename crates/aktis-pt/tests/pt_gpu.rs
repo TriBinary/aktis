@@ -1,13 +1,15 @@
 //! GPU tests on handmade blocks. The albedo view against the rasterized preview (same mesh
 //! and camera; the images must match pixel for pixel within rounding), and the path-traced
-//! view against expected radiance (sky, a grey floor, a sun shadow, exposure, reset). Skip
+//! view against expected radiance from `aktis_pt::sky` (sky, a grey floor, a sun shadow,
+//! exposure, reset, the sun disk). Skip
 //! (pass) when no GPU adapter is available, e.g. on CI.
 
 use std::path::{Path, PathBuf};
 
 use aktis_assets::{AssetSource, AssetStack};
 use aktis_pt::accel::QuadGrid;
-use aktis_pt::color::{display, sky_radiance, srgb_to_linear};
+use aktis_pt::color::{display, srgb_to_linear};
+use aktis_pt::sky::SkyModel;
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_world};
 use aktis_render::preview::PreviewRenderer;
@@ -41,8 +43,11 @@ fn gpu() -> Option<GpuContext> {
 struct Pack(PathBuf);
 
 impl Pack {
+    /// A fresh folder per pack: tests run in parallel and several use the same pack name.
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("aktis-pt-{name}-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("aktis-pt-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let pack = Self(root);
         pack.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
@@ -353,6 +358,24 @@ fn vertical_camera(scene: &mut Scene, eye: Vec3, down: bool, fov: f32) {
     scene.camera.fov_y = fov;
 }
 
+/// Mean of the displayed RGB values over all pixels: per-pixel noise (sky light is strongly
+/// peaked around the sun) averages out across the image.
+fn mean_rgb(rgba: &[u8]) -> [u8; 4] {
+    let mut sum = [0u64; 3];
+    for p in rgba.as_chunks::<4>().0 {
+        for i in 0..3 {
+            sum[i] += u64::from(p[i]);
+        }
+    }
+    let n = (rgba.len() / 4) as u64;
+    [
+        (sum[0] / n) as u8,
+        (sum[1] / n) as u8,
+        (sum[2] / n) as u8,
+        255,
+    ]
+}
+
 fn near3(a: [u8; 4], b: [u8; 3], tol: i32) -> bool {
     (0..3).all(|i| (i32::from(a[i]) - i32::from(b[i])).abs() <= tol)
 }
@@ -364,9 +387,9 @@ fn path_view_sky_floor_and_exposure_match_expected_radiance() {
     let base = IVec3::new(5_000, 64, 300);
     let (mesh, assets) = floor(&pack, base, &[]);
     let mut pt = path_tracer(&gpu, &mesh, &assets);
-    pt.settings.target_spp = 4;
+    pt.settings.target_spp = 64;
 
-    // No sun: a flat floor sees only sky above, so it reflects albedo × sky exactly.
+    // No sun: a flat floor sees only sky above, so it reflects albedo × sky irradiance / π.
     let mut scene = Scene::default();
     scene.sun.intensity = 0.0;
     vertical_camera(
@@ -375,23 +398,24 @@ fn path_view_sky_floor_and_exposure_match_expected_radiance() {
         true,
         30.0,
     );
-    passes(&gpu, &mut pt, &scene, (32, 32), 4);
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
     assert!(pt.progress().unwrap().is_done());
     let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
     let albedo = srgb_to_linear(188.0 / 255.0);
-    let want = display(sky_radiance(1.0) * albedo, 0.0);
-    for (x, y) in [(16, 16), (2, 3), (30, 29)] {
-        let p = pixel(&rgba, 32, x, y);
-        assert!(near3(p, want, 2), "floor ({x},{y}) {p:?}, want {want:?}");
-    }
+    let sky = SkyModel::new(&scene);
+    let floor = sky.irradiance(Vec3::Y, 64) * albedo / std::f32::consts::PI;
+    let want = display(floor, 0.0);
+    // The whole image is floor; average it (64 samples per pixel of a peaked sky are noisy).
+    let p = mean_rgb(&rgba);
+    assert!(near3(p, want, 2), "floor {p:?}, want {want:?}");
 
     // One stop more exposure doubles the radiance before the tonemap.
     scene.camera.exposure = 1.0;
     pt.reset();
-    passes(&gpu, &mut pt, &scene, (32, 32), 1);
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
     let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
-    let want = display(sky_radiance(1.0) * albedo * 2.0, 0.0);
-    let p = pixel(&rgba, 32, 16, 16);
+    let want = display(floor * 2.0, 0.0);
+    let p = mean_rgb(&rgba);
     assert!(near3(p, want, 2), "exposed floor {p:?}, want {want:?}");
 
     // Looking up: the sky itself.
@@ -405,7 +429,7 @@ fn path_view_sky_floor_and_exposure_match_expected_radiance() {
     pt.reset();
     passes(&gpu, &mut pt, &scene, (32, 32), 1);
     let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
-    let want = display(sky_radiance(1.0), 0.0);
+    let want = display(sky.radiance(Vec3::Y), 0.0);
     let p = pixel(&rgba, 32, 16, 16);
     assert!(near3(p, want, 1), "sky {p:?}, want {want:?}");
 }
@@ -453,12 +477,11 @@ fn sun_shadow_falls_away_from_the_sun() {
         (i32::from(east[0]) - i32::from(open[0])).abs() <= 12,
         "the sunny side {east:?} should look like open floor {open:?}"
     );
-    // Open floor: albedo × (sun · cos 45° + about the whole sky).
+    // Open floor: albedo × (sun · cos 45° + about the whole sky) / π.
     let albedo = srgb_to_linear(188.0 / 255.0);
-    let want = display(
-        (Vec3::splat(std::f32::consts::FRAC_1_SQRT_2) + sky_radiance(0.2)) * albedo,
-        0.0,
-    );
+    let sky = SkyModel::new(&scene);
+    let irradiance = sky.sun_irradiance * sky.sun_dir.y + sky.irradiance(Vec3::Y, 64);
+    let want = display(irradiance * albedo / std::f32::consts::PI, 0.0);
     assert!(
         near3(open, want, 8),
         "open floor {open:?}, want about {want:?}"
@@ -492,4 +515,41 @@ fn reset_discards_the_accumulation() {
     passes(&gpu, &mut pt, &scene, (16, 16), 1);
     let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
     assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]));
+}
+
+#[test]
+fn camera_sees_the_sun_disk_but_bounces_do_not_double_count_it() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(0, 64, 0);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    // Sun straight up and large enough to cover the centre pixels.
+    let mut scene = Scene::default();
+    scene.sun.altitude = 90.0;
+    scene.sun.angular_diameter = 10.0;
+    let eye = base.as_vec3() + Vec3::new(0.5, 6.0, 0.5);
+    vertical_camera(&mut scene, eye, false, 30.0);
+    passes(&gpu, &mut pt, &scene, (32, 32), 4);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let centre = pixel(&rgba, 32, 16, 16);
+    let edge = pixel(&rgba, 32, 1, 1);
+    assert!(centre[..3].iter().all(|&c| c >= 250), "sun disk {centre:?}");
+    assert!(edge[0] < 200, "sky beside the disk {edge:?}");
+
+    // Looking down at the floor: sun + sky light, the disk counted once (via shadow rays).
+    vertical_camera(&mut scene, eye, true, 30.0);
+    pt.settings.target_spp = 64;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let sky = SkyModel::new(&scene);
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let e = sky.sun_irradiance * sky.sun_dir.y + sky.irradiance(Vec3::Y, 64);
+    let want = display(e * albedo / std::f32::consts::PI, 0.0);
+    let p = mean_rgb(&rgba);
+    assert!(
+        near3(p, want, 3),
+        "floor under a big sun {p:?}, want {want:?}"
+    );
 }

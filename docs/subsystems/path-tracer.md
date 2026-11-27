@@ -8,10 +8,10 @@ Photoreal, progressive, GPU path tracing of Minecraft scenes, with PBR materials
 
 **In progress** (M2). Working: the acceleration structure (`accel::QuadGrid`) with a CPU
 reference traversal; the `PathTracer` engine with GPU upload, the WGSL traversal and the
-**path-traced view** (sun with shadow rays, constant sky, diffuse bounces, accumulation and
-tonemapping) and the **albedo view** (matches the preview); selectable in the app. The
-Preetham sky, materials (alpha through shadows, translucency, emission), PNG export and the
-full settings UI are `Planned` (M2 tasks 5–8).
+**path-traced view** (sun disk with soft shadow rays, Preetham sky, diffuse bounces,
+accumulation and tonemapping) and the **albedo view** (matches the preview); selectable in
+the app. Materials (alpha through shadows, translucency, emission), PNG export and the full
+settings UI are `Planned` (M2 tasks 6–8).
 
 ## Design
 
@@ -65,11 +65,24 @@ pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
 |---|---|
 | Camera ray | Jittered position inside the pixel (anti-aliasing); PCG random numbers seeded by pixel index and sample index |
 | Hit | Both faces of every quad are surfaces; normal = `edge_a × edge_b`, flipped towards the ray; albedo = texture (level 0) × tint, linear. Translucent quads currently act as opaque surfaces (task 6) |
-| Sun | Delta directional light: at every hit a shadow ray towards the sun (both faces, alpha-tested); adds `throughput × albedo × E · max(n·l, 0) / π`, `E = π × intensity` (0 below the horizon) |
+| Sun | At every hit a shadow ray towards a uniformly sampled point of the sun disk (cone of radius `sun.angular_diameter / 2`; the exact direction for 0) → soft shadows; adds `throughput × albedo × E_rgb · max(n·l, 0) / π`, `E_rgb` = sun irradiance after the atmosphere (see Sky and sun) |
 | Bounce | Cosine-weighted direction (Duff et al. basis); throughput × albedo (Lambert BRDF × cos / pdf); up to `max_bounces`; Russian roulette from the 3rd bounce (survival = max throughput channel, 0.05–0.95) |
-| Sky | A ray that hits nothing adds `throughput × sky`; sky = preview sky colour (linear) × 0.5 × intensity until the Preetham sky (task 5) |
+| Sky | A ray that hits nothing adds `throughput × sky_radiance(dir)` (Preetham). Camera rays (bounce 0) also add the sun disk's radiance inside the disk; bounce rays don't, since the shadow rays already count the sun |
 | Offset | Secondary rays start 10⁻³ blocks off the surface along the normal |
-| Output | NaNs dropped, radiance clamped to 10⁴; added to the accumulation; mean × `2^camera.exposure` → ACES fit → sRGB → output (ADR 0008; CPU mirror `aktis_pt::color`) |
+| Output | NaNs dropped, radiance clamped to 10⁶ (the sun disk is ~4·10⁴ and must pass); added to the accumulation; mean × `2^camera.exposure` → ACES fit → sRGB → output (ADR 0008; CPU mirror `aktis_pt::color`) |
+
+### Sky and sun (`sky`, Working)
+
+`SkyModel::new(&scene)` computes per-frame constants on the CPU; the shader evaluates the
+same formulas per direction. `SkyModel::radiance(dir)` is the CPU mirror (tests compare them).
+
+| Piece | Detail |
+|---|---|
+| Sky | Preetham et al. 1999: Perez distribution `(1 + A e^(B/cos θ)) (1 + C e^(Dγ) + E cos²γ)` for luminance Y and chromaticity x, y; coefficients and zenith values from `sky.turbidity` (clamped 1.7–10) and the sun's zenith angle; xyY → XYZ → linear sRGB. Directions below the horizon take the horizon's colour in the same compass direction |
+| Units | Zenith luminance (kcd/m²) × 1000 × π / 100 000: 100 000 lux of sunlight ↔ irradiance π. × `sky.intensity` |
+| Sun colour | Transmittance `exp(−(τ_Rayleigh + τ_aerosol) · air mass)` per channel at 680/550/450 nm; Rayleigh after Hansen & Travis, aerosols by Ångström (α = 1.3, β from turbidity, Preetham), Kasten–Young air mass. Normalized so an overhead sun through a turbidity-3 sky gives `SUN_IRRADIANCE` = π (green). × `sun.intensity` |
+| Sun disk | Radiance = irradiance / disk solid angle `2π(1 − cos r)`; none for `angular_diameter` 0 |
+| Night | Sun below the horizon: no sunlight; sky colours of a sun on the horizon, fading (quadratically) to black at −6° |
 
 **Albedo view** (debug): one ray per pixel centre, front faces only
 (like the preview's culling), colour = texture × tint × the preview's face lighting (fixed
@@ -85,15 +98,19 @@ handmade blocks.
 | Traversal | Done (see Engine). No hardware RT required (ADR 0001). |
 | Integrator | Done for sun and sky (see Path view). Emissive blocks as lights (next event estimation) come with block light in M4. |
 | Materials | Vanilla albedo + LabPBR (roughness from smoothness, F0/metals, normal maps, emission). |
-| Sky | Analytic sky model plus optional HDR skymaps. |
+| Sky | Done: Preetham (see Sky and sun). HDR skymaps later. |
 | Accumulation | Done (ADR 0008): linear `f32` storage buffer, tonemapped in the same pass. |
 | Denoise | OIDN on final output (M4). |
 | Shaders | WGSL in `crates/aktis-pt/shaders/`. |
 
 ## Open questions
 
-- Sun as a delta light gives perfectly hard shadows until `sun.angular_diameter` (task 5).
-  (Default: soft shadows from a cone of sun directions then.)
+- Preetham's zenith luminance is brighter than measured clear skies: sky light on the ground
+  is ~45 % of direct sunlight at 45° (measured: ~15–25 %), so shadows are lighter than real.
+  (Default: keep the published model; lower `sky.intensity` if needed. Hosek–Wilkie later.)
+- The Preetham model is poor for the sun near and below the horizon (no real twilight
+  colours, no night sky). (Default: fade to black by −6°; night lighting with moon/stars
+  later.)
 - One sample per pixel per frame; large images converge slowly and long passes risk the
   Windows GPU watchdog (TDR). (Default: measure and bound work per dispatch in task 9.)
 - Memory: quads are stored per instance (~56 B each plus lists), on top of the preview's

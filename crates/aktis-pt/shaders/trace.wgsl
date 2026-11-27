@@ -26,12 +26,23 @@ struct Frame {
     size: vec4<u32>,
     // xyz = direction towards the sun, w = sun intensity.
     sun: vec4<f32>,
-    // rgb = linear sky radiance (albedo view: the preview's sky colour).
+    // rgb = the preview's sky colour (albedo view only).
     sky: vec4<f32>,
-    // x = exposure scale (2^EV), y = sun irradiance (0 when the sun is below the horizon).
+    // x = exposure scale (2^EV).
     params: vec4<f32>,
     // x = max bounces, y = first bounce with Russian roulette.
     config: vec4<u32>,
+    // rgb = sun irradiance after the atmosphere (0 below the horizon), w = cos(sun radius).
+    sun_light: vec4<f32>,
+    // rgb = sun disk radiance (0 for a point sun).
+    sun_disk: vec4<f32>,
+    // Preetham sky (see aktis_pt::sky::SkyModel): Perez A–E and zenith, each as (Y, x, y).
+    perez_a: vec4<f32>,
+    perez_b: vec4<f32>,
+    perez_c: vec4<f32>,
+    perez_d: vec4<f32>,
+    perez_e: vec4<f32>,
+    zenith: vec4<f32>,
 }
 
 struct Quad {
@@ -425,25 +436,92 @@ fn cosine_dir(n: vec3<f32>) -> vec3<f32> {
 // Offset (blocks) of secondary ray origins from the surface, along the normal.
 const RAY_OFFSET: f32 = 1e-3;
 
+// ---- Sky and sun (mirror of aktis_pt::sky) ----
+
+const MIN_COS_THETA: f32 = 0.01;
+
+// `dir` lifted to at least MIN_COS_THETA above the horizon, keeping its compass direction.
+fn above_horizon(dir: vec3<f32>) -> vec3<f32> {
+    if dir.y >= MIN_COS_THETA {
+        return dir;
+    }
+    var flat = vec3<f32>(dir.x, 0.0, dir.z);
+    if dot(flat, flat) < 1e-8 {
+        flat = vec3<f32>(0.0, 0.0, -1.0);
+    } else {
+        flat = normalize(flat);
+    }
+    let s = sqrt(1.0 - MIN_COS_THETA * MIN_COS_THETA);
+    return vec3<f32>(flat.x * s, MIN_COS_THETA, flat.z * s);
+}
+
+fn xyy_to_linear_srgb(c: vec3<f32>) -> vec3<f32> {
+    let big_y = c.x;
+    let y = max(c.z, 1e-6);
+    let big_x = c.y / y * big_y;
+    let big_z = (1.0 - c.y - c.z) / y * big_y;
+    return max(vec3<f32>(
+        3.2406 * big_x - 1.5372 * big_y - 0.4986 * big_z,
+        -0.9689 * big_x + 1.8758 * big_y + 0.0415 * big_z,
+        0.0557 * big_x - 0.2040 * big_y + 1.0570 * big_z,
+    ), vec3<f32>(0.0));
+}
+
+// Preetham sky radiance in unit direction `dir` (no sun disk).
+fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
+    let d = above_horizon(dir);
+    let gamma = acos(clamp(dot(d, frame.sun.xyz), -1.0, 1.0));
+    let cg = cos(gamma);
+    let f = (vec3<f32>(1.0) + frame.perez_a.xyz * exp(frame.perez_b.xyz / d.y))
+        * (vec3<f32>(1.0) + frame.perez_c.xyz * exp(frame.perez_d.xyz * gamma)
+            + frame.perez_e.xyz * cg * cg);
+    return xyy_to_linear_srgb(frame.zenith.xyz * f);
+}
+
+// A direction towards a uniformly chosen point of the sun disk (the sun direction itself for
+// a point sun).
+fn sample_sun_dir() -> vec3<f32> {
+    let cos_radius = frame.sun_light.w;
+    let s = frame.sun.xyz;
+    if cos_radius >= 1.0 {
+        return s;
+    }
+    let cos_t = 1.0 - rand() * (1.0 - cos_radius);
+    let sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
+    let phi = 2.0 * PI * rand();
+    let sign = select(-1.0, 1.0, s.z >= 0.0);
+    let a = -1.0 / (sign + s.z);
+    let b = s.x * s.y * a;
+    let t = vec3<f32>(1.0 + sign * s.x * s.x * a, sign * b, -sign * s.x);
+    let bt = vec3<f32>(b, sign + s.y * s.y * a, -s.y);
+    return normalize(t * (sin_t * cos(phi)) + bt * (sin_t * sin(phi)) + s * cos_t);
+}
+
 // Diffuse albedo (linear) of a hit: texture × tint.
 fn hit_albedo(q: Quad, h: Hit) -> vec3<f32> {
     let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
     return sample_quad(q, h.uv, 0.0).rgb * tint;
 }
 
-// One path sample: sun with a shadow ray at every hit (next event estimation), cosine-weighted
-// diffuse bounces, Russian roulette, constant sky. Both faces of every quad are surfaces.
+// One path sample: sun with a shadow ray towards a random point of its disk at every hit
+// (next event estimation; soft shadows), cosine-weighted diffuse bounces, Russian roulette,
+// Preetham sky. Camera rays that hit nothing also see the sun disk; bounce rays don't (the
+// shadow rays already count the sun). Both faces of every quad are surfaces.
 fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     var radiance = vec3<f32>(0.0);
     var throughput = vec3<f32>(1.0);
     var ro = origin;
     var rd = dir;
-    let sun_dir = frame.sun.xyz;
-    let sun = frame.params.y;
+    let sun = frame.sun_light.rgb;
+    let has_sun = max(sun.x, max(sun.y, sun.z)) > 0.0;
     for (var bounce = 0u; bounce <= frame.config.x; bounce++) {
         let h = trace(ro, rd, 0.0, BIG, true);
         if !h.found {
-            radiance += throughput * frame.sky.rgb;
+            var sky = sky_radiance(rd);
+            if bounce == 0u && dot(rd, frame.sun.xyz) >= frame.sun_light.w {
+                sky += frame.sun_disk.rgb;
+            }
+            radiance += throughput * sky;
             break;
         }
         let q = quads[h.quad];
@@ -454,9 +532,12 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         }
         let p = ro + rd * h.t + n * RAY_OFFSET;
 
-        let n_dot_l = dot(n, sun_dir);
-        if sun > 0.0 && n_dot_l > 0.0 && !trace(p, sun_dir, 0.0, BIG, true).found {
-            radiance += throughput * albedo * (sun * n_dot_l / PI);
+        if has_sun {
+            let l = sample_sun_dir();
+            let n_dot_l = dot(n, l);
+            if n_dot_l > 0.0 && !trace(p, l, 0.0, BIG, true).found {
+                radiance += throughput * albedo * sun * (n_dot_l / PI);
+            }
         }
         if bounce == frame.config.x {
             break;
@@ -500,9 +581,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Jittered position inside the pixel (anti-aliasing).
     let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
     var l = path_radiance(frame.eye.xyz, primary_dir(pixel));
-    // Drop NaNs and clamp extreme fireflies so one bad sample can't ruin the image.
+    // Drop NaNs and clamp infinities so one bad sample can't ruin the image (the sun disk's
+    // radiance is ~4·10⁴ and must pass).
     l = select(l, vec3<f32>(0.0), l != l);
-    l = min(l, vec3<f32>(1e4));
+    l = min(l, vec3<f32>(1e6));
     var sum = vec4<f32>(l, 1.0);
     if frame.size.z > 0u {
         sum += accum[index];

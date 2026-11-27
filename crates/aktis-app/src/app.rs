@@ -414,6 +414,15 @@ impl AktisApp {
         ui.heading("Sun");
         ui.add(egui::Slider::new(&mut self.scene.sun.altitude, -10.0..=90.0).text("Altitude"));
         ui.add(egui::Slider::new(&mut self.scene.sun.azimuth, 0.0..=360.0).text("Azimuth"));
+        ui.add(
+            egui::Slider::new(&mut self.scene.sun.angular_diameter, 0.0..=10.0)
+                .text("Size (°)"),
+        )
+        .on_hover_text("Apparent sun diameter: 0.53° is the real sun; larger = softer shadows. Path tracer only.");
+        ui.add(egui::Slider::new(&mut self.scene.sky.turbidity, 1.7..=10.0).text("Haze"))
+            .on_hover_text(
+                "Atmospheric turbidity: 2 very clear, 3 clear, 6 hazy. Path tracer only.",
+            );
 
         ui.separator();
         ui.collapsing("Controls", |ui| {

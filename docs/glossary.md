@@ -44,6 +44,9 @@
 | **Russian roulette** | Ending low-contribution paths at random and boosting the survivors, so results stay unbiased while paths stay short. |
 | **Exposure (EV)** | Brightness scale in stops: radiance × 2^EV before tonemapping. |
 | **Tonemap (ACES fit)** | Curve mapping unbounded radiance to 0–1 display values with a filmic shoulder. |
+| **Preetham sky** | Analytic clear-sky model (Preetham, Shirley, Smits 1999): sky colour from sun position and turbidity. |
+| **Turbidity** | Haze of the atmosphere (2 very clear … 10 very hazy): a whiter sky and dimmer, redder sun. |
+| **Air mass** | How much atmosphere sunlight crosses relative to an overhead sun (≈38 at the horizon). |
 | **spp** | Samples per pixel, accumulated progressively by the path tracer. |
 | **Shader pack** | OptiFine/Iris package of GLSL programs (`shaders/`) that defines a real-time pipeline. |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |

@@ -53,7 +53,11 @@ uses [Semantic Versioning](https://semver.org/).
   diffuse bounces with Russian roulette, anti-aliasing; samples accumulate over frames
   (progress in the viewport) and are tonemapped with exposure and an ACES curve (ADR 0008).
   The albedo view remains as a debug view; View and Exposure controls in the Render panel.
-- `camera.exposure` (EV) in the scene format.
+- Preetham daylight sky for the path tracer: sky colour and brightness from the sun's
+  position and haze, sunlight dimmed and reddened by the atmosphere, a visible sun disk and
+  soft shadows from its size; fades to black after sunset.
+- `camera.exposure` (EV), `sun.angular_diameter` and `sky.turbidity` in the scene format;
+  Size and Haze sliders in the Sun panel.
 - Shared block texture upload (`aktis_render::textures`).
 - Shared camera math (`aktis_render::camera::CameraRig`): view/projection matrices and primary
   rays from the same camera, used by every engine.

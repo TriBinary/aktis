@@ -119,6 +119,8 @@ shares eframe's device and queue with the engines through `GpuContext`.
 - Overlays: frame rate, the engine whose image is on screen (with samples, see below) ("Preview" also while it stands
   in for the path tracer) and speed (top left); loading progress, errors or the no-world hint
   (centre).
+- Sun panel: Altitude, Azimuth, **Size** (`sun.angular_diameter`, 0–10°) and **Haze**
+  (`sky.turbidity`, 1.7–10); the last two only affect the path tracer.
 - Engine selector (Render panel): Preview or Path Tracer; Shader Pack is greyed out. With
   the path tracer selected: **View** (Path traced / Albedo (debug); not saved yet) and
   **Exposure** (−6…+6 EV, `scene.camera.exposure`). Switching engine or view forgets the

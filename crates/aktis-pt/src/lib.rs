@@ -7,6 +7,7 @@
 pub mod accel;
 pub mod color;
 mod engine;
+pub mod sky;
 
 pub use engine::{PathTracer, PtStats};
 

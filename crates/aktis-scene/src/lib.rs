@@ -48,6 +48,9 @@ pub struct Sun {
     pub altitude: f32,
     /// Radiance multiplier.
     pub intensity: f32,
+    /// Apparent diameter of the sun disk in degrees (the real sun: 0.53). Larger values give
+    /// softer shadows; `0` = a point light with perfectly hard shadows.
+    pub angular_diameter: f32,
 }
 
 /// Sky appearance.
@@ -56,6 +59,9 @@ pub struct Sun {
 pub struct Sky {
     /// Radiance multiplier for sky light.
     pub intensity: f32,
+    /// Atmospheric turbidity for the analytic sky (Preetham): 2 = very clear, 3 = clear
+    /// (default), 6 = hazy, 10 = very hazy. Clamped to 1.7–10.
+    pub turbidity: f32,
 }
 
 /// Atmospheric fog.
@@ -112,13 +118,17 @@ impl Default for Sun {
             azimuth: 135.0,
             altitude: 45.0,
             intensity: 1.0,
+            angular_diameter: 0.53,
         }
     }
 }
 
 impl Default for Sky {
     fn default() -> Self {
-        Self { intensity: 1.0 }
+        Self {
+            intensity: 1.0,
+            turbidity: 3.0,
+        }
     }
 }
 
@@ -183,7 +193,7 @@ mod tests {
         let sun = |azimuth, altitude| Sun {
             azimuth,
             altitude,
-            intensity: 1.0,
+            ..Sun::default()
         };
         assert!(close(sun(0.0, 0.0).direction(), Vec3::NEG_Z));
         assert!(close(sun(90.0, 0.0).direction(), Vec3::X));
@@ -191,9 +201,17 @@ mod tests {
     }
 
     #[test]
-    fn exposure_defaults_to_zero_in_old_files() {
-        let scene = Scene::from_toml("[camera]\nfov_y = 50.0\n").unwrap();
+    fn new_fields_default_in_old_files() {
+        let scene = Scene::from_toml(
+            "[camera]\nfov_y = 50.0\n[sun]\naltitude = 20.0\n[sky]\nintensity = 0.5\n",
+        )
+        .unwrap();
         assert_eq!((scene.camera.fov_y, scene.camera.exposure), (50.0, 0.0));
+        assert_eq!(
+            (scene.sun.altitude, scene.sun.angular_diameter),
+            (20.0, 0.53)
+        );
+        assert_eq!((scene.sky.intensity, scene.sky.turbidity), (0.5, 3.0));
     }
 
     #[test]

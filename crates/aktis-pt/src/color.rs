@@ -4,13 +4,12 @@
 
 use glam::Vec3;
 
-/// Irradiance of the sun at intensity 1 on a surface facing it. With this value a white
-/// diffuse surface facing the sun reflects radiance 1.
+/// Irradiance of the sun at intensity 1, at the zenith through a clear (turbidity 3)
+/// atmosphere, on a surface facing it (green channel). With this value a white diffuse
+/// surface facing such a sun reflects radiance 1. See [`crate::sky`] for colour and altitude.
 pub const SUN_IRRADIANCE: f32 = std::f32::consts::PI;
-/// Sky colour (sRGB) shared with the preview.
+/// Sky colour (sRGB) shared with the preview (the albedo view's background).
 pub const SKY_SRGB: [f32; 3] = [0.53, 0.72, 1.0];
-/// Radiance of the constant sky at intensity 1, relative to [`SKY_SRGB`] in linear units.
-pub const SKY_RADIANCE: f32 = 0.5;
 
 /// Narkowicz's fit of the ACES filmic curve, per channel (0 → 0, ∞ → ~1).
 pub fn aces(x: Vec3) -> Vec3 {
@@ -44,11 +43,6 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 pub fn display(radiance: Vec3, exposure: f32) -> [u8; 3] {
     let c = linear_to_srgb(aces(radiance * exposure.exp2())) * 255.0;
     [c.x, c.y, c.z].map(|v| v.round() as u8)
-}
-
-/// Linear radiance of the constant sky at `intensity`.
-pub fn sky_radiance(intensity: f32) -> Vec3 {
-    Vec3::from(SKY_SRGB.map(srgb_to_linear)) * SKY_RADIANCE * intensity.max(0.0)
 }
 
 #[cfg(test)]

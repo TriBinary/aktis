@@ -37,9 +37,11 @@ exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
 azimuth = 135.0
 altitude = 45.0
 intensity = 1.0
+angular_diameter = 0.53   # degrees; 0 = point light (hard shadows); path tracer only
 
 [sky]
 intensity = 1.0
+turbidity = 3.0           # haze for the Preetham sky: 2 very clear … 10 very hazy (1.7–10)
 
 [fog]
 density = 0.0
