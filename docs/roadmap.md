@@ -7,7 +7,7 @@ finishes.
 |---|---|---|---|
 | M0 | Scaffold | Workspace, crate skeletons, docs system, CI and release workflows | Done |
 | M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Done |
-| M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | In progress |
+| M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Done |
 | M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Planned |
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Planned |
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Planned |
@@ -60,7 +60,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
 Out of scope for M1: biome-correct tints (fixed plains tint instead), block entities,
 shadows, AO, translucency sorting, map-based selection.
 
-## M2: Path tracer (in progress)
+## M2: Path tracer (done)
 
 Goal: render a sunlit, path-traced image of the loaded world, refining live in the viewport,
 and save it as PNG. Geometry is checked against the M1 preview.
@@ -112,9 +112,9 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
 
 Task 9 results: generated radius-8 world (1.22 M quads), M5 Max, 1280×720: 7.4 ms/spp with 5
 bounces, 1.5 ms per albedo pass, 82 MiB quad grid (details in `subsystems/path-tracer.md`).
-**Still open before M2 is Done:** the maintainer's smoke test (rows 10–17 of
-`dev/testing.md` → manual smoke test) on macOS, ideally Windows too, and real-world timings
-from `pt_real.rs`.
+The maintainer closed M2 on 2026-11-27 without the manual smoke test: rows 10–17 of the
+smoke test (`dev/testing.md`) have not been run on macOS or Windows, and no real-world
+timings from `pt_real.rs` are recorded yet. Run both before the first release.
 
 Out of scope for M2: LabPBR maps (M3), denoising, refraction, block light and fog (M4),
 headless rendering, fixed export resolution, 16-bit PNG/EXR.
