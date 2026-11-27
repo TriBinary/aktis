@@ -95,8 +95,8 @@ Radius 8 of the 26.3 test world: 2.16 M quads in 3 363 draws, 132 MiB on the GPU
 ## Open questions
 
 - Vertex memory: the 16-byte format halved it (radius 8 = 132 MiB), but most quads are still
-  cave walls. Raising the selection's default bottom Y is the next lever. (Default: decide in
-  Task 10.)
+  cave walls. The selection's min Y (project panel, default −64) cuts them when needed; hiding
+  unlit caves is a later option. (Default: keep full height.)
 - Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
   order. (Default: accept for M1.)
 

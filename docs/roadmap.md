@@ -49,7 +49,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
       (ADR 0006).
 - [x] 9. **Viewport + fly camera** (app): offscreen texture in the central panel;
       WASD/Space/Shift, right-drag look, scroll speed; FPS readout.
-- [ ] 10. **Project panel + loading** (app): pick install/version and world, centre + chunk
+- [x] 10. **Project panel + loading** (app): pick install/version and world, centre + chunk
       radius selection, background loading with progress, persisted choices.
 - [ ] 11. **Polish + close M1**: simple water/lava, docs pass, Windows (DX12) smoke test.
 

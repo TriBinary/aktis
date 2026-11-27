@@ -1,0 +1,467 @@
+//! Project panel: pick a Minecraft instance and a world, set the selection, and load it.
+//! Choices are saved with eframe's storage (see `docs/subsystems/app.md` → "Project panel").
+
+use std::path::{Path, PathBuf};
+
+use aktis_assets::install::{self, GameInstance, LauncherKind, SaveEntry};
+use aktis_world::World;
+use glam::IVec3;
+use serde::{Deserialize, Serialize};
+
+use crate::cli::{DEFAULT_RADIUS, LARGE_RADIUS};
+use crate::loader::LoadRequest;
+
+/// Lowest block of 1.18+ overworlds.
+pub const WORLD_MIN_Y: i32 = -64;
+/// Highest block of 1.18+ overworlds.
+pub const WORLD_MAX_Y: i32 = 319;
+/// Largest radius the panel offers.
+const MAX_RADIUS: i32 = 128;
+
+/// Selection around a centre column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SelectionSettings {
+    /// Block `(x, z)` centre; `None` = the world's spawn.
+    pub center: Option<(i32, i32)>,
+    /// Chunk radius around the centre.
+    pub radius: i32,
+    /// Lowest block row loaded.
+    pub min_y: i32,
+    /// Highest block row loaded.
+    pub max_y: i32,
+}
+
+impl Default for SelectionSettings {
+    fn default() -> Self {
+        Self {
+            center: None,
+            radius: DEFAULT_RADIUS,
+            min_y: WORLD_MIN_Y,
+            max_y: WORLD_MAX_Y,
+        }
+    }
+}
+
+impl SelectionSettings {
+    /// Clamps values into range and orders `min_y ≤ max_y`.
+    pub fn normalized(&self) -> Self {
+        let (a, b) = (
+            self.min_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
+            self.max_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
+        );
+        Self {
+            center: self.center,
+            radius: self.radius.clamp(0, MAX_RADIUS),
+            min_y: a.min(b),
+            max_y: a.max(b),
+        }
+    }
+
+    /// Chunks covered: `(2r + 1)²`.
+    pub fn chunk_count(&self) -> i64 {
+        let side = 2 * i64::from(self.radius.max(0)) + 1;
+        side * side
+    }
+}
+
+/// Everything the panel remembers between runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectSettings {
+    /// Install folders the user added (scanned with `install::scan_dir`).
+    pub extra_dirs: Vec<PathBuf>,
+    /// Chosen instance, identified by its game folder.
+    pub instance: Option<PathBuf>,
+    /// Chosen save folder.
+    pub world: Option<PathBuf>,
+    /// Selection to load.
+    pub selection: SelectionSettings,
+    /// Whether a world from the panel was shown when the app closed (reload it on start).
+    pub reopen: bool,
+}
+
+impl ProjectSettings {
+    /// The load request for the current choices, if an instance with a client jar and a world
+    /// are chosen.
+    pub fn request(&self, instances: &[GameInstance]) -> Option<LoadRequest> {
+        let instance = instances
+            .iter()
+            .find(|i| Some(&i.game_dir) == self.instance.as_ref())?;
+        let world = self.world.as_ref()?;
+        if !instance.has_client_jar() || !world.join("level.dat").is_file() {
+            return None;
+        }
+        let sel = self.selection.normalized();
+        Some(LoadRequest {
+            jar: instance.client_jar.clone(),
+            world: world.clone(),
+            radius: sel.radius,
+            center: sel.center,
+            min_y: sel.min_y,
+            max_y: sel.max_y,
+        })
+    }
+}
+
+/// What the user asked for in the panel this frame.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PanelAction {
+    /// Load this selection.
+    Load(LoadRequest),
+    /// Stop the running load.
+    Cancel,
+}
+
+/// Facts about the chosen world, read from `level.dat`.
+#[derive(Debug, Clone)]
+struct WorldSummary {
+    path: PathBuf,
+    name: String,
+    version: Option<String>,
+    spawn: Option<IVec3>,
+}
+
+/// Panel state: saved settings plus the scanned instances and saves.
+pub struct ProjectPanel {
+    /// Saved choices.
+    pub settings: ProjectSettings,
+    instances: Vec<GameInstance>,
+    saves: Vec<SaveEntry>,
+    world_summary: Option<Result<WorldSummary, String>>,
+    message: Option<String>,
+}
+
+impl ProjectPanel {
+    /// Creates the panel and scans the default and saved install folders.
+    pub fn new(settings: ProjectSettings) -> Self {
+        let mut panel = Self {
+            settings,
+            instances: Vec::new(),
+            saves: Vec::new(),
+            world_summary: None,
+            message: None,
+        };
+        panel.rescan();
+        panel
+    }
+
+    /// Scanned instances.
+    pub fn instances(&self) -> &[GameInstance] {
+        &self.instances
+    }
+
+    /// Rescans install folders, then the chosen instance's saves.
+    pub fn rescan(&mut self) {
+        let mut all = install::discover();
+        for dir in &self.settings.extra_dirs {
+            match install::scan_dir(dir) {
+                Ok(found) => all.extend(found),
+                Err(e) => log::warn!("skipping {}: {e}", dir.display()),
+            }
+        }
+        all.sort_by(|a, b| a.game_dir.cmp(&b.game_dir));
+        all.dedup_by(|a, b| a.game_dir == b.game_dir);
+        log::info!("found {} Minecraft instances", all.len());
+        self.instances = all;
+        self.refresh_saves();
+    }
+
+    fn refresh_saves(&mut self) {
+        self.saves = self
+            .chosen_instance()
+            .and_then(|i| i.saves().ok())
+            .unwrap_or_default();
+        self.refresh_world_summary();
+    }
+
+    fn refresh_world_summary(&mut self) {
+        self.world_summary = self.settings.world.as_ref().map(|path| {
+            World::open(path)
+                .map(|w| WorldSummary {
+                    path: path.clone(),
+                    name: w.info().name.clone(),
+                    version: w.info().version_name.clone(),
+                    spawn: w.info().spawn,
+                })
+                .map_err(|e| e.to_string())
+        });
+    }
+
+    fn chosen_instance(&self) -> Option<&GameInstance> {
+        let dir = self.settings.instance.as_ref()?;
+        self.instances.iter().find(|i| &i.game_dir == dir)
+    }
+
+    fn add_folder(&mut self, dir: PathBuf) {
+        match install::scan_dir(&dir) {
+            Ok(found) if !found.is_empty() => {
+                self.message = None;
+                if self.settings.instance.is_none() {
+                    self.settings.instance = Some(found[0].game_dir.clone());
+                }
+                if !self.settings.extra_dirs.contains(&dir) {
+                    self.settings.extra_dirs.push(dir);
+                }
+                self.rescan();
+            }
+            Ok(_) => self.message = Some(format!("No instances in {}", dir.display())),
+            Err(e) => self.message = Some(e.to_string()),
+        }
+    }
+
+    /// Draws the panel. `loading` is true while a load runs; `camera` is the current camera
+    /// position (for "Use camera position").
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        loading: bool,
+        camera: glam::Vec3,
+    ) -> Option<PanelAction> {
+        let mut action = None;
+
+        ui.label("Minecraft");
+        let current = self
+            .chosen_instance()
+            .map_or_else(|| "Choose…".to_owned(), instance_label);
+        let mut picked = None;
+        egui::ComboBox::from_id_salt("instance")
+            .selected_text(current)
+            .width(ui.available_width() - 8.0)
+            .show_ui(ui, |ui| {
+                for inst in &self.instances {
+                    let selected = Some(&inst.game_dir) == self.settings.instance.as_ref();
+                    let resp = ui.add_enabled(
+                        inst.has_client_jar(),
+                        egui::Button::selectable(selected, instance_label(inst)),
+                    );
+                    let resp = resp.on_disabled_hover_text(
+                        "No client jar yet: launch this version once in the launcher",
+                    );
+                    if resp.clicked() {
+                        picked = Some(inst.game_dir.clone());
+                    }
+                }
+                if self.instances.is_empty() {
+                    ui.label("No installs found. Add a folder.");
+                }
+            });
+        if let Some(dir) = picked
+            && self.settings.instance.as_ref() != Some(&dir)
+        {
+            self.settings.instance = Some(dir);
+            self.settings.world = None;
+            self.refresh_saves();
+        }
+        ui.horizontal(|ui| {
+            if ui
+                .button("Add folder…")
+                .on_hover_text("A vanilla .minecraft folder, a Prism Launcher data folder or one Prism instance")
+                .clicked()
+                && let Some(dir) = rfd::FileDialog::new()
+                    .set_title("Choose a Minecraft or Prism Launcher folder")
+                    .pick_folder()
+            {
+                self.add_folder(dir);
+            }
+            if ui.button("Rescan").clicked() {
+                self.rescan();
+            }
+        });
+        if let Some(m) = &self.message {
+            ui.colored_label(ui.visuals().warn_fg_color, m);
+        }
+
+        ui.add_space(6.0);
+        ui.label("World");
+        let current = self
+            .settings
+            .world
+            .as_deref()
+            .map_or_else(|| "Choose…".to_owned(), folder_name);
+        let mut picked = None;
+        ui.add_enabled_ui(self.chosen_instance().is_some(), |ui| {
+            egui::ComboBox::from_id_salt("world")
+                .selected_text(current)
+                .width(ui.available_width() - 8.0)
+                .show_ui(ui, |ui| {
+                    for save in &self.saves {
+                        let selected = Some(&save.path) == self.settings.world.as_ref();
+                        if ui.selectable_label(selected, &save.name).clicked() {
+                            picked = Some(save.path.clone());
+                        }
+                    }
+                    if self.saves.is_empty() {
+                        ui.label("No saves in this instance.");
+                    }
+                });
+        });
+        if let Some(path) = picked
+            && self.settings.world.as_ref() != Some(&path)
+        {
+            self.settings.world = Some(path);
+            self.settings.selection.center = None;
+            self.refresh_world_summary();
+        }
+        let spawn = match &self.world_summary {
+            Some(Ok(w)) if Some(&w.path) == self.settings.world.as_ref() => {
+                ui.weak(format!(
+                    "{} · {}",
+                    w.name,
+                    w.version.as_deref().unwrap_or("unknown version")
+                ));
+                w.spawn
+            }
+            Some(Err(e)) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+                None
+            }
+            _ => None,
+        };
+
+        ui.add_space(6.0);
+        ui.label("Selection");
+        let sel = &mut self.settings.selection;
+        let mut custom = sel.center.is_some();
+        ui.horizontal(|ui| {
+            ui.label("Centre");
+            if ui.radio_value(&mut custom, false, "Spawn").clicked() {
+                sel.center = None;
+            }
+            if ui.radio_value(&mut custom, true, "Custom").clicked() && sel.center.is_none() {
+                let s = spawn.unwrap_or_default();
+                sel.center = Some((s.x, s.z));
+            }
+        });
+        match &mut sel.center {
+            Some((x, z)) => {
+                ui.horizontal(|ui| {
+                    ui.label("X");
+                    ui.add(egui::DragValue::new(x).speed(4));
+                    ui.label("Z");
+                    ui.add(egui::DragValue::new(z).speed(4));
+                });
+                if ui.button("Use camera position").clicked() {
+                    sel.center = Some((camera.x.floor() as i32, camera.z.floor() as i32));
+                }
+            }
+            None => {
+                if let Some(s) = spawn {
+                    ui.weak(format!("Spawn at {}, {}", s.x, s.z));
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("Radius");
+            ui.add(
+                egui::DragValue::new(&mut sel.radius)
+                    .range(0..=MAX_RADIUS)
+                    .suffix(" chunks"),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Y");
+            ui.add(egui::DragValue::new(&mut sel.min_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
+            ui.label("to");
+            ui.add(egui::DragValue::new(&mut sel.max_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
+        });
+        ui.weak(format!("{} chunks", sel.chunk_count()));
+        if sel.radius > LARGE_RADIUS {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("Above {LARGE_RADIUS} chunks: slow to load, lots of memory."),
+            );
+        }
+
+        ui.add_space(6.0);
+        if loading {
+            if ui.button("Cancel").clicked() {
+                action = Some(PanelAction::Cancel);
+            }
+        } else {
+            let request = self.settings.request(&self.instances);
+            if ui
+                .add_enabled(request.is_some(), egui::Button::new("Load"))
+                .on_disabled_hover_text("Choose a Minecraft instance and a world first")
+                .clicked()
+            {
+                action = request.map(PanelAction::Load);
+            }
+        }
+        action
+    }
+}
+
+fn instance_label(i: &GameInstance) -> String {
+    let launcher = match i.launcher {
+        LauncherKind::Vanilla => "Minecraft",
+        LauncherKind::Prism => "Prism",
+    };
+    if i.name == i.version {
+        format!("{} ({launcher})", i.name)
+    } else {
+        format!("{} · {} ({launcher})", i.name, i.version)
+    }
+}
+
+fn folder_name(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_normalizes() {
+        let s = SelectionSettings {
+            center: Some((1, 2)),
+            radius: 1000,
+            min_y: 400,
+            max_y: -100,
+        }
+        .normalized();
+        assert_eq!(s.radius, MAX_RADIUS);
+        assert_eq!((s.min_y, s.max_y), (WORLD_MIN_Y, WORLD_MAX_Y));
+        assert_eq!(SelectionSettings::default().chunk_count(), 17 * 17);
+    }
+
+    #[test]
+    fn request_needs_instance_jar_and_world() {
+        let tmp = std::env::temp_dir().join(format!("aktis-project-{}", std::process::id()));
+        let game = tmp.join("game");
+        let save = game.join("saves/Test");
+        std::fs::create_dir_all(&save).unwrap();
+        let jar = tmp.join("client.jar");
+        let instance = GameInstance {
+            name: "26.3".into(),
+            launcher: LauncherKind::Vanilla,
+            version: "26.3".into(),
+            game_dir: game.clone(),
+            client_jar: jar.clone(),
+        };
+        let mut s = ProjectSettings {
+            instance: Some(game.clone()),
+            world: Some(save.clone()),
+            ..ProjectSettings::default()
+        };
+        let instances = [instance];
+        // No jar and no level.dat yet.
+        assert_eq!(s.request(&instances), None);
+        std::fs::write(&jar, b"").unwrap();
+        assert_eq!(s.request(&instances), None);
+        std::fs::write(save.join("level.dat"), b"").unwrap();
+        s.selection.min_y = 100;
+        s.selection.max_y = 0;
+        let r = s.request(&instances).unwrap();
+        assert_eq!((r.jar, r.world), (jar, save));
+        assert_eq!((r.min_y, r.max_y, r.radius), (0, 100, DEFAULT_RADIUS));
+        // Unknown instance.
+        s.instance = Some(tmp.join("elsewhere"));
+        assert_eq!(s.request(&instances), None);
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+}

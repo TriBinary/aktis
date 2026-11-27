@@ -2,6 +2,8 @@
 //! thread so the UI stays responsive. The GPU upload happens on the UI thread afterwards.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
@@ -12,7 +14,7 @@ use anyhow::Context;
 use glam::IVec3;
 
 /// What to load.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadRequest {
     /// Client jar with the vanilla assets.
     pub jar: PathBuf,
@@ -22,6 +24,10 @@ pub struct LoadRequest {
     pub radius: i32,
     /// Selection centre (block x, z); `None` = world spawn.
     pub center: Option<(i32, i32)>,
+    /// Lowest block row to load.
+    pub min_y: i32,
+    /// Highest block row to load.
+    pub max_y: i32,
 }
 
 /// A loaded, meshed world ready for upload.
@@ -62,10 +68,18 @@ pub enum LoadPoll {
     Finished(anyhow::Result<Box<LoadedWorld>>),
 }
 
-/// A load running on a worker thread.
+/// A load running on a worker thread. Dropping it cancels the load: the worker stops at the
+/// next stage boundary (a chunk read in progress still finishes) and its result is discarded.
 pub struct LoadTask {
     rx: Receiver<Message>,
     stage: LoadStage,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for LoadTask {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 impl LoadTask {
@@ -73,6 +87,8 @@ impl LoadTask {
     /// to request a repaint).
     pub fn spawn(request: LoadRequest, wake: impl Fn() + Send + 'static) -> Self {
         let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&cancel);
         std::thread::Builder::new()
             .name("aktis-loader".into())
             .spawn(move || {
@@ -81,9 +97,14 @@ impl LoadTask {
                     let _ = tx.send(m);
                     wake();
                 };
-                let result = load(&request, |stage| send(Message::Stage(stage))).map(Box::new);
-                if let Err(e) = &result {
-                    log::error!("loading {} failed: {e:#}", request.world.display());
+                let result =
+                    load(&request, &cancelled, |stage| send(Message::Stage(stage))).map(Box::new);
+                match &result {
+                    Err(_) if cancelled.load(Ordering::Relaxed) => {
+                        log::info!("loading {} cancelled", request.world.display());
+                    }
+                    Err(e) => log::error!("loading {} failed: {e:#}", request.world.display()),
+                    Ok(_) => {}
                 }
                 send(Message::Done(result));
             })
@@ -91,6 +112,7 @@ impl LoadTask {
         Self {
             rx,
             stage: LoadStage::Chunks(0, 0),
+            cancel,
         }
     }
 
@@ -114,7 +136,17 @@ impl LoadTask {
     }
 }
 
-fn load(req: &LoadRequest, mut stage: impl FnMut(LoadStage)) -> anyhow::Result<LoadedWorld> {
+fn load(
+    req: &LoadRequest,
+    cancel: &AtomicBool,
+    mut stage: impl FnMut(LoadStage),
+) -> anyhow::Result<LoadedWorld> {
+    let check = || {
+        if cancel.load(Ordering::Relaxed) {
+            anyhow::bail!("cancelled");
+        }
+        Ok(())
+    };
     let start = Instant::now();
     let world = World::open(&req.world)
         .with_context(|| format!("opening world {}", req.world.display()))?;
@@ -124,8 +156,7 @@ fn load(req: &LoadRequest, mut stage: impl FnMut(LoadStage)) -> anyhow::Result<L
         Some((x, z)) => IVec3::new(x, spawn.y, z),
         None => spawn,
     };
-    // Full build height of 1.18+ overworlds (Task 10 makes this configurable).
-    let selection = Selection::around(center, req.radius, -64, 319);
+    let selection = Selection::around(center, req.radius, req.min_y, req.max_y);
     let mut last = Instant::now();
     let (grid, stats) = world
         .load(Dimension::Overworld, &selection, |done, total| {
@@ -143,6 +174,7 @@ fn load(req: &LoadRequest, mut stage: impl FnMut(LoadStage)) -> anyhow::Result<L
         stats.failed
     );
 
+    check()?;
     stage(LoadStage::Assets);
     let mut stack = AssetStack::new();
     stack
@@ -157,6 +189,7 @@ fn load(req: &LoadRequest, mut stage: impl FnMut(LoadStage)) -> anyhow::Result<L
         );
     }
 
+    check()?;
     stage(LoadStage::Meshing);
     let mesh = mesh_world(&grid, &assets);
     Ok(LoadedWorld {

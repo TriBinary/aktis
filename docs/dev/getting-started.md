@@ -20,8 +20,9 @@ cargo run --release       # full optimisation
 RUST_LOG=aktis=debug cargo run   # verbose logs (PowerShell: $env:RUST_LOG="aktis=debug")
 ```
 
-To open a world (until the project panel lands), pass the client jar and a save folder.
-Prism Launcher on macOS, for example:
+Pick the instance and world in the app's Project panel. You can also load a world directly
+from the command line by passing the client jar and a save folder. Prism Launcher on macOS,
+for example:
 
 ```sh
 P="$HOME/Library/Application Support/PrismLauncher"

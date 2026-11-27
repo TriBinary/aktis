@@ -23,7 +23,7 @@ used.
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
 | `glam` | 0.34 | assets, world, scene, render, pt, app | Used | Vector/matrix math (`serde`, `bytemuck` features). |
-| `serde` | 1 | assets, world, scene | Used | Serialization derive. |
+| `serde` | 1 | assets, world, scene, app | Used | Serialization derive. |
 | `serde_json` | 1 | assets | Used | Blockstate/model JSON. |
 | `toml` | 1 | scene | Used | Scene/project files. |
 | `zip` | 9 | assets | Used | Reading the client jar and zipped packs (`deflate` only). |
@@ -48,7 +48,7 @@ used.
 | `env_logger` | 0.11 | app | Used | Log output (`RUST_LOG=aktis=debug`). |
 | `rayon` | 1 | render | Used | Parallel meshing of sections. Chunk decoding is still single-threaded. |
 | `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |
-| `rfd` | 0.18 | — | Planned | Native file/folder dialogs. |
+| `rfd` | 0.18 | app | Used | Native folder dialog ("Add folder…" in the project panel). |
 
 ## Adding a dependency
 

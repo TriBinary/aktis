@@ -7,18 +7,21 @@ settings panel, rendering and export.
 
 ## Status
 
-**In progress.** Loads a world given on the command line and shows it in a fly-through
-preview viewport. Project panel (pickers, selection, persisted choices) is Planned (M1 Task 10).
+**In progress.** Project panel picks an instance and a world, sets the selection and loads it
+in the background into a fly-through preview viewport; choices persist between runs. The
+command line can load a world directly.
 
 ## Design
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
   in the central panel.
-- **Layout (planned):** left = project (world, selection, asset stack); centre = viewport;
-  right = scene + engine settings; bottom = render progress / queue.
+- **Layout:** left = project (instance, world, selection; asset stack Planned); centre =
+  viewport; right = engine + camera + sun settings; bottom = render progress / queue
+  (Planned, M2).
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
   "Advanced" sections.
-- **Persistence:** window state through eframe `persistence`; projects as TOML files.
+- **Persistence:** window state and the app's choices through eframe `persistence`
+  (see "Saved state"); project files as TOML are Planned.
 
 ### Modules
 
@@ -26,8 +29,9 @@ preview viewport. Project panel (pickers, selection, persisted choices) is Plann
 |---|---|
 | `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `cli.rs` | Hand-parsed command line (no extra dependency) |
-| `loader.rs` | `LoadTask`: opens the world, reads the selection, builds `MeshAssets` and meshes on a worker thread; progress over a channel |
-| `app.rs` | `AktisApp`: settings panel (right) and viewport (centre); uploads the loaded world to the preview |
+| `loader.rs` | `LoadTask`: opens the world, reads the selection, builds `MeshAssets` and meshes on a worker thread; progress over a channel; dropping it cancels |
+| `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, Load/Cancel; `ProjectSettings` (saved) |
+| `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state |
 | `viewport.rs` | Renders the engine at the panel's pixel size and shows its output in egui |
 | `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
 
@@ -44,8 +48,43 @@ aktis --jar <client.jar> --world <save folder> [--radius <chunks>] [--center <x>
 | `--radius` | 8 | Chunk radius around the centre; above 32 the app warns |
 | `--center` | world spawn | Block `x,z` to centre the selection on |
 
-With no arguments the app opens with an empty sky and a hint. The selection covers the full
-build height (−64..319); Task 10 makes it configurable.
+The command line overrides the saved choices for that run: its world loads instead of the
+saved one, with the panel's Y range. It is not remembered, so the next run without arguments
+reopens the last world loaded from the panel.
+
+### Project panel
+
+| Control | Does |
+|---|---|
+| Minecraft | Instances from `install::discover()` plus added folders; versions without a client jar are greyed out ("launch this version once") |
+| Add folder… | Native folder dialog (`rfd`); accepts a vanilla root, a Prism data folder or one Prism instance; remembered |
+| Rescan | Re-reads install folders and saves |
+| World | Saves of the chosen instance; shows the in-game name and version from `level.dat` |
+| Centre | Spawn (default) or custom block X/Z; "Use camera position" copies the camera's column |
+| Radius | 0–128 chunks (default 8); shows the chunk count and warns above 32 |
+| Y | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
+| Load / Cancel | Starts a background load; Cancel stops it at the next stage (a chunk read finishes first) |
+
+Loading progress shows in the viewport. When it finishes the world replaces the previous one,
+the camera moves to an overview of the centre, and the "Loaded" box lists quads, draws, GPU
+memory and load time.
+
+### Saved state
+
+eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
+`%APPDATA%\Aktis\data\app.ron`), key `aktis`, written every 30 s and on exit:
+
+| Field | Content |
+|---|---|
+| `project.extra_dirs` | Install folders added with "Add folder…" |
+| `project.instance` / `world` | Chosen game folder and save folder |
+| `project.selection` | Centre, radius, min/max Y |
+| `project.reopen` | A world from the panel was shown at exit |
+| `scene` | Camera, sun, sky, fog |
+| `speed` | Fly speed |
+
+On start without arguments, if `reopen` is set and the instance (with its client jar) and the
+save still exist, the world is loaded again and the saved camera restored.
 
 ### GPU device
 
@@ -86,6 +125,8 @@ while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 
 ## Open questions
 
+- Changing the selection doesn't reload by itself; press Load. (Default: explicit loads, since
+  a big radius takes seconds.)
 - Mouse look uses right-drag with the cursor hidden but not captured, so a long drag stops at
   the screen edge. (Default: fine for M1; add pointer capture if it bothers in practice.)
 - Translations (English + Chinese)? (Default: English first, keep strings in one module so

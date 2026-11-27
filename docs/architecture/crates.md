@@ -8,7 +8,7 @@
 | `aktis-render` | lib | wgpu context, `RenderEngine` trait, CPU meshing, preview engine, readback | scene, world, assets | In progress (trait, meshing, preview, readback) |
 | `aktis-pt` | lib | Path-tracing engine | render, scene, world, assets | Planned (stub) |
 | `aktis-sp` | lib | Shader-pack engine | render, scene, world, assets | Planned (stub) |
-| `aktis-app` | bin `aktis` | egui desktop app | all | In progress (fly-through preview of a world from the command line) |
+| `aktis-app` | bin `aktis` | egui desktop app | all | In progress (project panel, background loading, fly-through preview) |
 
 ## Rules
 

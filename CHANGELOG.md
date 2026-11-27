@@ -45,6 +45,10 @@ uses [Semantic Versioning](https://semver.org/).
   (WASD, Space/Shift, Ctrl to sprint, right-drag to look, scroll for speed), frame-rate
   readout and world stats. The app requests the adapter's full wgpu limits so large block
   texture arrays fit.
+- Project panel: choose a Minecraft instance (auto-discovered or an added folder via a native
+  dialog) and a world, set the selection centre, chunk radius and Y range, then load in the
+  background with progress and Cancel. Choices, camera, sun and fly speed are saved, and the
+  last world reopens on start.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

@@ -4,6 +4,7 @@ mod app;
 mod cli;
 mod fly;
 mod loader;
+mod project;
 mod viewport;
 
 use std::sync::Arc;

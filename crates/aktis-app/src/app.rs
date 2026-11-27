@@ -1,21 +1,35 @@
-//! Top-level application state and layout: settings panel on the right, viewport in the
-//! centre.
+//! Top-level application state and layout: project panel on the left, render and scene
+//! settings on the right, viewport in the centre.
 
 use aktis_pt::PathTracer;
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{GpuContext, RenderEngine};
-use aktis_scene::Scene;
+use aktis_scene::{Camera, Scene};
 use aktis_sp::ShaderPackEngine;
 use anyhow::Context;
 use eframe::egui_wgpu;
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 
 use crate::cli::{Args, LARGE_RADIUS};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld};
+use crate::project::{PanelAction, ProjectPanel, ProjectSettings};
 use crate::viewport::{Viewport, pixel_size};
 
-/// Summary of the uploaded world, for the settings panel.
+/// eframe storage key for [`Saved`].
+const STORAGE_KEY: &str = "aktis";
+
+/// State kept between runs (eframe storage).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    project: ProjectSettings,
+    scene: Scene,
+    speed: Option<f32>,
+}
+
+/// Summary of the uploaded world, for the project panel.
 struct WorldInfo {
     name: String,
     radius: i32,
@@ -23,6 +37,17 @@ struct WorldInfo {
     draws: u64,
     gpu_mib: f64,
     load_seconds: f32,
+    /// Loaded from the project panel (not the command line), so it is reopened next run.
+    from_panel: bool,
+}
+
+/// A load in progress and what to do when it finishes.
+struct PendingLoad {
+    task: LoadTask,
+    radius: i32,
+    from_panel: bool,
+    /// Camera to restore instead of the default placement (reopening the last session).
+    camera: Option<Camera>,
 }
 
 /// Smoothed frame rate, measured only while the viewport redraws continuously.
@@ -53,6 +78,8 @@ impl FrameRate {
 pub struct AktisApp {
     scene: Scene,
     fly: FlyCamera,
+    project: ProjectPanel,
+    egui_ctx: egui::Context,
     render_state: egui_wgpu::RenderState,
     gpu: GpuContext,
     preview: PreviewRenderer,
@@ -62,15 +89,15 @@ pub struct AktisApp {
     /// Bumped whenever the preview's world changes.
     world_version: u64,
     world: Option<WorldInfo>,
-    load: Option<(LoadTask, i32)>,
+    load: Option<PendingLoad>,
     /// Last load or render error, shown in the viewport.
     error: Option<String>,
     frame_rate: FrameRate,
-    radius_warning: bool,
 }
 
 impl AktisApp {
-    /// Creates the app on eframe's wgpu device and starts loading the world from `args`.
+    /// Creates the app on eframe's wgpu device, restores saved choices and starts loading:
+    /// the world from `args` if given, else the last session's world.
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> anyhow::Result<Self> {
         let render_state = cc
             .wgpu_render_state
@@ -80,10 +107,18 @@ impl AktisApp {
             device: render_state.device.clone(),
             queue: render_state.queue.clone(),
         };
+        let saved: Saved = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, STORAGE_KEY))
+            .unwrap_or_default();
         let preview = PreviewRenderer::new(&gpu);
         let mut app = Self {
-            scene: Scene::default(),
-            fly: FlyCamera::default(),
+            scene: saved.scene,
+            fly: FlyCamera {
+                speed: saved.speed.unwrap_or(FlyCamera::default().speed),
+            },
+            project: ProjectPanel::new(saved.project),
+            egui_ctx: cc.egui_ctx.clone(),
             render_state,
             gpu,
             preview,
@@ -97,45 +132,70 @@ impl AktisApp {
             load: None,
             error: None,
             frame_rate: FrameRate::default(),
-            radius_warning: args.radius > LARGE_RADIUS,
         };
+        let sel = app.project.settings.selection.normalized();
         if let (Some(jar), Some(world)) = (args.jar, args.world) {
-            if app.radius_warning {
+            if args.radius > LARGE_RADIUS {
                 log::warn!(
                     "radius {} is above {LARGE_RADIUS}; loading may be slow",
                     args.radius
                 );
             }
-            let ctx = cc.egui_ctx.clone();
-            let task = LoadTask::spawn(
-                LoadRequest {
-                    jar,
-                    world,
-                    radius: args.radius,
-                    center: args.center,
-                },
-                move || ctx.request_repaint(),
-            );
-            app.load = Some((task, args.radius));
+            let request = LoadRequest {
+                jar,
+                world,
+                radius: args.radius,
+                center: args.center,
+                min_y: sel.min_y,
+                max_y: sel.max_y,
+            };
+            app.start_load(request, false, None);
+        } else if app.project.settings.reopen {
+            match app.project.settings.request(app.project.instances()) {
+                Some(request) => {
+                    let camera = Some(app.scene.camera.clone());
+                    app.start_load(request, true, camera);
+                }
+                None => log::info!("last world is no longer available; not reopening it"),
+            }
         }
         Ok(app)
     }
 
+    fn start_load(&mut self, request: LoadRequest, from_panel: bool, camera: Option<Camera>) {
+        log::info!(
+            "loading {} (radius {}, y {}..{})",
+            request.world.display(),
+            request.radius,
+            request.min_y,
+            request.max_y
+        );
+        let ctx = self.egui_ctx.clone();
+        let radius = request.radius;
+        self.error = None;
+        // Replacing a running load drops (cancels) it.
+        self.load = Some(PendingLoad {
+            task: LoadTask::spawn(request, move || ctx.request_repaint()),
+            radius,
+            from_panel,
+            camera,
+        });
+    }
+
     fn poll_load(&mut self) {
-        let Some((task, radius)) = &mut self.load else {
+        let Some(pending) = &mut self.load else {
             return;
         };
-        let radius = *radius;
-        if let LoadPoll::Finished(result) = task.poll() {
-            self.load = None;
+        if let LoadPoll::Finished(result) = pending.task.poll() {
+            let pending = self.load.take().expect("load is running");
             match result {
-                Ok(w) => self.install_world(*w, radius),
+                Ok(w) => self.install_world(*w, &pending),
                 Err(e) => self.error = Some(format!("{e:#}")),
             }
         }
     }
 
-    fn install_world(&mut self, w: LoadedWorld, radius: i32) {
+    fn install_world(&mut self, w: LoadedWorld, pending: &PendingLoad) {
         if let Err(e) = self
             .preview
             .upload_world(&self.gpu, &w.mesh, w.assets.textures())
@@ -152,71 +212,70 @@ impl AktisApp {
             stats.quads,
             stats.gpu_bytes as f64 / 1048576.0
         );
-        // Start 40 blocks south-east of the centre and 30 up, looking at it.
-        let target = w.center.as_vec3();
-        let eye = target + Vec3::new(40.0, 30.0, 40.0);
-        let dir = (target - eye).normalize();
-        let cam = &mut self.scene.camera;
-        cam.position = eye;
-        cam.yaw = (-dir.x).atan2(dir.z).to_degrees().rem_euclid(360.0);
-        cam.pitch = (-dir.y).asin().to_degrees();
+        if let Some(camera) = &pending.camera {
+            self.scene.camera = camera.clone();
+        } else {
+            self.scene.camera = overview_camera(w.center.as_vec3(), &self.scene.camera);
+        }
         self.world = Some(WorldInfo {
             name: w.name,
-            radius,
+            radius: pending.radius,
             quads: stats.quads,
             draws: stats.draws,
             gpu_mib: stats.gpu_bytes as f64 / 1048576.0,
             load_seconds: w.seconds,
+            from_panel: pending.from_panel,
         });
         self.world_version += 1;
         self.error = None;
     }
 
+    fn project_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Project");
+        let loading = self.load.is_some();
+        match self.project.ui(ui, loading, self.scene.camera.position) {
+            Some(PanelAction::Load(request)) => self.start_load(request, true, None),
+            Some(PanelAction::Cancel) => {
+                self.load = None;
+                log::info!("load cancelled");
+            }
+            None => {}
+        }
+
+        if let Some(w) = &self.world {
+            ui.separator();
+            ui.heading("Loaded");
+            egui::Grid::new("world_info").num_columns(2).show(ui, |ui| {
+                ui.label("Name");
+                ui.label(&w.name);
+                ui.end_row();
+                ui.label("Radius");
+                ui.label(format!("{} chunks", w.radius));
+                ui.end_row();
+                ui.label("Quads");
+                ui.label(format!("{:.2} M", w.quads as f64 / 1e6));
+                ui.end_row();
+                ui.label("Draws");
+                ui.label(w.draws.to_string());
+                ui.end_row();
+                ui.label("GPU memory");
+                ui.label(format!("{:.0} MiB", w.gpu_mib));
+                ui.end_row();
+                ui.label("Load time");
+                ui.label(format!("{:.1} s", w.load_seconds));
+                ui.end_row();
+            });
+            if !w.from_panel {
+                ui.weak("From the command line");
+            }
+        }
+    }
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Render");
         let _ = ui.radio(true, self.preview.name());
         for engine in &self.planned_engines {
             ui.add_enabled(false, egui::RadioButton::new(false, engine.name()))
                 .on_disabled_hover_text("Not built yet");
-        }
-
-        ui.separator();
-        ui.heading("World");
-        match (&self.world, &self.load) {
-            (_, Some(_)) => {
-                ui.label("Loading…");
-            }
-            (Some(w), None) => {
-                egui::Grid::new("world_info").num_columns(2).show(ui, |ui| {
-                    ui.label("Name");
-                    ui.label(&w.name);
-                    ui.end_row();
-                    ui.label("Radius");
-                    ui.label(format!("{} chunks", w.radius));
-                    ui.end_row();
-                    ui.label("Quads");
-                    ui.label(format!("{:.2} M", w.quads as f64 / 1e6));
-                    ui.end_row();
-                    ui.label("Draws");
-                    ui.label(w.draws.to_string());
-                    ui.end_row();
-                    ui.label("GPU memory");
-                    ui.label(format!("{:.0} MiB", w.gpu_mib));
-                    ui.end_row();
-                    ui.label("Load time");
-                    ui.label(format!("{:.1} s", w.load_seconds));
-                    ui.end_row();
-                });
-            }
-            (None, None) => {
-                ui.label("None. Start with --jar and --world (see aktis --help).");
-            }
-        }
-        if self.radius_warning {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("Radius above {LARGE_RADIUS} chunks: slow to load, lots of memory."),
-            );
         }
 
         ui.separator();
@@ -322,8 +381,8 @@ impl AktisApp {
         );
         let message = if let Some(e) = &self.error {
             Some((e.clone(), egui::Color32::from_rgb(255, 120, 120)))
-        } else if let Some((task, _)) = &self.load {
-            let text = match task.stage() {
+        } else if let Some(pending) = &self.load {
+            let text = match pending.task.stage() {
                 LoadStage::Chunks(done, total) => format!("Loading chunks {done} / {total}…"),
                 LoadStage::Assets => "Loading block models and textures…".to_owned(),
                 LoadStage::Meshing => "Building meshes…".to_owned(),
@@ -331,7 +390,8 @@ impl AktisApp {
             Some((text, egui::Color32::WHITE))
         } else if self.world.is_none() {
             Some((
-                "No world loaded. Run: aktis --jar <client.jar> --world <save folder>".to_owned(),
+                "Choose a Minecraft instance and a world in the Project panel, then press Load."
+                    .to_owned(),
                 egui::Color32::WHITE,
             ))
         } else {
@@ -363,9 +423,36 @@ fn overlay_text(
     painter.galley(rect.min, galley, color);
 }
 
+/// A camera 40 blocks south-east of `target` and 30 up, looking at it (other lens settings
+/// kept from `base`).
+fn overview_camera(target: Vec3, base: &Camera) -> Camera {
+    let eye = target + Vec3::new(40.0, 30.0, 40.0);
+    let dir = (target - eye).normalize();
+    Camera {
+        position: eye,
+        yaw: (-dir.x).atan2(dir.z).to_degrees().rem_euclid(360.0),
+        pitch: (-dir.y).asin().to_degrees(),
+        ..base.clone()
+    }
+}
+
 impl eframe::App for AktisApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let mut project = self.project.settings.clone();
+        project.reopen = self.world.as_ref().is_some_and(|w| w.from_panel);
+        let saved = Saved {
+            project,
+            scene: self.scene.clone(),
+            speed: Some(self.fly.speed),
+        };
+        eframe::set_value(storage, STORAGE_KEY, &saved);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_load();
+        egui::Panel::left("project").show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.project_ui(ui));
+        });
         egui::Panel::right("settings").show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui));
         });
@@ -378,6 +465,15 @@ impl eframe::App for AktisApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_camera_looks_at_target() {
+        let target = Vec3::new(-480.0, 66.0, 320.0);
+        let cam = overview_camera(target, &Camera::default());
+        let to_target = (target - cam.position).normalize();
+        assert!(cam.forward().abs_diff_eq(to_target, 1e-5));
+        assert_eq!(cam.fov_y, Camera::default().fov_y);
+    }
 
     #[test]
     fn frame_rate_is_idle_until_active() {
