@@ -33,4 +33,8 @@ fn reads_real_client_jar() {
     );
     assert!(blockstates.len() > 500, "suspiciously few blockstates");
     assert!(stack.namespaces().unwrap().contains("minecraft"));
+
+    let format = stack.game_pack_format();
+    eprintln!("resource-pack format: {format:?}");
+    assert!(format.is_some(), "version.json has no pack_version");
 }

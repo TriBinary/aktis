@@ -53,6 +53,10 @@ struct WorldInfo {
     gpu_mib: f64,
     /// Path-tracer GPU memory; `None` if its upload failed.
     pt_mib: Option<f64>,
+    /// Resource packs on top of the jar.
+    packs: usize,
+    /// Problems with resource packs, shown under the stats.
+    pack_warnings: Vec<String>,
     load_seconds: f32,
     /// Loaded from the project panel (not the command line), so it is reopened next run.
     from_panel: bool,
@@ -184,6 +188,7 @@ impl AktisApp {
             }
             let request = LoadRequest {
                 jar,
+                packs: args.packs,
                 world,
                 radius: args.radius,
                 center: args.center,
@@ -279,6 +284,8 @@ impl AktisApp {
             draws: stats.draws,
             gpu_mib: stats.gpu_bytes as f64 / 1048576.0,
             pt_mib,
+            packs: w.packs_used,
+            pack_warnings: w.pack_warnings,
             load_seconds: w.seconds,
             from_panel: pending.from_panel,
         });
@@ -364,10 +371,19 @@ impl AktisApp {
                     None => "unavailable".to_owned(),
                 });
                 ui.end_row();
+                ui.label("Packs");
+                ui.label(match w.packs {
+                    0 => "vanilla".to_owned(),
+                    n => n.to_string(),
+                });
+                ui.end_row();
                 ui.label("Load time");
                 ui.label(format!("{:.1} s", w.load_seconds));
                 ui.end_row();
             });
+            for warning in &w.pack_warnings {
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
+            }
             if !w.from_panel {
                 ui.weak("From the command line");
             }

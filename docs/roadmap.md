@@ -8,7 +8,7 @@ finishes.
 | M0 | Scaffold | Workspace, crate skeletons, docs system, CI and release workflows | Done |
 | M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Done |
 | M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Done |
-| M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Planned |
+| M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | In progress |
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Planned |
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Planned |
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Planned |
@@ -118,3 +118,60 @@ timings from `pt_real.rs` are recorded yet. Run both before the first release.
 
 Out of scope for M2: LabPBR maps (M3), denoising, refraction, block light and fog (M4),
 headless rendering, fixed export resolution, 16-bit PNG/EXR.
+
+## M3: PBR & packs (in progress)
+
+Goal: stack resource packs in the UI; LabPBR packs change how materials react to light in the
+path tracer. Tested by hand with one free LabPBR pack the maintainer names (never added to the
+repository).
+
+Decisions (maintainer, 2026-11-27, all defaults): packs come from the instance's
+`resourcepacks/` plus "Add pack…" (any zip or folder); the stack is saved per instance; Apply
+rebuilds assets and meshes from the loaded block grid without re-reading chunks; one texture
+array per map with a layer-size cap (default 128 px, 16–512, warning above 256); textures
+without `_s`/`_n` stay plain diffuse (F0 0, flat normal); LabPBR 1.3 scope = normal,
+smoothness, F0/metals, emission (porosity, SSS, height/POM and the `_n` AO channel are left
+out); conductors use full complex Fresnel with the spec's n/k values, dielectrics Schlick;
+translucent blocks keep the M2 pass-through (specular only on the surface branch); the preview
+uses pack textures but ignores PBR maps; emission = max(vertex level / 15, map) ×
+`EMISSION_RADIANCE`; animated PBR maps use the first frame; normal maps follow the LabPBR spec
+with no setting; a PBR on/off toggle in the path-tracer panel (no reload); pack format
+mismatches only warn.
+
+- [ ] 0. **M2 leftovers** (docs): real-world `pt_real` timings in `path-tracer.md`.
+      *Waiting for* `AKTIS_TEST_CLIENT_JAR` / `AKTIS_TEST_WORLD` paths from the maintainer.
+- [x] 1. **Pack stack in loading** (assets, app): `AssetStack::open(jar, packs)` stacks packs
+      on the jar (a pack that can't be opened is left out with a warning); pack formats from
+      `pack.mcmeta` are compared with the jar's `version.json` (warning only); the loader takes
+      a pack list; `--pack` on the command line; the "Loaded" box shows packs and warnings.
+      *Verify:* unit tests: format parsing (all `pack.mcmeta` and `version.json` forms),
+      generated zip/folder packs override a texture, model and blockstate in order, warnings
+      for missing/old/meta-less packs; real 26.3 jar reports format 97.1.
+- [ ] 2. **Resource Packs UI** (app): Available/Enabled lists, enable/disable, move up/down,
+      "Add pack…", Apply; saved per instance. *Verify:* settings round-trip tests; by hand.
+- [ ] 3. **Fast re-apply** (app, render): Apply rebuilds assets, meshes and the quad grid from
+      the block grid already in memory. *Verify:* unit test: same mesh as a full load; timing
+      printed.
+- [ ] 4. **High-res textures** (assets): layer-size cap setting, larger textures box-downscaled;
+      memory estimate shown; ADR. *Verify:* tests: a 512 px texture with a 128 cap → 128 px
+      layer; mips still correct.
+- [ ] 5. **LabPBR map loading** (assets): `_n` and `_s` arrays aligned with the albedo layers,
+      linear format, defaults for missing maps, renormalized normal mips, same animation-frame
+      rule. *Verify:* generated PNG tests: decoding, defaults, metal range, emission 255 rule,
+      normal mips.
+- [ ] 6. **GPU material plumbing** (render, pt): the two arrays bound in the path tracer; debug
+      views Normals and Material. *Verify:* naga validation; GPU test: handmade maps appear
+      exactly in the debug views.
+- [ ] 7. **Normal mapping** (pt): per-quad tangent frame from UV edges; shading normal from
+      `_n`; geometric normal for offsets and leak prevention. *Verify:* CPU tangent tests
+      (rotated/mirrored UVs); GPU test: tilted normals brighten the side facing the sun.
+- [ ] 8. **Specular BRDF** (pt): GGX + Smith + Fresnel; dielectric F0, hard-coded metals
+      (230–254), 255 = albedo as F0; lobe sampling; MIS for the sun; ADR. *Verify:* CPU BRDF
+      tests (energy ≤ 1, reciprocity); GPU furnace test; mirror metal reflects the sky colour;
+      smooth gold floor shows the sun highlight.
+- [ ] 9. **Emission maps** (pt): `_s` alpha → emission, combined with the vertex light level.
+      *Verify:* GPU test: glow only where the map says.
+- [ ] 10. **PBR controls** (app): PBR on/off (no reload), debug views. *Verify:* settings tests;
+      by hand.
+- [ ] 11. **Real pack + close M3**: test with the maintainer's pack; memory and ms/spp numbers;
+      new smoke-test rows; docs pass. *Verify:* numbers in docs; smoke test on macOS.

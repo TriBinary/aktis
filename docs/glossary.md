@@ -6,6 +6,7 @@
 | **Game instance** | A game folder (`saves/`, `resourcepacks/`) plus the client jar of its version (`aktis_assets::GameInstance`). One per version for vanilla, one per instance for Prism Launcher. |
 | **Game folder** | The folder holding `saves/` and `resourcepacks/` (vanilla root, or a Prism instance's `.minecraft`/`minecraft`). |
 | **Resource pack** | Zip or folder that overrides assets (textures, models, blockstates). |
+| **Pack format** | Resource-pack format version (`major.minor` since 1.21.9, e.g. 26.3 = 97.1). Packs declare the range they support in `pack.mcmeta`; the game's is in the client jar's `version.json`. |
 | **Asset stack** | Ordered list of sources (jar at the bottom, packs above); the top wins. |
 | **Asset path** | Zip-style path of a file inside a jar or pack, e.g. `assets/minecraft/blockstates/stone.json`. |
 | **Blockstate** | JSON mapping a block's property values to models (`assets/<ns>/blockstates`). |

@@ -11,6 +11,7 @@ mod blockstate;
 pub mod install;
 mod location;
 mod model;
+mod pack;
 mod source;
 mod texture;
 
@@ -24,7 +25,8 @@ pub use model::{
     BakedModel, BakedQuad, Direction, Element, ElementRotation, Face, ModelBaker, ResolvedModel,
     TextureValue, bake,
 };
-pub use source::{AssetSource, AssetStack, PackMeta};
+pub use pack::{Compatibility, FormatRange, PackFormat};
+pub use source::{AssetSource, AssetStack, PackMeta, PackWarning, PackWarningKind};
 pub use texture::{AlphaKind, MISSING_LAYER, TextureArray, referenced_textures};
 
 /// Errors produced while loading assets.

@@ -95,6 +95,8 @@ impl ProjectSettings {
         let sel = self.selection.normalized();
         Some(LoadRequest {
             jar: instance.client_jar.clone(),
+            // The Resource Packs panel fills this in (M3 task 2).
+            packs: Vec::new(),
             world: world.clone(),
             radius: sel.radius,
             center: sel.center,

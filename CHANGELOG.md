@@ -86,6 +86,10 @@ uses [Semantic Versioning](https://semver.org/).
 - Simple water and lava in the preview: fluid blocks, waterlogged blocks and seagrass/kelp get
   a box with a level-based surface height; water is translucent and tinted, lava is opaque and
   glows.
+- Resource packs on top of the client jar: `AssetStack::open(jar, packs)` and
+  `aktis --pack <path>` (repeatable, later packs win). Packs that can't be opened are left
+  out; packs made for another game version are used with a warning (pack formats from
+  `pack.mcmeta` vs. the jar's `version.json`). The "Loaded" box lists the packs and warnings.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

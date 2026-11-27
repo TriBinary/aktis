@@ -9,9 +9,10 @@ installation and resource packs.
 
 **In progress.** Implemented: install discovery (`install` module), `ResourceLocation`
 (parsing, asset paths) and `AssetStack` (reading files from the client jar and resource packs,
-top of stack first), blockstate parsing/model selection (`BlockStateDef`) and block model
-resolution + baking (`ModelBaker`) and the block texture array (`TextureArray`). LabPBR, tints
-and special blocks are `Planned`.
+top of stack first, `AssetStack::open` for a jar plus packs with pack-format checks),
+blockstate parsing/model selection (`BlockStateDef`) and block model resolution + baking
+(`ModelBaker`) and the block texture array (`TextureArray`). LabPBR, pack overlays, tints and
+special blocks are `Planned`.
 
 ## Design
 
@@ -19,7 +20,8 @@ and special blocks are `Planned`.
 |---|---|---|
 | Minecraft install discovery | Working | See "Install discovery" below. |
 | Client jar reader | Working | Read straight from the jar zip; never extracted. |
-| Resource pack reader | Working | Zip or folder; `pack.mcmeta` description is read (format checks `Planned`). |
+| Resource pack reader | Working | Zip or folder; `pack.mcmeta` description and declared formats are read. Overlays (`overlays.entries`) `Planned`. |
+| Pack formats | Working | Pack vs. jar format check, warning only. See "Pack formats" below. |
 | Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
 | Blockstates | Working | See "Blockstates" below. |
 | Block models | Working | See "Block models" below. |
@@ -62,7 +64,9 @@ first, then packs from lowest to highest priority.
 | `contains(path)` | Whether any source has `path` |
 | `list(prefix)` | All files under a folder, merged over sources, sorted, deduplicated |
 | `namespaces()` | Namespaces under `assets/` |
-| `pack_meta(source)` | Description from a pack's `pack.mcmeta` (text components flattened) |
+| `pack_meta(source)` | `PackMeta` of a pack: description (text components flattened) and declared `formats` |
+| `game_pack_format()` | The jar's resource-pack format from its `version.json` |
+| `AssetStack::open(jar, packs)` | New stack: the jar, then `packs` **lowest priority first** (the last wins); returns `PackWarning`s (see below) |
 
 - **Paths** are zip-style: relative, `/`-separated. Empty, absolute, `\`, `.` and `..` paths
   are rejected (`InvalidPath`), so a folder pack can't be escaped. Folder sources join path
@@ -73,6 +77,26 @@ first, then packs from lowest to highest priority.
   up on the next read.
 - A missing or invalid `pack.mcmeta` is logged, not an error. A file that isn't a valid zip
   is an error (`Zip`).
+- `open` fails only if the jar can't be opened. Each pack problem becomes a `PackWarning`
+  (logged at `warn`, `Display` gives a sentence for the UI):
+
+  | Kind | When | Pack used? |
+  |---|---|---|
+  | `Skipped` | The pack can't be opened (missing, not a zip) | No |
+  | `NoMeta` | No readable `pack.mcmeta` | Yes |
+  | `Incompatible` | Declared formats don't include the jar's | Yes (the game also only warns) |
+
+### Pack formats
+
+`PackFormat { major, minor }` (minor 0 before 1.21.9), `FormatRange { min, max }` and
+`Compatibility` (`Compatible`, `TooOld`, `TooNew`, `Unknown`) live in the `pack` module.
+
+| Source | Read from (first that parses) |
+|---|---|
+| Pack (`pack.mcmeta`) | `pack.min_format` + `max_format` (each `N`, `[N]` or `[N, M]`; a bare `N` as max means any minor) → `supported_formats` (`N`, `[min, max]` or `{min_inclusive, max_inclusive}`, majors) → `pack_format` (`N`) |
+| Client jar (`version.json`) | `pack_version.resource_major` + `resource_minor` → `pack_version.resource` → `pack_version` as a number |
+
+The 26.3 jar reports format **97.1**. A missing side gives `Unknown` and no warning.
 
 ### Blockstates
 
@@ -193,8 +217,11 @@ each, rows top to bottom; one `write_texture` per mip level.
 - Per-zip lock serialises parallel reads from one jar. Fine for M1; if loading becomes
   lock-bound, give each worker its own `ZipArchive` handle. (Default: revisit if profiling
   shows it; radius 8 builds assets in ~10 ms.)
-- Should `pack_format` / `supported_formats` be checked against the game version? (Default:
-  warn only, `Planned`.)
+- Should `pack_format` / `supported_formats` be checked against the game version? **Decided
+  for M3:** warn only.
+- Pack overlays (`overlays.entries` in `pack.mcmeta`: sub-folders applied for some formats) are
+  ignored, so a pack that puts its current files in an overlay shows its base files. (Default:
+  add when a pack needs it.)
 - Default properties are guessed (see "Blockstates"). A block whose real default differs and
   isn't in the override list shows in the wrong state. Fix by adding an override when seen;
   reading the game's generated data reports would need the server jar. (Default: overrides.)

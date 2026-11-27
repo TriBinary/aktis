@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
-use aktis_assets::{AssetSource, AssetStack};
+use aktis_assets::AssetStack;
 use aktis_pt::accel::QuadGrid;
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_world};
 use aktis_world::{Dimension, Selection, World};
@@ -19,6 +19,8 @@ use glam::IVec3;
 pub struct LoadRequest {
     /// Client jar with the vanilla assets.
     pub jar: PathBuf,
+    /// Resource packs (zip or folder) stacked on the jar, lowest priority first.
+    pub packs: Vec<PathBuf>,
     /// Save folder.
     pub world: PathBuf,
     /// Chunk radius around the centre.
@@ -43,6 +45,10 @@ pub struct LoadedWorld {
     pub quad_grid: QuadGrid,
     /// Block assets (owns the texture array to upload).
     pub assets: MeshAssets,
+    /// Resource packs actually used (some may have been left out, see `pack_warnings`).
+    pub packs_used: usize,
+    /// Problems with resource packs, for the user (also logged).
+    pub pack_warnings: Vec<String>,
     /// Wall-clock time spent on the worker.
     pub seconds: f32,
 }
@@ -181,10 +187,9 @@ fn load(
 
     check()?;
     stage(LoadStage::Assets);
-    let mut stack = AssetStack::new();
-    stack
-        .push(AssetSource::ClientJar(req.jar.clone()))
+    let (stack, warnings) = AssetStack::open(&req.jar, &req.packs)
         .with_context(|| format!("opening client jar {}", req.jar.display()))?;
+    let packs_used = stack.by_priority().count() - 1;
     let assets = MeshAssets::build(&stack, grid.states());
     if !assets.unknown_blocks().is_empty() {
         log::warn!(
@@ -207,6 +212,8 @@ fn load(
         mesh,
         quad_grid,
         assets,
+        packs_used,
+        pack_warnings: warnings.iter().map(ToString::to_string).collect(),
         seconds: start.elapsed().as_secs_f32(),
     })
 }

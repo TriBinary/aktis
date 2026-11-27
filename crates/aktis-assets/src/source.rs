@@ -6,6 +6,7 @@ use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::pack::{Compatibility, FormatRange, PackFormat, game_format};
 use crate::{AssetError, ResourceLocation};
 
 /// One place assets can come from.
@@ -31,6 +32,73 @@ impl AssetSource {
 pub struct PackMeta {
     /// Plain-text description. Text components are flattened; formatting is dropped.
     pub description: String,
+    /// Formats the pack declares support for; `None` if it states none we understand.
+    pub formats: Option<FormatRange>,
+}
+
+impl PackMeta {
+    /// Whether the pack declares support for the game's format (see
+    /// [`AssetStack::game_pack_format`]). `Unknown` if either side is missing.
+    pub fn compatibility(&self, game: Option<PackFormat>) -> Compatibility {
+        match (self.formats, game) {
+            (Some(range), Some(game)) => range.compatibility(game),
+            _ => Compatibility::Unknown,
+        }
+    }
+}
+
+/// Something worth telling the user about a resource pack while opening a stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackWarning {
+    /// The pack's file or folder.
+    pub path: PathBuf,
+    /// What is wrong.
+    pub kind: PackWarningKind,
+}
+
+/// The problem a [`PackWarning`] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackWarningKind {
+    /// The pack couldn't be opened (missing, not a zip…) and was left out of the stack.
+    Skipped(String),
+    /// The pack has no readable `pack.mcmeta`; it is used anyway.
+    NoMeta,
+    /// The pack declares other formats than the game's; it is used anyway.
+    Incompatible {
+        /// Too old or too new.
+        compatibility: Compatibility,
+        /// What the pack declares.
+        pack: FormatRange,
+        /// The game's format.
+        game: PackFormat,
+    },
+}
+
+impl std::fmt::Display for PackWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.path.file_name().map_or_else(
+            || self.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        match &self.kind {
+            PackWarningKind::Skipped(e) => write!(f, "{name}: left out ({e})"),
+            PackWarningKind::NoMeta => write!(f, "{name}: no readable pack.mcmeta"),
+            PackWarningKind::Incompatible {
+                compatibility,
+                pack,
+                game,
+            } => {
+                let made_for = match compatibility {
+                    Compatibility::TooNew => "a newer",
+                    _ => "an older",
+                };
+                write!(
+                    f,
+                    "{name}: made for {made_for} game version (pack format {pack}, game {game})"
+                )
+            }
+        }
+    }
 }
 
 /// An opened source: its file index plus a way to read files.
@@ -99,6 +167,7 @@ impl OpenSource {
         match serde_json::from_slice::<serde_json::Value>(strip_bom(&bytes)) {
             Ok(v) => Some(PackMeta {
                 description: flatten_text(&v["pack"]["description"]),
+                formats: FormatRange::from_mcmeta(&v),
             }),
             Err(e) => {
                 log::warn!("{}: invalid pack.mcmeta: {e}", self.source.path().display());
@@ -181,6 +250,60 @@ impl AssetStack {
         log::debug!("asset source opened: {}", open.source.path().display());
         self.sources.push(open);
         Ok(())
+    }
+
+    /// Opens the client jar and then `packs`, **lowest priority first** (the last pack wins).
+    ///
+    /// A jar that can't be opened is an error. A pack that can't be opened is left out, and
+    /// one without a readable `pack.mcmeta` or declaring other formats than the jar's is used
+    /// anyway; each of these gives a [`PackWarning`] (also logged).
+    pub fn open(jar: &Path, packs: &[PathBuf]) -> Result<(Self, Vec<PackWarning>), AssetError> {
+        let mut stack = Self::new();
+        stack.push(AssetSource::ClientJar(jar.to_path_buf()))?;
+        let game = stack.game_pack_format();
+        let mut warnings = Vec::new();
+        for path in packs {
+            let source = AssetSource::ResourcePack(path.clone());
+            let kind = match stack.push(source.clone()) {
+                Err(e) => Some(PackWarningKind::Skipped(e.to_string())),
+                Ok(()) => match stack.pack_meta(&source) {
+                    None => Some(PackWarningKind::NoMeta),
+                    Some(meta) => match (meta.compatibility(game), meta.formats, game) {
+                        (
+                            c @ (Compatibility::TooOld | Compatibility::TooNew),
+                            Some(pack),
+                            Some(game),
+                        ) => Some(PackWarningKind::Incompatible {
+                            compatibility: c,
+                            pack,
+                            game,
+                        }),
+                        _ => None,
+                    },
+                },
+            };
+            if let Some(kind) = kind {
+                let w = PackWarning {
+                    path: path.clone(),
+                    kind,
+                };
+                log::warn!("resource pack {w}");
+                warnings.push(w);
+            }
+        }
+        Ok((stack, warnings))
+    }
+
+    /// The resource-pack format of the client jar in the stack (from its `version.json`), or
+    /// `None` if there is no jar or it doesn't say.
+    pub fn game_pack_format(&self) -> Option<PackFormat> {
+        let jar = self
+            .sources
+            .iter()
+            .find(|s| matches!(s.source, AssetSource::ClientJar(_)))?;
+        let bytes = jar.read("version.json").ok().flatten()?;
+        let v: serde_json::Value = serde_json::from_slice(strip_bom(&bytes)).ok()?;
+        game_format(&v)
     }
 
     /// Sources from highest to lowest priority.
@@ -516,6 +639,88 @@ mod tests {
             s.push(AssetSource::ClientJar(t.0.join("missing.jar"))),
             Err(AssetError::Io(_))
         ));
+    }
+
+    #[test]
+    fn open_stacks_packs_and_warns() {
+        let t = TempDir::new("open");
+        let version = br#"{"id":"26.3","pack_version":{"resource_major":97,"resource_minor":1}}"#;
+        let jar = t.zip(
+            "client.jar",
+            &[
+                ("version.json", version),
+                (STONE, b"jar-stone"),
+                (DIRT, b"jar-dirt"),
+            ],
+        );
+        let low = t.zip(
+            "low.zip",
+            &[
+                (
+                    "pack.mcmeta",
+                    br#"{"pack":{"description":"Low","min_format":[97,0],"max_format":97}}"#,
+                ),
+                (STONE, b"low-stone"),
+                (DIRT, b"low-dirt"),
+            ],
+        );
+        t.file(
+            "old/pack.mcmeta",
+            br#"{"pack":{"description":"Old","pack_format":34}}"#,
+        );
+        t.file("old/assets/minecraft/blockstates/stone.json", b"old-stone");
+        t.file("bare/assets/minecraft/blockstates/x.json", b"x");
+        let packs = [
+            low.clone(),
+            t.0.join("missing.zip"),
+            t.0.join("old"),
+            t.0.join("bare"),
+        ];
+        let (s, warnings) = AssetStack::open(&jar, &packs).unwrap();
+
+        assert_eq!(s.game_pack_format(), Some(PackFormat::new(97, 1)));
+        // Later packs win; the missing one is left out.
+        assert_eq!(s.read(STONE).unwrap(), b"old-stone");
+        assert_eq!(s.read(DIRT).unwrap(), b"low-dirt");
+        assert_eq!(s.by_priority().count(), 4);
+        let low_meta = s.pack_meta(&AssetSource::ResourcePack(low)).unwrap();
+        assert_eq!(
+            low_meta.compatibility(s.game_pack_format()),
+            Compatibility::Compatible
+        );
+
+        let kinds: Vec<_> = warnings.iter().map(|w| (&w.path, &w.kind)).collect();
+        assert_eq!(kinds.len(), 3, "{warnings:?}");
+        assert_eq!(kinds[0].0, &packs[1]);
+        assert!(matches!(kinds[0].1, PackWarningKind::Skipped(_)));
+        assert_eq!(kinds[1].0, &packs[2]);
+        assert!(matches!(
+            kinds[1].1,
+            PackWarningKind::Incompatible {
+                compatibility: Compatibility::TooOld,
+                ..
+            }
+        ));
+        assert_eq!(
+            warnings[1].to_string(),
+            "old: made for an older game version (pack format 34, game 97.1)"
+        );
+        assert_eq!(kinds[2], (&packs[3], &PackWarningKind::NoMeta));
+    }
+
+    #[test]
+    fn open_needs_the_jar() {
+        let t = TempDir::new("openjar");
+        assert!(AssetStack::open(&t.0.join("missing.jar"), &[]).is_err());
+        // A jar without version.json: formats are unknown, packs open without warnings.
+        let jar = t.zip("client.jar", &[(STONE, b"jar-stone")]);
+        let pack = t.zip(
+            "p.zip",
+            &[("pack.mcmeta", br#"{"pack":{"pack_format":1}}"#)],
+        );
+        let (s, warnings) = AssetStack::open(&jar, &[pack]).unwrap();
+        assert_eq!(s.game_pack_format(), None);
+        assert!(warnings.is_empty());
     }
 
     #[test]

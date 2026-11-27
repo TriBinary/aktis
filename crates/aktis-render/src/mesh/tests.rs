@@ -16,7 +16,8 @@ use std::path::PathBuf;
 struct Pack(PathBuf);
 
 impl Pack {
-    fn new(tag: &str) -> Self {
+    /// An empty pack folder holding only `pack.mcmeta`.
+    fn empty(tag: &str) -> Self {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
         let n = N.fetch_add(1, Ordering::Relaxed);
@@ -25,6 +26,11 @@ impl Pack {
         let _ = std::fs::remove_dir_all(&root);
         let pack = Self(root);
         pack.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
+        pack
+    }
+
+    fn new(tag: &str) -> Self {
+        let pack = Self::empty(tag);
 
         let cube = r##"{"elements": [{"from": [0,0,0], "to": [16,16,16], "faces": {
             "down":  {"texture": "#down",  "cullface": "down"},
@@ -446,4 +452,52 @@ fn bare_states_use_default_properties() {
     let (m, assets, _) = mesh(&pack, &[(IVec3::ZERO, b("slab"))]);
     assert_eq!(totals(&m), (6, 0, 0));
     assert!(assets.unknown_blocks().is_empty());
+}
+
+#[test]
+fn packs_override_textures_models_and_blockstates() {
+    // The handmade pack plays the client jar; two packs go on top (the second wins).
+    let base = Pack::new("stack-base");
+    let low = Pack::empty("stack-low");
+    let high = Pack::empty("stack-high");
+    // Texture: both packs replace the grass texture; the higher one wins.
+    low.png("block/grass", [255, 0, 0, 255], [255, 0, 0, 255]);
+    high.png("block/grass", [0, 255, 0, 255], [0, 255, 0, 255]);
+    // Model: stone becomes a bottom slab.
+    low.write(
+        "assets/minecraft/models/block/stone.json",
+        r#"{"parent": "block/slab"}"#,
+    );
+    // Blockstate: glass now uses the (overridden) stone model.
+    high.write(
+        "assets/minecraft/blockstates/glass.json",
+        r#"{"variants": {"": {"model": "block/stone"}}}"#,
+    );
+    let (stack, warnings) = AssetStack::open(&base.0, &[low.0.clone(), high.0.clone()]).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let sel = Selection::new(IVec3::splat(-16), IVec3::splat(31));
+    let mut grid = BlockGrid::new(sel);
+    for (pos, name) in [(IVec3::ZERO, "glass"), (IVec3::new(4, 0, 0), "grass_block")] {
+        let id = grid.states_mut().intern(b(name)).unwrap();
+        grid.set(pos, id);
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let m = mesh_world(&grid, &assets);
+
+    let tex = assets.textures();
+    let layer = tex.layer(&aktis_assets::ResourceLocation::parse("block/grass").unwrap());
+    let texel = (layer * tex.size() * tex.size() * 4) as usize;
+    assert_eq!(&tex.mip_data(0)[texel..texel + 4], &[0, 255, 0, 255]);
+
+    // Glass is now an opaque slab (top face at y = 0.5), not a cutout cube.
+    let glass_top = m
+        .sections
+        .iter()
+        .flat_map(|s| s.opaque.vertices.iter())
+        .map(|v| v.local_position())
+        .filter(|p| p.x < 2.0)
+        .fold(f32::MIN, |top, p| top.max(p.y));
+    assert_eq!(glass_top, 0.5);
+    assert_eq!(totals(&m), (12, 0, 0));
 }

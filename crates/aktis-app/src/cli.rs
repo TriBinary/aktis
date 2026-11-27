@@ -11,9 +11,12 @@ pub const LARGE_RADIUS: i32 = 32;
 
 /// Usage text printed for `--help` and on bad arguments.
 pub const USAGE: &str = "\
-Usage: aktis [--jar <client.jar> --world <save folder>] [--radius <chunks>] [--center <x>,<z>]
+Usage: aktis [--jar <client.jar> --world <save folder>] [--pack <path>]... [--radius <chunks>]
+             [--center <x>,<z>]
 
   --jar <path>      Minecraft client jar to read block assets from
+  --pack <path>     resource pack (zip or folder) on top of the jar; repeat for more,
+                    later packs win
   --world <path>    save folder to load (the one containing level.dat)
   --radius <n>      chunk radius around the centre (default 8)
   --center <x>,<z>  block position to centre the selection on (default: world spawn)
@@ -25,6 +28,8 @@ Usage: aktis [--jar <client.jar> --world <save folder>] [--radius <chunks>] [--c
 pub struct Args {
     /// Client jar with the vanilla assets.
     pub jar: Option<PathBuf>,
+    /// Resource packs, lowest priority first (later `--pack` flags win).
+    pub packs: Vec<PathBuf>,
     /// Save folder.
     pub world: Option<PathBuf>,
     /// Chunk radius around the centre.
@@ -39,6 +44,7 @@ impl Default for Args {
     fn default() -> Self {
         Self {
             jar: None,
+            packs: Vec::new(),
             world: None,
             radius: DEFAULT_RADIUS,
             center: None,
@@ -67,6 +73,7 @@ impl Args {
                 "-h" | "--help" => out.help = true,
                 "--jar" => out.jar = Some(value("--jar")?.into()),
                 "--world" => out.world = Some(value("--world")?.into()),
+                "--pack" => out.packs.push(value("--pack")?.into()),
                 "--radius" => {
                     let v = value("--radius")?;
                     out.radius = v
@@ -83,6 +90,9 @@ impl Args {
                 }
                 other => bail!("unknown argument: {other}"),
             }
+        }
+        if !out.packs.is_empty() && out.jar.is_none() {
+            bail!("--pack needs --jar and --world");
         }
         if out.jar.is_some() != out.world.is_some() {
             bail!("--jar and --world must be given together");
@@ -124,6 +134,25 @@ mod tests {
         assert_eq!(a.world, Some(PathBuf::from("/b/Test")));
         assert_eq!(a.radius, 4);
         assert_eq!(a.center, Some((-480, 320)));
+        assert!(a.packs.is_empty());
+    }
+
+    #[test]
+    fn packs_keep_their_order() {
+        let a = parse(&[
+            "--pack",
+            "/p/low.zip",
+            "--jar=j",
+            "--world=w",
+            "--pack=/p/high",
+        ])
+        .unwrap();
+        assert_eq!(
+            a.packs,
+            [PathBuf::from("/p/low.zip"), PathBuf::from("/p/high")]
+        );
+        assert!(parse(&["--pack", "/p/x.zip"]).is_err());
+        assert!(parse(&["--jar", "j", "--world", "w", "--pack"]).is_err());
     }
 
     #[test]

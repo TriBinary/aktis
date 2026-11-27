@@ -40,13 +40,14 @@ command line can load a world directly. The viewport can show the progressive pa
 ### Command line
 
 ```sh
-aktis --jar <client.jar> --world <save folder> [--radius <chunks>] [--center <x>,<z>]
+aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chunks>] [--center <x>,<z>]
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--jar` | — | Client jar with the vanilla assets (Prism: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`) |
 | `--world` | — | Save folder (contains `level.dat`); must be given with `--jar` |
+| `--pack` | none | Resource pack (zip or folder) on top of the jar; repeatable, **later packs win**; needs `--jar`/`--world` |
 | `--radius` | 8 | Chunk radius around the centre; above 32 the app warns |
 | `--center` | world spawn | Block `x,z` to centre the selection on |
 
@@ -70,7 +71,10 @@ reopens the last world loaded from the panel.
 Loading progress shows in the viewport. When it finishes the world replaces the previous one,
 the camera moves to an overview of the centre, and the "Loaded" box lists quads, draws, GPU
 memory, the path tracer's GPU memory ("unavailable" if its upload failed; the preview still
-works and an error explains why) and load time. The worker also builds the path tracer's quad
+works and an error explains why), the number of resource packs ("vanilla" for none) and load
+time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
+version) in the warning colour. Loads from the panel use no packs yet (Resource Packs panel:
+M3 task 2). The worker also builds the path tracer's quad
 grid after meshing ("Preparing the path tracer…"); both engines are uploaded on load.
 
 ### Saved state
