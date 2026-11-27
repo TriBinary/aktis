@@ -9,6 +9,7 @@ pub mod camera;
 pub mod mesh;
 pub mod preview;
 pub mod readback;
+pub mod textures;
 
 use aktis_scene::Scene;
 

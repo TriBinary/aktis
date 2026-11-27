@@ -14,6 +14,7 @@ use wgpu::util::DeviceExt;
 
 use crate::camera::CameraRig;
 use crate::mesh::{MeshData, Vertex, WorldMesh, quad_indices};
+use crate::textures;
 use crate::{EngineOutput, FrameInput, GpuContext, RenderEngine, RenderError};
 
 /// Colour format of the preview's output texture.
@@ -216,40 +217,14 @@ impl PreviewRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("aktis preview sampler"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        // 1×1 placeholder until a world's textures arrive.
-        let placeholder = device.create_texture_with_data(
-            &gpu.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("aktis preview placeholder"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &[255, 0, 255, 255],
-        );
+        let sampler = textures::sampler(device);
+        // Placeholder until a world's textures arrive.
+        let placeholder = textures::placeholder(gpu);
         let bind_group = make_bind_group(
             device,
             &bind_group_layout,
             &frame_buffer,
-            &array_view(&placeholder),
+            &placeholder.view,
             &sampler,
         );
         Self {
@@ -277,66 +252,13 @@ impl PreviewRenderer {
     ) -> Result<(), RenderError> {
         let device = &gpu.device;
         let limits = device.limits();
-        if textures.layer_count() > limits.max_texture_array_layers {
-            return Err(RenderError::DeviceLimit {
-                what: "texture array layers",
-                needed: u64::from(textures.layer_count()),
-                available: u64::from(limits.max_texture_array_layers),
-            });
-        }
-        if textures.size() > limits.max_texture_dimension_2d {
-            return Err(RenderError::DeviceLimit {
-                what: "texture size",
-                needed: u64::from(textures.size()),
-                available: u64::from(limits.max_texture_dimension_2d),
-            });
-        }
-
-        // Textures: one write per mip level, all layers at once.
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("aktis block textures"),
-            size: wgpu::Extent3d {
-                width: textures.size(),
-                height: textures.size(),
-                depth_or_array_layers: textures.layer_count(),
-            },
-            mip_level_count: textures.mip_level_count(),
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let mut texture_bytes = 0;
-        for level in 0..textures.mip_level_count() {
-            let s = (textures.size() >> level).max(1);
-            let data = textures.mip_data(level);
-            texture_bytes += data.len() as u64;
-            gpu.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: level,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * s),
-                    rows_per_image: Some(s),
-                },
-                wgpu::Extent3d {
-                    width: s,
-                    height: s,
-                    depth_or_array_layers: textures.layer_count(),
-                },
-            );
-        }
+        let gpu_textures = textures::upload(gpu, textures)?;
+        let texture_bytes = gpu_textures.bytes;
         self.bind_group = make_bind_group(
             device,
             &self.bind_group_layout,
             &self.frame_buffer,
-            &array_view(&texture),
+            &gpu_textures.view,
             &self.sampler,
         );
         self.texture_bytes = texture_bytes;
@@ -581,14 +503,6 @@ impl RenderEngine for PreviewRenderer {
             generation: t.generation,
         })
     }
-}
-
-fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor {
-        label: Some("aktis block texture array view"),
-        dimension: Some(wgpu::TextureViewDimension::D2Array),
-        ..Default::default()
-    })
 }
 
 fn make_bind_group(
