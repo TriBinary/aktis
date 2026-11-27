@@ -28,7 +28,7 @@ uses [Semantic Versioning](https://semver.org/).
 - World loading for 26.3 saves: `level.dat` (name, version, spawn), 26.x dimension folders,
   region files and section palettes (26.x and older forms) into a sparse block grid for a
   selection; only fully generated chunks are loaded (`World::load`).
-- CPU meshing: per-section opaque/cutout/translucent vertex and index data from a block grid,
+- CPU meshing: per-section opaque/cutout/translucent vertex data from a block grid,
   with neighbour face culling, fixed plains tints, shading normals and emitted light
   (`aktis_render::mesh`).
 - `BlockStateDef::select` and `Selected` for position-independent weighted model lists;

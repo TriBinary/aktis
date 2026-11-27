@@ -114,6 +114,5 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   sloped edges between levels. (Default: accept for M1; revisit with M4 water.)
 - Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
   order. (Default: accept for M1.)
-
-- Output colour pipeline: linear HDR internally with tonemapping at the end? (Default: yes;
-  `Rgba16Float` accumulation, ACES/AgX tonemap options.)
+- Output colour pipeline: decided for M2 (linear `f32` accumulation, exposure + ACES fit,
+  8-bit sRGB; see [path-tracer.md](path-tracer.md)). AgX, 16-bit PNG and EXR come later.
