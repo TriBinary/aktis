@@ -24,7 +24,7 @@ used.
 |---|---|---|---|---|
 | `glam` | 0.34 | assets, world, scene, render, pt, app | Used | Vector/matrix math (`serde`, `bytemuck` features). |
 | `serde` | 1 | assets, world, scene, app | Used | Serialization derive. |
-| `serde_json` | 1 | assets | Used | Blockstate/model JSON. |
+| `serde_json` | 1 | assets (app: tests only) | Used | Blockstate/model JSON; app tests parse saved settings. |
 | `toml` | 1 | scene | Used | Scene/project files. |
 | `zip` | 9 | assets | Used | Reading the client jar and zipped packs (`deflate` only). |
 | `image` | 0.25 | assets, render (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export. |

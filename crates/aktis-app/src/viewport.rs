@@ -25,6 +25,8 @@ pub struct Engines<'a> {
     pub preview: &'a mut dyn RenderEngine,
     /// The selected engine, or `None` when the preview itself is selected.
     pub active: Option<&'a mut dyn RenderEngine>,
+    /// A progressive active engine is paused: keep its image, add no samples.
+    pub paused: bool,
 }
 
 /// What [`Scheduler::plan`] decided for one frame.
@@ -47,6 +49,9 @@ pub struct Plan {
 ///   last frame, show the preview (cheap) and don't touch the accumulation. Once the key is
 ///   stable, reset the accumulation if it was made for another key, then add one pass per
 ///   frame until the target is reached.
+/// - Paused progressive engine: its image stays as it is and gets no samples; if the key
+///   changed since that image (the camera moved), the preview is shown instead until the
+///   engine is resumed.
 #[derive(Debug, Default)]
 pub struct Scheduler {
     /// Key of the last frame (to detect changes between frames).
@@ -60,12 +65,14 @@ pub struct Scheduler {
 impl Scheduler {
     /// Decides what to render for `key`. `interacting` is true while the user moves or turns
     /// the camera. `active` is `None` when the preview is selected, else the active engine's
-    /// [`RenderEngine::progress`] (`Some(None)` = one-shot engine).
+    /// [`RenderEngine::progress`] (`Some(None)` = one-shot engine). `paused` only affects
+    /// progressive engines.
     pub fn plan(
         &mut self,
         key: &FrameKey,
         interacting: bool,
         active: Option<Option<Progress>>,
+        paused: bool,
     ) -> Plan {
         let changing = interacting || self.last.as_ref() != Some(key);
         self.last = Some(key.clone());
@@ -80,8 +87,12 @@ impl Scheduler {
                 show_active: true,
                 ..Plan::default()
             },
-            Some(Some(_)) if changing => Plan {
+            Some(Some(_)) if changing || (paused && stale(&self.active)) => Plan {
                 render_preview: stale(&self.preview),
+                ..Plan::default()
+            },
+            Some(Some(_)) if paused => Plan {
+                show_active: true,
                 ..Plan::default()
             },
             Some(Some(progress)) => {
@@ -110,12 +121,13 @@ impl Scheduler {
     }
 }
 
-/// Whether another frame is needed without new input: a progressive engine is selected and
-/// either the preview is standing in for it (it should start once input settles) or its
-/// accumulation isn't finished. `progress` is the active engine's progress after this frame.
-pub fn wants_redraw(plan: &Plan, progress: Option<Option<Progress>>) -> bool {
+/// Whether another frame is needed without new input: a running (not paused) progressive
+/// engine is selected and either the preview is standing in for it (it should start once
+/// input settles) or its accumulation isn't finished. `progress` is the active engine's
+/// progress after this frame.
+pub fn wants_redraw(plan: &Plan, progress: Option<Option<Progress>>, paused: bool) -> bool {
     match progress {
-        Some(Some(p)) => !plan.show_active || !p.is_done(),
+        Some(Some(p)) if !paused => !plan.show_active || !p.is_done(),
         _ => false,
     }
 }
@@ -163,11 +175,13 @@ impl Viewport {
         let Engines {
             preview,
             mut active,
+            paused,
         } = engines;
         let plan = self.scheduler.plan(
             &key,
             interacting,
             active.as_ref().map(|engine| engine.progress()),
+            paused,
         );
         let input = FrameInput {
             scene: &key.0,
@@ -202,7 +216,7 @@ impl Viewport {
             texture: output.map(|out| self.show(render_state, source, out)),
             source,
             progress: progress.flatten(),
-            wants_redraw: wants_redraw(&plan, progress),
+            wants_redraw: wants_redraw(&plan, progress, paused),
         })
     }
 
@@ -278,19 +292,19 @@ mod tests {
     #[test]
     fn preview_renders_only_when_the_key_changes() {
         let mut s = Scheduler::default();
-        let p = s.plan(&key(0.0), false, None);
+        let p = s.plan(&key(0.0), false, None, false);
         assert!(p.render_preview && !p.show_active);
-        assert!(!s.plan(&key(0.0), false, None).render_preview);
+        assert!(!s.plan(&key(0.0), false, None, false).render_preview);
         // Interacting alone doesn't re-render an unchanged preview.
-        assert!(!s.plan(&key(0.0), true, None).render_preview);
-        assert!(s.plan(&key(1.0), true, None).render_preview);
-        assert!(!wants_redraw(&p, None));
+        assert!(!s.plan(&key(0.0), true, None, false).render_preview);
+        assert!(s.plan(&key(1.0), true, None, false).render_preview);
+        assert!(!wants_redraw(&p, None, false));
     }
 
     #[test]
     fn one_shot_engine_behaves_like_the_preview() {
         let mut s = Scheduler::default();
-        let p = s.plan(&key(0.0), false, Some(None));
+        let p = s.plan(&key(0.0), false, Some(None), false);
         assert_eq!(
             p,
             Plan {
@@ -300,48 +314,48 @@ mod tests {
             }
         );
         // No preview stand-in while moving: one-shot engines are fast enough to show.
-        let p = s.plan(&key(1.0), true, Some(None));
+        let p = s.plan(&key(1.0), true, Some(None), false);
         assert!(p.render_active && p.show_active && !p.render_preview);
-        assert!(!s.plan(&key(1.0), false, Some(None)).render_active);
-        assert!(!wants_redraw(&p, Some(None)));
+        assert!(!s.plan(&key(1.0), false, Some(None), false).render_active);
+        assert!(!wants_redraw(&p, Some(None), false));
     }
 
     #[test]
     fn progressive_engine_waits_for_stable_input_then_accumulates() {
         let mut s = Scheduler::default();
         // First frame: the key is new, so the preview stands in and asks for another frame.
-        let p = s.plan(&key(0.0), false, progress(0));
+        let p = s.plan(&key(0.0), false, progress(0), false);
         assert!(p.render_preview && !p.show_active && !p.render_active);
-        assert!(wants_redraw(&p, progress(0)));
+        assert!(wants_redraw(&p, progress(0), false));
         // Stable: reset and the first pass.
-        let p = s.plan(&key(0.0), false, progress(0));
+        let p = s.plan(&key(0.0), false, progress(0), false);
         assert!(p.reset_active && p.render_active && p.show_active && !p.render_preview);
-        assert!(wants_redraw(&p, progress(1)));
+        assert!(wants_redraw(&p, progress(1), false));
         // More passes without reset until the target.
         for n in 1..4 {
-            let p = s.plan(&key(0.0), false, progress(n));
+            let p = s.plan(&key(0.0), false, progress(n), false);
             assert!(p.render_active && !p.reset_active && p.show_active);
         }
-        let p = s.plan(&key(0.0), false, progress(4));
+        let p = s.plan(&key(0.0), false, progress(4), false);
         assert!(!p.render_active && p.show_active);
-        assert!(!wants_redraw(&p, progress(4)));
+        assert!(!wants_redraw(&p, progress(4), false));
     }
 
     #[test]
     fn moving_shows_the_preview_and_restarts_afterwards() {
         let mut s = Scheduler::default();
-        s.plan(&key(0.0), false, progress(0));
-        s.plan(&key(0.0), false, progress(0));
+        s.plan(&key(0.0), false, progress(0), false);
+        s.plan(&key(0.0), false, progress(0), false);
         // Camera moves: preview only, accumulation untouched.
         for x in [1.0, 2.0, 3.0] {
-            let p = s.plan(&key(x), true, progress(2));
+            let p = s.plan(&key(x), true, progress(2), false);
             assert!(p.render_preview && !p.render_active && !p.reset_active && !p.show_active);
         }
         // Released on the last frame: the key changed once more, so preview again…
-        let p = s.plan(&key(3.5), false, progress(2));
+        let p = s.plan(&key(3.5), false, progress(2), false);
         assert!(p.render_preview && !p.show_active);
         // …then the engine resets for the new view.
-        let p = s.plan(&key(3.5), false, progress(2));
+        let p = s.plan(&key(3.5), false, progress(2), false);
         assert!(p.reset_active && p.render_active && p.show_active);
     }
 
@@ -349,27 +363,62 @@ mod tests {
     fn holding_still_while_interacting_keeps_the_preview() {
         // Right button held without moving the mouse: still the preview, rendered once.
         let mut s = Scheduler::default();
-        assert!(s.plan(&key(0.0), true, progress(0)).render_preview);
-        let p = s.plan(&key(0.0), true, progress(0));
+        assert!(s.plan(&key(0.0), true, progress(0), false).render_preview);
+        let p = s.plan(&key(0.0), true, progress(0), false);
         assert!(!p.render_preview && !p.show_active && !p.render_active);
     }
 
     #[test]
     fn returning_to_the_same_view_keeps_the_accumulation() {
         let mut s = Scheduler::default();
-        s.plan(&key(0.0), false, progress(0));
-        s.plan(&key(0.0), false, progress(0));
+        s.plan(&key(0.0), false, progress(0), false);
+        s.plan(&key(0.0), false, progress(0), false);
         // A brief interaction that ends where it started (e.g. a click without drag).
-        s.plan(&key(0.0), true, progress(3));
-        let p = s.plan(&key(0.0), false, progress(3));
+        s.plan(&key(0.0), true, progress(3), false);
+        let p = s.plan(&key(0.0), false, progress(3), false);
         assert!(!p.reset_active && p.render_active && p.show_active);
     }
 
     #[test]
     fn invalidate_renders_again() {
         let mut s = Scheduler::default();
-        s.plan(&key(0.0), false, None);
+        s.plan(&key(0.0), false, None, false);
         s.invalidate();
-        assert!(s.plan(&key(0.0), false, None).render_preview);
+        assert!(s.plan(&key(0.0), false, None, false).render_preview);
+    }
+
+    #[test]
+    fn paused_engine_keeps_its_image_and_adds_nothing() {
+        let mut s = Scheduler::default();
+        s.plan(&key(0.0), false, progress(0), false);
+        s.plan(&key(0.0), false, progress(0), false);
+        // Paused mid-way: shown, not rendered, no redraw requests.
+        let p = s.plan(&key(0.0), false, progress(2), true);
+        assert_eq!(
+            p,
+            Plan {
+                show_active: true,
+                ..Plan::default()
+            }
+        );
+        assert!(!wants_redraw(&p, progress(2), true));
+        // Resumed: continues without a reset.
+        let p = s.plan(&key(0.0), false, progress(2), false);
+        assert!(p.render_active && !p.reset_active && p.show_active);
+    }
+
+    #[test]
+    fn paused_engine_with_a_moved_camera_shows_the_preview() {
+        let mut s = Scheduler::default();
+        s.plan(&key(0.0), false, progress(0), false);
+        s.plan(&key(0.0), false, progress(0), false);
+        s.plan(&key(1.0), true, progress(2), true);
+        // Stable again but still paused: the old image belongs to another view.
+        let p = s.plan(&key(1.0), false, progress(2), true);
+        assert!(!p.show_active && !p.render_active && !p.reset_active);
+        assert!(!wants_redraw(&p, progress(2), true));
+        // Resumed: reset and render the new view.
+        let p = s.plan(&key(1.0), false, progress(2), false);
+        assert!(p.reset_active && p.render_active && p.show_active);
     }
 }

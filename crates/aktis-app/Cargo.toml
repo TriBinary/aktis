@@ -28,6 +28,9 @@ anyhow.workspace = true
 log.workspace = true
 env_logger.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["x11", "wayland"] }
 

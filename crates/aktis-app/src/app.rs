@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use aktis_pt::{PathTracer, PtView};
+use aktis_pt::PathTracer;
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{GpuContext, RenderEngine};
 use aktis_scene::{Camera, Scene};
@@ -17,6 +17,7 @@ use crate::cli::{Args, LARGE_RADIUS};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings};
+use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
 use crate::viewport::{Engines, Source, Viewport, pixel_size};
 
 /// eframe storage key for [`Saved`].
@@ -40,6 +41,7 @@ struct Saved {
     scene: Scene,
     speed: Option<f32>,
     engine: EngineChoice,
+    path_tracer: SavedPtSettings,
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -114,6 +116,10 @@ pub struct AktisApp {
     look_anchor: Option<egui::Pos2>,
     /// Result of the last "Save PNG…": the file written, or an error message.
     export_status: Option<Result<PathBuf, String>>,
+    /// The path tracer is paused (keeps its image, adds no samples).
+    pt_paused: bool,
+    /// Render time of the path tracer's current image.
+    pt_clock: ProgressClock,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -142,7 +148,8 @@ impl AktisApp {
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
         let preview = PreviewRenderer::new(&gpu);
-        let path_tracer = PathTracer::new(&gpu);
+        let mut path_tracer = PathTracer::new(&gpu);
+        path_tracer.settings = saved.path_tracer.to_settings();
         let mut app = Self {
             scene: saved.scene,
             fly: FlyCamera {
@@ -164,6 +171,8 @@ impl AktisApp {
             frame_rate: FrameRate::default(),
             look_anchor: None,
             export_status: None,
+            pt_paused: false,
+            pt_clock: ProgressClock::default(),
         };
         let sel = app.project.settings.selection.normalized();
         if let (Some(jar), Some(world)) = (args.jar, args.world) {
@@ -376,21 +385,20 @@ impl AktisApp {
         .on_hover_text("The preview is shown while the camera moves.");
         let mut changed = self.engine != before;
         if self.engine == EngineChoice::PathTracer {
-            let settings = &mut self.path_tracer.settings;
-            let view = settings.view;
-            egui::ComboBox::from_label("View")
-                .selected_text(view_label(view))
-                .show_ui(ui, |ui| {
-                    for v in [PtView::Path, PtView::Albedo] {
-                        ui.selectable_value(&mut settings.view, v, view_label(v));
-                    }
-                });
-            changed |= settings.view != view;
-            ui.add(
-                egui::Slider::new(&mut self.scene.camera.exposure, -6.0..=6.0)
-                    .step_by(0.1)
-                    .text("Exposure (EV)"),
+            let progress = self.path_tracer.progress();
+            let action = pt_panel::ui(
+                ui,
+                &mut self.path_tracer.settings,
+                &mut self.scene.camera.exposure,
+                &mut self.pt_paused,
+                progress,
+                &self.pt_clock,
             );
+            changed |= action.invalidate;
+            if action.restart {
+                self.path_tracer.reset();
+                ui.ctx().request_repaint();
+            }
         }
         if changed {
             self.viewport.invalidate();
@@ -492,13 +500,14 @@ impl AktisApp {
         let ctx = ui.ctx().clone();
 
         // Input → camera.
-        let (keys, dt, scroll) = ui.input(|i| {
+        let (keys, raw_dt, scroll) = ui.input(|i| {
             (
                 MoveKeys::from_input(i),
-                i.unstable_dt.min(0.1),
+                i.unstable_dt,
                 i.smooth_scroll_delta.y,
             )
         });
+        let dt = raw_dt.min(0.1);
         let keys = if ctx.egui_wants_keyboard_input() {
             MoveKeys::default()
         } else {
@@ -527,6 +536,7 @@ impl AktisApp {
                 EngineChoice::Preview => None,
                 EngineChoice::PathTracer => Some(&mut self.path_tracer as &mut dyn RenderEngine),
             },
+            paused: self.pt_paused,
         };
         let mut shown_source = Source::Preview;
         let mut shown_progress = None;
@@ -538,6 +548,10 @@ impl AktisApp {
             Ok(shown) => {
                 shown_source = shown.source;
                 shown_progress = shown.progress;
+                if self.engine == EngineChoice::PathTracer {
+                    self.pt_clock
+                        .update(shown.progress, std::time::Duration::from_secs_f32(raw_dt));
+                }
                 if let Some(id) = shown.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     ui.painter().image(id, rect, uv, egui::Color32::WHITE);
@@ -563,10 +577,11 @@ impl AktisApp {
                 self.frame_rate.label(),
                 match (shown_source, shown_progress) {
                     (Source::Active, Some(p)) if p.target > 1 => format!(
-                        "{} {} / {} spp",
+                        "{} {} / {} spp{}",
                         self.path_tracer.name(),
                         p.samples,
-                        p.target
+                        p.target,
+                        if self.pt_paused { " (paused)" } else { "" }
                     ),
                     (Source::Active, _) => self.path_tracer.name().to_owned(),
                     (Source::Preview, _) => self.preview.name().to_owned(),
@@ -645,14 +660,6 @@ fn with_png_extension(path: PathBuf) -> PathBuf {
     }
 }
 
-/// Label of a path-tracer view in the UI.
-fn view_label(view: PtView) -> &'static str {
-    match view {
-        PtView::Path => "Path traced",
-        PtView::Albedo => "Albedo (debug)",
-    }
-}
-
 /// Draws `text` on a dark translucent box anchored at `pos`.
 fn overlay_text(
     painter: &egui::Painter,
@@ -689,6 +696,7 @@ impl eframe::App for AktisApp {
             scene: self.scene.clone(),
             speed: Some(self.fly.speed),
             engine: self.engine,
+            path_tracer: SavedPtSettings::from_settings(&self.path_tracer.settings),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

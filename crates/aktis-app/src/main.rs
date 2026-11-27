@@ -5,6 +5,7 @@ mod cli;
 mod fly;
 mod loader;
 mod project;
+mod pt_panel;
 mod viewport;
 
 use std::sync::Arc;

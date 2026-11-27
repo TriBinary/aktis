@@ -9,7 +9,8 @@ settings panel, rendering and export.
 
 **In progress.** Project panel picks an instance and a world, sets the selection and loads it
 in the background into a fly-through preview viewport; choices persist between runs. The
-command line can load a world directly.
+command line can load a world directly. The viewport can show the progressive path tracer
+(preview while moving) with its controls, and "Save PNG…" saves the current image.
 
 ## Design
 
@@ -32,7 +33,8 @@ command line can load a world directly.
 | `loader.rs` | `LoadTask`: opens the world, reads the selection, builds `MeshAssets` and meshes on a worker thread; progress over a channel; dropping it cancels |
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, Load/Cancel; `ProjectSettings` (saved) |
 | `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state |
-| `viewport.rs` | Renders the engine at the panel's pixel size and shows its output in egui |
+| `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
+| `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
 | `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
 
 ### Command line
@@ -85,6 +87,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `scene` | Camera, sun, sky, fog |
 | `speed` | Fly speed |
 | `engine` | Selected engine (`Preview` or `PathTracer`) |
+| `path_tracer` | View, samples target, bounces (clamped on load: 1–1 048 576 spp, 0–32 bounces) |
 
 On start without arguments, if `reopen` is set and the instance (with its client jar) and the
 save still exist, the world is loaded again and the saved camera restored.
@@ -107,6 +110,7 @@ shares eframe's device and queue with the engines through `GpuContext`.
   |---|---|---|
   | Preview, or a one-shot engine | Render when the key changed, else reuse the image | Same |
   | Progressive (Path Tracer) | Show the **preview** instead (less GPU load); the accumulation is left alone | `reset()` if the accumulation belongs to another key, then one `render` pass per frame and a repaint request until `Progress::is_done()` |
+  | Progressive, paused | Preview, as above | Its image stays and gets no samples, no repaint requests; if the view changed since that image, the preview is shown until Resume |
 
   "Moves" means W/A/S/D/Space/Shift held or a right-drag look in progress. Returning to the
   exact same view keeps the accumulation. A render error forgets the current images, so the
@@ -121,10 +125,22 @@ shares eframe's device and queue with the engines through `GpuContext`.
   (centre).
 - Sun panel: Altitude, Azimuth, **Size** (`sun.angular_diameter`, 0–10°) and **Haze**
   (`sky.turbidity`, 1.7–10); the last two only affect the path tracer.
-- Engine selector (Render panel): Preview or Path Tracer; Shader Pack is greyed out. With
-  the path tracer selected: **View** (Path traced / Albedo (debug); not saved yet) and
-  **Exposure** (−6…+6 EV, `scene.camera.exposure`). Switching engine or view forgets the
-  current images so the new one renders at once.
+- Engine selector (Render panel): Preview or Path Tracer; Shader Pack is greyed out.
+  Switching engine forgets the current images so the new one renders at once.
+- Path-tracer controls (shown with the path tracer selected, `pt_panel`):
+
+  | Control | Does |
+  |---|---|
+  | View | Path traced / Albedo (debug); changing it starts over |
+  | Exposure | −6…+6 EV (`scene.camera.exposure`); starts over (scene change) |
+  | Samples | Target spp, 1–4096 on the slider (typed values up to 1 048 576); raising it continues the current image, lowering it below the current count finishes it |
+  | Bounces | 0–16 on the slider (up to 32 typed); changing it starts over |
+  | Progress bar | "37 / 256 spp · 4.2 s · 113 ms/spp" (· paused). Time counts only frames that added a sample (paused, idle and preview frames don't count) |
+  | Pause / Resume | Stops / continues adding samples (disabled once finished) |
+  | Restart | Discards the samples and starts again (also resumes) |
+  | Continue ×2 | Once finished: doubles the target and keeps refining the same image |
+
+  View, Samples and Bounces are saved (`path_tracer`); the overlay adds "(paused)".
 - **Save PNG…** (Render panel): native save dialog (`rfd`); saves the selected engine's
   current image at the viewport's pixel size (the path tracer's image as far as it has
   converged, tonemapped). Suggested name: the world name made file-safe plus `<n>spp` or

@@ -11,8 +11,8 @@ reference traversal; the `PathTracer` engine with GPU upload, the WGSL traversal
 **path-traced view** (sun disk with soft shadow rays, Preetham sky, diffuse bounces,
 accumulation and tonemapping) and the **albedo view** (matches the preview); selectable in
 the app, with M2 materials: cutout holes on every ray, tinted see-through translucent
-blocks, glowing emissive surfaces. PNG export and the full settings UI are `Planned` (M2
-tasks 7–8).
+blocks, glowing emissive surfaces. PNG export (`aktis_render::export`) and the app's
+path-tracer controls work too; performance measurements are `Planned` (M2 task 9).
 
 ## Design
 
@@ -56,7 +56,7 @@ pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
 | Output | `Rgba8Unorm` storage texture (`STORAGE_BINDING \| TEXTURE_BINDING \| COPY_SRC`) holding sRGB-encoded values, the same convention as the preview's display view; recreated on resize |
 | Limits | `upload_world` fails with `DeviceLimit` if a buffer exceeds `max_storage_buffer_binding_size`/`max_buffer_size`; with no world (or no quads) only the sky is drawn |
 | Progress | `progress()` = passes / target; `reset()` restarts (the next pass overwrites the sum). Target: `settings.target_spp` (default 256) for the path view, 1 for the albedo view |
-| Settings | `PathTracerSettings { view: Path \| Albedo, target_spp, max_bounces (5) }`; changing them needs a reset (the app invalidates the viewport) |
+| Settings | `PathTracerSettings { view: Path \| Albedo, target_spp, max_bounces (5) }`; changing view or bounces needs a reset (the app invalidates the viewport); a higher `target_spp` just continues. The app's controls: `docs/subsystems/app.md` |
 | Alpha | `accept`: opaque quads always; cutout where alpha ≥ 0.5; translucent where alpha > 0 (sampled at the hit's mip level) |
 | Mip level | Path view: level 0 (full-resolution texels; jittered samples anti-alias). Albedo view: estimate of the preview's level: pixel footprint `t · (2·tan(fov/2)/height) / abs(cos θ)` × UV per block × layer size, `log2` |
 

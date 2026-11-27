@@ -104,7 +104,7 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
       tinted; cutout holes let light through.
 - [x] 7. **PNG export** (render, app): `export::write_png`, tonemapped readback, "Save PNG…",
       stop at target spp. *Verify:* PNG round-trip unit test; by hand.
-- [ ] 8. **Path-tracer settings UI** (app): target spp, bounces, exposure, debug view;
+- [x] 8. **Path-tracer settings UI** (app): target spp, bounces, exposure, debug view;
       spp/time progress; pause, continue, restart. *Verify:* unit tests for settings; by hand.
 - [ ] 9. **Performance + close M2**: ms/spp at radius 8, 1280×720; bounded work per dispatch
       (Windows TDR); path-tracer checks in the smoke test; docs pass. *Verify:* numbers in
