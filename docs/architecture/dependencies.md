@@ -29,7 +29,8 @@ used.
 | `zip` | 9 | assets | Used | Reading the client jar and zipped packs (`deflate` only). |
 | `image` | 0.25 | assets | Used | PNG decode/encode (`png` only). |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
-| `fastnbt` | 2 | world | Used | NBT via serde. |
+| `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
+| `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |
 
 ## Rendering extras
 

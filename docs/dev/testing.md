@@ -16,7 +16,7 @@ when they are unset:
 |---|---|
 | `AKTIS_TEST_LAUNCHER_DIR` | Vanilla `.minecraft`, Prism data folder or Prism instance folder (`aktis-assets/tests/install_real.rs`) |
 | `AKTIS_TEST_CLIENT_JAR` | Path to a Minecraft client jar (`aktis-assets/tests/stack_real.rs`, `blockstate_real.rs`, `model_real.rs`: also builds the texture array) |
-| `AKTIS_TEST_WORLD` | Path to a save folder |
+| `AKTIS_TEST_WORLD` | Path to a save folder (`aktis-world/tests/world_real.rs`: loads 9×9 chunks around spawn) |
 
 These never run in CI.
 
@@ -31,3 +31,4 @@ none is found**, logging that they were skipped.
 |---|---|
 | aktis-assets | Resource location parsing/paths; asset stack priority; install discovery (vanilla + Prism layouts built in temp folders, `InstanceDir`, fallbacks, broken instances); asset stack reads over a generated jar, zip pack and folder pack (priority, listing, `pack.mcmeta`, path validation, bad zips); blockstates (variant order and subsets, multipart `OR`/`AND`/`|`/`!`, weighted spread and determinism, invalid files); block models via a temp folder pack (parent chains, texture variables and objects, default UVs, face/element/blockstate rotation, `rescale`, `uvlock`, shading fields, cycles and bad files); texture array via generated PNGs (layers, alpha kinds, missing/corrupt textures, nearest upscaling, animation frames, linear alpha-weighted mips) |
 | aktis-scene | TOML round-trip; defaults for missing fields |
+| aktis-world | `level.dat` (26.x and old spawn fields, gzip errors); selection helpers; block-state interning; grid clipping; palette unpacking; loading a generated 26.x world (all palette forms, region grouping, negative coordinates, not-full/missing/corrupt chunks, height and column clipping) |

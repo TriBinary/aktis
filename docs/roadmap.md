@@ -40,7 +40,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
       (rotations, `uvlock`, face rotation, `tintindex`, `cullface`).
 - [x] 5. **Textures** (assets): load referenced textures (first `.mcmeta` frame), CPU texture
       array with mips and a texture → layer map.
-- [ ] 6. **World reading** (world): list saves, read region files, decode section palettes
+- [x] 6. **World reading** (world): list saves, read region files, decode section palettes
       into a block grid for a selection with interned block states.
 - [ ] 7. **CPU meshing** (render): per-section vertex/index data, culling against full opaque
       neighbours, opaque/cutout/translucent split.

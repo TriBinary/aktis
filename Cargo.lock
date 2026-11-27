@@ -130,6 +130,7 @@ dependencies = [
  "aktis-assets",
  "fastanvil",
  "fastnbt",
+ "flate2",
  "glam",
  "log",
  "serde",

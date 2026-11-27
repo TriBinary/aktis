@@ -20,6 +20,10 @@
 | **Region file** | `.mca` file holding 32×32 chunks of a world. |
 | **NBT** | Minecraft's binary tag format, used for chunks and `level.dat`. |
 | **Section** | 16×16×16 part of a chunk with a block-state palette. |
+| **Palette** | Per-section list of the block states used; blocks store indices into it. |
+| **Data version** | Number identifying the save format (26.3 = 5023), in `level.dat` and every chunk. |
+| **Chunk status** | Generation stage of a chunk; only `minecraft:full` chunks are complete. |
+| **Block grid** | Aktis' loaded selection: sections of interned block-state ids (`aktis_world::BlockGrid`). |
 | **Selection** | Block-coordinate box chosen for rendering. |
 | **Scene** | Camera, sun, sky and fog settings: plain, serializable, animation-ready data. |
 | **Engine** | A rendering backend implementing `RenderEngine` (Path Tracer, Shader Pack). |

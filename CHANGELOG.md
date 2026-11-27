@@ -25,12 +25,16 @@ uses [Semantic Versioning](https://semver.org/).
 - Block texture array: loads referenced textures (first animation frame), scales them to one
   layer size, builds linear-light mips and classifies alpha as opaque/cutout/translucent
   (`TextureArray`).
+- World loading for 26.3 saves: `level.dat` (name, version, spawn), 26.x dimension folders,
+  region files and section palettes (26.x and older forms) into a sparse block grid for a
+  selection; only fully generated chunks are loaded (`World::load`).
 - egui application shell (`aktis`).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 
 ### Changed
 - `AssetStack::push` now opens the source and returns a `Result`.
+- `World::open` now reads `level.dat` and fails on a corrupt one.
 
 ### Fixed
 - Model faces whose `texture` omits the `#` (vanilla `heavy_core`) now resolve as texture

@@ -16,6 +16,7 @@ workspace = true
 aktis-assets.workspace = true
 fastanvil.workspace = true
 fastnbt.workspace = true
+flate2.workspace = true
 serde.workspace = true
 glam.workspace = true
 thiserror.workspace = true
