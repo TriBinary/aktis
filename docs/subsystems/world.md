@@ -15,7 +15,7 @@ inside a selection.
 | Piece | Status | Notes |
 |---|---|---|
 | Save discovery | Planned | List worlds in `<minecraft>/saves`. |
-| Dimensions | Planned | Overworld `region/`, Nether `DIM-1/region/`, End `DIM1/region/`. |
+| Dimensions | Planned | 26.x saves: `dimensions/minecraft/{overworld,the_nether,the_end}/region/`. Older saves: `region/`, `DIM-1/region/`, `DIM1/region/`. |
 | Region reading | Planned | `fastanvil` reads `.mca`; `fastnbt` decodes chunk NBT. |
 | Section palettes | Planned | Block-state palette + packed indices → `BlockState` ids. |
 | Biomes | Planned | Needed for grass/foliage/water tint. |

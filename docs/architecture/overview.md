@@ -51,7 +51,7 @@ other layer needs to change; that's why scene values are plain data.
 | No hardware ray-tracing requirement | Voxel traversal works on every GPU; hardware RT may be an optional speed-up later |
 | Keep shader-pack translation backend-neutral (GLSL → SPIR-V → naga) | Same pipeline on Metal and DX12 |
 | Paths via `std::path` + `directories`; never hard-code `/` or `\` | Windows and macOS file layouts differ |
-| Find the Minecraft folder per OS (`~/Library/Application Support/minecraft`, `%APPDATA%\.minecraft`) | Default asset discovery |
+| Find launcher folders per OS (vanilla `minecraft`/`.minecraft`, `PrismLauncher`) via `directories`; see [assets.md](../subsystems/assets.md#install-discovery) | Default asset discovery |
 
 ## Key decisions
 

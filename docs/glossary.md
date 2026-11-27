@@ -2,7 +2,9 @@
 
 | Term | Meaning |
 |---|---|
-| **Client jar** | The Minecraft Java Edition `versions/<v>/<v>.jar` file; a zip with vanilla assets. |
+| **Client jar** | The Minecraft Java Edition client (vanilla: `versions/<v>/<v>.jar`; Prism: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`); a zip with vanilla assets. |
+| **Game instance** | A game folder (`saves/`, `resourcepacks/`) plus the client jar of its version (`aktis_assets::GameInstance`). One per version for vanilla, one per instance for Prism Launcher. |
+| **Game folder** | The folder holding `saves/` and `resourcepacks/` (vanilla root, or a Prism instance's `.minecraft`/`minecraft`). |
 | **Resource pack** | Zip or folder that overrides assets (textures, models, blockstates). |
 | **Asset stack** | Ordered list of sources (jar at the bottom, packs above); the top wins. |
 | **Blockstate** | JSON mapping a block's property values to models (`assets/<ns>/blockstates`). |

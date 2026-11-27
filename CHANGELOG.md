@@ -12,6 +12,8 @@ uses [Semantic Versioning](https://semver.org/).
 - `RenderEngine` trait with stub Path Tracer and Shader Pack engines.
 - Scene data (camera, sun, sky, fog) with a TOML format.
 - Resource location parsing and resource-pack priority stack.
+- Minecraft install discovery for the vanilla launcher and Prism Launcher: lists instances,
+  their version, client jar, saves and resource packs (`aktis_assets::install`).
 - egui application shell (`aktis`).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.

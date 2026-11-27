@@ -4,7 +4,8 @@
 
 - **Unit tests:** `#[cfg(test)] mod tests` next to the code.
 - **Integration tests:** `crates/<crate>/tests/*.rs`.
-- **Fixtures:** `crates/<crate>/tests/fixtures/`, **self-made only** (ADR 0002).
+- **Fixtures:** `crates/<crate>/tests/fixtures/`, **self-made only** (ADR 0002). Folder
+  layouts are preferably built in temp folders by the test itself (see `install.rs` tests).
 
 ## Real-asset tests (opt-in)
 
@@ -13,6 +14,7 @@ when they are unset:
 
 | Variable | Meaning |
 |---|---|
+| `AKTIS_TEST_LAUNCHER_DIR` | Vanilla `.minecraft`, Prism data folder or Prism instance folder (`aktis-assets/tests/install_real.rs`) |
 | `AKTIS_TEST_CLIENT_JAR` | Path to a Minecraft client jar |
 | `AKTIS_TEST_WORLD` | Path to a save folder |
 
@@ -27,5 +29,5 @@ none is found**, logging that they were skipped.
 
 | Crate | What's covered |
 |---|---|
-| aktis-assets | Resource location parsing/paths; asset stack priority |
+| aktis-assets | Resource location parsing/paths; asset stack priority; install discovery (vanilla + Prism layouts built in temp folders, `InstanceDir`, fallbacks, broken instances) |
 | aktis-scene | TOML round-trip; defaults for missing fields |

@@ -46,7 +46,7 @@ used.
 | `log` | 0.4 | most | Used | Logging facade. |
 | `env_logger` | 0.11 | app | Used | Log output (`RUST_LOG=aktis=debug`). |
 | `rayon` | 1 | — | Planned | Parallel chunk decoding/meshing. |
-| `directories` | 6 | — | Planned | OS-specific config/cache/Minecraft paths. |
+| `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |
 | `rfd` | 0.18 | — | Planned | Native file/folder dialogs. |
 
 ## Adding a dependency

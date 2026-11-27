@@ -6,7 +6,7 @@ finishes.
 | # | Milestone | Scope | Status |
 |---|---|---|---|
 | M0 | Scaffold | Workspace, crate skeletons, docs system, CI and release workflows | Done |
-| M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Planned |
+| M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | In progress |
 | M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Planned |
 | M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Planned |
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Planned |
@@ -24,7 +24,34 @@ finishes.
 - [x] Documentation system and `CLAUDE.md`
 - [x] CI (fmt, clippy, test, docs check) on macOS and Windows; tag-based release workflow
 
-## Next up: M1
+## M1: Viewer (in progress)
 
-Tasks are detailed in a later session. Expect: jar discovery, blockstate/model resolution,
-region reading, meshing, and a wgpu viewport inside egui.
+Goal: point Aktis at a Minecraft install (vanilla launcher or Prism Launcher) and a small
+world, and fly around a rasterized preview of it in the app window. Target version:
+**Minecraft 26.3** (1.18+ chunk format); older versions come later.
+
+- [x] 1. **Install discovery** (assets): vanilla and Prism Launcher folders, chosen folder;
+      list versions/instances with a client jar, their saves and resource packs.
+- [ ] 2. **Asset file reading** (assets): files from the client jar and packs (zip or folder);
+      top-of-stack lookup.
+- [ ] 3. **Blockstates** (assets): `variants` + `multipart`; model choice from properties;
+      position-seeded weighted variants.
+- [ ] 4. **Block models** (assets): parents, texture variables, elements → baked quads
+      (rotations, `uvlock`, face rotation, `tintindex`, `cullface`).
+- [ ] 5. **Textures** (assets): load referenced textures (first `.mcmeta` frame), CPU texture
+      array with mips and a texture → layer map.
+- [ ] 6. **World reading** (world): list saves, read region files, decode section palettes
+      into a block grid for a selection with interned block states.
+- [ ] 7. **CPU meshing** (render): per-section vertex/index data, culling against full opaque
+      neighbours, opaque/cutout/translucent split.
+- [ ] 8. **GPU preview renderer** (render): `preview` module, WGSL pipeline, texture array,
+      depth, camera uniform, offscreen target; `RenderEngine` gains resize/output texture
+      (ADR 0006).
+- [ ] 9. **Viewport + fly camera** (app): offscreen texture in the central panel;
+      WASD/Space/Shift, right-drag look, scroll speed; FPS readout.
+- [ ] 10. **Project panel + loading** (app): pick install/version and world, centre + chunk
+      radius selection, background loading with progress, persisted choices.
+- [ ] 11. **Polish + close M1**: simple water/lava, docs pass, Windows (DX12) smoke test.
+
+Out of scope for M1: biome-correct tints (fixed plains tint instead), block entities,
+shadows, AO, translucency sorting, map-based selection.
