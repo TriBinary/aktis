@@ -7,7 +7,7 @@
 //!   vertex buffers ("batches", each at most [`MAX_BATCH_BYTES`]). Each section is one
 //!   `draw_indexed` with `base_vertex` = its first vertex and one instance whose attribute is
 //!   the section's offset from the mesh origin.
-//! - Colour target `Rgba8UnormSrgb`, depth `Depth32Float` with reverse-Z (clear 0, `Greater`).
+//! - Colour target `Rgba8UnormSrgb`, depth `Depth32Float` with reverse-Z (clear 0, `GreaterEqual`).
 
 use aktis_assets::TextureArray;
 use glam::Vec3;
@@ -18,6 +18,9 @@ use crate::{EngineOutput, FrameInput, GpuContext, RenderEngine, RenderError};
 
 /// Colour format of the preview's output texture.
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Format of [`EngineOutput::view`]: the same sRGB-encoded bytes read without decoding, as
+/// egui expects for its textures.
+pub const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Upper bound for one vertex buffer (also capped by the device's `max_buffer_size`).
 pub const MAX_BATCH_BYTES: u64 = 128 << 20;
@@ -59,6 +62,8 @@ struct Target {
     size: (u32, u32),
     color: wgpu::Texture,
     color_view: wgpu::TextureView,
+    /// Non-sRGB view of `color` for display (see [`DISPLAY_FORMAT`]).
+    display_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     generation: u64,
 }
@@ -175,7 +180,9 @@ impl PreviewRenderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: Some(write),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    // GreaterEqual (reverse-Z "less or equal"): coplanar faces drawn later, such as
+                    // the grass block's side overlay, must pass over the face below them.
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -462,7 +469,7 @@ impl PreviewRenderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
+            view_formats: &[DISPLAY_FORMAT],
         });
         let depth = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("aktis preview depth"),
@@ -478,6 +485,11 @@ impl PreviewRenderer {
         self.target = Some(Target {
             size,
             color_view: color.create_view(&Default::default()),
+            display_view: color.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("aktis preview display view"),
+                format: Some(DISPLAY_FORMAT),
+                ..Default::default()
+            }),
             depth_view: depth.create_view(&Default::default()),
             color,
             generation: self.generations,
@@ -575,7 +587,7 @@ impl RenderEngine for PreviewRenderer {
 
     fn output(&self) -> Option<EngineOutput> {
         self.target.as_ref().map(|t| EngineOutput {
-            view: t.color_view.clone(),
+            view: t.display_view.clone(),
             size: t.size,
             generation: t.generation,
         })

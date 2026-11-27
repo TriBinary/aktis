@@ -63,5 +63,12 @@ uses [Semantic Versioning](https://semver.org/).
   memory).
 
 ### Fixed
+- Blocks saved in their default state (26.x stores them as a bare name without properties)
+  were invisible: grass blocks, logs, deepslate, tall plants and more. Missing properties now
+  get default values before the model is chosen (`BlockStateDef::fill_defaults`).
+- The grass block's green side overlay (and other faces drawn over a coplanar face) was
+  hidden by the depth test.
+- The app viewport showed the preview too dark and saturated (sRGB decoded twice); egui now
+  gets a non-sRGB view of the output.
 - Model faces whose `texture` omits the `#` (vanilla `heavy_core`) now resolve as texture
   variables instead of as a texture named `minecraft:all`.

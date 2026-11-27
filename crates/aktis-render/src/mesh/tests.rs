@@ -437,3 +437,13 @@ fn lava_is_opaque_and_glows() {
             .all(|v| v.emission() == 15 && v.tint() == [255; 3])
     );
 }
+
+#[test]
+fn bare_states_use_default_properties() {
+    // The pack's slab only has a `type=bottom` variant; a bare `slab` (26.x default state)
+    // must still get geometry.
+    let pack = Pack::new("bare");
+    let (m, assets, _) = mesh(&pack, &[(IVec3::ZERO, b("slab"))]);
+    assert_eq!(totals(&m), (6, 0, 0));
+    assert!(assets.unknown_blocks().is_empty());
+}

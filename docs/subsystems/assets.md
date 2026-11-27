@@ -96,6 +96,21 @@ first, then packs from lowest to highest priority.
   results per block state.
 - **Validation:** rotations must be 0/90/180/270, weights ≥ 1, lists non-empty, and exactly
   one of `variants`/`multipart` present; otherwise `InvalidAsset`. Malformed JSON is `Json`.
+- **Default properties:** since 26.x a save stores a block in its default state as a bare
+  name (`"minecraft:grass_block"`, no properties). `fill_defaults(block, props)` adds every
+  property the file tests that `props` lacks; callers select with the result (the mesher
+  does). The game's defaults are in its code, not the assets, so this is a rule of thumb:
+
+  | Order | Rule | Example |
+  |---|---|---|
+  | 1 | Per-block override | `hopper` facing `down`; `observer` `south`; `end_rod`, `lightning_rod`, amethyst buds/cluster `up`; `pointed_dripstone` vertical_direction `up`; `*_wall` up `true`; redstone torches lit `true`; mushroom blocks all sides `true` |
+  | 2 | Numbers → smallest value used | `age=0`, `candles=1`, `segment_amount=1` |
+  | 3 | Booleans → `false`, even if the file only tests `true` | fence sides, `snowy` |
+  | 4 | First of `none`, `y`, `lower`, `bottom`, `north`, `straight`, `floor`, `single`, `foot`, `left`, `north_south`, `inactive`, `tip` that the file uses | logs `axis=y`, stairs north/bottom/straight |
+  | 5 | Otherwise: `none` for multipart (fails every test, e.g. an unconnected wall side), the first value for variants | |
+
+  Present properties are never changed. In the 26.3 test world, 31 of 320 states (grass
+  block, logs, deepslate, tall plants, amethyst…) are bare and were invisible before this.
 - Survey of the 26.3 jar (1 288 files): 1 184 `variants`, 104 `multipart`, 38 with weighted
   lists; only `x`, `y`, `uvlock`, `weight` occur, and conditions use `OR`/`AND`/`a|b` (no `!`).
 
@@ -180,4 +195,7 @@ each, rows top to bottom; one `write_texture` per mip level.
   shows it; radius 8 builds assets in ~10 ms.)
 - Should `pack_format` / `supported_formats` be checked against the game version? (Default:
   warn only, `Planned`.)
+- Default properties are guessed (see "Blockstates"). A block whose real default differs and
+  isn't in the override list shows in the wrong state. Fix by adding an override when seen;
+  reading the game's generated data reports would need the server jar. (Default: overrides.)
 - How to load modded assets (Fabric/Forge mod jars as extra sources)?

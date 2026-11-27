@@ -8,6 +8,11 @@
 //!   condition holds contributes its model.
 //!
 //! Either form can list several weighted models; one is picked per block position.
+//!
+//! Saves can leave properties out: since 26.x a palette entry in its default state is just the
+//! block name. [`BlockStateDef::fill_defaults`] adds the missing properties the file uses,
+//! with Aktis' best guess of the game's default (see `docs/subsystems/assets.md` →
+//! "Default properties").
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -203,6 +208,69 @@ impl BlockStateDef {
         }
     }
 
+    /// Every property the file tests, with the values it uses (first-seen order).
+    pub fn property_values(&self) -> BTreeMap<&str, Vec<&str>> {
+        fn add<'a>(out: &mut BTreeMap<&'a str, Vec<&'a str>>, k: &'a str, v: &'a str) {
+            let vals = out.entry(k).or_default();
+            if !vals.contains(&v) {
+                vals.push(v);
+            }
+        }
+        fn walk<'a>(c: &'a Condition, out: &mut BTreeMap<&'a str, Vec<&'a str>>) {
+            match c {
+                Condition::Props(tests) => {
+                    for t in tests {
+                        for v in &t.values {
+                            add(out, &t.property, v);
+                        }
+                    }
+                }
+                Condition::Or(cs) | Condition::And(cs) => cs.iter().for_each(|c| walk(c, out)),
+            }
+        }
+        let mut out = BTreeMap::new();
+        match self {
+            Self::Variants(vs) => {
+                for (required, _) in vs {
+                    for (k, v) in required {
+                        add(&mut out, k, v);
+                    }
+                }
+            }
+            Self::Multipart(cs) => {
+                for c in cs {
+                    if let Some(w) = &c.when {
+                        walk(w, &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// `props` plus a default value for every property this file tests that `props` lacks.
+    ///
+    /// The game's defaults live in its code, not in the assets, so the value is a rule of
+    /// thumb: a per-block override if known, else the smallest number, else `false` for
+    /// booleans (even if the file only tests `true`), else the first of `none`, `y`, `lower`,
+    /// `bottom`, `north`, … the file uses, else `none` for multipart (fails every test, like
+    /// an unconnected wall side) or the first value for variants. Properties already present
+    /// are never changed.
+    pub fn fill_defaults(&self, block: &ResourceLocation, props: &Properties) -> Properties {
+        let mut out = props.clone();
+        for (prop, values) in self.property_values() {
+            if out.contains_key(prop) {
+                continue;
+            }
+            let multipart = matches!(self, Self::Multipart(_));
+            let value = default_override(block.path(), prop)
+                .filter(|v| multipart || values.contains(v))
+                .unwrap_or_else(|| default_value(&values, multipart));
+            out.insert(prop.to_owned(), value.to_owned());
+        }
+        out
+    }
+
     /// The models to draw for a block with `props` at block position `pos`.
     ///
     /// Variants yield at most one model (none if no key matches); multipart yields one model
@@ -235,6 +303,73 @@ impl BlockStateDef {
                 .collect(),
         }
     }
+}
+
+/// Preferred default values, most likely first (booleans off, vertical axis, lower/bottom
+/// halves, facing north, …).
+const DEFAULT_PREFERENCE: &[&str] = &[
+    "false",
+    "none",
+    "y",
+    "lower",
+    "bottom",
+    "north",
+    "straight",
+    "floor",
+    "single",
+    "foot",
+    "left",
+    "north_south",
+    "inactive",
+    "tip",
+];
+
+/// Default for a property from the values a blockstate file uses (see
+/// [`BlockStateDef::fill_defaults`]).
+fn default_value<'a>(values: &[&'a str], multipart: bool) -> &'a str {
+    let numbers: Option<Vec<(i64, &str)>> = values
+        .iter()
+        .map(|v| v.parse::<i64>().ok().map(|n| (n, *v)))
+        .collect();
+    if let Some(min) = numbers.and_then(|n| n.into_iter().min()) {
+        return min.1;
+    }
+    if values.iter().all(|v| *v == "true" || *v == "false") {
+        return "false";
+    }
+    let preferred = DEFAULT_PREFERENCE
+        .iter()
+        .find_map(|p| values.iter().find(|v| *v == p).copied());
+    match preferred {
+        Some(v) => v,
+        None if multipart => "none",
+        None => values.first().copied().unwrap_or(""),
+    }
+}
+
+/// Blocks whose game default differs from the general rule.
+fn default_override(block: &str, prop: &str) -> Option<&'static str> {
+    Some(match (block, prop) {
+        ("hopper", "facing") => "down",
+        ("observer", "facing") => "south",
+        (
+            "end_rod"
+            | "lightning_rod"
+            | "amethyst_cluster"
+            | "large_amethyst_bud"
+            | "medium_amethyst_bud"
+            | "small_amethyst_bud",
+            "facing",
+        ) => "up",
+        ("pointed_dripstone", "vertical_direction") => "up",
+        (b, "up") if b.ends_with("_wall") => "true",
+        ("redstone_torch" | "redstone_wall_torch", "lit") => "true",
+        (
+            "brown_mushroom_block" | "red_mushroom_block" | "mushroom_stem",
+            "north" | "east" | "south" | "west" | "up" | "down",
+        ) => "true",
+        _ => return None,
+    })
 }
 
 /// Deterministic per-position seed for weighted model choices.
@@ -593,5 +728,81 @@ mod tests {
         let def =
             BlockStateDef::parse("old", br#"{"variants":{"normal":{"model":"block/a"}}}"#).unwrap();
         assert_eq!(names(&def.models(&props("x=y"), [0; 3])), ["block/a"]);
+    }
+
+    fn filled(def: &BlockStateDef, block: &str, given: &str) -> Properties {
+        def.fill_defaults(&ResourceLocation::parse(block).unwrap(), &props(given))
+    }
+
+    #[test]
+    fn bare_states_get_default_properties() {
+        // Logs: axis x/y/z → y (upright).
+        let log = BlockStateDef::parse(
+            "log",
+            br#"{"variants":{"axis=x":{"model":"block/log_h","x":90},
+                "axis=y":{"model":"block/log"},"axis=z":{"model":"block/log_h"}}}"#,
+        )
+        .unwrap();
+        let p = filled(&log, "oak_log", "");
+        assert_eq!(p, props("axis=y"));
+        assert_eq!(names(&log.models(&p, [0; 3])), ["block/log"]);
+        // Present properties are kept.
+        assert_eq!(filled(&log, "oak_log", "axis=z"), props("axis=z"));
+
+        // Booleans default to false; numbers to the smallest value.
+        let grass = BlockStateDef::parse(
+            "grass_block",
+            br#"{"variants":{"snowy=false":{"model":"block/grass"},"snowy=true":{"model":"block/snow"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(filled(&grass, "grass_block", ""), props("snowy=false"));
+        let crop = BlockStateDef::parse(
+            "wheat",
+            br#"{"variants":{"age=7":{"model":"a"},"age=10":{"model":"b"},"age=2":{"model":"c"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(filled(&crop, "wheat", ""), props("age=2"));
+
+        // Preference order beats file order; unknown values fall back to the first.
+        let stairs = BlockStateDef::parse(
+            "stairs",
+            br#"{"variants":{"facing=east,half=top,shape=outer_left":{"model":"a"},
+                "facing=north,half=bottom,shape=straight":{"model":"b"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            filled(&stairs, "oak_stairs", ""),
+            props("facing=north,half=bottom,shape=straight")
+        );
+        let odd = BlockStateDef::parse(
+            "odd",
+            br#"{"variants":{"mode=b":{"model":"a"},"mode=a":{"model":"b"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(filled(&odd, "odd", ""), props("mode=b"));
+    }
+
+    #[test]
+    fn default_overrides_and_multipart() {
+        let facing = br#"{"variants":{"facing=down":{"model":"d"},"facing=north":{"model":"n"},
+            "facing=up":{"model":"u"}}}"#;
+        let def = BlockStateDef::parse("x", facing).unwrap();
+        assert_eq!(filled(&def, "hopper", ""), props("facing=down"));
+        assert_eq!(filled(&def, "amethyst_cluster", ""), props("facing=up"));
+        assert_eq!(filled(&def, "piston", ""), props("facing=north"));
+
+        // A bare fence shows only its post; a bare wall has its post up.
+        let fence = BlockStateDef::parse(
+            "fence",
+            br#"{"multipart":[{"apply":{"model":"post"}},
+                {"when":{"north":"true"},"apply":{"model":"side"}},
+                {"when":{"up":"true"},"apply":{"model":"wall_post"}},
+                {"when":{"east":"low|tall"},"apply":{"model":"wall_side"}}]}"#,
+        )
+        .unwrap();
+        let fp = filled(&fence, "oak_fence", "");
+        assert_eq!(names(&fence.models(&fp, [0; 3])), ["post"]);
+        let wp = filled(&fence, "stone_brick_wall", "");
+        assert_eq!(names(&fence.models(&wp, [0; 3])), ["post", "wall_post"]);
     }
 }

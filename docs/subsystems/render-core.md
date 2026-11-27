@@ -76,13 +76,15 @@ mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → Sec
 
 26.3 test world around spawn (release build, Apple Silicon):
 
-| Radius | Chunks | Load | Assets | Mesh | Quads (opaque / cutout) | Vertex data |
+| Radius | Chunks | Load | Assets | Mesh | Quads (opaque / cutout / translucent) | Vertex data |
 |---|---|---|---|---|---|---|
-| 4 | 81 | 13 ms | 13 ms | 12 ms | 570 k / 102 k | 41 MiB |
-| 8 | 289 | 38 ms | 10 ms | 37 ms | 1.88 M / 284 k | 132 MiB |
+| 4 | 81 | 18 ms | 16 ms | 20 ms | 346 k / 103 k / 14 k | 28 MiB |
+| 8 | 289 | 27 ms | 11 ms | 59 ms | 1.02 M / 297 k / 65 k | 84 MiB |
 
-At radius 8, 88 % of the quads are below y = 64 (cave walls): 990 k below 0, 908 k in 0..64,
-266 k above 64.
+(Quads are opaque / cutout / translucent, including fluids.) At radius 8, 79 % of the quads
+are below y = 64 (cave walls): 535 k below 0, 557 k in 0..64, 288 k above 64. Earlier
+measurements were higher because bare default states (deepslate among them) were invisible
+and exposed the faces around them.
 
 ### Preview engine (`preview`)
 
@@ -91,8 +93,8 @@ At radius 8, 88 % of the quads are below y = 64 (cave walls): 990 k below 0, 908
 
 | Piece | Detail |
 |---|---|
-| Output | `Rgba8UnormSrgb` (`RENDER_ATTACHMENT \| TEXTURE_BINDING \| COPY_SRC`), recreated on resize |
-| Depth | `Depth32Float`, reverse-Z, infinite far plane (near 0.05), compare `Greater`, clear 0 |
+| Output | `Rgba8UnormSrgb` (`RENDER_ATTACHMENT \| TEXTURE_BINDING \| COPY_SRC`), recreated on resize. `EngineOutput::view` is an `Rgba8Unorm` view of it (`view_formats`): egui samples textures as already gamma-encoded, so an sRGB view would be decoded twice and look dark |
+| Depth | `Depth32Float`, reverse-Z, infinite far plane (near 0.05), compare `GreaterEqual` (so coplanar faces drawn later, like the grass block's side overlay, cover the face below, as in the game), clear 0 |
 | Camera | `Camera::forward()` (Minecraft yaw/pitch), view relative to the mesh origin; `glam::camera::rh` (`directx` projection = wgpu's 0..1 depth) |
 | Textures | One 2D array (`Rgba8UnormSrgb`, all mips), nearest mag/min, linear between mips, repeat. Upload fails with `DeviceLimit` if layers/size exceed the device limits. |
 | Geometry | Per pass, sections packed into vertex buffers of ≤ 128 MiB (and ≤ `max_buffer_size`); one shared `u32` quad index buffer; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section). |
@@ -100,13 +102,12 @@ At radius 8, 88 % of the quads are below y = 64 (cave walls): 990 k below 0, 908
 | Lighting | Shaded faces: per-face brightness (up 1.0, down 0.5, N/S 0.8, W/E 0.6) × (0.6 + 0.4 × sun diffuse × intensity). Unshaded faces: 1.0. Emission raises the factor to at least light/15. Tint converted sRGB → linear. No shadows, AO or fog. |
 | Sky | Clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity` |
 
-Radius 8 of the 26.3 test world: 2.26 M quads (2.16 M blocks + ~100 k fluid faces) in
-4 125 draws, 138 MiB on the GPU, upload 21 ms, ~3.6 ms per 1280×720 frame (M5 Max, Metal,
-release).
+Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU, upload
+15 ms, ~2.9 ms per 1280×720 frame (M5 Max, Metal, release).
 
 ## Open questions
 
-- Vertex memory: the 16-byte format halved it (radius 8 = 132 MiB), but most quads are still
+- Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
   cave walls. The selection's min Y (project panel, default −64) cuts them when needed; hiding
   unlit caves is a later option. (Default: keep full height.)
 - Water surfaces are invisible from below (back-face culled) and have no flow direction or

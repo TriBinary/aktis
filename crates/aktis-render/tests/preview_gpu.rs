@@ -155,3 +155,75 @@ fn renders_a_red_cube_against_the_sky() {
     // Sky colour (sRGB 0.53, 0.72, 1.0).
     assert!(near(corner, [135, 184, 255], 3), "corner {corner:?}");
 }
+
+/// A face drawn twice at the same depth, like the grass block's side overlay: the second
+/// (alpha-tested) face must cover the first, as in the game.
+#[test]
+fn coplanar_overlay_draws_over_the_base_face() {
+    let Some(gpu) = gpu() else { return };
+    let root = std::env::temp_dir().join(format!("aktis-preview-overlay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |rel: &str, data: &str| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    };
+    write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
+    write(
+        "assets/minecraft/blockstates/stone.json",
+        r#"{"variants": {"": {"model": "block/stone"}}}"#,
+    );
+    write(
+        "assets/minecraft/models/block/stone.json",
+        r##"{"textures": {"base": "block/red", "overlay": "block/green"}, "elements": [
+            {"from": [0,0,0], "to": [16,16,16], "faces": {"south": {"texture": "#base"}}},
+            {"from": [0,0,0], "to": [16,16,16], "faces": {"south": {"texture": "#overlay"}}}]}"##,
+    );
+    let tex = root.join("assets/minecraft/textures/block");
+    std::fs::create_dir_all(&tex).unwrap();
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]))
+        .save(tex.join("red.png"))
+        .unwrap();
+    // Green with one transparent pixel, so it is alpha-tested (cutout pass).
+    let mut green = image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 255, 0, 255]));
+    green.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+    green.save(tex.join("green.png")).unwrap();
+
+    let mut stack = AssetStack::new();
+    stack.push(AssetSource::ResourcePack(root.clone())).unwrap();
+    let base = IVec3::new(0, 64, 0);
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    grid.set(base, stone);
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+
+    // Three blocks south of the face, looking north at its centre.
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, 4.0);
+    scene.camera.yaw = 180.0;
+    scene.camera.pitch = 0.0;
+    preview
+        .render(
+            &gpu,
+            &FrameInput {
+                scene: &scene,
+                resolution: (32, 32),
+            },
+        )
+        .unwrap();
+    let rgba = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+    let c = pixel(&rgba, 32, 16, 16);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        c[1] > 100 && c[0] < 20,
+        "centre should be the green overlay, got {c:?}"
+    );
+}

@@ -93,13 +93,23 @@ impl MeshAssets {
                     }
                 }
             });
+            // Saves omit properties in the default state (26.x: a bare block name); fill
+            // them in so the blockstate's variants and conditions can match.
+            let props = match (def.as_ref(), ResourceLocation::parse(&state.name)) {
+                (Some(def), Ok(loc)) => def.fill_defaults(&loc, &state.properties),
+                _ => state.properties.clone(),
+            };
             let mut entry = Entry {
-                tint: tint_color(&state.name, &state.properties),
+                tint: tint_color(&state.name, &props),
                 fluid: fluid_of(state),
                 ..Entry::default()
             };
             if let Some(def) = def {
-                for sel in def.select(&state.properties) {
+                let selected = def.select(&props);
+                if selected.is_empty() {
+                    log::warn!("{state}: no blockstate variant matches; it will be invisible");
+                }
+                for sel in selected {
                     let baked: Vec<Arc<BakedModel>> = sel
                         .models
                         .choices()

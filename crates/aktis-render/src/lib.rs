@@ -56,7 +56,8 @@ pub enum RenderError {
 /// An engine's current output image, ready to show in the UI.
 #[derive(Debug, Clone)]
 pub struct EngineOutput {
-    /// View of the output colour texture.
+    /// View of the output colour texture for display: sRGB-encoded values in a non-sRGB
+    /// format (`Rgba8Unorm`), so samplers return them undecoded, which is what egui expects.
     pub view: wgpu::TextureView,
     /// Size in pixels.
     pub size: (u32, u32),
