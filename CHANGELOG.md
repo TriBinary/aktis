@@ -18,6 +18,10 @@ uses [Semantic Versioning](https://semver.org/).
   source first, with listing and `pack.mcmeta` descriptions (`AssetStack::read`, `list`).
 - Blockstate parsing (`variants` and `multipart`, including `OR`/`AND`/negated conditions) and
   model selection with deterministic per-position weighted picks (`BlockStateDef`).
+- Block model resolution and baking: parent chains, texture variables, elements with face,
+  element and blockstate rotations, `uvlock`, tints, cullfaces and the 26.x model additions
+  (texture objects, free/multi-axis element rotation, `shade_direction_override`,
+  `light_emission`) (`ModelBaker`).
 - egui application shell (`aktis`).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.

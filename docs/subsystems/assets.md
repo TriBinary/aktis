@@ -9,8 +9,8 @@ installation and resource packs.
 
 **In progress.** Implemented: install discovery (`install` module), `ResourceLocation`
 (parsing, asset paths) and `AssetStack` (reading files from the client jar and resource packs,
-top of stack first) and blockstate parsing/model selection (`BlockStateDef`). Everything from
-block models on is `Planned`.
+top of stack first), blockstate parsing/model selection (`BlockStateDef`) and block model
+resolution + baking (`ModelBaker`). Textures, LabPBR, tints and special blocks are `Planned`.
 
 ## Design
 
@@ -21,7 +21,7 @@ block models on is `Planned`.
 | Resource pack reader | Working | Zip or folder; `pack.mcmeta` description is read (format checks `Planned`). |
 | Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
 | Blockstates | Working | See "Blockstates" below. |
-| Block models | Planned | Parent inheritance, texture variables (`#side`), elements, rotations, `uvlock`, tint indices. |
+| Block models | Working | See "Block models" below. |
 | Texture atlas | Planned | Pack textures into GPU arrays; handle `.mcmeta` animations (first frame for stills). |
 | LabPBR | Planned | `_n` (normal, AO, height) and `_s` (smoothness, F0/metal, porosity/SSS, emission). |
 | Biome tints | Planned | Grass/foliage/water colormaps. |
@@ -95,6 +95,46 @@ first, then packs from lowest to highest priority.
 - Survey of the 26.3 jar (1 288 files): 1 184 `variants`, 104 `multipart`, 38 with weighted
   lists; only `x`, `y`, `uvlock`, `weight` occur, and conditions use `OR`/`AND`/`a|b` (no `!`).
 
+### Block models
+
+`ModelBaker::new(&stack)` caches parsed models and baked results for one loading job.
+`resolve(loc)` flattens the parent chain; `bake(&ModelRef)` returns an `Arc<BakedModel>`
+(quads + `ambient_occlusion`). `bake(name, &ResolvedModel, x, y, uvlock)` is the pure step.
+
+**Resolution:** walk `parent` up to 32 levels (deeper = cycle → `InvalidAsset`); `builtin/*`
+ends the chain. Textures merge child-first; `elements` come from the nearest model that has
+any (a child's list replaces the parent's); `ambientocclusion` likewise (default true).
+`#var` references are followed through the merged map; an unresolved one gives a quad with
+`texture: None` and a warning.
+
+**`BakedQuad`:**
+
+| Field | Meaning |
+|---|---|
+| `positions` | 4 corners in block units (0..1, may exceed for oversized elements), CCW seen from the front |
+| `uvs` | 0..1 within the texture |
+| `texture`, `force_translucent` | Texture location; 26.x `{"sprite", "force_translucent"}` flag |
+| `tint_index` | Tint slot or `None` |
+| `cull_face` | After blockstate rotation |
+| `normal` | From the final corners |
+| `shade` | Direction for directional shading: the face's nearest direction, or `shade_direction_override` (rotated); `None` if `"shade": false` |
+| `light_emission` | Element `light_emission` (0–15) |
+
+**Conventions** (x = east, y = up, z = south):
+
+| Step | Rule |
+|---|---|
+| Missing face `uv` | The element's footprint on that face (e.g. up = `[x1, z1, x2, z2]`, north = `[16−x2, 16−y2, 16−x1, 16−y1]`) |
+| Face `rotation` | Turns the texture clockwise in 90° steps |
+| Element `rotation` (`axis` + `angle`) | Right-handed about the axis through `origin`, any angle. Checked against wall torches: z −22.5° leans the top to +X. `rescale` stretches the two other axes by 1/cos(angle). |
+| Element `rotation` (`x`/`y`/`z`, 26.x) | Applied X, then Y, then Z. **Unverified** (one vanilla model uses it: hanging sign rot 3). |
+| Blockstate `x`/`y` | Clockwise looking down the positive axis (`y=90`: north → east; `x=90`: north → down); X first, then Y; about the block centre |
+| `uvlock` | UVs are remapped about (8, 8) so the texture keeps the default orientation of the direction the face now points to (world-aligned) |
+
+Ignored keys: `display`, `gui_light`, `groups`, `texture_size`, `name`, `__comment`.
+Survey of the 26.3 jar: 10 290 blockstate model refs bake into 106 081 quads; 114 models have no
+elements (air, fluids, block entities…).
+
 ## Open questions
 
 - Which Minecraft versions to support first? **Decided for M1:** 26.3 only; older versions
@@ -103,6 +143,8 @@ first, then packs from lowest to highest priority.
   only reachable via `scan_dir` if they use one of the two layouts above.
 - `scan_dir` on a single Prism instance assumes the default `InstanceDir` (data folder =
   grandparent of the instance) to find the client jar.
+- Multi-axis element rotation order (X→Y→Z) is a guess; check the hanging sign in the viewport
+  (Task 9/10). Same for the overall look of `uvlock` and 22.5° elements.
 - Weighted variants (grass, stone, sand…) pick different models than in-game at the same
   position. Is matching the game worth deriving its position hash? (Default: no; revisit if
   side-by-side comparisons matter.)

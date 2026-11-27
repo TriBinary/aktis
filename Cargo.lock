@@ -64,6 +64,7 @@ name = "aktis-assets"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "glam",
  "image 0.25.10",
  "log",
  "serde",

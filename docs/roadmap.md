@@ -36,7 +36,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
       top-of-stack lookup.
 - [x] 3. **Blockstates** (assets): `variants` + `multipart`; model choice from properties;
       position-seeded weighted variants.
-- [ ] 4. **Block models** (assets): parents, texture variables, elements → baked quads
+- [x] 4. **Block models** (assets): parents, texture variables, elements → baked quads
       (rotations, `uvlock`, face rotation, `tintindex`, `cullface`).
 - [ ] 5. **Textures** (assets): load referenced textures (first `.mcmeta` frame), CPU texture
       array with mips and a texture → layer map.

@@ -18,5 +18,6 @@ image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 directories.workspace = true
+glam.workspace = true
 thiserror.workspace = true
 log.workspace = true

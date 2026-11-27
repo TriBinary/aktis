@@ -4,12 +4,13 @@
 //! - Find Minecraft installations (vanilla launcher, Prism Launcher) and their saves/packs.
 //! - Read vanilla assets from the user's own Minecraft client jar (never bundled).
 //! - Stack resource packs on top, in priority order.
-//! - Resolve blockstates (done) → block models → baked quads with texture references.
+//! - Resolve blockstates → block models → baked quads with texture references.
 //! - Load PBR maps following the LabPBR convention (`_n` normal, `_s` specular).
 
 mod blockstate;
 pub mod install;
 mod location;
+mod model;
 mod source;
 
 pub use blockstate::{
@@ -18,6 +19,10 @@ pub use blockstate::{
 };
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use location::{ResourceLocation, ResourceLocationError};
+pub use model::{
+    BakedModel, BakedQuad, Direction, Element, ElementRotation, Face, ModelBaker, ResolvedModel,
+    TextureValue, bake,
+};
 pub use source::{AssetSource, AssetStack, PackMeta};
 
 /// Errors produced while loading assets.

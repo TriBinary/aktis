@@ -11,6 +11,9 @@
 | **Blockstate** | JSON mapping a block's property values to models (`assets/<ns>/blockstates`). |
 | **Variant / multipart** | The two blockstate forms: pick one model by matching properties, or add one model per matching condition. |
 | **Block model** | JSON describing cuboid elements and texture faces (`assets/<ns>/models`). |
+| **Baked quad** | A model face after resolving textures and applying all rotations: 4 corners, UVs, texture, tint, cullface (`aktis_assets::BakedQuad`). |
+| **Cullface** | Face direction whose neighbour, if it fully covers it, hides the face. |
+| **uvlock** | Blockstate flag: keep textures world-aligned when the model is rotated. |
 | **LabPBR** | Common PBR convention for resource packs: `_n` (normal + AO + height) and `_s` (smoothness, F0/metal, porosity, emission) textures. |
 | **Region file** | `.mca` file holding 32×32 chunks of a world. |
 | **NBT** | Minecraft's binary tag format, used for chunks and `level.dat`. |
