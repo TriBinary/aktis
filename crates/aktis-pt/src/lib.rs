@@ -19,6 +19,19 @@ pub enum PtView {
     Path,
     /// Debug: the preview's colours, traced (one pass), to check geometry against the preview.
     Albedo,
+    /// Debug: the LabPBR `_n` texel of the first surface, shown as stored (RGB = normal x, y
+    /// and AO), one pass. Surfaces without a map show the default (128, 128, 255).
+    NormalMap,
+    /// Debug: the LabPBR `_s` texel of the first surface, shown as stored (RGB = smoothness,
+    /// F0/metal, porosity/SSS), one pass. Surfaces without a map show (0, 0, 0).
+    SpecularMap,
+}
+
+impl PtView {
+    /// Whether the view accumulates samples (only the path view; debug views take one pass).
+    pub fn is_progressive(self) -> bool {
+        self == PtView::Path
+    }
 }
 
 /// Path-tracer settings. Changing them requires a reset (the app invalidates the viewport).

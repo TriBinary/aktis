@@ -52,14 +52,14 @@ pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
 | Piece | Detail |
 |---|---|
 | Shader | `shaders/trace.wgsl`: `trace()` is a line-by-line port of `QuadGrid::trace` (keep them in step); `BIG = 1e30` replaces infinity. A unit test validates it with naga, so CI (no GPU) catches WGSL errors. |
-| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit) |
+| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start, LabPBR flag `config.z`); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit); bindings 10, 11: LabPBR `_n` and `_s` arrays (same layers as the block textures, linear; 1×1 defaults and flag 0 when the world has no maps, so the shader returns `DEFAULT_NORMAL`/`DEFAULT_SPECULAR` without sampling) |
 | Output | `Rgba8Unorm` storage texture (`STORAGE_BINDING \| TEXTURE_BINDING \| COPY_SRC`) holding sRGB-encoded values, the same convention as the preview's display view; recreated on resize |
 | Limits | `upload_world` fails with `DeviceLimit` if a buffer exceeds `max_storage_buffer_binding_size`/`max_buffer_size`; with no world (or no quads) only the sky is drawn |
 | Bands | A pass is split into bands of rows of at most `MAX_PIXELS_PER_DISPATCH` (2¹⁹ ≈ 524 k) pixels, a multiple of the 8-row workgroup; each band is its own submission, selected by a dynamic offset into a small uniform buffer of `(first_row, end_row)` pairs written once per size. No single submission runs long enough to trip the Windows GPU watchdog (TDR, ~2 s) on slow GPUs or big images. 1280×720 = 2 bands, 3840×2160 = 16 |
-| Progress | `progress()` = passes / target; `reset()` restarts (the next pass overwrites the sum). Target: `settings.target_spp` (default 256) for the path view, 1 for the albedo view |
-| Settings | `PathTracerSettings { view: Path \| Albedo, target_spp, max_bounces (5) }`; changing view or bounces needs a reset (the app invalidates the viewport); a higher `target_spp` just continues. The app's controls: `docs/subsystems/app.md` |
+| Progress | `progress()` = passes / target; `reset()` restarts (the next pass overwrites the sum). Target: `settings.target_spp` (default 256) for the path view, 1 for the debug views |
+| Settings | `PathTracerSettings { view: Path \| Albedo \| NormalMap \| SpecularMap, target_spp, max_bounces (5) }`; changing view or bounces needs a reset (the app invalidates the viewport); a higher `target_spp` just continues. The app's controls: `docs/subsystems/app.md` |
 | Alpha | `accept`: opaque quads always; cutout where alpha ≥ 0.5; translucent where alpha > 0 (sampled at the hit's mip level) |
-| Mip level | Path view: level 0 (full-resolution texels; jittered samples anti-alias). Albedo view: estimate of the preview's level: pixel footprint `t · (2·tan(fov/2)/height) / abs(cos θ)` × UV per block × layer size, `log2` |
+| Mip level | Path view: level 0 (full-resolution texels; jittered samples anti-alias). Debug views: estimate of the preview's level: pixel footprint `t · (2·tan(fov/2)/height) / abs(cos θ)` × UV per block × layer size, `log2` |
 
 **Path view** (default), one sample per pixel per pass:
 
@@ -95,6 +95,13 @@ to back (up to 8) over the first opaque/cutout hit, preview sky colour behind. I
 check geometry against the preview; the GPU tests require the two to match pixel for pixel on
 handmade blocks.
 
+**Normal map / Specular map views** (debug, one pass): one ray per pixel centre, front faces
+only, the first accepted surface (translucent ones included); the output is the stored LabPBR
+texel's RGB **as data** (no sRGB encoding), so the image's bytes are the map's bytes: normal
+x, y, AO / smoothness, F0 or metal, porosity or SSS. Surfaces without maps show the defaults
+((128, 128, 255) and black); nothing hit is black. The maps don't change the path view yet
+(M3 tasks 7–9).
+
 ### Performance
 
 Generated world (`tests/pt_bench.rs`: radius 8, hills, caves, trees and translucent ice;
@@ -119,7 +126,7 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 |---|---|
 | Traversal | Done (see Engine). No hardware RT required (ADR 0001). |
 | Integrator | Done for sun and sky (see Path view). Emissive blocks as lights (next event estimation) come with block light in M4. |
-| Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR (roughness, F0/metals, normal maps, emission maps) in M3. |
+| Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR maps are bound and visible in the debug views (M3 task 6); roughness, F0/metals, normal maps and emission maps in the path view come in tasks 7–9. |
 | Sky | Done: Preetham (see Sky and sun). HDR skymaps later. |
 | Accumulation | Done (ADR 0008): linear `f32` storage buffer, tonemapped in the same pass. |
 | Denoise | OIDN on final output (M4). |

@@ -20,9 +20,45 @@ pub struct GpuTextures {
     pub bytes: u64,
 }
 
+/// Format of the LabPBR map arrays (linear data, not colour).
+pub const MAP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
 /// Uploads `textures` with all mip levels. Fails with [`RenderError::DeviceLimit`] if it has
 /// more layers, or a larger size, than the device allows.
 pub fn upload(gpu: &GpuContext, textures: &TextureArray) -> Result<GpuTextures, RenderError> {
+    upload_levels(gpu, "aktis block textures", FORMAT, textures, |l| {
+        textures.mip_data(l)
+    })
+}
+
+/// The LabPBR normal (`_n`) and specular (`_s`) arrays of `textures`, if it has any maps
+/// ([`TextureArray::has_pbr`]): same layers, size and mips as the albedo array, in
+/// [`MAP_FORMAT`].
+pub fn upload_pbr(
+    gpu: &GpuContext,
+    textures: &TextureArray,
+) -> Result<Option<(GpuTextures, GpuTextures)>, RenderError> {
+    if !textures.has_pbr() {
+        return Ok(None);
+    }
+    let normal = upload_levels(gpu, "aktis normal maps", MAP_FORMAT, textures, |l| {
+        textures.normal_mip_data(l).expect("has_pbr")
+    })?;
+    let specular = upload_levels(gpu, "aktis specular maps", MAP_FORMAT, textures, |l| {
+        textures.specular_mip_data(l).expect("has_pbr")
+    })?;
+    Ok(Some((normal, specular)))
+}
+
+/// Creates an array shaped like `textures` (layers, size, mips) and writes `data(level)` into
+/// each mip level.
+fn upload_levels<'a>(
+    gpu: &GpuContext,
+    label: &str,
+    format: wgpu::TextureFormat,
+    textures: &'a TextureArray,
+    data: impl Fn(u32) -> &'a [u8],
+) -> Result<GpuTextures, RenderError> {
     let device = &gpu.device;
     let limits = device.limits();
     if textures.layer_count() > limits.max_texture_array_layers {
@@ -42,7 +78,7 @@ pub fn upload(gpu: &GpuContext, textures: &TextureArray) -> Result<GpuTextures, 
 
     // One write per mip level, all layers at once.
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("aktis block textures"),
+        label: Some(label),
         size: wgpu::Extent3d {
             width: textures.size(),
             height: textures.size(),
@@ -51,14 +87,14 @@ pub fn upload(gpu: &GpuContext, textures: &TextureArray) -> Result<GpuTextures, 
         mip_level_count: textures.mip_level_count(),
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let mut bytes = 0;
     for level in 0..textures.mip_level_count() {
         let s = (textures.size() >> level).max(1);
-        let data = textures.mip_data(level);
+        let data = data(level);
         bytes += data.len() as u64;
         gpu.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -87,12 +123,32 @@ pub fn upload(gpu: &GpuContext, textures: &TextureArray) -> Result<GpuTextures, 
     })
 }
 
+/// A 1×1, one-layer map array holding `texel` ([`MAP_FORMAT`]), bound when a world has no
+/// LabPBR maps (shaders then use the defaults without sampling it).
+pub fn default_map(gpu: &GpuContext, texel: [u8; 4]) -> GpuTextures {
+    solid(gpu, "aktis default map", MAP_FORMAT, texel)
+}
+
 /// A 1×1 magenta array, bound until a world's textures arrive.
 pub fn placeholder(gpu: &GpuContext) -> GpuTextures {
+    solid(
+        gpu,
+        "aktis placeholder textures",
+        FORMAT,
+        [255, 0, 255, 255],
+    )
+}
+
+fn solid(
+    gpu: &GpuContext,
+    label: &str,
+    format: wgpu::TextureFormat,
+    texel: [u8; 4],
+) -> GpuTextures {
     let texture = gpu.device.create_texture_with_data(
         &gpu.queue,
         &wgpu::TextureDescriptor {
-            label: Some("aktis placeholder textures"),
+            label: Some(label),
             size: wgpu::Extent3d {
                 width: 1,
                 height: 1,
@@ -101,12 +157,12 @@ pub fn placeholder(gpu: &GpuContext) -> GpuTextures {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: FORMAT,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         },
         wgpu::util::TextureDataOrder::LayerMajor,
-        &[255, 0, 255, 255],
+        &texel,
     );
     GpuTextures {
         view: array_view(&texture),

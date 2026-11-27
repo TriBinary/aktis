@@ -1,11 +1,12 @@
 //! The path-tracing engine on the GPU: uploads a [`QuadGrid`] and the block textures, and
 //! traces one pass per [`RenderEngine::render`] call in a compute shader (`shaders/trace.wgsl`).
 //!
-//! Two views ([`PtView`]): **path** (sun with soft shadow rays, Preetham sky, diffuse bounces;
-//! one sample per pixel per pass, accumulated in an `f32` buffer and tonemapped, ADR 0008)
-//! and **albedo** (debug: the preview's colours traced, one pass, should match the preview).
+//! Views ([`PtView`]): **path** (sun with soft shadow rays, Preetham sky, diffuse bounces;
+//! one sample per pixel per pass, accumulated in an `f32` buffer and tonemapped, ADR 0008),
+//! and the one-pass debug views **albedo** (the preview's colours traced, should match the
+//! preview), **normal map** and **specular map** (the LabPBR texels as stored).
 
-use aktis_assets::TextureArray;
+use aktis_assets::{DEFAULT_NORMAL, DEFAULT_SPECULAR, TextureArray};
 use aktis_render::camera::CameraRig;
 use aktis_render::textures::{self, GpuTextures};
 use aktis_render::{EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError};
@@ -25,6 +26,8 @@ const WORKGROUP: u32 = 8;
 /// View modes passed to the shader (`size.w`).
 const VIEW_ALBEDO: u32 = 0;
 const VIEW_PATH: u32 = 1;
+const VIEW_NORMAL_MAP: u32 = 2;
+const VIEW_SPECULAR_MAP: u32 = 3;
 /// First bounce at which Russian roulette may end a path.
 const ROULETTE_START: u32 = 3;
 /// Bytes of accumulation per pixel (`vec4<f32>`).
@@ -84,6 +87,11 @@ struct GpuWorld {
     brick_data: wgpu::Buffer,
     lists: wgpu::Buffer,
     textures: GpuTextures,
+    /// LabPBR `_n` and `_s` arrays, or 1×1 defaults when the world has no maps.
+    normal_maps: GpuTextures,
+    specular_maps: GpuTextures,
+    /// The world has LabPBR maps (else the shader uses the defaults without sampling).
+    has_pbr: bool,
     stats: PtStats,
 }
 
@@ -126,6 +134,20 @@ impl std::fmt::Debug for PathTracer {
             .field("target", &self.target.as_ref().map(|t| t.size))
             .field("samples", &self.samples)
             .finish_non_exhaustive()
+    }
+}
+
+/// A LabPBR map array binding (filterable float `D2Array`).
+fn map_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
     }
 }
 
@@ -213,6 +235,8 @@ impl PathTracer {
                     },
                     count: None,
                 },
+                map_entry(10),
+                map_entry(11),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -248,6 +272,9 @@ impl PathTracer {
             brick_data: storage(device, "aktis pt brick data", &[0; 4]),
             lists: storage(device, "aktis pt lists", &[0; 4]),
             textures: textures::placeholder(gpu),
+            normal_maps: textures::default_map(gpu, DEFAULT_NORMAL),
+            specular_maps: textures::default_map(gpu, DEFAULT_SPECULAR),
+            has_pbr: false,
             stats: PtStats::default(),
         };
         Self {
@@ -303,11 +330,22 @@ impl PathTracer {
             return Ok(());
         }
         let gpu_textures = textures::upload(gpu, textures)?;
+        let (normal_maps, specular_maps, has_pbr) = match textures::upload_pbr(gpu, textures)? {
+            Some((n, s)) => (n, s, true),
+            None => (
+                textures::default_map(gpu, DEFAULT_NORMAL),
+                textures::default_map(gpu, DEFAULT_SPECULAR),
+                false,
+            ),
+        };
         let buffers = parts.map(|(what, data)| storage(device, what, data));
         let [quads, bricks, brick_data, lists] = buffers;
         let stats = PtStats {
             quads: grid.quads().len() as u64,
-            gpu_bytes: grid.stats().bytes + gpu_textures.bytes,
+            gpu_bytes: grid.stats().bytes
+                + gpu_textures.bytes
+                + normal_maps.bytes
+                + specular_maps.bytes,
         };
         log::info!(
             "path tracer upload: {} quads, {:.1} MiB on the GPU",
@@ -325,6 +363,9 @@ impl PathTracer {
             brick_data,
             lists,
             textures: gpu_textures,
+            normal_maps,
+            specular_maps,
+            has_pbr,
             stats,
         });
         self.samples = 0;
@@ -347,11 +388,12 @@ impl PathTracer {
         self.target.as_ref().map(|t| &t.texture)
     }
 
-    /// Samples per pixel the current view needs: one for the albedo view.
+    /// Samples per pixel the current view needs: one for the debug views.
     fn target_samples(&self) -> u32 {
-        match self.settings.view {
-            PtView::Path => self.settings.target_spp.max(1),
-            PtView::Albedo => 1,
+        if self.settings.view.is_progressive() {
+            self.settings.target_spp.max(1)
+        } else {
+            1
         }
     }
 
@@ -455,6 +497,8 @@ impl RenderEngine for PathTracer {
         let view = match self.settings.view {
             PtView::Path => VIEW_PATH,
             PtView::Albedo => VIEW_ALBEDO,
+            PtView::NormalMap => VIEW_NORMAL_MAP,
+            PtView::SpecularMap => VIEW_SPECULAR_MAP,
         };
         let sky = SKY_SRGB.map(|c| srgb_to_linear(c) * scene.sky.intensity.max(0.0));
         let model = SkyModel::new(scene);
@@ -475,7 +519,12 @@ impl RenderEngine for PathTracer {
             sun: sun.extend(scene.sun.intensity.max(0.0)).to_array(),
             sky: [sky[0], sky[1], sky[2], 0.0],
             params: [scene.camera.exposure.exp2(), 0.0, 0.0, 0.0],
-            config: [self.settings.max_bounces, ROULETTE_START, 0, 0],
+            config: [
+                self.settings.max_bounces,
+                ROULETTE_START,
+                u32::from(world.has_pbr),
+                0,
+            ],
             sun_light: model.sun_irradiance.extend(model.sun_cos_radius).to_array(),
             sun_disk: model.sun_disk_radiance().extend(0.0).to_array(),
             perez: model.perez.map(|p| p.extend(0.0).to_array()),
@@ -523,6 +572,14 @@ impl RenderEngine for PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 8,
                     resource: target.accum.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(&world.normal_maps.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(&world.specular_maps.view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,

@@ -102,7 +102,8 @@ uses [Semantic Versioning](https://semver.org/).
   F0/metals, porosity/SSS, emission) from resource packs are loaded into arrays aligned with
   the block textures, with defaults for textures without maps and decoders following LabPBR
   1.3 (`aktis_assets::decode_normal`, `decode_specular`). The "Loaded" box counts the maps.
-  Rendering with them comes next.
+  The path tracer binds them, and two debug views ("Normal map", "Specular map") show the
+  stored texels of the surface under each pixel.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

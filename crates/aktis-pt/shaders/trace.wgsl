@@ -30,7 +30,7 @@ struct Frame {
     sky: vec4<f32>,
     // x = exposure scale (2^EV).
     params: vec4<f32>,
-    // x = max bounces, y = first bounce with Russian roulette.
+    // x = max bounces, y = first bounce with Russian roulette, z = 1 if LabPBR maps are bound.
     config: vec4<u32>,
     // rgb = sun irradiance after the atmosphere (0 below the horizon), w = cos(sun radius).
     sun_light: vec4<f32>,
@@ -75,6 +75,9 @@ struct Band {
     end_row: u32,
 }
 @group(0) @binding(9) var<uniform> band: Band;
+// LabPBR maps (linear), same layers as `blocks`; 1×1 defaults when `frame.config.z == 0`.
+@group(0) @binding(10) var normal_maps: texture_2d_array<f32>;
+@group(0) @binding(11) var specular_maps: texture_2d_array<f32>;
 
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
@@ -85,6 +88,11 @@ const BIG: f32 = 1e30;
 
 const VIEW_ALBEDO: u32 = 0u;
 const VIEW_PATH: u32 = 1u;
+const VIEW_NORMAL_MAP: u32 = 2u;
+const VIEW_SPECULAR_MAP: u32 = 3u;
+// aktis_assets::DEFAULT_NORMAL / DEFAULT_SPECULAR as unorm values.
+const DEFAULT_NORMAL: vec4<f32> = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
+const DEFAULT_SPECULAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 const PI: f32 = 3.14159265358979;
 
 const PASS_OPAQUE: u32 = 0u;
@@ -138,6 +146,22 @@ fn hit_lod(q: Quad, t: f32, dir: vec3<f32>) -> f32 {
 
 fn sample_quad(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
     return textureSampleLevel(blocks, blocks_sampler, uv, q.layer & 0xffffu, lod);
+}
+
+// LabPBR `_n` texel (normal x/y, AO, height) of a quad, or the default without maps.
+fn sample_normal_map(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if frame.config.z == 0u {
+        return DEFAULT_NORMAL;
+    }
+    return textureSampleLevel(normal_maps, blocks_sampler, uv, q.layer & 0xffffu, lod);
+}
+
+// LabPBR `_s` texel (smoothness, F0/metal, porosity/SSS, emission), or the default.
+fn sample_specular_map(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if frame.config.z == 0u {
+        return DEFAULT_SPECULAR;
+    }
+    return textureSampleLevel(specular_maps, blocks_sampler, uv, q.layer & 0xffffu, lod);
 }
 
 // Alpha test: opaque quads always count; cutout quads where alpha ≥ 0.5; translucent quads
@@ -195,7 +219,7 @@ fn consider(qi: u32, ro: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: 
     // The albedo view matches the preview's mip choice; path tracing samples full-resolution
     // texels and anti-aliases by accumulating jittered samples.
     var lod = 0.0;
-    if frame.size.w == VIEW_ALBEDO {
+    if frame.size.w != VIEW_PATH {
         lod = hit_lod(q, t, d);
     }
     if accept(q, uv, lod) {
@@ -401,6 +425,20 @@ fn albedo(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
         t_min = h.t + tie_epsilon(h.t);
     }
     return color + transmit * frame.sky.rgb;
+}
+
+// Map debug views: the stored `_n` or `_s` texel (RGB) of the first front-facing surface,
+// black where nothing is hit.
+fn map_view(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    let h = trace(origin, d, 0.0, BIG, false);
+    if !h.found {
+        return vec3<f32>(0.0);
+    }
+    let q = quads[h.quad];
+    if frame.size.w == VIEW_NORMAL_MAP {
+        return sample_normal_map(q, h.uv, h.lod).rgb;
+    }
+    return sample_specular_map(q, h.uv, h.lod).rgb;
 }
 
 // ---- Random numbers (PCG, per pixel and sample) ----
@@ -635,6 +673,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
         let color = albedo(frame.eye.xyz, primary_dir(pixel));
         textureStore(output, vec2<i32>(gid.xy), vec4<f32>(linear_to_srgb(color), 1.0));
+        return;
+    }
+    if frame.size.w == VIEW_NORMAL_MAP || frame.size.w == VIEW_SPECULAR_MAP {
+        // Data, not colour: stored as is (no sRGB encoding), so the output bytes are the
+        // map's bytes.
+        let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(map_view(frame.eye.xyz, primary_dir(pixel)), 1.0));
         return;
     }
 

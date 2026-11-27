@@ -826,3 +826,79 @@ fn large_images_are_traced_in_bands_covering_every_row() {
         .position(|p| p[..3] == [0, 0, 0]);
     assert_eq!(black, None, "pixel {black:?} was never traced");
 }
+
+/// Renders one pass of `view` and returns the RGBA8 output.
+fn view_pixels(
+    gpu: &GpuContext,
+    mesh: &WorldMesh,
+    assets: &MeshAssets,
+    scene: &Scene,
+    view: PtView,
+    size: (u32, u32),
+) -> Vec<u8> {
+    let mut pt = PathTracer::new(gpu);
+    pt.settings.view = view;
+    let grid = QuadGrid::build(mesh);
+    pt.upload_world(gpu, &grid, mesh.origin, assets.textures())
+        .unwrap();
+    render(gpu, &mut pt, scene, size);
+    assert!(pt.progress().unwrap().is_done(), "{view:?} is one pass");
+    readback::read_rgba8(gpu, pt.output_texture().unwrap()).unwrap()
+}
+
+#[test]
+fn map_views_show_labpbr_texels_exactly() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    // `stone` (block/red) gets maps split down the middle of the texture; `plain` has none.
+    let half = |l: [u8; 4], r: [u8; 4]| {
+        image::RgbaImage::from_fn(16, 16, |x, _| image::Rgba(if x < 8 { l } else { r }))
+    };
+    pack.png("red_n", &half([200, 100, 220, 255], [60, 180, 128, 255]));
+    pack.png("red_s", &half([255, 231, 64, 255], [17, 40, 200, 254]));
+    pack.block(
+        "plain",
+        r#"{"all": "block/white"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.png(
+        "white",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 255, 255, 255])),
+    );
+    let base = IVec3::new(-300, 70, 512);
+    let (mesh, assets) = world(
+        &pack,
+        base,
+        &[("stone", IVec3::ZERO), ("plain", IVec3::new(1, 0, 0))],
+    );
+    assert!(assets.textures().has_pbr());
+
+    // Straight at the north faces (looking south, so +x is on the screen's left).
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, -2.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    let size = (64, 64);
+
+    let n = view_pixels(&gpu, &mesh, &assets, &scene, PtView::NormalMap, size);
+    // The texture's left half shows on the screen's left (u grows to the right).
+    assert_eq!(pixel(&n, 64, 28, 32), [200, 100, 220, 255]);
+    assert_eq!(pixel(&n, 64, 37, 32), [60, 180, 128, 255]);
+    // No map: the default normal texel. Nothing hit: black.
+    assert_eq!(pixel(&n, 64, 12, 32), [128, 128, 255, 255]);
+    assert_eq!(pixel(&n, 64, 32, 2), [0, 0, 0, 255]);
+
+    let s = view_pixels(&gpu, &mesh, &assets, &scene, PtView::SpecularMap, size);
+    assert_eq!(pixel(&s, 64, 28, 32), [255, 231, 64, 255]);
+    assert_eq!(pixel(&s, 64, 37, 32), [17, 40, 200, 255]);
+    assert_eq!(pixel(&s, 64, 12, 32), [0, 0, 0, 255]);
+
+    // A world without any maps binds the defaults.
+    let plain_pack = red_pack();
+    let (mesh, assets) = world(&plain_pack, base, &[("stone", IVec3::ZERO)]);
+    assert!(!assets.textures().has_pbr());
+    let n = view_pixels(&gpu, &mesh, &assets, &scene, PtView::NormalMap, size);
+    assert_eq!(pixel(&n, 64, 32, 32), [128, 128, 255, 255]);
+    let s = view_pixels(&gpu, &mesh, &assets, &scene, PtView::SpecularMap, size);
+    assert_eq!(pixel(&s, 64, 32, 32), [0, 0, 0, 255]);
+}

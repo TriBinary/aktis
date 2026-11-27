@@ -19,6 +19,8 @@ enum SavedView {
     #[default]
     Path,
     Albedo,
+    NormalMap,
+    SpecularMap,
 }
 
 /// Path-tracer settings as kept between runs.
@@ -43,6 +45,8 @@ impl SavedPtSettings {
             view: match s.view {
                 PtView::Path => SavedView::Path,
                 PtView::Albedo => SavedView::Albedo,
+                PtView::NormalMap => SavedView::NormalMap,
+                PtView::SpecularMap => SavedView::SpecularMap,
             },
             target_spp: s.target_spp,
             max_bounces: s.max_bounces,
@@ -55,6 +59,8 @@ impl SavedPtSettings {
             view: match self.view {
                 SavedView::Path => PtView::Path,
                 SavedView::Albedo => PtView::Albedo,
+                SavedView::NormalMap => PtView::NormalMap,
+                SavedView::SpecularMap => PtView::SpecularMap,
             },
             target_spp: self.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1),
             max_bounces: self.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1),
@@ -122,6 +128,8 @@ pub fn view_label(view: PtView) -> &'static str {
     match view {
         PtView::Path => "Path traced",
         PtView::Albedo => "Albedo (debug)",
+        PtView::NormalMap => "Normal map (debug)",
+        PtView::SpecularMap => "Specular map (debug)",
     }
 }
 
@@ -141,10 +149,21 @@ pub fn ui(
     egui::ComboBox::from_label("View")
         .selected_text(view_label(settings.view))
         .show_ui(ui, |ui| {
-            for v in [PtView::Path, PtView::Albedo] {
+            for v in [
+                PtView::Path,
+                PtView::Albedo,
+                PtView::NormalMap,
+                PtView::SpecularMap,
+            ] {
                 ui.selectable_value(&mut settings.view, v, view_label(v));
             }
-        });
+        })
+        .response
+        .on_hover_text(
+            "Normal map and Specular map show the LabPBR texels of the first surface as \
+             stored (normal x, y, AO / smoothness, F0 or metal, porosity or SSS); surfaces \
+             without maps show the defaults.",
+        );
     ui.add(
         egui::Slider::new(exposure, -6.0..=6.0)
             .step_by(0.1)
@@ -224,6 +243,10 @@ mod tests {
             max_bounces: 3,
         };
         assert_eq!(SavedPtSettings::from_settings(&s).to_settings(), s);
+        for view in [PtView::Path, PtView::NormalMap, PtView::SpecularMap] {
+            let s = PathTracerSettings { view, ..s.clone() };
+            assert_eq!(SavedPtSettings::from_settings(&s).to_settings(), s);
+        }
         assert_eq!(
             SavedPtSettings::default().to_settings(),
             PathTracerSettings::default()

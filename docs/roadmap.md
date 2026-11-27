@@ -174,9 +174,11 @@ mismatches only warn.
       generated PNG tests: decoding (DirectX normals, every `_s` range, metals 230–237 and
       238–255, emission 255), defaults, map resolution ≠ albedo, animation frames, normal and
       specular mips, broken maps; real 26.3 jar unchanged (no PBR arrays, 26 MiB).
-- [ ] 6. **GPU material plumbing** (render, pt): the two arrays bound in the path tracer; debug
-      views Normals and Material. *Verify:* naga validation; GPU test: handmade maps appear
-      exactly in the debug views.
+- [x] 6. **GPU material plumbing** (render, pt, app): `textures::upload_pbr`, the two arrays
+      bound in the path tracer (1×1 defaults without maps); debug views "Normal map" and
+      "Specular map" showing the stored texels. *Verify:* naga validation; GPU test (Metal):
+      handmade maps appear byte for byte, unmapped blocks and map-less worlds show the
+      defaults; saved view round trip.
 - [ ] 7. **Normal mapping** (pt): per-quad tangent frame from UV edges; shading normal from
       `_n`; geometric normal for offsets and leak prevention. *Verify:* CPU tangent tests
       (rotated/mirrored UVs); GPU test: tilted normals brighten the side facing the sun.

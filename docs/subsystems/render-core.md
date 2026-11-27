@@ -38,7 +38,10 @@ preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`
 - **Block textures (`textures`):** `upload(gpu, &TextureArray)` (all mips, `Rgba8UnormSrgb`,
   `DeviceLimit` if the device's layer count or size is exceeded), `placeholder(gpu)` (1×1
   magenta, bound before a world loads) and `sampler(device)` (nearest texels, linear between
-  mips, repeat). The preview and the path tracer both use them.
+  mips, repeat). The preview and the path tracer both use them. LabPBR maps:
+  `upload_pbr(gpu, &TextureArray)` → `Some((normal, specular))` arrays shaped like the albedo
+  array in `MAP_FORMAT` (`Rgba8Unorm`, linear data), `None` if the array has no maps;
+  `default_map(gpu, texel)` is a 1×1 stand-in. Only the path tracer binds them.
 - **World data:** one representation, the meshed geometry (`WorldMesh`, see below), feeds
   every engine: the preview draws it (**Working**), the path tracer sorts the same quads into
   its own grid (`aktis_pt::accel`, ADR 0007), and the shader-pack engine will draw it (M5).

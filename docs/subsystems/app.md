@@ -169,7 +169,7 @@ shares eframe's device and queue with the engines through `GpuContext`.
 
   | Control | Does |
   |---|---|
-  | View | Path traced / Albedo (debug); changing it starts over |
+  | View | Path traced / Albedo (debug) / Normal map (debug) / Specular map (debug); changing it starts over. The map views show the LabPBR texels as stored (see `path-tracer.md`) |
   | Exposure | −6…+6 EV (`scene.camera.exposure`); starts over (scene change) |
   | Samples | Target spp, 1–4096 on the slider (typed values up to 1 048 576); raising it continues the current image, lowering it below the current count finishes it |
   | Bounces | 0–16 on the slider (up to 32 typed); changing it starts over |
