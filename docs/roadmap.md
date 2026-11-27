@@ -6,7 +6,7 @@ finishes.
 | # | Milestone | Scope | Status |
 |---|---|---|---|
 | M0 | Scaffold | Workspace, crate skeletons, docs system, CI and release workflows | Done |
-| M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | In progress |
+| M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Done |
 | M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Planned |
 | M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Planned |
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Planned |
@@ -24,7 +24,7 @@ finishes.
 - [x] Documentation system and `CLAUDE.md`
 - [x] CI (fmt, clippy, test, docs check) on macOS and Windows; tag-based release workflow
 
-## M1: Viewer (in progress)
+## M1: Viewer (done)
 
 Goal: point Aktis at a Minecraft install (vanilla launcher or Prism Launcher) and a small
 world, and fly around a rasterized preview of it in the app window. Target version:
@@ -51,10 +51,11 @@ world, and fly around a rasterized preview of it in the app window. Target versi
       WASD/Space/Shift, right-drag look, scroll speed; FPS readout.
 - [x] 10. **Project panel + loading** (app): pick install/version and world, centre + chunk
       radius selection, background loading with progress, persisted choices.
-- [ ] 11. **Polish + close M1**: simple water/lava, docs pass, Windows (DX12) smoke test.
-      Water/lava and the docs pass are done. Still open: the manual smoke test
-      (`docs/dev/testing.md` → "Manual smoke test") on macOS (window checks) and Windows DX12,
-      run by the maintainer.
+- [x] 11. **Polish + close M1**: simple water/lava, docs pass, Windows (DX12) smoke test.
+      Also fixed: invisible default-state blocks, hidden grass overlays, viewport colours and
+      the cursor during mouse look. The maintainer checked the app on macOS (Metal) and closed
+      M1; no Windows (DX12) smoke-test result is recorded yet, so run the checklist there
+      before the first release.
 
 Out of scope for M1: biome-correct tints (fixed plains tint instead), block entities,
 shadows, AO, translucency sorting, map-based selection.
