@@ -12,6 +12,7 @@ pub mod install;
 mod location;
 mod model;
 mod source;
+mod texture;
 
 pub use blockstate::{
     BlockStateDef, Condition, ModelRef, MultipartCase, PropTest, Properties, WeightedModels,
@@ -24,6 +25,7 @@ pub use model::{
     TextureValue, bake,
 };
 pub use source::{AssetSource, AssetStack, PackMeta};
+pub use texture::{AlphaKind, MISSING_LAYER, TextureArray, referenced_textures};
 
 /// Errors produced while loading assets.
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +53,9 @@ pub enum AssetError {
         /// What is wrong.
         reason: String,
     },
+    /// An image could not be decoded.
+    #[error("cannot decode image {0}: {1}")]
+    Image(String, #[source] image::ImageError),
     /// A JSON file could not be parsed.
     #[error("invalid JSON in {0}: {1}")]
     Json(std::path::PathBuf, #[source] serde_json::Error),

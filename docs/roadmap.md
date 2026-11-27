@@ -38,7 +38,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
       position-seeded weighted variants.
 - [x] 4. **Block models** (assets): parents, texture variables, elements → baked quads
       (rotations, `uvlock`, face rotation, `tintindex`, `cullface`).
-- [ ] 5. **Textures** (assets): load referenced textures (first `.mcmeta` frame), CPU texture
+- [x] 5. **Textures** (assets): load referenced textures (first `.mcmeta` frame), CPU texture
       array with mips and a texture → layer map.
 - [ ] 6. **World reading** (world): list saves, read region files, decode section palettes
       into a block grid for a selection with interned block states.

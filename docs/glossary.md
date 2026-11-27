@@ -14,6 +14,8 @@
 | **Baked quad** | A model face after resolving textures and applying all rotations: 4 corners, UVs, texture, tint, cullface (`aktis_assets::BakedQuad`). |
 | **Cullface** | Face direction whose neighbour, if it fully covers it, hides the face. |
 | **uvlock** | Blockstate flag: keep textures world-aligned when the model is rotated. |
+| **Texture array** | One GPU texture with many same-sized layers; Aktis puts every block texture in one (`aktis_assets::TextureArray`). |
+| **Mip / mip level** | Pre-shrunk copy of a texture (½, ¼ … size) used when it is drawn small, to avoid shimmering. |
 | **LabPBR** | Common PBR convention for resource packs: `_n` (normal + AO + height) and `_s` (smoothness, F0/metal, porosity, emission) textures. |
 | **Region file** | `.mca` file holding 32×32 chunks of a world. |
 | **NBT** | Minecraft's binary tag format, used for chunks and `level.dat`. |

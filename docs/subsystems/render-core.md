@@ -25,5 +25,8 @@ trait. Upload and readback are `Planned`.
 
 ## Open questions
 
+- Texture array size: 26.3 needs ~1 250 layers but wgpu's default limit is 256. The device
+  (created by eframe) must request the adapter's `max_texture_array_layers` (2 048 on Metal and
+  DX12). (Default: set it in the app's wgpu setup in Task 8/9; error if still too small.)
 - Output colour pipeline: linear HDR internally with tonemapping at the end? (Default: yes;
   `Rgba16Float` accumulation, ACES/AgX tonemap options.)

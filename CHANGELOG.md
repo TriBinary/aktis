@@ -22,9 +22,16 @@ uses [Semantic Versioning](https://semver.org/).
   element and blockstate rotations, `uvlock`, tints, cullfaces and the 26.x model additions
   (texture objects, free/multi-axis element rotation, `shade_direction_override`,
   `light_emission`) (`ModelBaker`).
+- Block texture array: loads referenced textures (first animation frame), scales them to one
+  layer size, builds linear-light mips and classifies alpha as opaque/cutout/translucent
+  (`TextureArray`).
 - egui application shell (`aktis`).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 
 ### Changed
 - `AssetStack::push` now opens the source and returns a `Result`.
+
+### Fixed
+- Model faces whose `texture` omits the `#` (vanilla `heavy_core`) now resolve as texture
+  variables instead of as a texture named `minecraft:all`.

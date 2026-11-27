@@ -2,7 +2,8 @@
 //! Set `AKTIS_TEST_CLIENT_JAR`. Skips otherwise.
 
 use aktis_assets::{
-    AssetSource, AssetStack, BlockStateDef, ModelBaker, ModelRef, ResourceLocation,
+    AssetSource, AssetStack, BlockStateDef, MISSING_LAYER, ModelBaker, ModelRef, ResourceLocation,
+    TextureArray, referenced_textures,
 };
 
 #[test]
@@ -30,11 +31,13 @@ fn bakes_every_real_block_model() {
     }
 
     let (mut baked, mut quads, mut empty) = (0, 0, 0);
+    let mut models = Vec::new();
     let mut failures = Vec::new();
     for r in &refs {
         match baker.bake(r) {
             Ok(m) => {
                 baked += 1;
+                models.push(m.clone());
                 quads += m.quads.len();
                 empty += usize::from(m.quads.is_empty());
                 for q in &m.quads {
@@ -60,6 +63,28 @@ fn bakes_every_real_block_model() {
         "{} model refs, {baked} baked, {quads} quads, {empty} without elements",
         refs.len()
     );
+
+    let textures = referenced_textures(models.iter().map(|m| m.as_ref()));
+    let start = std::time::Instant::now();
+    let array = TextureArray::build(&stack, textures.iter().cloned());
+    let bytes: usize = (0..array.mip_level_count())
+        .map(|l| array.mip_data(l).len())
+        .sum();
+    eprintln!(
+        "{} textures -> {} layers of {}px, {} mips, {:.1} MiB, built in {:?}",
+        textures.len(),
+        array.layer_count(),
+        array.size(),
+        array.mip_level_count(),
+        bytes as f64 / (1024.0 * 1024.0),
+        start.elapsed()
+    );
+    for t in &textures {
+        if array.layer(t) == MISSING_LAYER {
+            failures.push(format!("texture {t} failed to load"));
+        }
+    }
+
     assert!(
         failures.is_empty(),
         "{} failures: {:#?}",
