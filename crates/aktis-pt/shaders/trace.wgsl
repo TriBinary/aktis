@@ -606,6 +606,225 @@ fn shading_normal(f: TangentFrame, m: vec3<f32>, geometric: vec3<f32>, to_viewer
     return s;
 }
 
+// ---- Materials (mirror of aktis_pt::brdf, ADR 0010) ----
+
+const ALPHA_MIN: f32 = 0.002;
+const SPEC_P_MIN: f32 = 0.05;
+const SPEC_P_MAX: f32 = 0.95;
+const REFL_NONE: u32 = 0u;
+const REFL_DIELECTRIC: u32 = 1u;
+const REFL_CONDUCTOR: u32 = 2u;
+const REFL_ALBEDO_METAL: u32 = 3u;
+
+// LabPBR 1.3 hard-coded metals (_s green 230–237): refractive index n and extinction k.
+const METAL_N = array<vec3<f32>, 8>(
+    vec3<f32>(2.9114, 2.9497, 2.5845), vec3<f32>(0.18299, 0.42108, 1.3734),
+    vec3<f32>(1.3456, 0.96521, 0.61722), vec3<f32>(3.1071, 3.1812, 2.3230),
+    vec3<f32>(0.27105, 0.67693, 1.3164), vec3<f32>(1.9100, 1.8300, 1.4400),
+    vec3<f32>(2.3757, 2.0847, 1.8453), vec3<f32>(0.15943, 0.14512, 0.13547));
+const METAL_K = array<vec3<f32>, 8>(
+    vec3<f32>(3.0893, 2.9318, 2.7670), vec3<f32>(3.4242, 2.3459, 1.7704),
+    vec3<f32>(7.4746, 6.3995, 5.3031), vec3<f32>(3.3314, 3.3291, 3.1350),
+    vec3<f32>(3.6092, 2.6248, 2.2921), vec3<f32>(3.5100, 3.4000, 3.1800),
+    vec3<f32>(4.2655, 3.7153, 3.1365), vec3<f32>(3.9291, 3.1900, 2.3808));
+
+struct Material {
+    albedo: vec3<f32>,
+    alpha: f32,
+    kind: u32,
+    f0: f32,
+    n: vec3<f32>,
+    k: vec3<f32>,
+}
+
+fn lambert(albedo: vec3<f32>) -> Material {
+    return Material(albedo, 1.0, REFL_NONE, 0.0, vec3<f32>(0.0), vec3<f32>(0.0));
+}
+
+// Material from the albedo and a LabPBR `_s` texel (unorm values).
+fn material_from(albedo: vec3<f32>, s: vec4<f32>) -> Material {
+    let smoothness = s.r;
+    var m = lambert(albedo);
+    m.alpha = max((1.0 - smoothness) * (1.0 - smoothness), ALPHA_MIN);
+    let g = u32(round(s.g * 255.0));
+    if g == 0u {
+        m.kind = REFL_NONE;
+    } else if g <= 229u {
+        m.kind = REFL_DIELECTRIC;
+        m.f0 = f32(g) / 255.0;
+    } else if g <= 237u {
+        m.kind = REFL_CONDUCTOR;
+        m.n = METAL_N[g - 230u];
+        m.k = METAL_K[g - 230u];
+    } else {
+        m.kind = REFL_ALBEDO_METAL;
+    }
+    return m;
+}
+
+fn schlick(f0: f32, c: f32) -> f32 {
+    return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
+}
+
+fn schlick_rgb(f0: vec3<f32>, c: f32) -> vec3<f32> {
+    return f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
+}
+
+// Exact unpolarized conductor Fresnel per channel.
+fn fresnel_conductor(n: vec3<f32>, k: vec3<f32>, cos_theta: f32) -> vec3<f32> {
+    let c = clamp(cos_theta, 0.0, 1.0);
+    let c2 = c * c;
+    let s2 = 1.0 - c2;
+    let t0 = n * n - k * k - vec3<f32>(s2);
+    let a2b2 = sqrt(t0 * t0 + 4.0 * n * n * k * k);
+    let t1 = a2b2 + vec3<f32>(c2);
+    let a = sqrt(max(0.5 * (a2b2 + t0), vec3<f32>(0.0)));
+    let t2 = 2.0 * c * a;
+    let rs = (t1 - t2) / (t1 + t2);
+    let t3 = c2 * a2b2 + vec3<f32>(s2 * s2);
+    let t4 = t2 * s2;
+    let rp = rs * (t3 - t4) / (t3 + t4);
+    return 0.5 * (rp + rs);
+}
+
+fn ggx_d(cos_h: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let d = cos_h * cos_h * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+fn smith_visibility(cos_v: f32, cos_l: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let gv = cos_l * sqrt(cos_v * cos_v * (1.0 - a2) + a2);
+    let gl = cos_v * sqrt(cos_l * cos_l * (1.0 - a2) + a2);
+    return 0.5 / (gv + gl);
+}
+
+fn smith_g1(c: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    return 2.0 * c / (c + sqrt(a2 + (1.0 - a2) * c * c));
+}
+
+fn specular_probability(m: Material, cos_v: f32) -> f32 {
+    if m.kind == REFL_NONE {
+        return 0.0;
+    }
+    if m.kind == REFL_DIELECTRIC {
+        return clamp(schlick(m.f0, cos_v), SPEC_P_MIN, SPEC_P_MAX);
+    }
+    return 1.0;
+}
+
+fn fresnel(m: Material, c: f32) -> vec3<f32> {
+    if m.kind == REFL_DIELECTRIC {
+        return vec3<f32>(schlick(m.f0, c));
+    }
+    if m.kind == REFL_CONDUCTOR {
+        return fresnel_conductor(m.n, m.k, c) * m.albedo;
+    }
+    if m.kind == REFL_ALBEDO_METAL {
+        return schlick_rgb(m.albedo, c);
+    }
+    return vec3<f32>(0.0);
+}
+
+// BRDF × cos(n, l); directions point away from the surface.
+fn brdf_eval(m: Material, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    let cos_v = dot(n, v);
+    let cos_l = dot(n, l);
+    if cos_v <= 0.0 || cos_l <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    var diffuse = vec3<f32>(0.0);
+    if m.kind == REFL_NONE {
+        diffuse = m.albedo / PI;
+    } else if m.kind == REFL_DIELECTRIC {
+        diffuse = m.albedo / PI * (1.0 - schlick(m.f0, cos_v)) * (1.0 - schlick(m.f0, cos_l));
+    }
+    var specular = vec3<f32>(0.0);
+    if m.kind != REFL_NONE {
+        let h = normalize(v + l);
+        specular = ggx_d(max(dot(n, h), 0.0), m.alpha) * smith_visibility(cos_v, cos_l, m.alpha)
+            * fresnel(m, max(dot(v, h), 0.0));
+    }
+    return (diffuse + specular) * cos_l;
+}
+
+// Solid-angle density of brdf_sample choosing l.
+fn brdf_pdf(m: Material, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    let cos_v = dot(n, v);
+    let cos_l = dot(n, l);
+    if cos_v <= 0.0 || cos_l <= 0.0 {
+        return 0.0;
+    }
+    let p = specular_probability(m, cos_v);
+    var specular = 0.0;
+    if p > 0.0 {
+        let h = normalize(v + l);
+        specular = ggx_d(max(dot(n, h), 0.0), m.alpha) * smith_g1(cos_v, m.alpha) / (4.0 * cos_v);
+    }
+    return p * specular + (1.0 - p) * cos_l / PI;
+}
+
+// GGX visible normal in the local frame (z = normal), Heitz 2018.
+fn sample_vndf(v: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
+    let vh = normalize(vec3<f32>(alpha * v.x, alpha * v.y, v.z));
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    var t1 = vec3<f32>(1.0, 0.0, 0.0);
+    if lensq > 0.0 {
+        t1 = vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(lensq);
+    }
+    let t2 = cross(vh, t1);
+    let r = sqrt(u1);
+    let phi = 2.0 * PI * u2;
+    let p1 = r * cos(phi);
+    let s = 0.5 * (1.0 + vh.z);
+    let p2 = (1.0 - s) * sqrt(max(0.0, 1.0 - p1 * p1)) + s * r * sin(phi);
+    let nh = t1 * p1 + t2 * p2 + vh * sqrt(max(0.0, 1.0 - p1 * p1 - p2 * p2));
+    return normalize(vec3<f32>(alpha * nh.x, alpha * nh.y, max(nh.z, 0.0)));
+}
+
+// A direction from the material's lobes; w = 0 if it points below the surface.
+fn brdf_sample(m: Material, n: vec3<f32>, v: vec3<f32>) -> vec4<f32> {
+    let cos_v = dot(n, v);
+    if cos_v <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let u0 = rand();
+    let u1 = rand();
+    let u2 = rand();
+    // Orthonormal basis around n (Duff et al.).
+    let sign = select(-1.0, 1.0, n.z >= 0.0);
+    let ka = -1.0 / (sign + n.z);
+    let kb = n.x * n.y * ka;
+    let t = vec3<f32>(1.0 + sign * n.x * n.x * ka, sign * kb, -sign * n.x);
+    let b = vec3<f32>(kb, sign + n.y * n.y * ka, -n.y);
+    var l: vec3<f32>;
+    if u0 < specular_probability(m, cos_v) {
+        let hl = sample_vndf(vec3<f32>(dot(v, t), dot(v, b), cos_v), m.alpha, u1, u2);
+        let h = t * hl.x + b * hl.y + n * hl.z;
+        l = 2.0 * dot(v, h) * h - v;
+    } else {
+        let r = sqrt(u1);
+        let phi = 2.0 * PI * u2;
+        l = t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u1));
+    }
+    if dot(n, l) <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(normalize(l), 1.0);
+}
+
+// Power-heuristic MIS weight of density a against b.
+fn power_heuristic(a: f32, b: f32) -> f32 {
+    let a2 = a * a;
+    let b2 = b * b;
+    if a2 + b2 > 0.0 {
+        return a2 / (a2 + b2);
+    }
+    return 0.0;
+}
+
 // Translucent layers a ray may pass through before it gives up (glass walls, water).
 const MAX_PASS_THROUGH: u32 = 16u;
 // Radiance of an emissive surface at light level 15, times its albedo.
@@ -653,9 +872,11 @@ fn transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 //   through, filtered by the surface colour (no refraction; not a bounce);
 // - surface: emission (light level × albedo, counted on every hit since emissive blocks
 //   aren't sampled as lights yet); the sun via a shadow ray towards a random point of its
-//   disk (soft shadows, attenuated by translucent layers); then a cosine-weighted diffuse
-//   bounce with Russian roulette. Lighting uses the shading normal (normal map); offsets and
-//   the "above the surface" tests use the geometric normal;
+//   disk (soft shadows, attenuated by translucent layers); then a bounce with Russian
+//   roulette: cosine-weighted (Lambert) without LabPBR maps, else sampled from the material's
+//   lobes, with the sun's light samples and BRDF samples that reach the disk combined by MIS.
+//   Lighting uses the shading normal (normal map); offsets and the "above the surface" tests
+//   use the geometric normal;
 // - miss: Preetham sky; rays that haven't bounced yet (camera, or through glass) also see the
 //   sun disk, bounce rays don't (the shadow rays already count the sun).
 // Both faces of every quad are surfaces.
@@ -666,14 +887,28 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     var rd = dir;
     let sun = frame.sun_light.rgb;
     let has_sun = max(sun.x, max(sun.y, sun.z)) > 0.0;
+    // LabPBR materials (specular lobes, sun MIS) only when the world has maps; otherwise the
+    // M2 Lambert integrator below runs unchanged (same random numbers, same images).
+    let use_pbr = frame.config.z != 0u;
+    // Solid-angle density of the sun's light samples (0 for a point sun: no MIS needed).
+    var sun_pdf = 0.0;
+    if has_sun && frame.sun_light.w < 1.0 {
+        sun_pdf = 1.0 / (2.0 * PI * (1.0 - frame.sun_light.w));
+    }
+    // Density of the last BRDF-sampled bounce direction (for MIS when it hits the sun disk).
+    var last_pdf = 0.0;
     var bounce = 0u;
     var passes = 0u;
     loop {
         let h = trace(ro, rd, 0.0, BIG, true);
         if !h.found {
             var sky = sky_radiance(rd);
-            if bounce == 0u && dot(rd, frame.sun.xyz) >= frame.sun_light.w {
+            let in_disk = dot(rd, frame.sun.xyz) >= frame.sun_light.w;
+            if bounce == 0u && in_disk {
                 sky += frame.sun_disk.rgb;
+            } else if use_pbr && in_disk && sun_pdf > 0.0 {
+                // A BRDF-sampled bounce found the sun: weighted against the sun's own samples.
+                sky += frame.sun_disk.rgb * power_heuristic(last_pdf, sun_pdf);
             }
             radiance += throughput * sky;
             break;
@@ -695,26 +930,53 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         if dot(ng, rd) > 0.0 {
             ng = -ng;
         }
-        // Shading normal: from the LabPBR normal map when the world has maps.
+        // Shading normal and material: from the LabPBR maps when the world has them.
         var n = ng;
-        if frame.config.z != 0u {
+        var mat = lambert(albedo);
+        if use_pbr {
             let m = decode_normal(sample_normal_map(q, h.uv, 0.0));
             n = shading_normal(tangent_frame(q), m, ng, -rd);
+            mat = material_from(albedo, sample_specular_map(q, h.uv, 0.0));
         }
+        let v = -rd;
         let p = ro + rd * h.t + ng * RAY_OFFSET;
         if has_sun {
             let l = sample_sun_dir();
             let n_dot_l = dot(n, l);
             // Light from below the geometric surface can't reach it, whatever the map says.
             if n_dot_l > 0.0 && dot(ng, l) > 0.0 {
-                radiance += throughput * albedo * sun * transmittance(p, l) * (n_dot_l / PI);
+                if use_pbr {
+                    var w = 1.0;
+                    if sun_pdf > 0.0 {
+                        w = power_heuristic(sun_pdf, brdf_pdf(mat, n, v, l));
+                    }
+                    radiance += throughput * brdf_eval(mat, n, v, l) * sun * transmittance(p, l)
+                        * w;
+                } else {
+                    radiance += throughput * albedo * sun * transmittance(p, l) * (n_dot_l / PI);
+                }
             }
         }
         if bounce == frame.config.x {
             break;
         }
-        // Lambertian BRDF (albedo / π) × cos / cosine pdf (cos / π) = albedo.
-        throughput *= albedo;
+        if use_pbr {
+            // BRDF sampling: specular (GGX visible normals) or diffuse lobe.
+            let s = brdf_sample(mat, n, v);
+            if s.w == 0.0 {
+                break;
+            }
+            let pdf = brdf_pdf(mat, n, v, s.xyz);
+            if pdf <= 0.0 {
+                break;
+            }
+            throughput *= brdf_eval(mat, n, v, s.xyz) / pdf;
+            last_pdf = pdf;
+            rd = s.xyz;
+        } else {
+            // Lambertian BRDF (albedo / π) × cos / cosine pdf (cos / π) = albedo.
+            throughput *= albedo;
+        }
         if bounce + 1u >= frame.config.y {
             let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
             if rand() >= survive {
@@ -723,7 +985,9 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
             throughput /= survive;
         }
         ro = p;
-        rd = cosine_dir(n);
+        if !use_pbr {
+            rd = cosine_dir(n);
+        }
         // A bounce around a tilted shading normal can point into the surface: absorbed.
         if dot(rd, ng) <= 0.0 {
             break;

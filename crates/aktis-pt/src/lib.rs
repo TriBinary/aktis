@@ -5,6 +5,7 @@
 //! `docs/subsystems/path-tracer.md`.
 
 pub mod accel;
+pub mod brdf;
 pub mod color;
 mod engine;
 pub mod shading;

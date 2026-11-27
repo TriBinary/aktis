@@ -107,6 +107,10 @@ uses [Semantic Versioning](https://semver.org/).
 - Normal mapping in the path tracer: LabPBR normal maps tilt how surfaces catch sunlight and
   scatter bounced light (`aktis_pt::shading` holds the tangent-frame math, mirrored in the
   shader). Worlds without maps render exactly as before.
+- Specular materials in the path tracer from LabPBR specular maps: smoothness, dielectric
+  reflectance, the eight LabPBR metals (exact conductor Fresnel) and albedo-coloured metals,
+  with sharp sun reflections on smooth surfaces (GGX, Smith, Fresnel, multiple importance
+  sampling; `aktis_pt::brdf`, ADR 0010).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

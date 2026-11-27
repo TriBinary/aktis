@@ -18,6 +18,9 @@
 | **Texture array** | One GPU texture with many same-sized layers; Aktis puts every block texture in one (`aktis_assets::TextureArray`). |
 | **Texture size cap** | Largest layer size of the block texture arrays ("Max texture size", default 128 px); bigger pack textures are scaled down to it (ADR 0009). |
 | **Mip / mip level** | Pre-shrunk copy of a texture (½, ¼ … size) used when it is drawn small, to avoid shimmering. |
+| **BRDF** | How a surface reflects light from one direction into another; Aktis uses GGX specular + Fresnel-weighted Lambert diffuse (`aktis_pt::brdf`, ADR 0010). |
+| **GGX** | Microfacet distribution for rough specular reflection (Trowbridge–Reitz); its alpha is LabPBR's roughness. |
+| **MIS** | Multiple importance sampling: combining two ways of finding a light (here: sampling the sun disk and sampling the BRDF) with weights, so each path counts once and sharp highlights stay low-noise. |
 | **Tangent frame** | Per-quad directions of increasing texture u (T) and v (B) plus the face normal (N); places a normal-map normal on the surface (`aktis_pt::shading`). |
 | **Shading normal** | The normal used for lighting, from the normal map; the geometric normal (the face's own) still decides ray offsets and what is above the surface. |
 | **F0** | Reflectance of a surface seen straight on; LabPBR `_s` green stores it for dielectrics (0–229) or picks a metal (230–255). |

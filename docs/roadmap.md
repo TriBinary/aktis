@@ -187,10 +187,17 @@ mismatches only warn.
       have frames along their texture axes; GPU test (Metal): a 45° tilt towards the sun
       equals the flat floor at +0.5 EV for both map axes, a tilt away gets no sunlight, a flat
       map changes nothing. Benchmark without maps unchanged (7.6 ms/spp, 5 bounces).
-- [ ] 8. **Specular BRDF** (pt): GGX + Smith + Fresnel; dielectric F0, hard-coded metals
-      (230–254), 255 = albedo as F0; lobe sampling; MIS for the sun; ADR. *Verify:* CPU BRDF
-      tests (energy ≤ 1, reciprocity); GPU furnace test; mirror metal reflects the sky colour;
-      smooth gold floor shows the sun highlight.
+- [x] 8. **Specular BRDF** (pt): `aktis_pt::brdf` (mirrored in WGSL): GGX + height-correlated
+      Smith + Fresnel (Schlick for dielectrics and albedo metals, exact conductor Fresnel for
+      the spec's metals 230–237, 238–255 = albedo as F0), Fresnel-weighted Lambert diffuse,
+      VNDF lobe sampling, power-heuristic MIS for the sun; no-maps path unchanged; ADR 0010.
+      *Verify:* CPU tests: default texel = exact Lambert, texel mapping, conductor Fresnel
+      (F0 = spec, white at grazing), reciprocity, white-furnace energy ≤ 1 for 29 materials
+      (Monte Carlo in place of a GPU furnace), pdf matches the samples, mirror direction, MIS
+      weights; GPU (Metal): a smooth albedo-metal floor mirrors the zenith sky × F0 (±1),
+      smooth gold shows the sun at disk radiance × conductor F(45°) × albedo ([205, 186, 119]
+      vs [206, 187, 120]; double counting would be ~30 levels higher). No-maps benchmark
+      unchanged (7.65 ms/spp, 5 bounces).
 - [ ] 9. **Emission maps** (pt): `_s` alpha → emission, combined with the vertex light level.
       *Verify:* GPU test: glow only where the map says.
 - [ ] 10. **PBR controls** (app): PBR on/off (no reload), debug views. *Verify:* settings tests;

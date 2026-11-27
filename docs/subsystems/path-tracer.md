@@ -69,11 +69,33 @@ pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
 | Hit | Both faces of every quad are surfaces; geometric normal n_g = `edge_a × edge_b`, flipped towards the ray; shading normal n = n_g, or from the normal map when the world has LabPBR maps (see "Normal mapping" below); colour c = texture (level 0) × tint, linear, alpha a = texture alpha. Cutout texels with a < 0.5 (and fully clear translucent texels) are skipped by the traversal itself, for camera, shadow and bounce rays alike |
 | Translucent | With probability a the hit is a diffuse surface of colour c; otherwise the ray continues straight on (no refraction), throughput × c. Pass-throughs aren't bounces; at most 16 per path. Rays that haven't bounced (camera rays, also through glass) still see the sun disk |
 | Emission | Each surface hit adds `throughput × c × light/15 × 4` (`EMISSION_RADIANCE`), light = the vertex's 0–15 level (lava 15, model elements with `light_emission`). Counted on every hit, since emissive surfaces aren't sampled as lights (M4) |
-| Sun | At every hit a shadow ray towards a uniformly sampled point of the sun disk (cone of radius `sun.angular_diameter / 2`; the exact direction for 0) → soft shadows; adds `throughput × c × E_rgb · T · max(n·l, 0) / π` (only if also n_g·l > 0: light from below the real surface never counts), `E_rgb` = sun irradiance after the atmosphere (see Sky and sun). Transmittance T: 0 at the first opaque/cutout surface, × (1 − a)·c per translucent layer (the expected value of the path choice, so shadows through glass are smooth); up to 16 layers |
-| Bounce | Cosine-weighted direction around n (Duff et al. basis); a direction below the geometric surface (n_g · d ≤ 0, possible with a tilted n) ends the path (absorbed); throughput × albedo (Lambert BRDF × cos / pdf); up to `max_bounces`; Russian roulette from the 3rd bounce (survival = max throughput channel, 0.05–0.95) |
-| Sky | A ray that hits nothing adds `throughput × sky_radiance(dir)` (Preetham). Camera rays (bounce 0) also add the sun disk's radiance inside the disk; bounce rays don't, since the shadow rays already count the sun |
+| Sun | At every hit a shadow ray towards a uniformly sampled point of the sun disk (cone of radius `sun.angular_diameter / 2`; the exact direction for 0) → soft shadows; adds `throughput × c × E_rgb · T · max(n·l, 0) / π` (only if also n_g·l > 0: light from below the real surface never counts), `E_rgb` = sun irradiance after the atmosphere (see Sky and sun). With LabPBR maps: `throughput × f(v, l)·(n·l) × E_rgb · T × w`, f = the material's BRDF (see "Materials" below), w = power-heuristic MIS weight against BRDF sampling (1 for a point sun). Transmittance T: 0 at the first opaque/cutout surface, × (1 − a)·c per translucent layer (the expected value of the path choice, so shadows through glass are smooth); up to 16 layers |
+| Bounce | Without maps: cosine-weighted direction around n (Duff et al. basis), throughput × albedo (Lambert BRDF × cos / pdf). With maps: sampled from the material's lobes, throughput × f·cos / pdf (mixture pdf). A direction below the geometric surface (n_g · d ≤ 0, possible with a tilted n) ends the path (absorbed); up to `max_bounces`; Russian roulette from the 3rd bounce (survival = max throughput channel, 0.05–0.95) |
+| Sky | A ray that hits nothing adds `throughput × sky_radiance(dir)` (Preetham). Camera rays (bounce 0) also add the sun disk's radiance inside the disk. Bounce rays: without maps they don't (the shadow rays already count the sun); with maps a bounce ray inside the disk adds it × the MIS weight of its BRDF density against the sun's (1/Ω) |
 | Offset | Secondary rays start 10⁻³ blocks off the surface along the geometric normal |
 | Output | NaNs dropped, radiance clamped to 10⁶ (the sun disk is ~4·10⁴ and must pass); added to the accumulation; mean × `2^camera.exposure` → ACES fit → sRGB → output (ADR 0008; CPU mirror `aktis_pt::color`) |
+
+### Materials (`brdf`, Working)
+
+ADR 0010. `aktis_pt::brdf` is the CPU mirror of the material code in `trace.wgsl` (keep them
+in step). Used only when the world has LabPBR maps; otherwise every surface is the M2
+Lambert surface and the M2 code path runs unchanged.
+
+| `_s` green | Material | Fresnel F | Diffuse |
+|---|---|---|---|
+| 0 (also the default for unmapped textures) | Lambert only | — | albedo / π |
+| 1–229 | Dielectric, F0 = G/255 | Schlick | albedo / π × (1 − F(n·v)) (1 − F(n·l)) |
+| 230–237 | Metal (iron, gold, aluminum, chrome, copper, lead, platinum, silver) | exact conductor Fresnel from the spec's n, k per RGB channel, × albedo | none |
+| 238–255 | Metal with F0 = albedo | Schlick(albedo) | none |
+
+| Piece | Detail |
+|---|---|
+| Roughness | GGX alpha = `(1 − smoothness)²`, at least `ALPHA_MIN` = 0.002 |
+| Specular | GGX D × height-correlated Smith visibility × F(v·h); single scattering |
+| Sampling | Specular lobe with probability Schlick-F(n·v) clamped 0.05–0.95 (dielectrics), 1 (metals), 0 (Lambert); GGX visible normals (Heitz 2018); else cosine-weighted. pdf = p·D·G1/(4 n·v) + (1 − p)·cos/π |
+| Sun MIS | Power heuristic between sun-disk samples (pdf 1/Ω, Ω = 2π(1 − cos r)) and BRDF samples that escape inside the disk |
+| Translucent | The pass-through branch is unchanged; the material applies on the "surface" branch |
+| Unused | Porosity, SSS, `_n` AO and height |
 
 ### Normal mapping (`shading`, Working)
 
@@ -143,7 +165,7 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 |---|---|
 | Traversal | Done (see Engine). No hardware RT required (ADR 0001). |
 | Integrator | Done for sun and sky (see Path view). Emissive blocks as lights (next event estimation) come with block light in M4. |
-| Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR: maps bound and shown in the debug views (M3 task 6); normal maps light the path view (task 7); roughness, F0/metals and emission maps come in tasks 8–9. |
+| Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR: debug views (task 6), normal maps (task 7), GGX specular with dielectric F0, the spec's metals and albedo metals, sun MIS (task 8, ADR 0010); emission maps come in task 9. |
 | Sky | Done: Preetham (see Sky and sun). HDR skymaps later. |
 | Accumulation | Done (ADR 0008): linear `f32` storage buffer, tonemapped in the same pass. |
 | Denoise | OIDN on final output (M4). |
@@ -178,6 +200,10 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
   (Default: accept; neighbouring faces cover shared edges.)
 - Water and glass: refraction model and caustics budget?
 - Spectral vs RGB rendering? (Default: RGB.)
+- Rough metals lose energy (single-scattering GGX), so they look slightly darker than real.
+  (Default: accept; Kulla–Conty compensation if packs look wrong.)
+- Unmapped textures (and `_s` green 0) have no specular lobe at all, not even grazing
+  Fresnel, to keep the vanilla look. (Decided M3; revisit if mixed packs look odd.)
 - Normal-mapped bounces that point into the surface are absorbed, so strongly bumped
   surfaces come out slightly darker than an energy-conserving microfacet normal-mapping model
   would give. (Default: accept; revisit if packs with deep normals look too dark.)

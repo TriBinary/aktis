@@ -1011,3 +1011,104 @@ fn normal_maps_tilt_sunlight_on_the_floor() {
         "{flat_map:?} vs {flat:?}"
     );
 }
+
+/// The grey floor pack with a specular map of one texel everywhere.
+fn grey_pack_with_specular(texel: [u8; 4]) -> Pack {
+    let pack = grey_pack();
+    pack.png(
+        "grey_s",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba(texel)),
+    );
+    pack
+}
+
+/// Mean of the displayed RGB over a (2r+1)² square around (x, y).
+fn mean_around(rgba: &[u8], width: u32, x: u32, y: u32, r: u32) -> [u8; 4] {
+    let mut sum = [0u32; 3];
+    let mut n = 0;
+    for yy in y - r..=y + r {
+        for xx in x - r..=x + r {
+            let p = pixel(rgba, width, xx, yy);
+            for i in 0..3 {
+                sum[i] += u32::from(p[i]);
+            }
+            n += 1;
+        }
+    }
+    [
+        (sum[0] / n) as u8,
+        (sum[1] / n) as u8,
+        (sum[2] / n) as u8,
+        255,
+    ]
+}
+
+#[test]
+fn smooth_albedo_metal_mirrors_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    // Smoothness 255, F0 = albedo (green 255): a mirror tinted by the grey albedo.
+    let pack = grey_pack_with_specular([255, 255, 0, 255]);
+    let base = IVec3::new(700, 64, -700);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    passes(&gpu, &mut pt, &scene, (32, 32), 16);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    // Looking straight down, the centre reflects the zenith: F = Schlick(albedo, 1) = albedo.
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let want = display(SkyModel::new(&scene).radiance(Vec3::Y) * albedo, 0.0);
+    let p = mean_around(&rgba, 32, 16, 16, 1);
+    eprintln!("mirror {p:?}, want {want:?}");
+    assert!(near3(p, want, 2), "mirror {p:?}, want {want:?}");
+}
+
+#[test]
+fn smooth_gold_reflects_the_sun_once() {
+    let Some(gpu) = gpu() else { return };
+    // Gold (green 231), smoothness 255: the sun's reflection must have exactly the disk's
+    // radiance × gold's Fresnel × the albedo tint. Counting both light strategies without
+    // MIS would double it; dropping one would lose it.
+    let pack = grey_pack_with_specular([255, 231, 0, 255]);
+    let base = IVec3::new(-900, 64, 40);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 128;
+    let mut scene = Scene::default();
+    scene.sun.altitude = 45.0;
+    scene.sun.azimuth = 90.0; // east, +x
+    scene.sun.angular_diameter = 10.0;
+    scene.sky.intensity = 0.0;
+    // Looking east, 45° down at the floor: the mirror direction is the sun.
+    scene.camera.position = base.as_vec3() + Vec3::new(-3.0, 4.0, 0.5);
+    scene.camera.yaw = -90.0;
+    scene.camera.pitch = 45.0;
+    scene.camera.fov_y = 30.0;
+    let sky = SkyModel::new(&scene);
+    let (n, k) = aktis_assets::Metal::Gold.n_k();
+    let f = aktis_pt::brdf::fresnel_conductor(
+        Vec3::from(n),
+        Vec3::from(k),
+        std::f32::consts::FRAC_1_SQRT_2,
+    );
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let expected = sky.sun_disk_radiance() * f * albedo;
+    // Exposure that puts the brightest channel at 0.5 before the tonemap (mid-range).
+    scene.camera.exposure = (0.5 / expected.max_element()).log2();
+    let want = display(expected, scene.camera.exposure);
+    passes(&gpu, &mut pt, &scene, (32, 32), 128);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let p = mean_around(&rgba, 32, 16, 16, 1);
+    eprintln!("gold highlight {p:?}, want {want:?}");
+    assert!(near3(p, want, 4), "highlight {p:?}, want {want:?}");
+    assert!(p[0] > p[2], "gold is warm: {p:?}");
+    // Far from the reflection, a smooth metal under a black sky stays dark.
+    let edge = pixel(&rgba, 32, 1, 30);
+    assert!(edge[0] < 20, "away from the highlight: {edge:?}");
+}
