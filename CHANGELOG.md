@@ -90,6 +90,10 @@ uses [Semantic Versioning](https://semver.org/).
   `aktis --pack <path>` (repeatable, later packs win). Packs that can't be opened are left
   out; packs made for another game version are used with a warning (pack formats from
   `pack.mcmeta` vs. the jar's `version.json`). The "Loaded" box lists the packs and warnings.
+- Resource Packs section in the project panel: enable packs from the instance's
+  `resourcepacks/` or add any zip/folder, order them (top wins), see each pack's description
+  and a warning for missing or other-version packs, and Apply them to the world on screen
+  (keeps the camera). Choices are saved per instance.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

@@ -45,6 +45,12 @@ impl PackMeta {
             _ => Compatibility::Unknown,
         }
     }
+
+    /// Reads the `pack.mcmeta` of the pack (zip or folder) at `path` without building a stack.
+    /// `Ok(None)` if the pack has no readable `pack.mcmeta`; an error if it can't be opened.
+    pub fn read(path: &Path) -> Result<Option<Self>, AssetError> {
+        Ok(OpenSource::open(AssetSource::ResourcePack(path.to_path_buf()))?.meta)
+    }
 }
 
 /// Something worth telling the user about a resource pack while opening a stack.
@@ -706,6 +712,24 @@ mod tests {
             "old: made for an older game version (pack format 34, game 97.1)"
         );
         assert_eq!(kinds[2], (&packs[3], &PackWarningKind::NoMeta));
+    }
+
+    #[test]
+    fn read_meta_without_a_stack() {
+        let t = TempDir::new("readmeta");
+        let pack = t.zip(
+            "p.zip",
+            &[(
+                "pack.mcmeta",
+                br#"{"pack":{"description":"Hi","pack_format":34}}"#,
+            )],
+        );
+        let meta = PackMeta::read(&pack).unwrap().unwrap();
+        assert_eq!(meta.description, "Hi");
+        assert_eq!(meta.formats.unwrap().to_string(), "34");
+        t.file("bare/assets/x.txt", b"x");
+        assert_eq!(PackMeta::read(&t.0.join("bare")).unwrap(), None);
+        assert!(PackMeta::read(&t.0.join("missing.zip")).is_err());
     }
 
     #[test]

@@ -8,7 +8,8 @@ settings panel, rendering and export.
 ## Status
 
 **In progress.** Project panel picks an instance and a world, sets the selection and loads it
-in the background into a fly-through preview viewport; choices persist between runs. The
+in the background into a fly-through preview viewport, with resource packs stacked per
+instance; choices persist between runs. The
 command line can load a world directly. The viewport can show the progressive path tracer
 (preview while moving) with its controls, and "Save PNG…" saves the current image.
 
@@ -16,7 +17,7 @@ command line can load a world directly. The viewport can show the progressive pa
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
   in the central panel.
-- **Layout:** left = project (instance, world, selection; asset stack Planned); centre =
+- **Layout:** left = project (instance, world, resource packs, selection); centre =
   viewport (overlay: frame rate, engine, samples); right = engine, path-tracer controls with
   progress, Save PNG, camera, sun. A render queue (bottom panel) is `Planned`.
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
@@ -32,6 +33,7 @@ command line can load a world directly. The viewport can show the progressive pa
 | `cli.rs` | Hand-parsed command line (no extra dependency) |
 | `loader.rs` | `LoadTask`: opens the world, reads the selection, builds `MeshAssets` and meshes on a worker thread; progress over a channel; dropping it cancels |
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, Load/Cancel; `ProjectSettings` (saved) |
+| `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
 | `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
@@ -66,15 +68,33 @@ reopens the last world loaded from the panel.
 | Centre | Spawn (default) or custom block X/Z; "Use camera position" copies the camera's column |
 | Radius | 0–128 chunks (default 8); shows the chunk count and warns above 32 |
 | Y | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
-| Load / Cancel | Starts a background load; Cancel stops it at the next stage (a chunk read finishes first) |
+| Resource packs | See "Resource packs" below |
+| Load / Cancel | Starts a background load with the instance's enabled packs; Cancel stops it at the next stage (a chunk read finishes first) |
 
 Loading progress shows in the viewport. When it finishes the world replaces the previous one,
 the camera moves to an overview of the centre, and the "Loaded" box lists quads, draws, GPU
 memory, the path tracer's GPU memory ("unavailable" if its upload failed; the preview still
 works and an error explains why), the number of resource packs ("vanilla" for none) and load
 time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
-version) in the warning colour. Loads from the panel use no packs yet (Resource Packs panel:
-M3 task 2). The worker also builds the path tracer's quad
+version) in the warning colour.
+
+### Resource packs
+
+A collapsible section of the project panel, shown once an instance is chosen. Choices are
+saved per instance (`project.packs`, keyed by game folder).
+
+| Control | Does |
+|---|---|
+| Enabled (top wins) | Enabled packs, highest priority first, like the game's pack screen. ⏶/⏷ move a pack, − disables it. "None: vanilla textures" when empty |
+| Available | The instance's `resourcepacks/` (zips and folders with `pack.mcmeta`) plus added packs, sorted by name; + enables a pack on top; ✕ forgets an added pack |
+| Add pack… | Zip file… or Folder… (native dialog); the pack is remembered for this instance and enabled on top |
+| Rescan | Re-reads `resourcepacks/` and every pack's `pack.mcmeta` |
+| Apply | Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled list differs from the one it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and keeps the camera. Currently a full reload; task 3 makes it skip the chunk read |
+
+Each pack shows its file or folder name; hover for its description, path and any format note.
+A ⚠ in the warning colour marks a pack that is missing, can't be opened (it will be left out)
+or was made for another game version (pack formats: `subsystems/assets.md`). Without a world
+of this instance on screen the section says "Packs are used on the next Load." The worker also builds the path tracer's quad
 grid after meshing ("Preparing the path tracer…"); both engines are uploaded on load.
 
 ### Saved state
@@ -88,6 +108,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `project.instance` / `world` | Chosen game folder and save folder |
 | `project.selection` | Centre, radius, min/max Y |
 | `project.reopen` | A world from the panel was shown at exit |
+| `project.packs` | Per game folder: `enabled` (highest priority first) and `added` packs |
 | `scene` | Camera, sun, sky, fog |
 | `speed` | Fly speed |
 | `engine` | Selected engine (`Preview` or `PathTracer`) |

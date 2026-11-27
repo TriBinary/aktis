@@ -147,8 +147,12 @@ mismatches only warn.
       *Verify:* unit tests: format parsing (all `pack.mcmeta` and `version.json` forms),
       generated zip/folder packs override a texture, model and blockstate in order, warnings
       for missing/old/meta-less packs; real 26.3 jar reports format 97.1.
-- [ ] 2. **Resource Packs UI** (app): Available/Enabled lists, enable/disable, move up/down,
-      "Add pack…", Apply; saved per instance. *Verify:* settings round-trip tests; by hand.
+- [x] 2. **Resource Packs UI** (app): Enabled/Available lists, enable/disable, move up/down,
+      "Add pack…" (zip or folder), Rescan, Apply (a full reload for now, keeping the camera);
+      saved per instance; `PackMeta::read`. *Verify:* unit tests for the pack list (order,
+      moves, available merge, added packs, saved form, missing packs) and the load request's
+      pack order; the app starts and reopens its world; the panel itself still needs a look
+      by hand (computer use can't drive an unbundled binary).
 - [ ] 3. **Fast re-apply** (app, render): Apply rebuilds assets, meshes and the quad grid from
       the block grid already in memory. *Verify:* unit test: same mesh as a full load; timing
       printed.

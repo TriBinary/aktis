@@ -64,6 +64,7 @@ first, then packs from lowest to highest priority.
 | `contains(path)` | Whether any source has `path` |
 | `list(prefix)` | All files under a folder, merged over sources, sorted, deduplicated |
 | `namespaces()` | Namespaces under `assets/` |
+| `PackMeta::read(path)` | `pack.mcmeta` of one pack without a stack (`Ok(None)` if it has none; error if it can't be opened) |
 | `pack_meta(source)` | `PackMeta` of a pack: description (text components flattened) and declared `formats` |
 | `game_pack_format()` | The jar's resource-pack format from its `version.json` |
 | `AssetStack::open(jar, packs)` | New stack: the jar, then `packs` **lowest priority first** (the last wins); returns `PackWarning`s (see below) |

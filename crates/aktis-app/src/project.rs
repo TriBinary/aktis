@@ -1,6 +1,7 @@
 //! Project panel: pick a Minecraft instance and a world, set the selection, and load it.
 //! Choices are saved with eframe's storage (see `docs/subsystems/app.md` → "Project panel").
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use aktis_assets::install::{self, GameInstance, LauncherKind, SaveEntry};
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{DEFAULT_RADIUS, LARGE_RADIUS};
 use crate::loader::LoadRequest;
+use crate::packs::{self, PackChoice, PacksCache};
 
 /// Lowest block of 1.18+ overworlds.
 pub const WORLD_MIN_Y: i32 = -64;
@@ -79,6 +81,8 @@ pub struct ProjectSettings {
     pub selection: SelectionSettings,
     /// Whether a world from the panel was shown when the app closed (reload it on start).
     pub reopen: bool,
+    /// Resource packs per instance, keyed by game folder.
+    pub packs: BTreeMap<PathBuf, PackChoice>,
 }
 
 impl ProjectSettings {
@@ -95,8 +99,11 @@ impl ProjectSettings {
         let sel = self.selection.normalized();
         Some(LoadRequest {
             jar: instance.client_jar.clone(),
-            // The Resource Packs panel fills this in (M3 task 2).
-            packs: Vec::new(),
+            packs: self
+                .packs
+                .get(&instance.game_dir)
+                .map(PackChoice::stack_order)
+                .unwrap_or_default(),
             world: world.clone(),
             radius: sel.radius,
             center: sel.center,
@@ -111,6 +118,8 @@ impl ProjectSettings {
 pub enum PanelAction {
     /// Load this selection.
     Load(LoadRequest),
+    /// Reload the shown world with other packs (keep the camera).
+    Apply(LoadRequest),
     /// Stop the running load.
     Cancel,
 }
@@ -132,6 +141,7 @@ pub struct ProjectPanel {
     saves: Vec<SaveEntry>,
     world_summary: Option<Result<WorldSummary, String>>,
     message: Option<String>,
+    packs: PacksCache,
 }
 
 impl ProjectPanel {
@@ -143,6 +153,7 @@ impl ProjectPanel {
             saves: Vec::new(),
             world_summary: None,
             message: None,
+            packs: PacksCache::default(),
         };
         panel.rescan();
         panel
@@ -166,6 +177,7 @@ impl ProjectPanel {
         all.dedup_by(|a, b| a.game_dir == b.game_dir);
         log::info!("found {} Minecraft instances", all.len());
         self.instances = all;
+        self.packs.clear();
         self.refresh_saves();
     }
 
@@ -213,12 +225,14 @@ impl ProjectPanel {
     }
 
     /// Draws the panel. `loading` is true while a load runs; `camera` is the current camera
-    /// position (for "Use camera position").
+    /// position (for "Use camera position"); `shown` is the request of the world on screen
+    /// (Apply reloads it with the chosen packs when it is this instance's jar and world).
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
         loading: bool,
         camera: glam::Vec3,
+        shown: Option<&LoadRequest>,
     ) -> Option<PanelAction> {
         let mut action = None;
 
@@ -322,6 +336,30 @@ impl ProjectPanel {
         };
 
         ui.add_space(6.0);
+        if let Some(instance) = self.chosen_instance().cloned() {
+            let shown = shown.filter(|r| {
+                r.jar == instance.client_jar && Some(&r.world) == self.settings.world.as_ref()
+            });
+            egui::CollapsingHeader::new("Resource packs")
+                .default_open(true)
+                .show(ui, |ui| {
+                    let choice = self
+                        .settings
+                        .packs
+                        .entry(instance.game_dir.clone())
+                        .or_default();
+                    let applied = shown.map(|r| r.packs.as_slice());
+                    if packs::ui(ui, &instance, choice, &mut self.packs, applied, !loading)
+                        && let Some(r) = shown
+                    {
+                        action = Some(PanelAction::Apply(LoadRequest {
+                            packs: choice.stack_order(),
+                            ..r.clone()
+                        }));
+                    }
+                });
+            ui.add_space(6.0);
+        }
         ui.label("Selection");
         let sel = &mut self.settings.selection;
         let mut custom = sel.center.is_some();
@@ -461,6 +499,17 @@ mod tests {
         let r = s.request(&instances).unwrap();
         assert_eq!((r.jar, r.world), (jar, save));
         assert_eq!((r.min_y, r.max_y, r.radius), (0, 100, DEFAULT_RADIUS));
+        assert!(r.packs.is_empty());
+        // Packs come from this instance's choice, lowest priority first.
+        let mut choice = PackChoice::default();
+        choice.enable(Path::new("/p/low.zip"));
+        choice.enable(Path::new("/p/high"));
+        s.packs.insert(game.clone(), choice);
+        s.packs.insert(tmp.join("other"), PackChoice::default());
+        assert_eq!(
+            s.request(&instances).unwrap().packs,
+            [PathBuf::from("/p/low.zip"), PathBuf::from("/p/high")]
+        );
         // Unknown instance.
         s.instance = Some(tmp.join("elsewhere"));
         assert_eq!(s.request(&instances), None);

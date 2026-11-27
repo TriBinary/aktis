@@ -60,12 +60,14 @@ struct WorldInfo {
     load_seconds: f32,
     /// Loaded from the project panel (not the command line), so it is reopened next run.
     from_panel: bool,
+    /// What was loaded (the packs panel compares and reuses it for Apply).
+    request: LoadRequest,
 }
 
 /// A load in progress and what to do when it finishes.
 struct PendingLoad {
     task: LoadTask,
-    radius: i32,
+    request: LoadRequest,
     from_panel: bool,
     /// Camera to restore instead of the default placement (reopening the last session).
     camera: Option<Camera>,
@@ -217,12 +219,11 @@ impl AktisApp {
             request.max_y
         );
         let ctx = self.egui_ctx.clone();
-        let radius = request.radius;
         self.error = None;
         // Replacing a running load drops (cancels) it.
         self.load = Some(PendingLoad {
-            task: LoadTask::spawn(request, move || ctx.request_repaint()),
-            radius,
+            task: LoadTask::spawn(request.clone(), move || ctx.request_repaint()),
+            request,
             from_panel,
             camera,
         });
@@ -279,7 +280,7 @@ impl AktisApp {
         }
         self.world = Some(WorldInfo {
             name: w.name,
-            radius: pending.radius,
+            radius: pending.request.radius,
             quads: stats.quads,
             draws: stats.draws,
             gpu_mib: stats.gpu_bytes as f64 / 1048576.0,
@@ -288,6 +289,7 @@ impl AktisApp {
             pack_warnings: w.pack_warnings,
             load_seconds: w.seconds,
             from_panel: pending.from_panel,
+            request: pending.request.clone(),
         });
         self.world_version += 1;
         self.error = pt_mib.is_none().then(|| {
@@ -337,8 +339,17 @@ impl AktisApp {
     fn project_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Project");
         let loading = self.load.is_some();
-        match self.project.ui(ui, loading, self.scene.camera.position) {
+        let shown = self.world.as_ref().map(|w| w.request.clone());
+        match self
+            .project
+            .ui(ui, loading, self.scene.camera.position, shown.as_ref())
+        {
             Some(PanelAction::Load(request)) => self.start_load(request, true, None),
+            Some(PanelAction::Apply(request)) => {
+                let from_panel = self.world.as_ref().is_none_or(|w| w.from_panel);
+                let camera = Some(self.scene.camera.clone());
+                self.start_load(request, from_panel, camera);
+            }
             Some(PanelAction::Cancel) => {
                 self.load = None;
                 log::info!("load cancelled");

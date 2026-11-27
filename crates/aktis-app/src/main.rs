@@ -4,6 +4,7 @@ mod app;
 mod cli;
 mod fly;
 mod loader;
+mod packs;
 mod project;
 mod pt_panel;
 mod viewport;
