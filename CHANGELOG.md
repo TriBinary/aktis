@@ -93,7 +93,8 @@ uses [Semantic Versioning](https://semver.org/).
 - Resource Packs section in the project panel: enable packs from the instance's
   `resourcepacks/` or add any zip/folder, order them (top wins), see each pack's description
   and a warning for missing or other-version packs, and Apply them to the world on screen
-  (keeps the camera). Choices are saved per instance.
+  (keeps the camera and reuses the loaded blocks instead of reading chunks again). Choices
+  are saved per instance.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

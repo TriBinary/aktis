@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{Args, LARGE_RADIUS};
 use crate::fly::{FlyCamera, MoveKeys};
-use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld};
+use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings};
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
 use crate::viewport::{Engines, Source, Viewport, pixel_size};
@@ -62,6 +62,10 @@ struct WorldInfo {
     from_panel: bool,
     /// What was loaded (the packs panel compares and reuses it for Apply).
     request: LoadRequest,
+    /// The world's blocks, kept so Apply skips reading chunks.
+    blocks: Reuse,
+    /// This load reused the previous load's blocks.
+    reused: bool,
 }
 
 /// A load in progress and what to do when it finishes.
@@ -197,12 +201,12 @@ impl AktisApp {
                 min_y: sel.min_y,
                 max_y: sel.max_y,
             };
-            app.start_load(request, false, None);
+            app.start_load(request, false, None, None);
         } else if app.project.settings.reopen {
             match app.project.settings.request(app.project.instances()) {
                 Some(request) => {
                     let camera = Some(app.scene.camera.clone());
-                    app.start_load(request, true, camera);
+                    app.start_load(request, true, camera, None);
                 }
                 None => log::info!("last world is no longer available; not reopening it"),
             }
@@ -210,19 +214,33 @@ impl AktisApp {
         Ok(app)
     }
 
-    fn start_load(&mut self, request: LoadRequest, from_panel: bool, camera: Option<Camera>) {
+    /// Starts a background load. `camera` is kept instead of the default placement; `reuse`
+    /// skips reading chunks (only for a request with the same blocks).
+    fn start_load(
+        &mut self,
+        request: LoadRequest,
+        from_panel: bool,
+        camera: Option<Camera>,
+        reuse: Option<Reuse>,
+    ) {
         log::info!(
-            "loading {} (radius {}, y {}..{})",
+            "loading {} (radius {}, y {}..{}, {} packs{})",
             request.world.display(),
             request.radius,
             request.min_y,
-            request.max_y
+            request.max_y,
+            request.packs.len(),
+            if reuse.is_some() {
+                ", reusing blocks"
+            } else {
+                ""
+            }
         );
         let ctx = self.egui_ctx.clone();
         self.error = None;
         // Replacing a running load drops (cancels) it.
         self.load = Some(PendingLoad {
-            task: LoadTask::spawn(request.clone(), move || ctx.request_repaint()),
+            task: LoadTask::spawn(request.clone(), reuse, move || ctx.request_repaint()),
             request,
             from_panel,
             camera,
@@ -279,6 +297,12 @@ impl AktisApp {
             self.scene.camera = overview_camera(w.center.as_vec3(), &self.scene.camera);
         }
         self.world = Some(WorldInfo {
+            blocks: Reuse {
+                name: w.name.clone(),
+                center: w.center,
+                grid: w.grid,
+            },
+            reused: w.reused,
             name: w.name,
             radius: pending.request.radius,
             quads: stats.quads,
@@ -344,11 +368,16 @@ impl AktisApp {
             .project
             .ui(ui, loading, self.scene.camera.position, shown.as_ref())
         {
-            Some(PanelAction::Load(request)) => self.start_load(request, true, None),
+            Some(PanelAction::Load(request)) => self.start_load(request, true, None, None),
             Some(PanelAction::Apply(request)) => {
                 let from_panel = self.world.as_ref().is_none_or(|w| w.from_panel);
+                let reuse = self
+                    .world
+                    .as_ref()
+                    .filter(|w| w.request.same_blocks(&request))
+                    .map(|w| w.blocks.clone());
                 let camera = Some(self.scene.camera.clone());
-                self.start_load(request, from_panel, camera);
+                self.start_load(request, from_panel, camera, reuse);
             }
             Some(PanelAction::Cancel) => {
                 self.load = None;
@@ -389,7 +418,11 @@ impl AktisApp {
                 });
                 ui.end_row();
                 ui.label("Load time");
-                ui.label(format!("{:.1} s", w.load_seconds));
+                ui.label(if w.reused {
+                    format!("{:.1} s (blocks reused)", w.load_seconds)
+                } else {
+                    format!("{:.1} s", w.load_seconds)
+                });
                 ui.end_row();
             });
             for warning in &w.pack_warnings {

@@ -153,9 +153,13 @@ mismatches only warn.
       moves, available merge, added packs, saved form, missing packs) and the load request's
       pack order; the app starts and reopens its world; the panel itself still needs a look
       by hand (computer use can't drive an unbundled binary).
-- [ ] 3. **Fast re-apply** (app, render): Apply rebuilds assets, meshes and the quad grid from
-      the block grid already in memory. *Verify:* unit test: same mesh as a full load; timing
-      printed.
+- [x] 3. **Fast re-apply** (app): Apply rebuilds assets, meshes and the quad grid from the
+      block grid kept with the world on screen (`loader::Reuse`); the log prints per-stage
+      times. *Verify:* unit tests: rebuilding reused blocks with a pack equals meshing them
+      from scratch, switching back gives the first mesh, the save isn't opened; opt-in
+      `real_world_reuse_timing`: on the 26.3 test world a full load takes 0.15 s at radius 8
+      (1.38 M quads) and 0.51 s at radius 16 (4.35 M), a rebuild 0.11 s and 0.38 s (warm disk
+      cache), with identical meshes.
 - [ ] 4. **High-res textures** (assets): layer-size cap setting, larger textures box-downscaled;
       memory estimate shown; ADR. *Verify:* tests: a 512 px texture with a 128 cap → 128 px
       layer; mips still correct.

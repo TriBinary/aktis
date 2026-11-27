@@ -31,7 +31,7 @@ command line can load a world directly. The viewport can show the progressive pa
 |---|---|
 | `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `cli.rs` | Hand-parsed command line (no extra dependency) |
-| `loader.rs` | `LoadTask`: opens the world, reads the selection, builds `MeshAssets` and meshes on a worker thread; progress over a channel; dropping it cancels |
+| `loader.rs` | `LoadTask`: opens the world, reads the selection, builds `MeshAssets` and meshes on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels |
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, Load/Cancel; `ProjectSettings` (saved) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
 | `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state |
@@ -89,12 +89,21 @@ saved per instance (`project.packs`, keyed by game folder).
 | Available | The instance's `resourcepacks/` (zips and folders with `pack.mcmeta`) plus added packs, sorted by name; + enables a pack on top; ✕ forgets an added pack |
 | Add pack… | Zip file… or Folder… (native dialog); the pack is remembered for this instance and enabled on top |
 | Rescan | Re-reads `resourcepacks/` and every pack's `pack.mcmeta` |
-| Apply | Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled list differs from the one it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and keeps the camera. Currently a full reload; task 3 makes it skip the chunk read |
+| Apply | Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled list differs from the one it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and keeps the camera, without reading chunks again (see below) |
 
 Each pack shows its file or folder name; hover for its description, path and any format note.
 A ⚠ in the warning colour marks a pack that is missing, can't be opened (it will be left out)
 or was made for another game version (pack formats: `subsystems/assets.md`). Without a world
-of this instance on screen the section says "Packs are used on the next Load." The worker also builds the path tracer's quad
+of this instance on screen the section says "Packs are used on the next Load."
+
+**Apply reuses the blocks.** The world on screen keeps its block grid (`Reuse`: name, centre,
+`Arc<BlockGrid>`; at most 8 KiB per stored section, ~20 MiB for radius 8). When the Apply
+request reads the same blocks as the shown world (`LoadRequest::same_blocks`: world, radius,
+centre, Y range; jar and packs may differ), the worker skips opening the save and only builds
+assets, meshes and the quad grid. The "Loaded" box then shows the load time with "(blocks
+reused)". Measured on the 26.3 test world (warm disk cache): radius 8 full load 0.15 s,
+rebuild 0.11 s; radius 16 0.51 s and 0.38 s. Chunk reading is the smaller part on a fast SSD,
+so the gain grows with slow disks, cold caches and big radii. The worker also builds the path tracer's quad
 grid after meshing ("Preparing the path tracer…"); both engines are uploaded on load.
 
 ### Saved state
