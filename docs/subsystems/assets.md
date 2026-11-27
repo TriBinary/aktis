@@ -9,7 +9,8 @@ installation and resource packs.
 
 **In progress.** Implemented: install discovery (`install` module), `ResourceLocation`
 (parsing, asset paths) and `AssetStack` (reading files from the client jar and resource packs,
-top of stack first). Everything from blockstates on is `Planned`.
+top of stack first) and blockstate parsing/model selection (`BlockStateDef`). Everything from
+block models on is `Planned`.
 
 ## Design
 
@@ -19,7 +20,7 @@ top of stack first). Everything from blockstates on is `Planned`.
 | Client jar reader | Working | Read straight from the jar zip; never extracted. |
 | Resource pack reader | Working | Zip or folder; `pack.mcmeta` description is read (format checks `Planned`). |
 | Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
-| Blockstates | Planned | `variants` and `multipart`; weighted random variants (seeded by position). |
+| Blockstates | Working | See "Blockstates" below. |
 | Block models | Planned | Parent inheritance, texture variables (`#side`), elements, rotations, `uvlock`, tint indices. |
 | Texture atlas | Planned | Pack textures into GPU arrays; handle `.mcmeta` animations (first frame for stills). |
 | LabPBR | Planned | `_n` (normal, AO, height) and `_s` (smoothness, F0/metal, porosity/SSS, emission). |
@@ -72,6 +73,28 @@ first, then packs from lowest to highest priority.
 - A missing or invalid `pack.mcmeta` is logged, not an error. A file that isn't a valid zip
   is an error (`Zip`).
 
+### Blockstates
+
+`BlockStateDef::load(stack, block)` reads `assets/<ns>/blockstates/<block>.json`;
+`def.models(props, pos)` returns the `ModelRef`s to draw (model, `x`/`y` rotation, `uvlock`,
+`weight`).
+
+| Form | Selection |
+|---|---|
+| `variants` | Keys are property subsets (`facing=north,half=top`; `""` and legacy `normal` match all). The **first matching key in file order** wins; no match → no models. |
+| `multipart` | Every case whose `when` holds adds one model. Conditions: `{"prop": "a\|b", …}` (all must hold), `{"OR": […]}`, `{"AND": […]}`, `"!a\|b"` negation. Bool/number values are compared as text. A missing property matches no value. |
+
+- **Weighted lists** pick one model with `position_seed(pos)` (splitmix64 over the packed
+  coordinates; multipart mixes in the case index). It is deterministic across runs and
+  platforms but **does not reproduce the game's pick** for a position: we don't port vanilla
+  code (CLAUDE.md rule 5).
+- `is_position_dependent()` is false when every list has one model, so callers can cache
+  results per block state.
+- **Validation:** rotations must be 0/90/180/270, weights ≥ 1, lists non-empty, and exactly
+  one of `variants`/`multipart` present; otherwise `InvalidAsset`. Malformed JSON is `Json`.
+- Survey of the 26.3 jar (1 288 files): 1 184 `variants`, 104 `multipart`, 38 with weighted
+  lists; only `x`, `y`, `uvlock`, `weight` occur, and conditions use `OR`/`AND`/`a|b` (no `!`).
+
 ## Open questions
 
 - Which Minecraft versions to support first? **Decided for M1:** 26.3 only; older versions
@@ -80,6 +103,9 @@ first, then packs from lowest to highest priority.
   only reachable via `scan_dir` if they use one of the two layouts above.
 - `scan_dir` on a single Prism instance assumes the default `InstanceDir` (data folder =
   grandparent of the instance) to find the client jar.
+- Weighted variants (grass, stone, sand…) pick different models than in-game at the same
+  position. Is matching the game worth deriving its position hash? (Default: no; revisit if
+  side-by-side comparisons matter.)
 - Per-zip lock serialises parallel reads from one jar. Fine for M1; if loading becomes
   lock-bound, give each worker its own `ZipArchive` handle. (Default: revisit when Task 5/7
   profiling shows it.)

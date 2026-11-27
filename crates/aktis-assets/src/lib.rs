@@ -4,13 +4,18 @@
 //! - Find Minecraft installations (vanilla launcher, Prism Launcher) and their saves/packs.
 //! - Read vanilla assets from the user's own Minecraft client jar (never bundled).
 //! - Stack resource packs on top, in priority order.
-//! - Resolve blockstates → block models → baked quads with texture references.
+//! - Resolve blockstates (done) → block models → baked quads with texture references.
 //! - Load PBR maps following the LabPBR convention (`_n` normal, `_s` specular).
 
+mod blockstate;
 pub mod install;
 mod location;
 mod source;
 
+pub use blockstate::{
+    BlockStateDef, Condition, ModelRef, MultipartCase, PropTest, Properties, WeightedModels,
+    position_seed,
+};
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use location::{ResourceLocation, ResourceLocationError};
 pub use source::{AssetSource, AssetStack, PackMeta};
@@ -33,6 +38,14 @@ pub enum AssetError {
     /// The folder is not a recognised Minecraft installation.
     #[error("not a Minecraft installation: {0}")]
     NotAnInstall(std::path::PathBuf),
+    /// An asset parsed as JSON but breaks the format's rules.
+    #[error("invalid asset {name}: {reason}")]
+    InvalidAsset {
+        /// Asset name or path.
+        name: String,
+        /// What is wrong.
+        reason: String,
+    },
     /// A JSON file could not be parsed.
     #[error("invalid JSON in {0}: {1}")]
     Json(std::path::PathBuf, #[source] serde_json::Error),

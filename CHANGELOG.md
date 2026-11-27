@@ -16,6 +16,8 @@ uses [Semantic Versioning](https://semver.org/).
   their version, client jar, saves and resource packs (`aktis_assets::install`).
 - Reading asset files from the client jar and resource packs (zip or folder), highest-priority
   source first, with listing and `pack.mcmeta` descriptions (`AssetStack::read`, `list`).
+- Blockstate parsing (`variants` and `multipart`, including `OR`/`AND`/negated conditions) and
+  model selection with deterministic per-position weighted picks (`BlockStateDef`).
 - egui application shell (`aktis`).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
