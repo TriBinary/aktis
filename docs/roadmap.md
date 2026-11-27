@@ -99,7 +99,7 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
 - [x] 5. **Sky** (pt, scene): Preetham sky, sun disk with angular size, sun colour by
       altitude; scene fields. *Verify:* CPU tests of the sky function (zenith/horizon, sun
       below horizon → dark); TOML round trip, old files still load.
-- [ ] 6. **Materials** (pt): cutout alpha on every ray, tinted pass-through for translucent
+- [x] 6. **Materials** (pt): cutout alpha on every ray, tinted pass-through for translucent
       blocks, emissive blocks glow when hit. *Verify:* GPU tests: sunlight through glass is
       tinted; cutout holes let light through.
 - [ ] 7. **PNG export** (render, app): `export::write_png`, tonemapped readback, "Save PNG…",

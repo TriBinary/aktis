@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use aktis_assets::{AssetSource, AssetStack};
 use aktis_pt::accel::QuadGrid;
-use aktis_pt::color::{display, srgb_to_linear};
+use aktis_pt::color::{EMISSION_RADIANCE, display, srgb_to_linear};
 use aktis_pt::sky::SkyModel;
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_world};
@@ -551,5 +551,229 @@ fn camera_sees_the_sun_disk_but_bounces_do_not_double_count_it() {
     assert!(
         near3(p, want, 3),
         "floor under a big sun {p:?}, want {want:?}"
+    );
+}
+
+// ---- Materials ----
+
+/// Grey `stone`, translucent blue `glass` (alpha 128), a zero-thickness horizontal `sheet`
+/// at half height with only a downward face and a 4×4-texel checkerboard of holes, and a grey
+/// `glow` cube whose element emits light level 15.
+fn materials_pack() -> Pack {
+    let pack = grey_pack();
+    pack.block(
+        "glass",
+        r#"{"all": "block/blue"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.block(
+        "sheet",
+        r#"{"all": "block/holes"}"#,
+        r##"[{"from": [0,8,0], "to": [16,8,16], "faces": {"down": {"texture": "#all"}}}]"##,
+    );
+    pack.block(
+        "glow",
+        r#"{"all": "block/grey"}"#,
+        &format!(
+            r#"[{{"from": [0,0,0], "to": [16,16,16], "light_emission": 15, "faces": {CUBE_FACES}}}]"#
+        ),
+    );
+    pack.png(
+        "blue",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 255, 128])),
+    );
+    pack.png(
+        "holes",
+        &image::RgbaImage::from_fn(16, 16, |x, y| {
+            if (x / 4 + y / 4) % 2 == 0 {
+                image::Rgba([0, 255, 0, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        }),
+    );
+    pack
+}
+
+/// The floor plus `name` blocks at height `y` over x, z in `-r..=r`.
+fn floor_with_roof(
+    pack: &Pack,
+    base: IVec3,
+    name: &str,
+    y: i32,
+    r: i32,
+) -> (WorldMesh, MeshAssets) {
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -r..=r {
+        for z in -r..=r {
+            blocks.push((name, IVec3::new(x, y, z)));
+        }
+    }
+    world(pack, base, &blocks)
+}
+
+/// Only sunlight, straight down, as a point light.
+fn overhead_sun_only(scene: &mut Scene) {
+    scene.sun.altitude = 90.0;
+    scene.sun.angular_diameter = 0.0;
+    scene.sky.intensity = 0.0;
+}
+
+#[test]
+fn sunlight_through_glass_is_tinted() {
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(100, 64, 100);
+    let (mesh, assets) = floor_with_roof(&pack, base, "glass", 3, 3);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 64;
+    let mut scene = Scene::default();
+    overhead_sun_only(&mut scene);
+
+    // Under the glass roof, looking down at the floor: direct sunlight only first (no
+    // bounces), then with light bouncing between the floor and the glass.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 2.5, 0.5),
+        true,
+        30.0,
+    );
+    pt.settings.max_bounces = 0;
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    let direct = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    pt.settings.max_bounces = 5;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    let under = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+
+    // Open floor beside the roof.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(6.5, 2.5, 6.5),
+        true,
+        30.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    let open = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    eprintln!("under glass: direct {direct:?}, with bounces {under:?}; open {open:?}");
+
+    // Two blue faces (top and bottom of the roof), each passing (1 − alpha) × blue.
+    let sky = SkyModel::new(&scene);
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let pass = 1.0 - 128.0 / 255.0;
+    let t = Vec3::new(0.0, 0.0, pass * pass);
+    let want = display(sky.sun_irradiance * t * albedo / std::f32::consts::PI, 0.0);
+    assert!(
+        near3(direct, want, 2),
+        "direct light under glass {direct:?}, want {want:?}"
+    );
+    // Bounces between the blue floor and the glass add more blue, never red or green.
+    assert!(
+        under[0] < 4 && under[1] < 4,
+        "red/green must be filtered out: {under:?}"
+    );
+    assert!(
+        under[2] > direct[2],
+        "bounced light {under:?} vs direct {direct:?}"
+    );
+    // The open floor is lit by white-ish sunlight, far brighter than under the glass.
+    assert!(
+        open[0] > 150 && open[1] > 150 && open[2] > under[2],
+        "open {open:?}"
+    );
+}
+
+#[test]
+fn cutout_holes_let_sunlight_through() {
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(-300, 64, 40);
+    let (mesh, assets) = floor_with_roof(&pack, base, "sheet", 3, 3);
+    assert!(mesh.sections.iter().any(|s| !s.cutout.is_empty()));
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 16;
+    let mut scene = Scene::default();
+    overhead_sun_only(&mut scene);
+    // Under the sheet (at y = 3.5), looking down: a checkerboard of sunlight on the floor.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 3.0, 0.5),
+        true,
+        90.0,
+    );
+    passes(&gpu, &mut pt, &scene, (64, 64), 16);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let px = rgba.as_chunks::<4>().0;
+    let bright = px.iter().filter(|p| p[0] > 120).count() as f64 / px.len() as f64;
+    let dark = px.iter().filter(|p| p[0] < 30).count() as f64 / px.len() as f64;
+    eprintln!(
+        "lit {:.0} %, shadowed {:.0} %",
+        bright * 100.0,
+        dark * 100.0
+    );
+    assert!(
+        bright > 0.3 && dark > 0.3,
+        "lit {bright:.2}, shadowed {dark:.2}"
+    );
+}
+
+#[test]
+fn emissive_blocks_glow_and_light_their_surroundings() {
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(0, 64, -500);
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    blocks.push(("glow", IVec3::new(0, 1, 0)));
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 64;
+    // No sun, no sky: the only light is the glowing block.
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        8.0,
+    );
+    passes(&gpu, &mut pt, &scene, (16, 16), 4);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    // The glow's top face: albedo × level 15 emission; nothing else reaches it.
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let want = display(Vec3::splat(albedo * EMISSION_RADIANCE), 0.0);
+    let p = mean_rgb(&rgba);
+    assert!(near3(p, want, 2), "glowing face {p:?}, want {want:?}");
+
+    // Floor beside it receives its light through bounces.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(1.5, 4.0, 0.5),
+        true,
+        8.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (16, 16), 64);
+    let floor = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    // Far away (7 blocks) it is much darker.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(-6.5, 4.0, -6.5),
+        true,
+        8.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (16, 16), 64);
+    let far = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    eprintln!("floor beside {floor:?}, far {far:?}");
+    assert!(floor[0] > 40, "floor beside the glow {floor:?}");
+    assert!(
+        far[0] < floor[0] / 2,
+        "far floor {far:?} vs beside {floor:?}"
     );
 }

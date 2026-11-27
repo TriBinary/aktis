@@ -10,8 +10,9 @@ Photoreal, progressive, GPU path tracing of Minecraft scenes, with PBR materials
 reference traversal; the `PathTracer` engine with GPU upload, the WGSL traversal and the
 **path-traced view** (sun disk with soft shadow rays, Preetham sky, diffuse bounces,
 accumulation and tonemapping) and the **albedo view** (matches the preview); selectable in
-the app. Materials (alpha through shadows, translucency, emission), PNG export and the full
-settings UI are `Planned` (M2 tasks 6–8).
+the app, with M2 materials: cutout holes on every ray, tinted see-through translucent
+blocks, glowing emissive surfaces. PNG export and the full settings UI are `Planned` (M2
+tasks 7–8).
 
 ## Design
 
@@ -64,8 +65,10 @@ pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
 | Step | Detail |
 |---|---|
 | Camera ray | Jittered position inside the pixel (anti-aliasing); PCG random numbers seeded by pixel index and sample index |
-| Hit | Both faces of every quad are surfaces; normal = `edge_a × edge_b`, flipped towards the ray; albedo = texture (level 0) × tint, linear. Translucent quads currently act as opaque surfaces (task 6) |
-| Sun | At every hit a shadow ray towards a uniformly sampled point of the sun disk (cone of radius `sun.angular_diameter / 2`; the exact direction for 0) → soft shadows; adds `throughput × albedo × E_rgb · max(n·l, 0) / π`, `E_rgb` = sun irradiance after the atmosphere (see Sky and sun) |
+| Hit | Both faces of every quad are surfaces; normal = `edge_a × edge_b`, flipped towards the ray; colour c = texture (level 0) × tint, linear, alpha a = texture alpha. Cutout texels with a < 0.5 (and fully clear translucent texels) are skipped by the traversal itself, for camera, shadow and bounce rays alike |
+| Translucent | With probability a the hit is a diffuse surface of colour c; otherwise the ray continues straight on (no refraction), throughput × c. Pass-throughs aren't bounces; at most 16 per path. Rays that haven't bounced (camera rays, also through glass) still see the sun disk |
+| Emission | Each surface hit adds `throughput × c × light/15 × 4` (`EMISSION_RADIANCE`), light = the vertex's 0–15 level (lava 15, model elements with `light_emission`). Counted on every hit, since emissive surfaces aren't sampled as lights (M4) |
+| Sun | At every hit a shadow ray towards a uniformly sampled point of the sun disk (cone of radius `sun.angular_diameter / 2`; the exact direction for 0) → soft shadows; adds `throughput × c × E_rgb · T · max(n·l, 0) / π`, `E_rgb` = sun irradiance after the atmosphere (see Sky and sun). Transmittance T: 0 at the first opaque/cutout surface, × (1 − a)·c per translucent layer (the expected value of the path choice, so shadows through glass are smooth); up to 16 layers |
 | Bounce | Cosine-weighted direction (Duff et al. basis); throughput × albedo (Lambert BRDF × cos / pdf); up to `max_bounces`; Russian roulette from the 3rd bounce (survival = max throughput channel, 0.05–0.95) |
 | Sky | A ray that hits nothing adds `throughput × sky_radiance(dir)` (Preetham). Camera rays (bounce 0) also add the sun disk's radiance inside the disk; bounce rays don't, since the shadow rays already count the sun |
 | Offset | Secondary rays start 10⁻³ blocks off the surface along the normal |
@@ -97,7 +100,7 @@ handmade blocks.
 |---|---|
 | Traversal | Done (see Engine). No hardware RT required (ADR 0001). |
 | Integrator | Done for sun and sky (see Path view). Emissive blocks as lights (next event estimation) come with block light in M4. |
-| Materials | Vanilla albedo + LabPBR (roughness from smoothness, F0/metals, normal maps, emission). |
+| Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR (roughness, F0/metals, normal maps, emission maps) in M3. |
 | Sky | Done: Preetham (see Sky and sun). HDR skymaps later. |
 | Accumulation | Done (ADR 0008): linear `f32` storage buffer, tonemapped in the same pass. |
 | Denoise | OIDN on final output (M4). |
@@ -105,6 +108,13 @@ handmade blocks.
 
 ## Open questions
 
+- Translucent blocks treat alpha as "fraction that scatters diffusely" and filter the rest
+  by their colour. Dark, saturated textures (vanilla water: blue tint × grey texture) make
+  underwater scenes and light under water quite dark. (Default: accept for M2; real water
+  with refraction and absorption in M4.)
+- Only quads with an emission level glow (lava, model elements with `light_emission`).
+  Glowstone, torches and other blocks whose light comes from block properties don't yet.
+  (Default: block light table and emissive light sampling in M4.)
 - Preetham's zenith luminance is brighter than measured clear skies: sky light on the ground
   is ~45 % of direct sunlight at 45° (measured: ~15–25 %), so shadows are lighter than real.
   (Default: keep the published model; lower `sky.intensity` if needed. Hosek–Wilkie later.)

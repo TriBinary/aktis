@@ -47,6 +47,7 @@
 | **Preetham sky** | Analytic clear-sky model (Preetham, Shirley, Smits 1999): sky colour from sun position and turbidity. |
 | **Turbidity** | Haze of the atmosphere (2 very clear … 10 very hazy): a whiter sky and dimmer, redder sun. |
 | **Air mass** | How much atmosphere sunlight crosses relative to an overhead sun (≈38 at the horizon). |
+| **Transmittance** | Fraction of light (per colour channel) that gets through along a ray: 0 behind an opaque block, partly coloured through glass or water. |
 | **spp** | Samples per pixel, accumulated progressively by the path tracer. |
 | **Shader pack** | OptiFine/Iris package of GLSL programs (`shaders/`) that defines a real-time pipeline. |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |

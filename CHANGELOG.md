@@ -56,6 +56,9 @@ uses [Semantic Versioning](https://semver.org/).
 - Preetham daylight sky for the path tracer: sky colour and brightness from the sun's
   position and haze, sunlight dimmed and reddened by the atmosphere, a visible sun disk and
   soft shadows from its size; fades to black after sunset.
+- Path-tracer materials: cutout textures (leaves, flowers) let light through their holes for
+  shadows and bounces; translucent blocks (glass, water) are partly see-through and tint the
+  light and shadows behind them; emissive surfaces (lava) glow and light their surroundings.
 - `camera.exposure` (EV), `sun.angular_diameter` and `sky.turbidity` in the scene format;
   Size and Haze sliders in the Sun panel.
 - Shared block texture upload (`aktis_render::textures`).

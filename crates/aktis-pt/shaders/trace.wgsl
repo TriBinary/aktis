@@ -497,16 +497,58 @@ fn sample_sun_dir() -> vec3<f32> {
     return normalize(t * (sin_t * cos(phi)) + bt * (sin_t * sin(phi)) + s * cos_t);
 }
 
-// Diffuse albedo (linear) of a hit: texture × tint.
-fn hit_albedo(q: Quad, h: Hit) -> vec3<f32> {
+// Translucent layers a ray may pass through before it gives up (glass walls, water).
+const MAX_PASS_THROUGH: u32 = 16u;
+// Radiance of an emissive surface at light level 15, times its albedo.
+const EMISSION_RADIANCE: f32 = 4.0;
+
+// Surface colour of a hit: rgb = texture (level 0) × tint, linear; a = texture alpha.
+fn hit_color(q: Quad, h: Hit) -> vec4<f32> {
     let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
-    return sample_quad(q, h.uv, 0.0).rgb * tint;
+    let tex = sample_quad(q, h.uv, 0.0);
+    return vec4<f32>(tex.rgb * tint, tex.a);
 }
 
-// One path sample: sun with a shadow ray towards a random point of its disk at every hit
-// (next event estimation; soft shadows), cosine-weighted diffuse bounces, Russian roulette,
-// Preetham sky. Camera rays that hit nothing also see the sun disk; bounce rays don't (the
-// shadow rays already count the sun). Both faces of every quad are surfaces.
+fn is_translucent(q: Quad) -> bool {
+    return (q.layer >> 16u) == PASS_TRANSLUCENT;
+}
+
+// Fraction of light (per channel) that reaches `origin` from direction `dir` unblocked: 0 at
+// the first opaque or cutout surface; each translucent layer lets (1 − alpha) × its colour
+// through (the expected value of the path rays' random choice, so shadows are smooth).
+fn transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    var t = vec3<f32>(1.0);
+    var t_min = 0.0;
+    for (var i = 0u; i < MAX_PASS_THROUGH; i++) {
+        let h = trace(origin, dir, t_min, BIG, true);
+        if !h.found {
+            return t;
+        }
+        let q = quads[h.quad];
+        if !is_translucent(q) {
+            return vec3<f32>(0.0);
+        }
+        let c = hit_color(q, h);
+        t *= (1.0 - c.a) * c.rgb;
+        if max(t.x, max(t.y, t.z)) < 1e-4 {
+            return vec3<f32>(0.0);
+        }
+        t_min = h.t + tie_epsilon(h.t);
+    }
+    return vec3<f32>(0.0);
+}
+
+// One path sample:
+// - camera ray, jittered (in main);
+// - translucent hit: with probability alpha a diffuse surface, else the ray passes straight
+//   through, filtered by the surface colour (no refraction; not a bounce);
+// - surface: emission (light level × albedo, counted on every hit since emissive blocks
+//   aren't sampled as lights yet); the sun via a shadow ray towards a random point of its
+//   disk (soft shadows, attenuated by translucent layers); then a cosine-weighted diffuse
+//   bounce with Russian roulette;
+// - miss: Preetham sky; rays that haven't bounced yet (camera, or through glass) also see the
+//   sun disk, bounce rays don't (the shadow rays already count the sun).
+// Both faces of every quad are surfaces.
 fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     var radiance = vec3<f32>(0.0);
     var throughput = vec3<f32>(1.0);
@@ -514,7 +556,9 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     var rd = dir;
     let sun = frame.sun_light.rgb;
     let has_sun = max(sun.x, max(sun.y, sun.z)) > 0.0;
-    for (var bounce = 0u; bounce <= frame.config.x; bounce++) {
+    var bounce = 0u;
+    var passes = 0u;
+    loop {
         let h = trace(ro, rd, 0.0, BIG, true);
         if !h.found {
             var sky = sky_radiance(rd);
@@ -525,18 +569,27 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
             break;
         }
         let q = quads[h.quad];
-        let albedo = hit_albedo(q, h);
+        let c = hit_color(q, h);
+        if is_translucent(q) && passes < MAX_PASS_THROUGH && rand() >= c.a {
+            throughput *= c.rgb;
+            ro = ro + rd * (h.t + RAY_OFFSET);
+            passes++;
+            continue;
+        }
+        let albedo = c.rgb;
+        let emission = f32(q.color >> 28u) / 15.0;
+        radiance += throughput * albedo * (emission * EMISSION_RADIANCE);
+
         var n = normalize(cross(quad_a(q), quad_b(q)));
         if dot(n, rd) > 0.0 {
             n = -n;
         }
         let p = ro + rd * h.t + n * RAY_OFFSET;
-
         if has_sun {
             let l = sample_sun_dir();
             let n_dot_l = dot(n, l);
-            if n_dot_l > 0.0 && !trace(p, l, 0.0, BIG, true).found {
-                radiance += throughput * albedo * sun * (n_dot_l / PI);
+            if n_dot_l > 0.0 {
+                radiance += throughput * albedo * sun * transmittance(p, l) * (n_dot_l / PI);
             }
         }
         if bounce == frame.config.x {
@@ -553,6 +606,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         }
         ro = p;
         rd = cosine_dir(n);
+        bounce++;
     }
     return radiance;
 }

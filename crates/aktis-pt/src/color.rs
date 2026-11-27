@@ -8,6 +8,9 @@ use glam::Vec3;
 /// atmosphere, on a surface facing it (green channel). With this value a white diffuse
 /// surface facing such a sun reflects radiance 1. See [`crate::sky`] for colour and altitude.
 pub const SUN_IRRADIANCE: f32 = std::f32::consts::PI;
+/// Radiance of an emissive surface at light level 15, times its albedo (level `l` gives
+/// `l / 15` of it). Mirrors `EMISSION_RADIANCE` in `trace.wgsl`.
+pub const EMISSION_RADIANCE: f32 = 4.0;
 /// Sky colour (sRGB) shared with the preview (the albedo view's background).
 pub const SKY_SRGB: [f32; 3] = [0.53, 0.72, 1.0];
 

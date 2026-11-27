@@ -31,7 +31,10 @@ preview on handmade blocks: a red cube from two angles, a coplanar overlay with 
 cutout block and translucent glass; sky before upload; path view: a grey floor and the sky
 match the expected radiance exactly through the tonemap, exposure doubles radiance, a sun
 shadow falls on the cell away from the sun and open floor matches sun + sky, reset replaces
-the accumulation; the camera sees the sun disk and bounces don't count it twice) and the
+the accumulation; the camera sees the sun disk and bounces don't count it twice; materials: direct sunlight
+under a blue glass roof is exactly (1 − alpha)² × blue and bounces add only blue, a cutout
+sheet casts a 50 % checkerboard of sunlight, an emissive block shows albedo × level 15 ×
+`EMISSION_RADIANCE` and lights the floor beside it but not far away) and the
 opt-in `preview_real.rs` and `pt_real.rs`. Floor radiance is compared as an image average,
 because 64 samples of a sky peaked around the sun are noisy per pixel. Each temporary test
 pack gets its own folder, since tests run in parallel and may use the same pack name. Shaders that run only on a GPU should also get a naga validation unit test
