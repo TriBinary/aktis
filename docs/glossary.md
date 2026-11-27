@@ -33,6 +33,9 @@
 | **Selection** | Block-coordinate box chosen for rendering. |
 | **Scene** | Camera, sun, sky and fog settings: plain, serializable, animation-ready data. |
 | **Engine** | A rendering backend implementing `RenderEngine` (Path Tracer, Shader Pack). |
+| **One-shot / progressive engine** | An engine whose `render` produces a finished frame (Preview), or adds one sample pass to an accumulation that refines over many frames (Path Tracer). |
+| **Accumulation** | A progressive engine's running sum of samples for the current scene, size and world; reset when any of them change. |
+| **Camera rig** | A camera placed relative to the mesh origin for one image size (`aktis_render::camera::CameraRig`): matrices for rasterizing and rays for tracing. |
 | **spp** | Samples per pixel, accumulated progressively by the path tracer. |
 | **Shader pack** | OptiFine/Iris package of GLSL programs (`shaders/`) that defines a real-time pipeline. |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |

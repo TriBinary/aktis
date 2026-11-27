@@ -77,7 +77,7 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
 
 - [x] 0. **M1 cleanup** (docs): fix stale CHANGELOG/crates.md entries and the accumulation
       format mismatch between the path-tracer and render-core docs.
-- [ ] 1. **Progressive-engine plumbing** (render, app): `RenderEngine::reset()` and
+- [x] 1. **Progressive-engine plumbing** (render, app): `RenderEngine::reset()` and
       `progress()`; shared camera module (view/projection from `Scene`) used by both
       engines; the viewport keeps rendering while an engine wants samples, shows the preview
       while the camera moves, resets on scene/size/world change. *Verify:* unit tests for the

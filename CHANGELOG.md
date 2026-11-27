@@ -39,6 +39,11 @@ uses [Semantic Versioning](https://semver.org/).
 - `RenderEngine::output()` and `EngineOutput`; `RenderError::DeviceLimit` / `Gpu`; RGBA8
   texture readback (`aktis_render::readback`).
 - `Camera::forward()`, `Camera::right()` and `Sun::direction()` with documented conventions.
+- Progressive engines: `RenderEngine::reset()` and `progress()` (`Progress`). The viewport
+  keeps adding sample passes while a progressive engine is selected and shows the preview
+  while the camera moves.
+- Shared camera math (`aktis_render::camera::CameraRig`): view/projection matrices and primary
+  rays from the same camera, used by every engine.
 - egui application shell (`aktis`).
 - Viewer: `aktis --jar <client.jar> --world <save> [--radius N] [--center x,z]` loads the
   area around spawn on a background thread and shows it in the preview viewport; fly camera

@@ -5,6 +5,7 @@
 //! - Define the [`RenderEngine`] trait that both engines implement.
 //! - Mesh world data on the CPU ([`mesh`]), upload it to the GPU and read rendered images back.
 
+pub mod camera;
 pub mod mesh;
 pub mod preview;
 pub mod readback;
@@ -66,7 +67,31 @@ pub struct EngineOutput {
     pub generation: u64,
 }
 
-/// A rendering backend. Aktis has two: the path tracer and the shader-pack engine.
+/// How far a progressive engine's accumulation has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    /// Samples per pixel accumulated so far.
+    pub samples: u32,
+    /// Samples per pixel at which the image counts as finished.
+    pub target: u32,
+}
+
+impl Progress {
+    /// The target has been reached; further passes aren't needed.
+    pub fn is_done(&self) -> bool {
+        self.samples >= self.target
+    }
+}
+
+/// A rendering backend: the rasterized preview, the path tracer and the shader-pack engine.
+///
+/// Two kinds exist:
+/// - **One-shot** engines ([`RenderEngine::progress`] returns `None`): each `render` call
+///   produces a finished frame.
+/// - **Progressive** engines (`progress` returns `Some`): each `render` call adds one sample
+///   pass to an accumulation for the current input. The caller calls [`RenderEngine::reset`]
+///   whenever the input (scene, resolution, world) changes, and keeps calling `render` until
+///   [`Progress::is_done`].
 pub trait RenderEngine {
     /// Human-readable engine name shown in the UI.
     fn name(&self) -> &'static str;
@@ -77,6 +102,16 @@ pub trait RenderEngine {
 
     /// The latest output image, if the engine has rendered one.
     fn output(&self) -> Option<EngineOutput> {
+        None
+    }
+
+    /// Progressive engines: discards the accumulated samples, so the next `render` starts a
+    /// new image. One-shot engines ignore it (the default).
+    fn reset(&mut self) {}
+
+    /// Progressive engines: samples accumulated and the target. `None` (the default) marks a
+    /// one-shot engine.
+    fn progress(&self) -> Option<Progress> {
         None
     }
 }

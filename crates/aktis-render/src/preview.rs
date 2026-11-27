@@ -10,9 +10,9 @@
 //! - Colour target `Rgba8UnormSrgb`, depth `Depth32Float` with reverse-Z (clear 0, `GreaterEqual`).
 
 use aktis_assets::TextureArray;
-use glam::Vec3;
 use wgpu::util::DeviceExt;
 
+use crate::camera::CameraRig;
 use crate::mesh::{MeshData, Vertex, WorldMesh, quad_indices};
 use crate::{EngineOutput, FrameInput, GpuContext, RenderEngine, RenderError};
 
@@ -24,8 +24,6 @@ pub const DISPLAY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Upper bound for one vertex buffer (also capped by the device's `max_buffer_size`).
 pub const MAX_BATCH_BYTES: u64 = 128 << 20;
-/// Near plane distance in blocks (the far plane is at infinity).
-const NEAR: f32 = 0.05;
 /// Sky colour (sRGB) behind the world.
 const SKY_SRGB: [f64; 3] = [0.53, 0.72, 1.0];
 
@@ -511,20 +509,11 @@ impl RenderEngine for PreviewRenderer {
         self.ensure_target(gpu, input.resolution);
         let target = self.target.as_ref().expect("target just created");
 
-        let cam = &input.scene.camera;
         let origin = self.world.as_ref().map_or(glam::IVec3::ZERO, |w| w.origin);
-        let eye = cam.position - origin.as_vec3();
-        let aspect = target.size.0 as f32 / target.size.1 as f32;
-        // wgpu NDC: depth 0..1, Y up (glam's `directx` convention).
-        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(
-            cam.fov_y.to_radians(),
-            aspect,
-            NEAR,
-        );
-        let view = glam::camera::rh::view::look_to_mat4(eye, cam.forward(), Vec3::Y);
+        let rig = CameraRig::new(&input.scene.camera, origin, target.size);
         let sun = input.scene.sun.direction();
         let frame = FrameUniform {
-            view_proj: (proj * view).to_cols_array_2d(),
+            view_proj: rig.view_proj().to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, input.scene.sun.intensity.max(0.0)],
         };
         gpu.queue

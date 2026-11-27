@@ -5,7 +5,7 @@
 | `aktis-assets` | lib | Install discovery, client jar + resource packs; blockstates, models, textures, LabPBR | — | In progress (discovery, jar/packs, blockstates, models, textures) |
 | `aktis-world` | lib | Save folders, region/NBT, chunks, block states, selection | assets | Working (blocks; biomes/block entities planned) |
 | `aktis-scene` | lib | Camera, sun, sky, fog; TOML scene files | — | Working (data + TOML) |
-| `aktis-render` | lib | wgpu context, `RenderEngine` trait, CPU meshing, preview engine, readback | scene, world, assets | In progress (trait, meshing, preview, readback) |
+| `aktis-render` | lib | wgpu context, `RenderEngine` trait, camera math, CPU meshing, preview engine, readback | scene, world, assets | In progress (trait, camera, meshing, preview, readback) |
 | `aktis-pt` | lib | Path-tracing engine | render, scene, world, assets | Planned (stub) |
 | `aktis-sp` | lib | Shader-pack engine | render, scene, world, assets | Planned (stub) |
 | `aktis-app` | bin `aktis` | egui desktop app | all | In progress (project panel, background loading, fly-through preview) |

@@ -8,19 +8,32 @@ reading images back.
 ## Status
 
 **In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError`, the `RenderEngine`
-trait (with `output()`), CPU meshing (`mesh`, including simple water and lava), the rasterized
+trait (with `output()`, `reset()`, `progress()`), shared camera math (`camera`), CPU meshing (`mesh`, including simple water and lava), the rasterized
 preview engine (`preview`) and RGBA8 readback (`readback`). The path-tracer voxel upload and PNG export are `Planned`.
 
 ## Design
 
 - **One device.** The app gets the wgpu device from eframe's render state and wraps it in
   `GpuContext`, so engines render into textures the egui viewport can show without copies.
-- **`RenderEngine` trait:** `name()`, `render(gpu, input)` and `output()`. Progressive
-  engines do one sample pass per call. `render` (re)creates the output texture at
-  `input.resolution`; `output()` returns an `EngineOutput { view, size, generation }` (the
-  generation changes when the texture is recreated, so the UI re-registers it). Default
-  `output()` is `None` (the stub engines). A reset method for progressive engines comes in M2.
-  Three engines exist: Preview (here), Path Tracer and Shader Pack (stubs). See ADR 0006.
+- **`RenderEngine` trait:** `name()`, `render(gpu, input)`, `output()`, `reset()` and
+  `progress()`. `render` (re)creates the output texture at `input.resolution`; `output()`
+  returns an `EngineOutput { view, size, generation }` (the generation changes when the
+  texture is recreated, so the UI re-registers it). Default `output()` is `None` (the stub
+  engines). Three engines exist: Preview (here), Path Tracer and Shader Pack (stubs). See
+  ADR 0006.
+
+  | Kind | `progress()` | `render` adds | Caller |
+  |---|---|---|---|
+  | One-shot (Preview) | `None` (default) | A finished frame | Renders when scene, size or world change |
+  | Progressive (Path Tracer, M2) | `Some(Progress { samples, target })` | One sample pass to the accumulation | Calls `reset()` when the input changes, then `render` until `Progress::is_done()` |
+
+- **Camera (`camera`):** `CameraRig::new(&camera, origin, size)` gives the eye relative to
+  the mesh origin, an orthonormal basis (`forward`, `right`, `up`), `view()`, `proj()`
+  (reverse-Z, infinite far, near `NEAR` = 0.05, wgpu clip space), `view_proj()`,
+  `ray_dir(pixel)` (primary ray for the path tracer) and `project(point)`. Pixel
+  coordinates: (0, 0) is the image's top-left corner, y down, pixel centres at `i + 0.5`.
+  Both engines use it, so their images line up; a unit test checks that every primary ray
+  projects back onto its pixel.
 - **World upload (planned):** two representations built from the same world + assets:
   - voxel grid (chunk → 16³ brick) + material table + texture arrays → path tracer
   - meshed geometry (per-section vertex buffers) → preview and shader-pack engine
@@ -95,7 +108,7 @@ and exposed the faces around them.
 |---|---|
 | Output | `Rgba8UnormSrgb` (`RENDER_ATTACHMENT \| TEXTURE_BINDING \| COPY_SRC`), recreated on resize. `EngineOutput::view` is an `Rgba8Unorm` view of it (`view_formats`): egui samples textures as already gamma-encoded, so an sRGB view would be decoded twice and look dark |
 | Depth | `Depth32Float`, reverse-Z, infinite far plane (near 0.05), compare `GreaterEqual` (so coplanar faces drawn later, like the grass block's side overlay, cover the face below, as in the game), clear 0 |
-| Camera | `Camera::forward()` (Minecraft yaw/pitch), view relative to the mesh origin; `glam::camera::rh` (`directx` projection = wgpu's 0..1 depth) |
+| Camera | `CameraRig::view_proj()` (see Camera above): view relative to the mesh origin, `glam::camera::rh` (`directx` projection = wgpu's 0..1 depth) |
 | Textures | One 2D array (`Rgba8UnormSrgb`, all mips), nearest mag/min, linear between mips, repeat. Upload fails with `DeviceLimit` if layers/size exceed the device limits. |
 | Geometry | Per pass, sections packed into vertex buffers of ≤ 128 MiB (and ≤ `max_buffer_size`); one shared `u32` quad index buffer; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section). |
 | Passes | Opaque (no blend) → cutout (`discard` if alpha < 0.5) → translucent (alpha blend, no depth write). Back faces culled (CCW front). |

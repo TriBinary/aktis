@@ -96,9 +96,19 @@ shares eframe's device and queue with the engines through `GpuContext`.
 ### Viewport
 
 - Each frame, the viewport size in physical pixels (`rect × pixels_per_point`, clamped to
-  `max_texture_dimension_2d`) is the render resolution. The engine re-renders only when the
-  scene, size or world changed; otherwise the last image is reused.
-- The engine's `EngineOutput` view is registered once with egui-wgpu
+  `max_texture_dimension_2d`) is the render resolution.
+- **Scheduling** (`viewport::Scheduler`, pure logic, unit tested). The frame key is
+  (scene, size, world version):
+
+  | Selected engine | While the camera moves or the key just changed | Once the key is stable |
+  |---|---|---|
+  | Preview, or a one-shot engine | Render when the key changed, else reuse the image | Same |
+  | Progressive (Path Tracer) | Show the **preview** instead (less GPU load); the accumulation is left alone | `reset()` if the accumulation belongs to another key, then one `render` pass per frame and a repaint request until `Progress::is_done()` |
+
+  "Moves" means W/A/S/D/Space/Shift held or a right-drag look in progress. Returning to the
+  exact same view keeps the accumulation. A render error forgets the current images, so the
+  next frame starts over. Until M2 task 3 only the preview can be selected.
+- The shown engine's `EngineOutput` view is registered once with egui-wgpu
   (`register_native_texture`, nearest filtering, 1:1 pixels) and re-pointed with
   `update_egui_texture_from_wgpu_texture` when its `generation` changes (resize).
 - The preview submits its command buffer on the shared queue before egui's, so egui samples

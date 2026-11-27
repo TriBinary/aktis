@@ -15,7 +15,7 @@ use crate::cli::{Args, LARGE_RADIUS};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings};
-use crate::viewport::{Viewport, pixel_size};
+use crate::viewport::{Engines, Viewport, pixel_size};
 
 /// eframe storage key for [`Saved`].
 const STORAGE_KEY: &str = "aktis";
@@ -393,19 +393,25 @@ impl AktisApp {
         // Render and show.
         let max_dim = self.gpu.device.limits().max_texture_dimension_2d;
         let size = pixel_size(rect, ctx.pixels_per_point(), max_dim);
-        match self.viewport.render(
-            &self.render_state,
-            &self.gpu,
-            &mut self.preview,
-            &self.scene,
-            size,
-            self.world_version,
-        ) {
-            Ok(Some(id)) => {
-                let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                ui.painter().image(id, rect, uv, egui::Color32::WHITE);
+        let engines = Engines {
+            preview: &mut self.preview,
+            // Only the preview can be selected until the path tracer renders (M2 task 3).
+            active: None,
+        };
+        let key = (self.scene.clone(), size, self.world_version);
+        match self
+            .viewport
+            .render(&self.render_state, &self.gpu, engines, key, active)
+        {
+            Ok(shown) => {
+                if let Some(id) = shown.texture {
+                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter().image(id, rect, uv, egui::Color32::WHITE);
+                }
+                if shown.wants_redraw {
+                    ctx.request_repaint();
+                }
             }
-            Ok(None) => {}
             Err(e) => {
                 log::error!("render failed: {e}");
                 self.error = Some(format!("Render failed: {e}"));
