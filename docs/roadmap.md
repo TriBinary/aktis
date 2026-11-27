@@ -7,7 +7,7 @@ finishes.
 |---|---|---|---|
 | M0 | Scaffold | Workspace, crate skeletons, docs system, CI and release workflows | Done |
 | M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Done |
-| M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Planned |
+| M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | In progress |
 | M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Planned |
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Planned |
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Planned |
@@ -59,3 +59,56 @@ world, and fly around a rasterized preview of it in the app window. Target versi
 
 Out of scope for M1: biome-correct tints (fixed plains tint instead), block entities,
 shadows, AO, translucency sorting, map-based selection.
+
+## M2: Path tracer (in progress)
+
+Goal: render a sunlit, path-traced image of the loaded world, refining live in the viewport,
+and save it as PNG. Geometry is checked against the M1 preview.
+
+Decisions (maintainer, 2026-11-27): trace the mesher's quads in a cell grid (ADR 0007, task 2);
+grid build lives in `aktis-pt`; the viewport shows the preview while the camera moves and the
+path tracer resumes when it stops (less GPU load); sun with shadow rays + sky as a light,
+emissive blocks glow only when hit (block light is M4); Preetham sky; diffuse materials, cutout
+alpha test, tinted pass-through for translucent blocks (no refraction); linear f32
+storage-buffer accumulation → exposure + ACES fit → 8-bit sRGB (ADR 0008, task 4); export at
+viewport size; stop at the target spp (default 256) with Continue; new scene fields
+`camera.exposure`, `sun.angular_diameter`, `sky.turbidity`; no headless command-line render;
+the unused `aktis-world → aktis-assets` dependency is kept for later use.
+
+- [x] 0. **M1 cleanup** (docs): fix stale CHANGELOG/crates.md entries and the accumulation
+      format mismatch between the path-tracer and render-core docs.
+- [ ] 1. **Progressive-engine plumbing** (render, app): `RenderEngine::reset()` and
+      `progress()`; shared camera module (view/projection from `Scene`) used by both
+      engines; the viewport keeps rendering while an engine wants samples, shows the preview
+      while the camera moves, resets on scene/size/world change. *Verify:* unit tests for the
+      redraw/reset/preview-while-moving logic; camera matches the preview's matrices;
+      `preview_gpu` unchanged.
+- [ ] 2. **Acceleration structure** (pt, CPU): `WorldMesh` quads → brick/cell grid + quad
+      buffer; CPU reference traversal (hit quad, distance, UV); ADR 0007. *Verify:* unit tests
+      on handmade fixtures (cube, slab, rotated element, coplanar overlay tie-break, rays
+      along grid edges and from outside the selection); opt-in real-world memory stats.
+- [ ] 3. **GPU upload + primary rays** (pt, app): WGSL compute traversal, "Albedo" debug view
+      (texture × tint, alpha test, preview face shading); Path Tracer selectable in the app.
+      *Verify:* GPU test renders the red cube in both engines and compares pixels; opt-in
+      `pt_real.rs` saves PT and preview PNGs and reports the differing-pixel share; A/B in the
+      app.
+- [ ] 4. **Integrator** (pt): sun shadow rays, cosine-weighted diffuse bounces, Russian
+      roulette, f32 accumulation, exposure + tonemap display pass (constant sky for now);
+      ADR 0008. *Verify:* GPU tests: white plane under a uniform sky converges to the expected
+      value; a cube's shadow lands where the sun predicts; accumulation resets on camera move.
+- [ ] 5. **Sky** (pt, scene): Preetham sky, sun disk with angular size, sun colour by
+      altitude; scene fields. *Verify:* CPU tests of the sky function (zenith/horizon, sun
+      below horizon → dark); TOML round trip, old files still load.
+- [ ] 6. **Materials** (pt): cutout alpha on every ray, tinted pass-through for translucent
+      blocks, emissive blocks glow when hit. *Verify:* GPU tests: sunlight through glass is
+      tinted; cutout holes let light through.
+- [ ] 7. **PNG export** (render, app): `export::write_png`, tonemapped readback, "Save PNG…",
+      stop at target spp. *Verify:* PNG round-trip unit test; by hand.
+- [ ] 8. **Path-tracer settings UI** (app): target spp, bounces, exposure, debug view;
+      spp/time progress; pause, continue, restart. *Verify:* unit tests for settings; by hand.
+- [ ] 9. **Performance + close M2**: ms/spp at radius 8, 1280×720; bounded work per dispatch
+      (Windows TDR); path-tracer checks in the smoke test; docs pass. *Verify:* numbers in
+      `path-tracer.md`; smoke test on macOS (and Windows if possible).
+
+Out of scope for M2: LabPBR maps (M3), denoising, refraction, block light and fog (M4),
+headless rendering, fixed export resolution, 16-bit PNG/EXR.
