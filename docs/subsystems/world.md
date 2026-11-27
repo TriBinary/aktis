@@ -53,7 +53,8 @@ block states, and `Selection` helpers. Biomes and block entities are `Planned`.
 - `BlockStates`: each distinct `BlockState` gets a `BlockId` (`u16`); `AIR` = 0 always.
 - `BlockGrid`: the selection plus a map of section coordinates → `Section` (`Uniform(id)` or
   `Dense([id; 4096])`). Blocks outside the selection are cleared to air when a section is
-  inserted; all-air sections aren't stored. `get(pos)` returns `AIR` outside the selection.
+  inserted; all-air sections aren't stored. `get(pos)` returns `AIR` outside the selection;
+  `set(pos, id)` changes one block (used by tests and future editing).
 - Sparse storage keeps memory proportional to non-air sections, which matters for the
   radius limits in the app and for M8.
 

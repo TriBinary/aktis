@@ -34,6 +34,7 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
 2. **World:** `aktis-world` opens a save and reads the chunks inside the selection.
 3. **Scene:** `aktis-scene` holds camera, sun, sky and fog (saved as TOML).
 4. **Upload:** `aktis-render` turns world + assets into GPU buffers that both engines share
+   (it depends on `aktis-assets` directly for baked models and the texture array)
    (voxel grid and texture atlas for the path tracer; meshes for rasterization).
 5. **Render:** the active engine renders into a texture shown in the egui viewport. The path
    tracer accumulates samples progressively.

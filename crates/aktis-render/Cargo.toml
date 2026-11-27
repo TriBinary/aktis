@@ -15,7 +15,13 @@ workspace = true
 [dependencies]
 aktis-scene.workspace = true
 aktis-world.workspace = true
+aktis-assets.workspace = true
+glam.workspace = true
+rayon.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 thiserror.workspace = true
 log.workspace = true
+
+[dev-dependencies]
+image.workspace = true

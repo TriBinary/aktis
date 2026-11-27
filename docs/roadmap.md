@@ -42,7 +42,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
       array with mips and a texture → layer map.
 - [x] 6. **World reading** (world): list saves, read region files, decode section palettes
       into a block grid for a selection with interned block states.
-- [ ] 7. **CPU meshing** (render): per-section vertex/index data, culling against full opaque
+- [x] 7. **CPU meshing** (render): per-section vertex/index data, culling against full opaque
       neighbours, opaque/cutout/translucent split.
 - [ ] 8. **GPU preview renderer** (render): `preview` module, WGSL pipeline, texture array,
       depth, camera uniform, offscreen target; `RenderEngine` gains resize/output texture

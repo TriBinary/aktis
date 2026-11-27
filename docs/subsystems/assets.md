@@ -89,6 +89,9 @@ first, then packs from lowest to highest priority.
   coordinates; multipart mixes in the case index). It is deterministic across runs and
   platforms but **does not reproduce the game's pick** for a position: we don't port vanilla
   code (CLAUDE.md rule 5).
+- `select(props)` returns the matching weighted lists (`Selected { models, salt }`) without a
+  position, so callers can pre-bake every choice; `Selected::pick(pos)` gives the same model
+  as `models()`.
 - `is_position_dependent()` is false when every list has one model, so callers can cache
   results per block state.
 - **Validation:** rotations must be 0/90/180/270, weights ≥ 1, lists non-empty, and exactly

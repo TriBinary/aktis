@@ -22,12 +22,12 @@ used.
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `glam` | 0.34 | assets, world, scene, pt | Used | Vector/matrix math (`serde`, `bytemuck` features). |
+| `glam` | 0.34 | assets, world, scene, render, pt | Used | Vector/matrix math (`serde`, `bytemuck` features). |
 | `serde` | 1 | assets, world, scene | Used | Serialization derive. |
 | `serde_json` | 1 | assets | Used | Blockstate/model JSON. |
 | `toml` | 1 | scene | Used | Scene/project files. |
 | `zip` | 9 | assets | Used | Reading the client jar and zipped packs (`deflate` only). |
-| `image` | 0.25 | assets | Used | PNG decode/encode (`png` only). |
+| `image` | 0.25 | assets (render: tests only) | Used | PNG decode/encode (`png` only). |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
 | `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |
@@ -46,7 +46,7 @@ used.
 | `anyhow` | 1 | app | Used | Error handling in the binary only. |
 | `log` | 0.4 | most | Used | Logging facade. |
 | `env_logger` | 0.11 | app | Used | Log output (`RUST_LOG=aktis=debug`). |
-| `rayon` | 1 | — | Planned | Parallel chunk decoding/meshing. |
+| `rayon` | 1 | render | Used | Parallel meshing of sections. Chunk decoding is still single-threaded. |
 | `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |
 | `rfd` | 0.18 | — | Planned | Native file/folder dialogs. |
 

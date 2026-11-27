@@ -3,7 +3,9 @@
 //! Responsibilities (see `docs/subsystems/render-core.md`):
 //! - Own the wgpu device and queue (shared with the egui viewport).
 //! - Define the [`RenderEngine`] trait that both engines implement.
-//! - Upload world data to the GPU and read rendered images back.
+//! - Mesh world data on the CPU ([`mesh`]), upload it to the GPU and read rendered images back.
+
+pub mod mesh;
 
 use aktis_scene::Scene;
 

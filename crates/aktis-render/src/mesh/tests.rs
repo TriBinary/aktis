@@ -1,0 +1,306 @@
+//! Meshing tests on a handmade resource pack and small grids.
+
+use super::*;
+use aktis_assets::{AssetSource, AssetStack};
+use aktis_world::{BlockGrid, BlockId, BlockState, Selection};
+use std::path::PathBuf;
+
+/// A temp folder pack with a few blocks:
+/// - `stone`: opaque full cube
+/// - `slab`: bottom slab (`type=bottom`), opaque
+/// - `glass`: full cube, cutout texture
+/// - `tinted_glass`: full cube, translucent texture
+/// - `grass_block`: full cube, top face tinted
+/// - `torch`: one small element without cullfaces, emits light
+struct Pack(PathBuf);
+
+impl Pack {
+    fn new(tag: &str) -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("aktis-mesh-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pack = Self(root);
+        pack.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
+
+        let cube = r##"{"elements": [{"from": [0,0,0], "to": [16,16,16], "faces": {
+            "down":  {"texture": "#down",  "cullface": "down"},
+            "up":    {"texture": "#up",    "cullface": "up", "tintindex": 0},
+            "north": {"texture": "#side",  "cullface": "north"},
+            "south": {"texture": "#side",  "cullface": "south"},
+            "west":  {"texture": "#side",  "cullface": "west"},
+            "east":  {"texture": "#side",  "cullface": "east"}}}]}"##;
+        pack.write("assets/minecraft/models/block/cube.json", cube);
+        let cube_untinted = cube.replace(r#", "tintindex": 0"#, "");
+        pack.write(
+            "assets/minecraft/models/block/cube_plain.json",
+            &cube_untinted,
+        );
+        for (name, parent, tex) in [
+            ("stone", "cube_plain", "block/stone"),
+            ("glass", "cube_plain", "block/glass"),
+            ("tinted_glass", "cube_plain", "block/tinted_glass"),
+            ("grass_block", "cube", "block/grass"),
+        ] {
+            pack.write(
+                &format!("assets/minecraft/models/block/{name}.json"),
+                &format!(
+                    r#"{{"parent": "block/{parent}", "textures": {{"down": "{tex}", "up": "{tex}", "side": "{tex}"}}}}"#
+                ),
+            );
+            pack.write(
+                &format!("assets/minecraft/blockstates/{name}.json"),
+                &format!(r#"{{"variants": {{"": {{"model": "block/{name}"}}}}}}"#),
+            );
+        }
+        pack.write(
+            "assets/minecraft/models/block/slab.json",
+            r##"{"textures": {"all": "block/stone"}, "elements": [{"from": [0,0,0], "to": [16,8,16], "faces": {
+                "down":  {"texture": "#all", "cullface": "down"},
+                "up":    {"texture": "#all"},
+                "north": {"texture": "#all", "cullface": "north"},
+                "south": {"texture": "#all", "cullface": "south"},
+                "west":  {"texture": "#all", "cullface": "west"},
+                "east":  {"texture": "#all", "cullface": "east"}}}]}"##,
+        );
+        pack.write(
+            "assets/minecraft/blockstates/slab.json",
+            r#"{"variants": {"type=bottom": {"model": "block/slab"}}}"#,
+        );
+        pack.write(
+            "assets/minecraft/models/block/torch.json",
+            r##"{"textures": {"t": "block/stone"}, "elements": [{"from": [7,0,7], "to": [9,10,9],
+                "light_emission": 14, "shade": false,
+                "faces": {"up": {"texture": "#t"}, "north": {"texture": "#t"}}}]}"##,
+        );
+        pack.write(
+            "assets/minecraft/blockstates/torch.json",
+            r#"{"variants": {"": {"model": "block/torch"}}}"#,
+        );
+
+        pack.png("block/stone", [120, 120, 120, 255], [120, 120, 120, 255]);
+        pack.png("block/grass", [200, 200, 200, 255], [200, 200, 200, 255]);
+        pack.png("block/glass", [255, 255, 255, 0], [200, 220, 255, 255]); // cutout
+        pack.png("block/tinted_glass", [40, 30, 50, 128], [40, 30, 50, 128]); // translucent
+        pack
+    }
+
+    fn write(&self, rel: &str, data: &str) {
+        let p = self.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    /// 16×16 PNG: left half `a`, right half `b`.
+    fn png(&self, name: &str, a: [u8; 4], b: [u8; 4]) {
+        let p = self.0.join(format!("assets/minecraft/textures/{name}.png"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::RgbaImage::from_fn(16, 16, |x, _| image::Rgba(if x < 8 { a } else { b }))
+            .save(p)
+            .unwrap();
+    }
+
+    fn stack(&self) -> AssetStack {
+        let mut s = AssetStack::new();
+        s.push(AssetSource::ResourcePack(self.0.clone())).unwrap();
+        s
+    }
+}
+
+impl Drop for Pack {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Builds a grid over -16..31 on every axis with the given blocks, meshes it.
+fn mesh(pack: &Pack, blocks: &[(IVec3, BlockState)]) -> (WorldMesh, MeshAssets, BlockGrid) {
+    let sel = Selection::new(IVec3::splat(-16), IVec3::splat(31));
+    mesh_in(pack, sel, blocks)
+}
+
+fn mesh_in(
+    pack: &Pack,
+    sel: Selection,
+    blocks: &[(IVec3, BlockState)],
+) -> (WorldMesh, MeshAssets, BlockGrid) {
+    let mut grid = BlockGrid::new(sel);
+    for (pos, state) in blocks {
+        let id: BlockId = grid.states_mut().intern(state.clone()).unwrap();
+        grid.set(*pos, id);
+    }
+    let stack = pack.stack();
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    (mesh, assets, grid)
+}
+
+fn b(name: &str) -> BlockState {
+    BlockState::new(format!("minecraft:{name}"))
+}
+
+fn totals(m: &WorldMesh) -> (usize, usize, usize) {
+    m.sections.iter().fold((0, 0, 0), |(o, c, t), s| {
+        (
+            o + s.opaque.quad_count(),
+            c + s.cutout.quad_count(),
+            t + s.translucent.quad_count(),
+        )
+    })
+}
+
+#[test]
+fn single_cube_has_six_faces() {
+    let pack = Pack::new("one");
+    let (m, _, _) = mesh(&pack, &[(IVec3::new(1, 2, 3), b("stone"))]);
+    assert_eq!(totals(&m), (6, 0, 0));
+    assert_eq!(m.stats.quads, 6);
+    assert_eq!(m.stats.culled, 0);
+    assert_eq!(m.sections.len(), 1);
+    // Positions are relative to the selection origin (-16, -16, -16).
+    let s = &m.sections[0];
+    let max = s
+        .opaque
+        .vertices
+        .iter()
+        .fold(Vec3::splat(f32::MIN), |a, v| a.max(Vec3::from(v.position)));
+    assert_eq!(max, Vec3::new(18.0, 19.0, 20.0));
+    assert_eq!(s.opaque.indices.len(), 36);
+    assert_eq!(s.opaque.vertices.len(), 24);
+}
+
+#[test]
+fn touching_cubes_hide_shared_faces() {
+    let pack = Pack::new("two");
+    let (m, _, _) = mesh(
+        &pack,
+        &[(IVec3::ZERO, b("stone")), (IVec3::new(1, 0, 0), b("stone"))],
+    );
+    assert_eq!(totals(&m).0, 10);
+    assert_eq!(m.stats.culled, 2);
+}
+
+#[test]
+fn neighbours_across_section_borders_are_culled() {
+    let pack = Pack::new("border");
+    let (m, _, _) = mesh(
+        &pack,
+        &[
+            (IVec3::new(15, 0, 0), b("stone")),
+            (IVec3::new(16, 0, 0), b("stone")),
+        ],
+    );
+    assert_eq!(m.sections.len(), 2);
+    assert_eq!(totals(&m).0, 10);
+}
+
+#[test]
+fn slab_hides_only_through_its_full_face() {
+    let pack = Pack::new("slab");
+    let slab = b("slab").with("type", "bottom");
+    // Stone below the slab: stone's top and slab's bottom are both hidden.
+    let (m, _, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, b("stone")),
+            (IVec3::new(0, 1, 0), slab.clone()),
+        ],
+    );
+    assert_eq!(totals(&m).0, 10);
+    // Stone on top of the slab: the slab's top face has no cullface and the slab doesn't
+    // cover the stone's bottom fully, so nothing is hidden.
+    let (m, _, _) = mesh(
+        &pack,
+        &[(IVec3::ZERO, slab), (IVec3::new(0, 1, 0), b("stone"))],
+    );
+    assert_eq!(totals(&m).0, 12);
+}
+
+#[test]
+fn glass_culls_glass_but_not_stone() {
+    let pack = Pack::new("glass");
+    let (m, _, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, b("glass")),
+            (IVec3::new(1, 0, 0), b("glass")),
+            (IVec3::new(-1, 0, 0), b("stone")),
+        ],
+    );
+    let (opaque, cutout, translucent) = totals(&m);
+    // Glass pair: 12 − 2 shared; the glass face towards the stone is hidden (11 − 1 = 9).
+    assert_eq!(cutout, 9);
+    // Stone still draws its face towards the (see-through) glass.
+    assert_eq!(opaque, 6);
+    assert_eq!(translucent, 0);
+}
+
+#[test]
+fn translucent_textures_go_to_the_translucent_pass() {
+    let pack = Pack::new("trans");
+    let (m, _, _) = mesh(&pack, &[(IVec3::ZERO, b("tinted_glass"))]);
+    assert_eq!(totals(&m), (0, 0, 6));
+}
+
+#[test]
+fn tint_shading_and_emission_reach_vertices() {
+    let pack = Pack::new("attrs");
+    let (m, assets, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, b("grass_block")),
+            (IVec3::new(3, 0, 0), b("torch")),
+        ],
+    );
+    let verts: Vec<&Vertex> = m.sections[0].opaque.vertices.iter().collect();
+    let top: Vec<_> = verts.iter().filter(|v| v.normal[1] == 127).collect();
+    assert!(top.iter().any(|v| v.color[..3] == GRASS));
+    let side = verts.iter().find(|v| v.normal[0] == -127).unwrap();
+    assert_eq!(side.color, [255, 255, 255, 0]);
+    assert_eq!(side.normal[3], 1);
+    // The torch's faces are unshaded and glow at level 14.
+    let torch = verts.iter().find(|v| v.color[3] > 0).unwrap();
+    assert_eq!(torch.color[3], 14 * 17);
+    assert_eq!(torch.normal[3], 0);
+    // Layers refer to the shared texture array.
+    assert!(
+        verts
+            .iter()
+            .all(|v| v.layer < assets.textures().layer_count())
+    );
+}
+
+#[test]
+fn selection_edges_are_drawn_and_outside_blocks_ignored() {
+    let pack = Pack::new("edge");
+    // Selection is only x 0..0; the stone at x=1 is outside and must not hide x=0's east face.
+    let sel = Selection::new(IVec3::ZERO, IVec3::new(0, 15, 15));
+    let (m, _, _) = mesh_in(
+        &pack,
+        sel,
+        &[(IVec3::ZERO, b("stone")), (IVec3::new(1, 0, 0), b("stone"))],
+    );
+    assert_eq!(totals(&m).0, 6);
+}
+
+#[test]
+fn unknown_blocks_are_invisible_and_reported() {
+    let pack = Pack::new("unknown");
+    let (m, assets, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, b("mystery")),
+            (IVec3::new(1, 0, 0), b("stone")),
+        ],
+    );
+    assert_eq!(assets.unknown_blocks(), ["minecraft:mystery"]);
+    // The unknown block hides nothing: stone keeps all 6 faces.
+    assert_eq!(totals(&m).0, 6);
+}
+
+#[test]
+fn vertex_is_32_bytes() {
+    assert_eq!(std::mem::size_of::<Vertex>(), 32);
+}

@@ -15,8 +15,8 @@ mod source;
 mod texture;
 
 pub use blockstate::{
-    BlockStateDef, Condition, ModelRef, MultipartCase, PropTest, Properties, WeightedModels,
-    position_seed,
+    BlockStateDef, Condition, ModelRef, MultipartCase, PropTest, Properties, Selected,
+    WeightedModels, position_seed,
 };
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use location::{ResourceLocation, ResourceLocationError};

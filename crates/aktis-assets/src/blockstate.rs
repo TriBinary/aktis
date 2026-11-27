@@ -47,19 +47,53 @@ impl WeightedModels {
 
     /// Picks one model using `seed` (deterministic). A single choice ignores the seed.
     pub fn pick(&self, seed: u64) -> &ModelRef {
+        &self.0[self.pick_index(seed)]
+    }
+
+    /// Index into [`choices`](Self::choices) that [`pick`](Self::pick) returns.
+    pub fn pick_index(&self, seed: u64) -> usize {
         if self.0.len() == 1 {
-            return &self.0[0];
+            return 0;
         }
         let total: u64 = self.0.iter().map(|m| u64::from(m.weight)).sum();
         let mut roll = seed % total;
-        for m in &self.0 {
+        for (i, m) in self.0.iter().enumerate() {
             let w = u64::from(m.weight);
             if roll < w {
-                return m;
+                return i;
             }
             roll -= w;
         }
         unreachable!("roll < total weight")
+    }
+}
+
+/// One weighted list chosen for a block state, with the salt that keeps its per-position pick
+/// independent from other parts. From [`BlockStateDef::select`].
+#[derive(Debug, Clone, Copy)]
+pub struct Selected<'a> {
+    /// The weighted model list.
+    pub models: &'a WeightedModels,
+    /// `None` for variants; the case index for multipart. Keep it together with `models` if
+    /// you store the list, so picks stay identical to [`BlockStateDef::models`].
+    pub salt: Option<u64>,
+}
+
+impl<'a> Selected<'a> {
+    /// Index of the choice used at block position `pos`.
+    pub fn pick_index(&self, pos: [i32; 3]) -> usize {
+        let seed = position_seed(pos);
+        let seed = match self.salt {
+            None => seed,
+            // Mix the case index in so parts don't all roll the same number.
+            Some(i) => mix(seed ^ i.wrapping_mul(0x9E37)),
+        };
+        self.models.pick_index(seed)
+    }
+
+    /// The model used at block position `pos`.
+    pub fn pick(&self, pos: [i32; 3]) -> &'a ModelRef {
+        &self.models.0[self.pick_index(pos)]
     }
 }
 
@@ -174,20 +208,30 @@ impl BlockStateDef {
     /// Variants yield at most one model (none if no key matches); multipart yields one model
     /// per matching case. Weighted choices are seeded by `pos` (see [`position_seed`]).
     pub fn models(&self, props: &Properties, pos: [i32; 3]) -> Vec<&ModelRef> {
-        let seed = position_seed(pos);
+        self.select(props).iter().map(|s| s.pick(pos)).collect()
+    }
+
+    /// The weighted lists that apply to `props`, independent of position: at most one for
+    /// variants, one per matching case for multipart. `models()` is `select()` + `pick()`.
+    pub fn select(&self, props: &Properties) -> Vec<Selected<'_>> {
         match self {
             Self::Variants(vs) => vs
                 .iter()
                 .find(|(required, _)| required.iter().all(|(k, v)| props.get(k) == Some(v)))
-                .map(|(_, m)| m.pick(seed))
+                .map(|(_, m)| Selected {
+                    models: m,
+                    salt: None,
+                })
                 .into_iter()
                 .collect(),
             Self::Multipart(cs) => cs
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| c.when.as_ref().is_none_or(|w| w.matches(props)))
-                // Mix the case index in so parts don't all roll the same number.
-                .map(|(i, c)| c.apply.pick(mix(seed ^ (i as u64).wrapping_mul(0x9E37))))
+                .map(|(i, c)| Selected {
+                    models: &c.apply,
+                    salt: Some(i as u64),
+                })
                 .collect(),
         }
     }
@@ -482,6 +526,30 @@ mod tests {
         assert!((2200..2800).contains(&c("block/a")), "{counts:?}");
         assert!((2200..2800).contains(&c("block/b")), "{counts:?}");
         assert!((4600..5400).contains(&c("block/c")), "{counts:?}");
+    }
+
+    #[test]
+    fn select_then_pick_matches_models() {
+        let def = BlockStateDef::parse(
+            "mix",
+            br#"{"multipart":[
+                {"apply":[{"model":"block/a"},{"model":"block/b"},{"model":"block/c"}]},
+                {"apply":[{"model":"block/d"},{"model":"block/e","weight":3}]}
+            ]}"#,
+        )
+        .unwrap();
+        let p = Properties::new();
+        let selected = def.select(&p);
+        assert_eq!(selected.len(), 2);
+        for x in -20..20 {
+            let pos = [x, 70, x * 3];
+            let via_select: Vec<_> = selected.iter().map(|s| s.pick(pos)).collect();
+            assert_eq!(via_select, def.models(&p, pos));
+            assert_eq!(
+                selected[1].models.choices()[selected[1].pick_index(pos)],
+                *def.models(&p, pos)[1]
+            );
+        }
     }
 
     #[test]

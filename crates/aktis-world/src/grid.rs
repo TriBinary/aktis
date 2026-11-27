@@ -188,6 +188,27 @@ impl BlockGrid {
         }
     }
 
+    /// Sets one block. Positions outside the selection are ignored (returns false).
+    pub fn set(&mut self, pos: IVec3, id: BlockId) -> bool {
+        if !self.selection.contains(pos) {
+            return false;
+        }
+        let key = pos.div_euclid(IVec3::splat(16));
+        let l = pos.rem_euclid(IVec3::splat(16)).as_uvec3();
+        let index = ((l.y << 8) | (l.z << 4) | l.x) as usize;
+        let section = self.sections.entry(key).or_insert(Section::Uniform(AIR));
+        if let Section::Uniform(u) = *section {
+            if u == id {
+                return true;
+            }
+            *section = Section::Dense(Box::new([u; 4096]));
+        }
+        if let Section::Dense(ids) = section {
+            ids[index] = id;
+        }
+        true
+    }
+
     /// Number of stored (non-air) sections.
     pub fn section_count(&self) -> usize {
         self.sections.len()
@@ -234,6 +255,21 @@ mod tests {
         assert_eq!(grid.get(IVec3::new(3, 20, 15)), stone);
         assert_eq!(grid.get(IVec3::new(-1, 5, 5)), AIR);
         assert_eq!(grid.state(IVec3::new(0, 0, 0)).name, "minecraft:stone");
+    }
+
+    #[test]
+    fn set_creates_and_densifies_sections() {
+        let sel = Selection::new(IVec3::splat(-16), IVec3::splat(15));
+        let mut grid = BlockGrid::new(sel);
+        let stone = grid
+            .states_mut()
+            .intern(BlockState::new("minecraft:stone"))
+            .unwrap();
+        assert!(grid.set(IVec3::new(-1, 2, 3), stone));
+        assert!(!grid.set(IVec3::new(16, 0, 0), stone));
+        assert_eq!(grid.get(IVec3::new(-1, 2, 3)), stone);
+        assert_eq!(grid.get(IVec3::new(-2, 2, 3)), AIR);
+        assert_eq!(grid.section_count(), 1);
     }
 
     #[test]

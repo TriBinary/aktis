@@ -23,6 +23,9 @@
 | **Palette** | Per-section list of the block states used; blocks store indices into it. |
 | **Data version** | Number identifying the save format (26.3 = 5023), in `level.dat` and every chunk. |
 | **Chunk status** | Generation stage of a chunk; only `minecraft:full` chunks are complete. |
+| **Pass (opaque / cutout / translucent)** | Group of quads drawn the same way: no transparency, alpha-tested, or blended. |
+| **Face culling (meshing)** | Skipping a block face that a neighbouring block hides completely. |
+| **Mesh origin** | World block position that vertex position 0,0,0 stands for (the selection's min corner). |
 | **Block grid** | Aktis' loaded selection: sections of interned block-state ids (`aktis_world::BlockGrid`). |
 | **Selection** | Block-coordinate box chosen for rendering. |
 | **Scene** | Camera, sun, sky and fog settings: plain, serializable, animation-ready data. |
