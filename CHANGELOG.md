@@ -42,6 +42,9 @@ uses [Semantic Versioning](https://semver.org/).
 - Progressive engines: `RenderEngine::reset()` and `progress()` (`Progress`). The viewport
   keeps adding sample passes while a progressive engine is selected and shows the preview
   while the camera moves.
+- Path-tracer acceleration structure (`aktis_pt::accel::QuadGrid`): the preview's quads sorted
+  into an 8³-brick grid, with a CPU reference ray traversal (front/both faces, alpha-test
+  callback, preview-matching ties for coplanar faces) (ADR 0007).
 - Shared camera math (`aktis_render::camera::CameraRig`): view/projection matrices and primary
   rays from the same camera, used by every engine.
 - egui application shell (`aktis`).

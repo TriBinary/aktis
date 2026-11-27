@@ -4,6 +4,8 @@
 //! (chunk → block), PBR materials from LabPBR resource packs, sun/sky sampling and
 //! denoising (see `docs/subsystems/path-tracer.md`).
 
+pub mod accel;
+
 use aktis_render::{FrameInput, GpuContext, RenderEngine, RenderError};
 
 /// Path-tracer settings.

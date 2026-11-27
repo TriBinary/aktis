@@ -83,7 +83,7 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
       while the camera moves, resets on scene/size/world change. *Verify:* unit tests for the
       redraw/reset/preview-while-moving logic; camera matches the preview's matrices;
       `preview_gpu` unchanged.
-- [ ] 2. **Acceleration structure** (pt, CPU): `WorldMesh` quads → brick/cell grid + quad
+- [x] 2. **Acceleration structure** (pt, CPU): `WorldMesh` quads → brick/cell grid + quad
       buffer; CPU reference traversal (hit quad, distance, UV); ADR 0007. *Verify:* unit tests
       on handmade fixtures (cube, slab, rotated element, coplanar overlay tie-break, rays
       along grid edges and from outside the selection); opt-in real-world memory stats.

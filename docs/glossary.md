@@ -36,6 +36,9 @@
 | **One-shot / progressive engine** | An engine whose `render` produces a finished frame (Preview), or adds one sample pass to an accumulation that refines over many frames (Path Tracer). |
 | **Accumulation** | A progressive engine's running sum of samples for the current scene, size and world; reset when any of them change. |
 | **Camera rig** | A camera placed relative to the mesh origin for one image size (`aktis_render::camera::CameraRig`): matrices for rasterizing and rays for tracing. |
+| **Quad grid** | The path tracer's acceleration structure: the mesher's quads sorted into bricks and cells (`aktis_pt::accel::QuadGrid`, ADR 0007). |
+| **Brick** | 8×8×8 cells of the quad grid with an occupancy mask; empty bricks are skipped in one step. |
+| **DDA** | Grid walk that visits, in order, every cell a ray passes through (Amanatides–Woo). |
 | **spp** | Samples per pixel, accumulated progressively by the path tracer. |
 | **Shader pack** | OptiFine/Iris package of GLSL programs (`shaders/`) that defines a real-time pipeline. |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |

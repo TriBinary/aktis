@@ -35,8 +35,9 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
 3. **Scene:** `aktis-scene` holds camera, sun, sky and fog (saved as TOML).
 4. **Upload:** `aktis-render` turns world + assets into GPU data (it depends on
    `aktis-assets` directly for baked models and the texture array): section meshes + one
-   block texture array for the preview (Working) and the shader-pack engine; a voxel grid for
-   the path tracer (Planned). Steps 1–4 up to meshing run on a background thread in the app;
+   block texture array for the preview (Working) and the shader-pack engine. The path tracer
+   sorts the same quads into a brick grid (`aktis-pt`, ADR 0007; CPU build Working, GPU
+   upload Planned). Steps 1–4 up to meshing run on a background thread in the app;
    only the GPU upload happens on the UI thread.
 5. **Render:** the active engine renders into a texture shown in the egui viewport (today the
    rasterized Preview, ADR 0006). The path tracer will accumulate samples progressively.

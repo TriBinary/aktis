@@ -9,7 +9,7 @@ reading images back.
 
 **In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError`, the `RenderEngine`
 trait (with `output()`, `reset()`, `progress()`), shared camera math (`camera`), CPU meshing (`mesh`, including simple water and lava), the rasterized
-preview engine (`preview`) and RGBA8 readback (`readback`). The path-tracer voxel upload and PNG export are `Planned`.
+preview engine (`preview`) and RGBA8 readback (`readback`). PNG export is `Planned`.
 
 ## Design
 
@@ -34,10 +34,9 @@ preview engine (`preview`) and RGBA8 readback (`readback`). The path-tracer voxe
   coordinates: (0, 0) is the image's top-left corner, y down, pixel centres at `i + 0.5`.
   Both engines use it, so their images line up; a unit test checks that every primary ray
   projects back onto its pixel.
-- **World upload (planned):** two representations built from the same world + assets:
-  - voxel grid (chunk → 16³ brick) + material table + texture arrays → path tracer
-  - meshed geometry (per-section vertex buffers) → preview and shader-pack engine
-    (**Working** for the preview, see below)
+- **World data:** one representation, the meshed geometry (`WorldMesh`, see below), feeds
+  every engine: the preview draws it (**Working**), the path tracer sorts the same quads into
+  its own grid (`aktis_pt::accel`, ADR 0007), and the shader-pack engine will draw it (M5).
 - **Readback:** `readback::read_rgba8(gpu, texture)` copies an RGBA8 texture into tightly
   packed bytes (blocking). PNG encoding/export is `Planned` (M2; 16-bit/EXR later).
 
