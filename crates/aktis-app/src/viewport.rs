@@ -135,6 +135,8 @@ pub struct Shown {
     pub texture: Option<egui::TextureId>,
     /// Whose output it is.
     pub source: Source,
+    /// The active engine's progress after this frame (progressive engines only).
+    pub progress: Option<Progress>,
     /// Request another frame even without input (accumulation still running).
     pub wants_redraw: bool,
 }
@@ -199,6 +201,7 @@ impl Viewport {
         Ok(Shown {
             texture: output.map(|out| self.show(render_state, source, out)),
             source,
+            progress: progress.flatten(),
             wants_redraw: wants_redraw(&plan, progress),
         })
     }

@@ -116,12 +116,15 @@ shares eframe's device and queue with the engines through `GpuContext`.
   `update_egui_texture_from_wgpu_texture` when its `generation` changes (resize).
 - The preview submits its command buffer on the shared queue before egui's, so egui samples
   the finished frame.
-- Overlays: frame rate, the engine whose image is on screen ("Preview" also while it stands
+- Overlays: frame rate, the engine whose image is on screen (with samples, see below) ("Preview" also while it stands
   in for the path tracer) and speed (top left); loading progress, errors or the no-world hint
   (centre).
-- Engine selector (Render panel): Preview or Path Tracer (albedo view until M2 task 4);
-  Shader Pack is greyed out. Switching forgets the current images so the new engine renders
-  at once.
+- Engine selector (Render panel): Preview or Path Tracer; Shader Pack is greyed out. With
+  the path tracer selected: **View** (Path traced / Albedo (debug); not saved yet) and
+  **Exposure** (−6…+6 EV, `scene.camera.exposure`). Switching engine or view forgets the
+  current images so the new one renders at once.
+- While the path tracer is on screen the overlay shows its progress ("Path Tracer 37 / 256
+  spp"); it adds one sample per frame until the target and then idles.
 - When a world finishes loading, the camera is put 40 blocks south-east of the centre and 30
   up, looking at it.
 

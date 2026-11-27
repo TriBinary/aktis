@@ -49,6 +49,11 @@ uses [Semantic Versioning](https://semver.org/).
   textures and traces it in a compute shader. Its albedo view matches the preview pixel for
   pixel on test blocks; select "Path Tracer" in the Render panel (the preview is shown while
   the camera moves). The engine choice is saved.
+- Path-traced view (the Path Tracer's default): sunlight with shadow rays, a constant sky,
+  diffuse bounces with Russian roulette, anti-aliasing; samples accumulate over frames
+  (progress in the viewport) and are tonemapped with exposure and an ACES curve (ADR 0008).
+  The albedo view remains as a debug view; View and Exposure controls in the Render panel.
+- `camera.exposure` (EV) in the scene format.
 - Shared block texture upload (`aktis_render::textures`).
 - Shared camera math (`aktis_render::camera::CameraRig`): view/projection matrices and primary
   rays from the same camera, used by every engine.

@@ -1,5 +1,7 @@
 // Aktis path tracer: ray traversal through the quad grid (a port of
-// `aktis_pt::accel::QuadGrid::trace`; keep the two in step) and the albedo debug view.
+// `aktis_pt::accel::QuadGrid::trace`; keep the two in step), the path-traced view and the
+// albedo debug view. Colour pipeline (ADR 0008, mirrored by `aktis_pt::color`): linear
+// radiance accumulated in f32 → × 2^exposure → ACES fit → sRGB → rgba8unorm output.
 //
 // Buffers (see `docs/subsystems/path-tracer.md`):
 //   quads       56-byte parallelograms, preview draw order
@@ -24,8 +26,12 @@ struct Frame {
     size: vec4<u32>,
     // xyz = direction towards the sun, w = sun intensity.
     sun: vec4<f32>,
-    // rgb = linear sky colour.
+    // rgb = linear sky radiance (albedo view: the preview's sky colour).
     sky: vec4<f32>,
+    // x = exposure scale (2^EV), y = sun irradiance (0 when the sun is below the horizon).
+    params: vec4<f32>,
+    // x = max bounces, y = first bounce with Russian roulette.
+    config: vec4<u32>,
 }
 
 struct Quad {
@@ -49,6 +55,8 @@ struct Quad {
 @group(0) @binding(5) var blocks: texture_2d_array<f32>;
 @group(0) @binding(6) var blocks_sampler: sampler;
 @group(0) @binding(7) var output: texture_storage_2d<rgba8unorm, write>;
+// Per pixel: rgb = sum of sample radiance, a = sample count.
+@group(0) @binding(8) var<storage, read_write> accum: array<vec4<f32>>;
 
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
@@ -56,6 +64,10 @@ const MASK_WORDS: u32 = 16u;
 const EDGE_SLACK: f32 = 1e-5;
 // Stand-in for infinity (WGSL has no portable infinity).
 const BIG: f32 = 1e30;
+
+const VIEW_ALBEDO: u32 = 0u;
+const VIEW_PATH: u32 = 1u;
+const PI: f32 = 3.14159265358979;
 
 const PASS_OPAQUE: u32 = 0u;
 const PASS_CUTOUT: u32 = 1u;
@@ -162,7 +174,12 @@ fn consider(qi: u32, ro: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: 
     }
     let ab = vec2<f32>(alpha, beta);
     let uv = quad_uv(q, ab);
-    let lod = hit_lod(q, t, d);
+    // The albedo view matches the preview's mip choice; path tracing samples full-resolution
+    // texels and anti-aliases by accumulating jittered samples.
+    var lod = 0.0;
+    if frame.size.w == VIEW_ALBEDO {
+        lod = hit_lod(q, t, d);
+    }
     if accept(q, uv, lod) {
         *best = Hit(true, qi, t, ab, uv, front, lod);
     }
@@ -368,12 +385,130 @@ fn albedo(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     return color + transmit * frame.sky.rgb;
 }
 
+// ---- Random numbers (PCG, per pixel and sample) ----
+
+var<private> rng_state: u32;
+
+fn pcg_hash(v: u32) -> u32 {
+    let state = v * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn rng_seed(pixel: u32, sample: u32) {
+    rng_state = pcg_hash(pixel ^ pcg_hash(sample * 0x9e3779b9u + 1u));
+}
+
+// Uniform in [0, 1).
+fn rand() -> f32 {
+    rng_state = pcg_hash(rng_state);
+    return f32(rng_state >> 8u) * (1.0 / 16777216.0);
+}
+
+// Cosine-weighted direction around unit normal n (Duff et al. orthonormal basis).
+fn cosine_dir(n: vec3<f32>) -> vec3<f32> {
+    let r1 = rand();
+    let r2 = rand();
+    let phi = 2.0 * PI * r1;
+    let r = sqrt(r2);
+    let local = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - r2)));
+    let sign = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (sign + n.z);
+    let b = n.x * n.y * a;
+    let t = vec3<f32>(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x);
+    let bt = vec3<f32>(b, sign + n.y * n.y * a, -n.y);
+    return normalize(t * local.x + bt * local.y + n * local.z);
+}
+
+// ---- Path tracing ----
+
+// Offset (blocks) of secondary ray origins from the surface, along the normal.
+const RAY_OFFSET: f32 = 1e-3;
+
+// Diffuse albedo (linear) of a hit: texture × tint.
+fn hit_albedo(q: Quad, h: Hit) -> vec3<f32> {
+    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
+    return sample_quad(q, h.uv, 0.0).rgb * tint;
+}
+
+// One path sample: sun with a shadow ray at every hit (next event estimation), cosine-weighted
+// diffuse bounces, Russian roulette, constant sky. Both faces of every quad are surfaces.
+fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    var radiance = vec3<f32>(0.0);
+    var throughput = vec3<f32>(1.0);
+    var ro = origin;
+    var rd = dir;
+    let sun_dir = frame.sun.xyz;
+    let sun = frame.params.y;
+    for (var bounce = 0u; bounce <= frame.config.x; bounce++) {
+        let h = trace(ro, rd, 0.0, BIG, true);
+        if !h.found {
+            radiance += throughput * frame.sky.rgb;
+            break;
+        }
+        let q = quads[h.quad];
+        let albedo = hit_albedo(q, h);
+        var n = normalize(cross(quad_a(q), quad_b(q)));
+        if dot(n, rd) > 0.0 {
+            n = -n;
+        }
+        let p = ro + rd * h.t + n * RAY_OFFSET;
+
+        let n_dot_l = dot(n, sun_dir);
+        if sun > 0.0 && n_dot_l > 0.0 && !trace(p, sun_dir, 0.0, BIG, true).found {
+            radiance += throughput * albedo * (sun * n_dot_l / PI);
+        }
+        if bounce == frame.config.x {
+            break;
+        }
+        // Lambertian BRDF (albedo / π) × cos / cosine pdf (cos / π) = albedo.
+        throughput *= albedo;
+        if bounce + 1u >= frame.config.y {
+            let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
+            if rand() >= survive {
+                break;
+            }
+            throughput /= survive;
+        }
+        ro = p;
+        rd = cosine_dir(n);
+    }
+    return radiance;
+}
+
+// Narkowicz's ACES filmic fit (same as `aktis_pt::color::aces`).
+fn aces(x: vec3<f32>) -> vec3<f32> {
+    let c = max(x, vec3<f32>(0.0));
+    return clamp(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14), vec3<f32>(0.0),
+        vec3<f32>(1.0));
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x >= frame.size.x || gid.y >= frame.size.y {
         return;
     }
-    let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
-    let color = albedo(frame.eye.xyz, primary_dir(pixel));
-    textureStore(output, vec2<i32>(gid.xy), vec4<f32>(linear_to_srgb(color), 1.0));
+    if frame.size.w == VIEW_ALBEDO {
+        let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+        let color = albedo(frame.eye.xyz, primary_dir(pixel));
+        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(linear_to_srgb(color), 1.0));
+        return;
+    }
+
+    let index = gid.y * frame.size.x + gid.x;
+    rng_seed(index, frame.size.z);
+    // Jittered position inside the pixel (anti-aliasing).
+    let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
+    var l = path_radiance(frame.eye.xyz, primary_dir(pixel));
+    // Drop NaNs and clamp extreme fireflies so one bad sample can't ruin the image.
+    l = select(l, vec3<f32>(0.0), l != l);
+    l = min(l, vec3<f32>(1e4));
+    var sum = vec4<f32>(l, 1.0);
+    if frame.size.z > 0u {
+        sum += accum[index];
+    }
+    accum[index] = sum;
+    let mean = sum.rgb / sum.a;
+    let shown = linear_to_srgb(aces(mean * frame.params.x));
+    textureStore(output, vec2<i32>(gid.xy), vec4<f32>(shown, 1.0));
 }

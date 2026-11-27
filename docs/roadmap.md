@@ -92,7 +92,7 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
       *Verify:* GPU test renders the red cube in both engines and compares pixels; opt-in
       `pt_real.rs` saves PT and preview PNGs and reports the differing-pixel share; A/B in the
       app.
-- [ ] 4. **Integrator** (pt): sun shadow rays, cosine-weighted diffuse bounces, Russian
+- [x] 4. **Integrator** (pt): sun shadow rays, cosine-weighted diffuse bounces, Russian
       roulette, f32 accumulation, exposure + tonemap display pass (constant sky for now);
       ADR 0008. *Verify:* GPU tests: white plane under a uniform sky converges to the expected
       value; a cube's shadow lands where the sun predicts; accumulation resets on camera move.

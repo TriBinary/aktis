@@ -33,6 +33,9 @@ pub struct Camera {
     pub pitch: f32,
     /// Vertical field of view in degrees.
     pub fov_y: f32,
+    /// Exposure in stops (EV): the path tracer scales radiance by `2^exposure` before
+    /// tonemapping. `0` = no change. The preview ignores it.
+    pub exposure: f32,
 }
 
 /// Sun direction and strength.
@@ -98,6 +101,7 @@ impl Default for Camera {
             yaw: 0.0,
             pitch: 20.0,
             fov_y: 70.0,
+            exposure: 0.0,
         }
     }
 }
@@ -184,6 +188,12 @@ mod tests {
         assert!(close(sun(0.0, 0.0).direction(), Vec3::NEG_Z));
         assert!(close(sun(90.0, 0.0).direction(), Vec3::X));
         assert!(close(sun(0.0, 90.0).direction(), Vec3::Y));
+    }
+
+    #[test]
+    fn exposure_defaults_to_zero_in_old_files() {
+        let scene = Scene::from_toml("[camera]\nfov_y = 50.0\n").unwrap();
+        assert_eq!((scene.camera.fov_y, scene.camera.exposure), (50.0, 0.0));
     }
 
     #[test]

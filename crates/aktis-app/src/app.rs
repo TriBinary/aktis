@@ -1,7 +1,7 @@
 //! Top-level application state and layout: project panel on the left, render and scene
 //! settings on the right, viewport in the centre.
 
-use aktis_pt::PathTracer;
+use aktis_pt::{PathTracer, PtView};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{GpuContext, RenderEngine};
 use aktis_scene::{Camera, Scene};
@@ -368,8 +368,26 @@ impl AktisApp {
             EngineChoice::PathTracer,
             self.path_tracer.name(),
         )
-        .on_hover_text("Albedo view for now. The preview is shown while the camera moves.");
-        if self.engine != before {
+        .on_hover_text("The preview is shown while the camera moves.");
+        let mut changed = self.engine != before;
+        if self.engine == EngineChoice::PathTracer {
+            let settings = &mut self.path_tracer.settings;
+            let view = settings.view;
+            egui::ComboBox::from_label("View")
+                .selected_text(view_label(view))
+                .show_ui(ui, |ui| {
+                    for v in [PtView::Path, PtView::Albedo] {
+                        ui.selectable_value(&mut settings.view, v, view_label(v));
+                    }
+                });
+            changed |= settings.view != view;
+            ui.add(
+                egui::Slider::new(&mut self.scene.camera.exposure, -6.0..=6.0)
+                    .step_by(0.1)
+                    .text("Exposure (EV)"),
+            );
+        }
+        if changed {
             self.viewport.invalidate();
         }
         for engine in &self.planned_engines {
@@ -450,6 +468,7 @@ impl AktisApp {
             },
         };
         let mut shown_source = Source::Preview;
+        let mut shown_progress = None;
         let key = (self.scene.clone(), size, self.world_version);
         match self
             .viewport
@@ -457,6 +476,7 @@ impl AktisApp {
         {
             Ok(shown) => {
                 shown_source = shown.source;
+                shown_progress = shown.progress;
                 if let Some(id) = shown.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     ui.painter().image(id, rect, uv, egui::Color32::WHITE);
@@ -480,9 +500,15 @@ impl AktisApp {
             &format!(
                 "{}  ·  {}  ·  speed {:.1} blocks/s",
                 self.frame_rate.label(),
-                match shown_source {
-                    Source::Preview => self.preview.name(),
-                    Source::Active => self.path_tracer.name(),
+                match (shown_source, shown_progress) {
+                    (Source::Active, Some(p)) if p.target > 1 => format!(
+                        "{} {} / {} spp",
+                        self.path_tracer.name(),
+                        p.samples,
+                        p.target
+                    ),
+                    (Source::Active, _) => self.path_tracer.name().to_owned(),
+                    (Source::Preview, _) => self.preview.name().to_owned(),
                 },
                 self.fly.speed
             ),
@@ -516,6 +542,14 @@ impl AktisApp {
                 color,
             );
         }
+    }
+}
+
+/// Label of a path-tracer view in the UI.
+fn view_label(view: PtView) -> &'static str {
+    match view {
+        PtView::Path => "Path traced",
+        PtView::Albedo => "Albedo (debug)",
     }
 }
 

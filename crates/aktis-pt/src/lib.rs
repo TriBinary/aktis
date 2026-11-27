@@ -5,22 +5,36 @@
 //! `docs/subsystems/path-tracer.md`.
 
 pub mod accel;
+pub mod color;
 mod engine;
 
 pub use engine::{PathTracer, PtStats};
 
-/// Path-tracer settings.
+/// What the path tracer shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PtView {
+    /// Path-traced lighting: sun with shadows, sky, diffuse bounces; accumulates samples.
+    #[default]
+    Path,
+    /// Debug: the preview's colours, traced (one pass), to check geometry against the preview.
+    Albedo,
+}
+
+/// Path-tracer settings. Changing them requires a reset (the app invalidates the viewport).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathTracerSettings {
+    /// What to show.
+    pub view: PtView,
     /// Samples per pixel to accumulate before the render counts as finished.
     pub target_spp: u32,
-    /// Maximum ray bounces.
+    /// Maximum diffuse bounces after the first hit (0 = direct light only).
     pub max_bounces: u32,
 }
 
 impl Default for PathTracerSettings {
     fn default() -> Self {
         Self {
+            view: PtView::Path,
             target_spp: 256,
             max_bounces: 5,
         }

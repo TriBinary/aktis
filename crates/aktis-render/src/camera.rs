@@ -112,6 +112,7 @@ mod tests {
             yaw,
             pitch,
             fov_y: 70.0,
+            ..Camera::default()
         };
         CameraRig::new(&camera, IVec3::new(992, -64, -2016), size)
     }

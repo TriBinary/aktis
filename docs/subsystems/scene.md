@@ -31,6 +31,7 @@ position = [0.0, 80.0, 0.0]
 yaw = 0.0
 pitch = 20.0
 fov_y = 70.0
+exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
 
 [sun]
 azimuth = 135.0

@@ -1,9 +1,9 @@
 //! The path-tracing engine on the GPU: uploads a [`QuadGrid`] and the block textures, and
 //! traces one pass per [`RenderEngine::render`] call in a compute shader (`shaders/trace.wgsl`).
 //!
-//! Until the integrator lands (M2 task 4) the only view is **albedo**: one ray per pixel
-//! centre, front faces only, texture × tint × the preview's face lighting, translucent layers
-//! blended front to back. It is finished after one pass and should match the preview.
+//! Two views ([`PtView`]): **path** (sun with shadow rays, constant sky, diffuse bounces;
+//! one sample per pixel per pass, accumulated in an `f32` buffer and tonemapped, ADR 0008)
+//! and **albedo** (debug: the preview's colours traced, one pass, should match the preview).
 
 use aktis_assets::TextureArray;
 use aktis_render::camera::CameraRig;
@@ -12,18 +12,22 @@ use aktis_render::{EngineOutput, FrameInput, GpuContext, Progress, RenderEngine,
 use glam::IVec3;
 use wgpu::util::DeviceExt;
 
-use crate::PathTracerSettings;
 use crate::accel::{EMPTY_BRICK, Quad, QuadGrid};
+use crate::color::{SKY_SRGB, SUN_IRRADIANCE, sky_radiance, srgb_to_linear};
+use crate::{PathTracerSettings, PtView};
 
 /// Format of the output texture: sRGB-encoded values in a non-sRGB format (storage textures
 /// can't be sRGB), which is also what egui and readback expect.
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Compute workgroup size (both axes), matching `@workgroup_size` in the shader.
 const WORKGROUP: u32 = 8;
-/// Sky colour (sRGB) of the albedo view, the same as the preview's.
-const SKY_SRGB: [f32; 3] = [0.53, 0.72, 1.0];
-/// View mode passed to the shader (`size.w`).
+/// View modes passed to the shader (`size.w`).
 const VIEW_ALBEDO: u32 = 0;
+const VIEW_PATH: u32 = 1;
+/// First bounce at which Russian roulette may end a path.
+const ROULETTE_START: u32 = 3;
+/// Bytes of accumulation per pixel (`vec4<f32>`).
+const ACCUM_BYTES_PER_PIXEL: u64 = 16;
 
 /// GPU memory of the uploaded world.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,6 +51,8 @@ struct FrameUniform {
     size: [u32; 4],
     sun: [f32; 4],
     sky: [f32; 4],
+    params: [f32; 4],
+    config: [u32; 4],
 }
 
 /// The uploaded world.
@@ -63,11 +69,12 @@ struct GpuWorld {
     stats: PtStats,
 }
 
-/// Output texture.
+/// Output texture and accumulation buffer.
 struct Target {
     size: (u32, u32),
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    accum: wgpu::Buffer,
     generation: u64,
 }
 
@@ -160,6 +167,16 @@ impl PathTracer {
                         access: wgpu::StorageTextureAccess::WriteOnly,
                         format: OUTPUT_FORMAT,
                         view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
                     },
                     count: None,
                 },
@@ -299,14 +316,35 @@ impl PathTracer {
 
     /// Samples per pixel the current view needs: one for the albedo view.
     fn target_samples(&self) -> u32 {
-        1
+        match self.settings.view {
+            PtView::Path => self.settings.target_spp.max(1),
+            PtView::Albedo => 1,
+        }
     }
 
-    fn ensure_target(&mut self, gpu: &GpuContext, size: (u32, u32)) {
+    fn ensure_target(&mut self, gpu: &GpuContext, size: (u32, u32)) -> Result<(), RenderError> {
         let size = (size.0.max(1), size.1.max(1));
         if self.target.as_ref().is_some_and(|t| t.size == size) {
-            return;
+            return Ok(());
         }
+        let limits = gpu.device.limits();
+        let accum_bytes = u64::from(size.0) * u64::from(size.1) * ACCUM_BYTES_PER_PIXEL;
+        let max = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        if accum_bytes > max {
+            return Err(RenderError::DeviceLimit {
+                what: "path-tracer accumulation buffer",
+                needed: accum_bytes,
+                available: max,
+            });
+        }
+        let accum = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aktis path tracer accumulation"),
+            size: accum_bytes,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("aktis path tracer output"),
             size: wgpu::Extent3d {
@@ -329,8 +367,10 @@ impl PathTracer {
             size,
             view: texture.create_view(&Default::default()),
             texture,
+            accum,
             generation: self.generations,
         });
+        Ok(())
     }
 }
 
@@ -342,27 +382,32 @@ fn storage(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
     })
 }
 
-fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 impl RenderEngine for PathTracer {
     fn name(&self) -> &'static str {
         "Path Tracer"
     }
 
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
-        self.ensure_target(gpu, input.resolution);
+        self.ensure_target(gpu, input.resolution)?;
         let target = self.target.as_ref().expect("target just created");
         let world = self.world.as_ref().unwrap_or(&self.empty);
 
         let rig = CameraRig::new(&input.scene.camera, world.origin, target.size);
-        let sun = input.scene.sun.direction();
-        let sky = SKY_SRGB.map(|c| srgb_to_linear(c) * input.scene.sky.intensity.max(0.0));
+        let scene = input.scene;
+        let sun = scene.sun.direction();
+        let (view, sky) = match self.settings.view {
+            PtView::Path => (VIEW_PATH, sky_radiance(scene.sky.intensity).to_array()),
+            PtView::Albedo => (
+                VIEW_ALBEDO,
+                SKY_SRGB.map(|c| srgb_to_linear(c) * scene.sky.intensity.max(0.0)),
+            ),
+        };
+        // The sun lights nothing once it is below the horizon.
+        let sun_irradiance = if sun.y > 0.0 {
+            SUN_IRRADIANCE * scene.sun.intensity.max(0.0)
+        } else {
+            0.0
+        };
         let g = world.grid_min.as_vec3();
         let frame = FrameUniform {
             eye: rig.eye.extend(rig.tan_half_fov).to_array(),
@@ -376,9 +421,11 @@ impl RenderEngine for PathTracer {
                 world.dims[2],
                 world.quad_count,
             ],
-            size: [target.size.0, target.size.1, self.samples, VIEW_ALBEDO],
-            sun: sun.extend(input.scene.sun.intensity.max(0.0)).to_array(),
+            size: [target.size.0, target.size.1, self.samples, view],
+            sun: sun.extend(scene.sun.intensity.max(0.0)).to_array(),
             sky: [sky[0], sky[1], sky[2], 0.0],
+            params: [scene.camera.exposure.exp2(), sun_irradiance, 0.0, 0.0],
+            config: [self.settings.max_bounces, ROULETTE_START, 0, 0],
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -418,6 +465,10 @@ impl RenderEngine for PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 7,
                     resource: wgpu::BindingResource::TextureView(&target.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: target.accum.as_entire_binding(),
                 },
             ],
         });

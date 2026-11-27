@@ -40,6 +40,10 @@
 | **Brick** | 8×8×8 cells of the quad grid with an occupancy mask; empty bricks are skipped in one step. |
 | **DDA** | Grid walk that visits, in order, every cell a ray passes through (Amanatides–Woo). |
 | **Albedo view** | The path tracer's debug view: the preview's colours (texture × tint × face lighting), traced one ray per pixel, to check geometry against the preview. |
+| **Next event estimation (NEE)** | Sampling a light directly (a shadow ray to the sun) at every hit instead of waiting for a random bounce to find it. |
+| **Russian roulette** | Ending low-contribution paths at random and boosting the survivors, so results stay unbiased while paths stay short. |
+| **Exposure (EV)** | Brightness scale in stops: radiance × 2^EV before tonemapping. |
+| **Tonemap (ACES fit)** | Curve mapping unbounded radiance to 0–1 display values with a filmic shoulder. |
 | **spp** | Samples per pixel, accumulated progressively by the path tracer. |
 | **Shader pack** | OptiFine/Iris package of GLSL programs (`shaders/`) that defines a real-time pipeline. |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |
