@@ -8,7 +8,7 @@ finishes.
 | M0 | Scaffold | Workspace, crate skeletons, docs system, CI and release workflows | Done |
 | M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Done |
 | M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Done |
-| M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | In progress |
+| M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Done |
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Planned |
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Planned |
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Planned |
@@ -112,14 +112,15 @@ the unused `aktis-world → aktis-assets` dependency is kept for later use.
 
 Task 9 results: generated radius-8 world (1.22 M quads), M5 Max, 1280×720: 7.4 ms/spp with 5
 bounces, 1.5 ms per albedo pass, 82 MiB quad grid (details in `subsystems/path-tracer.md`).
-The maintainer closed M2 on 2026-11-27 without the manual smoke test: rows 10–17 of the
-smoke test (`dev/testing.md`) have not been run on macOS or Windows, and no real-world
-timings from `pt_real.rs` are recorded yet. Run both before the first release.
+The maintainer closed M2 on 2026-11-27 without the manual smoke test. Both leftovers were
+done in M3 (2026-11-28): real-world `pt_real.rs` timings (`subsystems/path-tracer.md`) and
+smoke-test rows 10–17 on macOS (passed). Rows 10–17 still need a Windows run before the
+first release.
 
 Out of scope for M2: LabPBR maps (M3), denoising, refraction, block light and fog (M4),
 headless rendering, fixed export resolution, 16-bit PNG/EXR.
 
-## M3: PBR & packs (in progress)
+## M3: PBR & packs (done)
 
 Goal: stack resource packs in the UI; LabPBR packs change how materials react to light in the
 path tracer. Tested by hand with one free LabPBR pack the maintainer names (never added to the
@@ -211,14 +212,18 @@ mismatches only warn.
       old files default to on, hover text); GPU (Metal): with PBR off a mapped world's image
       is byte-identical to the same world without maps, switching back restores the PBR
       image, no re-upload. By hand: smoke-test row 18, run with the real pack in task 11.
-- [ ] 11. **Real pack + close M3**: test with the maintainer's pack; memory and ms/spp numbers;
+- [x] 11. **Real pack + close M3**: test with the maintainer's pack; memory and ms/spp numbers;
       new smoke-test rows; docs pass. *Verify:* numbers in docs; smoke test on macOS.
-      *Done so far:* pack Roundista 128x R32 (LabPBR, 128 px; formats 15–999, no warning).
+      *Done:* pack Roundista 128x R32 (LabPBR, 128 px; formats 15–999, no warning).
       `model_real`: 10 172 of 10 173 models bake; the one failure is a stray pack-only
       blockstate (`sculk_sensor_bottom`, not a game block), now reported instead of failing.
       Maps for 762 of 1 265 textures; 316.5 MiB at 128 px. `pt_real` (radius 8, 1280×720,
       M5 Max): 7.39 ms/spp at 5 bounces with PBR, 7.19 with PBR off, 6.97 vanilla; numbers in
       `path-tracer.md` → Performance. Images: emission on the ruined portal's netherrack,
       highlights on obsidian, relief on sand; the specular view shows SSS leaves, rough sand,
-      water without maps. *Waiting for:* the smoke test on macOS (rows 10–18 of
-      `testing.md`) by the maintainer; computer use can't drive the unbundled binary.
+      water without maps. Smoke test on macOS (rows 10–18 of `testing.md`, with the pack
+      enabled): passed (maintainer, 2026-11-28, Apple M5 Max, Metal). No Windows result yet.
+
+M3 closed on 2026-11-28. Open for later: a Windows (DX12/Vulkan) smoke test of rows 10–18;
+rough metals are slightly dark (single scattering only); porosity, SSS, height/POM and the
+`_n` AO channel are unused (see `subsystems/path-tracer.md` → Materials and Open questions).

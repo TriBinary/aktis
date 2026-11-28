@@ -116,6 +116,8 @@ uses [Semantic Versioning](https://semver.org/).
 - "PBR materials" checkbox in the path tracer's settings: switches the LabPBR maps on and off
   without reloading (off renders like a world without maps); saved with the other settings
   and disabled when the loaded packs have no maps (`PathTracerSettings::pbr`).
+- Milestone M3 (PBR & packs) is complete: tested with a real LabPBR pack and smoke-tested on
+  macOS.
 - The opt-in real-world path-tracer test (`pt_real.rs`) takes resource packs and a texture
   size cap, and with LabPBR maps also times and saves the path view with PBR off and the map
   views. Real-world and real-pack timings are in the path-tracer docs.
