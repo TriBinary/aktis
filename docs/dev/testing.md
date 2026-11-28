@@ -22,6 +22,7 @@ when they are unset:
 | `AKTIS_TEST_PACKS` | Resource packs (separated like `PATH`, lowest priority first) for `model_real.rs` (blockstates only a pack has are reported, not failed), `pt_real.rs` (also times the path view with PBR off and saves the map views) and for the rebuild in `aktis-app` `loader::tests::real_world_reuse_timing` (with the jar and world: full load vs. a rebuild reusing its blocks; without packs the two meshes must be equal). Run `cargo test --release -p aktis-app real_world_reuse -- --nocapture` |
 | `AKTIS_TEST_PNG` | `preview_real.rs` saves its 1280×720 frame here (look at it to check rendering) |
 | `AKTIS_TEST_PNG_DIR` | Folder for images: `pt_real.rs` (preview, albedo view and a diff with differing pixels in magenta, overview camera, 1280×720, plus a 256-spp `pt_real_path.png`; with LabPBR packs also `pt_real_path_nopbr.png`, `pt_real_normal_map.png`, `pt_real_specular_map.png`), `pt_bench.rs` (`pt_bench_256spp.png`) and `pt_gpu.rs` (mixed-block scene) |
+| `AKTIS_TEST_FOG` | Fog density for `pt_real.rs`'s path view (base y 63, falloff 0.05): timings and `pt_real_path.png` with fog |
 | `AKTIS_BENCH` | Runs `aktis-pt/tests/pt_bench.rs`: a generated radius-8 world (no assets needed), prints quad-grid size/build time and ms per pass for the albedo view and the path view with 0, 2 and 5 bounces at 1280×720 |
 
 `pt_real.rs` also prints path-view ms/spp for 0, 2 and 5 bounces on the real world. Run
@@ -47,6 +48,15 @@ outside its footprint; triangle bounds and the α + β ≤ 1 test) and a GPU tes
 (a source flowing two ways) looks the same in the albedo view and the preview (0.07 % of
 pixels differ; with `AKTIS_TEST_PNG_DIR` it saves both). `accel_real.rs` checks
 `quads + degenerate = mesh quads + skewed`.
+
+Fog: `aktis_render::fog` unit tests (scene values clamped and made mesh-relative; optical
+depth against numeric integration, also to infinity; sampled distances invert the optical
+depth and escape exactly as often as the transmittance says; HG normalized, sampled mean
+cosine = g); scene tests (TOML round trip with fog, pre-M4 `[fog]` sections load with
+defaults); GPU tests: black fog in front of a glowing wall gives `L e^(−τ)`, white sunlit
+fog in front of a black wall gives the single-scattering closed form (within 2–3 %; measured
+0.4 % and 0.1 %), and the preview fades a wall to the fog colour by the same transmittance.
+`AKTIS_TEST_FOG=<density>` adds height fog to `pt_real.rs`'s path view (timings and PNG).
 
 Water: `aktis_pt::water` unit tests (Fresnel at normal incidence, grazing, Brewster, monotone
 from air; total internal reflection beyond the critical angle; Snell's law and mirror

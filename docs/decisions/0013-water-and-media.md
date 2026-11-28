@@ -1,6 +1,6 @@
 # 0013: Water is a refracting surface around an absorbing medium; shadow rays cross it unbent
 
-- **Status:** Accepted (water, M4 task 8; fog will extend the medium in task 9)
+- **Status:** Accepted (water: M4 task 8; fog: task 9, see "Addendum: fog")
 - **Date:** 2026-11-28
 
 ## Context
@@ -65,3 +65,25 @@ with shadow rays and MIS (ADR 0012); everything must run in WGSL on every backen
   (M4 decision: flat surface).
 - **Absorption and scattering (a participating medium):** murky water; the fog medium of
   task 9 may be reused for it later.
+
+## Addendum: fog (2026-11-28, M4 task 9)
+
+**Height fog in the air** (scene `[fog]`): extinction `density · e^(−k (y − base))` per block
+(k ≥ 0.01 so the fog has a top and the sun reaches into it), grey extinction, scattering
+colour = albedo, Henyey–Greenstein phase function (g 0.6 by default). Shared math in
+`aktis_render::fog` (preview and path tracer).
+
+- **Path tracer:** on every path segment in the air, a free-flight distance is sampled
+  exactly from the closed-form optical depth; if it comes before the next surface, the path
+  scatters there (throughput × albedo): sun and light samples with the phase function (MIS
+  like a BRDF), then a phase-sampled bounce (counts towards `max_bounces`, Russian roulette
+  as for surfaces). Shadow rays multiply by the fog's transmittance on their air segments,
+  which gives light shafts and fog shadows. Inside water there's no fog. Denoiser features at
+  a fog vertex: albedo = its colour, normal 0. No fog → no extra random numbers (same images).
+- **Preview:** fades each fragment to fog colour × sky colour by the same transmittance.
+- **Cost:** heavy where the fog is thick: 34.5 ms/spp at 5 bounces on the Test save with
+  density 0.03 at sea level (11.3 without fog), half of it light samples from fog vertices.
+- **Alternatives:** homogeneous fog (no top, the sun can't get in), ray marching (biased or
+  slow), delta tracking for arbitrary density fields (not needed for an analytic profile),
+  fog only as a post effect (no shafts, no scattering).
+

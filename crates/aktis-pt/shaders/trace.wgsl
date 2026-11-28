@@ -45,8 +45,14 @@ struct Frame {
     perez_d: vec4<f32>,
     perez_e: vec4<f32>,
     zenith: vec4<f32>,
-    // x = number of lights to sample (0: no light sampling, glowing quads are only hit).
+    // x = number of lights to sample (0: no light sampling, glowing quads are only hit),
+    // y = water texture layer + 1 (0: no water).
     lights: vec4<u32>,
+    // Height fog (aktis_render::fog::FogModel): x = extinction per block at the base height
+    // (0 = no fog), y = height falloff per block, z = base height (mesh-relative), w = HG g.
+    fog: vec4<f32>,
+    // rgb = fog scattering colour (albedo).
+    fog_color: vec4<f32>,
 }
 
 struct Quad {
@@ -881,6 +887,82 @@ fn is_translucent(q: Quad) -> bool {
     return ((q.layer >> 16u) & 3u) == PASS_TRANSLUCENT;
 }
 
+// ---- Fog (mirror of aktis_render::fog, ADR 0013) ----
+
+fn fog_on() -> bool {
+    return frame.fog.x > 0.0;
+}
+
+// Extinction per block at height `y`: density · e^(−k (y − base)).
+fn fog_extinction(y: f32) -> f32 {
+    return frame.fog.x * exp(clamp(-frame.fog.y * (y - frame.fog.z), -80.0, 80.0));
+}
+
+// Optical depth along `t` blocks from height `y0` with vertical direction `dy`; `t` ≥ BIG/2
+// means to infinity (finite only going up; BIG otherwise).
+fn fog_depth(y0: f32, dy: f32, t: f32) -> f32 {
+    let s0 = fog_extinction(y0);
+    if s0 <= 0.0 {
+        return 0.0;
+    }
+    let a = frame.fog.y * dy;
+    if t >= 0.5 * BIG {
+        if a > 0.0 {
+            return s0 / a;
+        }
+        return BIG;
+    }
+    let x = a * t;
+    if abs(x) < 1e-4 {
+        return s0 * t * (1.0 - 0.5 * x);
+    }
+    return s0 * (1.0 - exp(clamp(-x, -80.0, 80.0))) / a;
+}
+
+// Free-flight distance for uniform `u` (P(t > s) = fog transmittance over s); BIG if the
+// ray gets through the fog (only going up).
+fn fog_sample_distance(y0: f32, dy: f32, u: f32) -> f32 {
+    let s0 = fog_extinction(y0);
+    if s0 <= 0.0 {
+        return BIG;
+    }
+    let tau = -log(max(1.0 - u, 1e-12));
+    let a = frame.fog.y * dy;
+    if abs(a) < 1e-6 {
+        return tau / s0;
+    }
+    let x = tau * a / s0;
+    if x >= 1.0 {
+        return BIG;
+    }
+    return -log(1.0 - x) / a;
+}
+
+// Henyey–Greenstein phase function for the cosine between travel and scattered direction.
+fn hg_phase(cos_theta: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let d = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-6);
+    return (1.0 - g2) / (4.0 * PI * d * sqrt(d));
+}
+
+// A direction scattered from `dir` by the HG phase function.
+fn hg_sample(dir: vec3<f32>, g: f32) -> vec3<f32> {
+    let u = rand();
+    var c = 1.0 - 2.0 * u;
+    if abs(g) >= 1e-3 {
+        let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
+        c = clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);
+    }
+    let sin_t = sqrt(max(0.0, 1.0 - c * c));
+    let phi = 2.0 * PI * rand();
+    let sign = select(-1.0, 1.0, dir.z >= 0.0);
+    let ka = -1.0 / (sign + dir.z);
+    let kb = dir.x * dir.y * ka;
+    let t = vec3<f32>(1.0 + sign * dir.x * dir.x * ka, sign * kb, -sign * dir.x);
+    let b = vec3<f32>(kb, sign + dir.y * dir.y * ka, -dir.y);
+    return normalize(t * (sin_t * cos(phi)) + b * (sin_t * sin(phi)) + dir * c);
+}
+
 // ---- Water (mirror of aktis_pt::water, ADR 0013) ----
 
 const WATER_IOR: f32 = 1.33;
@@ -952,8 +1034,8 @@ fn camera_medium(origin: vec3<f32>) -> Medium {
 // Fraction of light (per channel) that reaches `origin` from direction `dir` unblocked,
 // starting in `medium`: 0 at the first opaque or cutout surface; each translucent layer lets
 // (1 − alpha) × its colour through (the expected value of the path rays' random choice, so
-// shadows are smooth); a water surface lets 1 − Fresnel through, unbent (no caustics), and
-// water absorbs along the way (Beer–Lambert).
+// shadows are smooth); a water surface lets 1 − Fresnel through, unbent (no caustics), water
+// absorbs along the way (Beer–Lambert), and so does the fog in the air (light shafts).
 fn transmittance(origin: vec3<f32>, dir: vec3<f32>, medium: Medium) -> vec3<f32> {
     return transmittance_to(origin, dir, BIG, medium);
 }
@@ -973,11 +1055,16 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Mediu
                     return vec3<f32>(0.0);
                 }
                 t *= exp(-m.sigma * (t_max - last));
+            } else if fog_on() {
+                t *= exp(-fog_depth(origin.y + dir.y * last, dir.y,
+                    select(t_max - last, BIG, t_max >= BIG)));
             }
             return t;
         }
         if m.inside {
             t *= exp(-m.sigma * (h.t - last));
+        } else if fog_on() {
+            t *= exp(-fog_depth(origin.y + dir.y * last, dir.y, h.t - last));
         }
         let q = quads[h.quad];
         if is_water(q) {
@@ -1043,9 +1130,10 @@ fn emitted(q: Quad, uv: vec2<f32>) -> vec3<f32> {
 // power-heuristic MIS weight against the BRDF's density (the matching weight is applied when
 // a bounce hits a glowing quad). At the path's last vertex (`last`: no bounce follows, so no
 // BRDF sample can find the light) the weight is 1. Texels the alpha test removes give
-// nothing, as bounces pass through them.
+// nothing, as bounces pass through them. `fog_scatter`: `p` is a scattering point in the fog
+// (no surface: the HG phase function replaces the BRDF, `n`/`ng` are ignored).
 fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: Material,
-                 use_pbr: bool, last: bool, medium: Medium) -> vec3<f32> {
+                 use_pbr: bool, last: bool, medium: Medium, fog_scatter: bool) -> vec3<f32> {
     let count = frame.lights.x;
     let entry = lights[min(u32(rand() * f32(count)), count - 1u)];
     var qi = entry.quad;
@@ -1066,7 +1154,7 @@ fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: M
     }
     let l = to_light / dist;
     let n_dot_l = dot(n, l);
-    if n_dot_l <= 0.0 || dot(ng, l) <= 0.0 {
+    if !fog_scatter && (n_dot_l <= 0.0 || dot(ng, l) <= 0.0) {
         return vec3<f32>(0.0);
     }
     let uv = quad_uv(q, ab);
@@ -1084,7 +1172,10 @@ fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: M
     }
     var f: vec3<f32>;
     var bsdf_pdf: f32;
-    if use_pbr {
+    if fog_scatter {
+        bsdf_pdf = hg_phase(dot(-v, l), frame.fog.w);
+        f = vec3<f32>(bsdf_pdf);
+    } else if use_pbr {
         f = brdf_eval(mat, n, v, l);
         bsdf_pdf = brdf_pdf(mat, n, v, l);
     } else {
@@ -1129,6 +1220,9 @@ fn feature_reflectance(m: Material) -> vec3<f32> {
 //   glowing quads: one shadow ray to a point on a light picked by power, MIS with bounces;
 //   Lighting uses the shading normal (normal map); offsets and the "above the surface" tests
 //   use the geometric normal;
+// - fog (in the air): free-flight distance sampling; an event before the next surface scatters
+//   (× fog colour) with the HG phase function: sun and light samples, then a phase-sampled
+//   bounce (MIS like a BRDF); shadow rays are attenuated by the fog's optical depth;
 // - miss: Preetham sky; rays that haven't bounced yet (camera, or through glass) also see the
 //   sun disk, bounce rays don't (the shadow rays already count the sun).
 // Both faces of every quad are surfaces.
@@ -1173,6 +1267,58 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
         if medium.inside {
             // Absorbed along the way (all of it if the ray leaves the world under water).
             throughput *= exp(-medium.sigma * select(BIG, h.t, h.found));
+        }
+        // Fog in the air: a free-flight distance shorter than the next surface is a scattering
+        // event (a "bounce" in the fog: HG phase function instead of a BRDF).
+        if fog_on() && !medium.inside {
+            let ts = fog_sample_distance(ro.y, rd.y, rand());
+            if ts < select(BIG, h.t, h.found) {
+                let p = ro + rd * ts;
+                throughput *= frame.fog_color.rgb;
+                if !recorded {
+                    recorded = true;
+                    feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
+                    feature_normal = vec3<f32>(0.0);
+                    if features_only {
+                        break;
+                    }
+                }
+                let g = frame.fog.w;
+                if has_sun {
+                    let l = sample_sun_dir();
+                    let ph = hg_phase(dot(rd, l), g);
+                    var w = 1.0;
+                    if use_pbr && sun_pdf > 0.0 {
+                        w = power_heuristic(sun_pdf, ph);
+                    }
+                    radiance += throughput * ph * sun * transmittance(p, l, medium) * w;
+                }
+                if frame.lights.x > 0u {
+                    let last = bounce == frame.config.x;
+                    radiance += throughput * sample_lights(p, rd, rd, -rd, lambert(vec3<f32>(1.0)),
+                        use_pbr, last, medium, true);
+                }
+                if bounce == frame.config.x {
+                    break;
+                }
+                let nd = hg_sample(rd, g);
+                last_pdf = hg_phase(dot(rd, nd), g);
+                if bounce + 1u >= frame.config.y {
+                    let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05,
+                        0.95);
+                    if rand() >= survive {
+                        break;
+                    }
+                    throughput /= survive;
+                }
+                ro = p;
+                rd = nd;
+                seg_t = 0.0;
+                spec_chain = false;
+                refracted = false;
+                bounce++;
+                continue;
+            }
         }
         if !h.found {
             if !recorded {
@@ -1304,7 +1450,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
         }
         if frame.lights.x > 0u {
             let last = bounce == frame.config.x;
-            radiance += throughput * sample_lights(p, n, ng, v, mat, use_pbr, last, medium);
+            radiance += throughput * sample_lights(p, n, ng, v, mat, use_pbr, last, medium, false);
         }
         if bounce == frame.config.x {
             break;

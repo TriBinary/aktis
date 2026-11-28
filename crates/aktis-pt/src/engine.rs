@@ -16,6 +16,7 @@ use aktis_assets::{
     DEFAULT_NORMAL, DEFAULT_SPECULAR, MISSING_LAYER, ResourceLocation, TextureArray,
 };
 use aktis_render::camera::CameraRig;
+use aktis_render::fog::FogModel;
 use aktis_render::textures::{self, GpuTextures};
 use aktis_render::{
     EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, readback,
@@ -151,6 +152,8 @@ struct FrameUniform {
     perez: [[f32; 4]; 5],
     zenith: [f32; 4],
     lights: [u32; 4],
+    fog: [f32; 4],
+    fog_color: [f32; 4],
 }
 
 /// The uploaded world.
@@ -902,6 +905,7 @@ impl RenderEngine for PathTracer {
         let sky = SKY_SRGB.map(|c| srgb_to_linear(c) * scene.sky.intensity.max(0.0));
         let model = SkyModel::new(scene);
         let g = world.grid_min.as_vec3();
+        let fog = FogModel::new(&scene.fog, world.origin.y);
         let frame = FrameUniform {
             eye: rig.eye.extend(rig.tan_half_fov).to_array(),
             forward: rig.forward.extend(rig.aspect).to_array(),
@@ -938,6 +942,13 @@ impl RenderEngine for PathTracer {
                 0,
                 0,
             ],
+            fog: [
+                if fog.enabled() { fog.density } else { 0.0 },
+                fog.falloff,
+                fog.base,
+                fog.g,
+            ],
+            fog_color: fog.albedo.extend(0.0).to_array(),
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));

@@ -1982,3 +1982,135 @@ fn an_underwater_camera_sees_through_absorbing_water() {
         );
     }
 }
+
+// ---- Fog ----
+
+/// A glowing (or `dark`) wall 13 × 6 blocks at z = 6, nothing else; camera at (0.5, 3.5, 0.5)
+/// looking south (horizontally) at it, 5.5 blocks away, with a narrow lens.
+fn fog_wall(base: IVec3, block: &str) -> (Pack, WorldMesh, MeshAssets, Scene) {
+    let pack = water_materials_pack();
+    let blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (1..=6).map(move |y| (block, IVec3::new(x, y, 6))))
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 2.0;
+    // Fog thinning out upwards, `density` at the camera's height.
+    scene.fog.base_height = scene.camera.position.y;
+    (pack, mesh, assets, scene)
+}
+
+#[test]
+fn black_fog_absorbs_like_a_known_slab() {
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(600, 64, -600);
+    let (_pack, mesh, assets, mut scene) = fog_wall(base, "glow");
+    scene.fog.density = 0.1;
+    scene.fog.height_falloff = 0.2;
+    scene.fog.color = Vec3::ZERO;
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let got = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 256));
+    // Level rays through the fog: transmittance e^(−σ · 5.5), σ at the camera height.
+    let fog = aktis_render::fog::FogModel::new(&scene.fog, mesh.origin.y);
+    let y = scene.camera.position.y - mesh.origin.y as f32;
+    let t = fog.transmittance(y, 0.0, 5.5);
+    let want = srgb_to_linear(188.0 / 255.0) * EMISSION_RADIANCE * t;
+    eprintln!("black fog: {got} (want {want}, T = {t})");
+    for c in 0..3 {
+        assert!((got[c] - want).abs() <= 0.02 * want, "{got} vs {want}");
+    }
+    // Without fog, the full emission.
+    scene.fog.density = 0.0;
+    let clear = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 4));
+    assert!((clear.x - want / t).abs() < 1e-3 * want / t, "{clear}");
+}
+
+#[test]
+fn sunlit_fog_scatters_by_the_phase_function_and_is_shadowed_by_the_fog() {
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(700, 64, -600);
+    let (_pack, mesh, assets, mut scene) = fog_wall(base, "dark");
+    scene.fog.density = 0.1;
+    scene.fog.height_falloff = 0.5;
+    scene.fog.color = Vec3::ONE;
+    scene.fog.anisotropy = 0.6;
+    // Sun in the east, 30° up, as a point: shadow rays from the fog run sideways and up,
+    // past the wall; the camera looks south.
+    scene.sun.intensity = 1.0;
+    scene.sun.azimuth = 90.0;
+    scene.sun.altitude = 30.0;
+    scene.sun.angular_diameter = 0.0;
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 0;
+    let got = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 1024));
+
+    // Single scattering along a level ray in front of a black wall:
+    // E · p(cos θ) · T_sun · (1 − e^(−σ D)), T_sun = transmittance up to the sun.
+    let fog = aktis_render::fog::FogModel::new(&scene.fog, mesh.origin.y);
+    let y = scene.camera.position.y - mesh.origin.y as f32;
+    let sun_dir = scene.sun.direction();
+    let view = scene.camera.forward();
+    let phase = aktis_render::fog::hg_phase(view.dot(sun_dir), fog.g);
+    let t_sun = fog.transmittance(y, sun_dir.y, f32::INFINITY);
+    let scattered = 1.0 - fog.transmittance(y, 0.0, 5.5);
+    let want = SkyModel::new(&scene).sun_irradiance * phase * t_sun * scattered;
+    eprintln!("sunlit fog: {got} (want {want}; phase {phase}, T_sun {t_sun})");
+    for c in 0..3 {
+        assert!(
+            (got[c] - want[c]).abs() <= 0.03 * want[c],
+            "channel {c}: {got} vs {want}"
+        );
+    }
+}
+
+#[test]
+fn preview_fades_to_the_fog_colour() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(800, 64, -600);
+    let blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (1..=6).map(move |y| ("stone", IVec3::new(x, y, 6))))
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 2.0;
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    render(&gpu, &mut preview, &scene, (8, 8));
+    let clear = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+
+    scene.fog.density = 0.2;
+    scene.fog.height_falloff = 0.05;
+    scene.fog.base_height = scene.camera.position.y;
+    scene.fog.color = Vec3::new(1.0, 0.5, 0.25);
+    render(&gpu, &mut preview, &scene, (8, 8));
+    let foggy = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+
+    let fog = aktis_render::fog::FogModel::new(&scene.fog, mesh.origin.y);
+    let y = scene.camera.position.y - mesh.origin.y as f32;
+    let t = fog.transmittance(y, 0.0, 5.5);
+    let sky = aktis_pt::color::SKY_SRGB.map(srgb_to_linear);
+    let fog_rgb = fog.albedo * Vec3::from(sky);
+    let p = |px: &[u8]| {
+        let c = pixel(px, 8, 4, 4);
+        Vec3::new(
+            srgb_to_linear(f32::from(c[0]) / 255.0),
+            srgb_to_linear(f32::from(c[1]) / 255.0),
+            srgb_to_linear(f32::from(c[2]) / 255.0),
+        )
+    };
+    let want = fog_rgb.lerp(p(&clear), t);
+    let got = p(&foggy);
+    eprintln!("preview fog: {got} (want {want}, T = {t})");
+    assert!((got - want).abs().max_element() < 0.01, "{got} vs {want}");
+}

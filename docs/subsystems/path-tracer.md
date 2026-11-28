@@ -7,7 +7,7 @@ Photoreal, progressive, GPU path tracing of Minecraft scenes, with PBR materials
 ## Status
 
 **Working** (M2 and M3 scope: LabPBR normal maps, specular materials and emission maps, tested
-with a real pack; M4: denoising, block light, glowing blocks as lights and water). Working: the acceleration structure (`accel::QuadGrid`) with a CPU
+with a real pack; M4: denoising, block light, glowing blocks as lights, water and fog). Working: the acceleration structure (`accel::QuadGrid`) with a CPU
 reference traversal; the `PathTracer` engine with GPU upload, the WGSL traversal and the
 **path-traced view** (sun disk with soft shadow rays, Preetham sky, diffuse bounces,
 accumulation and tonemapping) and the **albedo view** (matches the preview); selectable in
@@ -57,7 +57,7 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 | Piece | Detail |
 |---|---|
 | Shader | `shaders/trace.wgsl`: `trace()` is a line-by-line port of `QuadGrid::trace` (keep them in step); `BIG = 1e30` replaces infinity. A unit test validates it with naga, so CI (no GPU) catches WGSL errors. |
-| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start, LabPBR flag `config.z`); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit); bindings 10, 11: LabPBR `_n` and `_s` arrays (same layers as the block textures, linear; 1×1 defaults and flag 0 when the world has no maps, so the shader returns `DEFAULT_NORMAL`/`DEFAULT_SPECULAR` without sampling); binding 12: read-write feature buffer (two `vec4<f32>` per pixel, see "Denoiser features"; `DeviceLimit` like the accumulation); binding 13: the light list (alias table, see "Glowing blocks as lights"; one zeroed entry without lights). 7 storage buffers in all, under the 8 per stage every device allows. Frame: `params.y` = total light power, `lights.x` = lights to sample (0 = light sampling off), `lights.y` = water texture layer + 1 (0 = no water) |
+| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start, LabPBR flag `config.z`); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit); bindings 10, 11: LabPBR `_n` and `_s` arrays (same layers as the block textures, linear; 1×1 defaults and flag 0 when the world has no maps, so the shader returns `DEFAULT_NORMAL`/`DEFAULT_SPECULAR` without sampling); binding 12: read-write feature buffer (two `vec4<f32>` per pixel, see "Denoiser features"; `DeviceLimit` like the accumulation); binding 13: the light list (alias table, see "Glowing blocks as lights"; one zeroed entry without lights). 7 storage buffers in all, under the 8 per stage every device allows. Frame: `params.y` = total light power, `lights.x` = lights to sample (0 = light sampling off), `lights.y` = water texture layer + 1 (0 = no water); `fog` = (density, falloff, base, g), `fog_color` = albedo |
 | Output | `Rgba8Unorm` storage texture (`STORAGE_BINDING \| TEXTURE_BINDING \| COPY_SRC`) holding sRGB-encoded values, the same convention as the preview's display view; recreated on resize |
 | Limits | `upload_world` fails with `DeviceLimit` if a buffer exceeds `max_storage_buffer_binding_size`/`max_buffer_size`; with no world (or no quads) only the sky is drawn |
 | Bands | A pass is split into bands of rows of at most `MAX_PIXELS_PER_DISPATCH` (2¹⁹ ≈ 524 k) pixels, a multiple of the 8-row workgroup; each band is its own submission, selected by a dynamic offset into a small uniform buffer of `(first_row, end_row)` pairs written once per size. No single submission runs long enough to trip the Windows GPU watchdog (TDR, ~2 s) on slow GPUs or big images. 1280×720 = 2 bands, 3840×2160 = 16 |
@@ -72,6 +72,7 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 |---|---|
 | Camera ray | Jittered position inside the pixel (anti-aliasing); PCG random numbers seeded by pixel index and sample index |
 | Hit | Both faces of every quad are surfaces; geometric normal n_g = `edge_a × edge_b`, flipped towards the ray; shading normal n = n_g, or from the normal map when the world has LabPBR maps (see "Normal mapping" below); colour c = texture (level 0) × tint, linear, alpha a = texture alpha. Cutout texels with a < 0.5 (and fully clear translucent texels) are skipped by the traversal itself, for camera, shadow and bounce rays alike |
+| Fog | In the air, when `fog.density` > 0 (see "Fog"): a free-flight distance per segment; an event before the next surface scatters there (× fog colour) with the HG phase function: sun and light samples, then a phase-sampled bounce |
 | Water | Water surfaces (see "Water") aren't translucent blocks: the ray reflects with the Fresnel probability or refracts, switching the medium; inside water each segment multiplies the throughput by `exp(−σ d)`. Not bounces (counted with pass-throughs, at most 16) |
 | Translucent | With probability a the hit is a diffuse surface of colour c; otherwise the ray continues straight on (no refraction), throughput × c. Pass-throughs aren't bounces; at most 16 per path. Rays that haven't bounced (camera rays, also through glass) still see the sun disk |
 | Emission | Each surface hit adds `throughput × c × light/15 × 4` (`EMISSION_RADIANCE`), light = the vertex's 0–15 level (lava 15, model elements with `light_emission`, blocks lit by their state from the block light table in `render-core.md`: glowstone, torches, lit furnaces…). With LabPBR maps: `max(light/15, e) × 4`, e = the `_s` alpha's emission (0–254 → 0–1, 255 = none), so a map can make any texel glow but never dims a glowing block (`aktis_pt::color::emission`). Counted fully on camera rays (bounce 0); after a bounce, a quad that light sampling can pick is weighted by MIS against it (power heuristic, see "Glowing blocks as lights") |
@@ -121,6 +122,27 @@ frame.
 
 The `_n` AO and height channels aren't used (AO: the path tracer computes occlusion; height:
 POM is out of scope for M3).
+
+### Fog (Working)
+
+ADR 0013 (addendum). Height fog from `scene.fog` through `aktis_render::fog::FogModel` (heights
+relative to the mesh origin); `trace.wgsl` mirrors `extinction`, `optical_depth`,
+`sample_distance`, `hg_phase` and HG sampling.
+
+| Piece | Detail |
+|---|---|
+| Free flight | Each segment in the air: `t = fog_sample_distance(y, dir.y, u)` (exact inversion of the closed-form optical depth; BIG when the ray gets through, only going up); `t` < next surface (or a miss) → scattering event. Passing segments keep their throughput (the probability is the transmittance). One random number per segment, only with fog |
+| Event | throughput × fog colour; features (if first): albedo = that, normal 0; sun sample `p(cos) · E · T` (MIS against the phase density with PBR, like a surface); light sample with `sample_lights(…, fog_scatter = true)` (phase instead of BRDF); bounce: HG-sampled direction, `last_pdf` = its phase density; counts as a bounce (Russian roulette, `max_bounces`) |
+| Shadow rays | × `exp(−optical depth)` on each air segment (to infinity for the sun: finite going up), so fog casts shadows and shows shafts |
+| Water | No fog under water; it resumes when a path refracts out |
+| Off | `fog.x = 0`: no extra random numbers, images unchanged |
+
+Checks (GPU tests, Metal): a glowing wall 5.5 blocks away through black fog, `L e^(−τ)`: 1.1564
+vs 1.1606; white fog lit by a point sun from the side in front of a black wall (0 bounces),
+`E · p(cos θ) · T_sun · (1 − e^(−σD))`: [0.02622, 0.02128, 0.01475] vs [0.02620, 0.02127,
+0.01474]. Real world (Test save, `AKTIS_TEST_FOG=0.03`: base y 63, falloff 0.05): 6.76 /
+27.79 / 34.54 ms/spp at 0 / 2 / 5 bounces (11.3 without fog at 5), 17.8 with light sampling
+off; noisier per sample (denoise helps).
 
 ### Water (`water`, Working)
 
@@ -318,6 +340,9 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 
 - Translucent blocks other than water treat alpha as "fraction that scatters diffusely" and
   filter the rest by their colour; glass doesn't refract. (Decided M4: only water refracts.)
+- Fog is expensive where thick (≈ 3× per sample on the test save at density 0.03): every
+  scattering event pays a sun and a light shadow ray. (Default: accept; a cheaper light
+  choice in fog later if needed.) The preview's fog is a plain fade, not lit.
 - Water: no caustics (shadow rays cross the surface unbent), no scattering inside water, no
   waves, one clarity constant (8 blocks) for every world; the vanilla texture is ignored.
   (Defaults: accept for M4; caustics, murky water via the fog medium and a clarity setting

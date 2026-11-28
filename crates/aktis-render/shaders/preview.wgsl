@@ -11,6 +11,12 @@ struct Frame {
     view_proj: mat4x4<f32>,
     // xyz = direction towards the sun, w = sun intensity.
     sun: vec4<f32>,
+    // xyz = eye relative to the mesh origin.
+    eye: vec4<f32>,
+    // Height fog (aktis_render::fog): x = density (0 = none), y = falloff, z = base height.
+    fog: vec4<f32>,
+    // rgb = colour the fog fades to.
+    fog_color: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -30,6 +36,8 @@ struct VertexOut {
     @location(1) @interpolate(flat) layer: u32,
     // Linear tint multiplied by the lighting factor.
     @location(2) shade: vec3<f32>,
+    // Position relative to the mesh origin (for fog).
+    @location(3) world: vec3<f32>,
 }
 
 fn direction_normal(dir: u32) -> vec3<f32> {
@@ -82,7 +90,33 @@ fn vs_main(in: VertexIn) -> VertexOut {
     out.uv = in.uv;
     out.layer = in.pos_layer.w;
     out.shade = srgb_to_linear(vec3<f32>(in.color.xyz) / 255.0) * light;
+    out.world = world;
     return out;
+}
+
+// Optical depth of the height fog between the eye and `world` (mirror of
+// aktis_render::fog::FogModel::optical_depth).
+fn fog_depth(world: vec3<f32>) -> f32 {
+    let v = world - frame.eye.xyz;
+    let t = length(v);
+    if frame.fog.x <= 0.0 || t <= 0.0 {
+        return 0.0;
+    }
+    let dy = v.y / t;
+    let s0 = frame.fog.x * exp(clamp(-frame.fog.y * (frame.eye.y - frame.fog.z), -80.0, 80.0));
+    let x = frame.fog.y * dy * t;
+    if abs(x) < 1e-4 {
+        return s0 * t * (1.0 - 0.5 * x);
+    }
+    return s0 * (1.0 - exp(clamp(-x, -80.0, 80.0))) / (frame.fog.y * dy);
+}
+
+// Fades `c` towards the fog colour by the fog's transmittance (unchanged without fog).
+fn apply_fog(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    if frame.fog.x <= 0.0 {
+        return c;
+    }
+    return mix(frame.fog_color.rgb, c, exp(-fog_depth(world)));
 }
 
 fn sample_block(in: VertexOut) -> vec4<f32> {
@@ -92,7 +126,7 @@ fn sample_block(in: VertexOut) -> vec4<f32> {
 @fragment
 fn fs_opaque(in: VertexOut) -> @location(0) vec4<f32> {
     let c = sample_block(in);
-    return vec4<f32>(c.rgb * in.shade, 1.0);
+    return vec4<f32>(apply_fog(c.rgb * in.shade, in.world), 1.0);
 }
 
 @fragment
@@ -101,11 +135,11 @@ fn fs_cutout(in: VertexOut) -> @location(0) vec4<f32> {
     if c.a < 0.5 {
         discard;
     }
-    return vec4<f32>(c.rgb * in.shade, 1.0);
+    return vec4<f32>(apply_fog(c.rgb * in.shade, in.world), 1.0);
 }
 
 @fragment
 fn fs_translucent(in: VertexOut) -> @location(0) vec4<f32> {
     let c = sample_block(in);
-    return vec4<f32>(c.rgb * in.shade, c.a);
+    return vec4<f32>(apply_fog(c.rgb * in.shade, in.world), c.a);
 }

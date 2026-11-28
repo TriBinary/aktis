@@ -8,6 +8,7 @@
 
 pub mod camera;
 pub mod export;
+pub mod fog;
 pub mod mesh;
 pub mod preview;
 pub mod readback;

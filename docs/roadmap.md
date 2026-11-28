@@ -329,10 +329,15 @@ their own ADR (their geometry is in game code, rule 5).
       under 2 blocks, grazing reflection and an underwater camera match closed forms within
       0.1–0.7 %. Test save: shallows clear, deep water blue; 11.30 ms/spp at 5 bounces
       (+15 %).
-- [ ] 9. **Fog** (scene, pt, render, app): exponential height fog, HG phase, sun shadow rays
+- [x] 9. **Fog** (scene, pt, render, app): exponential height fog, HG phase, sun shadow rays
       in the medium (light shafts); simple preview fog; Fog panel. *Verify:* TOML round trip,
       old files load; CPU tests of optical depth and sampling against numeric integration;
-      GPU test: transmittance through a known slab.
+      GPU test: transmittance through a known slab. *Done:* scene fields (defaults: off,
+      falloff 0.1, base y 63, white, g 0.6); shared `aktis_render::fog`; free-flight
+      sampling, phase-function light samples and bounces, fog in shadow rays; preview fade;
+      Fog panel. GPU (Metal): black slab within 0.4 %, sunlit single scattering within
+      0.1 %, preview fade within 0.01. Test save with density 0.03: 34.5 ms/spp at 5
+      bounces (3× without fog). ADR 0013 addendum.
 - [ ] 10. **Entity reading** (world): `entities/r.x.z.mca` for the selection (id, position,
       rotation, per-type fields). *Verify:* tests with handmade NBT/region fixtures.
 - [ ] 11. **Item models** (assets): `items/*.json` definitions and `item/generated`

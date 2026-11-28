@@ -13,6 +13,7 @@ use aktis_assets::TextureArray;
 use wgpu::util::DeviceExt;
 
 use crate::camera::CameraRig;
+use crate::fog::FogModel;
 use crate::mesh::{MeshData, Vertex, WorldMesh, quad_indices};
 use crate::textures;
 use crate::{EngineOutput, FrameInput, GpuContext, RenderEngine, RenderError};
@@ -95,6 +96,12 @@ impl std::fmt::Debug for PreviewRenderer {
 struct FrameUniform {
     view_proj: [[f32; 4]; 4],
     sun: [f32; 4],
+    /// xyz = eye relative to the mesh origin.
+    eye: [f32; 4],
+    /// Height fog ([`crate::fog::FogModel`]): density (0 = none), falloff, base, unused.
+    fog: [f32; 4],
+    /// rgb = colour the fog fades to: its scattering colour × the sky colour.
+    fog_color: [f32; 4],
 }
 
 impl PreviewRenderer {
@@ -110,7 +117,8 @@ impl PreviewRenderer {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    // The fragment stage reads the fog parameters.
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -434,9 +442,22 @@ impl RenderEngine for PreviewRenderer {
         let origin = self.world.as_ref().map_or(glam::IVec3::ZERO, |w| w.origin);
         let rig = CameraRig::new(&input.scene.camera, origin, target.size);
         let sun = input.scene.sun.direction();
+        let fog = FogModel::new(&input.scene.fog, origin.y);
+        let sky_linear =
+            SKY_SRGB.map(|c| srgb_to_linear(c) as f32 * input.scene.sky.intensity.max(0.0));
         let frame = FrameUniform {
             view_proj: rig.view_proj().to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, input.scene.sun.intensity.max(0.0)],
+            eye: rig.eye.extend(0.0).to_array(),
+            fog: [
+                if fog.enabled() { fog.density } else { 0.0 },
+                fog.falloff,
+                fog.base,
+                0.0,
+            ],
+            fog_color: (fog.albedo * glam::Vec3::from(sky_linear))
+                .extend(0.0)
+                .to_array(),
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));

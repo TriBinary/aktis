@@ -8,8 +8,7 @@ renderers read and that a future animation system can interpolate.
 ## Status
 
 **Working** for the current fields (defaults, TOML round-trip, missing fields fall back to
-defaults). `fog.density` is stored but no engine or UI uses it yet (`Planned`: height fog in
-M4 task 9).
+defaults). Height fog (M4): both engines read `[fog]`.
 
 ## Design
 
@@ -45,8 +44,15 @@ intensity = 1.0
 turbidity = 3.0           # haze for the Preetham sky: 2 very clear … 10 very hazy (1.7–10)
 
 [fog]
-density = 0.0             # not used by any engine yet (M4)
+density = 0.0             # extinction per block at base_height; 0 = no fog
+height_falloff = 0.1      # per block: 1/e every 10 blocks upwards (min 0.01)
+base_height = 63.0        # world y of `density`
+color = [1.0, 1.0, 1.0]   # scattering colour (linear, 0–1): white haze … black smoke
+anisotropy = 0.6          # Henyey–Greenstein g (−0.95…0.95), path tracer only
 ```
+
+Fog extinction at height y: `density · e^(−height_falloff · (y − base_height))`. Files from
+before M4 have only `density` (always 0 then) and load with the other defaults.
 
 Breaking changes to this format need a CHANGELOG entry and a migration note here.
 

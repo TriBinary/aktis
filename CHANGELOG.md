@@ -151,6 +151,10 @@ uses [Semantic Versioning](https://semver.org/).
   water absorbs light with depth so shallows are clear and deep water turns blue, the
   camera can be under water, and sunlight and lamps reach under water through the surface
   (ADR 0013). Water's vanilla texture is no longer used by the path tracer.
+- Height fog: new scene fields `fog.height_falloff`, `base_height`, `color` and `anisotropy`
+  next to `density`, and a Fog panel. The path tracer scatters light in the fog (haze, light
+  shafts, fog shadows, glow around the sun and lamps); the preview fades to the fog colour.
+  Old scene files load without fog.
 - Denoise controls in the Render panel (builds with the `denoise` feature): Denoise on/off,
   denoise automatically when finished, Denoised / Raw switch, Denoise now (when finished or
   paused) and a status line; saved between runs. Save PNG… saves the denoised image when it

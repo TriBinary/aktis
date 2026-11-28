@@ -589,6 +589,10 @@ impl AktisApp {
             );
 
         ui.separator();
+        ui.heading("Fog");
+        fog_ui(ui, &mut self.scene.fog);
+
+        ui.separator();
         ui.collapsing("Controls", |ui| {
             ui.label("W A S D: move");
             ui.label("Space / Shift: up / down");
@@ -794,6 +798,50 @@ impl AktisApp {
             );
         }
     }
+}
+
+/// The Fog section: height fog settings (`scene.fog`). Changing them restarts the path
+/// tracer like any scene change.
+fn fog_ui(ui: &mut egui::Ui, fog: &mut aktis_scene::Fog) {
+    ui.add(
+        egui::Slider::new(&mut fog.density, 0.0..=0.5)
+            .logarithmic(true)
+            .smallest_positive(0.001)
+            .text("Density"),
+    )
+    .on_hover_text(
+        "How thick the fog is at the base height (extinction per block); 0 = no fog. The \
+         path tracer scatters light in it (haze, light shafts); the preview fades to it.",
+    );
+    ui.add_enabled_ui(fog.density > 0.0, |ui| {
+        ui.add(
+            egui::Slider::new(&mut fog.height_falloff, 0.01..=1.0)
+                .logarithmic(true)
+                .text("Height falloff"),
+        )
+        .on_hover_text("How fast the fog thins out going up: 0.1 = to 1/e every 10 blocks.");
+        ui.add(egui::Slider::new(&mut fog.base_height, -64.0..=320.0).text("Base height"))
+            .on_hover_text(
+                "World height (y) where the density applies; thicker below, thinner above.",
+            );
+        ui.horizontal(|ui| {
+            let mut c = fog.color.to_array();
+            if ui.color_edit_button_rgb(&mut c).changed() {
+                fog.color = Vec3::from(c);
+            }
+            ui.label("Colour");
+        })
+        .response
+        .on_hover_text(
+            "Share of light the fog scatters per colour (the rest it absorbs): white = bright \
+             haze, dark = smoke.",
+        );
+        ui.add(egui::Slider::new(&mut fog.anisotropy, -0.9..=0.9).text("Forward scattering"))
+            .on_hover_text(
+                "Henyey–Greenstein g: above 0 the fog glows around the sun and shows shafts \
+                 towards it; 0 scatters evenly. Path tracer only.",
+            );
+    });
 }
 
 /// Suggested file name for a saved image: the world name made file-safe, plus the sample

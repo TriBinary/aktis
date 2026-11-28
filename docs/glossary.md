@@ -54,6 +54,9 @@
 | **Next event estimation (NEE)** | Sampling a light directly (a shadow ray to the sun, or to a point on a glowing quad) at every hit instead of waiting for a random bounce to find it. |
 | **Fresnel** | How much light a smooth surface reflects at a given angle (the rest is transmitted); grows towards grazing angles, 2 % for water at normal incidence. |
 | **Medium / Beer–Lambert** | What a ray travels through (air or water); inside an absorbing medium light falls off as `exp(−σ · distance)` per colour channel. |
+| **Height fog** | Fog whose density falls off exponentially with height above a base level (`scene.fog`); thick in valleys, thin on hilltops. |
+| **Free-flight sampling** | Choosing where a ray first interacts with a medium, with probability equal to the light that gets that far (the transmittance). |
+| **Henyey–Greenstein (HG)** | A phase function: how a medium scatters light by angle; g > 0 mostly forward (glow around the sun), 0 evenly. |
 | **Alias table** | A table that picks one of n items with given probabilities in constant time (Vose's method); the path tracer picks glowing quads by power with it (ADR 0012). |
 | **Russian roulette** | Ending low-contribution paths at random and boosting the survivors, so results stay unbiased while paths stay short. |
 | **Exposure (EV)** | Brightness scale in stops: radiance × 2^EV before tonemapping. |

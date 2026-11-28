@@ -171,6 +171,10 @@ with the reason. Builds without the feature skip it.
   (centre).
 - Sun panel: Altitude, Azimuth, **Size** (`sun.angular_diameter`, 0–10°) and **Haze**
   (`sky.turbidity`, 1.7–10); the last two only affect the path tracer.
+- Fog panel (`fog_ui`): Density (0–0.5, logarithmic; 0 = off), and when on: Height falloff
+  (0.01–1), Base height (y −64…320), Colour (linear RGB picker), Forward scattering
+  (anisotropy −0.9…0.9, path tracer only). Part of the scene: saved, and changing it starts
+  the path tracer over.
 - Engine selector (Render panel): Preview or Path Tracer; Shader Pack is greyed out.
   Switching engine forgets the current images so the new one renders at once.
 - Path-tracer controls (shown with the path tracer selected, `pt_panel`):

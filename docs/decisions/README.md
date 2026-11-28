@@ -19,4 +19,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0010](0010-path-tracer-material-model.md) | Path-tracer material model: LabPBR 1.3, GGX + Smith + Fresnel, sun MIS | Accepted |
 | [0011](0011-denoising-with-oidn.md) | Denoising with Intel Open Image Denoise, an optional feature bundled in releases | Accepted |
 | [0012](0012-emissive-light-sampling.md) | Glowing quads are sampled as lights from one power-weighted list, with MIS | Accepted |
-| [0013](0013-water-and-media.md) | Water is a refracting surface around an absorbing medium; shadow rays cross it unbent | Accepted |
+| [0013](0013-water-and-media.md) | Water is a refracting surface around an absorbing medium; shadow rays cross it unbent (addendum: height fog) | Accepted |

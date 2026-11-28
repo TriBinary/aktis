@@ -64,12 +64,25 @@ pub struct Sky {
     pub turbidity: f32,
 }
 
-/// Atmospheric fog.
+/// Atmospheric height fog: extinction `density · e^(−height_falloff · (y − base_height))` per
+/// block, thinning out above `base_height` and thickening below it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fog {
-    /// Fog density; `0.0` disables fog. No engine reads it yet (fog comes in M4).
+    /// Extinction per block at `base_height` (0.02 ≈ light halves every 35 blocks); `0.0`
+    /// disables fog.
     pub density: f32,
+    /// How fast the fog thins out with height, per block (0.1: 1/e every 10 blocks).
+    /// Clamped to at least 0.01 so the fog has a top.
+    pub height_falloff: f32,
+    /// World height (y) where the extinction equals `density`.
+    pub base_height: f32,
+    /// Scattering colour (linear RGB, 0–1): the share of light the fog scatters instead of
+    /// absorbing; white = bright haze, black = smoke that only absorbs.
+    pub color: Vec3,
+    /// Henyey–Greenstein anisotropy −0.95…0.95: > 0 scatters forward (bright halo around the
+    /// sun and light shafts towards it), 0 evenly, < 0 back.
+    pub anisotropy: f32,
 }
 
 impl Camera {
@@ -134,7 +147,13 @@ impl Default for Sky {
 
 impl Default for Fog {
     fn default() -> Self {
-        Self { density: 0.0 }
+        Self {
+            density: 0.0,
+            height_falloff: 0.1,
+            base_height: 63.0,
+            color: Vec3::ONE,
+            anisotropy: 0.6,
+        }
     }
 }
 
@@ -170,6 +189,33 @@ mod tests {
         let scene = Scene::default();
         let text = scene.to_toml().unwrap();
         assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        let foggy = Scene {
+            fog: Fog {
+                density: 0.05,
+                height_falloff: 0.2,
+                base_height: 70.0,
+                color: Vec3::new(0.9, 0.8, 0.7),
+                anisotropy: -0.3,
+            },
+            ..Scene::default()
+        };
+        assert_eq!(Scene::from_toml(&foggy.to_toml().unwrap()).unwrap(), foggy);
+    }
+
+    #[test]
+    fn old_fog_sections_load_with_defaults() {
+        // Before M4 the fog section had only `density` (unused); old files stay fog-free.
+        let s = Scene::from_toml("[fog]\ndensity = 0.0\n").unwrap();
+        assert_eq!(s.fog, Fog::default());
+        let s = Scene::from_toml("[fog]\ndensity = 0.03\n").unwrap();
+        assert_eq!(
+            s.fog,
+            Fog {
+                density: 0.03,
+                ..Fog::default()
+            }
+        );
+        assert_eq!(Scene::from_toml("").unwrap().fog.density, 0.0);
     }
 
     #[test]

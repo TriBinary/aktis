@@ -4,7 +4,8 @@
 //! `AKTIS_TEST_RADIUS` (default 4) sets the chunk radius; with `AKTIS_TEST_PNG_DIR` set, saves
 //! `pt_real_preview.png`, `pt_real_pt.png` and `pt_real_diff.png` (differing pixels in
 //! magenta) there. Then times the path-traced view (ms per sample at 1280×720 for 0, 2 and 5
-//! bounces) and, with `AKTIS_TEST_PNG_DIR`, saves a 256-spp `pt_real_path.png`. Run in
+//! bounces) and, with `AKTIS_TEST_PNG_DIR`, saves a 256-spp `pt_real_path.png`
+//! (`AKTIS_TEST_FOG=<density>` adds height fog to the path view). Run in
 //! `--release` for meaningful times.
 //!
 //! `AKTIS_TEST_PACKS` (separated like `PATH`, lowest priority first) adds resource packs and
@@ -157,7 +158,22 @@ fn albedo_view_matches_preview_on_real_world() {
         save("pt_real_diff.png", diff);
         eprintln!("saved pt_real_*.png in {dir}");
     }
-    // Path-traced view: time per sample pass (blocking at the end of each batch).
+    // Path-traced view: time per sample pass (blocking at the end of each batch). With
+    // AKTIS_TEST_FOG=<density>, through height fog based at sea level (y 63, falloff 0.05).
+    let mut path_scene = scene.clone();
+    if let Some(density) = std::env::var("AKTIS_TEST_FOG")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        path_scene.fog.density = density;
+        path_scene.fog.height_falloff = 0.05;
+        path_scene.fog.base_height = 63.0;
+        eprintln!("fog: density {density} at y 63, falloff 0.05");
+    }
+    let input = FrameInput {
+        scene: &path_scene,
+        resolution: SIZE,
+    };
     pt.settings.view = PtView::Path;
     let has_maps = pt.has_pbr_maps();
     let runs: &[(u32, bool)] = if has_maps {
