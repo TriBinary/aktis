@@ -463,8 +463,16 @@ bindings" task is folded into the patcher, so the list is one shorter).
       per-program block with offsets read from naga instead of a fixed built-in block; the
       vertex epilogue converts GL clip space (y flip, z remap) so buffers stay bottom-up as
       in GL, which task 7 must honour (clockwise front faces, final image flipped).
-- [ ] 4. **Light from saves** (world): per-section `SkyLight` / `BlockLight`. *Verify:*
-      handmade NBT fixture tests.
+- [x] 4. **Light from saves** (world): per-section `SkyLight` / `BlockLight`. *Verify:*
+      handmade NBT fixture tests. *Done:* `BlockGrid::light(pos) → Light { block, sky }`,
+      `LightData` / `ChunkLight` / `Nibbles` (`light.rs`), `LoadStats::unlit`; arrays of
+      every section of a loaded chunk kept (uniform ones as one value). Missing arrays:
+      block 0; sky 15 above the highest sky array, 0 in sections holding blocks, else the
+      bottom layer of the section above. Changed from the documented rule (bottom layer of
+      the section above everywhere): in the Test save it lit whole stone sections and caves
+      with 15. Unit tests, fixture world with light, real saves: all chunks lit, open sky
+      15 in every column, all lava at block light 15, caves dark (Test) or falling off near
+      openings (Test2).
 - [ ] 5. **Shader-pack geometry** (render, sp): 2D atlas (+ normals/specular), pack vertex
       format (lightmap, `mc_Entity` from `block.properties`, `mc_midTexCoord`, tangent),
       block-state index per quad; ADR 0015. *Verify:* mesh and atlas tests.

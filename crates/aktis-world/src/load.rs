@@ -25,6 +25,9 @@ pub struct LoadStats {
     pub not_full: usize,
     /// Chunks that failed to read or decode (logged).
     pub failed: usize,
+    /// Loaded chunks saved without light (`isLightOn` missing or 0): they use
+    /// [`Light::FALLBACK`](crate::Light::FALLBACK).
+    pub unlit: usize,
 }
 
 pub(crate) fn load(
@@ -83,7 +86,12 @@ pub(crate) fn load(
             };
             if let Some(bytes) = data {
                 match decode_chunk(&bytes, cx, cz, &mut grid) {
-                    Ok(true) => stats.loaded += 1,
+                    Ok(true) => {
+                        stats.loaded += 1;
+                        if !grid.light_data().has_chunk(cx, cz) {
+                            stats.unlit += 1;
+                        }
+                    }
                     Ok(false) => stats.not_full += 1,
                     Err(DecodeError::Fatal(e)) => return Err(e),
                     Err(DecodeError::Chunk(msg)) => {
@@ -96,12 +104,14 @@ pub(crate) fn load(
             progress(done, total);
         }
     }
+    let (block_arrays, sky_arrays) = grid.light_data().array_count();
     log::info!(
-        "loaded {} chunks ({} missing, {} not fully generated, {} failed), {} sections, {} block states",
+        "loaded {} chunks ({} missing, {} not fully generated, {} failed, {} without light), {} sections, {} block states, light arrays {block_arrays} block / {sky_arrays} sky",
         stats.loaded,
         stats.missing,
         stats.not_full,
         stats.failed,
+        stats.unlit,
         grid.section_count(),
         grid.states().len()
     );
@@ -123,6 +133,43 @@ fn decode_chunk(bytes: &[u8], cx: i32, cz: i32, grid: &mut BlockGrid) -> Result<
         return Ok(false);
     }
     let sel = *grid.selection();
+    // Light of every section (a missing sky array looks upwards, past the selection).
+    if chunk.is_light_on.unwrap_or(0) != 0 {
+        let mut light = crate::light::ChunkLight::default();
+        for sec in &chunk.sections {
+            let has_blocks = sec.block_states.as_ref().is_some_and(|bs| {
+                bs.palette.iter().any(|e| {
+                    !matches!(
+                        e.name(),
+                        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+                    )
+                })
+            });
+            if has_blocks {
+                light.non_air.insert(i32::from(sec.y));
+            }
+            let read = |a: &Option<fastnbt::ByteArray>, what: &str| {
+                let a = a.as_ref()?;
+                let n = crate::light::Nibbles::from_bytes(a);
+                if n.is_none() {
+                    log::warn!(
+                        "chunk {cx},{cz} section {}: {what} has {} bytes",
+                        sec.y,
+                        a.len()
+                    );
+                }
+                n
+            };
+            let s = crate::SectionLight {
+                block: read(&sec.block_light, "BlockLight"),
+                sky: read(&sec.sky_light, "SkyLight"),
+            };
+            if s.block.is_some() || s.sky.is_some() {
+                light.sections.insert(i32::from(sec.y), s);
+            }
+        }
+        grid.light_data_mut().insert_chunk(cx, cz, light);
+    }
     for sec in chunk.sections {
         let key = IVec3::new(cx, i32::from(sec.y), cz);
         let (lo, hi) = (key.y * 16, key.y * 16 + 15);
@@ -181,6 +228,8 @@ fn unpack(data: &[i64], palette_len: usize) -> Option<Box<[u16; 4096]>> {
 struct RawChunk {
     #[serde(rename = "Status")]
     status: Option<String>,
+    #[serde(rename = "isLightOn")]
+    is_light_on: Option<i8>,
     #[serde(default)]
     sections: Vec<RawSection>,
 }
@@ -190,6 +239,10 @@ struct RawSection {
     #[serde(rename = "Y")]
     y: i8,
     block_states: Option<RawBlockStates>,
+    #[serde(rename = "BlockLight")]
+    block_light: Option<fastnbt::ByteArray>,
+    #[serde(rename = "SkyLight")]
+    sky_light: Option<fastnbt::ByteArray>,
 }
 
 #[derive(Deserialize)]
@@ -224,6 +277,13 @@ enum PaletteEntry {
 }
 
 impl PaletteEntry {
+    fn name(&self) -> &str {
+        match self {
+            Self::Id(id) | Self::Wrapped { id } | Self::New { id, .. } => id,
+            Self::Old { name, .. } => name,
+        }
+    }
+
     fn into_state(self) -> BlockState {
         let (name, properties) = match self {
             Self::Id(id) | Self::Wrapped { id } => (id, BTreeMap::new()),
@@ -238,7 +298,7 @@ impl PaletteEntry {
 pub(crate) mod tests {
     use super::*;
     use crate::level::tests::{compound, write_level_dat};
-    use crate::{AIR, Dimension, World};
+    use crate::{AIR, Dimension, Light, World};
     use fastnbt::{LongArray, Value};
 
     /// Packs palette indices the way the game does (no spanning).
@@ -273,6 +333,51 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// A chunk saved with light (`isLightOn: 1b`).
+    fn lit_chunk(status: &str, sections: Vec<Value>) -> Vec<u8> {
+        fastnbt::to_bytes(&compound(vec![
+            ("Status", s(status)),
+            ("DataVersion", Value::Int(5023)),
+            ("isLightOn", Value::Byte(1)),
+            ("sections", Value::List(sections)),
+        ]))
+        .unwrap()
+    }
+
+    /// Adds `BlockLight` / `SkyLight` arrays to a section compound.
+    fn with_light(section: Value, block: Option<Vec<i8>>, sky: Option<Vec<i8>>) -> Value {
+        let Value::Compound(mut c) = section else {
+            unreachable!()
+        };
+        if let Some(b) = block {
+            c.insert(
+                "BlockLight".into(),
+                Value::ByteArray(fastnbt::ByteArray::new(b)),
+            );
+        }
+        if let Some(b) = sky {
+            c.insert(
+                "SkyLight".into(),
+                Value::ByteArray(fastnbt::ByteArray::new(b)),
+            );
+        }
+        Value::Compound(c)
+    }
+
+    /// A saved light array from 4096 values (index `y·256 + z·16 + x`, even = low nibble).
+    fn light_bytes(values: impl Fn(usize, usize, usize) -> u8) -> Vec<i8> {
+        let mut out = vec![0u8; 2048];
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let i = (y << 8) | (z << 4) | x;
+                    out[i >> 1] |= (values(x, y, z) & 15) << (4 * (i & 1));
+                }
+            }
+        }
+        out.into_iter().map(|b| b as i8).collect()
+    }
+
     pub(crate) fn write_region(dir: &Path, rx: i32, rz: i32, chunks: &[((i32, i32), Vec<u8>)]) {
         std::fs::create_dir_all(dir).unwrap();
         let f = File::options()
@@ -292,9 +397,11 @@ pub(crate) mod tests {
 
     /// A small 26.x-style world:
     /// - chunk (0,0): Y=0 mixed palette (stone, stairs, air) as a pattern; Y=1 all dirt
-    ///   (plain string list); Y=-1 old `{Name, Properties}` palette, all oak logs.
+    ///   (plain string list); Y=-1 old `{Name, Properties}` palette, all oak logs. Saved
+    ///   with light: Y=0 block light 10 at y ≥ 8 and sky light = local y; Y=3 is a
+    ///   light-only section (no blocks) whose bottom layer has sky 0 at x < 4, else 15.
     /// - chunk (1,0): status `minecraft:terrain` (skipped).
-    /// - chunk (-1,0): region r.-1.0, all glass at Y=0.
+    /// - chunk (-1,0): region r.-1.0, all glass at Y=0, saved without light.
     /// - chunk (2,0): corrupt NBT.
     pub(crate) fn make_world(tag: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("aktis-world-{tag}-{}", std::process::id()));
@@ -332,12 +439,26 @@ pub(crate) mod tests {
             ("Name", s("minecraft:oak_log")),
             ("Properties", compound(vec![("axis", s("y"))])),
         ])]);
-        let c00 = chunk(
+        let light_only = compound(vec![
+            ("Y", Value::Byte(3)),
+            (
+                "SkyLight",
+                Value::ByteArray(fastnbt::ByteArray::new(light_bytes(|x, y, _| {
+                    if y == 0 && x < 4 { 0 } else { 15 }
+                }))),
+            ),
+        ]);
+        let c00 = lit_chunk(
             "minecraft:full",
             vec![
                 section(-1, old, None),
-                section(0, mixed, Some(pack(&idx, 3))),
+                with_light(
+                    section(0, mixed, Some(pack(&idx, 3))),
+                    Some(light_bytes(|_, y, _| if y >= 8 { 10 } else { 0 })),
+                    Some(light_bytes(|_, y, _| y as u8)),
+                ),
                 section(1, Value::List(vec![s("minecraft:dirt")]), None),
+                light_only,
             ],
         );
         let c10 = chunk(
@@ -391,7 +512,8 @@ pub(crate) mod tests {
                 loaded: 2,
                 missing: 4,
                 not_full: 1,
-                failed: 1
+                failed: 1,
+                unlit: 1
             }
         );
         assert_eq!(calls.len(), 8);
@@ -425,6 +547,31 @@ pub(crate) mod tests {
         assert_eq!(grid.state(IVec3::new(2, 4, 2)).name, "minecraft:stone");
         assert_eq!(grid.get(IVec3::new(2, 5, 2)), AIR); // above the selection
         assert_eq!(grid.get(IVec3::new(4, 3, 2)), AIR); // beside the selection
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_saved_light() {
+        let root = make_world("light");
+        let world = World::open(&root).unwrap();
+        // Only y 0..15 selected: the light-only section Y=3 (y 48..63) is still read.
+        let sel = Selection::new(IVec3::new(-16, 0, 0), IVec3::new(15, 15, 15));
+        let (grid, stats) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
+        assert_eq!((stats.loaded, stats.unlit), (2, 1));
+        let at = |x, y, z| grid.light(IVec3::new(x, y, z));
+        // Section Y=0 has both arrays.
+        assert_eq!(at(5, 3, 5), Light { block: 0, sky: 3 });
+        assert_eq!(at(5, 12, 5), Light { block: 10, sky: 12 });
+        // Y=2 (all air, no arrays): sky from the bottom layer of Y=3, per column.
+        assert_eq!(at(2, 40, 7), Light { block: 0, sky: 0 });
+        assert_eq!(at(9, 40, 7), Light { block: 0, sky: 15 });
+        // Y=1 (dirt) and Y=-1 (logs) have blocks and no sky array: dark.
+        assert_eq!(at(9, 20, 7), Light { block: 0, sky: 0 });
+        assert_eq!(at(5, -3, 5).sky, 0);
+        // Above every array, and in the chunk saved without light.
+        assert_eq!(at(5, 100, 5), Light::FALLBACK);
+        assert_eq!(at(-3, 4, 4), Light::FALLBACK);
+        assert_eq!(grid.light_data().array_count(), (1, 2));
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -17,7 +17,7 @@ when they are unset:
 | `AKTIS_TEST_LAUNCHER_DIR` | Vanilla `.minecraft`, Prism data folder or Prism instance folder (`aktis-assets/tests/install_real.rs`) |
 | `AKTIS_TEST_CLIENT_JAR` | Path to a Minecraft client jar (`aktis-assets/tests/stack_real.rs`: also prints the jar's resource-pack format, `blockstate_real.rs`, `model_real.rs`: also builds the texture array and prints its size, memory and LabPBR map counts; it uses `AKTIS_TEST_PACKS` and `AKTIS_TEST_TEXTURE_SIZE` when set; `item_real.rs`: loads every item definition, selects its models for an item frame, bakes them and prints counts, time and the unsupported special renderers) |
 | `AKTIS_TEST_TEXTURE_SIZE` | Texture layer cap for `model_real.rs` and `pt_real.rs` (default 128) |
-| `AKTIS_TEST_WORLD` | Path to a save folder (`aktis-world/tests/world_real.rs`: loads 9×9 chunks around spawn, blocks and entities (prints the entity stats and the kept entities); `aktis-render/tests/mesh_real.rs` with the jar (also meshes the selection's entities and prints their stats); `aktis-pt/tests/accel_real.rs` with the jar: quad-grid memory/build time, 160×90 CPU-traced camera rays, spot checks against brute force) |
+| `AKTIS_TEST_WORLD` | Path to a save folder (`aktis-world/tests/world_real.rs`: loads 9×9 chunks around spawn, blocks, light (checks open sky and caves, prints light at glowing blocks) and entities (prints the entity stats and the kept entities); `aktis-render/tests/mesh_real.rs` with the jar (also meshes the selection's entities and prints their stats); `aktis-pt/tests/accel_real.rs` with the jar: quad-grid memory/build time, 160×90 CPU-traced camera rays, spot checks against brute force) |
 | `AKTIS_TEST_RADIUS` | Chunk radius for `mesh_real.rs`, `preview_real.rs`, `accel_real.rs` and `real_world_reuse_timing` (default 4); prints timings and counts |
 | `AKTIS_TEST_PACKS` | Resource packs (separated like `PATH`, lowest priority first) for `model_real.rs` (blockstates only a pack has are reported, not failed), `pt_real.rs` (also times the path view with PBR off and saves the map views) and for the rebuild in `aktis-app` `loader::tests::real_world_reuse_timing` (with the jar and world: full load vs. a rebuild reusing its blocks; without packs the two meshes must be equal). Run `cargo test --release -p aktis-app real_world_reuse -- --nocapture` |
 | `AKTIS_TEST_PNG` | `preview_real.rs` saves its 1280×720 frame here (look at it to check rendering) |
@@ -60,6 +60,13 @@ item frames with and without items, block displays with decomposed and matrix tr
 both block-state spellings, item displays) and a fixture world with an entity region file
 (riders read, mobs skipped, out-of-selection and unreadable entities, a corrupt chunk, a
 dimension without an entity folder).
+
+Light: `aktis-world` unit tests (nibble order, uniform compaction, every missing-array rule
+on a handmade chunk) and the fixture world, whose chunk (0,0) is saved with light (block and
+sky arrays in Y=0, a light-only section Y=3 above the selection, sections with and without
+blocks) and whose chunk (-1,0) has no `isLightOn` (`unlit`). `world_real.rs` checks a real
+save: every chunk lit, sky 15 above the top block of 95 % of columns, sky 15 underground only
+under an open column, and prints block light at glowing blocks.
 
 Fog: `aktis_render::fog` unit tests (scene values clamped and made mesh-relative; optical
 depth against numeric integration, also to infinity; sampled distances invert the optical

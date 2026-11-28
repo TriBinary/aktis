@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use glam::IVec3;
 
-use crate::{BlockState, Selection, WorldError};
+use crate::{BlockState, Light, LightData, Selection, WorldError};
 
 /// Index into [`BlockStates`].
 pub type BlockId = u16;
@@ -106,6 +106,7 @@ pub struct BlockGrid {
     selection: Selection,
     states: BlockStates,
     sections: HashMap<IVec3, Section>,
+    light: LightData,
 }
 
 impl BlockGrid {
@@ -115,6 +116,7 @@ impl BlockGrid {
             selection,
             states: BlockStates::default(),
             sections: HashMap::new(),
+            light: LightData::default(),
         }
     }
 
@@ -143,6 +145,23 @@ impl BlockGrid {
         self.sections.get(&key).map_or(AIR, |s| {
             s.get(local.x as usize, local.y as usize, local.z as usize)
         })
+    }
+
+    /// Saved block and sky light at a world position, also outside the selection within
+    /// the loaded chunks (faces on the selection's edge look at their neighbour); see
+    /// [`LightData::get`].
+    pub fn light(&self, pos: IVec3) -> Light {
+        self.light.get(pos)
+    }
+
+    /// The saved light of the loaded chunks.
+    pub fn light_data(&self) -> &LightData {
+        &self.light
+    }
+
+    /// Mutable light (for loading and tests).
+    pub fn light_data_mut(&mut self) -> &mut LightData {
+        &mut self.light
     }
 
     /// Block state at a world position.

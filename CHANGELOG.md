@@ -196,6 +196,10 @@ uses [Semantic Versioning](https://semver.org/).
   vertex input and varying locations, draw buffers, consts). BSL v10.1.8: every program of
   its default pipeline compiles; errors name the pack file and line.
 
+- Saved block and sky light (`BlockGrid::light`): `BlockLight` / `SkyLight` of every section
+  of the loaded chunks, with rules for the arrays the game leaves out; `LoadStats::unlit`
+  counts chunks saved without light.
+
 ### Changed
 - Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.
 - `AssetStack::push` now opens the source and returns a `Result`.

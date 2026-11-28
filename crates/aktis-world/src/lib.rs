@@ -3,12 +3,14 @@
 //! Responsibilities (see `docs/subsystems/world.md`):
 //! - Open a Java Edition save folder and read `level.dat` (name, version, spawn).
 //! - Read region (`.mca`) files and decode chunk sections into block states.
-//! - Expose a selected box of the world to the renderers as a [`BlockGrid`].
+//! - Expose a selected box of the world to the renderers as a [`BlockGrid`], with the
+//!   block and sky light the game saved ([`Light`]).
 //! - Read the data-driven entities (paintings, item frames, displays) of that box.
 
 mod entities;
 mod grid;
 mod level;
+mod light;
 mod load;
 
 use std::collections::BTreeMap;
@@ -20,6 +22,7 @@ pub use entities::{
 };
 pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
 pub use level::LevelInfo;
+pub use light::{ChunkLight, Light, LightData, Nibbles, SectionLight};
 pub use load::LoadStats;
 
 /// A block state such as `minecraft:oak_stairs[facing=north,half=bottom]`.
