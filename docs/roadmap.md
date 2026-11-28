@@ -228,7 +228,7 @@ M3 closed on 2026-11-28. Open for later: a Windows (DX12/Vulkan) run of smoke-te
 (PBR); rough metals are slightly dark (single scattering only); porosity, SSS, height/POM and the
 `_n` AO channel are unused (see `subsystems/path-tracer.md` → Materials and Open questions).
 
-## M4: Polish (in progress)
+## M4: Polish (done)
 
 Goal: clean (denoised) path-traced images with real water, fog, glowing blocks that light
 their surroundings, and entities. Tested with the 26.3 Prism saves Test (lit areas, lava,
@@ -362,9 +362,9 @@ their own ADR (their geometry is in game code, rule 5).
       (maintainer, 2026-11-28). 6 mesh tests; GPU (Metal): a block display turned 90°
       matches the placed `y: 90` block pixel for pixel. Test save: 2 paintings, 42 quads;
       checked by eye with added frames and displays.
-- [ ] 13. **Close M4**: real-world numbers (ms/spp with lights, fog, water; denoise time;
+- [x] 13. **Close M4**: real-world numbers (ms/spp with lights, fog, water; denoise time;
       memory), new smoke-test rows, docs pass. *Verify:* numbers in docs; smoke test on macOS
-      (Windows if possible). *Done so far:* `pt_real.rs` meshes entities, takes
+      (Windows if possible). *Done:* `pt_real.rs` meshes entities, takes
       `AKTIS_TEST_CAMERA` and times denoising (feature `denoise`). Numbers (radius 8,
       1280×720, M5 Max): Test 11.3 ms/spp at 5 bounces (13 093 lights, 95.0 MiB), Test2 13.8
       (8 637, 91.8 MiB), with Roundista 11.8 (137.2 MiB), fog 0.03 34.5; denoise 64 spp:
@@ -372,4 +372,12 @@ their own ADR (their geometry is in game code, rule 5).
       rows 20–23 (glowing blocks, water, fog, entities). Docs pass: README status and
       features (said M0), crate statuses, stale "not drawn yet" notes. Entity placement
       against the game stays an open question (no save with frames or displays; maintainer,
-      2026-11-28). *Pending:* smoke test on macOS by the maintainer (rows 1–23).
+      2026-11-28). Smoke test on macOS (rows 1–23 of `testing.md`, denoise build): passed
+      (maintainer, 2026-11-28, Metal). Not run on Windows.
+
+M4 closed on 2026-11-28. Open for later: a Windows (DX12/Vulkan) smoke test of rows 18–23
+(and row 19's denoiser bundle); entity placement details against the game (framed item
+depth and rotation, item display turn, display rotation order) once a save has item frames
+and displays; map pictures, item components, special item renderers, billboards facing the
+camera; caustics, a light grid for many lights, cheaper fog (see the Open questions of
+`subsystems/path-tracer.md`, `render-core.md` and `assets.md`).
