@@ -89,6 +89,22 @@ mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → Sec
 - **Tints (M1):** fixed plains colours, no biomes: grass `#91BD59`, foliage `#77AB2F`, water
   `#3F76E4`, plus birch/spruce leaves, lily pad, redstone wire (by power) and stems (by age).
   Unknown tinted blocks: `*_leaves` → foliage, anything else → grass.
+- **Block light** (`mesh/light.rs`, M4): `light_level(name, props)` gives the light level of
+  blocks that glow by block state rather than by model (`MeshAssets` stores it per state,
+  after missing properties are filled with their defaults). Our own table from the publicly
+  documented Java Edition levels:
+
+  | Level | Blocks |
+  |---|---|
+  | 15 | glowstone, sea lantern, shroomlight, jack o'lantern, beacon, conduit, lantern, copper lanterns, froglights, fire, lava cauldron, end portal/gateway; lit: redstone lamp, campfire, copper bulb (exposed 12, weathered 8, oxidized 4) |
+  | 14 | torch (wall, copper), end rod; cave vines with berries |
+  | 13 / 11 / 10 | lit furnace, blast furnace, smoker / nether portal / soul torch, soul lantern, soul fire, crying obsidian, lit soul campfire |
+  | 9 / 7 / 6 / 5 / 4 / 3 / 2 / 1 | lit redstone ore / glow lichen, enchanting table, ender chest, lit redstone torch / sculk catalyst / amethyst cluster / large bud / magma block, lit candle cake / medium bud, firefly bush / small bud, brewing stand, brown mushroom, dragon egg, end portal frame, sculk sensors |
+  | By count | lit candles 3 per candle (1–4); waterlogged sea pickles 6/9/12/15; respawn anchor 0/3/7/11/15 by charges; light block = `level` |
+
+  Every quad of such a block emits `max(element light_emission, level)`: the whole model
+  glows (M4 decision; the path tracer's LabPBR emission maps still decide per texel). Left
+  out (unsure levels): vaults, trial spawners, creaking hearts. Lava is lit by the fluid code.
 - **Fluids** (`mesh/fluid.rs`): fluid block models have no geometry (the game draws fluids in
   code), so the mesher adds a box per fluid block:
 
@@ -98,6 +114,9 @@ mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → Sec
   | Height | `level` 0 or ≥ 8 → 8/9; 1–7 → (8 − level)/9; 1.0 when the same fluid is above (then no top face) |
   | Culling | A face is skipped next to the same fluid or a full opaque neighbour face; the top is kept under an opaque block if the surface is below 1 |
   | Look | `block/water_still` (translucent pass, water tint) / `block/lava_still` (opaque pass, light 15); first animation frame; flat top, no flow textures or sloped corners |
+
+  With the block light table, glowing blocks also look fully bright in the preview (its
+  lighting raises a face to at least light/15).
 
   The fluid texture is added to the texture array only when the grid contains that fluid.
 - **Air** never gets geometry. Blocks without a blockstate file are invisible, hide nothing,

@@ -8,6 +8,7 @@
 
 mod assets;
 mod fluid;
+mod light;
 mod tint;
 
 use aktis_assets::{AlphaKind, Direction};
@@ -16,6 +17,7 @@ use glam::{IVec3, Vec3};
 use rayon::prelude::*;
 
 pub use assets::MeshAssets;
+pub use light::light_level;
 pub use tint::{FOLIAGE, GRASS, WATER, tint_color};
 
 /// Scale of [`Vertex::position`]: units per block.
@@ -265,7 +267,7 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
                             AlphaKind::Cutout => &mut mesh.cutout,
                             AlphaKind::Translucent => &mut mesh.translucent,
                         };
-                        target.push_quad(quad_vertices(q, local, layer, entry.tint));
+                        target.push_quad(quad_vertices(q, local, layer, entry.tint, entry.light));
                     }
                 }
             }
@@ -313,11 +315,14 @@ fn mesh_fluid(
     culled
 }
 
+/// Vertices of a model quad. `light`: the block's light level from its state
+/// ([`light_level`]); the quad emits the brighter of that and its element's `light_emission`.
 fn quad_vertices(
     q: &aktis_assets::BakedQuad,
     local: Vec3,
     layer: u32,
     tint: [u8; 3],
+    light: u8,
 ) -> [Vertex; 4] {
     let direction = q.shade.unwrap_or_else(|| Direction::nearest(q.normal));
     let rgb = if q.tint_index.is_some() {
@@ -334,7 +339,7 @@ fn quad_vertices(
             rgb,
             direction,
             q.shade.is_some(),
-            q.light_emission,
+            q.light_emission.max(light),
         )
     })
 }

@@ -73,7 +73,7 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 | Camera ray | Jittered position inside the pixel (anti-aliasing); PCG random numbers seeded by pixel index and sample index |
 | Hit | Both faces of every quad are surfaces; geometric normal n_g = `edge_a × edge_b`, flipped towards the ray; shading normal n = n_g, or from the normal map when the world has LabPBR maps (see "Normal mapping" below); colour c = texture (level 0) × tint, linear, alpha a = texture alpha. Cutout texels with a < 0.5 (and fully clear translucent texels) are skipped by the traversal itself, for camera, shadow and bounce rays alike |
 | Translucent | With probability a the hit is a diffuse surface of colour c; otherwise the ray continues straight on (no refraction), throughput × c. Pass-throughs aren't bounces; at most 16 per path. Rays that haven't bounced (camera rays, also through glass) still see the sun disk |
-| Emission | Each surface hit adds `throughput × c × light/15 × 4` (`EMISSION_RADIANCE`), light = the vertex's 0–15 level (lava 15, model elements with `light_emission`). With LabPBR maps: `max(light/15, e) × 4`, e = the `_s` alpha's emission (0–254 → 0–1, 255 = none), so a map can make any texel glow but never dims a glowing block (`aktis_pt::color::emission`). Counted on every hit, since emissive surfaces aren't sampled as lights (M4) |
+| Emission | Each surface hit adds `throughput × c × light/15 × 4` (`EMISSION_RADIANCE`), light = the vertex's 0–15 level (lava 15, model elements with `light_emission`, blocks lit by their state from the block light table in `render-core.md`: glowstone, torches, lit furnaces…). With LabPBR maps: `max(light/15, e) × 4`, e = the `_s` alpha's emission (0–254 → 0–1, 255 = none), so a map can make any texel glow but never dims a glowing block (`aktis_pt::color::emission`). Counted on every hit, since emissive surfaces aren't sampled as lights (M4) |
 | Sun | At every hit a shadow ray towards a uniformly sampled point of the sun disk (cone of radius `sun.angular_diameter / 2`; the exact direction for 0) → soft shadows; adds `throughput × c × E_rgb · T · max(n·l, 0) / π` (only if also n_g·l > 0: light from below the real surface never counts), `E_rgb` = sun irradiance after the atmosphere (see Sky and sun). With LabPBR maps: `throughput × f(v, l)·(n·l) × E_rgb · T × w`, f = the material's BRDF (see "Materials" below), w = power-heuristic MIS weight against BRDF sampling (1 for a point sun). Transmittance T: 0 at the first opaque/cutout surface, × (1 − a)·c per translucent layer (the expected value of the path choice, so shadows through glass are smooth); up to 16 layers |
 | Bounce | Without maps: cosine-weighted direction around n (Duff et al. basis), throughput × albedo (Lambert BRDF × cos / pdf). With maps: sampled from the material's lobes, throughput × f·cos / pdf (mixture pdf). A direction below the geometric surface (n_g · d ≤ 0, possible with a tilted n) ends the path (absorbed); up to `max_bounces`; Russian roulette from the 3rd bounce (survival = max throughput channel, 0.05–0.95) |
 | Sky | A ray that hits nothing adds `throughput × sky_radiance(dir)` (Preetham). Camera rays (bounce 0) also add the sun disk's radiance inside the disk. Bounce rays: without maps they don't (the shadow rays already count the sun); with maps a bounce ray inside the disk adds it × the MIS weight of its BRDF density against the sun's (1/Ω) |
@@ -260,10 +260,10 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
   by their colour. Dark, saturated textures (vanilla water: blue tint × grey texture) make
   underwater scenes and light under water quite dark. (Default: accept for M2; real water
   with refraction and absorption in M4.)
-- Only quads with an emission level (lava, model elements with `light_emission`) or LabPBR
-  emission texels glow.
-  Glowstone, torches and other blocks whose light comes from block properties don't yet.
-  (Default: block light table and emissive light sampling in M4.)
+- Glowing blocks (lava, model `light_emission`, the block light table, LabPBR emission
+  texels) light their surroundings only when a bounce happens to hit them, so small lights
+  are noisy. (Default: emissive light sampling in M4 task 6.) With the table, a block's whole
+  model glows (a torch's stick too) unless a LabPBR map says otherwise.
 - Preetham's zenith luminance is brighter than measured clear skies: sky light on the ground
   is ~45 % of direct sunlight at 45° (measured: ~15–25 %), so shadows are lighter than real.
   (Default: keep the published model; lower `sky.intensity` if needed. Hosek–Wilkie later.)

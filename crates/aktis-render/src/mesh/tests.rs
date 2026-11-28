@@ -501,3 +501,57 @@ fn packs_override_textures_models_and_blockstates() {
     assert_eq!(glass_top, 0.5);
     assert_eq!(totals(&m), (12, 0, 0));
 }
+
+#[test]
+fn block_state_light_levels_reach_vertices() {
+    let pack = Pack::new("light");
+    // Plain cubes for blocks that glow by state, and a modded block whose model element
+    // glows (level 9) but which isn't in the light table.
+    for name in ["glowstone", "glow_rock"] {
+        pack.write(
+            &format!("assets/minecraft/blockstates/{name}.json"),
+            &format!(r#"{{"variants": {{"": {{"model": "block/{name}"}}}}}}"#),
+        );
+    }
+    pack.write(
+        "assets/minecraft/models/block/glowstone.json",
+        r#"{"parent": "block/cube_plain", "textures": {"down": "block/stone", "up": "block/stone", "side": "block/stone"}}"#,
+    );
+    pack.write(
+        "assets/minecraft/models/block/glow_rock.json",
+        r##"{"textures": {"t": "block/stone"}, "elements": [{"from": [0,0,0], "to": [16,16,16],
+            "light_emission": 9, "faces": {"up": {"texture": "#t"}}}]}"##,
+    );
+    // A furnace whose lit model also has a dim element (3): the table's 13 wins.
+    pack.write(
+        "assets/minecraft/blockstates/furnace.json",
+        r#"{"variants": {"lit=false": {"model": "block/stone"}, "lit=true": {"model": "block/furnace_on"}}}"#,
+    );
+    pack.write(
+        "assets/minecraft/models/block/furnace_on.json",
+        r##"{"textures": {"t": "block/stone"}, "elements": [{"from": [0,0,0], "to": [16,16,16],
+            "light_emission": 3, "faces": {"up": {"texture": "#t"}}}]}"##,
+    );
+
+    let emission_at = |state: BlockState| {
+        let (m, _, _) = mesh(&pack, &[(IVec3::ZERO, state)]);
+        let levels: Vec<u8> = m.sections[0]
+            .opaque
+            .vertices
+            .iter()
+            .map(|v| v.emission())
+            .collect();
+        assert!(!levels.is_empty());
+        assert!(levels.iter().all(|&l| l == levels[0]), "{levels:?}");
+        levels[0]
+    };
+    assert_eq!(emission_at(b("glowstone")), 15, "whole model glows");
+    assert_eq!(emission_at(b("furnace").with("lit", "true")), 13);
+    assert_eq!(emission_at(b("furnace").with("lit", "false")), 0);
+    assert_eq!(
+        emission_at(b("glow_rock")),
+        9,
+        "model emission still counts"
+    );
+    assert_eq!(emission_at(b("stone")), 0);
+}

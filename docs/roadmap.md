@@ -294,10 +294,15 @@ their own ADR (their geometry is in game code, rule 5).
       smoke-test row 19. Unit tests for settings, the auto rule and file names. Run here
       (macOS, release build with the feature, the 26.3 test world): auto denoise fired at
       256 spp, 1130×1600 in 345 ms. The panel itself still needs a look by hand (row 19).
-- [ ] 5. **Block light table** (render): emission for blocks lit by block state (glowstone,
+- [x] 5. **Block light table** (render): emission for blocks lit by block state (glowstone,
       torches, lanterns, sea lanterns, lit furnaces/lamps, candles…), our own table from
       public light levels. *Verify:* unit tests (state → level, `lit=false` → 0, candle
-      count); mesh tests.
+      count); mesh tests. *Done:* `mesh::light_level` (~60 blocks; table in
+      `render-core.md`), stored per state in `MeshAssets`, quads emit
+      `max(element light_emission, level)`. Unit tests for every rule; mesh test with
+      glowstone, a lit/unlit furnace over a dimmer model element, and model-only emission.
+      Left out as unsure: vaults, trial spawners, creaking hearts. Not yet looked at in a
+      real world (smoke test in task 13).
 - [ ] 6. **Emissive light sampling** (pt): emissive-quad list, power-weighted pick, shadow
       rays, MIS with BRDF hits; ADR 0012. *Verify:* CPU tests of sampler and pdf; GPU test: a
       glowstone lighting a floor matches the hit-only result within noise, with less noise.

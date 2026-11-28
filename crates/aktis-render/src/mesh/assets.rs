@@ -49,6 +49,8 @@ pub(crate) struct Entry {
     pub(crate) tint: [u8; 3],
     /// Water or lava in this state (fluid blocks and waterlogged blocks).
     pub(crate) fluid: Option<Fluid>,
+    /// Light level 0–15 from the block state ([`super::light_level`]).
+    pub(crate) light: u8,
 }
 
 /// Everything the mesher needs from the assets for one block-state table: models per state
@@ -107,6 +109,7 @@ impl MeshAssets {
             };
             let mut entry = Entry {
                 tint: tint_color(&state.name, &props),
+                light: super::light_level(&state.name, &props),
                 fluid: fluid_of(state),
                 ..Entry::default()
             };

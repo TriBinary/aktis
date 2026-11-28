@@ -134,6 +134,10 @@ uses [Semantic Versioning](https://semver.org/).
   calling thread or a worker thread (`aktis_pt::denoise::{denoise, Denoiser}`), and shown
   tonemapped (`PathTracer::show_denoised`, `show_raw`). Results for an image that has moved
   on are ignored. A 1280×720 image takes about 150 ms.
+- Blocks that glow by their block state now glow in the path tracer and look bright in the
+  preview: glowstone, sea lanterns, torches, lanterns, froglights, lit furnaces, redstone
+  lamps and torches, campfires, candles (by count), sea pickles under water, respawn anchors
+  and more (`aktis_render::mesh::light_level`, Aktis's own table of the documented levels).
 - Denoise controls in the Render panel (builds with the `denoise` feature): Denoise on/off,
   denoise automatically when finished, Denoised / Raw switch, Denoise now (when finished or
   paused) and a status line; saved between runs. Save PNG… saves the denoised image when it
