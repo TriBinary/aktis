@@ -125,7 +125,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `scene` | Camera, sun, sky, fog |
 | `speed` | Fly speed |
 | `engine` | Selected engine (`Preview` or `PathTracer`) |
-| `path_tracer` | View, samples target, bounces (clamped on load: 1–1 048 576 spp, 0–32 bounces) |
+| `path_tracer` | View, samples target, bounces (clamped on load: 1–1 048 576 spp, 0–32 bounces), `pbr` (default true when missing) |
 
 On start without arguments, if `reopen` is set and the instance (with its client jar) and the
 save still exist, the world is loaded again and the saved camera restored.
@@ -173,12 +173,13 @@ shares eframe's device and queue with the engines through `GpuContext`.
   | Exposure | −6…+6 EV (`scene.camera.exposure`); starts over (scene change) |
   | Samples | Target spp, 1–4096 on the slider (typed values up to 1 048 576); raising it continues the current image, lowering it below the current count finishes it |
   | Bounces | 0–16 on the slider (up to 32 typed); changing it starts over |
+  | PBR materials | On by default: the path view uses the packs' LabPBR maps (normal maps, specular, metals, emission). Off renders like a world without maps. Switching starts over, without a reload. Disabled (hover says why) when the loaded packs have no maps; the map debug views show the maps either way |
   | Progress bar | "37 / 256 spp · 4.2 s · 113 ms/spp" (· paused). Time counts only frames that added a sample (paused, idle and preview frames don't count) |
   | Pause / Resume | Stops / continues adding samples (disabled once finished) |
   | Restart | Discards the samples and starts again (also resumes) |
   | Continue ×2 | Once finished: doubles the target and keeps refining the same image |
 
-  View, Samples and Bounces are saved (`path_tracer`); the overlay adds "(paused)".
+  View, Samples, Bounces and PBR materials are saved (`path_tracer`); the overlay adds "(paused)".
 - **Save PNG…** (Render panel): native save dialog (`rfd`); saves the selected engine's
   current image at the viewport's pixel size (the path tracer's image as far as it has
   converged, tonemapped). Suggested name: the world name made file-safe plus `<n>spp` or

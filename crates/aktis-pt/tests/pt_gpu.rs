@@ -1183,3 +1183,39 @@ fn emission_map_glows_only_where_the_map_says() {
         );
     }
 }
+
+#[test]
+fn pbr_off_renders_like_a_world_without_maps() {
+    let Some(gpu) = gpu() else { return };
+    // Smooth gold that also glows: PBR changes the image a lot.
+    let mapped = grey_pack_with_specular([255, 231, 0, 200]);
+    let plain = grey_pack();
+    let base = IVec3::new(1_300, 64, 1_300);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 4.0, 4.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 40.0;
+    let size = (32, 32);
+    let image = |pt: &mut PathTracer| {
+        pt.reset();
+        passes(&gpu, pt, &scene, size, 4);
+        readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap()
+    };
+
+    let (mesh, assets) = floor(&plain, base, &[IVec3::new(0, 1, 0)]);
+    let mut reference = path_tracer(&gpu, &mesh, &assets);
+    assert!(!reference.has_pbr_maps());
+    let want = image(&mut reference);
+
+    let (mesh, assets) = floor(&mapped, base, &[IVec3::new(0, 1, 0)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert!(pt.has_pbr_maps() && pt.settings.pbr);
+    let on = image(&mut pt);
+    assert_ne!(on, want, "PBR on must change the image");
+    // Switched off without re-uploading: the same bytes as the world without maps.
+    pt.settings.pbr = false;
+    assert_eq!(image(&mut pt), want, "PBR off differs from no maps");
+    // And back on.
+    pt.settings.pbr = true;
+    assert_eq!(image(&mut pt), on);
+}

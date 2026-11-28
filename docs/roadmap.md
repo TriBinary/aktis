@@ -204,7 +204,11 @@ mismatches only warn.
       CPU test of the rule; GPU (Metal): a half-emissive map (alpha 127) glows at exactly
       albedo × 0.5 × 4 on its half ([232, 232, 232]) and stays black on the other; a level-15
       block with that map glows at full level on both halves.
-- [ ] 10. **PBR controls** (app): PBR on/off (no reload), debug views. *Verify:* settings tests;
-      by hand.
+- [x] 10. **PBR controls** (app): PBR on/off (no reload), debug views. *Verify:* settings tests;
+      by hand. *Done:* `PathTracerSettings::pbr` and a "PBR materials" checkbox (disabled
+      without maps, saved; the map debug views came in task 6). Settings tests (round trip,
+      old files default to on, hover text); GPU (Metal): with PBR off a mapped world's image
+      is byte-identical to the same world without maps, switching back restores the PBR
+      image, no re-upload. By hand: smoke-test row 18, run with the real pack in task 11.
 - [ ] 11. **Real pack + close M3**: test with the maintainer's pack; memory and ms/spp numbers;
       new smoke-test rows; docs pass. *Verify:* numbers in docs; smoke test on macOS.

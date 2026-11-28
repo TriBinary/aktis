@@ -378,6 +378,11 @@ impl PathTracer {
         self.samples = 0;
     }
 
+    /// Whether the uploaded world has LabPBR maps (false without a world).
+    pub fn has_pbr_maps(&self) -> bool {
+        self.world.as_ref().is_some_and(|w| w.has_pbr)
+    }
+
     /// Counts for the uploaded world; zero if none.
     pub fn stats(&self) -> PtStats {
         self.world.as_ref().map(|w| w.stats).unwrap_or_default()
@@ -523,7 +528,7 @@ impl RenderEngine for PathTracer {
                 self.settings.max_bounces,
                 ROULETTE_START,
                 u32::from(world.has_pbr),
-                0,
+                u32::from(world.has_pbr && self.settings.pbr),
             ],
             sun_light: model.sun_irradiance.extend(model.sun_cos_radius).to_array(),
             sun_disk: model.sun_disk_radiance().extend(0.0).to_array(),

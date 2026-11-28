@@ -1,5 +1,5 @@
-//! The path tracer's settings in the Render panel: view, exposure, samples, bounces, progress
-//! and Pause / Continue / Restart, plus the saved form of the settings and a clock that
+//! The path tracer's settings in the Render panel: view, exposure, samples, bounces, PBR
+//! materials, progress and Pause / Continue / Restart, plus the saved form of the settings and a clock that
 //! measures render time.
 
 use std::time::Duration;
@@ -30,6 +30,7 @@ pub struct SavedPtSettings {
     view: SavedView,
     target_spp: u32,
     max_bounces: u32,
+    pbr: bool,
 }
 
 impl Default for SavedPtSettings {
@@ -50,6 +51,7 @@ impl SavedPtSettings {
             },
             target_spp: s.target_spp,
             max_bounces: s.max_bounces,
+            pbr: s.pbr,
         }
     }
 
@@ -64,6 +66,7 @@ impl SavedPtSettings {
             },
             target_spp: self.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1),
             max_bounces: self.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1),
+            pbr: self.pbr,
         }
     }
 }
@@ -116,7 +119,7 @@ pub fn progress_text(progress: Progress, clock: &ProgressClock) -> String {
 /// What the panel asks the app to do after this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PanelAction {
-    /// Settings that change the image (view, bounces) changed: start over for the current
+    /// Settings that change the image (view, bounces, PBR) changed: start over for the current
     /// view (the app invalidates the viewport).
     pub invalidate: bool,
     /// Restart the accumulation now (reset the engine).
@@ -133,11 +136,24 @@ pub fn view_label(view: PtView) -> &'static str {
     }
 }
 
-/// Draws the path tracer's settings and controls. `progress` is the engine's current
-/// progress (if it has rendered).
+/// Hover text of the PBR checkbox: what it does, or why it is disabled.
+pub fn pbr_hover_text(has_maps: bool) -> &'static str {
+    if has_maps {
+        "Use the packs' LabPBR maps in the path-traced view: normal maps, specular \
+         reflections, metals and emission. Off renders the vanilla way (diffuse only). \
+         Switching starts over; no reload needed."
+    } else {
+        "The loaded packs have no LabPBR maps (`_n` / `_s` textures), so there is nothing \
+         to switch."
+    }
+}
+
+/// Draws the path tracer's settings and controls. `has_maps`: the loaded world has LabPBR
+/// maps. `progress` is the engine's current progress (if it has rendered).
 pub fn ui(
     ui: &mut egui::Ui,
     settings: &mut PathTracerSettings,
+    has_maps: bool,
     exposure: &mut f32,
     paused: &mut bool,
     progress: Option<Progress>,
@@ -187,6 +203,14 @@ pub fn ui(
     .on_hover_text(
         "Diffuse bounces after the first hit (0 = direct light only). Changing it starts over.",
     );
+    let mut pbr = settings.pbr && has_maps;
+    let response = ui.add_enabled(has_maps, egui::Checkbox::new(&mut pbr, "PBR materials"));
+    if has_maps {
+        response.on_hover_text(pbr_hover_text(true));
+        settings.pbr = pbr;
+    } else {
+        response.on_disabled_hover_text(pbr_hover_text(false));
+    }
     settings.target_spp = settings.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
     settings.max_bounces = settings.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
 
@@ -223,7 +247,9 @@ pub fn ui(
         });
     }
 
-    action.invalidate = settings.view != before.view || settings.max_bounces != before.max_bounces;
+    action.invalidate = settings.view != before.view
+        || settings.max_bounces != before.max_bounces
+        || settings.pbr != before.pbr;
     action
 }
 
@@ -241,6 +267,7 @@ mod tests {
             view: PtView::Albedo,
             target_spp: 64,
             max_bounces: 3,
+            pbr: false,
         };
         assert_eq!(SavedPtSettings::from_settings(&s).to_settings(), s);
         for view in [PtView::Path, PtView::NormalMap, PtView::SpecularMap] {
@@ -255,6 +282,7 @@ mod tests {
             view: SavedView::Path,
             target_spp: 0,
             max_bounces: 1000,
+            pbr: true,
         };
         let c = wild.to_settings();
         assert_eq!((c.target_spp, c.max_bounces), (1, BOUNCE_RANGE.1));
@@ -268,6 +296,16 @@ mod tests {
             s.to_settings().max_bounces,
             PathTracerSettings::default().max_bounces
         );
+        // Files saved before the PBR setting existed: PBR on.
+        assert!(s.to_settings().pbr);
+        let off: SavedPtSettings = serde_json::from_str(r#"{"pbr": false}"#).unwrap();
+        assert!(!off.to_settings().pbr);
+    }
+
+    #[test]
+    fn pbr_hover_text_explains_a_disabled_checkbox() {
+        assert!(pbr_hover_text(true).contains("no reload"));
+        assert!(pbr_hover_text(false).contains("no LabPBR maps"));
     }
 
     #[test]

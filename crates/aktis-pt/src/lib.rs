@@ -45,6 +45,10 @@ pub struct PathTracerSettings {
     pub target_spp: u32,
     /// Maximum diffuse bounces after the first hit (0 = direct light only).
     pub max_bounces: u32,
+    /// Use the LabPBR maps (normal mapping, specular materials, emission maps) in the path
+    /// view, when the world has them. Off renders exactly like a world without maps; the map
+    /// debug views show the maps either way.
+    pub pbr: bool,
 }
 
 impl Default for PathTracerSettings {
@@ -53,6 +57,7 @@ impl Default for PathTracerSettings {
             view: PtView::Path,
             target_spp: 256,
             max_bounces: 5,
+            pbr: true,
         }
     }
 }

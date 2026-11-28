@@ -30,7 +30,8 @@ struct Frame {
     sky: vec4<f32>,
     // x = exposure scale (2^EV).
     params: vec4<f32>,
-    // x = max bounces, y = first bounce with Russian roulette, z = 1 if LabPBR maps are bound.
+    // x = max bounces, y = first bounce with Russian roulette, z = 1 if LabPBR maps are bound,
+    // w = 1 if the path view uses them (maps bound and the PBR setting on).
     config: vec4<u32>,
     // rgb = sun irradiance after the atmosphere (0 below the horizon), w = cos(sun radius).
     sun_light: vec4<f32>,
@@ -897,9 +898,10 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     var rd = dir;
     let sun = frame.sun_light.rgb;
     let has_sun = max(sun.x, max(sun.y, sun.z)) > 0.0;
-    // LabPBR materials (specular lobes, sun MIS) only when the world has maps; otherwise the
-    // M2 Lambert integrator below runs unchanged (same random numbers, same images).
-    let use_pbr = frame.config.z != 0u;
+    // LabPBR materials (normal maps, specular lobes, sun MIS, emission maps) only when the
+    // world has maps and the PBR setting is on; otherwise the M2 Lambert integrator below runs
+    // unchanged (same random numbers, same images).
+    let use_pbr = frame.config.w != 0u;
     // Solid-angle density of the sun's light samples (0 for a point sun: no MIS needed).
     var sun_pdf = 0.0;
     if has_sun && frame.sun_light.w < 1.0 {
@@ -932,10 +934,11 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
             continue;
         }
         let albedo = c.rgb;
-        // LabPBR `_s` texel of the hit (the default, no emission, without maps).
-        let spec = sample_specular_map(q, h.uv, 0.0);
+        // LabPBR `_s` texel of the hit (the default, no emission, without PBR).
+        var spec = DEFAULT_SPECULAR;
         var emission = f32(q.color >> 28u) / 15.0;
         if use_pbr {
+            spec = sample_specular_map(q, h.uv, 0.0);
             // The block's light level or the map's emission, whichever is brighter.
             emission = max(emission, map_emission(spec));
         }

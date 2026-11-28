@@ -511,9 +511,11 @@ impl AktisApp {
         let mut changed = self.engine != before;
         if self.engine == EngineChoice::PathTracer {
             let progress = self.path_tracer.progress();
+            let has_maps = self.path_tracer.has_pbr_maps();
             let action = pt_panel::ui(
                 ui,
                 &mut self.path_tracer.settings,
+                has_maps,
                 &mut self.scene.camera.exposure,
                 &mut self.pt_paused,
                 progress,

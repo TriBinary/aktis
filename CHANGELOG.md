@@ -113,6 +113,9 @@ uses [Semantic Versioning](https://semver.org/).
   sampling; `aktis_pt::brdf`, ADR 0010).
 - Emission maps in the path tracer: the LabPBR specular map's alpha makes texels glow; a
   block glows with the brighter of its light level and its map (`aktis_pt::color::emission`).
+- "PBR materials" checkbox in the path tracer's settings: switches the LabPBR maps on and off
+  without reloading (off renders like a world without maps); saved with the other settings
+  and disabled when the loaded packs have no maps (`PathTracerSettings::pbr`).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 
