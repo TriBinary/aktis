@@ -26,7 +26,7 @@ used.
 | `serde` | 1 | assets, world, scene, app | Used | Serialization derive. |
 | `serde_json` | 1 | assets (app: tests only) | Used | Blockstate/model JSON; app tests parse saved settings. |
 | `toml` | 1 | scene | Used | Scene/project files. |
-| `zip` | 9 | assets, sp (tests) | Used | Reading the client jar and zipped packs (`deflate` only); zipped shader packs in sp's census. |
+| `zip` | 9 | assets, sp | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`). |
 | `image` | 0.25 | assets, render (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export. |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |

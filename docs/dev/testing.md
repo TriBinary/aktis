@@ -24,7 +24,7 @@ when they are unset:
 | `AKTIS_TEST_PNG_DIR` | Folder for images: `pt_real.rs` (preview, albedo view and a diff with differing pixels in magenta, overview camera, 1280×720, plus a 256-spp `pt_real_path.png`; with LabPBR packs also `pt_real_path_nopbr.png`, `pt_real_normal_map.png`, `pt_real_specular_map.png`), `pt_bench.rs` (`pt_bench_256spp.png`) and `pt_gpu.rs` (mixed-block scene) |
 | `AKTIS_TEST_FOG` | Fog density for `pt_real.rs`'s path view (base y 63, falloff 0.05): timings and `pt_real_path.png` with fog |
 | `AKTIS_TEST_CAMERA` | `x,y,z,yaw,pitch` for `pt_real.rs` instead of the overview camera (e.g. aimed at a lit area or water) |
-| `AKTIS_TEST_SHADERPACK` | A shader pack (`.zip` or folder with `shaders/`) for `aktis-sp/tests/pack_census.rs`: the census table of every `world0` stage (glslang → naga → MSL/HLSL in four modes, see `subsystems/shader-packs.md` → "Spike results") and the `gbuffers_terrain` render pipeline on the GPU. Packs are never committed (licences) |
+| `AKTIS_TEST_SHADERPACK` | A shader pack (`.zip` or folder with `shaders/`) for `aktis-sp/tests/pack_census.rs`: what the loader reads (`pack_listing`), the census table of every `world0` stage (glslang → naga → MSL/HLSL in four modes, see `subsystems/shader-packs.md` → "Spike results") and the `gbuffers_terrain` render pipeline on the GPU. Packs are never committed (licences) |
 | `AKTIS_TEST_SP_DUMP` | Folder where `pack_census.rs` writes each stage's preprocessed source, patched source and SPIR-V assembly (`world0__<stage>.{pre.glsl,patched.glsl,spvasm}`) |
 | `AKTIS_BENCH` | Runs `aktis-pt/tests/pt_bench.rs`: a generated radius-8 world (no assets needed), prints quad-grid size/build time and ms per pass for the albedo view and the path view with 0, 2 and 5 bounces at 1280×720 |
 
@@ -70,8 +70,16 @@ fog in front of a black wall gives the single-scattering closed form (within 2�
 0.4 % and 0.1 %), and the preview fades a wall to the fog colour by the same transmittance.
 `AKTIS_TEST_FOG=<density>` adds height fog to `pt_real.rs`'s path view (timings and PNG).
 
+Shader-pack loading: unit tests in `aktis-sp` (`cpp` preprocessor and expressions, `macros`,
+`options` line rules, `properties`, `programs` fallbacks) and `aktis-sp/tests/pack_load.rs`,
+which writes a small handmade pack as a folder and as zips (at the top, one folder down,
+with an unsafe `..` entry) and checks dimensions, includes, options, properties and
+program enables.
+
 Shader packs (M5): `aktis-sp/tests/pack_census.rs` never fails on shader errors; it prints
-the census (run with `--nocapture`). The GPU test in the same file fails if BSL's
+the census (run with `--nocapture`); `pack_listing` in the same file prints what the loader
+reads (dimensions, programs with fallbacks and enables, options, properties). The GPU test
+in the same file fails if BSL's
 `gbuffers_terrain` stops compiling or can't become a pipeline; it skips without a pack or an
 adapter. Example:
 `AKTIS_TEST_SHADERPACK=path/to/BSL_v10.1.8.zip cargo test --release -p aktis-sp --test pack_census -- --nocapture`.

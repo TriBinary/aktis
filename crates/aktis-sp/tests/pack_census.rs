@@ -10,8 +10,10 @@
 //! ```
 //!
 //! `AKTIS_TEST_SP_DUMP=<dir>` also writes each stage's preprocessed and patched source there.
+//! `pack_listing` prints what the loader (M5 task 2) makes of the pack: dimensions,
+//! programs with fallbacks and enables, options and properties.
 //!
-//! The census never fails on shader errors: it reports them. Three modes run per stage:
+//! The census never fails on shader errors: it reports them. Four modes run per stage:
 //!
 //! | Mode | Source | glslang target |
 //! |---|---|---|
@@ -25,73 +27,22 @@
 //! patcher.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::{Path, PathBuf};
+
+use aktis_sp::macros::standard_macros;
+use aktis_sp::{Environment, ShaderPack};
 
 use shaderc::{
     CompileOptions, Compiler, EnvVersion, IncludeType, ResolvedInclude, ShaderKind, SpirvVersion,
     TargetEnv,
 };
 
-/// All files under the pack's `shaders/` folder, keyed by their path below it ("world0/x.fsh").
+/// The pack's text files (paths below `shaders/`), read with the real loader.
 fn read_pack(path: &Path) -> BTreeMap<String, String> {
-    let mut files = BTreeMap::new();
-    if path.is_dir() {
-        let root = path.join("shaders");
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("read pack folder") {
-                let p = entry.expect("dir entry").path();
-                if p.is_dir() {
-                    stack.push(p);
-                } else if let Ok(text) = std::fs::read_to_string(&p) {
-                    let rel = p.strip_prefix(&root).expect("under root");
-                    files.insert(rel.to_string_lossy().replace('\\', "/"), text);
-                }
-            }
-        }
-    } else {
-        let file = std::fs::File::open(path).expect("open pack zip");
-        let mut zip = zip::ZipArchive::new(file).expect("read pack zip");
-        for i in 0..zip.len() {
-            let mut entry = zip.by_index(i).expect("zip entry");
-            let name = entry.name().expect("zip entry name").to_string();
-            let Some(rel) = name.strip_prefix("shaders/") else {
-                continue;
-            };
-            if entry.is_dir() {
-                continue;
-            }
-            let mut text = String::new();
-            if entry.read_to_string(&mut text).is_ok() {
-                files.insert(rel.to_string(), text);
-            }
-        }
-    }
-    files
-}
-
-/// Resolves `#include "x"`: absolute names from `shaders/`, relative ones from the including file.
-fn resolve_include(requested: &str, requesting: &str) -> String {
-    if let Some(abs) = requested.strip_prefix('/') {
-        return normalize(abs);
-    }
-    let dir = requesting.rsplit_once('/').map_or("", |(d, _)| d);
-    normalize(&format!("{dir}/{requested}"))
-}
-
-fn normalize(path: &str) -> String {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            p => parts.push(p),
-        }
-    }
-    parts.join("/")
+    let pack = ShaderPack::open(path, &Environment::default()).expect("open shader pack");
+    pack.files()
+        .filter_map(|f| Some((f.to_string(), pack.text(f)?.into_owned())))
+        .collect()
 }
 
 fn options<'a>(files: &'a BTreeMap<String, String>, env: TargetEnv) -> CompileOptions<'a> {
@@ -105,19 +56,12 @@ fn options<'a>(files: &'a BTreeMap<String, String>, env: TargetEnv) -> CompileOp
     }
     o.set_auto_bind_uniforms(true);
     o.set_auto_map_locations(true);
-    // What Iris defines for a recent Minecraft on OpenGL 4.x; the exact values come with task 7.
-    for (name, value) in [
-        ("MC_VERSION", "12111"),
-        ("MC_GL_VERSION", "460"),
-        ("MC_GLSL_VERSION", "460"),
-        ("MC_RENDER_QUALITY", "1.0"),
-        ("MC_SHADOW_QUALITY", "1.0"),
-        ("IRIS_VERSION", "10800"),
-    ] {
-        o.add_macro_definition(name, Some(value));
+    // The macros Iris defines (aktis_sp::macros).
+    for (name, value) in standard_macros(&Environment::default()) {
+        o.add_macro_definition(&name, (!value.is_empty()).then_some(value.as_str()));
     }
     o.set_include_callback(move |requested, _ty: IncludeType, requesting, _depth| {
-        let name = resolve_include(requested, requesting);
+        let name = ShaderPack::resolve_include(requested, requesting);
         files
             .get(&name)
             .map(|content| ResolvedInclude {
@@ -1035,4 +979,98 @@ fn terrain_pipeline_on_gpu() {
         start.elapsed().as_secs_f64() * 1000.0
     );
     assert!(error.is_none(), "pipeline error: {error:?}");
+}
+
+/// What the loader makes of the pack (M5 task 2): dimensions, the overworld's programs
+/// (enabled, fallbacks), options and the properties Aktis reads.
+#[test]
+fn pack_listing() {
+    let Ok(path) = std::env::var("AKTIS_TEST_SHADERPACK") else {
+        eprintln!("AKTIS_TEST_SHADERPACK not set; skipping");
+        return;
+    };
+    let start = std::time::Instant::now();
+    let pack = ShaderPack::open(Path::new(&path), &Environment::default()).expect("open pack");
+    let elapsed = start.elapsed();
+    println!(
+        "\n# {}: {} files, opened in {:.1} ms",
+        pack.name(),
+        pack.files().count(),
+        elapsed.as_secs_f64() * 1000.0
+    );
+    println!("dimensions: {:?}", pack.dimensions());
+
+    let set = pack.programs("minecraft:overworld");
+    println!(
+        "\n## Programs in {}/ ({} found)",
+        set.folder,
+        set.programs.len()
+    );
+    println!("disabled at default options: {:?}", set.disabled);
+    for (name, _) in aktis_sp::programs::PROGRAMS {
+        let shown = match set.resolve(name) {
+            Some(p) if p.name == *name => "itself".to_string(),
+            Some(p) => format!("→ {}", p.name),
+            None => "not drawn".to_string(),
+        };
+        println!("- {name}: {shown}");
+    }
+    for group in aktis_sp::programs::PASS_GROUPS {
+        let passes: Vec<_> = set.passes(group).iter().map(|p| p.name.as_str()).collect();
+        if !passes.is_empty() {
+            println!("- {group} passes: {passes:?}");
+        }
+    }
+    let other: Vec<_> = set
+        .programs
+        .values()
+        .filter(|p| p.kind == aktis_sp::programs::ProgramKind::Other)
+        .map(|p| p.name.as_str())
+        .collect();
+    println!("- unknown programs (ignored): {other:?}");
+
+    let o = pack.options();
+    println!(
+        "\n## Options: {} on/off, {} values, {} ambiguous {:?}",
+        o.booleans.len(),
+        o.values.len(),
+        o.ambiguous.len(),
+        o.ambiguous
+    );
+    let on: Vec<_> = o
+        .booleans
+        .values()
+        .filter(|b| b.default)
+        .map(|b| b.name.as_str())
+        .collect();
+    println!("on by default: {on:?}");
+    for name in ["shadowMapResolution", "shadowDistance", "sunPathRotation"] {
+        if let Some(v) = o.values.get(name) {
+            println!("{name} = {} (of {:?})", v.default, v.allowed);
+        }
+    }
+
+    let p = pack.properties();
+    println!(
+        "\n## Properties: {} entries, {} custom uniforms/variables",
+        p.entries.len(),
+        p.custom_uniforms.len()
+    );
+    for prefix in ["texture.", "alphaTest.", "blend."] {
+        let items: Vec<_> = p.with_prefix(prefix).collect();
+        println!("{prefix}* = {items:?}");
+    }
+    let uniforms: Vec<_> = p
+        .custom_uniforms
+        .iter()
+        .filter(|u| u.uniform)
+        .map(|u| u.name.as_str())
+        .collect();
+    println!("custom uniforms: {uniforms:?}");
+
+    assert!(
+        set.resolve("gbuffers_terrain").is_some(),
+        "terrain has a program"
+    );
+    assert!(set.get("final").is_some() || set.passes("composite").is_empty());
 }

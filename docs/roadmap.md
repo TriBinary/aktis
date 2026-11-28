@@ -425,15 +425,29 @@ bindings" task is folded into the patcher, so the list is one shorter).
       program; shadow compares need a workaround. `shaderc` (`build-from-source`), naga and
       wgpu `naga-ir` are dev-dependencies of `aktis-sp` until task 3. Complementary r5.10
       for reference: 55 of 73.
-- [ ] 2. **Pack loading** (sp): zip or folder, `shaders/` and `world0/`, program list with
+- [x] 2. **Pack loading** (sp): zip or folder, `shaders/` and `world0/`, program list with
       fallbacks, `#include` resolution, a `shaders.properties` subset (program enables,
       blend, buffer formats via `const`), option defaults (`#define` / `const` in the raw
       source), the macros Iris defines (`MC_*`, `MC_RENDER_STAGE_*`, `IRIS_*`). *Verify:*
-      unit tests on a handmade test pack; BSL lists its programs and options.
+      unit tests on a handmade test pack; BSL lists its programs and options. *Done:*
+      `ShaderPack::open` (+ `Environment`), modules `macros`, `options`, `properties`,
+      `programs` and a private preprocessor/expression evaluator for properties files.
+      `MC_VERSION` follows Iris 1.11.4's rule: 26.3 → `260300` (maintainer default: copy
+      Iris). 21 unit tests, 6 handmade-pack tests (folder, zip at the top and one folder
+      down, unsafe zip path, old `MC_VERSION`, no `dimension.properties`, no `shaders/`).
+      BSL v10.1.8 (`pack_listing`): 32 programs, composite2/3 and shadowcomp off at
+      defaults, 385 options, 17 custom uniforms, opened in 4.5 ms; the census now uses the
+      loader and the real macros: 60 of 63 stages compile (skybasic fixed). Changed from
+      the plan: buffer formats and `DRAWBUFFERS` live in the preprocessed shader source, so
+      they move to task 3; blend modes are kept as raw entries (no BSL program sets one).
+      Found: BSL needs its custom uniforms (`timeAngle`, `timeBrightness`, `shadowFade`,
+      `framemod8`) evaluated, so their expression language joins task 6.
 - [ ] 3. **Patcher and program layout** (sp): `aktis_sp::compile`: glslang preprocess →
       token patcher (the spike's rules done properly: comments, all legacy built-ins,
       `DRAWBUFFERS`/`RENDERTARGETS` → outputs, varyings by name across stages, samplers
-      split with shared samplers) → SPIR-V → naga; one layout per program (fixed block for
+      split with shared samplers; `const` buffer formats and `DRAWBUFFERS`/`RENDERTARGETS`
+      comments kept through preprocessing as `#pragma`s) → SPIR-V → naga; one layout per
+      program (fixed block for
       known built-ins + pack uniforms; texture bindings shared by the stages); shaderc and
       naga become normal dependencies; ADR 0014 (patch after preprocessing, by tokens;
       manual shadow compare in M5). *Verify:* a fixture test per rule; the census uses the
@@ -443,9 +457,11 @@ bindings" task is folded into the patcher, so the list is one shorter).
 - [ ] 5. **Shader-pack geometry** (render, sp): 2D atlas (+ normals/specular), pack vertex
       format (lightmap, `mc_Entity` from `block.properties`, `mc_midTexCoord`, tangent),
       block-state index per quad; ADR 0015. *Verify:* mesh and atlas tests.
-- [ ] 6. **Built-in uniforms** (sp): values for the fixed block (matrices and inverses,
-      previous-frame values, sun, time, resolution, near/far…) from the scene. *Verify:*
-      unit tests against hand maths.
+- [ ] 6. **Built-in and custom uniforms** (sp): values for the fixed block (matrices and
+      inverses, previous-frame values, sun, time, resolution, near/far…) from the scene;
+      custom uniforms (`uniform.*` / `variable.*` from `shaders.properties`: the expression
+      language and the functions BSL uses). *Verify:* unit tests against hand maths and
+      handmade expressions.
 - [ ] 7. **Pipeline runner** (sp): `colortex`/`depthtex` and formats, buffer swapping,
       clears, gbuffers terrain/water → deferred → composite → final, stand-in noise and
       shadow textures; pipelines built once per pack (Metal compiles take ~0.3 s each).

@@ -186,6 +186,10 @@ uses [Semantic Versioning](https://semver.org/).
   HLSL, plus BSL's `gbuffers_terrain` as a GPU render pipeline (M5 spike; BSL v10.1.8: 59 of
   63 stages compile with the spike patch).
 
+- Shader-pack loading (`aktis_sp::ShaderPack`): zip or folder packs, dimension folders,
+  option discovery, preprocessed `shaders.properties` (program enables, custom uniforms),
+  programs with their fallbacks, and the macros Iris defines (`MC_VERSION` 260300 for 26.3).
+
 ### Changed
 - Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.
 - `AssetStack::push` now opens the source and returns a `Result`.

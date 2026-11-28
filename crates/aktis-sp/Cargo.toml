@@ -18,6 +18,7 @@ aktis-scene.workspace = true
 aktis-world.workspace = true
 aktis-assets.workspace = true
 wgpu.workspace = true
+zip.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
@@ -27,5 +28,4 @@ log.workspace = true
 shaderc.workspace = true
 naga = { workspace = true, features = ["spv-in", "msl-out", "hlsl-out"] }
 wgpu = { workspace = true, features = ["naga-ir"] }
-zip.workspace = true
 pollster.workspace = true

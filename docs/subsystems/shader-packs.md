@@ -7,9 +7,65 @@ re-creating their pipeline outside Minecraft.
 
 ## Status
 
-**In progress** (M5; plan in `docs/roadmap.md`). Code: the `ShaderPackEngine` and
-`ShaderPackSource` stubs, plus the spike census test `tests/pack_census.rs` (task 1, results
-below). Nothing renders yet.
+**In progress** (M5; plan in `docs/roadmap.md`). Working: loading a pack (task 2, "Loading"
+below): files, dimension folders, options, `shaders.properties`, programs with fallbacks and
+enables, the standard macros. Also the spike census test `tests/pack_census.rs` (task 1,
+"Spike results"). The engine is still the `ShaderPackEngine` / `ShaderPackSource` stub;
+nothing compiles in the library or renders yet.
+
+## Loading (M5 task 2, working)
+
+```text
+ShaderPack::open(path, &Environment)   .zip or folder → files below shaders/ (in memory)
+  ├─ dimensions()        dimension.properties (standard macros only) or world0/-1/1
+  ├─ options()           OptionSet::discover over program files + their #includes
+  ├─ properties()        shaders.properties, preprocessed with macros + option defaults
+  └─ programs(dim)       ProgramSet: programs of the dimension's folder, enables, fallbacks
+```
+
+| Piece | Rule |
+|---|---|
+| Files | `shaders/` at the top of the zip/folder or one folder down (`MyPack/shaders/`); everything below it is kept in memory (BSL: 292 files, opened in 4.5 ms). Unsafe zip paths (`..`) are skipped; more than 20 000 files or 512 MiB is `PackError::TooLarge`; no `shaders/` is `PackError::NoShaders`. Shader text is read as UTF-8 (lossy), properties files as ISO-8859-1 |
+| Includes | `#include "/abs"` from `shaders/`, `"rel"` from the including file's folder, `.`/`..` applied (`ShaderPack::resolve_include`, `includes`) |
+| Dimensions | `dimension.<folder> = <ids…>`, `*` = any; folders that don't exist are ignored. Without the file: `world0` → overworld and `*`, `world-1` → nether, `world1` → end. `dimension_folder(id)`: the id's folder, else `*`'s, else the root `""`. A dimension folder replaces the root programs completely (no merging, as in Iris) |
+| Programs (`programs`) | Stage files `<name>.vsh/.fsh/.gsh/.tcs/.tes/.csh` directly in the folder, grouped by name. Kinds: single programs (`PROGRAMS`, with fallbacks), passes `setup`, `begin`, `shadowcomp`, `prepare`, `deferred`, `composite` with index 0 = bare name and 1–99, and unknown names (ignored, e.g. Colorwheel's `clrwl_*`). Usable = enabled and vertex + fragment (or compute). `resolve(name)` walks the fallback chain; `passes(group)` lists usable passes in index order |
+| Enables | `program.<folder>/<name>.enabled`, else `program.<name>.enabled`: an expression over the options (on = 1, off = 0), e.g. `TAA && !RETRO_FILTER`; no key = enabled |
+| Options (`options`) | OptiFine/Iris line rules (table in `options.rs`): boolean `#define` (on) / `//#define` (off), value `#define NAME v // [a b c]`, `const int/float/bool` for Iris's fixed list of const names. A boolean `#define` needs an `#ifdef`/`#ifndef` reference somewhere; conflicting declarations are dropped as ambiguous. Defaults only for now |
+| Properties (`properties`) | Java properties (`=`/`:` separators, `\` continuations, `#`/`!` comments) after a C-style preprocessor (`#if/#ifdef/#ifndef/#elif/#else/#endif/#define/#undef`, C expressions with `defined`). Every entry is kept in order; typed so far: `program.*.enabled`, `uniform.*` / `variable.*` (custom uniforms, expressions stored as text), `with_prefix("texture.")` etc. |
+
+### Programs and fallbacks
+
+| Program | Falls back to |
+|---|---|
+| `shadow_solid`, `shadow_cutout`, `shadow_water`, `shadow_entities`, `shadow_block` | `shadow` |
+| `shadow_lightning` | `shadow_entities` |
+| `gbuffers_line`, `gbuffers_textured`, `gbuffers_skybasic` | `gbuffers_basic` |
+| `gbuffers_textured_lit`, `gbuffers_skytextured`, `gbuffers_clouds`, `gbuffers_beaconbeam`, `gbuffers_armor_glint`, `gbuffers_spidereyes` | `gbuffers_textured` |
+| `gbuffers_terrain`, `gbuffers_item`, `gbuffers_entities`, `gbuffers_particles`, `gbuffers_hand`, `gbuffers_weather` | `gbuffers_textured_lit` |
+| `gbuffers_terrain_solid`, `gbuffers_terrain_cutout`, `gbuffers_damagedblock`, `gbuffers_block`, `gbuffers_water` | `gbuffers_terrain` |
+| `gbuffers_block_translucent` | `gbuffers_block` |
+| `gbuffers_entities_translucent`, `gbuffers_lightning`, `gbuffers_entities_glowing` | `gbuffers_entities` |
+| `gbuffers_particles_translucent` | `gbuffers_particles` |
+| `gbuffers_hand_water` | `gbuffers_hand` |
+| `dh_water`, `dh_generic` | `dh_terrain` |
+| `shadow`, `gbuffers_basic`, `dh_terrain`, `dh_shadow`, `final` | — |
+
+### Standard macros (`macros`)
+
+What Iris 1.11.4 defines, re-implemented (Iris is the behavioural reference, no code copied):
+
+| Macro | Value in Aktis |
+|---|---|
+| `MC_VERSION` | From `Environment::minecraft_version`: `major` + minor and patch padded to 2 digits: 26.3 → `260300`, 1.21.4 → `12104` |
+| `IRIS_VERSION` | `11104` (1.11.4, same format) |
+| `MC_GL_VERSION`, `MC_GLSL_VERSION` | `460` (Aktis isn't OpenGL; Iris reports the driver's) |
+| `MC_OS_MAC` / `MC_OS_WINDOWS` / `MC_OS_LINUX` | By build target |
+| `MC_GL_VENDOR_OTHER`, `MC_GL_RENDERER_OTHER` | Always (no GL driver to ask) |
+| `IS_IRIS`, `IRIS_REQUIRES_SEPARATE_ENTITY_DRAWS`, `MC_NORMAL_MAP`, `MC_SPECULAR_MAP` | Defined |
+| `MAX_COLOR_BUFFERS` 16, `MC_MIPMAP_LEVEL` 4, `MC_RENDER_QUALITY` 1.0, `MC_SHADOW_QUALITY` 1.0, `MC_HAND_DEPTH` 0.125 | As Iris |
+| `DH_BLOCK_UNKNOWN` … `DH_BLOCK_ILLUMINATED` | 0–15 |
+| `MC_RENDER_STAGE_<NAME>` | Index in Iris's order: NONE 0, SKY, SUNSET, CUSTOM_SKY, SUN, MOON, STARS 6, VOID, TERRAIN_SOLID 8, TERRAIN_CUTOUT_MIPPED, TERRAIN_CUTOUT, ENTITIES 11, BLOCK_ENTITIES, DESTROY, OUTLINE, DEBUG, HAND_SOLID 16, TERRAIN_TRANSLUCENT 17, TRIPWIRE, PARTICLES, CLOUDS 20, RAIN_SNOW, WORLD_BORDER, HAND_TRANSLUCENT 23 |
+| Not defined | `MC_GL_ARB_*` extensions, mod macros (`DISTANT_HORIZONS`, …), `IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*` (until Aktis does what they promise) |
 
 ## Design (planned)
 
@@ -52,8 +108,8 @@ samplers; one resource layout is shared by all stages of a program.
 
 | Pack | Version | Status | Notes |
 |---|---|---|---|
-| BSL | v10.1.8 | Compiles (spike) | 59 of 63 `world0` stages reach MSL and HLSL with the spike patch; the 4 others need Distant Horizons, an off-by-default option, or Iris macros. `gbuffers_terrain` builds a Metal render pipeline. No image yet |
-| Complementary Reimagined | r5.10 | Census only | 55 of 73 stages with the spike patch (BSL's rules only); not an M5 target |
+| BSL | v10.1.8 | Loads; compiles (spike) | Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. With the standard macros 60 of 63 `world0` stages reach MSL and HLSL (spike patch); the 3 others are Distant Horizons programs and the disabled `shadowcomp`. `gbuffers_terrain` builds a Metal render pipeline. No image yet |
+| Complementary Reimagined | r5.10 | Loads; census only | Loader: overworld through `*` → `world0`, 411 options, 31 custom uniforms, Colorwheel programs ignored. 55 of 73 stages with the spike patch (BSL's rules only); not an M5 target |
 
 ## Spike results (M5 task 1, 2026-11-28)
 
@@ -110,7 +166,16 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 - Shadow comparison: manual compare (spike, loses hardware PCF) or a depth image type fixed
   up after naga parses the SPIR-V? (Default: manual compare in M5, which has no shadow pass;
   revisit with the M6 shadow pass.)
-- `MC_VERSION` for 26.x: the spike defines `12111`; what does current Iris define for the new
-  version scheme? (Default: check in task 2 and copy Iris's behaviour.)
+- Options defined in the program files themselves (BSL's `#define FSH`, `#define OVERWORLD`)
+  are discovered as on/off options, as Iris's line rules also do; they reach the properties
+  preprocessor as defined macros. (Default: keep, matching Iris.)
+- A boolean `#define` counts as an option if any scanned file `#ifdef`s it; Iris checks per
+  program after includes. (Default: keep the simpler rule until a pack differs.)
+- `MC_GL_VERSION` 460 makes packs pick their newest GLSL paths, some of which may use
+  features Aktis can't translate. (Default: keep 460; revisit if a pack breaks on it.)
+- Buffer formats (`const int colortex0Format = …`, often inside a comment) and
+  `DRAWBUFFERS`/`RENDERTARGETS` comments depend on the preprocessed program source, and
+  glslang's preprocessor drops comments. (Default: task 3 turns them into `#pragma` lines
+  before preprocessing so they survive.)
 - How to expose a pack's option menu in Aktis's simple UI?
 - Fallback plan: an optional Fabric + Iris backend controlled by Aktis, if emulation stalls?

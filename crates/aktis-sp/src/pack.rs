@@ -1,0 +1,451 @@
+//! Opening a shader pack: its files, dimension folders, options, properties and programs.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use crate::cpp::Defines;
+use crate::macros::{Environment, standard_macros};
+use crate::options::OptionSet;
+use crate::programs::{ProgramSet, Stage};
+use crate::properties::{ShaderProperties, parse_properties};
+
+/// Limits against broken or hostile zips.
+const MAX_FILES: usize = 20_000;
+const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+/// How deep `#include`s may nest while scanning for options.
+const MAX_INCLUDE_DEPTH: usize = 32;
+
+/// Errors opening a shader pack.
+#[derive(Debug, thiserror::Error)]
+pub enum PackError {
+    /// The pack file or folder couldn't be read.
+    #[error("can't read {path}: {source}")]
+    Io {
+        /// The path being read.
+        path: PathBuf,
+        /// The cause.
+        source: std::io::Error,
+    },
+    /// The zip couldn't be read.
+    #[error("can't read zip {path}: {message}")]
+    Zip {
+        /// The zip.
+        path: PathBuf,
+        /// What went wrong.
+        message: String,
+    },
+    /// No `shaders/` folder at the top (or one folder down).
+    #[error("{0} has no shaders/ folder")]
+    NoShaders(PathBuf),
+    /// More files or bytes than any real pack has.
+    #[error("{0} is too large to be a shader pack")]
+    TooLarge(PathBuf),
+}
+
+/// A shader pack loaded into memory, with its options at their defaults.
+#[derive(Debug, Clone)]
+pub struct ShaderPack {
+    name: String,
+    files: BTreeMap<String, Vec<u8>>,
+    macros: Defines,
+    dimensions: BTreeMap<String, String>,
+    options: OptionSet,
+    properties: ShaderProperties,
+}
+
+impl ShaderPack {
+    /// Opens a pack: a `.zip` or a folder, with `shaders/` at the top or one folder down.
+    pub fn open(path: &Path, env: &Environment) -> Result<Self, PackError> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let files = if path.is_dir() {
+            read_folder(path)?
+        } else {
+            read_zip(path)?
+        };
+        if files.is_empty() {
+            return Err(PackError::NoShaders(path.to_path_buf()));
+        }
+        Ok(Self::from_files(name, files, env))
+    }
+
+    /// A pack from its files (paths below `shaders/` → contents). Used by [`Self::open`]
+    /// and by tests.
+    pub fn from_files(name: String, files: BTreeMap<String, Vec<u8>>, env: &Environment) -> Self {
+        let macros: Defines = standard_macros(env).into_iter().collect();
+        let mut pack = Self {
+            name,
+            files,
+            macros,
+            dimensions: BTreeMap::new(),
+            options: OptionSet::default(),
+            properties: ShaderProperties::default(),
+        };
+        pack.dimensions = pack.read_dimensions();
+        let sources: Vec<(String, String)> = pack
+            .option_files()
+            .into_iter()
+            .filter_map(|p| {
+                let text = pack.text(&p)?.into_owned();
+                Some((p, text))
+            })
+            .collect();
+        pack.options = OptionSet::discover(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+        let mut defines = pack.defines();
+        pack.properties = pack
+            .properties_text("shaders.properties")
+            .map(|t| ShaderProperties::parse(&t, &mut defines))
+            .unwrap_or_default();
+        log::info!(
+            "shader pack {}: {} files, {} options ({} ambiguous), dimensions {:?}",
+            pack.name,
+            pack.files.len(),
+            pack.options.booleans.len() + pack.options.values.len(),
+            pack.options.ambiguous.len(),
+            pack.dimensions
+        );
+        pack
+    }
+
+    /// File or folder name of the pack.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Every file path below `shaders/`, sorted.
+    pub fn files(&self) -> impl Iterator<Item = &str> {
+        self.files.keys().map(String::as_str)
+    }
+
+    /// A file's bytes (path below `shaders/`, e.g. `"tex/noise.png"`).
+    pub fn file(&self, path: &str) -> Option<&[u8]> {
+        self.files.get(path).map(Vec::as_slice)
+    }
+
+    /// A shader source file as text (UTF-8; invalid bytes are replaced).
+    pub fn text(&self, path: &str) -> Option<Cow<'_, str>> {
+        self.file(path).map(String::from_utf8_lossy)
+    }
+
+    /// A properties file as text (ISO-8859-1, as Java reads them).
+    pub fn properties_text(&self, path: &str) -> Option<String> {
+        self.file(path)
+            .map(|b| b.iter().map(|&c| char::from(c)).collect())
+    }
+
+    /// The standard macros (see [`crate::macros`]).
+    pub fn macros(&self) -> &Defines {
+        &self.macros
+    }
+
+    /// The standard macros plus the options at their defaults: what properties files are
+    /// preprocessed with and what program enable expressions see.
+    pub fn defines(&self) -> Defines {
+        let mut d = self.macros.clone();
+        d.extend(self.options.defines());
+        d
+    }
+
+    /// The pack's options.
+    pub fn options(&self) -> &OptionSet {
+        &self.options
+    }
+
+    /// `shaders.properties` after preprocessing (empty if the pack has none).
+    pub fn properties(&self) -> &ShaderProperties {
+        &self.properties
+    }
+
+    /// Dimension id (`"minecraft:overworld"`, `"*"` for any) → folder (`"world0"`).
+    pub fn dimensions(&self) -> &BTreeMap<String, String> {
+        &self.dimensions
+    }
+
+    /// The folder holding a dimension's programs: its mapped folder, else the `*` folder,
+    /// else the pack root (`""`).
+    pub fn dimension_folder(&self, dimension: &str) -> &str {
+        self.dimensions
+            .get(dimension)
+            .or_else(|| self.dimensions.get("*"))
+            .map_or("", String::as_str)
+    }
+
+    /// The programs used for `dimension` (`"minecraft:overworld"`), with
+    /// `program.*.enabled` applied at the default option values.
+    pub fn programs(&self, dimension: &str) -> ProgramSet {
+        let folder = self.dimension_folder(dimension).to_string();
+        let defines = self.defines();
+        ProgramSet::from_files(&folder, self.files(), |name| {
+            self.properties.program_enabled(&folder, name, &defines)
+        })
+    }
+
+    /// Resolves `#include "requested"` written in the file `from`: absolute names start
+    /// at `shaders/`, relative ones at `from`'s folder; `.` and `..` are applied.
+    pub fn resolve_include(requested: &str, from: &str) -> String {
+        if let Some(abs) = requested.strip_prefix('/') {
+            return normalize(abs);
+        }
+        let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
+        normalize(&format!("{dir}/{requested}"))
+    }
+
+    /// The `#include`s of a file, resolved (in order, duplicates kept once).
+    pub fn includes(&self, path: &str) -> Vec<String> {
+        let Some(text) = self.text(path) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let Some(rest) = line.trim_start().strip_prefix('#') else {
+                continue;
+            };
+            let Some(rest) = rest.trim_start().strip_prefix("include") else {
+                continue;
+            };
+            let rest = rest.trim();
+            let Some(quoted) = rest
+                .strip_prefix('"')
+                .and_then(|r| r.split_once('"'))
+                .map(|(q, _)| q)
+            else {
+                continue;
+            };
+            let resolved = Self::resolve_include(quoted, path);
+            if !out.contains(&resolved) {
+                out.push(resolved);
+            }
+        }
+        out
+    }
+
+    /// `dimension.properties` (preprocessed with the standard macros only, as Iris does),
+    /// or the `world0` / `world-1` / `world1` folders when it's missing or empty.
+    fn read_dimensions(&self) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        if let Some(text) = self.properties_text("dimension.properties") {
+            let mut defines = self.macros.clone();
+            let pre = crate::cpp::preprocess(&text, &mut defines);
+            for (key, value) in parse_properties(&pre) {
+                let Some(folder) = key.strip_prefix("dimension.") else {
+                    continue;
+                };
+                if !self.has_folder(folder) {
+                    log::warn!("dimension.properties maps to missing folder {folder}");
+                    continue;
+                }
+                for id in value.split_whitespace() {
+                    map.insert(id.to_string(), folder.to_string());
+                }
+            }
+        }
+        if map.is_empty() {
+            for (folder, id) in [
+                ("world0", "minecraft:overworld"),
+                ("world-1", "minecraft:the_nether"),
+                ("world1", "minecraft:the_end"),
+            ] {
+                if self.has_folder(folder) {
+                    map.insert(id.to_string(), folder.to_string());
+                    if folder == "world0" {
+                        map.insert("*".to_string(), folder.to_string());
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    fn has_folder(&self, folder: &str) -> bool {
+        let prefix = format!("{folder}/");
+        self.files.keys().any(|k| k.starts_with(&prefix))
+    }
+
+    /// Files scanned for options: every program stage file in the root and the dimension
+    /// folders, plus everything they include.
+    fn option_files(&self) -> Vec<String> {
+        let folders: BTreeSet<&str> = std::iter::once("")
+            .chain(self.dimensions.values().map(String::as_str))
+            .collect();
+        let mut queue: Vec<(String, usize)> = self
+            .files
+            .keys()
+            .filter(|path| {
+                let (dir, file) = path.rsplit_once('/').unwrap_or(("", path));
+                folders.contains(dir)
+                    && file
+                        .rsplit_once('.')
+                        .is_some_and(|(_, ext)| Stage::from_extension(ext).is_some())
+            })
+            .map(|p| (p.clone(), 0))
+            .collect();
+        let mut seen: BTreeSet<String> = queue.iter().map(|(p, _)| p.clone()).collect();
+        let mut out = Vec::new();
+        while let Some((path, depth)) = queue.pop() {
+            if depth < MAX_INCLUDE_DEPTH {
+                for inc in self.includes(&path) {
+                    if self.files.contains_key(&inc) && seen.insert(inc.clone()) {
+                        queue.push((inc, depth + 1));
+                    }
+                }
+            }
+            out.push(path);
+        }
+        out.sort();
+        out
+    }
+}
+
+fn normalize(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+/// Files below `<path>/shaders/` (or `<path>/<one folder>/shaders/`).
+fn read_folder(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, PackError> {
+    let io = |p: &Path| {
+        let p = p.to_path_buf();
+        move |source| PackError::Io { path: p, source }
+    };
+    let mut root = path.join("shaders");
+    if !root.is_dir() {
+        let mut found = None;
+        for entry in std::fs::read_dir(path).map_err(io(path))? {
+            let candidate = entry.map_err(io(path))?.path().join("shaders");
+            if candidate.is_dir() {
+                found = Some(candidate);
+                break;
+            }
+        }
+        root = found.ok_or_else(|| PackError::NoShaders(path.to_path_buf()))?;
+    }
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    let mut stack = vec![root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(io(&dir))? {
+            let p = entry.map_err(io(&dir))?.path();
+            if p.is_dir() {
+                stack.push(p);
+                continue;
+            }
+            let bytes = std::fs::read(&p).map_err(io(&p))?;
+            total += bytes.len() as u64;
+            if files.len() >= MAX_FILES || total > MAX_TOTAL_BYTES {
+                return Err(PackError::TooLarge(path.to_path_buf()));
+            }
+            let rel = p.strip_prefix(&root).expect("below root");
+            let key = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            files.insert(key, bytes);
+        }
+    }
+    Ok(files)
+}
+
+/// Files below `shaders/` in a zip (at the top, or one folder down).
+fn read_zip(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, PackError> {
+    let zip_err = |message: String| PackError::Zip {
+        path: path.to_path_buf(),
+        message,
+    };
+    let file = std::fs::File::open(path).map_err(|source| PackError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|e| zip_err(e.to_string()))?;
+    if zip.len() > MAX_FILES {
+        return Err(PackError::TooLarge(path.to_path_buf()));
+    }
+    // Where `shaders/` is: "" or "SomeFolder/".
+    let names: Vec<String> = zip
+        .file_names()
+        .filter_map(|n| n.ok().map(|n| n.into_owned()))
+        .collect();
+    let prefix = if names.iter().any(|n| n.starts_with("shaders/")) {
+        "shaders/".to_string()
+    } else {
+        names
+            .iter()
+            .filter_map(|n| {
+                let (top, rest) = n.split_once('/')?;
+                rest.starts_with("shaders/")
+                    .then(|| format!("{top}/shaders/"))
+            })
+            .min()
+            .ok_or_else(|| PackError::NoShaders(path.to_path_buf()))?
+    };
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| zip_err(e.to_string()))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.enclosed_name() else {
+            log::warn!("skipping unsafe zip path in {}", path.display());
+            continue;
+        };
+        let name = name
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let Some(rel) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        total += entry.size();
+        if total > MAX_TOTAL_BYTES {
+            return Err(PackError::TooLarge(path.to_path_buf()));
+        }
+        let mut bytes = Vec::with_capacity(entry.size() as usize);
+        (&mut entry)
+            .take(MAX_TOTAL_BYTES)
+            .read_to_end(&mut bytes)
+            .map_err(|e| zip_err(e.to_string()))?;
+        files.insert(rel.to_string(), bytes);
+    }
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn include_paths() {
+        assert_eq!(
+            ShaderPack::resolve_include("/lib/a.glsl", "world0/x.fsh"),
+            "lib/a.glsl"
+        );
+        assert_eq!(
+            ShaderPack::resolve_include("b.glsl", "lib/sub/a.glsl"),
+            "lib/sub/b.glsl"
+        );
+        assert_eq!(
+            ShaderPack::resolve_include("../c.glsl", "lib/sub/a.glsl"),
+            "lib/c.glsl"
+        );
+        assert_eq!(ShaderPack::resolve_include("./d.glsl", "x.fsh"), "d.glsl");
+        assert_eq!(
+            ShaderPack::resolve_include("../../../e.glsl", "lib/a.glsl"),
+            "e.glsl"
+        );
+    }
+}

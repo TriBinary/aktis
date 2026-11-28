@@ -80,3 +80,9 @@
 | **SPIR-V** | Intermediate shader format; GLSL is compiled to it, then translated to MSL/HLSL/WGSL. |
 | **ADR** | Architecture Decision Record, in `docs/decisions/`. |
 | **Shader-pack census** | `aktis-sp/tests/pack_census.rs`: runs every stage of a real shader pack through glslang, naga and the backends and reports how far each gets (M5). |
+| **Program (shader pack)** | One named step of a pack's pipeline (`gbuffers_terrain`, `composite1`, `final`): its `.vsh`/`.fsh`/… stage files in a dimension folder (`aktis_sp::programs`). |
+| **Program fallback** | The program used when one is missing or disabled: `gbuffers_water` → `gbuffers_terrain` → `gbuffers_textured_lit` → `gbuffers_textured` → `gbuffers_basic`. |
+| **Dimension folder** | The folder of a pack holding one dimension's programs (`world0` = overworld), from `dimension.properties`. |
+| **Shader-pack option** | A `#define` or `const` line a pack's settings menu changes (`aktis_sp::options`). |
+| **Custom uniform** | A value a pack computes from built-in inputs with an expression in `shaders.properties` (`uniform.float.timeAngle=…`). |
+| **Standard macros** | The `MC_*` / `IRIS_*` macros a pack's shaders and properties see (`aktis_sp::macros`). |
