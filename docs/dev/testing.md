@@ -23,9 +23,13 @@ when they are unset:
 | `AKTIS_TEST_PNG` | `preview_real.rs` saves its 1280×720 frame here (look at it to check rendering) |
 | `AKTIS_TEST_PNG_DIR` | Folder for images: `pt_real.rs` (preview, albedo view and a diff with differing pixels in magenta, overview camera, 1280×720, plus a 256-spp `pt_real_path.png`; with LabPBR packs also `pt_real_path_nopbr.png`, `pt_real_normal_map.png`, `pt_real_specular_map.png`), `pt_bench.rs` (`pt_bench_256spp.png`) and `pt_gpu.rs` (mixed-block scene) |
 | `AKTIS_TEST_FOG` | Fog density for `pt_real.rs`'s path view (base y 63, falloff 0.05): timings and `pt_real_path.png` with fog |
+| `AKTIS_TEST_CAMERA` | `x,y,z,yaw,pitch` for `pt_real.rs` instead of the overview camera (e.g. aimed at a lit area or water) |
 | `AKTIS_BENCH` | Runs `aktis-pt/tests/pt_bench.rs`: a generated radius-8 world (no assets needed), prints quad-grid size/build time and ms per pass for the albedo view and the path view with 0, 2 and 5 bounces at 1280×720 |
 
-`pt_real.rs` also prints path-view ms/spp for 0, 2 and 5 bounces on the real world. Run
+`pt_real.rs` also meshes the selection's entities, prints path-view ms/spp for 0, 2 and 5
+bounces on the real world and, built with `--features denoise` (and `OIDN_DIR`), the time
+to read back and denoise a 64-spp 1280×720 image (saving `pt_real_64spp.png` and
+`pt_real_64spp_denoised.png` with `AKTIS_TEST_PNG_DIR`). Run
 timing tests with `--release`, e.g.
 `AKTIS_BENCH=1 cargo test --release -p aktis-pt --test pt_bench -- --nocapture`.
 
@@ -163,5 +167,10 @@ cargo run --release
 | 18 | With a LabPBR pack enabled: toggle Render → PBR materials; View → Normal map / Specular map | The image starts over without a reload: off looks vanilla (diffuse), on shows normal-mapped, shiny and glowing surfaces; the map views show the pack's maps either way. Without maps the checkbox is disabled and its hover says why |
 
 | 19 | Build with `--features denoise` (see getting-started → "Denoiser"); path tracer, let it finish | Start-up log `denoiser: Open Image Denoise 2.5.1 (CPU)`; at the target the panel shows "Denoising…" then "Denoised in … ms", the image turns clean and the overlay says "· denoised"; Denoised / Raw switches instantly; Denoise now works when paused; Save PNG… suggests `… denoised.png` and the file matches the screen; moving the camera brings back the raw progress. A build without the feature shows no Denoise controls |
+
+| 20 | An area with torches, lanterns, glowstone or lava at night (sun altitude below 0) or in a cave; path tracer | Glowing blocks light the blocks around them with soft shadows; the image converges without bright speckles that never go away; lit areas are clean after a few hundred spp (and after Denoise) |
+| 21 | Water: look across it, down into shallows, and from under water (fly below the surface) | Sky and shore reflect at grazing angles; shallows show the floor, deep water turns blue; under water the view is clear but blue-tinted and the surface shows the sky; sloped water flows down from sources without gaps |
+| 22 | Fog panel: Density up from 0, Height falloff, Base height, Colour, Anisotropy; sun low | Haze thickens towards the horizon and below the base height; light shafts behind trees with a low sun; the preview fades to the fog colour; density 0 looks exactly as before; the settings come back after a restart |
+| 23 | A world with paintings, item frames (with items, rotated, glow, invisible, a map) and block/item displays | They appear in both engines, the same shape and place as in the game: paintings flat on the wall and the right way round, items in frames turned like in the game, displays scaled/rotated like in the game. Glowing block displays light their surroundings |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

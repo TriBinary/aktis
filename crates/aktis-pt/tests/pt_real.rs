@@ -12,6 +12,12 @@
 //! `AKTIS_TEST_TEXTURE_SIZE` sets the layer cap (default 128). With LabPBR maps the path view
 //! is also timed with PBR off, and `AKTIS_TEST_PNG_DIR` gets `pt_real_path_nopbr.png`,
 //! `pt_real_normal_map.png` and `pt_real_specular_map.png` too.
+//!
+//! The selection's drawable entities (paintings, item frames, displays) are meshed too.
+//! `AKTIS_TEST_CAMERA=x,y,z,yaw,pitch` replaces the overview camera. Built with the
+//! `denoise` feature, the test also times denoising a 64-spp image at 1280×720 (readback and
+//! OIDN) and, with `AKTIS_TEST_PNG_DIR`, saves `pt_real_64spp.png` and
+//! `pt_real_64spp_denoised.png`.
 
 use std::path::Path;
 use std::time::Instant;
@@ -19,7 +25,7 @@ use std::time::Instant;
 use aktis_assets::{AssetStack, DEFAULT_MAX_TEXTURE_SIZE};
 use aktis_pt::accel::QuadGrid;
 use aktis_pt::{PathTracer, PtView};
-use aktis_render::mesh::{MeshAssets, mesh_world};
+use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
 use aktis_scene::{Camera, Scene};
@@ -66,6 +72,7 @@ fn albedo_view_matches_preview_on_real_world() {
     let spawn = world.info().spawn.unwrap_or_default();
     let sel = Selection::around(spawn, radius, -64, 319);
     let (grid, _) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
+    let (entities, _) = world.load_entities(Dimension::Overworld, &sel).unwrap();
     let packs: Vec<std::path::PathBuf> = std::env::var_os("AKTIS_TEST_PACKS")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -77,7 +84,7 @@ fn albedo_view_matches_preview_on_real_world() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_MAX_TEXTURE_SIZE);
-    let assets = MeshAssets::build_capped(&stack, grid.states(), cap);
+    let assets = MeshAssets::build_with_entities(&stack, grid.states(), &entities, cap);
     let t = assets.textures();
     eprintln!(
         "{} packs: {} layers of {} px, {:.1} MiB incl. PBR, LabPBR maps (normal, specular): {:?}",
@@ -87,20 +94,30 @@ fn albedo_view_matches_preview_on_real_world() {
         t.bytes() as f64 / 1048576.0,
         t.pbr_layer_counts()
     );
-    let mesh = mesh_world(&grid, &assets);
+    let mut mesh = mesh_world(&grid, &assets);
+    let entity_stats = mesh_entities(&entities, &assets, &mut mesh);
+    eprintln!("entities: {entity_stats:?}");
     let quad_grid = QuadGrid::build(&mesh);
 
     // The app's overview camera.
     let target = spawn.as_vec3();
     let eye = target + Vec3::new(40.0, 30.0, 40.0);
     let dir = (target - eye).normalize();
+    let mut camera = Camera {
+        position: eye,
+        yaw: (-dir.x).atan2(dir.z).to_degrees(),
+        pitch: (-dir.y).asin().to_degrees(),
+        ..Camera::default()
+    };
+    if let Ok(c) = std::env::var("AKTIS_TEST_CAMERA") {
+        let v: Vec<f32> = c.split(',').map(|x| x.trim().parse().unwrap()).collect();
+        assert_eq!(v.len(), 5, "AKTIS_TEST_CAMERA=x,y,z,yaw,pitch");
+        camera.position = Vec3::new(v[0], v[1], v[2]);
+        camera.yaw = v[3];
+        camera.pitch = v[4];
+    }
     let scene = Scene {
-        camera: Camera {
-            position: eye,
-            yaw: (-dir.x).atan2(dir.z).to_degrees(),
-            pitch: (-dir.y).asin().to_degrees(),
-            ..Camera::default()
-        },
+        camera,
         ..Scene::default()
     };
     let input = FrameInput {
@@ -232,6 +249,46 @@ fn albedo_view_matches_preview_on_real_world() {
             t.elapsed().as_secs_f64() * 1e3 / 16.0
         );
         pt.settings.light_sampling = true;
+    }
+    if aktis_pt::denoise::AVAILABLE {
+        // A typical "quick look": 64 spp at 5 bounces, then readback + OIDN (CPU).
+        pt.settings.view = PtView::Path;
+        pt.settings.max_bounces = 5;
+        pt.settings.pbr = true;
+        pt.settings.target_spp = 64;
+        pt.reset();
+        for _ in 0..64 {
+            pt.render(&gpu, &input).unwrap();
+        }
+        // Finish the sample passes first so only the readback is timed.
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let t = Instant::now();
+        let noisy = pt.denoise_input(&gpu).unwrap().unwrap();
+        let readback = t.elapsed();
+        let denoised = aktis_pt::denoise::denoise(&noisy).unwrap();
+        eprintln!(
+            "denoise {}×{}: readback {readback:?}, OIDN {:?}",
+            SIZE.0, SIZE.1, denoised.elapsed
+        );
+        if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+            aktis_render::export::save_png(
+                &gpu,
+                &pt.output().unwrap().texture,
+                &Path::new(&dir).join("pt_real_64spp.png"),
+            )
+            .unwrap();
+            pt.show_denoised(&gpu, &denoised, path_scene.camera.exposure)
+                .unwrap();
+            aktis_render::export::save_png(
+                &gpu,
+                &pt.output().unwrap().texture,
+                &Path::new(&dir).join("pt_real_64spp_denoised.png"),
+            )
+            .unwrap();
+            eprintln!("saved pt_real_64spp*.png");
+        }
     }
     if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
         pt.settings.target_spp = 256;

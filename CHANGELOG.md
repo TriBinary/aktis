@@ -154,7 +154,7 @@ uses [Semantic Versioning](https://semver.org/).
 - Entity reading: `World::load_entities` reads paintings, item frames, glow item frames and
   block/item display entities (position, rotation, variant, facing, item, block state,
   transformation, billboard) from the world's entity region files, including riders, in both
-  the 26.x and older NBT spellings. Not drawn yet.
+  the 26.x and older NBT spellings.
 - Item models: item definitions (`items/<id>.json`: model, composite, condition, select,
   range dispatch) with layer tints, model `display` transforms, and `builtin/generated`
   sprites extruded into 1/16-thick 3D models (`ItemDefinition`, `ModelBaker::bake_item`).
@@ -175,12 +175,15 @@ uses [Semantic Versioning](https://semver.org/).
   says "· denoised".
 - The opt-in real-world path-tracer test (`pt_real.rs`) takes resource packs and a texture
   size cap, and with LabPBR maps also times and saves the path view with PBR off and the map
-  views. Real-world and real-pack timings are in the path-tracer docs.
+  views. Real-world and real-pack timings are in the path-tracer docs. It also meshes the
+  selection's entities, takes a camera (`AKTIS_TEST_CAMERA`) and, built with `denoise`,
+  times denoising a 64-spp image; end-of-M4 numbers are in the path-tracer docs.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 
 ### Changed
 - `AssetStack::push` now opens the source and returns a `Result`.
+- README: current status (M1–M4 done) and feature list instead of the M0 placeholder.
 - `World::open` now reads `level.dat` and fails on a corrupt one.
 - The default camera pitch is now +20 (looking slightly down) instead of −20 (up).
 - Mesh vertices are now 16 bytes with section-local positions and no index data (half the

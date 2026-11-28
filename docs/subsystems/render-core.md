@@ -206,7 +206,8 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 
 - Entity placement details not compared with the game yet: the framed item's depth (7/16)
   and rotation direction, the item display's extra 180° turn, and the display rotation
-  `Ry(−yaw) · Rx(pitch)`. (Default: check against in-game screenshots in task 13.)
+  `Ry(−yaw) · Rx(pitch)`. The test saves have no item frames or displays to compare with
+  (maintainer, end of M4). (Default: check once such a save exists.)
 - Billboarded displays face a fixed direction; facing the render camera would need meshing
   per camera. (Default: fixed.)
 - Maps in frames show the map item, not the map picture (`data/map_N.dat`). Text displays,

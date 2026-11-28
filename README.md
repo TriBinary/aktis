@@ -10,18 +10,22 @@ two engines:
 
 Runs on **macOS (Apple Silicon)** and **Windows**.
 
-> **Status: early development (M0, scaffold).** Nothing renders yet; see the
+> **Status: early development.** Milestones M1–M4 are done: Aktis loads 26.3 worlds with
+> resource packs, shows a fly-through preview and path-traces it with LabPBR materials,
+> glowing blocks as lights, water, height fog, paintings, item frames and display entities,
+> and denoises the result. The shader-pack engine is next; see the
 > [roadmap](docs/roadmap.md).
 
-## Features (planned)
+## Features
 
-- Open any Java Edition world and select an area to render
+- Open any Java Edition world (26.3) and select an area to render
 - Vanilla look from your own Minecraft installation, with resource packs stacked on top
-- LabPBR materials (normal and specular maps)
-- Progressive GPU path tracing with denoising
-- OptiFine/Iris shader-pack rendering
+- LabPBR materials (normal and specular maps, metals, emission)
+- Progressive GPU path tracing with denoising (Open Image Denoise)
+- Glowing blocks that light their surroundings, refracting water, height fog with light shafts
+- Paintings, item frames and block/item display entities
 - Simple UI with sensible defaults
-- Animation and video rendering (later)
+- Planned: OptiFine/Iris shader-pack rendering, mobs and block entities, animation and video
 
 ## Requirements
 

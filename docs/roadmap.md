@@ -231,9 +231,9 @@ M3 closed on 2026-11-28. Open for later: a Windows (DX12/Vulkan) run of smoke-te
 ## M4: Polish (in progress)
 
 Goal: clean (denoised) path-traced images with real water, fog, glowing blocks that light
-their surroundings, and entities. Tested with the 26.3 Prism test save (extended by the
-maintainer with a lit area, water, paintings, item frames and displays) and the Roundista
-pack.
+their surroundings, and entities. Tested with the 26.3 Prism saves Test (lit areas, lava,
+water, 2 paintings) and Test2, and the Roundista pack; neither save has item frames or
+displays (those are checked with handmade fixtures and added entities only).
 
 Decisions (maintainer, 2026-11-28, all defaults): OIDN behind a Cargo feature `denoise` on
 `aktis-pt` (the `oidn` crate, linked dynamically, off for a plain `cargo build`; developers
@@ -364,4 +364,12 @@ their own ADR (their geometry is in game code, rule 5).
       checked by eye with added frames and displays.
 - [ ] 13. **Close M4**: real-world numbers (ms/spp with lights, fog, water; denoise time;
       memory), new smoke-test rows, docs pass. *Verify:* numbers in docs; smoke test on macOS
-      (Windows if possible).
+      (Windows if possible). *Done so far:* `pt_real.rs` meshes entities, takes
+      `AKTIS_TEST_CAMERA` and times denoising (feature `denoise`). Numbers (radius 8,
+      1280×720, M5 Max): Test 11.3 ms/spp at 5 bounces (13 093 lights, 95.0 MiB), Test2 13.8
+      (8 637, 91.8 MiB), with Roundista 11.8 (137.2 MiB), fog 0.03 34.5; denoise 64 spp:
+      readback 6–10 ms + OIDN ≈ 170 ms; table in `path-tracer.md` → Performance. Smoke-test
+      rows 20–23 (glowing blocks, water, fog, entities). Docs pass: README status and
+      features (said M0), crate statuses, stale "not drawn yet" notes. Entity placement
+      against the game stays an open question (no save with frames or displays; maintainer,
+      2026-11-28). *Pending:* smoke test on macOS by the maintainer (rows 1–23).

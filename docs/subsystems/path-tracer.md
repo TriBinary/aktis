@@ -316,6 +316,25 @@ With sloped fluids (M4 task 7) the Test save has 12 382 split quads (1.394 M qua
 13 093 lights since lava faces split too): 9.86 ms/spp at 5 bounces; the preview/albedo-view
 difference stays at 1.95 % of pixels.
 
+**End of M4** (`pt_real.rs`, 2026-11-28, Apple M5 Max, Metal, release, 1280×720, radius 8,
+overview camera; includes light sampling, sloped refracting water, entities and the features
+buffer; built with `denoise`):
+
+| | Test | Test2 | Test + Roundista 128x (PBR on / off) | Test, fog 0.03 at y 63 |
+|---|---|---|---|---|
+| Quads (entity quads) | 1.394 M (42) | 1.405 M (0) | 1.402 M (42) | 1.394 M |
+| Texture array | 180 × 64 px, 3.7 MiB | 108 × 16 px, 0.1 MiB | 182 × 128 px, 45.5 MiB with maps | 3.7 MiB |
+| Path-tracer GPU memory | 95.0 MiB | 91.8 MiB | 137.2 MiB | 95.0 MiB |
+| Glowing quads (lights) | 13 093 | 8 637 | 13 093 | 13 093 |
+| Path view 0 / 2 / 5 bounces | 2.72 / 11.23 / 11.29–11.63 ms/spp | 3.40 / 12.49 / 13.76–13.91 | 2.76 / 11.36 / 11.82 (off: 11.22) | 6.81 / 27.97 / 34.52 |
+| 5 bounces, light sampling off | 9.05–9.24 | 10.42–10.68 | 9.09 | 17.37 |
+| Denoise (64 spp): readback + OIDN (CPU) | 9.6 + 170 ms | 6.4 + 171 ms | 6.4 + 169 ms | 5.6 + 171 ms |
+
+So a clean 1280×720 image takes about 64 × 11.5 ms + 0.18 s ≈ 0.9 s on this machine (fog: ≈
+2.4 s); since M3 (6.97 ms/spp) the extra cost comes from light sampling (+25–33 %) and water
+(+15 %). The preview/albedo-view difference stays at 1.5–2.0 % of pixels (texture
+filtering).
+
 PBR costs ~3–6 % per sample here (two more texture reads per hit and the GGX lobe); 128 px
 textures cost ~3 % on top (cache). All of the pack's 1 266-layer array (every block texture
 the jar's models use) takes 316.5 MiB with both maps at 128 px; at the 256 px cap it is the

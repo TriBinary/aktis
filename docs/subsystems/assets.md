@@ -336,4 +336,5 @@ includes the maps.
 - Item branches ignore components (trims, dyes, bundle contents, custom model data) because
   entities' item components aren't read (`world.md`). (Default: read them when needed.)
 - The display transform rotation order (`Rx · Ry · Rz`, Z applied first) follows the game's
-  documented behaviour but isn't checked against an in-game screenshot yet (task 12).
+  documented behaviour but isn't checked against an in-game screenshot yet (no test save
+  with item frames or displays at the end of M4).
