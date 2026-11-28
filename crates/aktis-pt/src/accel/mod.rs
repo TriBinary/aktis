@@ -45,6 +45,9 @@ pub const PASS_OPAQUE: u32 = 0;
 pub const PASS_CUTOUT: u32 = 1;
 /// [`Quad::pass`] of blended quads.
 pub const PASS_TRANSLUCENT: u32 = 2;
+/// Flag in [`Quad::layer`]: the quad is only the triangle `α + β ≤ 1` of its parallelogram
+/// (mesh quads that aren't parallelograms, such as sloped fluid surfaces, are split in two).
+pub const TRIANGLE_BIT: u32 = 1 << 18;
 
 /// Distance within which two hits count as a tie (higher quad index wins).
 pub fn tie_epsilon(t: f32) -> f32 {
@@ -72,7 +75,8 @@ pub struct Quad {
     pub uv_a: u32,
     /// UV change along `edge_b`, snorm16 × 2.
     pub uv_b: u32,
-    /// Texture array layer (bits 0–15) and pass (bits 16–17, [`PASS_OPAQUE`] …).
+    /// Texture array layer (bits 0–15), pass (bits 16–17, [`PASS_OPAQUE`] …) and
+    /// [`TRIANGLE_BIT`].
     pub layer: u32,
     /// [`Vertex::color`] as little-endian bytes: tint rgb, then the direction/shade/light byte.
     pub color: u32,
@@ -105,6 +109,34 @@ impl Quad {
         Some((quad, skewed))
     }
 
+    /// The two triangles of a mesh quad that isn't a parallelogram, split like the preview
+    /// draws it: corners 0-1-2 (origin = corner 1, as [`Self::from_vertices`]) and 0-2-3
+    /// (origin = corner 3, `edge_a` = c0 − c3, `edge_b` = c2 − c3), both facing the same way
+    /// and flagged with [`TRIANGLE_BIT`]. Triangles without area are left out.
+    pub fn triangles_from_vertices(v: &[Vertex; 4], offset: Vec3, pass: u32) -> [Option<Self>; 2] {
+        let c: [Vec3; 4] = std::array::from_fn(|i| offset + v[i].local_position());
+        let uv: [Vec2; 4] = std::array::from_fn(|i| v[i].uv());
+        let tri = |o: usize, ea: usize, eb: usize| {
+            let (a, b) = (c[ea] - c[o], c[eb] - c[o]);
+            (a.cross(b).length_squared() >= 1e-12).then(|| Self {
+                origin: c[o].to_array(),
+                edge_a: a.to_array(),
+                edge_b: b.to_array(),
+                uv_origin: pack_unorm16x2(uv[o]),
+                uv_a: pack_snorm16x2(uv[ea] - uv[o]),
+                uv_b: pack_snorm16x2(uv[eb] - uv[o]),
+                layer: u32::from(v[1].layer) | pass << PASS_SHIFT | TRIANGLE_BIT,
+                color: u32::from_le_bytes(v[1].color),
+            })
+        };
+        [tri(1, 2, 0), tri(3, 0, 2)]
+    }
+
+    /// Whether the quad is a triangle ([`TRIANGLE_BIT`]).
+    pub fn is_triangle(&self) -> bool {
+        self.layer & TRIANGLE_BIT != 0
+    }
+
     /// Texture array layer.
     pub fn texture_layer(&self) -> u32 {
         self.layer & 0xFFFF
@@ -112,7 +144,7 @@ impl Quad {
 
     /// Pass: [`PASS_OPAQUE`], [`PASS_CUTOUT`] or [`PASS_TRANSLUCENT`].
     pub fn pass(&self) -> u32 {
-        self.layer >> PASS_SHIFT
+        (self.layer >> PASS_SHIFT) & 3
     }
 
     /// Front normal `edge_a × edge_b` (not normalized).
@@ -135,6 +167,11 @@ impl Quad {
             Vec3::from(self.edge_b),
         );
         let corners = [o, o + a, o + b, o + a + b];
+        let corners = if self.is_triangle() {
+            &corners[..3]
+        } else {
+            &corners[..]
+        };
         let min = corners.iter().fold(Vec3::INFINITY, |m, &p| m.min(p));
         let max = corners.iter().fold(Vec3::NEG_INFINITY, |m, &p| m.max(p));
         (min, max)
@@ -163,7 +200,8 @@ impl Quad {
         let alpha = p.cross(b).dot(n) / nn;
         let beta = a.cross(p).dot(n) / nn;
         let inside = |x: f32| (-EDGE_SLACK..=1.0 + EDGE_SLACK).contains(&x);
-        (inside(alpha) && inside(beta)).then_some((t, Vec2::new(alpha, beta), front))
+        let in_triangle = !self.is_triangle() || alpha + beta <= 1.0 + EDGE_SLACK;
+        (inside(alpha) && inside(beta) && in_triangle).then_some((t, Vec2::new(alpha, beta), front))
     }
 }
 
@@ -224,11 +262,13 @@ pub struct Hit {
 /// Size and timing of a [`QuadGrid`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GridStats {
-    /// Quads stored.
+    /// Quads stored (each triangle of a split quad counts). Always
+    /// `quads + degenerate = mesh quads + skewed`.
     pub quads: usize,
-    /// Mesh quads dropped because they have no area.
+    /// Mesh quads, or triangles of split quads, dropped because they have no area.
     pub degenerate: usize,
-    /// Quads whose corners or UVs aren't an exact parallelogram (traced as one anyway).
+    /// Mesh quads whose corners or UVs aren't an exact parallelogram, each stored as two
+    /// triangles (sloped fluid surfaces and their sides).
     pub skewed: usize,
     /// Bricks in the coarse array.
     pub bricks: usize,
@@ -271,9 +311,15 @@ impl QuadGrid {
                 let offset = (section.key * 16 - mesh.origin).as_vec3();
                 for v in pass(section).vertices.as_chunks::<4>().0 {
                     match Quad::from_vertices(v, offset, pass_index as u32) {
-                        Some((q, skewed)) => {
-                            stats.skewed += usize::from(skewed);
-                            quads.push(q);
+                        Some((q, false)) => quads.push(q),
+                        Some((_, true)) => {
+                            stats.skewed += 1;
+                            for t in Quad::triangles_from_vertices(v, offset, pass_index as u32) {
+                                match t {
+                                    Some(t) => quads.push(t),
+                                    None => stats.degenerate += 1,
+                                }
+                            }
                         }
                         None => stats.degenerate += 1,
                     }
@@ -353,7 +399,7 @@ impl QuadGrid {
             stats.build_time
         );
         if stats.skewed > 0 {
-            log::warn!("{} quads aren't exact parallelograms", stats.skewed);
+            log::debug!("{} quads split into triangles", stats.skewed);
         }
         Self {
             grid_min,

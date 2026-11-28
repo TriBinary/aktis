@@ -1709,3 +1709,84 @@ fn worlds_without_glowing_blocks_have_no_lights() {
     assert_eq!(pt.light_count(), 0);
     assert_eq!(PathTracer::new(&gpu).light_count(), 0);
 }
+
+// ---- Fluids ----
+
+/// `grey_pack` plus water: a model without elements (like the game) and a still texture.
+fn water_pack() -> Pack {
+    let pack = grey_pack();
+    pack.write(
+        "assets/minecraft/blockstates/water.json",
+        r#"{"variants": {"": {"model": "block/water"}}}"#,
+    );
+    pack.write(
+        "assets/minecraft/models/block/water.json",
+        r#"{"textures": {"particle": "block/water_still"}}"#,
+    );
+    pack.png(
+        "water_still",
+        &image::RgbaImage::from_fn(16, 16, |x, y| {
+            let v = 150 + ((x + y) % 4) as u8 * 20;
+            image::Rgba([v, v, v, 170])
+        }),
+    );
+    pack
+}
+
+#[test]
+fn sloped_water_matches_the_preview() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_pack();
+    let base = IVec3::new(400, 64, -400);
+    // A stone floor; a source at the corner flowing east and south (levels 1–3), so the
+    // surface slopes and the sides are trapezoids.
+    let mut blocks: Vec<(String, IVec3)> = (-4..6)
+        .flat_map(|x| (-4..6).map(move |z| ("stone".to_owned(), IVec3::new(x, 0, z))))
+        .collect();
+    for (x, z) in [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (0, 2), (3, 0)] {
+        let level = (x + z).min(3);
+        blocks.push((format!("water[level={level}]"), IVec3::new(x, 1, z)));
+    }
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.path().to_path_buf()))
+        .unwrap();
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    for (name, at) in &blocks {
+        let state = match name.split_once("[level=") {
+            Some((n, rest)) => {
+                BlockState::new(format!("minecraft:{n}")).with("level", rest.trim_end_matches(']'))
+            }
+            None => BlockState::new(format!("minecraft:{name}")),
+        };
+        let id = grid.states_mut().intern(state).unwrap();
+        grid.set(base + *at, id);
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let quad_grid = QuadGrid::build(&mesh);
+    assert!(
+        quad_grid.stats().skewed > 0,
+        "the sloped surface must produce non-parallelogram quads"
+    );
+
+    // From the south-east, looking down at the water.
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(4.5, 4.0, 5.0);
+    scene.camera.yaw = 150.0;
+    scene.camera.pitch = 35.0;
+    let (a, b) = both(&gpu, &mesh, &assets, &scene, (128, 96));
+    let d = differing(&a, &b, 3);
+    eprintln!("sloped water: {:.3} % differ", d * 100.0);
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let save = |name: &str, px: &[u8]| {
+            image::RgbaImage::from_raw(128, 96, px.to_vec())
+                .unwrap()
+                .save(Path::new(&dir).join(name))
+                .unwrap();
+        };
+        save("pt_gpu_water_preview.png", &a);
+        save("pt_gpu_water_pt.png", &b);
+    }
+    assert!(d < 0.02, "{:.3} % of pixels differ", d * 100.0);
+}

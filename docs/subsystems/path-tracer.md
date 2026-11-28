@@ -32,12 +32,12 @@ grid.trace(&ray, t_min, t_max, faces, accept) → Option<Hit { quad, t, ab, uv, 
 
 | Piece | Detail |
 |---|---|
-| Quad (56 B, `Pod`) | `origin` = corner 1, `edge_a` = c2 − c1, `edge_b` = c0 − c1 (f32, relative to the mesh origin); UV origin unorm16×2, UV edges snorm16×2; layer; the mesh vertex's colour/flag bytes. Front normal `edge_a × edge_b`. Corners/UVs more than two fixed-point steps off a parallelogram are counted in `stats.skewed` (0 expected: model faces are rectangles). |
+| Quad (56 B, `Pod`) | `origin` = corner 1, `edge_a` = c2 − c1, `edge_b` = c0 − c1 (f32, relative to the mesh origin); UV origin unorm16×2, UV edges snorm16×2; layer; the mesh vertex's colour/flag bytes. Front normal `edge_a × edge_b`. Mesh quads whose corners/UVs are more than two fixed-point steps off a parallelogram (sloped fluid surfaces and their trapezoid sides) are stored as **two triangles** split like the preview draws them (0-1-2 with origin corner 1, 0-2-3 with origin corner 3), flagged with `TRIANGLE_BIT` (bit 18 of `layer`; the pass is bits 16–17) and counted in `stats.skewed` (ADR 0007 addendum). `quads + degenerate = mesh quads + skewed` |
 | Order | Quad index = preview draw order: opaque pass, then cutout, then translucent; sections in mesh order |
 | Grid | Coarse `u32` per 8³ brick (offset into brick data or `EMPTY_BRICK`), index `x + dims.x·(y + dims.y·z)`. Brick data: 16 mask words (bit `x + 8y + 64z`), start offsets of occupied cells in bit order, one end offset. Lists: quad indices. Cell (0,0,0) is at `grid_min` (blocks from the mesh origin). |
 | Cell assignment | Every cell the quad's box touches; half-open along non-flat axes, both neighbours along a flat axis (a face on a block border is in both cells). A unit block face is in 2 cells. |
 | Traversal | Clip to the grid box; DDA over bricks, skipping empty ones; DDA over the brick's cells; test each occupied cell's quads; return when the nearest accepted hit is within the current cell |
-| Hit rule | `t_min ≤ t ≤ t_max`; `Faces::Front` skips back faces (matches the preview's culling), `Faces::Both` hits both sides; `accept(quad, uv)` (alpha test) is asked only about hits that would become the nearest; ties within `max(1e-4, 2e-6·t)` go to the higher index (coplanar overlays win, as in the preview) |
+| Hit rule | Inside the parallelogram (α, β in 0..1 ± 10⁻⁵), and α + β ≤ 1 for triangles; `t_min ≤ t ≤ t_max`; `Faces::Front` skips back faces (matches the preview's culling), `Faces::Both` hits both sides; `accept(quad, uv)` (alpha test) is asked only about hits that would become the nearest; ties within `max(1e-4, 2e-6·t)` go to the higher index (coplanar overlays win, as in the preview) |
 | Build | Parallel (rayon): bounds, (cell, quad) pairs, parallel sort, emit |
 | Reference | `trace_brute_force` tests every quad; tests compare the two |
 
@@ -131,7 +131,7 @@ them in step).
 | Lights | Quads with a vertex light level > 0 (lava, model `light_emission`, the block light table in `render-core.md`). LabPBR map-only glow isn't sampled; bounces find it. `PathTracer::light_count()` |
 | List | `LightList::build(quads)`: alias table (Vose) over `power = area × level / 15`; `LightEntry { quad, prob, alias }` (16 B, `alias` is `other` in WGSL, a keyword); built at upload, logged with the quad count |
 | Pick | `u_bucket` → entry, `u_coin < prob` → its quad, else the alias's. Probability `level / total power` (area cancels with the uniform point) |
-| Point | Uniform on the parallelogram `origin + u·edge_a + v·edge_b`; both sides emit. Density `pmf · d² / (area · \|cos θ_light\|)` |
+| Point | Uniform on the parallelogram `origin + u·edge_a + v·edge_b` (triangles: half the area, points with u + v > 1 folded to (1 − u, 1 − v)); both sides emit. Density `pmf · d² / (area · \|cos θ_light\|)` |
 | Shadow ray | `transmittance_to(p, l, d − max(10⁻³, 10⁻⁴ d))`: opaque blocks it, translucent layers attenuate (like the sun); the sampled texel must pass the alpha test |
 | Emitted | albedo × max(level / 15, map emission with PBR) × 4; × texel alpha for translucent quads (a translucent hit is a surface with probability alpha) |
 | BRDF | Lambert `albedo / π · cos` (pdf `cos / π`) without maps; `brdf_eval` / `brdf_pdf` with maps |
@@ -267,6 +267,10 @@ area):
 With M4's light sampling (2026-11-28, same machine, radius 8, vanilla, overview camera):
 Test save 10 753 glowing quads, 9.65 ms/spp at 5 bounces (7.30 with light sampling off);
 Test2 save 7 421, 13.02 ms/spp (9.72 off).
+
+With sloped fluids (M4 task 7) the Test save has 12 382 split quads (1.394 M quads, 91.4 MiB,
+13 093 lights since lava faces split too): 9.86 ms/spp at 5 bounces; the preview/albedo-view
+difference stays at 1.95 % of pixels.
 
 PBR costs ~3–6 % per sample here (two more texture reads per hit and the GGX lobe); 128 px
 textures cost ~3 % on top (cache). All of the pack's 1 266-layer array (every block texture

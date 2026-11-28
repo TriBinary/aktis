@@ -5,7 +5,7 @@
 // rgba8unorm output.
 //
 // Buffers (see `docs/subsystems/path-tracer.md`):
-//   quads       56-byte parallelograms, preview draw order
+//   quads       56-byte parallelograms (or triangles, TRIANGLE_BIT), preview draw order
 //   bricks      one u32 per 8³ brick: offset into brick_data, or EMPTY_BRICK
 //   brick_data  per filled brick: 16 mask words, start offsets of occupied cells, end offset
 //   lists       quad indices per cell
@@ -116,6 +116,9 @@ const PI: f32 = 3.14159265358979;
 const PASS_OPAQUE: u32 = 0u;
 const PASS_CUTOUT: u32 = 1u;
 const PASS_TRANSLUCENT: u32 = 2u;
+// aktis_pt::accel::TRIANGLE_BIT: the quad is the triangle alpha + beta <= 1 of its
+// parallelogram.
+const TRIANGLE_BIT: u32 = 0x40000u;
 
 struct Hit {
     found: bool,
@@ -185,7 +188,7 @@ fn sample_specular_map(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
 // Alpha test: opaque quads always count; cutout quads where alpha ≥ 0.5; translucent quads
 // where they aren't fully clear.
 fn accept(q: Quad, uv: vec2<f32>, lod: f32) -> bool {
-    let kind = q.layer >> 16u;
+    let kind = (q.layer >> 16u) & 3u;
     if kind == PASS_OPAQUE {
         return true;
     }
@@ -223,6 +226,10 @@ fn consider(qi: u32, ro: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: 
     let beta = dot(cross(a, p), n) / nn;
     if alpha < -EDGE_SLACK || alpha > 1.0 + EDGE_SLACK || beta < -EDGE_SLACK
         || beta > 1.0 + EDGE_SLACK {
+        return;
+    }
+    // Triangles (split non-parallelogram quads) keep only alpha + beta <= 1.
+    if (q.layer & TRIANGLE_BIT) != 0u && alpha + beta > 1.0 + EDGE_SLACK {
         return;
     }
     if (*best).found {
@@ -441,7 +448,7 @@ fn albedo(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
         }
         let q = quads[h.quad];
         let c = albedo_shade(q, h);
-        if (q.layer >> 16u) != PASS_TRANSLUCENT {
+        if ((q.layer >> 16u) & 3u) != PASS_TRANSLUCENT {
             return color + transmit * c.rgb;
         }
         color += transmit * c.a * c.rgb;
@@ -871,7 +878,7 @@ fn hit_color(q: Quad, h: Hit) -> vec4<f32> {
 }
 
 fn is_translucent(q: Quad) -> bool {
-    return (q.layer >> 16u) == PASS_TRANSLUCENT;
+    return ((q.layer >> 16u) & 3u) == PASS_TRANSLUCENT;
 }
 
 // Fraction of light (per channel) that reaches `origin` from direction `dir` unblocked: 0 at
@@ -908,7 +915,8 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32) -> vec3<f32> 
 
 // Solid-angle density of the light sampling choosing a point of quad `q` at distance `dist`
 // under `cos_light` (between the quad's normal and the direction, either side): picked by
-// power (area × level / 15) out of the total, uniform by area → level / total × d² / |cos|.
+// power (area × level / 15) out of the total, uniform by area → level / total × d² / |cos|
+// (the area cancels, so triangles need nothing special here).
 // 0 when light sampling is off or the quad doesn't glow by its light level.
 fn light_pdf(q: Quad, dist: f32, cos_light: f32) -> f32 {
     let level = f32(q.color >> 28u) / 15.0;
@@ -951,7 +959,11 @@ fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: M
         qi = lights[entry.other].quad;
     }
     let q = quads[qi];
-    let ab = vec2<f32>(rand(), rand());
+    var ab = vec2<f32>(rand(), rand());
+    // Triangles: fold the far half of the parallelogram back onto the triangle.
+    if (q.layer & TRIANGLE_BIT) != 0u && ab.x + ab.y > 1.0 {
+        ab = vec2<f32>(1.0) - ab;
+    }
     let point = quad_origin(q) + quad_a(q) * ab.x + quad_b(q) * ab.y;
     let to_light = point - p;
     let dist = length(to_light);

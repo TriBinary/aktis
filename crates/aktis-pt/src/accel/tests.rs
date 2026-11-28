@@ -477,3 +477,102 @@ fn matches_brute_force_on_random_scenes() {
     );
     assert!(tolerated <= 5, "{tolerated} edge/tie disagreements");
 }
+
+#[test]
+fn non_parallelogram_quads_become_the_previews_two_triangles() {
+    // A sloped top like a fluid surface: corners 0..3 CCW from above at heights that don't
+    // lie in one plane (c0 + c2 − c1 is at 0.5, c3 at 0.3).
+    let h = [0.9, 0.5, 0.1, 0.3];
+    let c = [
+        Vec3::new(4.0, h[0], 4.0),
+        Vec3::new(4.0, h[1], 5.0),
+        Vec3::new(5.0, h[2], 5.0),
+        Vec3::new(5.0, h[3], 4.0),
+    ];
+    let grid = QuadGrid::build(&mesh(&[quad(c, 7)]));
+    let s = grid.stats();
+    assert_eq!((s.quads, s.skewed, s.degenerate), (2, 1, 0));
+    assert!(
+        grid.quads()
+            .iter()
+            .all(|q| q.is_triangle() && q.pass() == PASS_OPAQUE)
+    );
+    // Both triangles face up, like the quad.
+    assert!(grid.quads().iter().all(|q| q.normal().y > 0.0));
+
+    // Expected surface: the preview's triangles 0-1-2 and 0-2-3, solved independently, with
+    // the mesh's fixed-point corner heights (1/1024 block).
+    let c = c.map(|p| Vec3::new(p.x, (p.y * 1024.0).round() / 1024.0, p.z));
+    let tri_height = |x: f32, z: f32| -> f32 {
+        let p = Vec2::new(x, z);
+        for t in [[0, 1, 2], [0, 2, 3]] {
+            let [a, b, cc] = t.map(|i| Vec2::new(c[i].x, c[i].z));
+            let d = (b - a).perp_dot(cc - a);
+            let w1 = (p - a).perp_dot(cc - a) / d;
+            let w2 = (b - a).perp_dot(p - a) / d;
+            let w0 = 1.0 - w1 - w2;
+            if w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6 {
+                return w0 * c[t[0]].y + w1 * c[t[1]].y + w2 * c[t[2]].y;
+            }
+        }
+        panic!("({x}, {z}) is outside the quad");
+    };
+    let n = 9;
+    for i in 0..n {
+        for j in 0..n {
+            let (x, z) = (
+                4.05 + 0.9 * i as f32 / (n - 1) as f32,
+                4.05 + 0.9 * j as f32 / (n - 1) as f32,
+            );
+            let hit = trace(&grid, ray(Vec3::new(x, 3.0, z), Vec3::NEG_Y), Faces::Front)
+                .unwrap_or_else(|| panic!("no hit at ({x}, {z})"));
+            let y = 3.0 - hit.t;
+            assert!(
+                (y - tri_height(x, z)).abs() < 1e-4,
+                "({x}, {z}): {y} vs {}",
+                tri_height(x, z)
+            );
+            assert_eq!(label(&grid, Some(hit)), Some(7));
+            // UV: the corners' UVs (0,0) (0,1) (1,1) (1,0) interpolated in the same triangle,
+            // which for this layout is (x − 4, z − 4).
+            let uv = grid.quads()[hit.quad as usize].uv(hit.ab);
+            assert!(
+                (uv - Vec2::new(x - 4.0, z - 4.0)).abs().max_element() < 1e-3,
+                "{uv}"
+            );
+        }
+    }
+    // Outside the quad's footprint nothing is hit (the triangles don't spill over).
+    assert!(
+        trace(
+            &grid,
+            ray(Vec3::new(5.3, 3.0, 4.5), Vec3::NEG_Y),
+            Faces::Both
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn triangle_bounds_and_intersection() {
+    let mut q = Quad {
+        origin: [0.0; 3],
+        edge_a: [1.0, 0.0, 0.0],
+        edge_b: [0.0, 0.0, 1.0],
+        uv_origin: 0,
+        uv_a: 0,
+        uv_b: 0,
+        layer: TRIANGLE_BIT | PASS_CUTOUT << PASS_SHIFT,
+        color: 0,
+    };
+    assert!(q.is_triangle());
+    assert_eq!(q.pass(), PASS_CUTOUT);
+    assert_eq!(q.bounds(), (Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0)));
+    let down =
+        |q: &Quad, x: f32, z: f32| q.intersect(Vec3::new(x, 1.0, z), Vec3::NEG_Y, Faces::Both);
+    assert!(down(&q, 0.2, 0.2).is_some());
+    assert!(down(&q, 0.49, 0.49).is_some());
+    assert!(down(&q, 0.6, 0.6).is_none(), "beyond alpha + beta = 1");
+    q.layer &= !TRIANGLE_BIT;
+    assert!(down(&q, 0.6, 0.6).is_some(), "the parallelogram covers it");
+}

@@ -375,7 +375,9 @@ fn water_is_a_translucent_tinted_box_below_full_height() {
     let (m, assets, _) = mesh(&pack, &[(IVec3::ZERO, water(0))]);
     assert_eq!(totals(&m), (0, 0, 6));
     let t = &m.sections[0].translucent;
-    assert!((max_y(t) - 8.0 / 9.0).abs() < 1e-3);
+    // A lone source: each corner averages it (weight 10) with three open cells (weight 1).
+    let corner = 10.0 * (8.0 / 9.0) / 13.0;
+    assert!((max_y(t) - corner).abs() < 1e-3, "{}", max_y(t));
     assert!(t.vertices.iter().all(|v| v.tint() == WATER && v.shaded()));
     let layer = assets
         .textures()
@@ -403,7 +405,8 @@ fn water_culls_against_water_and_stone() {
     // Bottom water: 6 − east (water) − up (water) − down (stone) = 3.
     // East water: 6 − west = 5. Top water: 6 − down = 5.
     assert_eq!(translucent, 3 + 5 + 5);
-    // The flowing block (level 3) is lower than a source.
+    // The flowing block (level 3, height 5/9): its far (east) corners average it with three
+    // open cells.
     let t = &m
         .sections
         .iter()
@@ -417,7 +420,101 @@ fn water_culls_against_water_and_stone() {
             .map(|v| v.local_position().y)
             .fold(f32::MIN, f32::max)
     };
-    assert!((at(2.0) - 5.0 / 9.0).abs() < 1e-3, "{}", at(2.0));
+    assert!((at(2.0) - 5.0 / 9.0 / 4.0).abs() < 1e-3, "{}", at(2.0));
+    // Its near corners touch the covered source column: they rise to the top (1).
+    assert!((at(1.0) - 1.0).abs() < 1e-3, "{}", at(1.0));
+}
+
+/// Top-face vertices (y > 0 within the bottom layer) of every translucent quad: (x, y, z) in
+/// section-local blocks.
+fn water_tops(m: &WorldMesh) -> Vec<Vec3> {
+    m.sections
+        .iter()
+        .flat_map(|s| {
+            let off = (s.key * 16).as_vec3();
+            s.translucent
+                .vertices
+                .iter()
+                .map(move |v| off + v.local_position())
+        })
+        .filter(|p| p.y > 0.01 && p.y <= 1.0 + 1e-3)
+        .collect()
+}
+
+#[test]
+fn water_surfaces_are_continuous_and_slope_down_from_sources() {
+    let pack = Pack::new("water-slope");
+    // A source at x = 0 flowing east: levels 1, 2, 3 (heights 7/9, 6/9, 5/9), stone around
+    // nothing (open air), so the surface slopes from the source down to the end.
+    let blocks = [
+        (IVec3::ZERO, water(0)),
+        (IVec3::X, water(1)),
+        (IVec3::new(2, 0, 0), water(2)),
+        (IVec3::new(3, 0, 0), water(3)),
+    ];
+    let (m, _, _) = mesh(&pack, &blocks);
+    let tops = water_tops(&m);
+    // Every point of the surface (shared corners included) has one height: no cracks.
+    for a in &tops {
+        for b in &tops {
+            if (a.x - b.x).abs() < 1e-3 && (a.z - b.z).abs() < 1e-3 {
+                assert!((a.y - b.y).abs() < 2e-3, "crack at {a} / {b}");
+            }
+        }
+    }
+    // Corner heights fall from the source towards the east end (the source's west corners
+    // dip too: they border open air on three sides).
+    let height_at_x = |x: f32| {
+        tops.iter()
+            .filter(|p| (p.x - x).abs() < 1e-3 && (p.z - 0.0).abs() < 1e-3)
+            .map(|p| p.y)
+            .fold(f32::MIN, f32::max)
+    };
+    let hs: Vec<f32> = (0..=4).map(|x| height_at_x(x as f32)).collect();
+    assert!(hs[1..].windows(2).all(|w| w[0] >= w[1] - 1e-3), "{hs:?}");
+    assert!(hs[0] < hs[1], "{hs:?}");
+    // The corner between the source and level 1: (10·8/9 + 7/9) / (10 + 1 + 2 open).
+    let want = (10.0 * 8.0 / 9.0 + 7.0 / 9.0) / 13.0;
+    assert!((hs[1] - want).abs() < 2e-3, "{} vs {want}", hs[1]);
+}
+
+#[test]
+fn level_water_is_flat_and_covered_water_has_no_top() {
+    let pack = Pack::new("water-sea");
+    // A 3×3 sea of sources; the middle column continues one block up.
+    let mut blocks: Vec<(IVec3, BlockState)> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| (IVec3::new(x, 0, z), water(0))))
+        .collect();
+    blocks.push((IVec3::Y, water(0)));
+    let (m, _, _) = mesh(&pack, &blocks);
+    let tops = water_tops(&m);
+    // Corners touching the covered middle column rise to 1; the outer corners of the sea dip
+    // towards the open air around it; no top face at the middle (it is covered).
+    let at = |x: f32, z: f32| {
+        tops.iter()
+            .filter(|p| (p.x - x).abs() < 1e-3 && (p.z - z).abs() < 1e-3)
+            .map(|p| p.y)
+            .collect::<Vec<_>>()
+    };
+    assert!(at(0.0, 0.0).iter().all(|&y| (y - 1.0).abs() < 1e-3));
+    assert!(at(1.0, 1.0).iter().all(|&y| (y - 1.0).abs() < 1e-3));
+    let outer = 10.0 * (8.0 / 9.0) / 13.0;
+    assert!(at(-1.0, -1.0).iter().all(|&y| (y - outer).abs() < 2e-3));
+    // An edge corner between two sources and two open cells: 20·8/9 / 22.
+    let edge = 20.0 * (8.0 / 9.0) / 22.0;
+    assert!(
+        at(-1.0, 0.0).iter().all(|&y| (y - edge).abs() < 2e-3),
+        "{:?}",
+        at(-1.0, 0.0)
+    );
+    // Top faces: 9 bottom-layer blocks minus the covered middle, plus the column's own top.
+    let ups = m
+        .sections
+        .iter()
+        .flat_map(|s| s.translucent.vertices.as_chunks::<4>().0.iter())
+        .filter(|q| q.iter().all(|v| v.direction() == Direction::Up))
+        .count();
+    assert_eq!(ups, 8 + 1);
 }
 
 #[test]

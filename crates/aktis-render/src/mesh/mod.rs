@@ -279,8 +279,9 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
 /// Adds the visible faces of the fluid at `pos`; returns how many faces were culled.
 ///
 /// A face is skipped when the neighbour holds the same fluid or has a full opaque face
-/// towards it. The top is at the fluid's height, or 1 when the same fluid is above (then
-/// there's no top face). Water goes to the translucent pass, lava to the opaque one.
+/// towards it. The top corners are at heights from the fluid around them
+/// ([`fluid::corner_height`]); all 1 when the same fluid is above (then there's no top face).
+/// Water goes to the translucent pass, lava to the opaque one.
 fn mesh_fluid(
     grid: &BlockGrid,
     assets: &MeshAssets,
@@ -295,7 +296,24 @@ fn mesh_fluid(
             .fluid
             .is_some_and(|n| n.kind == f.kind)
     };
-    let height = if same(pos + IVec3::Y) { 1.0 } else { f.height };
+    let cell = |p: IVec3| {
+        let entry = assets.entry(grid.get(p));
+        match entry.fluid {
+            Some(n) if n.kind == f.kind => fluid::CornerCell::Fluid {
+                height: n.height,
+                covered: same(p + IVec3::Y),
+            },
+            _ if entry.occludes.iter().all(|&o| o) => fluid::CornerCell::Solid,
+            _ => fluid::CornerCell::Open,
+        }
+    };
+    let corners = fluid::Corners(std::array::from_fn(|i| {
+        let (cx, cz) = [(0, 0), (0, 1), (1, 1), (1, 0)][i];
+        debug_assert_eq!(fluid::Corners::index(cx, cz), i);
+        let around = [(cx - 1, cz - 1), (cx - 1, cz), (cx, cz), (cx, cz - 1)]
+            .map(|(dx, dz)| cell(pos + IVec3::new(dx, 0, dz)));
+        fluid::corner_height(around, f.height)
+    }));
     let layer = assets.fluid_layer(f.kind);
     let target = match f.kind {
         fluid::FluidKind::Water => &mut mesh.translucent,
@@ -310,7 +328,11 @@ fn mesh_fluid(
             culled += 1;
             continue;
         }
-        target.push_quad(fluid::face_vertices(f.kind, d, height, local, layer));
+        if d == Direction::Up && corners.full() {
+            culled += 1;
+            continue;
+        }
+        target.push_quad(fluid::face_vertices(f.kind, d, corners, local, layer));
     }
     culled
 }

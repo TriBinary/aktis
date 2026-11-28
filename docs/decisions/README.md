@@ -13,7 +13,7 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0004](0004-shader-pack-translation.md) | Shader packs via GLSL → SPIR-V → naga | Accepted |
 | [0005](0005-docs-and-review-workflow.md) | Docs-with-every-change and review-before-commit workflow | Accepted |
 | [0006](0006-preview-rasterizer-in-render-core.md) | Preview rasterizer and compact meshes live in aktis-render | Accepted |
-| [0007](0007-path-tracer-traces-mesher-quads.md) | The path tracer traces the mesher's quads in a brick grid | Accepted |
+| [0007](0007-path-tracer-traces-mesher-quads.md) | The path tracer traces the mesher's quads in a brick grid | Accepted (addendum 2026-11-28: triangles) |
 | [0008](0008-path-tracer-colour-pipeline.md) | Path-tracer colour pipeline: linear f32 accumulation, exposure, ACES fit, sRGB | Accepted |
 | [0009](0009-texture-arrays-with-a-size-cap.md) | Block textures stay in one array per map, with a layer-size cap | Accepted |
 | [0010](0010-path-tracer-material-model.md) | Path-tracer material model: LabPBR 1.3, GGX + Smith + Fresnel, sun MIS | Accepted |

@@ -52,3 +52,16 @@ tracer's correctness is that its geometry matches the preview's.
 - **Dense cell array (no bricks):** simplest lookup, but one `u32` per block for a radius-8
   area of 384 rows is over 100 MiB, mostly air.
 - **Hardware ray queries:** not portable across Metal/DX12 in wgpu (ADR 0001).
+
+## Addendum (2026-11-28, M4): triangles for faces that aren't parallelograms
+
+M4 gives fluids sloped surfaces: a water block's four top corners can sit at different
+heights, so its top (and the trapezoid sides) are not parallelograms. The preview draws every
+mesh quad as triangles 0-1-2 and 0-2-3, which handles them; a parallelogram can't. Such quads
+(corners or UVs more than two fixed-point steps off a parallelogram) are now stored as two
+**triangles** split exactly like the preview's: corners 0-1-2 (origin corner 1) and 0-2-3
+(origin corner 3), flagged with `TRIANGLE_BIT` (bit 18 of `layer`) and accepted only where
+α + β ≤ 1. Everything else stays a parallelogram. Geometry still matches the preview by
+construction (maintainer, 2026-11-28; alternatives were flat tops at the average height, or
+slopes in the preview only).
+

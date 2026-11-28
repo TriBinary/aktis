@@ -111,9 +111,11 @@ mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → Sec
   | Rule | Detail |
   |---|---|
   | Which blocks | `water`, `lava`; any state with `waterlogged=true`; always-underwater plants (`seagrass`, `tall_seagrass`, `kelp`, `kelp_plant`, `bubble_column`) hold a water source |
-  | Height | `level` 0 or ≥ 8 → 8/9; 1–7 → (8 − level)/9; 1.0 when the same fluid is above (then no top face) |
+  | Height | Per block: `level` 0 or ≥ 8 → 8/9; 1–7 → (8 − level)/9 |
+  | Corners (M4) | Each top corner from the four cells that share it (`fluid::corner_height`, Aktis's own rule after the game's look): 1 if any holds the same fluid with the same fluid above; else the weighted mean of same-fluid heights (weight 10 at height ≥ 0.8, else 1) and open cells (height 0, weight 1; air, plants, glass, other fluids); full opaque blocks don't count. Neighbours share their corners, so the surface is continuous. Example: a lone source has corners at 10·(8/9)/13 ≈ 0.68 |
+  | Faces | Top through the four corners (not flat when they differ; drawn as triangles 0-1-2, 0-2-3, and the path tracer splits it the same way, ADR 0007 addendum); sides follow their two top corners (trapezoids); all corners 1 (same fluid above) → no top face |
   | Culling | A face is skipped next to the same fluid or a full opaque neighbour face; the top is kept under an opaque block if the surface is below 1 |
-  | Look | `block/water_still` (translucent pass, water tint) / `block/lava_still` (opaque pass, light 15); first animation frame; flat top, no flow textures or sloped corners |
+  | Look | `block/water_still` (translucent pass, water tint) / `block/lava_still` (opaque pass, light 15); first animation frame; still texture on slopes and sides too (no flow textures) |
 
   With the block light table, glowing blocks also look fully bright in the preview (its
   lighting raises a face to at least light/15).

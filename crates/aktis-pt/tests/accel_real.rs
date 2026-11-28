@@ -97,7 +97,8 @@ fn builds_and_traces_real_world() {
         );
     }
 
-    assert_eq!(s.quads + s.degenerate, mesh.stats.quads);
+    // Every split quad (sloped fluids) adds one triangle.
+    assert_eq!(s.quads + s.degenerate, mesh.stats.quads + s.skewed);
     assert!(
         n > rays.len() / 4,
         "the overview camera should mostly see terrain"

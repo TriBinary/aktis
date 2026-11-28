@@ -311,8 +311,15 @@ their own ADR (their geometry is in game code, rule 5).
       (Metal), floor 5 blocks from the light: means within 1–3 % of hit-only, RMSE at 16
       spp 12× (Lambert), 9× (GGX), 3× (translucent) lower; analytic check at the centre
       within 0.6 %. Real saves: 10 753 / 7 421 lights, +32–34 % ms/spp at 5 bounces.
-- [ ] 7. **Water surface shape** (render): corner heights from neighbour levels, falling
+- [x] 7. **Water surface shape** (render): corner heights from neighbour levels, falling
       water, no faces between touching water. *Verify:* mesh tests on handmade layouts.
+      *Done:* corner heights for water and lava (`fluid::corner_height`), sloped tops and
+      trapezoid sides, still texture (maintainer, 2026-11-28); falling columns and culling
+      between touching fluid were already there. Non-parallelogram quads become two
+      triangles in the path tracer, split like the preview (`TRIANGLE_BIT`, CPU + WGSL,
+      light sampling; ADR 0007 addendum). Mesh and accel tests; GPU: sloped water albedo
+      view vs preview 0.07 % of pixels differ. Test save: 12 382 split quads, timings and
+      preview match unchanged.
 - [ ] 8. **Water material** (pt): smooth dielectric (IOR 1.33), Fresnel reflection and
       refraction, Beer–Lambert absorption, medium tracking; shadow rays pass the surface
       unbent (Fresnel × absorption); ADR 0013. *Verify:* CPU tests (Fresnel, absorption); GPU

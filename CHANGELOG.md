@@ -143,6 +143,10 @@ uses [Semantic Versioning](https://semver.org/).
   importance sampling (ADR 0012). Lamps, torches and lava light their surroundings with far
   less noise (12× lower error in a test at 16 spp); scenes with glowing blocks take about a
   third longer per sample.
+- Water and lava surfaces slope: each top corner's height comes from the fluid around it, so
+  flowing water runs down from its source in a continuous surface, dips at drops and rises
+  to meet water above (both engines). The path tracer traces such non-flat faces as two
+  triangles, split exactly as the preview draws them (ADR 0007 addendum).
 - Denoise controls in the Render panel (builds with the `denoise` feature): Denoise on/off,
   denoise automatically when finished, Denoised / Raw switch, Denoise now (when finished or
   paused) and a status line; saved between runs. Save PNG… saves the denoised image when it

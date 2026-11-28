@@ -31,9 +31,10 @@ pub fn light_level(q: &Quad) -> u8 {
     (q.color >> 28) as u8
 }
 
-/// Area of a quad (blocks²).
+/// Area of a quad (blocks²): the parallelogram's, or half of it for a triangle.
 pub fn area(q: &Quad) -> f32 {
-    q.normal().length()
+    let full = q.normal().length();
+    if q.is_triangle() { full / 2.0 } else { full }
 }
 
 /// Sampling weight of a quad: area × level / 15 (0 for quads that don't glow).
@@ -141,9 +142,15 @@ impl LightList {
     }
 }
 
-/// The point at parallelogram coordinates (`u`, `v`) of `q` (uniform by area for uniform u,
-/// v) and those coordinates.
+/// A point of `q` for uniform numbers `u`, `v` in 0..1 (uniform by area) and its
+/// parallelogram coordinates. For a triangle, points beyond `u + v = 1` are folded back
+/// (`1 − u`, `1 − v`).
 pub fn sample_point(q: &Quad, u: f32, v: f32) -> (Vec3, Vec2) {
+    let (u, v) = if q.is_triangle() && u + v > 1.0 {
+        (1.0 - u, 1.0 - v)
+    } else {
+        (u, v)
+    };
     let p = Vec3::from(q.origin) + Vec3::from(q.edge_a) * u + Vec3::from(q.edge_b) * v;
     (p, Vec2::new(u, v))
 }
@@ -248,6 +255,30 @@ mod tests {
         // Edge values stay in range.
         list.pick(1.0, 1.0);
         list.pick(0.0, 0.0);
+    }
+
+    #[test]
+    fn triangles_have_half_the_area_and_samples_stay_inside() {
+        let mut t = unit(15);
+        t.layer |= crate::accel::TRIANGLE_BIT;
+        assert!((area(&t) - 0.5).abs() < 1e-6);
+        assert!((power(&t) - 0.5).abs() < 1e-6);
+        let n = 64;
+        let mut sum = Vec2::ZERO;
+        for i in 0..n {
+            for j in 0..n {
+                let (_, ab) =
+                    sample_point(&t, (i as f32 + 0.5) / n as f32, (j as f32 + 0.5) / n as f32);
+                assert!(ab.x + ab.y <= 1.0 + 1e-6, "{ab}");
+                sum += ab;
+            }
+        }
+        // Uniform over the triangle: centroid (1/3, 1/3).
+        let c = sum / (n * n) as f32;
+        assert!(
+            (c - Vec2::splat(1.0 / 3.0)).abs().max_element() < 0.01,
+            "{c}"
+        );
     }
 
     #[test]
