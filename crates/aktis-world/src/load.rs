@@ -273,7 +273,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn write_region(dir: &Path, rx: i32, rz: i32, chunks: &[((i32, i32), Vec<u8>)]) {
+    pub(crate) fn write_region(dir: &Path, rx: i32, rz: i32, chunks: &[((i32, i32), Vec<u8>)]) {
         std::fs::create_dir_all(dir).unwrap();
         let f = File::options()
             .read(true)

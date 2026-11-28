@@ -31,7 +31,7 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
 
 1. **Assets:** the user points Aktis at their Minecraft install; `aktis-assets` builds an
    asset stack (jar + resource packs) and resolves blockstates → models → textures.
-2. **World:** `aktis-world` opens a save and reads the chunks inside the selection.
+2. **World:** `aktis-world` opens a save and reads the chunks (and data-driven entities) inside the selection.
 3. **Scene:** `aktis-scene` holds camera, sun, sky and fog (saved as TOML).
 4. **Upload:** `aktis-render` turns world + assets into GPU data (it depends on
    `aktis-assets` directly for baked models and the texture array): section meshes + one

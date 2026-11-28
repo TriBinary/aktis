@@ -338,8 +338,12 @@ their own ADR (their geometry is in game code, rule 5).
       Fog panel. GPU (Metal): black slab within 0.4 %, sunlit single scattering within
       0.1 %, preview fade within 0.01. Test save with density 0.03: 34.5 ms/spp at 5
       bounces (3× without fog). ADR 0013 addendum.
-- [ ] 10. **Entity reading** (world): `entities/r.x.z.mca` for the selection (id, position,
+- [x] 10. **Entity reading** (world): `entities/r.x.z.mca` for the selection (id, position,
       rotation, per-type fields). *Verify:* tests with handmade NBT/region fixtures.
+      *Done:* `World::load_entities` / `entity_dir`, `Entity` + `EntityKind` (painting, item
+      frame, block display, item display), both NBT spellings, riders, `EntityStats`; uses
+      `aktis_assets::Direction` (the kept `aktis-world → aktis-assets` dependency is now
+      used). Unit and fixture-world tests; real Test save: 2 paintings read correctly.
 - [ ] 11. **Item models** (assets): `items/*.json` definitions and `item/generated`
       (extruded sprites). *Verify:* tests on handmade item models and PNGs.
 - [ ] 12. **Data-driven entities** (render): paintings (variants from the jar's data

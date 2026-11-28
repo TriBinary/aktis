@@ -4,7 +4,9 @@
 //! - Open a Java Edition save folder and read `level.dat` (name, version, spawn).
 //! - Read region (`.mca`) files and decode chunk sections into block states.
 //! - Expose a selected box of the world to the renderers as a [`BlockGrid`].
+//! - Read the data-driven entities (paintings, item frames, displays) of that box.
 
+mod entities;
 mod grid;
 mod level;
 mod load;
@@ -12,6 +14,10 @@ mod load;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use entities::{
+    Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemDisplay, ItemFrame,
+    ItemStack, Painting,
+};
 pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
 pub use level::LevelInfo;
 pub use load::LoadStats;
@@ -203,6 +209,27 @@ impl World {
     /// Region folder of `dim`, if it exists (new layout preferred).
     pub fn region_dir(&self, dim: Dimension) -> Option<PathBuf> {
         dim.region_dirs(&self.root).into_iter().find(|d| d.is_dir())
+    }
+
+    /// Entity region folder of `dim` (`entities`, next to its region folder), if it exists.
+    pub fn entity_dir(&self, dim: Dimension) -> Option<PathBuf> {
+        self.region_dir(dim)
+            .map(|r| r.with_file_name("entities"))
+            .filter(|d| d.is_dir())
+    }
+
+    /// Reads the supported entities (paintings, item frames, glow item frames, block and item
+    /// displays) whose position is inside `selection`. A dimension without an entity folder
+    /// has no entities; unreadable chunks and entities are counted in [`EntityStats`].
+    pub fn load_entities(
+        &self,
+        dim: Dimension,
+        selection: &Selection,
+    ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
+        match self.entity_dir(dim) {
+            Some(dir) => entities::load(&dir, selection),
+            None => Ok((Vec::new(), EntityStats::default())),
+        }
     }
 
     /// Reads every block in `selection` of `dim` into a [`BlockGrid`].

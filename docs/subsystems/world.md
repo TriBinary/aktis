@@ -7,9 +7,11 @@ inside a selection.
 
 ## Status
 
-**Working** for M1 (26.3 saves, blocks only). Implemented: `World::open` (reads `level.dat`),
-dimension folders, region reading, section palette decoding into a `BlockGrid` with interned
-block states, and `Selection` helpers. Biomes and block entities are `Planned`.
+**Working** for M1 (26.3 saves, blocks) and M4 (data-driven entities). Implemented:
+`World::open` (reads `level.dat`), dimension folders, region reading, section palette
+decoding into a `BlockGrid` with interned block states, `Selection` helpers, and reading
+paintings, item frames and display entities (`World::load_entities`). Biomes, block entities
+and other entities (mobs, armor stands) are `Planned`.
 
 ## Design
 
@@ -23,6 +25,7 @@ block states, and `Selection` helpers. Biomes and block entities are `Planned`.
 | Block grid | Working | See "Block grid" below. |
 | Biomes | Planned | Needed for grass/foliage/water tint (M1 uses a fixed plains tint). |
 | Block entities | Planned | Signs, chests, banners, heads… for special rendering. |
+| Entities | Working (M4) | See "Entities" below: paintings, item frames, glow item frames, block and item displays. Mobs, armor stands and players: `Planned` (their geometry is in game code). |
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
 | Version range | Working (26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. Older chunk formats `Planned`. |
 
@@ -58,6 +61,27 @@ block states, and `Selection` helpers. Biomes and block entities are `Planned`.
 - Sparse storage keeps memory proportional to non-air sections, which matters for the
   radius limits in the app and for M8.
 
+### Entities (`entities.rs`, M4)
+
+```text
+world.load_entities(dim, &selection) → (Vec<Entity>, EntityStats)
+```
+
+| Piece | Detail |
+|---|---|
+| Files | `entities/r.X.Z.mca` next to the dimension's region folder (`World::entity_dir`); chunk NBT `{DataVersion, Position, Entities: [...]}`. No folder or region file → no entities |
+| Kept | `minecraft:painting`, `item_frame`, `glow_item_frame`, `block_display`, `item_display` whose `Pos` (floored) is inside the selection; riders (`Passengers`) included. Other types count as `skipped` |
+| Common | `Entity { id, pos: DVec3 (Pos), rotation: [yaw, pitch] (Rotation, default 0), kind }` |
+| Painting | `variant` (string id; also `Variant`/`Motive`; `None` if inline), `facing` (byte 0 south, 1 west, 2 north, 3 east; key `facing` or `Facing`), `block_pos` (int array, or `TileX/Y/Z`, else floor of Pos) |
+| Item frame | `glow`, `Facing` (byte 0 down, 1 up, 2 north, 3 south, 4 west, 5 east), `block_pos`, `Item` (`ItemStack { id, count }`; components not read), `ItemRotation` 0–7, `Invisible` |
+| Block display | `block_state` as `{Name, Properties}` or `{id, properties}` → `BlockState`; `Display` |
+| Item display | `item`, `item_display` mode string (default `none`); `Display` |
+| Display | `transformation`: 16 floats (row-major) or `{translation, left_rotation, scale, right_rotation}` (rotations as `[x, y, z, w]` quaternions or `{angle, axis}`) → `Mat4` = T · L · S · R, identity if missing; `billboard` fixed / vertical / horizontal / center |
+| Errors | Unreadable chunks → `failed_chunks`; supported entities without required data (Pos, facing, block state) → `invalid`, both logged; the load goes on |
+
+Real 26.3 saves (radius 4 around spawn): Test has 2 paintings (`changing`, `fighters`, facing
+east, `block_pos` form) among 86 entities; Test2 has none of the supported types (122 others).
+
 ## Open questions
 
 - Should Aktis read worlds while the game has them open? (Default: yes, read-only; warn the
@@ -65,3 +89,7 @@ block states, and `Selection` helpers. Biomes and block entities are `Planned`.
 - Oversized chunks stored in external `c.<x>.<z>.mcc` files are not read (they count as
   `failed`). Rare; add if a real world needs it.
 - `BlockId` is `u16` (65 536 states). Enough for vanilla; revisit for heavily modded worlds.
+- Item components (custom model data, dyed colours, …) aren't read; item models that depend
+  on them will show their default look. (Default: id and count only for M4.)
+- Inline painting variants (a compound instead of an id) aren't supported. (Default: `None`,
+  drawn as nothing; revisit if worlds use them.)

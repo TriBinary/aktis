@@ -151,6 +151,10 @@ uses [Semantic Versioning](https://semver.org/).
   water absorbs light with depth so shallows are clear and deep water turns blue, the
   camera can be under water, and sunlight and lamps reach under water through the surface
   (ADR 0013). Water's vanilla texture is no longer used by the path tracer.
+- Entity reading: `World::load_entities` reads paintings, item frames, glow item frames and
+  block/item display entities (position, rotation, variant, facing, item, block state,
+  transformation, billboard) from the world's entity region files, including riders, in both
+  the 26.x and older NBT spellings. Not drawn yet.
 - Height fog: new scene fields `fog.height_falloff`, `base_height`, `color` and `anisotropy`
   next to `density`, and a Fog panel. The path tracer scatters light in the fog (haze, light
   shafts, fog shadows, glow around the sun and lamps); the preview fades to the fog colour.
