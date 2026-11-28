@@ -1112,3 +1112,74 @@ fn smooth_gold_reflects_the_sun_once() {
     let edge = pixel(&rgba, 32, 1, 30);
     assert!(edge[0] < 20, "away from the highlight: {edge:?}");
 }
+
+#[test]
+fn emission_map_glows_only_where_the_map_says() {
+    let Some(gpu) = gpu() else { return };
+    // `_s` alpha 127 (emission 0.5) on one half of the texture (u < 0.5), 255 (none) on the
+    // other; a `glow` block (light level 15) uses the same texture.
+    let pack = grey_pack();
+    pack.png(
+        "grey_s",
+        &image::RgbaImage::from_fn(16, 16, |x, _| {
+            image::Rgba([0, 0, 0, if x < 8 { 127 } else { 255 }])
+        }),
+    );
+    pack.block(
+        "glow",
+        r#"{"all": "block/grey"}"#,
+        &format!(
+            r#"[{{"from": [0,0,0], "to": [16,16,16], "light_emission": 15, "faces": {CUBE_FACES}}}]"#
+        ),
+    );
+    let base = IVec3::new(-900, 64, 900);
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    blocks.push(("glow", IVec3::new(3, 1, 3)));
+    let (mesh, assets) = world(&pack, base, &blocks);
+    assert!(assets.textures().has_pbr());
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    // No sun, no sky: the floor's light is its own emission (bounce rays from a flat floor
+    // only see the black sky).
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    // One floor block (−5, 0, −5), away from the glow block, nearly fills the view.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(-4.5, 6.0, -4.5),
+        true,
+        10.0,
+    );
+    passes(&gpu, &mut pt, &scene, (32, 32), 4);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let half = display(Vec3::splat(albedo * 0.5 * EMISSION_RADIANCE), 0.0);
+    // Columns well inside each half of the texture (the split runs through the image centre).
+    let a = mean_around(&rgba, 32, 8, 16, 2);
+    let b = mean_around(&rgba, 32, 24, 16, 2);
+    eprintln!("emission map halves {a:?} {b:?}, want {half:?} and black");
+    let (glow, dark) = if a[0] > b[0] { (a, b) } else { (b, a) };
+    assert!(near3(glow, half, 2), "glowing half {glow:?}, want {half:?}");
+    assert!(near3(dark, [0, 0, 0], 1), "dark half {dark:?}");
+
+    // The glow block's top: light level 15 beats the map's 0.5 on both halves.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(3.5, 7.0, 3.5),
+        true,
+        10.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 4);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let full = display(Vec3::splat(albedo * EMISSION_RADIANCE), 0.0);
+    for x in [8, 24] {
+        let p = mean_around(&rgba, 32, x, 16, 2);
+        assert!(
+            near3(p, full, 2),
+            "glow block at column {x}: {p:?}, want {full:?}"
+        );
+    }
+}

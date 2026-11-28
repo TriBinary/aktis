@@ -198,8 +198,12 @@ mismatches only warn.
       smooth gold shows the sun at disk radiance × conductor F(45°) × albedo ([205, 186, 119]
       vs [206, 187, 120]; double counting would be ~30 levels higher). No-maps benchmark
       unchanged (7.65 ms/spp, 5 bounces).
-- [ ] 9. **Emission maps** (pt): `_s` alpha → emission, combined with the vertex light level.
-      *Verify:* GPU test: glow only where the map says.
+- [x] 9. **Emission maps** (pt): `_s` alpha → emission, combined with the vertex light level.
+      *Verify:* GPU test: glow only where the map says. *Done:* emission = max(level / 15,
+      map) × `EMISSION_RADIANCE` in the PBR path (`aktis_pt::color::emission` mirrors it);
+      CPU test of the rule; GPU (Metal): a half-emissive map (alpha 127) glows at exactly
+      albedo × 0.5 × 4 on its half ([232, 232, 232]) and stays black on the other; a level-15
+      block with that map glows at full level on both halves.
 - [ ] 10. **PBR controls** (app): PBR on/off (no reload), debug views. *Verify:* settings tests;
       by hand.
 - [ ] 11. **Real pack + close M3**: test with the maintainer's pack; memory and ms/spp numbers;

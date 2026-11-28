@@ -11,6 +11,15 @@ pub const SUN_IRRADIANCE: f32 = std::f32::consts::PI;
 /// Radiance of an emissive surface at light level 15, times its albedo (level `l` gives
 /// `l / 15` of it). Mirrors `EMISSION_RADIANCE` in `trace.wgsl`.
 pub const EMISSION_RADIANCE: f32 = 4.0;
+
+/// Emission 0–1 of a surface (radiance = albedo × emission × [`EMISSION_RADIANCE`]): the
+/// block's light level / 15, or with LabPBR maps the `_s` texel's emission
+/// ([`aktis_assets::decode_specular`]) if that is brighter. Unmapped textures use
+/// [`aktis_assets::DEFAULT_SPECULAR`] (no emission). Mirrors `path_radiance` in `trace.wgsl`.
+pub fn emission(light_level: u8, specular: [u8; 4]) -> f32 {
+    let level = f32::from(light_level.min(15)) / 15.0;
+    level.max(aktis_assets::decode_specular(specular).emission)
+}
 /// Sky colour (sRGB) shared with the preview (the albedo view's background).
 pub const SKY_SRGB: [f32; 3] = [0.53, 0.72, 1.0];
 
@@ -51,6 +60,22 @@ pub fn display(radiance: Vec3, exposure: f32) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emission_is_the_brighter_of_light_level_and_map() {
+        use aktis_assets::DEFAULT_SPECULAR;
+        // Unmapped: the light level alone.
+        assert_eq!(emission(0, DEFAULT_SPECULAR), 0.0);
+        assert!((emission(15, DEFAULT_SPECULAR) - 1.0).abs() < 1e-6);
+        assert!((emission(6, DEFAULT_SPECULAR) - 0.4).abs() < 1e-6);
+        // Map alpha 0–254 → 0–1; 255 = none.
+        assert!((emission(0, [0, 0, 0, 254]) - 1.0).abs() < 1e-6);
+        assert!((emission(0, [0, 0, 0, 127]) - 0.5).abs() < 1e-6);
+        assert_eq!(emission(0, [0, 0, 0, 255]), 0.0);
+        // The brighter one wins; a dim map doesn't dim a glowing block.
+        assert!((emission(15, [0, 0, 0, 127]) - 1.0).abs() < 1e-6);
+        assert!((emission(3, [0, 0, 0, 127]) - 0.5).abs() < 1e-6);
+    }
 
     #[test]
     fn aces_is_monotonic_and_bounded() {

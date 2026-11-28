@@ -111,6 +111,8 @@ uses [Semantic Versioning](https://semver.org/).
   reflectance, the eight LabPBR metals (exact conductor Fresnel) and albedo-coloured metals,
   with sharp sun reflections on smooth surfaces (GGX, Smith, Fresnel, multiple importance
   sampling; `aktis_pt::brdf`, ADR 0010).
+- Emission maps in the path tracer: the LabPBR specular map's alpha makes texels glow; a
+  block glows with the brighter of its light level and its map (`aktis_pt::color::emission`).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 

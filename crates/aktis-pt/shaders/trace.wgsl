@@ -662,6 +662,15 @@ fn material_from(albedo: vec3<f32>, s: vec4<f32>) -> Material {
     return m;
 }
 
+// Emission 0–1 of a LabPBR `_s` texel: alpha 0–254 → 0–1, 255 = none (spec 1.3).
+fn map_emission(s: vec4<f32>) -> f32 {
+    let a = round(s.a * 255.0);
+    if a >= 255.0 {
+        return 0.0;
+    }
+    return a / 254.0;
+}
+
 fn schlick(f0: f32, c: f32) -> f32 {
     return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
 }
@@ -871,7 +880,8 @@ fn transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 // - translucent hit: with probability alpha a diffuse surface, else the ray passes straight
 //   through, filtered by the surface colour (no refraction; not a bounce);
 // - surface: emission (light level × albedo, counted on every hit since emissive blocks
-//   aren't sampled as lights yet); the sun via a shadow ray towards a random point of its
+//   aren't sampled as lights yet; with LabPBR maps the brighter of the light level and the
+//   `_s` map's emission); the sun via a shadow ray towards a random point of its
 //   disk (soft shadows, attenuated by translucent layers); then a bounce with Russian
 //   roulette: cosine-weighted (Lambert) without LabPBR maps, else sampled from the material's
 //   lobes, with the sun's light samples and BRDF samples that reach the disk combined by MIS.
@@ -922,7 +932,13 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
             continue;
         }
         let albedo = c.rgb;
-        let emission = f32(q.color >> 28u) / 15.0;
+        // LabPBR `_s` texel of the hit (the default, no emission, without maps).
+        let spec = sample_specular_map(q, h.uv, 0.0);
+        var emission = f32(q.color >> 28u) / 15.0;
+        if use_pbr {
+            // The block's light level or the map's emission, whichever is brighter.
+            emission = max(emission, map_emission(spec));
+        }
         radiance += throughput * albedo * (emission * EMISSION_RADIANCE);
 
         // Geometric normal on the ray's side: ray offsets and what's above the surface.
@@ -936,7 +952,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         if use_pbr {
             let m = decode_normal(sample_normal_map(q, h.uv, 0.0));
             n = shading_normal(tangent_frame(q), m, ng, -rd);
-            mat = material_from(albedo, sample_specular_map(q, h.uv, 0.0));
+            mat = material_from(albedo, spec);
         }
         let v = -rd;
         let p = ro + rd * h.t + ng * RAY_OFFSET;

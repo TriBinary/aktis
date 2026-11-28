@@ -53,7 +53,8 @@ WGSL compute shader on every wgpu backend and be checkable on the CPU.
 - Two code paths in the shader (with and without maps) must be kept consistent with the CPU
   mirror; the no-maps path must not change.
 - Porosity, subsurface scattering, height (POM) and the `_n` AO channel stay unused.
-- Emissive blocks are still not sampled as lights (M4); only the sun gets MIS.
+- Emission from the `_s` alpha (task 9) is added as max(light level / 15, map); emissive
+  surfaces are still not sampled as lights (M4); only the sun gets MIS.
 
 ## Alternatives considered
 
