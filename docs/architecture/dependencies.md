@@ -10,13 +10,13 @@ used.
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `wgpu` | 30 | render, pt, sp | Used | GPU API over Metal / DX12 / Vulkan. **Must match the wgpu major version used by `eframe`** (egui-wgpu shares the device). |
+| `wgpu` | 30 | render, pt, sp | Used | GPU API over Metal / DX12 / Vulkan. **Must match the wgpu major version used by `eframe`** (egui-wgpu shares the device). sp's tests enable `naga-ir` (`ShaderSource::Naga`: hand wgpu the module translated from SPIR-V). |
 | `eframe` | 0.37 | app | Used | egui windowing + wgpu integration. Features: `wgpu`, `default_fonts`, `persistence` (+ `x11`, `wayland` on Linux). |
 | `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. |
-| `naga` | 30 | pt (tests); sp planned | Used | Shader translation/validation. pt: validates `trace.wgsl` in a unit test (`wgsl-in`), so CI without a GPU catches WGSL errors. sp (planned, M5): SPIR-V → backend. Same major version as wgpu. |
+| `naga` | 30 | pt, sp (tests) | Used | Shader translation/validation. pt: validates `trace.wgsl` in a unit test (`wgsl-in`), so CI without a GPU catches WGSL errors. sp: `spv-in`, `msl-out`, `hlsl-out` in the spike census (SPIR-V → module → backends); a normal dependency from M5 task 3. Same major version as wgpu. |
 | `bytemuck` | 1 | render, pt | Used | Safe casting of GPU buffer structs. |
-| `pollster` | 1 | render, pt (tests) | Used | Blocking on wgpu futures in tests. |
-| `shaderc` | 0.10 | sp | Planned | GLSL → SPIR-V via glslang for shader packs. Builds from source: needs CMake, Python 3 and a C++ toolchain (see ADR 0004). |
+| `pollster` | 1 | render, pt, sp (tests) | Used | Blocking on wgpu futures in tests. |
+| `shaderc` | 0.10 | sp (tests) | Used | GLSL → SPIR-V via glslang for shader packs (ADR 0004); also its preprocessor with an include callback. Feature `build-from-source`: always builds glslang (~1.5 min the first time on an M5 Max), never a system or Vulkan SDK library; needs CMake, Python 3 and a C++ toolchain. Only the spike census uses it so far (dev-dependency); a normal dependency from M5 task 3. |
 
 ## Data & formats
 
@@ -26,7 +26,7 @@ used.
 | `serde` | 1 | assets, world, scene, app | Used | Serialization derive. |
 | `serde_json` | 1 | assets (app: tests only) | Used | Blockstate/model JSON; app tests parse saved settings. |
 | `toml` | 1 | scene | Used | Scene/project files. |
-| `zip` | 9 | assets | Used | Reading the client jar and zipped packs (`deflate` only). |
+| `zip` | 9 | assets, sp (tests) | Used | Reading the client jar and zipped packs (`deflate` only); zipped shader packs in sp's census. |
 | `image` | 0.25 | assets, render (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export. |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |

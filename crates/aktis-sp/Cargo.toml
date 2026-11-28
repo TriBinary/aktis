@@ -20,3 +20,12 @@ aktis-assets.workspace = true
 wgpu.workspace = true
 thiserror.workspace = true
 log.workspace = true
+
+[dev-dependencies]
+# Only the M5 spike test (tests/pack_census.rs) uses these so far; shaderc, naga and the
+# wgpu `naga-ir` feature move to [dependencies] when the engine compiles packs (M5 task 3).
+shaderc.workspace = true
+naga = { workspace = true, features = ["spv-in", "msl-out", "hlsl-out"] }
+wgpu = { workspace = true, features = ["naga-ir"] }
+zip.workspace = true
+pollster.workspace = true

@@ -181,6 +181,11 @@ uses [Semantic Versioning](https://semver.org/).
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 
+- Shader-pack census test (`aktis-sp/tests/pack_census.rs`, opt-in with
+  `AKTIS_TEST_SHADERPACK`): every `world0` stage of a pack through glslang → naga → MSL and
+  HLSL, plus BSL's `gbuffers_terrain` as a GPU render pipeline (M5 spike; BSL v10.1.8: 59 of
+  63 stages compile with the spike patch).
+
 ### Changed
 - Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.
 - `AssetStack::push` now opens the source and returns a `Result`.

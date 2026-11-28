@@ -52,9 +52,11 @@ rayon = "1"
 directories = "6"
 rfd = "0.18"
 
+# shaderc: GLSL -> SPIR-V for shader packs (aktis-sp, ADR 0004). Always builds glslang from
+# source (no system/Vulkan SDK library); needs CMake, Python 3 and a C++ toolchain.
+shaderc = { version = "0.10", features = ["build-from-source"] }
+
 # --- planned (declared here, not yet used by any crate) ---
-# shaderc: GLSL -> SPIR-V for shader packs (aktis-sp). Builds glslang from source; needs CMake + C++ toolchain.
-shaderc = "0.10"
 # oidn: Intel Open Image Denoise (aktis-pt, optional feature `denoise`, ADR 0011). Links the
 # OIDN library from OIDN_DIR (scripts/fetch-oidn.sh) or pkg-config; the crate's version follows
 # OIDN's, keep it on the release scripts/fetch-oidn.sh pins.

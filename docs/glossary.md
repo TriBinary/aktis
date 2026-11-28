@@ -79,3 +79,4 @@
 | **colortex / depthtex / shadowtex** | Named render targets that shader-pack programs read and write. |
 | **SPIR-V** | Intermediate shader format; GLSL is compiled to it, then translated to MSL/HLSL/WGSL. |
 | **ADR** | Architecture Decision Record, in `docs/decisions/`. |
+| **Shader-pack census** | `aktis-sp/tests/pack_census.rs`: runs every stage of a real shader pack through glslang, naga and the backends and reports how far each gets (M5). |
