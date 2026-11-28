@@ -8,7 +8,8 @@ renderers read and that a future animation system can interpolate.
 ## Status
 
 **Working** for the current fields (defaults, TOML round-trip, missing fields fall back to
-defaults).
+defaults). `fog.density` is stored but no engine or UI uses it yet (`Planned`: height fog in
+M4 task 9).
 
 ## Design
 
@@ -44,7 +45,7 @@ intensity = 1.0
 turbidity = 3.0           # haze for the Preetham sky: 2 very clear … 10 very hazy (1.7–10)
 
 [fog]
-density = 0.0
+density = 0.0             # not used by any engine yet (M4)
 ```
 
 Breaking changes to this format need a CHANGELOG entry and a migration note here.

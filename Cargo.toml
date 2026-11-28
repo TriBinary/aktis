@@ -9,7 +9,6 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/TriBinary/aktis"
-homepage = "https://github.com/TriBinary/aktis"
 authors = ["Trilleo"]
 publish = false
 
@@ -56,7 +55,8 @@ rfd = "0.18"
 # --- planned (declared here, not yet used by any crate) ---
 # shaderc: GLSL -> SPIR-V for shader packs (aktis-sp). Builds glslang from source; needs CMake + C++ toolchain.
 shaderc = "0.10"
-# oidn: Intel Open Image Denoise (aktis-pt). Needs the OIDN runtime library; see docs/dev/getting-started.md.
+# oidn: Intel Open Image Denoise (aktis-pt). Not used yet; needs the OIDN runtime library.
+# Packaging (feature `denoise`, bundled in releases) is set up in M4 task 2 (docs/roadmap.md).
 oidn = "2"
 
 [workspace.lints.rust]

@@ -68,7 +68,7 @@ pub struct Sky {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fog {
-    /// Fog density; `0.0` disables fog.
+    /// Fog density; `0.0` disables fog. No engine reads it yet (fog comes in M4).
     pub density: f32,
 }
 

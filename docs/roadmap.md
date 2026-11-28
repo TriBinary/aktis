@@ -9,7 +9,7 @@ finishes.
 | M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Done |
 | M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Done |
 | M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Done |
-| M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Planned |
+| M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | In progress |
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Planned |
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Planned |
 | M7 | Animation | Keyframe timeline, frame sequences, video via ffmpeg (to be designed later) | Planned |
@@ -227,3 +227,72 @@ mismatches only warn.
 M3 closed on 2026-11-28. Open for later: a Windows (DX12/Vulkan) run of smoke-test row 18
 (PBR); rough metals are slightly dark (single scattering only); porosity, SSS, height/POM and the
 `_n` AO channel are unused (see `subsystems/path-tracer.md` → Materials and Open questions).
+
+## M4: Polish (in progress)
+
+Goal: clean (denoised) path-traced images with real water, fog, glowing blocks that light
+their surroundings, and entities. Tested with the 26.3 Prism test save (extended by the
+maintainer with a lit area, water, paintings, item frames and displays) and the Roundista
+pack.
+
+Decisions (maintainer, 2026-11-28, all defaults): OIDN behind a Cargo feature `denoise` on
+`aktis-pt` (the `oidn` crate, linked dynamically, off for a plain `cargo build`; developers
+set `OIDN_DIR`); the release workflow bundles a pinned official OIDN build (CPU device, plus
+Metal on macOS) next to `aktis`; without the feature the Denoise UI is hidden; ADR 0011.
+Denoise automatically when the target spp is reached, on "Denoise now", and always before
+export; never per frame; CPU device only in M4. Block-light blocks glow over their whole
+model (LabPBR emission still overrides per texel); emissive quads are sampled from one
+global power-weighted list with MIS (ADR 0012). Glass keeps the M2 pass-through; only water
+refracts; flat water surface (no waves); water and fog are media (ADR 0013). Fog: exponential
+height fog (`density`, `height_falloff`, `base_height`, `color`, `anisotropy` 0.6), old files
+load with fog off. Entities: data-driven ones only (paintings, item frames, block and item
+displays); mobs, armor stands, players and block entities wait for a later milestone and
+their own ADR (their geometry is in game code, rule 5).
+
+- [x] 0. **M3 leftovers** (docs, chore): stale "maps don't change the path view" sentence in
+      `path-tracer.md`; the `oidn` comment in `Cargo.toml` points at an empty doc; the
+      unused `[fog] density` field isn't marked as such; Cargo's unused
+      `workspace.package.homepage` warning. *Verify:* docs read correctly; no unused-field
+      warning from Cargo. *Done:* the field was removed (it duplicated `repository`). Cargo
+      still warns about the unused `oidn` and `shaderc` workspace dependencies (planned for
+      task 2 and M5) and the kept `aktis-world → aktis-assets` dependency.
+- [ ] 1. **Denoise buffers** (pt): first-hit albedo and normal accumulated in two f32 buffers
+      (OIDN conventions for glass and mirrors); "Albedo AOV" / "Normal AOV" debug views.
+      *Verify:* GPU tests: a flat plane gives exactly its albedo and normal; buffers reset
+      with the image; naga validation.
+- [ ] 2. **OIDN packaging** (build, ci, deps): feature `denoise`, `OIDN_DIR`, CI and release
+      bundling; ADR 0011; getting-started, CI/release and dependency docs. *Verify:* CI builds
+      on macOS and Windows with and without the feature; release dry run bundles the library.
+- [ ] 3. **Denoiser** (pt): read back colour/albedo/normal, OIDN (HDR, clean aux) on a worker
+      thread, upload, tonemap. *Verify:* test on a generated noisy image (skipped without
+      OIDN): error against a 4096 spp reference drops clearly; denoise time at 1280×720.
+- [ ] 4. **Denoise UI** (app): on/off, auto on finish, "Denoise now", raw/denoised switch,
+      Save PNG uses the denoised image. *Verify:* settings tests; by hand.
+- [ ] 5. **Block light table** (render): emission for blocks lit by block state (glowstone,
+      torches, lanterns, sea lanterns, lit furnaces/lamps, candles…), our own table from
+      public light levels. *Verify:* unit tests (state → level, `lit=false` → 0, candle
+      count); mesh tests.
+- [ ] 6. **Emissive light sampling** (pt): emissive-quad list, power-weighted pick, shadow
+      rays, MIS with BRDF hits; ADR 0012. *Verify:* CPU tests of sampler and pdf; GPU test: a
+      glowstone lighting a floor matches the hit-only result within noise, with less noise.
+- [ ] 7. **Water surface shape** (render): corner heights from neighbour levels, falling
+      water, no faces between touching water. *Verify:* mesh tests on handmade layouts.
+- [ ] 8. **Water material** (pt): smooth dielectric (IOR 1.33), Fresnel reflection and
+      refraction, Beer–Lambert absorption, medium tracking; shadow rays pass the surface
+      unbent (Fresnel × absorption); ADR 0013. *Verify:* CPU tests (Fresnel, absorption); GPU
+      tests: absorbed colour through flat water, grazing reflection.
+- [ ] 9. **Fog** (scene, pt, render, app): exponential height fog, HG phase, sun shadow rays
+      in the medium (light shafts); simple preview fog; Fog panel. *Verify:* TOML round trip,
+      old files load; CPU tests of optical depth and sampling against numeric integration;
+      GPU test: transmittance through a known slab.
+- [ ] 10. **Entity reading** (world): `entities/r.x.z.mca` for the selection (id, position,
+      rotation, per-type fields). *Verify:* tests with handmade NBT/region fixtures.
+- [ ] 11. **Item models** (assets): `items/*.json` definitions and `item/generated`
+      (extruded sprites). *Verify:* tests on handmade item models and PNGs.
+- [ ] 12. **Data-driven entities** (render): paintings (variants from the jar's data
+      registry), item frames and glow item frames with their item, block and item displays
+      (transforms), meshed into `WorldMesh`. *Verify:* mesh tests; GPU test: a rotated block
+      display matches the same block placed by hand.
+- [ ] 13. **Close M4**: real-world numbers (ms/spp with lights, fog, water; denoise time;
+      memory), new smoke-test rows, docs pass. *Verify:* numbers in docs; smoke test on macOS
+      (Windows if possible).

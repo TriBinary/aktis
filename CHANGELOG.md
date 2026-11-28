@@ -132,6 +132,8 @@ uses [Semantic Versioning](https://semver.org/).
   memory).
 
 ### Fixed
+- Cargo no longer warns about the unused `workspace.package.homepage` field (it duplicated
+  `repository` and no crate inherited it).
 - The opt-in real-model test (`model_real.rs`) failed on resource packs that ship a stray
   blockstate for a block the game doesn't have; such blockstates are now reported only.
 - The opt-in real-world path-tracer test compared the path view instead of the albedo view

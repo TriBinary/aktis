@@ -139,8 +139,8 @@ handmade blocks.
 only, the first accepted surface (translucent ones included); the output is the stored LabPBR
 texel's RGB **as data** (no sRGB encoding), so the image's bytes are the map's bytes: normal
 x, y, AO / smoothness, F0 or metal, porosity or SSS. Surfaces without maps show the defaults
-((128, 128, 255) and black); nothing hit is black. The maps don't change the path view yet
-(M3 tasks 7–9).
+((128, 128, 255) and black); nothing hit is black. How the path view uses the maps: see
+"Normal mapping" and "Materials" above.
 
 ### Performance
 

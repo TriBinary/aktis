@@ -36,7 +36,7 @@ used.
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `oidn` | 2 | pt | Planned | Intel Open Image Denoise. Needs the OIDN runtime library at build/run time; packaging to be decided in M4. |
+| `oidn` | 2 | pt | Planned | Intel Open Image Denoise. Needs the OIDN runtime library at build/run time. Packaging decided for M4: optional feature `denoise` on `aktis-pt`, linked dynamically, library bundled in releases; set up in M4 task 2 (ADR 0011, to be written then). |
 
 ## Utilities
 
