@@ -32,7 +32,7 @@ command line can load a world directly. The viewport can show the progressive pa
 |---|---|
 | `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `cli.rs` | Hand-parsed command line (no extra dependency) |
-| `loader.rs` | `LoadTask`: opens the world, reads the selection, builds `MeshAssets` and meshes on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels |
+| `loader.rs` | `LoadTask`: opens the world, reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and meshes blocks and entities on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels |
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, Load/Cancel; `ProjectSettings` (saved) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
 | `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state |

@@ -363,6 +363,7 @@ impl AktisApp {
                 name: w.name.clone(),
                 center: w.center,
                 grid: w.grid,
+                entities: w.entities,
             },
             reused: w.reused,
             textures: TextureInfo::of(w.assets.textures()),

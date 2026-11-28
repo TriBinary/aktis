@@ -13,8 +13,8 @@ use std::time::Instant;
 
 use aktis_assets::AssetStack;
 use aktis_pt::accel::QuadGrid;
-use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_world};
-use aktis_world::{BlockGrid, Dimension, Selection, World};
+use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
+use aktis_world::{BlockGrid, Dimension, Entity, Selection, World};
 use anyhow::Context;
 use glam::IVec3;
 
@@ -69,6 +69,8 @@ pub struct Reuse {
     pub center: IVec3,
     /// The selection's blocks.
     pub grid: Arc<BlockGrid>,
+    /// The selection's drawable entities (paintings, item frames, displays).
+    pub entities: Arc<Vec<Entity>>,
 }
 
 /// A loaded, meshed world ready for upload.
@@ -79,6 +81,8 @@ pub struct LoadedWorld {
     pub center: IVec3,
     /// The selection's blocks (keep them to rebuild with other packs).
     pub grid: Arc<BlockGrid>,
+    /// The selection's drawable entities (kept with the blocks).
+    pub entities: Arc<Vec<Entity>>,
     /// The blocks came from a [`Reuse`] instead of the save.
     pub reused: bool,
     /// The meshed selection.
@@ -223,6 +227,7 @@ fn load(
     };
     let chunks_ms = start.elapsed().as_secs_f64() * 1e3;
     let grid = blocks.grid;
+    let entities = blocks.entities;
 
     check()?;
     stage(LoadStage::Assets);
@@ -230,7 +235,8 @@ fn load(
     let (stack, warnings) = AssetStack::open(&req.jar, &req.packs)
         .with_context(|| format!("opening client jar {}", req.jar.display()))?;
     let packs_used = stack.by_priority().count() - 1;
-    let assets = MeshAssets::build_capped(&stack, grid.states(), req.max_texture_size);
+    let assets =
+        MeshAssets::build_with_entities(&stack, grid.states(), &entities, req.max_texture_size);
     if !assets.unknown_blocks().is_empty() {
         log::warn!(
             "{} block states have no model: {:?}",
@@ -243,7 +249,8 @@ fn load(
     check()?;
     stage(LoadStage::Meshing);
     let t = Instant::now();
-    let mesh = mesh_world(&grid, &assets);
+    let mut mesh = mesh_world(&grid, &assets);
+    mesh_entities(&entities, &assets, &mut mesh);
     let mesh_ms = t.elapsed().as_secs_f64() * 1e3;
 
     check()?;
@@ -260,6 +267,7 @@ fn load(
         name: blocks.name,
         center: blocks.center,
         grid,
+        entities,
         reused,
         mesh,
         quad_grid,
@@ -297,10 +305,28 @@ fn read_blocks(req: &LoadRequest, stage: &mut impl FnMut(LoadStage)) -> anyhow::
         stats.not_full,
         stats.failed
     );
+    // Entities are optional: a broken entity folder only loses entities.
+    let entities = match world.load_entities(Dimension::Overworld, &selection) {
+        Ok((entities, stats)) => {
+            log::info!(
+                "loaded {} entities ({} other types skipped, {} invalid, {} failed chunks)",
+                stats.kept,
+                stats.skipped,
+                stats.invalid,
+                stats.failed_chunks
+            );
+            entities
+        }
+        Err(e) => {
+            log::warn!("reading entities failed: {e}; drawing none");
+            Vec::new()
+        }
+    };
     Ok(Reuse {
         name: info.name.clone(),
         center,
         grid: Arc::new(grid),
+        entities: Arc::new(entities),
     })
 }
 
@@ -382,6 +408,7 @@ mod tests {
             name: "Handmade".into(),
             center: IVec3::ZERO,
             grid: Arc::new(grid),
+            entities: Arc::default(),
         }
     }
 
@@ -502,6 +529,7 @@ mod tests {
             name: full.name.clone(),
             center: full.center,
             grid: Arc::clone(&full.grid),
+            entities: Arc::clone(&full.entities),
         };
         let rebuilt = run(
             LoadRequest {

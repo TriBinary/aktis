@@ -6,6 +6,7 @@
 //! - Stack resource packs on top, in priority order.
 //! - Resolve blockstates → block models → baked quads with texture references.
 //! - Resolve item definitions → item models (extruded sprites) with display transforms.
+//! - Read painting variants from the jar's data registry.
 //! - Load PBR maps following the LabPBR convention (`_n` normal, `_s` specular).
 
 mod blockstate;
@@ -14,6 +15,7 @@ mod item;
 mod location;
 mod model;
 mod pack;
+mod painting;
 mod pbr;
 mod source;
 mod texture;
@@ -33,6 +35,7 @@ pub use model::{
     ResolvedModel, TextureValue, bake,
 };
 pub use pack::{Compatibility, FormatRange, PackFormat};
+pub use painting::PaintingVariant;
 pub use pbr::{
     DEFAULT_NORMAL, DEFAULT_SPECULAR, LabPbrNormal, LabPbrSpecular, Metal, Reflectance,
     decode_normal, decode_specular,

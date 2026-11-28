@@ -10,6 +10,9 @@ use aktis_assets::{
 };
 use aktis_world::{AIR, BlockId, BlockStates};
 
+use aktis_world::{BlockState, Entity};
+
+use super::entity::EntityAssets;
 use super::fluid::{Fluid, FluidKind, fluid_of};
 use super::tint::tint_color;
 
@@ -62,6 +65,7 @@ pub struct MeshAssets {
     /// Texture layers of water and lava (`FluidKind as usize`).
     fluid_layers: [u16; 2],
     unknown: Vec<String>,
+    pub(crate) entities: EntityAssets,
 }
 
 impl MeshAssets {
@@ -77,78 +81,41 @@ impl MeshAssets {
     /// Like [`Self::build`] with the texture layer size limited to `max_texture_size` (see
     /// [`TextureArray::build_capped`]).
     pub fn build_capped(stack: &AssetStack, states: &BlockStates, max_texture_size: u32) -> Self {
-        let mut baker = ModelBaker::new(stack);
-        let mut defs: HashMap<String, Option<BlockStateDef>> = HashMap::new();
-        let mut unknown = Vec::new();
-        let mut entries = Vec::with_capacity(states.len());
+        Self::build_with_entities(stack, states, &[], max_texture_size)
+    }
 
+    /// Like [`Self::build_capped`], also loading what `entities` need (painting variants,
+    /// item frame and item models, block display states) for [`super::mesh_entities`].
+    pub fn build_with_entities(
+        stack: &AssetStack,
+        states: &BlockStates,
+        entities: &[Entity],
+        max_texture_size: u32,
+    ) -> Self {
+        let mut builder = EntryBuilder {
+            stack,
+            baker: ModelBaker::new(stack),
+            defs: HashMap::new(),
+            unknown: Vec::new(),
+        };
+        let mut entries = Vec::with_capacity(states.len());
         for (id, state) in states.iter() {
             if id == AIR {
                 // Air never has geometry; don't require a blockstate file for it.
                 entries.push(Entry::default());
                 continue;
             }
-            let def = defs.entry(state.name.clone()).or_insert_with(|| {
-                let loaded = ResourceLocation::parse(&state.name)
-                    .map_err(|e| e.to_string())
-                    .and_then(|loc| BlockStateDef::load(stack, &loc).map_err(|e| e.to_string()));
-                match loaded {
-                    Ok(d) => Some(d),
-                    Err(e) => {
-                        log::warn!("block {}: {e}; it will be invisible", state.name);
-                        unknown.push(state.name.clone());
-                        None
-                    }
-                }
-            });
-            // Saves omit properties in the default state (26.x: a bare block name); fill
-            // them in so the blockstate's variants and conditions can match.
-            let props = match (def.as_ref(), ResourceLocation::parse(&state.name)) {
-                (Some(def), Ok(loc)) => def.fill_defaults(&loc, &state.properties),
-                _ => state.properties.clone(),
-            };
-            let mut entry = Entry {
-                tint: tint_color(&state.name, &props),
-                light: super::light_level(&state.name, &props),
-                fluid: fluid_of(state),
-                ..Entry::default()
-            };
-            if let Some(def) = def {
-                let selected = def.select(&props);
-                if selected.is_empty() {
-                    log::warn!("{state}: no blockstate variant matches; it will be invisible");
-                }
-                for sel in selected {
-                    let baked: Vec<Arc<BakedModel>> = sel
-                        .models
-                        .choices()
-                        .iter()
-                        .filter_map(|r| match baker.bake(r) {
-                            Ok(m) => Some(m),
-                            Err(e) => {
-                                log::warn!("{state}: model {}: {e}", r.model);
-                                None
-                            }
-                        })
-                        .collect();
-                    // A failed choice would shift pick indices; drop the part instead.
-                    if baked.len() == sel.models.choices().len() {
-                        entry.parts.push(Part {
-                            models: sel.models.clone(),
-                            salt: sel.salt,
-                            baked,
-                        });
-                    }
-                }
-            }
-            entries.push(entry);
+            entries.push(builder.entry(state));
         }
+        let entity_assets = EntityAssets::load(&mut builder, entities);
+        let unknown = builder.unknown;
 
         let mut wanted = referenced_textures(
             entries
                 .iter()
                 .flat_map(|e| e.parts.iter().flat_map(|p| p.baked.iter().map(|m| &**m))),
         );
+        wanted.extend(entity_assets.textures());
         for kind in [FluidKind::Water, FluidKind::Lava] {
             if entries
                 .iter()
@@ -174,6 +141,7 @@ impl MeshAssets {
             textures,
             fluid_layers,
             unknown,
+            entities: entity_assets,
         }
     }
 
@@ -270,4 +238,76 @@ fn covers_face(q: &BakedQuad, d: Direction) -> bool {
     // The two in-plane axes must span 0..1.
     let span_ok = |c: usize| axis[c] > 0.5 || (lo[c] < EPS && hi[c] > 1.0 - EPS);
     span_ok(0) && span_ok(1) && span_ok(2)
+}
+
+/// Builds [`Entry`]s for block states, sharing loaded blockstates and baked models (blocks in
+/// the grid and block displays).
+pub(crate) struct EntryBuilder<'a> {
+    pub(crate) stack: &'a AssetStack,
+    pub(crate) baker: ModelBaker<'a>,
+    defs: HashMap<String, Option<BlockStateDef>>,
+    /// Block names without a blockstate file.
+    pub(crate) unknown: Vec<String>,
+}
+
+impl EntryBuilder<'_> {
+    /// The meshing data of `state`; face coverage is filled in once textures are loaded.
+    pub(crate) fn entry(&mut self, state: &BlockState) -> Entry {
+        let stack = self.stack;
+        let unknown = &mut self.unknown;
+        let def = self.defs.entry(state.name.clone()).or_insert_with(|| {
+            let loaded = ResourceLocation::parse(&state.name)
+                .map_err(|e| e.to_string())
+                .and_then(|loc| BlockStateDef::load(stack, &loc).map_err(|e| e.to_string()));
+            match loaded {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    log::warn!("block {}: {e}; it will be invisible", state.name);
+                    unknown.push(state.name.clone());
+                    None
+                }
+            }
+        });
+        // Saves omit properties in the default state (26.x: a bare block name); fill
+        // them in so the blockstate's variants and conditions can match.
+        let props = match (def.as_ref(), ResourceLocation::parse(&state.name)) {
+            (Some(def), Ok(loc)) => def.fill_defaults(&loc, &state.properties),
+            _ => state.properties.clone(),
+        };
+        let mut entry = Entry {
+            tint: tint_color(&state.name, &props),
+            light: super::light_level(&state.name, &props),
+            fluid: fluid_of(state),
+            ..Entry::default()
+        };
+        if let Some(def) = def {
+            let selected = def.select(&props);
+            if selected.is_empty() {
+                log::warn!("{state}: no blockstate variant matches; it will be invisible");
+            }
+            for sel in selected {
+                let baked: Vec<Arc<BakedModel>> = sel
+                    .models
+                    .choices()
+                    .iter()
+                    .filter_map(|r| match self.baker.bake(r) {
+                        Ok(m) => Some(m),
+                        Err(e) => {
+                            log::warn!("{state}: model {}: {e}", r.model);
+                            None
+                        }
+                    })
+                    .collect();
+                // A failed choice would shift pick indices; drop the part instead.
+                if baked.len() == sel.models.choices().len() {
+                    entry.parts.push(Part {
+                        models: sel.models.clone(),
+                        salt: sel.salt,
+                        baked,
+                    });
+                }
+            }
+        }
+        entry
+    }
 }

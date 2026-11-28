@@ -159,7 +159,11 @@ uses [Semantic Versioning](https://semver.org/).
   range dispatch) with layer tints, model `display` transforms, and `builtin/generated`
   sprites extruded into 1/16-thick 3D models (`ItemDefinition`, `ModelBaker::bake_item`).
   Special renderers (chests, banners, heads, shields, shulker boxes…) are reported, not
-  drawn. Not used for rendering yet.
+  drawn.
+- Paintings, item frames and glow item frames (with their item), block displays and item
+  displays are drawn in the preview and the path tracer. Glowing blocks shown by block
+  displays light their surroundings. Maps in frames show the map item, not the map picture;
+  billboarded displays don't turn to the camera.
 - Height fog: new scene fields `fog.height_falloff`, `base_height`, `color` and `anisotropy`
   next to `density`, and a Fog panel. The path tracer scatters light in the fog (haze, light
   shafts, fog shadows, glow around the sun and lamps); the preview fades to the fog colour.

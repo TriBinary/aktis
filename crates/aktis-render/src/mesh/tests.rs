@@ -652,3 +652,504 @@ fn block_state_light_levels_reach_vertices() {
     );
     assert_eq!(emission_at(b("stone")), 0);
 }
+
+// ---------- entities (M4 task 12) ----------
+
+use aktis_world::{
+    Billboard, BlockDisplay, Display, Entity, EntityKind, ItemDisplay, ItemFrame, ItemStack,
+    Painting,
+};
+use glam::{DVec3, Mat4};
+
+/// The test pack plus entity assets: painting variants, item frame models, a gem item.
+fn entity_pack(tag: &str) -> Pack {
+    let pack = Pack::new(tag);
+    pack.write(
+        "data/minecraft/painting_variant/wide.json",
+        r#"{"asset_id": "minecraft:wide_art", "width": 2, "height": 1}"#,
+    );
+    pack.png("painting/wide_art", [200, 30, 30, 255], [30, 200, 30, 255]);
+    pack.png("painting/back", [90, 60, 30, 255], [90, 60, 30, 255]);
+    // Frames: one back panel at the south side of the block, facing north.
+    for (name, tex) in [
+        ("item_frame", "block/stone"),
+        ("item_frame_map", "block/stone"),
+        ("glow_item_frame", "block/grass"),
+        ("glow_item_frame_map", "block/grass"),
+    ] {
+        pack.write(
+            &format!("assets/minecraft/models/block/{name}.json"),
+            &format!(
+                r##"{{"textures": {{"back": "{tex}"}}, "elements": [{{"from": [2,2,15], "to": [14,14,16],
+                    "faces": {{"north": {{"texture": "#back"}}}}}}]}}"##
+            ),
+        );
+    }
+    for name in ["item_frame", "glow_item_frame"] {
+        pack.write(
+            &format!("assets/minecraft/blockstates/{name}.json"),
+            &format!(
+                r#"{{"variants": {{"map=false": {{"model": "block/{name}"}},
+                    "map=true": {{"model": "block/{name}_map"}}}}}}"#
+            ),
+        );
+    }
+    // A 1×1 generated item: front, back and 4 sides. Like vanilla, `fixed` turns it to face
+    // north (the frame's front).
+    pack.write(
+        "assets/minecraft/models/item/generated.json",
+        r#"{"parent": "builtin/generated", "display": {"fixed": {"rotation": [0, 180, 0]}}}"#,
+    );
+    for item in ["gem", "filled_map"] {
+        pack.write(
+            &format!("assets/minecraft/models/item/{item}.json"),
+            r#"{"parent": "item/generated", "textures": {"layer0": "block/stone"}}"#,
+        );
+        pack.write(
+            &format!("assets/minecraft/items/{item}.json"),
+            &format!(
+                r#"{{"model": {{"type": "minecraft:model", "model": "minecraft:item/{item}",
+                    "tints": [{{"type": "minecraft:constant", "value": -16711936}}]}}}}"#
+            ),
+        );
+    }
+    pack.write(
+        "assets/minecraft/items/chest.json",
+        r#"{"model": {"type": "minecraft:special", "base": "minecraft:item/chest",
+            "model": {"type": "minecraft:chest", "texture": "minecraft:normal"}}}"#,
+    );
+    pack
+}
+
+fn entity(pos: DVec3, kind: EntityKind) -> Entity {
+    Entity {
+        id: "test".into(),
+        pos,
+        rotation: [0.0, 0.0],
+        kind,
+    }
+}
+
+fn frame(block: IVec3, facing: Direction, item: Option<&str>) -> ItemFrame {
+    ItemFrame {
+        glow: false,
+        facing,
+        block_pos: block,
+        item: item.map(|id| ItemStack {
+            id: format!("minecraft:{id}"),
+            count: 1,
+        }),
+        item_rotation: 0,
+        invisible: false,
+    }
+}
+
+fn display(transformation: Mat4) -> Display {
+    Display {
+        transformation,
+        billboard: Billboard::Fixed,
+    }
+}
+
+/// Meshes `entities` (plus `blocks`) over -16..31; returns the mesh, stats and assets.
+fn mesh_entities_in(
+    pack: &Pack,
+    blocks: &[(IVec3, BlockState)],
+    entities: &[Entity],
+) -> (WorldMesh, EntityMeshStats, MeshAssets) {
+    let mut grid = BlockGrid::new(Selection::new(IVec3::splat(-16), IVec3::splat(31)));
+    for (pos, state) in blocks {
+        let id = grid.states_mut().intern(state.clone()).unwrap();
+        grid.set(*pos, id);
+    }
+    let stack = pack.stack();
+    let assets = MeshAssets::build_with_entities(&stack, grid.states(), entities, 128);
+    let mut mesh = mesh_world(&grid, &assets);
+    let stats = mesh_entities(entities, &assets, &mut mesh);
+    (mesh, stats, assets)
+}
+
+/// Every quad as world positions (relative to the mesh origin) with its vertices.
+fn world_quads(m: &WorldMesh) -> Vec<([Vec3; 4], [Vertex; 4])> {
+    let mut out = Vec::new();
+    for s in &m.sections {
+        let off = (s.key * 16 - m.origin).as_vec3();
+        for data in [&s.opaque, &s.cutout, &s.translucent] {
+            for q in data.vertices.chunks(4) {
+                let v: [Vertex; 4] = q.try_into().unwrap();
+                out.push((v.map(|v| v.local_position() + off), v));
+            }
+        }
+    }
+    out
+}
+
+fn normal(p: &[Vec3; 4]) -> Vec3 {
+    (p[1] - p[0]).cross(p[2] - p[0]).normalize()
+}
+
+fn bounds_of<'a>(ps: impl IntoIterator<Item = &'a Vec3>) -> (Vec3, Vec3) {
+    ps.into_iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    )
+}
+
+fn close(a: Vec3, b: Vec3) -> bool {
+    (a - b).abs().max_element() < 2e-3
+}
+
+#[test]
+fn paintings_are_boxes_with_front_back_and_edges() {
+    let pack = entity_pack("painting");
+    // 2×1 painting facing east, its centre 1/32 off a wall at x = 5.
+    let pos = DVec3::new(5.0 + 1.0 / 32.0, 3.5, 2.0);
+    let painting = |variant: &str| {
+        entity(
+            pos,
+            EntityKind::Painting(Painting {
+                variant: Some(format!("minecraft:{variant}")),
+                facing: Direction::East,
+                block_pos: IVec3::new(5, 3, 1),
+            }),
+        )
+    };
+    let (m, stats, assets) = mesh_entities_in(&pack, &[], &[painting("wide"), painting("missing")]);
+    assert_eq!((stats.drawn, stats.skipped), (1, 1));
+    // Front 1 + back 2 tiles + top/bottom 2 × 2 + sides 2.
+    assert_eq!(stats.quads, 9);
+    assert_eq!(m.stats.quads, 9);
+    let quads = world_quads(&m);
+    let origin = m.origin.as_vec3();
+    let front_layer = assets
+        .textures()
+        .layer(&"minecraft:painting/wide_art".parse_loc());
+    let fronts: Vec<_> = quads
+        .iter()
+        .filter(|(_, v)| u32::from(v[0].layer) == front_layer)
+        .collect();
+    assert_eq!(fronts.len(), 1);
+    let (p, v) = fronts[0];
+    assert!(close(normal(p), Vec3::X), "{}", normal(p));
+    let (lo, hi) = bounds_of(p);
+    assert!(
+        close(lo + origin, Vec3::new(5.0 + 1.0 / 16.0, 3.0, 1.0)),
+        "{lo}"
+    );
+    assert!(
+        close(hi + origin, Vec3::new(5.0 + 1.0 / 16.0, 4.0, 3.0)),
+        "{hi}"
+    );
+    // Seen from the east the texture's left edge (u = 0) is at the south (+z) end.
+    for (p, v) in p.iter().zip(v) {
+        let u = v.uv().x;
+        assert!(
+            (u - (3.0 - (p.z + origin.z)) / 2.0).abs() < 1e-3,
+            "u {u} at {p}"
+        );
+    }
+    // The whole box lies within 1/16 of the wall, back faces point west.
+    let all = bounds_of(quads.iter().flat_map(|(p, _)| p.iter()));
+    assert!(
+        close(all.0 + origin, Vec3::new(5.0, 3.0, 1.0))
+            && close(all.1 + origin, Vec3::new(5.0625, 4.0, 3.0))
+    );
+    assert_eq!(
+        quads
+            .iter()
+            .filter(|(p, _)| close(normal(p), -Vec3::X))
+            .count(),
+        2
+    );
+}
+
+trait ParseLoc {
+    fn parse_loc(&self) -> aktis_assets::ResourceLocation;
+}
+
+impl ParseLoc for str {
+    fn parse_loc(&self) -> aktis_assets::ResourceLocation {
+        aktis_assets::ResourceLocation::parse(self).unwrap()
+    }
+}
+
+#[test]
+fn item_frames_hang_on_the_wall_with_their_item() {
+    let pack = entity_pack("frame");
+    let block = IVec3::new(2, 4, 6);
+    // Facing west: attached to the block on its east side.
+    let e = entity(
+        block.as_dvec3() + 0.5,
+        EntityKind::ItemFrame(frame(block, Direction::West, Some("gem"))),
+    );
+    let (m, stats, assets) = mesh_entities_in(&pack, &[], &[e]);
+    assert_eq!((stats.drawn, stats.quads), (1, 1 + 6));
+    let origin = m.origin.as_vec3();
+    let b = block.as_vec3();
+    let quads = world_quads(&m);
+    let stone = assets
+        .textures()
+        .layer(&"minecraft:block/stone".parse_loc());
+    // The frame's back panel: 1/16 in front of the east wall, facing west.
+    let panel = quads
+        .iter()
+        .find(|(p, v)| v[0].tint() == [255; 3] && close(normal(p), -Vec3::X))
+        .expect("frame panel");
+    let (lo, hi) = bounds_of(&panel.0);
+    assert!(
+        close(
+            lo + origin,
+            b + Vec3::new(15.0 / 16.0, 2.0 / 16.0, 2.0 / 16.0)
+        ),
+        "{lo}"
+    );
+    assert!(
+        close(
+            hi + origin,
+            b + Vec3::new(15.0 / 16.0, 14.0 / 16.0, 14.0 / 16.0)
+        ),
+        "{hi}"
+    );
+    // The item: half size, centred 7/16 east of the block centre, tinted green, its front
+    // (`fixed` rotation) facing west like the frame.
+    let item: Vec<_> = quads
+        .iter()
+        .filter(|(_, v)| v[0].tint() == [0, 255, 0])
+        .collect();
+    assert_eq!(item.len(), 6);
+    assert!(item.iter().all(|(_, v)| u32::from(v[0].layer) == stone));
+    let (lo, hi) = bounds_of(item.iter().flat_map(|(p, _)| p.iter()));
+    let centre = (lo + hi) / 2.0 + origin;
+    assert!(
+        close(centre, b + Vec3::new(0.5 + 7.0 / 16.0, 0.5, 0.5)),
+        "{centre}"
+    );
+    assert!(
+        close(hi - lo, Vec3::new(1.0 / 32.0, 0.5, 0.5)),
+        "{}",
+        hi - lo
+    );
+    let biggest = item
+        .iter()
+        .max_by(|a, b| {
+            let area = |p: &[Vec3; 4]| (p[1] - p[0]).cross(p[2] - p[0]).length();
+            area(&a.0).total_cmp(&area(&b.0))
+        })
+        .unwrap();
+    assert!(close(normal(&biggest.0).abs(), Vec3::X));
+}
+
+#[test]
+fn frame_variants_rotation_and_skipped_items() {
+    let pack = entity_pack("frame2");
+    let block = IVec3::new(0, 0, 0);
+    let mk = |f: ItemFrame| entity(block.as_dvec3() + 0.5, EntityKind::ItemFrame(f));
+    let glow = ItemFrame {
+        glow: true,
+        ..frame(block, Direction::Up, None)
+    };
+    let invisible = ItemFrame {
+        invisible: true,
+        ..frame(block, Direction::North, Some("gem"))
+    };
+    let empty_invisible = ItemFrame {
+        invisible: true,
+        ..frame(block, Direction::North, None)
+    };
+    let special = frame(block, Direction::North, Some("chest"));
+    let map = frame(block, Direction::North, Some("filled_map"));
+    let (m, stats, assets) = mesh_entities_in(
+        &pack,
+        &[],
+        &[
+            mk(glow),
+            mk(invisible),
+            mk(empty_invisible),
+            mk(special),
+            mk(map),
+        ],
+    );
+    // glow frame 1, invisible frame's item 6, chest: frame only 1, map: frame 1 + item 6.
+    assert_eq!((stats.drawn, stats.skipped, stats.quads), (4, 1, 15));
+    let grass = assets
+        .textures()
+        .layer(&"minecraft:block/grass".parse_loc());
+    let quads = world_quads(&m);
+    // The glow frame faces up and lies on the floor of its block.
+    let g: Vec<_> = quads
+        .iter()
+        .filter(|(_, v)| u32::from(v[0].layer) == grass)
+        .collect();
+    assert_eq!(g.len(), 1);
+    assert!(close(normal(&g[0].0), Vec3::Y));
+    let (lo, _) = bounds_of(&g[0].0);
+    assert!((lo.y + m.origin.y as f32 - 1.0 / 16.0).abs() < 1e-3, "{lo}");
+}
+
+#[test]
+fn item_rotation_turns_the_item_in_45_degree_steps() {
+    let pack = entity_pack("rot");
+    let block = IVec3::ZERO;
+    let quads_for = |rot: u8| {
+        let f = ItemFrame {
+            item_rotation: rot,
+            invisible: true,
+            ..frame(block, Direction::North, Some("gem"))
+        };
+        let (m, _, _) = mesh_entities_in(
+            &pack,
+            &[],
+            &[entity(DVec3::splat(0.5), EntityKind::ItemFrame(f))],
+        );
+        let q = world_quads(&m);
+        bounds_of(q.iter().flat_map(|(p, _)| p.iter()))
+    };
+    let (lo0, hi0) = quads_for(0);
+    let (lo1, hi1) = quads_for(1);
+    let (lo2, hi2) = quads_for(2);
+    // 45°: the square's diagonal (0.5·√2) spans x and y; 90°: back to a square.
+    assert!(
+        ((hi1 - lo1).x - 0.5 * 2f32.sqrt()).abs() < 0.02,
+        "{}",
+        hi1 - lo1
+    );
+    assert!(close(hi2 - lo2, hi0 - lo0));
+}
+
+#[test]
+fn block_displays_follow_their_transformation() {
+    let pack = entity_pack("bdisplay");
+    let at = DVec3::new(3.0, 1.0, -2.0);
+    // Identity: the block's corner at the entity position, like a placed block.
+    let plain = entity(
+        at,
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("slab"),
+            display: display(Mat4::IDENTITY),
+        }),
+    );
+    let (m, stats, _) = mesh_entities_in(&pack, &[], &[plain]);
+    let (placed, _, _) = mesh(
+        &pack,
+        &[(IVec3::new(3, 1, -2), {
+            let mut s = b("slab");
+            s.properties.insert("type".into(), "bottom".into());
+            s
+        })],
+    );
+    assert_eq!(stats.quads, 6);
+    // The display has the slab's default state (bare name → type=bottom, filled in).
+    let mut a: Vec<_> = world_quads(&m).into_iter().map(|(_, v)| v).collect();
+    let mut p: Vec<_> = world_quads(&placed).into_iter().map(|(_, v)| v).collect();
+    a.sort_by_key(|v| v.map(|v| (v.position, v.uv)));
+    p.sort_by_key(|v| v.map(|v| (v.position, v.uv)));
+    assert_eq!(a, p);
+
+    // Flipped upside down about the block centre: a top slab (y 0.5..1).
+    let flip = Mat4::from_translation(Vec3::splat(0.5))
+        * Mat4::from_rotation_x(std::f32::consts::PI)
+        * Mat4::from_translation(Vec3::splat(-0.5));
+    let flipped = entity(
+        at,
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("slab"),
+            display: display(flip),
+        }),
+    );
+    let (m, _, _) = mesh_entities_in(&pack, &[], &[flipped]);
+    let q = world_quads(&m);
+    let (lo, hi) = bounds_of(q.iter().flat_map(|(p, _)| p.iter()));
+    let o = m.origin.as_vec3();
+    assert!(close(lo + o, Vec3::new(3.0, 1.5, -2.0)) && close(hi + o, Vec3::new(4.0, 2.0, -1.0)));
+    // Normals still point out of the box.
+    let centre = (lo + hi) / 2.0;
+    for (p, _) in &q {
+        let c = (p[0] + p[1] + p[2] + p[3]) / 4.0;
+        assert!(normal(p).dot(c - centre) > 0.0);
+    }
+
+    // A mirroring scale keeps faces outward (the cube spans x 2..3); yaw 90 (facing west)
+    // turns +Z to −X about the entity position (x 2..3, z −2..−1).
+    let mirror = entity(
+        at,
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("stone"),
+            display: display(Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))),
+        }),
+    );
+    let mut turned = entity(
+        at,
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("stone"),
+            display: display(Mat4::IDENTITY),
+        }),
+    );
+    turned.rotation = [90.0, 0.0];
+    for e in [mirror, turned] {
+        let (m, _, _) = mesh_entities_in(&pack, &[], &[e]);
+        let q = world_quads(&m);
+        let (lo, hi) = bounds_of(q.iter().flat_map(|(p, _)| p.iter()));
+        let o = m.origin.as_vec3();
+        assert!(close(lo + o, Vec3::new(2.0, 1.0, -2.0)), "{}", lo + o);
+        assert!(close(hi + o, Vec3::new(3.0, 2.0, -1.0)), "{}", hi + o);
+        let centre = (lo + hi) / 2.0;
+        for (p, _) in &q {
+            let c = (p[0] + p[1] + p[2] + p[3]) / 4.0;
+            assert!(normal(p).dot(c - centre) > 0.0);
+        }
+    }
+}
+
+#[test]
+fn display_light_billboards_sections_and_item_displays() {
+    let pack = entity_pack("misc");
+    let torch = entity(
+        DVec3::new(40.0, 0.0, 0.0),
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("torch"),
+            display: Display {
+                transformation: Mat4::IDENTITY,
+                billboard: Billboard::Center,
+            },
+        }),
+    );
+    let gem = entity(
+        DVec3::new(-3.5, 2.5, 0.5),
+        EntityKind::ItemDisplay(ItemDisplay {
+            item: Some(ItemStack {
+                id: "minecraft:gem".into(),
+                count: 1,
+            }),
+            mode: "none".into(),
+            display: display(Mat4::IDENTITY),
+        }),
+    );
+    let (m, stats, _) = mesh_entities_in(&pack, &[(IVec3::ZERO, b("stone"))], &[torch, gem]);
+    assert_eq!((stats.drawn, stats.billboards), (2, 1));
+    // The torch is outside the selection's sections: a new section, list still sorted.
+    assert!(m.sections.iter().any(|s| s.key == IVec3::new(2, 0, 0)));
+    let keys: Vec<_> = m
+        .sections
+        .iter()
+        .map(|s| (s.key.y, s.key.z, s.key.x))
+        .collect();
+    let mut sorted = keys.clone();
+    sorted.sort();
+    assert_eq!(keys, sorted);
+    assert_eq!(m.stats.sections, m.sections.len());
+    let quads = world_quads(&m);
+    // Torch quads keep their light (element 14, no table entry in this pack).
+    assert!(quads.iter().any(|(_, v)| v[0].emission() == 14));
+    // Item display (`none`): the sprite centred on the entity, turned 180° (front north).
+    let item: Vec<_> = quads
+        .iter()
+        .filter(|(_, v)| v[0].tint() == [0, 255, 0])
+        .collect();
+    assert_eq!(item.len(), 6);
+    let (lo, hi) = bounds_of(item.iter().flat_map(|(p, _)| p.iter()));
+    assert!(close(
+        (lo + hi) / 2.0 + m.origin.as_vec3(),
+        Vec3::new(-3.5, 2.5, 0.5)
+    ));
+    assert!(close(hi - lo, Vec3::new(1.0, 1.0, 1.0 / 16.0)));
+}

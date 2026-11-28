@@ -7,6 +7,7 @@
 //! no index data is stored (see [`quad_indices`]).
 
 mod assets;
+mod entity;
 mod fluid;
 mod light;
 mod tint;
@@ -17,6 +18,7 @@ use glam::{IVec3, Vec3};
 use rayon::prelude::*;
 
 pub use assets::MeshAssets;
+pub use entity::{EntityMeshStats, mesh_entities};
 pub use light::light_level;
 pub use tint::{FOLIAGE, GRASS, WATER, tint_color};
 

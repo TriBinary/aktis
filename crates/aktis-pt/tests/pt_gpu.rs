@@ -12,11 +12,13 @@ use aktis_pt::brdf::{Material, Reflection, fresnel_conductor};
 use aktis_pt::color::{EMISSION_RADIANCE, display, srgb_to_linear};
 use aktis_pt::sky::SkyModel;
 use aktis_pt::{Features, PathTracer, PtView};
-use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_world};
+use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
 use aktis_scene::Scene;
-use aktis_world::{BlockGrid, BlockState, Selection};
+use aktis_world::{
+    Billboard, BlockDisplay, BlockGrid, BlockState, Display, Entity, EntityKind, Selection,
+};
 use glam::{IVec3, Vec3};
 
 fn gpu() -> Option<GpuContext> {
@@ -2113,4 +2115,123 @@ fn preview_fades_to_the_fog_colour() {
     let got = p(&foggy);
     eprintln!("preview fog: {got} (want {want}, T = {t})");
     assert!((got - want).abs().max_element() < 0.01, "{got} vs {want}");
+}
+
+/// An asymmetric block (a step: full-width bottom half, back quarter on top) with a gradient
+/// texture, in two blockstate variants: `facing=north` and `facing=east` (y 90).
+fn step_pack() -> Pack {
+    let pack = Pack::new("step");
+    pack.write(
+        "assets/minecraft/blockstates/step.json",
+        r#"{"variants": {"facing=north": {"model": "block/step"},
+            "facing=east": {"model": "block/step", "y": 90}}}"#,
+    );
+    let faces = r##"{"down": {"texture": "#all"}, "up": {"texture": "#all"},
+        "north": {"texture": "#all"}, "south": {"texture": "#all"},
+        "west": {"texture": "#all"}, "east": {"texture": "#all"}}"##;
+    pack.write(
+        "assets/minecraft/models/block/step.json",
+        &format!(
+            r##"{{"textures": {{"all": "block/gradient"}}, "elements": [
+                {{"from": [0,0,0], "to": [16,8,16], "faces": {faces}}},
+                {{"from": [0,8,8], "to": [16,16,16], "faces": {faces}}}]}}"##
+        ),
+    );
+    pack.png(
+        "gradient",
+        &image::RgbaImage::from_fn(16, 16, |x, y| {
+            image::Rgba([(x * 16) as u8, (y * 16) as u8, 200, 255])
+        }),
+    );
+    pack
+}
+
+#[test]
+fn rotated_block_display_matches_the_placed_block() {
+    let Some(gpu) = gpu() else { return };
+    let pack = step_pack();
+    let base = IVec3::new(-3_000, 70, 5_000);
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.path().to_path_buf()))
+        .unwrap();
+    let state = |facing: &str| {
+        let mut s = BlockState::new("minecraft:step");
+        s.properties.insert("facing".into(), facing.into());
+        s
+    };
+    let selection = Selection::new(base - 16, base + 31);
+
+    // By hand: the east-facing variant placed in the grid.
+    let mut grid = BlockGrid::new(selection);
+    let id = grid.states_mut().intern(state("east")).unwrap();
+    grid.set(base, id);
+    let placed_assets = MeshAssets::build(&stack, grid.states());
+    let placed = mesh_world(&grid, &placed_assets);
+
+    // A block display of the north-facing variant, turned 90° clockwise (seen from above)
+    // about the block centre: the same rotation as the blockstate's y 90.
+    let turn = glam::Mat4::from_translation(Vec3::splat(0.5))
+        * glam::Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2)
+        * glam::Mat4::from_translation(Vec3::splat(-0.5));
+    let display = Entity {
+        id: "minecraft:block_display".into(),
+        pos: base.as_dvec3(),
+        rotation: [0.0, 0.0],
+        kind: EntityKind::BlockDisplay(BlockDisplay {
+            state: state("north"),
+            display: Display {
+                transformation: turn,
+                billboard: Billboard::Fixed,
+            },
+        }),
+    };
+    // Control: the north-facing variant placed unrotated must look different.
+    let mut grid = BlockGrid::new(selection);
+    let id = grid.states_mut().intern(state("north")).unwrap();
+    grid.set(base, id);
+    let north_assets = MeshAssets::build(&stack, grid.states());
+    let north = mesh_world(&grid, &north_assets);
+
+    let empty = BlockGrid::new(selection);
+    let entities = [display];
+    let display_assets = MeshAssets::build_with_entities(&stack, empty.states(), &entities, 128);
+    let mut shown = mesh_world(&empty, &display_assets);
+    let stats = mesh_entities(&entities, &display_assets, &mut shown);
+    assert_eq!(stats.quads, placed.stats.quads);
+
+    // Two views showing the step's sides, top and the gradient's orientation.
+    let mut scene = Scene::default();
+    for (eye, size) in [
+        (Vec3::new(2.2, 1.9, -1.3), (96, 72)),
+        (Vec3::new(-1.1, 1.6, 2.0), (80, 80)),
+    ] {
+        let eye = base.as_vec3() + eye;
+        let dir = (base.as_vec3() + Vec3::splat(0.5) - eye).normalize();
+        scene.camera.position = eye;
+        scene.camera.yaw = (-dir.x).atan2(dir.z).to_degrees();
+        scene.camera.pitch = (-dir.y).asin().to_degrees();
+        let (_, a) = both(&gpu, &placed, &placed_assets, &scene, size);
+        let (_, b) = both(&gpu, &shown, &display_assets, &scene, size);
+        let d = differing(&a, &b, 2);
+        eprintln!(
+            "block display vs placed: {:.3} % of pixels differ",
+            d * 100.0
+        );
+        assert!(d < 0.005, "{:.3} % of pixels differ", d * 100.0);
+        // The block fills a good part of the view (not just sky on both): pixels unlike
+        // the sky in the top-left corner.
+        let sky = pixel(&a, size.0, 0, 0);
+        let sky_img: Vec<u8> = std::iter::repeat_n(sky, a.len() / 4).flatten().collect();
+        let block = differing(&a, &sky_img, 10);
+        eprintln!("block covers {:.1} % of the view", block * 100.0);
+        assert!(block > 0.05, "block covers only {:.1} %", block * 100.0);
+        let (_, c) = both(&gpu, &north, &north_assets, &scene, size);
+        let control = differing(&a, &c, 2);
+        eprintln!(
+            "unrotated block differs in {:.1} % of pixels",
+            control * 100.0
+        );
+        assert!(control > 0.02);
+    }
 }

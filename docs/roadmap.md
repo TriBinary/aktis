@@ -352,10 +352,16 @@ their own ADR (their geometry is in game code, rule 5).
       / `ItemTransform::matrix`, `ModelBaker::bake_item` with extruded sprites (1/16 thick,
       merged side runs, layers offset). Unit tests on handmade JSON and PNGs; 26.3 jar: all
       1 658 items bake (37 212 quads, 33 ms), 62 special renderers draw nothing.
-- [ ] 12. **Data-driven entities** (render): paintings (variants from the jar's data
+- [x] 12. **Data-driven entities** (render): paintings (variants from the jar's data
       registry), item frames and glow item frames with their item, block and item displays
       (transforms), meshed into `WorldMesh`. *Verify:* mesh tests; GPU test: a rotated block
-      display matches the same block placed by hand.
+      display matches the same block placed by hand. *Done:* `mesh_entities` /
+      `MeshAssets::build_with_entities` / `EntityMeshStats`, `aktis_assets::PaintingVariant`;
+      the loader reads entities with the blocks (kept for Apply). Glow frames not emissive,
+      billboards drawn fixed, maps as the map item, block displays emit like blocks
+      (maintainer, 2026-11-28). 6 mesh tests; GPU (Metal): a block display turned 90°
+      matches the placed `y: 90` block pixel for pixel. Test save: 2 paintings, 42 quads;
+      checked by eye with added frames and displays.
 - [ ] 13. **Close M4**: real-world numbers (ms/spp with lights, fog, water; denoise time;
       memory), new smoke-test rows, docs pass. *Verify:* numbers in docs; smoke test on macOS
       (Windows if possible).

@@ -1,11 +1,12 @@
 //! Opt-in test: mesh the area around spawn of a real save with a real client jar.
 //! Needs `AKTIS_TEST_CLIENT_JAR` and `AKTIS_TEST_WORLD`; skips otherwise.
-//! `AKTIS_TEST_RADIUS` sets the chunk radius (default 4).
+//! `AKTIS_TEST_RADIUS` sets the chunk radius (default 4). Drawable entities (paintings,
+//! item frames, displays) in the selection are meshed too.
 
 use std::time::Instant;
 
 use aktis_assets::{AssetSource, AssetStack};
-use aktis_render::mesh::{MeshAssets, mesh_world};
+use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
 use aktis_world::{Dimension, Selection, World};
 
 #[test]
@@ -26,17 +27,26 @@ fn meshes_real_world() {
     let world = World::open(&save).unwrap();
     let sel = Selection::around(world.info().spawn.unwrap_or_default(), radius, -64, 319);
     let (grid, stats) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
+    let (entities, entity_stats) = world.load_entities(Dimension::Overworld, &sel).unwrap();
     let t_load = t.elapsed();
 
     let t = Instant::now();
     let mut stack = AssetStack::new();
     stack.push(AssetSource::ClientJar(jar.into())).unwrap();
-    let assets = MeshAssets::build(&stack, grid.states());
+    let assets = MeshAssets::build_with_entities(
+        &stack,
+        grid.states(),
+        &entities,
+        aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
+    );
     let t_assets = t.elapsed();
 
     let t = Instant::now();
-    let mesh = mesh_world(&grid, &assets);
+    let mut mesh = mesh_world(&grid, &assets);
+    let entity_mesh = mesh_entities(&entities, &assets, &mut mesh);
     let t_mesh = t.elapsed();
+    eprintln!("entities: {entity_stats:?} | meshed: {entity_mesh:?}");
+    assert_eq!(entity_mesh.drawn + entity_mesh.skipped, entities.len());
 
     let (mut o, mut c, mut tr, mut verts) = (0, 0, 0, 0);
     for s in &mesh.sections {

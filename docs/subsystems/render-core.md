@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including simple water and lava), the rasterized
+trait (with `output()`, `reset()`, `progress()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
 preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`).
 
 ## Design
@@ -66,10 +66,12 @@ preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`
 MeshAssets::build(stack, grid.states())   blockstates → baked models (every weighted choice),
                                           texture array, per-state face coverage and tint
 mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → SectionMesh
+mesh_entities(&entities, &assets, &mut m) entity quads added to the sections (M4)
 ```
 
 `MeshAssets::build_capped(stack, states, max_texture_size)` limits the texture layer size
-(ADR 0009); `build` uses the default 128 px.
+(ADR 0009); `build` uses the default 128 px. `build_with_entities(stack, states, entities,
+max_texture_size)` also loads what the entities need (see "Entities" below).
 
 - **Output:** `WorldMesh { origin, sections: Vec<SectionMesh>, stats }`. Each `SectionMesh`
   has `opaque`, `cutout` and `translucent` `MeshData` (four vertices per quad, CCW; no index
@@ -137,10 +139,48 @@ mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → Sec
 | 4 | 81 | 18 ms | 16 ms | 20 ms | 346 k / 103 k / 14 k | 28 MiB |
 | 8 | 289 | 27 ms | 11 ms | 59 ms | 1.02 M / 297 k / 65 k | 84 MiB |
 
-(Quads are opaque / cutout / translucent, including fluids.) At radius 8, 79 % of the quads
+(Quads are opaque / cutout / translucent, including fluids.) Entities at radius 4: 2
+paintings, 42 quads (Test save; Test2 has none of the drawn types). At radius 8, 79 % of the quads
 are below y = 64 (cave walls): 535 k below 0, 557 k in 0..64, 288 k above 64. Earlier
 measurements were higher because bare default states (deepslate among them) were invisible
 and exposed the faces around them.
+
+### Entities (`mesh/entity.rs`, M4)
+
+`mesh_entities(&entities, &assets, &mut mesh) → EntityMeshStats` meshes the entities read by
+`World::load_entities` into the same `WorldMesh`, so both engines draw them with no other
+change. `assets` must come from `MeshAssets::build_with_entities` with the same entities:
+it loads painting variants (`aktis_assets::PaintingVariant`), the item frame block states
+(`item_frame[map=…]`, `glow_item_frame[map=…]`), item definitions per (item, display
+context) and block display states (same per-state data as grid blocks), and adds their
+textures to the one texture array.
+
+| Entity | Geometry and placement |
+|---|---|
+| Painting | A box `width × height × 1/16` centred on the entity position, turned to `facing`. Front: the variant's texture; back: `painting/back` once per block; edges: a one-texel strip of the back texture per block |
+| Item frame | The frame block model at `block_pos`, turned to `facing` (blockstate-style: model faces north; east y 90, south y 180, west y 270, up x 270, down x 90); `map=true` model for `filled_map`; none when `invisible`. Glow frames use their own model and are **not** emissive (maintainer, 2026-11-28) |
+| Framed item | Its `fixed` models, then scale ½, then `item_rotation` × 45° about the frame's axis (clockwise seen from the front), centred 7/16 block from the block centre towards the wall; then the frame's rotation. Maps show the `filled_map` sprite (map contents aren't read) |
+| Block display | Position · Ry(−yaw) · Rx(pitch) · `transformation` · the block model (0..1, corner at the position). Tint and the block light table as for blocks (glowing displays are lights) |
+| Item display | Position · Ry(−yaw) · Rx(pitch) · `transformation` · Ry(180°) · the item's display transform for its mode (`none` = identity) · model, centred on the position |
+
+- **Quads** are transformed corner by corner; a mirroring transform (negative determinant)
+  swaps corners 1 and 3 so fronts stay counter-clockwise. Normals, shading direction and
+  pass come from the result; no face culling for entities. Quads without area are dropped.
+- **Sections:** each quad goes to the section holding its centre (created if missing, the
+  list stays sorted; `stats.sections` and `stats.quads` include them). Vertices keep the
+  fixed-point format, so an entity quad may reach at most 16 blocks outside its section
+  (bigger quads are clamped).
+- **Billboards** (`vertical`, `horizontal`, `center`) are drawn with their fixed rotation and
+  counted (`EntityMeshStats::billboards`); the mesh is built without a camera.
+- **Skipped** (counted, logged): unknown painting variants, items without a definition or
+  with only special renderers (`ItemSelection::unsupported`), blocks without models, empty
+  invisible frames.
+- Checked: mesh tests for every entity type (positions, orientation, UVs, tints, light,
+  mirroring, new sections) and a GPU test where a block display turned 90° renders pixel for
+  pixel like the same block placed with blockstate `y: 90`. By eye on the 26.3 test save:
+  both paintings the right way round, plus added frames (sword turned 45°, leather helmet in
+  its default dye, map, block item, glow frame), an item display and a 2× lantern display
+  lighting the sand in the path view.
 
 ### Preview engine (`preview`)
 
@@ -163,6 +203,15 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 15 ms, ~2.9 ms per 1280×720 frame (M5 Max, Metal, release).
 
 ## Open questions
+
+- Entity placement details not compared with the game yet: the framed item's depth (7/16)
+  and rotation direction, the item display's extra 180° turn, and the display rotation
+  `Ry(−yaw) · Rx(pitch)`. (Default: check against in-game screenshots in task 13.)
+- Billboarded displays face a fixed direction; facing the render camera would need meshing
+  per camera. (Default: fixed.)
+- Maps in frames show the map item, not the map picture (`data/map_N.dat`). Text displays,
+  item frame/display item components and painting variants from the save's datapacks aren't
+  read. (Default: later, when needed.)
 
 - Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
   cave walls. The selection's min Y (project panel, default −64) cuts them when needed; hiding

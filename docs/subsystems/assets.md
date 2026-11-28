@@ -12,7 +12,8 @@ installation and resource packs.
 top of stack first, `AssetStack::open` for a jar plus packs with pack-format checks),
 blockstate parsing/model selection (`BlockStateDef`) and block model resolution + baking
 (`ModelBaker`), item definitions and item models (`ItemDefinition`,
-`ModelBaker::bake_item`: display transforms, extruded `builtin/generated` sprites), the block
+`ModelBaker::bake_item`: display transforms, extruded `builtin/generated` sprites), painting
+variants (`PaintingVariant`), the block
 texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its layers. Pack
 overlays, biome tints, special blocks and special item renderers are `Planned`.
 
@@ -27,6 +28,7 @@ overlays, biome tints, special blocks and special item renderers are `Planned`.
 | Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
 | Blockstates | Working | See "Blockstates" below. |
 | Block models | Working | See "Block models" below. |
+| Painting variants | Working | `PaintingVariant::load(stack, id)` reads `data/<ns>/painting_variant/<id>.json` (in the client jar): `width`, `height` (1–16 blocks), `asset_id` → texture `<ns>:painting/<path>`; `back_texture()` = `minecraft:painting/back`. Datapack variants in the save aren't read. |
 | Item models | Working | Definitions, tints, display transforms, extruded sprites. See "Item models" below. Special renderers `Planned`. |
 | Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
 | LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |

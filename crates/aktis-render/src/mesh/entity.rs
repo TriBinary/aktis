@@ -1,0 +1,558 @@
+//! Meshing the data-driven entities (M4 task 12): paintings, item frames with their item,
+//! block displays and item displays. Their quads go into the section meshes like block
+//! quads, at arbitrary positions and orientations.
+//!
+//! Conventions and the transforms used are listed in `docs/subsystems/render-core.md` →
+//! "Entities". Placement details that weren't checked against the game are marked there.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+
+use aktis_assets::{
+    AlphaKind, BakedItemModel, BakedModel, Direction, DisplayContext, ItemDefinition, ItemTint,
+    PaintingVariant, ResourceLocation, referenced_textures,
+};
+use aktis_world::{Billboard, BlockState, Display, Entity, EntityKind};
+use glam::{IVec3, Mat3, Mat4, Vec2, Vec3};
+
+use super::assets::{Entry, EntryBuilder};
+use super::tint::GRASS;
+use super::{MeshAssets, MeshData, SectionMesh, Vertex, WorldMesh};
+
+/// Where the framed item's centre sits, from the frame block's centre towards the wall
+/// (blocks): 1/16 in front of the wall.
+const FRAME_ITEM_DEPTH: f32 = 7.0 / 16.0;
+/// Scale of the framed item on top of its `fixed` display transform.
+const FRAME_ITEM_SCALE: f32 = 0.5;
+/// Painting thickness (blocks).
+const PAINTING_DEPTH: f32 = 1.0 / 16.0;
+
+/// The models of one item in one display context, with each model's resolved tints.
+#[derive(Debug, Clone, Default)]
+struct ItemGeometry {
+    parts: Vec<(Arc<BakedItemModel>, Vec<[u8; 3]>)>,
+}
+
+/// Everything entities need from the assets, loaded with [`MeshAssets`].
+#[derive(Debug, Default)]
+pub(crate) struct EntityAssets {
+    /// By variant id; `None` = couldn't be loaded (logged once).
+    paintings: HashMap<String, Option<PaintingVariant>>,
+    painting_back: Option<ResourceLocation>,
+    /// Item frame states (`item_frame[map=…]`) and block display states.
+    blocks: HashMap<BlockState, Entry>,
+    /// By item id and context; `None` = no definition (logged once).
+    items: HashMap<(String, DisplayContext), Option<ItemGeometry>>,
+}
+
+impl EntityAssets {
+    /// Loads what `entities` refer to.
+    pub(crate) fn load(builder: &mut EntryBuilder<'_>, entities: &[Entity]) -> Self {
+        let mut a = Self::default();
+        for e in entities {
+            match &e.kind {
+                EntityKind::Painting(p) => {
+                    let Some(id) = &p.variant else { continue };
+                    if !a.paintings.contains_key(id) {
+                        let v = load_painting(builder, id);
+                        a.paintings.insert(id.clone(), v);
+                    }
+                    a.painting_back = Some(PaintingVariant::back_texture());
+                }
+                EntityKind::ItemFrame(f) => {
+                    let map = f.item.as_ref().is_some_and(|i| is_map(&i.id));
+                    if !f.invisible {
+                        let state = frame_state(f.glow, map);
+                        a.blocks
+                            .entry(state)
+                            .or_insert_with_key(|s| builder.entry(s));
+                    }
+                    if let Some(item) = &f.item {
+                        a.load_item(builder, &item.id, DisplayContext::Fixed);
+                    }
+                }
+                EntityKind::BlockDisplay(b) => {
+                    a.blocks
+                        .entry(b.state.clone())
+                        .or_insert_with_key(|s| builder.entry(s));
+                }
+                EntityKind::ItemDisplay(d) => {
+                    if let Some(item) = &d.item {
+                        a.load_item(builder, &item.id, display_context(&d.mode));
+                    }
+                }
+            }
+        }
+        a
+    }
+
+    fn load_item(&mut self, builder: &mut EntryBuilder<'_>, id: &str, ctx: DisplayContext) {
+        let key = (id.to_owned(), ctx);
+        if self.items.contains_key(&key) {
+            return;
+        }
+        let geometry = ResourceLocation::parse(id)
+            .map_err(|e| e.to_string())
+            .and_then(|loc| ItemDefinition::load(builder.stack, &loc).map_err(|e| e.to_string()))
+            .map_err(|e| log::warn!("item {id}: {e}; it will be invisible"))
+            .ok()
+            .map(|def| {
+                let sel = def.select(ctx);
+                if !sel.unsupported.is_empty() {
+                    log::info!(
+                        "item {id}: special renderers not drawn: {:?}",
+                        sel.unsupported
+                    );
+                }
+                let parts = sel
+                    .models
+                    .iter()
+                    .filter_map(|m| match builder.baker.bake_item(&m.model) {
+                        Ok(baked) => Some((baked, m.tints.iter().map(tint_rgb).collect())),
+                        Err(e) => {
+                            log::warn!("item {id}: model {}: {e}", m.model);
+                            None
+                        }
+                    })
+                    .collect();
+                ItemGeometry { parts }
+            });
+        self.items.insert(key, geometry);
+    }
+
+    /// Every texture the loaded entity geometry uses.
+    pub(crate) fn textures(&self) -> BTreeSet<ResourceLocation> {
+        let mut set = referenced_textures(
+            self.blocks
+                .values()
+                .flat_map(|e| e.parts.iter().flat_map(|p| p.baked.iter().map(|m| &**m)))
+                .chain(
+                    self.items
+                        .values()
+                        .flatten()
+                        .flat_map(|g| g.parts.iter().map(|(m, _)| &m.model)),
+                ),
+        );
+        set.extend(self.paintings.values().flatten().map(|v| v.texture.clone()));
+        set.extend(self.painting_back.clone());
+        set
+    }
+}
+
+fn load_painting(builder: &EntryBuilder<'_>, id: &str) -> Option<PaintingVariant> {
+    ResourceLocation::parse(id)
+        .map_err(|e| e.to_string())
+        .and_then(|loc| PaintingVariant::load(builder.stack, &loc).map_err(|e| e.to_string()))
+        .map_err(|e| log::warn!("painting variant {id}: {e}; such paintings will be invisible"))
+        .ok()
+}
+
+fn is_map(item: &str) -> bool {
+    matches!(item, "minecraft:filled_map" | "filled_map")
+}
+
+fn frame_state(glow: bool, map: bool) -> BlockState {
+    BlockState {
+        name: if glow {
+            "minecraft:glow_item_frame"
+        } else {
+            "minecraft:item_frame"
+        }
+        .into(),
+        properties: BTreeMap::from([("map".into(), map.to_string())]),
+    }
+}
+
+fn display_context(mode: &str) -> DisplayContext {
+    DisplayContext::parse(mode).unwrap_or(DisplayContext::None)
+}
+
+fn tint_rgb(t: &Option<ItemTint>) -> [u8; 3] {
+    match t {
+        Some(ItemTint::Fixed(c)) => *c,
+        Some(ItemTint::Grass) => GRASS,
+        None => [255; 3],
+    }
+}
+
+/// What [`mesh_entities`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntityMeshStats {
+    /// Entities that produced geometry.
+    pub drawn: usize,
+    /// Entities with nothing to draw (unknown painting variant or block, item without
+    /// models or with only special renderers, empty invisible frame).
+    pub skipped: usize,
+    /// Displays with a billboard mode, drawn with their fixed rotation.
+    pub billboards: usize,
+    /// Quads added.
+    pub quads: usize,
+}
+
+/// Adds the quads of `entities` to `mesh` (new sections are created where needed; the
+/// section list stays sorted). `assets` must have been built with these entities
+/// ([`MeshAssets::build_with_entities`]); entities it has no data for are skipped.
+pub fn mesh_entities(
+    entities: &[Entity],
+    assets: &MeshAssets,
+    mesh: &mut WorldMesh,
+) -> EntityMeshStats {
+    let mut sink = Sink {
+        assets,
+        origin: mesh.origin,
+        out: HashMap::new(),
+        quads: 0,
+    };
+    let mut stats = EntityMeshStats::default();
+    let ea = &assets.entities;
+    for e in entities {
+        let before = sink.quads;
+        let base = (e.pos - mesh.origin.as_dvec3()).as_vec3();
+        match &e.kind {
+            EntityKind::Painting(p) => {
+                let variant = p
+                    .variant
+                    .as_ref()
+                    .and_then(|id| ea.paintings.get(id))
+                    .and_then(|v| v.as_ref());
+                if let (Some(v), Some(back)) = (variant, &ea.painting_back) {
+                    let m =
+                        Mat4::from_translation(base) * Mat4::from_mat3(facing_rotation(p.facing));
+                    sink.painting(m, v, back);
+                }
+            }
+            EntityKind::ItemFrame(f) => {
+                let block = Mat4::from_translation((f.block_pos - mesh.origin).as_vec3() + 0.5)
+                    * Mat4::from_mat3(facing_rotation(f.facing))
+                    * Mat4::from_translation(Vec3::splat(-0.5));
+                let map = f.item.as_ref().is_some_and(|i| is_map(&i.id));
+                if !f.invisible
+                    && let Some(entry) = ea.blocks.get(&frame_state(f.glow, map))
+                {
+                    sink.block(block, entry, f.block_pos);
+                }
+                if let Some(g) = f
+                    .item
+                    .as_ref()
+                    .and_then(|i| item(ea, &i.id, DisplayContext::Fixed))
+                {
+                    let local = Mat4::from_translation(Vec3::new(0.5, 0.5, 0.5 + FRAME_ITEM_DEPTH))
+                        * Mat4::from_rotation_z(
+                            f32::from(f.item_rotation % 8) * 45f32.to_radians(),
+                        )
+                        * Mat4::from_scale(Vec3::splat(FRAME_ITEM_SCALE));
+                    sink.item(block * local, g, DisplayContext::Fixed);
+                }
+            }
+            EntityKind::BlockDisplay(b) => {
+                if let Some(entry) = ea.blocks.get(&b.state) {
+                    let m = display_matrix(base, e.rotation, &b.display, &mut stats);
+                    sink.block(m, entry, e.pos.floor().as_ivec3());
+                }
+            }
+            EntityKind::ItemDisplay(d) => {
+                let ctx = display_context(&d.mode);
+                if let Some(g) = d.item.as_ref().and_then(|i| item(ea, &i.id, ctx)) {
+                    let m = display_matrix(base, e.rotation, &d.display, &mut stats)
+                        * Mat4::from_rotation_y(std::f32::consts::PI);
+                    sink.item(m, g, ctx);
+                }
+            }
+        }
+        if sink.quads > before {
+            stats.drawn += 1;
+        } else {
+            stats.skipped += 1;
+        }
+    }
+    stats.quads = sink.quads;
+    sink.merge_into(mesh);
+    if !entities.is_empty() {
+        log::info!(
+            "meshed {} entities ({} skipped, {} billboards drawn fixed): {} quads",
+            stats.drawn,
+            stats.skipped,
+            stats.billboards,
+            stats.quads
+        );
+    }
+    stats
+}
+
+fn item<'a>(ea: &'a EntityAssets, id: &str, ctx: DisplayContext) -> Option<&'a ItemGeometry> {
+    ea.items.get(&(id.to_owned(), ctx))?.as_ref()
+}
+
+/// Blockstate-style rotation that turns the north-facing model to `facing` (clockwise looking
+/// down the positive axis: east = y 90, south = y 180, west = y 270; up = x 270, down = x 90).
+fn facing_rotation(facing: Direction) -> Mat3 {
+    let (x, y): (f32, f32) = match facing {
+        Direction::North => (0.0, 0.0),
+        Direction::East => (0.0, 90.0),
+        Direction::South => (0.0, 180.0),
+        Direction::West => (0.0, 270.0),
+        Direction::Up => (270.0, 0.0),
+        Direction::Down => (90.0, 0.0),
+    };
+    Mat3::from_rotation_y(-y.to_radians()) * Mat3::from_rotation_x(-x.to_radians())
+}
+
+/// Entity position · entity rotation (yaw about −Y, then pitch about X) · `transformation`.
+fn display_matrix(
+    base: Vec3,
+    [yaw, pitch]: [f32; 2],
+    display: &Display,
+    stats: &mut EntityMeshStats,
+) -> Mat4 {
+    if display.billboard != Billboard::Fixed {
+        stats.billboards += 1;
+    }
+    Mat4::from_translation(base)
+        * Mat4::from_rotation_y(-yaw.to_radians())
+        * Mat4::from_rotation_x(pitch.to_radians())
+        * display.transformation
+}
+
+/// Collects entity quads per section.
+struct Sink<'a> {
+    assets: &'a MeshAssets,
+    origin: IVec3,
+    out: HashMap<IVec3, SectionMesh>,
+    quads: usize,
+}
+
+impl Sink<'_> {
+    /// One quad; `p` relative to the mesh origin, counter-clockwise seen from the front.
+    #[allow(clippy::too_many_arguments)]
+    fn quad(
+        &mut self,
+        p: [Vec3; 4],
+        uv: [Vec2; 4],
+        layer: u32,
+        alpha: AlphaKind,
+        tint: [u8; 3],
+        shaded: bool,
+        emission: u8,
+    ) {
+        let n = (p[1] - p[0]).cross(p[2] - p[0]);
+        if n.length_squared() < 1e-12 || !p.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let direction = Direction::nearest(n);
+        let centre = (p[0] + p[1] + p[2] + p[3]) / 4.0;
+        let key = (centre + self.origin.as_vec3())
+            .floor()
+            .as_ivec3()
+            .div_euclid(IVec3::splat(16));
+        let section = self.out.entry(key).or_insert_with(|| SectionMesh {
+            key,
+            ..SectionMesh::default()
+        });
+        let offset = (key * 16 - self.origin).as_vec3();
+        let target: &mut MeshData = match alpha {
+            AlphaKind::Opaque => &mut section.opaque,
+            AlphaKind::Cutout => &mut section.cutout,
+            AlphaKind::Translucent => &mut section.translucent,
+        };
+        let layer = u16::try_from(layer).unwrap_or(u16::MAX);
+        target.push_quad(std::array::from_fn(|i| {
+            Vertex::new(
+                p[i] - offset,
+                uv[i],
+                layer,
+                tint,
+                direction,
+                shaded,
+                emission,
+            )
+        }));
+        self.quads += 1;
+    }
+
+    /// Every quad of `model` transformed by `m`.
+    fn model(
+        &mut self,
+        model: &BakedModel,
+        m: Mat4,
+        tint: impl Fn(Option<i32>) -> [u8; 3],
+        light: u8,
+    ) {
+        let flip = m.determinant() < 0.0;
+        for q in &model.quads {
+            let mut p = q.positions.map(|v| m.transform_point3(v));
+            let mut uv = q.uvs;
+            if flip {
+                // A mirroring transform reverses the winding; restore counter-clockwise.
+                p.swap(1, 3);
+                uv.swap(1, 3);
+            }
+            let (layer, alpha) = self.assets.pass(q);
+            self.quad(
+                p,
+                uv,
+                layer,
+                alpha,
+                tint(q.tint_index),
+                q.shade.is_some(),
+                q.light_emission.max(light),
+            );
+        }
+    }
+
+    /// A block state's models (as at `pos` for weighted choices), with its tint and light.
+    fn block(&mut self, m: Mat4, entry: &Entry, pos: IVec3) {
+        for part in &entry.parts {
+            let tint = entry.tint;
+            self.model(
+                part.pick(pos.to_array()),
+                m,
+                |i| if i.is_some() { tint } else { [255; 3] },
+                entry.light,
+            );
+        }
+    }
+
+    /// An item's models with the display transform of `ctx`, then `m`.
+    fn item(&mut self, m: Mat4, g: &ItemGeometry, ctx: DisplayContext) {
+        for (model, tints) in &g.parts {
+            let mm = m * model.display.get(ctx).matrix();
+            self.model(
+                &model.model,
+                mm,
+                |i| {
+                    i.and_then(|i| usize::try_from(i).ok())
+                        .and_then(|i| tints.get(i).copied())
+                        .unwrap_or([255; 3])
+                },
+                0,
+            );
+        }
+    }
+
+    /// A painting box centred at the origin of `m`, facing north (−Z) before `m`: the front
+    /// shows the variant's texture, the back and edges `back` (one tile per block).
+    fn painting(&mut self, m: Mat4, v: &PaintingVariant, back: &ResourceLocation) {
+        let textures = self.assets.textures();
+        let front = textures.layer(&v.texture);
+        let back_layer = textures.layer(back);
+        let (fa, ba) = (textures.alpha(front), textures.alpha(back_layer));
+        let (w, h) = (v.width as f32, v.height as f32);
+        let (hw, hh, d) = (w / 2.0, h / 2.0, PAINTING_DEPTH / 2.0);
+        let full = uv_rect(0.0, 0.0, 1.0, 1.0);
+        let mut rects: Vec<(Vec3, Vec3, Vec3, [Vec2; 4], u32, AlphaKind)> = Vec::new();
+        // Front: seen from the north the viewer's right is −X.
+        rects.push((
+            Vec3::new(0.0, 0.0, -d),
+            Vec3::new(-hw, 0.0, 0.0),
+            Vec3::new(0.0, hh, 0.0),
+            full,
+            front,
+            fa,
+        ));
+        for i in 0..v.width {
+            let x = -hw + i as f32 + 0.5;
+            for j in 0..v.height {
+                let y = -hh + j as f32 + 0.5;
+                rects.push((
+                    Vec3::new(x, y, d),
+                    Vec3::new(0.5, 0.0, 0.0),
+                    Vec3::new(0.0, 0.5, 0.0),
+                    full,
+                    back_layer,
+                    ba,
+                ));
+            }
+            // Top and bottom edges: a one-texel strip of the back texture per block.
+            let strip = uv_rect(0.0, 0.0, 1.0, PAINTING_DEPTH);
+            rects.push((
+                Vec3::new(x, hh, 0.0),
+                Vec3::new(0.5, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, -d),
+                strip,
+                back_layer,
+                ba,
+            ));
+            rects.push((
+                Vec3::new(x, -hh, 0.0),
+                Vec3::new(0.5, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, d),
+                strip,
+                back_layer,
+                ba,
+            ));
+        }
+        let strip = uv_rect(0.0, 0.0, PAINTING_DEPTH, 1.0);
+        for j in 0..v.height {
+            let y = -hh + j as f32 + 0.5;
+            rects.push((
+                Vec3::new(-hw, y, 0.0),
+                Vec3::new(0.0, 0.0, d),
+                Vec3::new(0.0, 0.5, 0.0),
+                strip,
+                back_layer,
+                ba,
+            ));
+            rects.push((
+                Vec3::new(hw, y, 0.0),
+                Vec3::new(0.0, 0.0, -d),
+                Vec3::new(0.0, 0.5, 0.0),
+                strip,
+                back_layer,
+                ba,
+            ));
+        }
+        for (c, right, up, uv, layer, alpha) in rects {
+            let corners = [
+                c - right + up,
+                c - right - up,
+                c + right - up,
+                c + right + up,
+            ];
+            self.quad(
+                corners.map(|p| m.transform_point3(p)),
+                uv,
+                layer,
+                alpha,
+                [255; 3],
+                true,
+                0,
+            );
+        }
+    }
+
+    /// Adds the collected quads to `mesh`, keeping its sections sorted.
+    fn merge_into(self, mesh: &mut WorldMesh) {
+        let mut index: HashMap<IVec3, usize> = mesh
+            .sections
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.key, i))
+            .collect();
+        for (key, add) in self.out {
+            let i = *index.entry(key).or_insert_with(|| {
+                mesh.sections.push(SectionMesh {
+                    key,
+                    ..SectionMesh::default()
+                });
+                mesh.stats.sections += 1;
+                mesh.sections.len() - 1
+            });
+            let s = &mut mesh.sections[i];
+            s.opaque.vertices.extend(add.opaque.vertices);
+            s.cutout.vertices.extend(add.cutout.vertices);
+            s.translucent.vertices.extend(add.translucent.vertices);
+        }
+        mesh.sections.sort_by_key(|s| (s.key.y, s.key.z, s.key.x));
+        mesh.stats.quads += self.quads;
+    }
+}
+
+/// UV corners top-left, bottom-left, bottom-right, top-right of a rectangle.
+fn uv_rect(u0: f32, v0: f32, u1: f32, v1: f32) -> [Vec2; 4] {
+    [
+        Vec2::new(u0, v0),
+        Vec2::new(u0, v1),
+        Vec2::new(u1, v1),
+        Vec2::new(u1, v0),
+    ]
+}
