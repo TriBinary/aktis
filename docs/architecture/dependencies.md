@@ -36,7 +36,7 @@ used.
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `oidn` | 2 | pt | Planned | Intel Open Image Denoise. Needs the OIDN runtime library at build/run time. Packaging decided for M4: optional feature `denoise` on `aktis-pt`, linked dynamically, library bundled in releases; set up in M4 task 2 (ADR 0011, to be written then). |
+| `oidn` | 2.5 | pt (feature `denoise`) | Used | Intel Open Image Denoise binding (MIT); default features (finds the library through `OIDN_DIR` or pkg-config; brings `pkg-config`, `bitflags`, `num_enum`). Links the native OIDN library dynamically (Apache-2.0, with oneTBB, Apache-2.0): 2.5.1 from `scripts/fetch-oidn.sh`, shipped next to `aktis` in releases with its licence files. Keep the crate version on the OIDN version the script pins. ADR 0011. |
 
 ## Utilities
 

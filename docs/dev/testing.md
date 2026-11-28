@@ -30,6 +30,13 @@ timing tests with `--release`, e.g.
 
 These never run in CI.
 
+## Denoiser (feature `denoise`)
+
+`aktis_pt::denoise`'s unit test checks that `probe()` matches the build: `NotBuilt` without
+the feature, a working CPU device with it (fails if the OIDN libraries can't be loaded). Run
+the whole suite with the feature as in `docs/dev/getting-started.md` → "Denoiser"; CI's
+`denoise` job does that on macOS and Windows.
+
 ## GPU tests
 
 Current GPU tests: `aktis-render/tests/preview_gpu.rs` (renders a red cube, checks the face

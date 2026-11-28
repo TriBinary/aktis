@@ -49,6 +49,7 @@
 | **Brick** | 8×8×8 cells of the quad grid with an occupancy mask; empty bricks are skipped in one step. |
 | **DDA** | Grid walk that visits, in order, every cell a ray passes through (Amanatides–Woo). |
 | **Albedo view** | The path tracer's debug view: the preview's colours (texture × tint × face lighting), traced one ray per pixel, to check geometry against the preview. |
+| **OIDN** | Intel Open Image Denoise: a trained denoising filter (native library) for path-traced images; the `denoise` feature links it (ADR 0011). |
 | **AOV / denoiser features** | Arbitrary output variables: per-pixel images other than the colour. The path tracer accumulates first-hit albedo and normal, which guide the denoiser (OIDN) to keep edges and textures. |
 | **Next event estimation (NEE)** | Sampling a light directly (a shadow ray to the sun) at every hit instead of waiting for a random bounce to find it. |
 | **Russian roulette** | Ending low-contribution paths at random and boosting the survivors, so results stay unbiased while paths stay short. |

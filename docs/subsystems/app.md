@@ -137,6 +137,12 @@ the device gets **`adapter.limits()`**: the block texture array can need more th
 default 256 layers (up to ~1 250 for every 26.3 texture; Metal and DX12 allow 2 048). The app
 shares eframe's device and queue with the engines through `GpuContext`.
 
+### Start-up
+
+With the `denoise` feature, `main` probes Open Image Denoise on a worker thread
+(`aktis_pt::denoise::probe`) and logs `denoiser: Open Image Denoise 2.5.1 (CPU)` or a warning
+with the reason. Builds without the feature skip it.
+
 ### Viewport
 
 - Each frame, the viewport size in physical pixels (`rect × pixels_per_point`, clamped to

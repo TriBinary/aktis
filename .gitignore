@@ -9,3 +9,6 @@
 /test-worlds/
 /renders/
 *.mca
+
+# OIDN downloads (scripts/fetch-oidn.sh)
+/.oidn/

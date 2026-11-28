@@ -7,6 +7,7 @@
 pub mod accel;
 pub mod brdf;
 pub mod color;
+pub mod denoise;
 mod engine;
 pub mod shading;
 pub mod sky;

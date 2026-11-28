@@ -9,6 +9,7 @@
 | Windows | 10/11 | Visual Studio Build Tools (C++ workload) |
 | Minecraft Java Edition | any recent | Needed at runtime for vanilla assets |
 | CMake + Python 3 | — | Only once `shaderc` is enabled (M5) |
+| Intel Open Image Denoise | 2.5.1 | Optional: only for the `denoise` feature (see "Denoiser" below); `curl` and `tar`/`unzip` to fetch it |
 
 IDE: RustRover (JetBrains) or any editor with rust-analyzer.
 
@@ -39,3 +40,30 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
+
+## Denoiser (optional, feature `denoise`)
+
+The path tracer's denoiser uses Intel Open Image Denoise, a native library (ADR 0011). A
+plain `cargo build` leaves it out. To build with it, fetch the pinned official package
+(macOS arm64/x86_64, Windows x64; ~50 MB, checked against its SHA-256, into the git-ignored
+`.oidn/`) and point `OIDN_DIR` at it:
+
+```sh
+export OIDN_DIR="$PWD/$(scripts/fetch-oidn.sh)"
+cargo run --release --features denoise
+cargo test --workspace --features aktis-pt/denoise,aktis-app/denoise
+```
+
+On Windows, run the script from Git Bash, then in PowerShell:
+
+```powershell
+$env:OIDN_DIR = "$PWD\.oidn\oidn-2.5.1.x64.windows"
+$env:PATH = "$env:OIDN_DIR\bin;$env:PATH"   # the DLLs must be on PATH for cargo run/test
+cargo run --release --features denoise
+```
+
+On macOS the build adds an rpath to `$OIDN_DIR/lib`, so nothing else is needed. A system
+OIDN found by pkg-config (e.g. Homebrew `open-image-denoise`, Linux packages) works without
+`OIDN_DIR`. With `RUST_LOG=info` the app logs `denoiser: Open Image Denoise 2.5.1 (CPU)` at
+start-up when the library loads.
+

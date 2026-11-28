@@ -266,9 +266,18 @@ their own ADR (their geometry is in game code, rule 5).
       conductor F0, blue glass roof matches the pass-through probabilities (0.876 vs 0.877),
       AOV views identical to the path view's features. Benchmark (5 bounces, overview):
       7.87 ms/spp (7.65 in M3).
-- [ ] 2. **OIDN packaging** (build, ci, deps): feature `denoise`, `OIDN_DIR`, CI and release
+- [x] 2. **OIDN packaging** (build, ci, deps): feature `denoise`, `OIDN_DIR`, CI and release
       bundling; ADR 0011; getting-started, CI/release and dependency docs. *Verify:* CI builds
       on macOS and Windows with and without the feature; release dry run bundles the library.
+      *Done:* `oidn` 2.5 behind `denoise` (aktis-pt, forwarded by aktis-app);
+      `scripts/fetch-oidn.sh` (OIDN 2.5.1, SHA-256 checked) and `scripts/bundle-oidn.sh`;
+      macOS rpaths in build scripts; `aktis_pt::denoise::{AVAILABLE, probe}`, logged at
+      start-up; CI job `denoise`; release builds with the feature, bundles the runtime and
+      has a manual dry run. Checked here (macOS): clippy and 229 tests with and without the
+      feature; release builds for arm64 and x86_64 (cross) bundled into folders (61 MB, 53 MB
+      packed) start and log the denoiser from the bundle (x86_64 under Rosetta). Not checked
+      here: Windows and the GitHub workflows themselves (first CI run and a dry run on the
+      fork).
 - [ ] 3. **Denoiser** (pt): read back colour/albedo/normal, OIDN (HDR, clean aux) on a worker
       thread, upload, tonemap. *Verify:* test on a generated noisy image (skipped without
       OIDN): error against a 4096 spp reference drops clearly; denoise time at 1280×720.

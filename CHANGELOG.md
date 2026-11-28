@@ -123,6 +123,12 @@ uses [Semantic Versioning](https://semver.org/).
   Intel Open Image Denoise will take (`PathTracer::read_features`, `aktis_pt::Features`).
   Two new views, "Albedo AOV" and "Normal AOV", show them.
 - `aktis_render::readback::read_buffer` copies a GPU buffer to the CPU.
+- Optional `denoise` Cargo feature that links Intel Open Image Denoise 2.5.1
+  (`aktis_pt::denoise`; the app logs whether the denoiser works at start-up), with
+  `scripts/fetch-oidn.sh` to download the pinned official package and
+  `scripts/bundle-oidn.sh` to ship it. Release archives are built with the feature and carry
+  the OIDN libraries and licences (ADR 0011). CI also builds and tests with the feature; the
+  release workflow can be run by hand as a dry run that publishes nothing.
 - The opt-in real-world path-tracer test (`pt_real.rs`) takes resource packs and a texture
   size cap, and with LabPBR maps also times and saves the path view with PBR off and the map
   views. Real-world and real-pack timings are in the path-tracer docs.

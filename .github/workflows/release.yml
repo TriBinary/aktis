@@ -3,6 +3,9 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  # Dry run: builds and packages every platform and uploads the archives as workflow
+  # artifacts, without the tag check or a GitHub Release. Works on forks too.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,8 +16,8 @@ env:
 jobs:
   prepare:
     name: Prepare
-    # Only the main repository publishes releases; forks skip this workflow.
-    if: github.repository == 'TriBinary/aktis'
+    # Only the main repository publishes releases; forks skip tag pushes (dry runs are fine).
+    if: github.repository == 'TriBinary/aktis' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -25,8 +28,14 @@ jobs:
       - id: meta
         name: Check tag matches Cargo version
         run: |
-          tag="${GITHUB_REF_NAME#v}"
           cargo_version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "aktis-app") | .version')
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Dry run of $cargo_version"
+            echo "version=$cargo_version-dryrun" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag="${GITHUB_REF_NAME#v}"
           echo "tag=$tag cargo=$cargo_version"
           if [ "$tag" != "$cargo_version" ]; then
             echo "::error::Tag v$tag does not match workspace version $cargo_version in Cargo.toml"
@@ -62,14 +71,17 @@ jobs:
           - name: macos-arm64
             os: macos-latest
             target: aarch64-apple-darwin
+            oidn: arm64.macos
             archive: tar.gz
           - name: macos-x64
             os: macos-latest
             target: x86_64-apple-darwin
+            oidn: x86_64.macos
             archive: tar.gz
           - name: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
+            oidn: x64.windows
             archive: zip
     runs-on: ${{ matrix.os }}
     steps:
@@ -80,8 +92,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      - name: Fetch OIDN
+        shell: bash
+        run: |
+          dir=$(cd "$(scripts/fetch-oidn.sh ${{ matrix.oidn }})" && pwd)
+          echo "OIDN_POSIX_DIR=$dir" >> "$GITHUB_ENV"
+          command -v cygpath > /dev/null && dir=$(cygpath -w "$dir")
+          echo "OIDN_DIR=$dir" >> "$GITHUB_ENV"
+          # No rpath to the download folder in shipped binaries (crates/aktis-app/build.rs).
+          echo "AKTIS_OIDN_RELEASE=1" >> "$GITHUB_ENV"
       - name: Build
-        run: cargo build --release --locked -p aktis-app --target ${{ matrix.target }}
+        run: cargo build --release --locked -p aktis-app --features denoise --target ${{ matrix.target }}
       - name: Package
         shell: bash
         run: |
@@ -90,6 +111,7 @@ jobs:
           bin="target/${{ matrix.target }}/release/aktis"
           [ "${{ runner.os }}" = "Windows" ] && bin="$bin.exe"
           cp "$bin" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          scripts/bundle-oidn.sh "$OIDN_POSIX_DIR" "dist/$name"
           cd dist
           if [ "${{ matrix.archive }}" = "zip" ]; then
             7z a "$name.zip" "$name" > /dev/null
@@ -105,6 +127,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    if: github.event_name == 'push'
     needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:

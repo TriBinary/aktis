@@ -14,7 +14,8 @@ accumulation and tonemapping) and the **albedo view** (matches the preview); sel
 the app, with M2 materials: cutout holes on every ray, tinted see-through translucent
 blocks, glowing emissive surfaces. PNG export (`aktis_render::export`) and the app's
 path-tracer controls work too. M4 so far: the **denoiser features** (first-hit albedo and
-normal, see "Denoiser features"); OIDN itself is `Planned` (M4 tasks 2–4). Performance: see
+normal, see "Denoiser features") and the OIDN build setup (see "Denoiser"); the denoising
+itself is `Planned` (M4 tasks 3–4). Performance: see
 "Performance" below.
 
 ## Design
@@ -165,6 +166,18 @@ Views: **Albedo AOV** (mean albedo, sRGB-encoded) and **Normal AOV** (mean norma
 `n × 0.5 + 0.5`, data, not sRGB), progressive up to `target_spp`. They run the path only to
 its first surface (`path_radiance(…, features_only = true)`), with the same random numbers as
 the path view up to there, so their features equal the path view's for the same passes.
+
+### Denoiser (`denoise`, In progress)
+
+ADR 0011. Intel Open Image Denoise behind the Cargo feature `denoise` (off by default;
+releases turn it on and ship the library). `aktis_pt::denoise`:
+
+| Item | Detail |
+|---|---|
+| `AVAILABLE` | Whether this build has OIDN |
+| `OIDN_VERSION` | The pinned OIDN release (2.5.1, `scripts/fetch-oidn.sh`) |
+| `probe()` | Creates a CPU device and denoises an 8×8 flat image (loads the device module and weights); `Ok(DenoiserInfo { device: "CPU" })`, `Err(NotBuilt)` without the feature, `Err(Oidn(..))` for a broken install. The app calls it at start-up on a worker thread and logs the result |
+| Denoising | `Planned` (task 3): colour + `Features` → clean image on a worker thread |
 
 Not done (and why): following delta paths through mirrors or glass to the first rough
 surface (OIDN's alternative; smooth surfaces here still have `ALPHA_MIN` roughness, and glass

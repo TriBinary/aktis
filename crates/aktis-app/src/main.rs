@@ -27,6 +27,17 @@ fn main() -> anyhow::Result<()> {
         }
     };
     log::info!("starting Aktis {}", env!("CARGO_PKG_VERSION"));
+    if aktis_pt::denoise::AVAILABLE {
+        // Loading OIDN's libraries and weights takes a moment: check it off the UI thread.
+        std::thread::spawn(|| match aktis_pt::denoise::probe() {
+            Ok(info) => log::info!(
+                "denoiser: Open Image Denoise {} ({})",
+                aktis_pt::denoise::OIDN_VERSION,
+                info.device
+            ),
+            Err(e) => log::warn!("denoiser unavailable: {e}"),
+        });
+    }
 
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
