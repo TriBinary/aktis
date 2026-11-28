@@ -6,11 +6,16 @@
 //! magenta) there. Then times the path-traced view (ms per sample at 1280×720 for 0, 2 and 5
 //! bounces) and, with `AKTIS_TEST_PNG_DIR`, saves a 256-spp `pt_real_path.png`. Run in
 //! `--release` for meaningful times.
+//!
+//! `AKTIS_TEST_PACKS` (separated like `PATH`, lowest priority first) adds resource packs and
+//! `AKTIS_TEST_TEXTURE_SIZE` sets the layer cap (default 128). With LabPBR maps the path view
+//! is also timed with PBR off, and `AKTIS_TEST_PNG_DIR` gets `pt_real_path_nopbr.png`,
+//! `pt_real_normal_map.png` and `pt_real_specular_map.png` too.
 
 use std::path::Path;
 use std::time::Instant;
 
-use aktis_assets::{AssetSource, AssetStack};
+use aktis_assets::{AssetStack, DEFAULT_MAX_TEXTURE_SIZE};
 use aktis_pt::accel::QuadGrid;
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, mesh_world};
@@ -60,9 +65,27 @@ fn albedo_view_matches_preview_on_real_world() {
     let spawn = world.info().spawn.unwrap_or_default();
     let sel = Selection::around(spawn, radius, -64, 319);
     let (grid, _) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
-    let mut stack = AssetStack::new();
-    stack.push(AssetSource::ClientJar(jar.into())).unwrap();
-    let assets = MeshAssets::build(&stack, grid.states());
+    let packs: Vec<std::path::PathBuf> = std::env::var_os("AKTIS_TEST_PACKS")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let (stack, warnings) = AssetStack::open(jar.as_ref(), &packs).unwrap();
+    for w in &warnings {
+        eprintln!("pack warning: {w}");
+    }
+    let cap = std::env::var("AKTIS_TEST_TEXTURE_SIZE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_MAX_TEXTURE_SIZE);
+    let assets = MeshAssets::build_capped(&stack, grid.states(), cap);
+    let t = assets.textures();
+    eprintln!(
+        "{} packs: {} layers of {} px, {:.1} MiB incl. PBR, LabPBR maps (normal, specular): {:?}",
+        packs.len(),
+        t.layer_count(),
+        t.size(),
+        t.bytes() as f64 / 1048576.0,
+        t.pbr_layer_counts()
+    );
     let mesh = mesh_world(&grid, &assets);
     let quad_grid = QuadGrid::build(&mesh);
 
@@ -136,8 +159,22 @@ fn albedo_view_matches_preview_on_real_world() {
     }
     // Path-traced view: time per sample pass (blocking at the end of each batch).
     pt.settings.view = PtView::Path;
-    for bounces in [0, 2, 5] {
+    let has_maps = pt.has_pbr_maps();
+    let runs: &[(u32, bool)] = if has_maps {
+        &[
+            (0, true),
+            (2, true),
+            (5, true),
+            (0, false),
+            (2, false),
+            (5, false),
+        ]
+    } else {
+        &[(0, true), (2, true), (5, true)]
+    };
+    for &(bounces, pbr) in runs {
         pt.settings.max_bounces = bounces;
+        pt.settings.pbr = pbr;
         pt.reset();
         pt.render(&gpu, &input).unwrap();
         gpu.device
@@ -151,19 +188,34 @@ fn albedo_view_matches_preview_on_real_world() {
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
         eprintln!(
-            "path view, {bounces} bounces: {:.2} ms/spp",
+            "path view, {bounces} bounces{}: {:.2} ms/spp",
+            if has_maps && !pbr { ", PBR off" } else { "" },
             t.elapsed().as_secs_f64() * 1e3 / 16.0
         );
     }
     if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
         pt.settings.target_spp = 256;
-        pt.reset();
-        for _ in 0..256 {
-            pt.render(&gpu, &input).unwrap();
+        pt.settings.max_bounces = 5;
+        let mut images = vec![("pt_real_path.png", PtView::Path, true)];
+        if has_maps {
+            images.extend([
+                ("pt_real_path_nopbr.png", PtView::Path, false),
+                ("pt_real_normal_map.png", PtView::NormalMap, true),
+                ("pt_real_specular_map.png", PtView::SpecularMap, true),
+            ]);
         }
-        let path = Path::new(&dir).join("pt_real_path.png");
-        aktis_render::export::save_png(&gpu, &pt.output().unwrap().texture, &path).unwrap();
-        eprintln!("saved {}", path.display());
+        for (name, view, pbr) in images {
+            pt.settings.view = view;
+            pt.settings.pbr = pbr;
+            pt.reset();
+            let passes = if view.is_progressive() { 256 } else { 1 };
+            for _ in 0..passes {
+                pt.render(&gpu, &input).unwrap();
+            }
+            let path = Path::new(&dir).join(name);
+            aktis_render::export::save_png(&gpu, &pt.output().unwrap().texture, &path).unwrap();
+            eprintln!("saved {}", path.display());
+        }
     }
 
     // Texture filtering differs slightly (one ray per pixel and an estimated mip level versus

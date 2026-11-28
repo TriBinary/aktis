@@ -1,7 +1,8 @@
 //! Opt-in test: bake every model referenced by every blockstate in a real client jar.
 //! Set `AKTIS_TEST_CLIENT_JAR` (and optionally `AKTIS_TEST_PACKS`, resource packs separated
 //! like `PATH`, lowest priority first; `AKTIS_TEST_TEXTURE_SIZE` for the layer cap). Skips
-//! otherwise.
+//! otherwise. Blockstates that only a pack has (no such block in the game) are reported but
+//! don't fail the test: packs ship stray files, and no world can contain those blocks.
 
 use aktis_assets::{
     AssetStack, BlockStateDef, DEFAULT_MAX_TEXTURE_SIZE, MISSING_LAYER, ModelBaker, ModelRef,
@@ -22,25 +23,43 @@ fn bakes_every_real_block_model() {
         eprintln!("pack warning: {w}");
     }
     let mut baker = ModelBaker::new(&stack);
+    let game_blocks: std::collections::HashSet<String> = AssetStack::open(jar.as_ref(), &[])
+        .unwrap()
+        .0
+        .list("assets/minecraft/blockstates")
+        .unwrap()
+        .into_iter()
+        .collect();
 
-    let mut refs: Vec<ModelRef> = Vec::new();
+    // (model, from a blockstate only a pack has)
+    let mut refs: Vec<(ModelRef, bool)> = Vec::new();
     for path in stack.list("assets/minecraft/blockstates").unwrap() {
+        let pack_only = !game_blocks.contains(&path);
         let name = &path["assets/minecraft/blockstates/".len()..path.len() - ".json".len()];
         let def = BlockStateDef::load(&stack, &ResourceLocation::parse(name).unwrap()).unwrap();
-        match def {
-            BlockStateDef::Variants(vs) => {
-                refs.extend(vs.into_iter().flat_map(|(_, m)| m.choices().to_vec()))
-            }
-            BlockStateDef::Multipart(cs) => {
-                refs.extend(cs.into_iter().flat_map(|c| c.apply.choices().to_vec()))
-            }
-        }
+        let models: Vec<ModelRef> = match def {
+            BlockStateDef::Variants(vs) => vs
+                .into_iter()
+                .flat_map(|(_, m)| m.choices().to_vec())
+                .collect(),
+            BlockStateDef::Multipart(cs) => cs
+                .into_iter()
+                .flat_map(|c| c.apply.choices().to_vec())
+                .collect(),
+        };
+        refs.extend(models.into_iter().map(|m| (m, pack_only)));
     }
 
     let (mut baked, mut quads, mut empty) = (0, 0, 0);
     let mut models = Vec::new();
     let mut failures = Vec::new();
-    for r in &refs {
+    let mut pack_only_failures = Vec::new();
+    for (r, pack_only) in &refs {
+        let failures = if *pack_only {
+            &mut pack_only_failures
+        } else {
+            &mut failures
+        };
         match baker.bake(r) {
             Ok(m) => {
                 baked += 1;
@@ -66,6 +85,11 @@ fn bakes_every_real_block_model() {
     }
     failures.sort();
     failures.dedup();
+    pack_only_failures.sort();
+    pack_only_failures.dedup();
+    for f in &pack_only_failures {
+        eprintln!("ignored (blockstate only in a pack, not a game block): {f}");
+    }
     eprintln!(
         "{} model refs, {baked} baked, {quads} quads, {empty} without elements",
         refs.len()

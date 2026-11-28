@@ -116,6 +116,9 @@ uses [Semantic Versioning](https://semver.org/).
 - "PBR materials" checkbox in the path tracer's settings: switches the LabPBR maps on and off
   without reloading (off renders like a world without maps); saved with the other settings
   and disabled when the loaded packs have no maps (`PathTracerSettings::pbr`).
+- The opt-in real-world path-tracer test (`pt_real.rs`) takes resource packs and a texture
+  size cap, and with LabPBR maps also times and saves the path view with PBR off and the map
+  views. Real-world and real-pack timings are in the path-tracer docs.
 - Documentation system (`docs/`), `CLAUDE.md` agent guide, and ADRs 0001–0005.
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 
@@ -127,6 +130,8 @@ uses [Semantic Versioning](https://semver.org/).
   memory).
 
 ### Fixed
+- The opt-in real-model test (`model_real.rs`) failed on resource packs that ship a stray
+  blockstate for a block the game doesn't have; such blockstates are now reported only.
 - The opt-in real-world path-tracer test compared the path view instead of the albedo view
   with the preview (broken since the path view became the default).
 - Blocks saved in their default state (26.x stores them as a bare name without properties)

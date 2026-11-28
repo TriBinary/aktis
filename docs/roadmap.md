@@ -138,8 +138,9 @@ uses pack textures but ignores PBR maps; emission = max(vertex level / 15, map) 
 with no setting; a PBR on/off toggle in the path-tracer panel (no reload); pack format
 mismatches only warn.
 
-- [ ] 0. **M2 leftovers** (docs): real-world `pt_real` timings in `path-tracer.md`.
-      *Waiting for* `AKTIS_TEST_CLIENT_JAR` / `AKTIS_TEST_WORLD` paths from the maintainer.
+- [x] 0. **M2 leftovers** (docs): real-world `pt_real` timings in `path-tracer.md`.
+      *Done* (task 11) with the Prism 26.3 instance's jar and test save: radius 8, 1.38 M
+      quads, 1.70 / 6.75 / 6.97 ms/spp at 0 / 2 / 5 bounces, 1280×720, M5 Max.
 - [x] 1. **Pack stack in loading** (assets, app): `AssetStack::open(jar, packs)` stacks packs
       on the jar (a pack that can't be opened is left out with a warning); pack formats from
       `pack.mcmeta` are compared with the jar's `version.json` (warning only); the loader takes
@@ -212,3 +213,12 @@ mismatches only warn.
       image, no re-upload. By hand: smoke-test row 18, run with the real pack in task 11.
 - [ ] 11. **Real pack + close M3**: test with the maintainer's pack; memory and ms/spp numbers;
       new smoke-test rows; docs pass. *Verify:* numbers in docs; smoke test on macOS.
+      *Done so far:* pack Roundista 128x R32 (LabPBR, 128 px; formats 15–999, no warning).
+      `model_real`: 10 172 of 10 173 models bake; the one failure is a stray pack-only
+      blockstate (`sculk_sensor_bottom`, not a game block), now reported instead of failing.
+      Maps for 762 of 1 265 textures; 316.5 MiB at 128 px. `pt_real` (radius 8, 1280×720,
+      M5 Max): 7.39 ms/spp at 5 bounces with PBR, 7.19 with PBR off, 6.97 vanilla; numbers in
+      `path-tracer.md` → Performance. Images: emission on the ruined portal's netherrack,
+      highlights on obsidian, relief on sand; the specular view shows SSS leaves, rough sand,
+      water without maps. *Waiting for:* the smoke test on macOS (rows 10–18 of
+      `testing.md`) by the maintainer; computer use can't drive the unbundled binary.

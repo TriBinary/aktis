@@ -6,7 +6,8 @@ Photoreal, progressive, GPU path tracing of Minecraft scenes, with PBR materials
 
 ## Status
 
-**Working** (M2 scope; LabPBR, denoising and block light come in M3–M4). Working: the acceleration structure (`accel::QuadGrid`) with a CPU
+**Working** (M2 and M3 scope: LabPBR normal maps, specular materials and emission maps, tested
+with a real pack; denoising and block light come in M4). Working: the acceleration structure (`accel::QuadGrid`) with a CPU
 reference traversal; the `PathTracer` engine with GPU upload, the WGSL traversal and the
 **path-traced view** (sun disk with soft shadow rays, Preetham sky, diffuse bounces,
 accumulation and tonemapping) and the **albedo view** (matches the preview); selectable in
@@ -153,8 +154,25 @@ Generated world (`tests/pt_bench.rs`: radius 8, hills, caves, trees and transluc
 | Path view | 1.5–1.7 ms/spp (0 bounces), 5.7–7.2 ms/spp (2), 5.9–7.4 ms/spp (5) |
 
 So 256 spp take ~2 s of GPU time at 1280×720. The app adds one sample per frame, so on a
-60 Hz display 256 spp take ~4.3 s. Real-world numbers: run `pt_real.rs` (see testing.md)
-and add them here.
+60 Hz display 256 spp take ~4.3 s.
+
+Real world (`tests/pt_real.rs`, 2026-11-28): the 26.3 test save, radius 8 around spawn,
+overview camera, same machine and size. With the LabPBR pack Roundista 128x R32 (128 px,
+maps for 762 of the 1 265 block textures the jar's models use; 131 of 178 layers in this
+area):
+
+| | Vanilla | With the pack, PBR on | PBR off |
+|---|---|---|---|
+| Quads | 1.38 M | 1.39 M | |
+| Textures | 176 layers × 16 px, 0.2 MiB | 178 × 128 px, 44.5 MiB with both maps | |
+| Path-tracer GPU memory | 90.4 MiB | 135.2 MiB | |
+| Albedo view | 4.7 ms per pass (incl. readback) | 2.2 ms | |
+| Path view, 0 / 2 / 5 bounces | 1.70 / 6.75 / 6.97 ms/spp | 1.85 / 7.06 / 7.39 ms/spp | 1.74 / 6.81 / 7.19 ms/spp |
+
+PBR costs ~3–6 % per sample here (two more texture reads per hit and the GGX lobe); 128 px
+textures cost ~3 % on top (cache). All of the pack's 1 266-layer array (every block texture
+the jar's models use) takes 316.5 MiB with both maps at 128 px; at the 256 px cap it is the
+same (the pack is 128 px). Preview/albedo-view difference: 1.8 % of pixels (vanilla 1.9 %).
 
 To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark command; it saves
 `pt_bench_256spp.png` (images aren't committed).

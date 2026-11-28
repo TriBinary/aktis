@@ -16,12 +16,12 @@ when they are unset:
 |---|---|
 | `AKTIS_TEST_LAUNCHER_DIR` | Vanilla `.minecraft`, Prism data folder or Prism instance folder (`aktis-assets/tests/install_real.rs`) |
 | `AKTIS_TEST_CLIENT_JAR` | Path to a Minecraft client jar (`aktis-assets/tests/stack_real.rs`: also prints the jar's resource-pack format, `blockstate_real.rs`, `model_real.rs`: also builds the texture array and prints its size, memory and LabPBR map counts; it uses `AKTIS_TEST_PACKS` and `AKTIS_TEST_TEXTURE_SIZE` when set) |
-| `AKTIS_TEST_TEXTURE_SIZE` | Texture layer cap for `model_real.rs` (default 128) |
+| `AKTIS_TEST_TEXTURE_SIZE` | Texture layer cap for `model_real.rs` and `pt_real.rs` (default 128) |
 | `AKTIS_TEST_WORLD` | Path to a save folder (`aktis-world/tests/world_real.rs`: loads 9×9 chunks around spawn; `aktis-render/tests/mesh_real.rs` with the jar; `aktis-pt/tests/accel_real.rs` with the jar: quad-grid memory/build time, 160×90 CPU-traced camera rays, spot checks against brute force) |
 | `AKTIS_TEST_RADIUS` | Chunk radius for `mesh_real.rs`, `preview_real.rs`, `accel_real.rs` and `real_world_reuse_timing` (default 4); prints timings and counts |
-| `AKTIS_TEST_PACKS` | Resource packs (separated like `PATH`, lowest priority first) for `model_real.rs` and for the rebuild in `aktis-app` `loader::tests::real_world_reuse_timing` (with the jar and world: full load vs. a rebuild reusing its blocks; without packs the two meshes must be equal). Run `cargo test --release -p aktis-app real_world_reuse -- --nocapture` |
+| `AKTIS_TEST_PACKS` | Resource packs (separated like `PATH`, lowest priority first) for `model_real.rs` (blockstates only a pack has are reported, not failed), `pt_real.rs` (also times the path view with PBR off and saves the map views) and for the rebuild in `aktis-app` `loader::tests::real_world_reuse_timing` (with the jar and world: full load vs. a rebuild reusing its blocks; without packs the two meshes must be equal). Run `cargo test --release -p aktis-app real_world_reuse -- --nocapture` |
 | `AKTIS_TEST_PNG` | `preview_real.rs` saves its 1280×720 frame here (look at it to check rendering) |
-| `AKTIS_TEST_PNG_DIR` | Folder for images: `pt_real.rs` (preview, albedo view and a diff with differing pixels in magenta, overview camera, 1280×720, plus a 256-spp `pt_real_path.png`), `pt_bench.rs` (`pt_bench_256spp.png`) and `pt_gpu.rs` (mixed-block scene) |
+| `AKTIS_TEST_PNG_DIR` | Folder for images: `pt_real.rs` (preview, albedo view and a diff with differing pixels in magenta, overview camera, 1280×720, plus a 256-spp `pt_real_path.png`; with LabPBR packs also `pt_real_path_nopbr.png`, `pt_real_normal_map.png`, `pt_real_specular_map.png`), `pt_bench.rs` (`pt_bench_256spp.png`) and `pt_gpu.rs` (mixed-block scene) |
 | `AKTIS_BENCH` | Runs `aktis-pt/tests/pt_bench.rs`: a generated radius-8 world (no assets needed), prints quad-grid size/build time and ms per pass for the albedo view and the path view with 0, 2 and 5 bounces at 1280×720 |
 
 `pt_real.rs` also prints path-view ms/spp for 0, 2 and 5 bounces on the real world. Run
