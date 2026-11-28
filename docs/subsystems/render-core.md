@@ -217,8 +217,9 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 - Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
   cave walls. The selection's min Y (project panel, default −64) cuts them when needed; hiding
   unlit caves is a later option. (Default: keep full height.)
-- Water surfaces are invisible from below (back-face culled) and have no flow direction or
-  sloped edges between levels. (Default: accept for M1; revisit with M4 water.)
+- In the preview, water surfaces are invisible from below (back-face culled) and use the
+  still texture everywhere (no flow direction); sloped surfaces came with M4. (Default:
+  accept.)
 - Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
   order. (Default: accept for M1.)
 - Output colour pipeline: decided for M2 (linear `f32` accumulation, exposure + ACES fit,

@@ -7,7 +7,8 @@ re-creating their pipeline outside Minecraft.
 
 ## Status
 
-**Planned.** `ShaderPackEngine` and `ShaderPackSource` stubs exist. Work starts at M5.
+**In progress** (M5 started; plan in `docs/roadmap.md`). Code: only the
+`ShaderPackEngine` and `ShaderPackSource` stubs so far.
 
 ## Design (planned)
 

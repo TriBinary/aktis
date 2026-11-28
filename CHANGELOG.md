@@ -182,6 +182,7 @@ uses [Semantic Versioning](https://semver.org/).
 - GitHub Actions: CI on macOS and Windows, docs check, tag-based releases; Dependabot.
 
 ### Changed
+- Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.
 - `AssetStack::push` now opens the source and returns a `Result`.
 - README: current status (M1–M4 done) and feature list instead of the M0 placeholder.
 - `World::open` now reads `level.dat` and fails on a corrupt one.

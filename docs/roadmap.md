@@ -9,8 +9,8 @@ finishes.
 | M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Done |
 | M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Done |
 | M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Done |
-| M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | In progress |
-| M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Planned |
+| M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Done |
+| M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | In progress |
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Planned |
 | M7 | Animation | Keyframe timeline, frame sequences, video via ffmpeg (to be designed later) | Planned |
 | M8 | Big worlds | Chunk streaming, lower detail for far terrain, memory limits | Planned |
@@ -381,3 +381,64 @@ depth and rotation, item display turn, display rotation order) once a save has i
 and displays; map pictures, item components, special item renderers, billboards facing the
 camera; caustics, a light grid for many lights, cheaper fog (see the Open questions of
 `subsystems/path-tracer.md`, `render-core.md` and `assets.md`).
+
+## M5: Shader packs MVP (in progress)
+
+Goal: BSL renders a recognizable image of the scene through the shader-pack engine. Tested
+with the current BSL release (version recorded in the compatibility table of
+`subsystems/shader-packs.md`), placed by the maintainer in the 26.3 Prism instance's
+`shaderpacks/`; BSL's licence forbids redistribution, so it is never committed and CI only
+sees handmade test packs.
+
+Decisions (maintainer, 2026-11-28, all defaults): the spike compiles `gbuffers_terrain`
+(vertex + fragment) end to end and also records how far every `world0` program gets; the
+census stays as a test gated by `AKTIS_TEST_SHADERPACK`. Patcher approach (tokens vs. a GLSL
+syntax tree) decided after the spike (ADR 0014; leaning tokens). The engine builds its own
+2D atlas and vertex buffers from `WorldMesh`, plus a block-state index per quad (ADR 0015).
+Lightmap from the save's `SkyLight`/`BlockLight` (missing: sky 15, block 0). No shadow pass
+(M6): a "nothing shadowed" shadow map is bound. Programs: terrain and water (entities drawn
+as terrain), skybasic and skytextured; clouds, weather, hand, particles skipped.
+`sunPosition` from Aktis's sun direction, `worldTime`/`sunAngle` from its elevation, no
+rain, moon phase 0 (possibly ADR 0016). Pack defaults only, no options UI; the pack path is
+an app setting, not part of the scene file. 16 warm-up frames, fixed `frameTimeCounter`,
+counting `frameCounter`. MSL checked on Metal here; HLSL through the census and handmade
+packs in CI; Windows smoke test stays open as in M4. glslang built from source (ADR 0004),
+cached in CI.
+
+Tasks 2–12 are provisional and get re-planned from the spike's results.
+
+- [x] 0. **M4 leftovers** (docs): M4 still "In progress" in the milestone table; `naga`
+      listed as used by `sp`; stale water open question in `render-core.md`;
+      `shader-packs.md` status. *Verify:* docs read correctly.
+- [ ] 1. **Spike** (sp, deps): `shaderc` and the naga `spv-in`/`msl-out`/`hlsl-out`
+      features; `pack_census.rs` (gated by `AKTIS_TEST_SHADERPACK`): `gbuffers_terrain`
+      through includes/defines → glslang → naga parse → validate → MSL and HLSL, and how
+      far every `world0` program gets. *Verify:* census table with the first error per
+      stage, written up in `shader-packs.md` → "Spike results".
+- [ ] 2. **Pack loading** (sp): zip or folder, `shaders/` and `world0/`, program list with
+      fallbacks, `#include`, a `shaders.properties` subset, default option values.
+      *Verify:* unit tests on a handmade test pack.
+- [ ] 3. **Preprocessor and patcher** (sp): legacy GLSL → core GLSL with explicit bindings;
+      ADR 0014. *Verify:* every BSL `world0` program passes the census; a fixture test per
+      rewrite rule.
+- [ ] 4. **Reflection and bindings** (sp): uniforms, samplers and outputs from the naga
+      module → bind group layouts. *Verify:* tests on fixture shaders.
+- [ ] 5. **Light from saves** (world): per-section `SkyLight` / `BlockLight`. *Verify:*
+      handmade NBT fixture tests.
+- [ ] 6. **Shader-pack geometry** (render, sp): 2D atlas (+ normals/specular), pack vertex
+      format (lightmap, `mc_Entity` from `block.properties`, `mc_midTexCoord`, tangent),
+      block-state index per quad; ADR 0015. *Verify:* mesh and atlas tests.
+- [ ] 7. **Built-in uniforms** (sp): matrices and inverses, previous-frame values, sun,
+      time, resolution, near/far… from the scene. *Verify:* unit tests against hand maths.
+- [ ] 8. **Pipeline runner** (sp): `colortex`/`depthtex` and formats,
+      `DRAWBUFFERS`/`RENDERTARGETS`, buffer swapping, clears, gbuffers terrain/water →
+      deferred → composite → final, stand-in noise and shadow textures. *Verify:* GPU test
+      with a handmade pack and pixel checks.
+- [ ] 9. **Sky** (sp): `gbuffers_skybasic` (own dome), `gbuffers_skytextured` (sun and moon
+      from the jar). *Verify:* GPU test.
+- [ ] 10. **BSL bring-up** (sp): fix until recognizable; warm-up frames. *Verify:* gated
+      real-world GPU test saves a PNG; checked by eye.
+- [ ] 11. **App integration** (app): engine choice, pack picker, warm-up, compile errors,
+      PNG export. *Verify:* settings tests; smoke-test row.
+- [ ] 12. **Close M5**: compatibility table, timings, docs pass. *Verify:* smoke test on
+      macOS.
