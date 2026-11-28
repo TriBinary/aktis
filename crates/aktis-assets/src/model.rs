@@ -1,5 +1,6 @@
-//! Block models (`assets/<ns>/models/<path>.json`): parent resolution, texture variables and
-//! baking elements into quads.
+//! Block and item models (`assets/<ns>/models/<path>.json`): parent resolution, texture
+//! variables, display transforms and baking elements into quads (`builtin/generated` item
+//! sprites are extruded first, see `item.rs`).
 //!
 //! Coordinates: x = east, y = up, z = south. JSON uses 0..16 units; baked quads use block
 //! units (0..1) and UVs in 0..1 of the texture.
@@ -10,6 +11,7 @@ use std::sync::Arc;
 use glam::{Mat3, Vec2, Vec3};
 use serde::Deserialize;
 
+use crate::item::{DisplayTransforms, generated_elements};
 use crate::{AssetError, AssetStack, ModelRef, ResourceLocation};
 
 /// Maximum parent chain length before giving up (guards against cycles too).
@@ -131,6 +133,20 @@ pub struct ResolvedModel {
     pub elements: Vec<Element>,
     /// `ambientocclusion` of the nearest model that sets it (default true).
     pub ambient_occlusion: bool,
+    /// `display` transforms, merged per context (child wins).
+    pub display: DisplayTransforms,
+    /// The chain ends in `builtin/generated` and no model in it has elements: an item sprite
+    /// to extrude (`layer0`, `layer1`… texture variables).
+    pub generated: bool,
+}
+
+/// A baked item model: quads in block units (0..1) and its display transforms.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BakedItemModel {
+    /// Quads, unrotated; `builtin/generated` sprites are extruded.
+    pub model: BakedModel,
+    /// Display transforms (apply `display.get(context).matrix()`).
+    pub display: DisplayTransforms,
 }
 
 /// A texture variable's value.
@@ -191,6 +207,7 @@ pub struct ModelBaker<'a> {
     stack: &'a AssetStack,
     raw: HashMap<ResourceLocation, Arc<RawModel>>,
     baked: HashMap<(ResourceLocation, u16, u16, bool), Arc<BakedModel>>,
+    items: HashMap<ResourceLocation, Arc<BakedItemModel>>,
 }
 
 impl<'a> ModelBaker<'a> {
@@ -200,6 +217,7 @@ impl<'a> ModelBaker<'a> {
             stack,
             raw: HashMap::new(),
             baked: HashMap::new(),
+            items: HashMap::new(),
         }
     }
 
@@ -222,8 +240,12 @@ impl<'a> ModelBaker<'a> {
         let mut textures = BTreeMap::new();
         let mut elements = None;
         let mut ambient_occlusion = None;
+        let mut display = BTreeMap::new();
         // Child first: the first value found wins.
         for raw in &chain {
+            for (k, v) in &raw.display.0 {
+                display.entry(*k).or_insert(*v);
+            }
             for (k, v) in &raw.textures {
                 textures.entry(k.clone()).or_insert_with(|| v.clone());
             }
@@ -232,11 +254,48 @@ impl<'a> ModelBaker<'a> {
             }
             ambient_occlusion = ambient_occlusion.or(raw.ambient_occlusion);
         }
+        let generated = elements.is_none() && chain.last().is_some_and(|r| r.generated);
         Ok(ResolvedModel {
             textures,
             elements: elements.unwrap_or_default(),
             ambient_occlusion: ambient_occlusion.unwrap_or(true),
+            display: DisplayTransforms(display),
+            generated,
         })
+    }
+
+    /// Resolves and bakes an item model (cached): plain models are baked without rotation,
+    /// `builtin/generated` sprites are read (first animation frame) and extruded. Layers
+    /// whose texture is unresolved or unreadable are extruded as a full square (logged).
+    pub fn bake_item(
+        &mut self,
+        model: &ResourceLocation,
+    ) -> Result<Arc<BakedItemModel>, AssetError> {
+        if let Some(b) = self.items.get(model) {
+            return Ok(b.clone());
+        }
+        let mut resolved = self.resolve(model)?;
+        let name = model.to_string();
+        if resolved.generated {
+            let layers: Vec<_> = (0..)
+                .map(|i| format!("layer{i}"))
+                .take_while(|var| resolved.textures.contains_key(var))
+                .map(|var| {
+                    let loc = resolve_texture(&resolved.textures, &var).and_then(|(l, _)| l)?;
+                    crate::texture::load_first_frame(self.stack, &loc)
+                        .map(|(img, _)| img)
+                        .map_err(|e| log::warn!("{name}: {var}: {e}"))
+                        .ok()
+                })
+                .collect();
+            resolved.elements = generated_elements(&layers);
+        }
+        let baked = Arc::new(BakedItemModel {
+            model: bake(&name, &resolved, 0, 0, false),
+            display: resolved.display,
+        });
+        self.items.insert(model.clone(), baked.clone());
+        Ok(baked)
     }
 
     /// Resolves and bakes the model of a blockstate reference (cached).
@@ -446,6 +505,9 @@ struct RawModel {
     textures: BTreeMap<String, TextureValue>,
     elements: Option<Vec<Element>>,
     ambient_occlusion: Option<bool>,
+    display: DisplayTransforms,
+    /// The parent is `builtin/generated`.
+    generated: bool,
 }
 
 impl RawModel {
@@ -457,6 +519,10 @@ impl RawModel {
             name: name.to_owned(),
             reason,
         };
+        let generated = raw
+            .parent
+            .as_deref()
+            .is_some_and(|p| p.trim_start_matches("minecraft:") == "builtin/generated");
         let parent = match raw.parent.as_deref() {
             // `builtin/*` parents (item rendering) end the chain.
             None => None,
@@ -497,6 +563,8 @@ impl RawModel {
             textures,
             elements,
             ambient_occlusion: raw.ambientocclusion,
+            display: DisplayTransforms::parse(raw.display.as_ref()),
+            generated,
         })
     }
 }
@@ -508,6 +576,7 @@ struct JsonModel {
     textures: BTreeMap<String, JsonTexture>,
     elements: Option<Vec<JsonElement>>,
     ambientocclusion: Option<bool>,
+    display: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]

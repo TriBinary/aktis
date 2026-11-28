@@ -5,10 +5,12 @@
 //! - Read vanilla assets from the user's own Minecraft client jar (never bundled).
 //! - Stack resource packs on top, in priority order.
 //! - Resolve blockstates → block models → baked quads with texture references.
+//! - Resolve item definitions → item models (extruded sprites) with display transforms.
 //! - Load PBR maps following the LabPBR convention (`_n` normal, `_s` specular).
 
 mod blockstate;
 pub mod install;
+mod item;
 mod location;
 mod model;
 mod pack;
@@ -21,10 +23,14 @@ pub use blockstate::{
     WeightedModels, position_seed,
 };
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
+pub use item::{
+    DisplayContext, DisplayTransforms, ItemDefinition, ItemModel, ItemModelRef, ItemSelection,
+    ItemTint, ItemTransform,
+};
 pub use location::{ResourceLocation, ResourceLocationError};
 pub use model::{
-    BakedModel, BakedQuad, Direction, Element, ElementRotation, Face, ModelBaker, ResolvedModel,
-    TextureValue, bake,
+    BakedItemModel, BakedModel, BakedQuad, Direction, Element, ElementRotation, Face, ModelBaker,
+    ResolvedModel, TextureValue, bake,
 };
 pub use pack::{Compatibility, FormatRange, PackFormat};
 pub use pbr::{

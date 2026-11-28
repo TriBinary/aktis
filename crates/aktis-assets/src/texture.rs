@@ -509,7 +509,7 @@ pub(crate) fn read_frame(
 
 /// Decodes a texture and cuts out its first animation frame if it has a `.mcmeta`; also
 /// returns that frame's rectangle (for the PBR maps).
-fn load_first_frame(
+pub(crate) fn load_first_frame(
     stack: &AssetStack,
     loc: &ResourceLocation,
 ) -> Result<(Image, Option<Frame>), AssetError> {

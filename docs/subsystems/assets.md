@@ -11,8 +11,10 @@ installation and resource packs.
 (parsing, asset paths) and `AssetStack` (reading files from the client jar and resource packs,
 top of stack first, `AssetStack::open` for a jar plus packs with pack-format checks),
 blockstate parsing/model selection (`BlockStateDef`) and block model resolution + baking
-(`ModelBaker`), the block texture array (`TextureArray`) with LabPBR normal/specular maps
-aligned to its layers. Pack overlays, tints and special blocks are `Planned`.
+(`ModelBaker`), item definitions and item models (`ItemDefinition`,
+`ModelBaker::bake_item`: display transforms, extruded `builtin/generated` sprites), the block
+texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its layers. Pack
+overlays, biome tints, special blocks and special item renderers are `Planned`.
 
 ## Design
 
@@ -25,6 +27,7 @@ aligned to its layers. Pack overlays, tints and special blocks are `Planned`.
 | Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
 | Blockstates | Working | See "Blockstates" below. |
 | Block models | Working | See "Block models" below. |
+| Item models | Working | Definitions, tints, display transforms, extruded sprites. See "Item models" below. Special renderers `Planned`. |
 | Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
 | LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |
 | Biome tints | Planned | Grass/foliage/water colormaps. |
@@ -176,9 +179,66 @@ gives a quad with `texture: None` and a warning.
 | Blockstate `x`/`y` | Clockwise looking down the positive axis (`y=90`: north → east; `x=90`: north → down); X first, then Y; about the block centre |
 | `uvlock` | UVs are remapped about (8, 8) so the texture keeps the default orientation of the direction the face now points to (world-aligned) |
 
-Ignored keys: `display`, `gui_light`, `groups`, `texture_size`, `name`, `__comment`.
+`display` is read for items (see "Item models"). Ignored keys: `gui_light`, `groups`,
+`texture_size`, `name`, `__comment`.
 Survey of the 26.3 jar: 10 290 blockstate model refs bake into 106 081 quads; 114 models have no
 elements (air, fluids, block entities…).
+
+### Item models
+
+Since 1.21.4 every item has a definition, `assets/<ns>/items/<id>.json`, whose `model` is a
+tree of nodes; leaves name ordinary model files (`item/diamond`, or `block/stone` for block
+items). `ItemDefinition::load(stack, item)` parses it into `ItemModel`;
+`def.select(context)` returns an `ItemSelection`: the `ItemModelRef`s (model + tints) to
+draw, plus the special/unknown types met (`unsupported`). `ModelBaker::bake_item(model)`
+bakes one model (cached) into a `BakedItemModel` (quads in block units, unrotated, plus
+`DisplayTransforms`).
+
+**Branches.** Aktis reads no item components or game state, so `select` takes fixed
+"neutral" branches (maintainer, 2026-11-28):
+
+| Node | Picks |
+|---|---|
+| `model` | That model, with its `tints` |
+| `composite` | Every sub-model |
+| `condition` (any property) | `on_false` |
+| `select` on `display_context` | The case listing the context (`fixed` for item frames, the display mode for item displays), else `fallback` |
+| `select` on anything else | `fallback`; none → nothing |
+| `range_dispatch` | The entry with the highest threshold ≤ 0 (value 0), else `fallback` |
+| `special` | Nothing; its `model.type` goes to `unsupported` |
+| `bundle/selected_item`, `empty` | Nothing |
+| unknown type | Nothing; listed in `unsupported` |
+
+**Tints** (`ItemTint`, by tint index): `constant` → its `value`; `dye`, `potion`,
+`firework`, `map_color`, `team`, `custom_model_data` → their `default`; `grass` →
+`ItemTint::Grass` (the caller uses its grass colour; no colormaps yet); unknown kinds →
+`None` (untinted). Colours are ARGB integers (alpha ignored) or `[r, g, b]` floats 0–1.
+
+**Display transforms.** A model's `display` maps contexts (`none`, `thirdperson_*`,
+`firstperson_*`, `head`, `gui`, `ground`, `fixed`, `on_shelf`) to `rotation` (degrees),
+`translation` (1/16 block, clamped ±80) and `scale` (clamped ±4). They merge along the
+parent chain per context (a child's entry replaces the parent's whole entry). A missing
+context, and `none`, is the identity. `ItemTransform::matrix()` maps block units to
+coordinates centred on the origin: `T(translation/16) · Rx · Ry · Rz · S(scale) · T(−½)`;
+the caller places the origin (e.g. a frame's centre).
+
+**`builtin/generated`** (parent chain ending in it, no elements anywhere in the chain): the
+`layer0`, `layer1`… sprites (first animation frame) are extruded:
+
+| Part | Rule |
+|---|---|
+| Front/back | Per layer, one south and one north face over the whole 16×16 square, z 7.5–8.5 (1/16 thick, centred); layer N pushed out by N × 0.01 units so overlays don't share a plane. Transparent texels are cut out by the renderer. The back is mirrored, as seen through the sprite. |
+| Sides | Along the outline of the union of all layers' pixels with alpha > 0, on a grid of the largest layer's resolution (smaller layers sampled nearest). Each side texel takes the topmost opaque layer; runs of the same layer merge along rows (up/down) and columns (west/east). The UV spans the middle half of the edge texel across the thickness. |
+| Tint, shading | Tint index N for layer N; shaded by direction; no cullfaces. |
+| Unreadable layer | Treated as fully opaque (a square with 4 sides), the missing texture is kept (logged). |
+
+26.3 jar, every item in an item frame (`fixed`): 1 658 definitions, 1 613 models (761
+generated), 37 212 quads (largest: cobweb, 204), baked in 33 ms; 62 items draw nothing, all
+special renderers (shulker boxes, banners, chests, copper golem statues, heads, shield,
+conduit, decorated pot). Survey of node types: 1 510 plain `model` roots; `select` on
+`trim_material`, `display_context`, `block_state`, `local_time`…; `condition` on
+`bundle/has_selected_item`, `using_item`…; tints dye 98, constant 11, grass 6, potion 4,
+firework 1.
 
 ### Textures
 
@@ -268,3 +328,10 @@ includes the maps.
 - Packs in older LabPBR versions (F0 stored as √F0 before 1.3) or other PBR formats (old
   SEUS/"specular" layouts) are read as 1.3. (Default: 1.3 only.)
 - Height (POM), porosity and SSS are loaded but not used. (Default: out of scope for M3.)
+- Special item renderers (chests, shulker boxes, banners, heads, shields, trident, decorated
+  pot, conduit, copper golem statues) draw nothing: their geometry is in the game's code.
+  (Default: hand-built models in a later milestone.)
+- Item branches ignore components (trims, dyes, bundle contents, custom model data) because
+  entities' item components aren't read (`world.md`). (Default: read them when needed.)
+- The display transform rotation order (`Rx · Ry · Rz`, Z applied first) follows the game's
+  documented behaviour but isn't checked against an in-game screenshot yet (task 12).

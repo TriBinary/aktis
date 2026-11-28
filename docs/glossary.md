@@ -12,6 +12,10 @@
 | **Blockstate** | JSON mapping a block's property values to models (`assets/<ns>/blockstates`). |
 | **Variant / multipart** | The two blockstate forms: pick one model by matching properties, or add one model per matching condition. |
 | **Block model** | JSON describing cuboid elements and texture faces (`assets/<ns>/models`). |
+| **Item definition** | `assets/<ns>/items/<id>.json` (1.21.4+): a tree of nodes (model, composite, condition, select, range dispatch, special) choosing an item's model(s) (`aktis_assets::ItemDefinition`). |
+| **Display transform** | A model's per-context `display` rotation/translation/scale (item frame = `fixed`, item display modes, hand, ground…) (`aktis_assets::ItemTransform`). |
+| **Generated item model** | A model whose parent chain ends in `builtin/generated`: its `layerN` sprites are extruded into a 1/16-thick model. |
+| **Special renderer** | An item drawn by code in the game rather than from asset JSON (chests, banners, heads…); Aktis doesn't draw them. |
 | **Baked quad** | A model face after resolving textures and applying all rotations: 4 corners, UVs, texture, tint, cullface (`aktis_assets::BakedQuad`). |
 | **Cullface** | Face direction whose neighbour, if it fully covers it, hides the face. |
 | **uvlock** | Blockstate flag: keep textures world-aligned when the model is rotated. |

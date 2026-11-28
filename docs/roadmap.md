@@ -344,8 +344,14 @@ their own ADR (their geometry is in game code, rule 5).
       frame, block display, item display), both NBT spellings, riders, `EntityStats`; uses
       `aktis_assets::Direction` (the kept `aktis-world → aktis-assets` dependency is now
       used). Unit and fixture-world tests; real Test save: 2 paintings read correctly.
-- [ ] 11. **Item models** (assets): `items/*.json` definitions and `item/generated`
-      (extruded sprites). *Verify:* tests on handmade item models and PNGs.
+- [x] 11. **Item models** (assets): `items/*.json` definitions and `item/generated`
+      (extruded sprites). *Verify:* tests on handmade item models and PNGs. *Done:*
+      `ItemDefinition` (all node types, neutral branches: `condition` → false,
+      `display_context` cases, value 0 for ranges, special renderers listed and skipped;
+      maintainer, 2026-11-28), `ItemTint` (sources' defaults, grass), `DisplayTransforms`
+      / `ItemTransform::matrix`, `ModelBaker::bake_item` with extruded sprites (1/16 thick,
+      merged side runs, layers offset). Unit tests on handmade JSON and PNGs; 26.3 jar: all
+      1 658 items bake (37 212 quads, 33 ms), 62 special renderers draw nothing.
 - [ ] 12. **Data-driven entities** (render): paintings (variants from the jar's data
       registry), item frames and glow item frames with their item, block and item displays
       (transforms), meshed into `WorldMesh`. *Verify:* mesh tests; GPU test: a rotated block
