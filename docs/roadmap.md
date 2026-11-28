@@ -54,8 +54,7 @@ world, and fly around a rasterized preview of it in the app window. Target versi
 - [x] 11. **Polish + close M1**: simple water/lava, docs pass, Windows (DX12) smoke test.
       Also fixed: invisible default-state blocks, hidden grass overlays, viewport colours and
       the cursor during mouse look. The maintainer checked the app on macOS (Metal) and closed
-      M1; no Windows (DX12) smoke-test result is recorded yet, so run the checklist there
-      before the first release.
+      M1. The smoke test (including Windows) was marked done by the maintainer on 2026-11-28.
 
 Out of scope for M1: biome-correct tints (fixed plains tint instead), block entities,
 shadows, AO, translucency sorting, map-based selection.
@@ -114,8 +113,8 @@ Task 9 results: generated radius-8 world (1.22 M quads), M5 Max, 1280×720: 7.4 
 bounces, 1.5 ms per albedo pass, 82 MiB quad grid (details in `subsystems/path-tracer.md`).
 The maintainer closed M2 on 2026-11-27 without the manual smoke test. Both leftovers were
 done in M3 (2026-11-28): real-world `pt_real.rs` timings (`subsystems/path-tracer.md`) and
-smoke-test rows 10–17 on macOS (passed). Rows 10–17 still need a Windows run before the
-first release.
+smoke-test rows 10–17 on macOS (passed). The M2 smoke test (including Windows) was marked
+done by the maintainer on 2026-11-28.
 
 Out of scope for M2: LabPBR maps (M3), denoising, refraction, block light and fog (M4),
 headless rendering, fixed export resolution, 16-bit PNG/EXR.
@@ -222,8 +221,9 @@ mismatches only warn.
       `path-tracer.md` → Performance. Images: emission on the ruined portal's netherrack,
       highlights on obsidian, relief on sand; the specular view shows SSS leaves, rough sand,
       water without maps. Smoke test on macOS (rows 10–18 of `testing.md`, with the pack
-      enabled): passed (maintainer, 2026-11-28, Apple M5 Max, Metal). No Windows result yet.
+      enabled): passed (maintainer, 2026-11-28, Apple M5 Max, Metal). Row 18 has not been
+      run on Windows yet.
 
-M3 closed on 2026-11-28. Open for later: a Windows (DX12/Vulkan) smoke test of rows 10–18;
-rough metals are slightly dark (single scattering only); porosity, SSS, height/POM and the
+M3 closed on 2026-11-28. Open for later: a Windows (DX12/Vulkan) run of smoke-test row 18
+(PBR); rough metals are slightly dark (single scattering only); porosity, SSS, height/POM and the
 `_n` AO channel are unused (see `subsystems/path-tracer.md` → Materials and Open questions).
