@@ -442,16 +442,27 @@ bindings" task is folded into the patcher, so the list is one shorter).
       they move to task 3; blend modes are kept as raw entries (no BSL program sets one).
       Found: BSL needs its custom uniforms (`timeAngle`, `timeBrightness`, `shadowFade`,
       `framemod8`) evaluated, so their expression language joins task 6.
-- [ ] 3. **Patcher and program layout** (sp): `aktis_sp::compile`: glslang preprocess →
+- [x] 3. **Patcher and program layout** (sp): `aktis_sp::compile`: glslang preprocess →
       token patcher (the spike's rules done properly: comments, all legacy built-ins,
       `DRAWBUFFERS`/`RENDERTARGETS` → outputs, varyings by name across stages, samplers
       split with shared samplers; `const` buffer formats and `DRAWBUFFERS`/`RENDERTARGETS`
       comments kept through preprocessing as `#pragma`s) → SPIR-V → naga; one layout per
-      program (fixed block for
-      known built-ins + pack uniforms; texture bindings shared by the stages); shaderc and
-      naga become normal dependencies; ADR 0014 (patch after preprocessing, by tokens;
-      manual shadow compare in M5). *Verify:* a fixture test per rule; the census uses the
-      real patcher: every BSL program the pipeline needs compiles; terrain GPU test stays.
+      program (fixed block for known built-ins + pack uniforms; texture bindings shared by
+      the stages); shaderc and naga become normal dependencies; ADR 0014 (patch after
+      preprocessing, by tokens; manual shadow compare in M5). *Verify:* a fixture test per
+      rule; the census uses the real patcher: every BSL program the pipeline needs
+      compiles; terrain GPU test stays. *Done:* `ProgramCompiler::compile` →
+      `CompiledProgram` (naga modules, `ProgramLayout`, draw buffers, consts); modules
+      `compile::{lex, directives, patch}`; ADR 0014. BSL v10.1.8: 29 of 32 programs to MSL
+      and HLSL in ~200 ms, every program of the default pipeline (the rest: Distant Horizons
+      and the disabled `shadowcomp`); errors name the pack file and line exactly;
+      `gbuffers_terrain` builds a Metal pipeline (317 ms). Complementary r5.10: 28 of 33
+      (open items for M6 in `shader-packs.md`). 9 end-to-end rule tests
+      (`tests/compile_rules.rs`) and 14 unit tests. Changed from the plan (all in ADR
+      0014): one sampler per texture, not shared (BSL's worst stage needs 8 of 16); a
+      per-program block with offsets read from naga instead of a fixed built-in block; the
+      vertex epilogue converts GL clip space (y flip, z remap) so buffers stay bottom-up as
+      in GL, which task 7 must honour (clockwise front faces, final image flipped).
 - [ ] 4. **Light from saves** (world): per-section `SkyLight` / `BlockLight`. *Verify:*
       handmade NBT fixture tests.
 - [ ] 5. **Shader-pack geometry** (render, sp): 2D atlas (+ normals/specular), pack vertex
@@ -464,7 +475,8 @@ bindings" task is folded into the patcher, so the list is one shorter).
       handmade expressions.
 - [ ] 7. **Pipeline runner** (sp): `colortex`/`depthtex` and formats, buffer swapping,
       clears, gbuffers terrain/water → deferred → composite → final, stand-in noise and
-      shadow textures; pipelines built once per pack (Metal compiles take ~0.3 s each).
+      shadow textures; pipelines built once per pack (Metal compiles take ~0.3 s each);
+      clockwise front faces and a final y flip (ADR 0014).
       *Verify:* GPU test with a handmade pack and pixel checks.
 - [ ] 8. **Sky** (sp): `gbuffers_skybasic` (own dome), `gbuffers_skytextured` (sun and moon
       from the jar). *Verify:* GPU test.

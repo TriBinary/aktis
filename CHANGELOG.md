@@ -190,6 +190,12 @@ uses [Semantic Versioning](https://semver.org/).
   option discovery, preprocessed `shaders.properties` (program enables, custom uniforms),
   programs with their fallbacks, and the macros Iris defines (`MC_VERSION` 260300 for 26.3).
 
+- Shader-pack program compiler (`aktis_sp::ProgramCompiler`): directive comments, glslang
+  preprocessing, a token patcher from legacy to core GLSL (ADR 0014), SPIR-V and validated
+  naga modules with one layout per program (uniform block offsets, texture/sampler bindings,
+  vertex input and varying locations, draw buffers, consts). BSL v10.1.8: every program of
+  its default pipeline compiles; errors name the pack file and line.
+
 ### Changed
 - Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.
 - `AssetStack::push` now opens the source and returns a `Result`.

@@ -86,3 +86,6 @@
 | **Shader-pack option** | A `#define` or `const` line a pack's settings menu changes (`aktis_sp::options`). |
 | **Custom uniform** | A value a pack computes from built-in inputs with an expression in `shaders.properties` (`uniform.float.timeAngle=…`). |
 | **Standard macros** | The `MC_*` / `IRIS_*` macros a pack's shaders and properties see (`aktis_sp::macros`). |
+| **Patcher** | The step that rewrites a pack's preprocessed legacy GLSL into core GLSL with explicit bindings and locations (`aktis_sp::compile`, ADR 0014). |
+| **Program layout** | The resources and interface a program's stages share: uniform block members with offsets, texture/sampler bindings, vertex input and varying locations (`aktis_sp::compile::ProgramLayout`). |
+| **Directive comment** | A comment a pack uses to tell the engine something: `/* DRAWBUFFERS:01 */`, `/* RENDERTARGETS: 0,3 */`, `const int colortex0Format = RGBA16;` inside a comment. |

@@ -1,0 +1,1462 @@
+//! The patcher: preprocessed legacy (OpenGL compatibility) GLSL → Vulkan-style GLSL 4.50
+//! that glslang compiles to SPIR-V and naga reads (ADR 0014).
+//!
+//! Per stage, in three steps:
+//!
+//! 1. [`prepare`]: identifier rewrites on the token stream (legacy functions and built-ins,
+//!    `gl_FragData[k]`, `ftransform()`, `varying`/`attribute`, the `texture` sampler) and
+//!    the lifted directives (`DRAWBUFFERS`, `RENDERTARGETS`, comment `const`s);
+//! 2. the same function analyses the global declarations ([`StageInfo`]): uniforms,
+//!    textures, varyings, attributes, outputs;
+//! 3. [`emit`] writes the stage against the program's shared [`ProgramLayout`] (built by
+//!    [`build_layout`] from every stage's info): one `std140` uniform block, split
+//!    texture/sampler bindings, explicit locations, helper functions and, for vertex
+//!    stages, the epilogue that converts GL clip space to wgpu's.
+//!
+//! The rules and why each exists are listed in `docs/subsystems/shader-packs.md` →
+//! "Patcher".
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::directives;
+use super::lex::{Tok, join, tokenize};
+use crate::programs::Stage;
+
+/// A loose (non-opaque) uniform, a pack-declared one or a legacy built-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniformSlot {
+    /// Name the engine fills it by: as declared by the pack (`viewWidth`), or the GL
+    /// built-in (`gl_ModelViewMatrix`, `gl_Fog.color`).
+    pub name: String,
+    /// Member name in the patched block.
+    pub member: String,
+    /// GLSL type (`float`, `mat4`, `int` for `bool` uniforms, …).
+    pub ty: String,
+    /// Array length expression, if an array.
+    pub array: Option<String>,
+    /// `bool` uniform stored as `int` (non-zero = true).
+    pub is_bool: bool,
+    /// Initialiser the pack wrote (`uniform float x = 1.0;`), dropped from the shader.
+    pub default: Option<String>,
+    /// Byte offset in the block (filled after compiling, from naga).
+    pub offset: u32,
+    /// Byte size in the block (filled after compiling).
+    pub size: u32,
+}
+
+/// A texture (with its own sampler) or a storage image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextureSlot {
+    /// Name in the pack (`colortex0`, `gtexture`, `shadowtex0`, `noisetex`).
+    pub name: String,
+    /// Declared GLSL type (`sampler2D`, `sampler2DShadow`, `usampler3D`, `image2D`).
+    pub ty: String,
+    /// Binding of the texture (group 0).
+    pub texture_binding: u32,
+    /// Binding of its sampler (`None` for images).
+    pub sampler_binding: Option<u32>,
+}
+
+/// A vertex shader input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VertexInput {
+    /// Name as the pack sees it (`gl_Vertex`, `mc_Entity`, `vaPosition`).
+    pub name: String,
+    /// Shader location.
+    pub location: u32,
+    /// GLSL type.
+    pub ty: String,
+}
+
+/// The resources and interface of one program, shared by its stages.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProgramLayout {
+    /// Members of the uniform block (group 0, binding 0), in block order.
+    pub uniforms: Vec<UniformSlot>,
+    /// Size of the uniform block in bytes (filled after compiling; 0 without uniforms).
+    pub uniform_block_size: u32,
+    /// Textures and images, bindings from 1.
+    pub textures: Vec<TextureSlot>,
+    /// Vertex inputs.
+    pub vertex_inputs: Vec<VertexInput>,
+    /// Varying name → location (vertex outputs = fragment inputs).
+    pub varyings: Vec<(String, u32)>,
+    /// Fragment output locations written by the fragment stage.
+    pub fragment_outputs: Vec<u32>,
+}
+
+impl ProgramLayout {
+    fn varying_location(&self, name: &str) -> Option<u32> {
+        self.varyings
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, l)| *l)
+    }
+
+    fn texture(&self, name: &str) -> Option<&TextureSlot> {
+        self.textures.iter().find(|t| t.name == name)
+    }
+}
+
+/// A user varying, attribute or fragment output declared by the pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceVar {
+    /// Name.
+    pub name: String,
+    /// GLSL type.
+    pub ty: String,
+    /// Array length, if a literal array.
+    pub array: Option<u32>,
+    /// Explicit location the pack gave (fragment outputs).
+    pub location: Option<u32>,
+}
+
+/// What one stage declares and uses.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StageInfo {
+    /// Pack uniforms (non-opaque) in declaration order.
+    pub uniforms: Vec<UniformSlot>,
+    /// Pack textures and images in declaration order.
+    pub textures: Vec<(String, String)>,
+    /// Vertex: attributes; fragment: inputs (varyings).
+    pub inputs: Vec<InterfaceVar>,
+    /// Vertex: outputs (varyings); fragment: user outputs.
+    pub outputs: Vec<InterfaceVar>,
+    /// Legacy built-ins used (`gl_*` names from [`BUILTINS`], plus `gl_TexCoord[k]` as
+    /// `aktis_TexCoord_k` and `gl_Fog.x`).
+    pub builtins: BTreeSet<String>,
+    /// `gl_FragData[k]` / `gl_FragColor` indices written.
+    pub frag_data: BTreeSet<u32>,
+    /// Shadow helpers needed (`aktis_shadow2D`, …).
+    pub helpers: BTreeSet<&'static str>,
+    /// Draw buffers from the last active `DRAWBUFFERS` / `RENDERTARGETS`.
+    pub draw_buffers: Option<Vec<u32>>,
+    /// `const` declarations (code and directive comments), in order: (name, value text).
+    pub consts: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Builtin {
+    /// Vertex input at a fixed location.
+    Input(u32, &'static str),
+    /// Uniform block member.
+    Uniform(&'static str),
+    /// Varying (vertex output / fragment input).
+    Varying(&'static str),
+}
+
+/// Legacy built-ins: (GL name, patched name, kind). `gl_Color` in a fragment stage is the
+/// `gl_FrontColor` varying (handled in [`prepare`]).
+const BUILTINS: &[(&str, &str, Builtin)] = &[
+    ("gl_Vertex", "aktis_Vertex", Builtin::Input(0, "vec4")),
+    ("gl_Color", "aktis_Color", Builtin::Input(1, "vec4")),
+    (
+        "gl_MultiTexCoord0",
+        "aktis_MultiTexCoord0",
+        Builtin::Input(2, "vec4"),
+    ),
+    (
+        "gl_MultiTexCoord1",
+        "aktis_MultiTexCoord1",
+        Builtin::Input(3, "vec4"),
+    ),
+    // Iris gives the lightmap to both; one input serves both names.
+    (
+        "gl_MultiTexCoord2",
+        "aktis_MultiTexCoord1",
+        Builtin::Input(3, "vec4"),
+    ),
+    ("gl_Normal", "aktis_Normal", Builtin::Input(4, "vec3")),
+    (
+        "gl_ModelViewMatrix",
+        "aktis_ModelViewMatrix",
+        Builtin::Uniform("mat4"),
+    ),
+    (
+        "gl_ModelViewMatrixInverse",
+        "aktis_ModelViewMatrixInverse",
+        Builtin::Uniform("mat4"),
+    ),
+    (
+        "gl_ProjectionMatrix",
+        "aktis_ProjectionMatrix",
+        Builtin::Uniform("mat4"),
+    ),
+    (
+        "gl_ProjectionMatrixInverse",
+        "aktis_ProjectionMatrixInverse",
+        Builtin::Uniform("mat4"),
+    ),
+    (
+        "gl_ModelViewProjectionMatrix",
+        "aktis_ModelViewProjectionMatrix",
+        Builtin::Uniform("mat4"),
+    ),
+    (
+        "gl_NormalMatrix",
+        "aktis_NormalMatrix",
+        Builtin::Uniform("mat3"),
+    ),
+    (
+        "gl_TextureMatrix",
+        "aktis_TextureMatrix",
+        Builtin::Uniform("mat4[8]"),
+    ),
+    (
+        "gl_FrontColor",
+        "aktis_FrontColor",
+        Builtin::Varying("vec4"),
+    ),
+    (
+        "gl_FogFragCoord",
+        "aktis_FogFragCoord",
+        Builtin::Varying("float"),
+    ),
+];
+
+/// `gl_Fog` members: (member, type).
+const FOG_MEMBERS: &[(&str, &str)] = &[
+    ("color", "vec4"),
+    ("density", "float"),
+    ("start", "float"),
+    ("end", "float"),
+    ("scale", "float"),
+];
+
+/// Vertex attributes with a fixed location (the engine feeds them by meaning):
+/// Iris core names share the slot of the legacy input with the same meaning.
+const KNOWN_ATTRIBUTES: &[(&str, u32)] = &[
+    ("vaPosition", 0),
+    ("vaColor", 1),
+    ("vaUV0", 2),
+    ("vaUV2", 3),
+    ("vaNormal", 4),
+    ("vaUV1", 5),
+    ("mc_Entity", 6),
+    ("mc_midTexCoord", 7),
+    ("at_tangent", 8),
+    ("at_midBlock", 9),
+    ("at_velocity", 10),
+];
+
+/// First location for attributes Aktis doesn't know (wgpu allows locations 0–15).
+const FIRST_FREE_ATTRIBUTE: u32 = 11;
+
+/// Legacy texture functions → core names.
+const TEXTURE_RENAMES: &[(&str, &str)] = &[
+    ("texture1D", "texture"),
+    ("texture2D", "texture"),
+    ("texture3D", "texture"),
+    ("textureCube", "texture"),
+    ("texture1DLod", "textureLod"),
+    ("texture2DLod", "textureLod"),
+    ("texture3DLod", "textureLod"),
+    ("textureCubeLod", "textureLod"),
+    ("texture2DLodEXT", "textureLod"),
+    ("texture2DGrad", "textureGrad"),
+    ("texture2DGradARB", "textureGrad"),
+    ("texture2DGradEXT", "textureGrad"),
+    ("texture3DGrad", "textureGrad"),
+    ("texture3DGradARB", "textureGrad"),
+    ("texture2DProj", "textureProj"),
+    ("texture2DProjLod", "textureProjLod"),
+    ("texelFetch2D", "texelFetch"),
+    ("texelFetch3D", "texelFetch"),
+    ("textureSize2D", "textureSize"),
+    ("shadow2D", "aktis_shadow2D"),
+    ("shadow2DLod", "aktis_shadow2DLod"),
+];
+
+/// GLSL functions that take a combined sampler (the pair is rebuilt as their argument).
+const TEXTURE_FUNCTIONS: &[&str] = &[
+    "texture",
+    "textureLod",
+    "textureGrad",
+    "textureProj",
+    "textureProjLod",
+    "textureProjGrad",
+    "textureOffset",
+    "textureLodOffset",
+    "textureGradOffset",
+    "textureProjOffset",
+    "texelFetch",
+    "texelFetchOffset",
+    "textureSize",
+    "textureGather",
+    "textureGatherOffset",
+    "textureQueryLod",
+    "textureQueryLevels",
+];
+
+/// Shadow comparisons done by hand (naga rejects depth compares on `texture2D`; ADR 0014):
+/// (name, source). `aktis_shadow2D` keeps the legacy `vec4` result.
+const HELPERS: &[(&str, &str)] = &[
+    (
+        "aktis_shadow2D",
+        "vec4 aktis_shadow2D(texture2D t, sampler s, vec3 c) { return vec4(float(c.z <= texture(sampler2D(t, s), c.xy).r)); }",
+    ),
+    (
+        "aktis_shadow2DLod",
+        "vec4 aktis_shadow2DLod(texture2D t, sampler s, vec3 c, float l) { return vec4(float(c.z <= textureLod(sampler2D(t, s), c.xy, l).r)); }",
+    ),
+    (
+        "aktis_shadow_texture",
+        "float aktis_shadow_texture(texture2D t, sampler s, vec3 c) { return float(c.z <= texture(sampler2D(t, s), c.xy).r); }",
+    ),
+    (
+        "aktis_shadow_textureLod",
+        "float aktis_shadow_textureLod(texture2D t, sampler s, vec3 c, float l) { return float(c.z <= textureLod(sampler2D(t, s), c.xy, l).r); }",
+    ),
+];
+
+/// Storage qualifiers and other words that can come before a declaration's type.
+const QUALIFIERS: &[&str] = &[
+    "uniform",
+    "in",
+    "out",
+    "inout",
+    "varying",
+    "attribute",
+    "const",
+    "flat",
+    "smooth",
+    "noperspective",
+    "centroid",
+    "invariant",
+    "highp",
+    "mediump",
+    "lowp",
+    "precise",
+    "sample",
+    "patch",
+    "coherent",
+    "volatile",
+    "restrict",
+    "readonly",
+    "writeonly",
+    "buffer",
+    "shared",
+];
+
+/// (texture type, constructor type) for a combined sampler type, `None` for other types.
+/// Shadow samplers become plain ones (manual compare).
+fn sampler_parts(ty: &str) -> Option<(String, String)> {
+    let (prefix, rest) = match ty.as_bytes().first()? {
+        b'i' | b'u' => (&ty[..1], &ty[1..]),
+        _ => ("", ty),
+    };
+    let dims = rest.strip_prefix("sampler")?;
+    if dims.is_empty() {
+        return None;
+    }
+    let dims = dims.strip_suffix("Shadow").unwrap_or(dims);
+    Some((
+        format!("{prefix}texture{dims}"),
+        format!("{prefix}sampler{dims}"),
+    ))
+}
+
+fn is_shadow(ty: &str) -> bool {
+    ty.ends_with("Shadow")
+}
+
+fn is_opaque(ty: &str) -> bool {
+    sampler_parts(ty).is_some() || ty.contains("image") || ty == "atomic_uint"
+}
+
+/// Index of the next non-space token at or after `i`.
+fn next_solid(toks: &[Tok<'_>], mut i: usize) -> Option<usize> {
+    while i < toks.len() {
+        if !toks[i].is_space() {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Step 1 and 2: renames and analysis. Returns the renamed source and what it declares.
+pub fn prepare(pre: &str, stage: Stage) -> Result<(String, StageInfo), String> {
+    let vertex = stage == Stage::Vertex;
+    let fragment = stage == Stage::Fragment;
+    let toks = tokenize(pre);
+    let mut info = StageInfo::default();
+
+    // Does the pack call a sampler `texture` (legacy GLSL)? Then it becomes `gtexture`.
+    let rename_texture = toks.iter().enumerate().any(|(i, t)| {
+        t.is_ident("texture")
+            && toks[..i]
+                .iter()
+                .rev()
+                .find(|t| !t.is_space())
+                .is_some_and(|p| matches!(p, Tok::Ident(s) if sampler_parts(s).is_some()))
+    });
+
+    let mut out = String::with_capacity(pre.len() + 1024);
+    let mut i = 0;
+    while i < toks.len() {
+        let t = toks[i];
+        match t {
+            Tok::Directive(d) => {
+                if let Some(text) = directives::decode(d) {
+                    apply_directive(&text, &mut info)?;
+                } else if d.contains("#line") || d.contains("#pragma") {
+                    out.push_str(d);
+                }
+                // #version / #extension are dropped (the prelude writes its own).
+                i += 1;
+                continue;
+            }
+            Tok::Ident(name) => {
+                // gl_FragData[k], gl_TexCoord[k]
+                if name == "gl_FragData" || name == "gl_TexCoord" {
+                    let (k, next) = literal_index(&toks, i + 1)
+                        .ok_or_else(|| format!("{name} needs a constant index"))?;
+                    if name == "gl_FragData" {
+                        if !fragment {
+                            return Err("gl_FragData outside a fragment stage".into());
+                        }
+                        info.frag_data.insert(k);
+                        out.push_str(&format!("aktis_FragData_{k}"));
+                    } else {
+                        info.builtins.insert(format!("aktis_TexCoord_{k}"));
+                        out.push_str(&format!("aktis_TexCoord_{k}"));
+                    }
+                    i = next;
+                    continue;
+                }
+                // gl_Fog.member
+                if name == "gl_Fog" {
+                    let dot = next_solid(&toks, i + 1);
+                    let member = dot.and_then(|d| {
+                        toks[d]
+                            .is_punct(".")
+                            .then(|| next_solid(&toks, d + 1))
+                            .flatten()
+                    });
+                    let Some(m) = member else {
+                        return Err("gl_Fog without a member".into());
+                    };
+                    let Tok::Ident(field) = toks[m] else {
+                        return Err("gl_Fog without a member".into());
+                    };
+                    if !FOG_MEMBERS.iter().any(|(f, _)| *f == field) {
+                        return Err(format!("unknown gl_Fog member {field}"));
+                    }
+                    info.builtins.insert(format!("gl_Fog.{field}"));
+                    out.push_str(&format!("aktis_Fog_{field}"));
+                    i = m + 1;
+                    continue;
+                }
+                // ftransform()
+                if name == "ftransform" {
+                    let open = next_solid(&toks, i + 1).filter(|&o| toks[o].is_punct("("));
+                    let close = open
+                        .and_then(|o| next_solid(&toks, o + 1))
+                        .filter(|&c| toks[c].is_punct(")"));
+                    if let Some(c) = close {
+                        info.builtins.insert("gl_ModelViewProjectionMatrix".into());
+                        info.builtins.insert("gl_Vertex".into());
+                        out.push_str("(aktis_ModelViewProjectionMatrix * aktis_Vertex)");
+                        i = c + 1;
+                        continue;
+                    }
+                }
+                let renamed = match name {
+                    "texture" if rename_texture => "gtexture",
+                    "varying" if vertex => "out",
+                    "varying" => "in",
+                    "attribute" => "in",
+                    "main" if vertex => "aktis_main",
+                    "gl_FragColor" => {
+                        info.frag_data.insert(0);
+                        "aktis_FragData_0"
+                    }
+                    "gl_Color" if !vertex => {
+                        info.builtins.insert("gl_FrontColor".into());
+                        "aktis_FrontColor"
+                    }
+                    _ => {
+                        if let Some((_, to)) = TEXTURE_RENAMES.iter().find(|(f, _)| *f == name) {
+                            to
+                        } else if let Some((gl, to, _)) =
+                            BUILTINS.iter().find(|(gl, _, _)| *gl == name)
+                        {
+                            info.builtins.insert((*gl).to_string());
+                            to
+                        } else {
+                            name
+                        }
+                    }
+                };
+                out.push_str(renamed);
+            }
+            other => out.push_str(other.text()),
+        }
+        i += 1;
+    }
+
+    analyse(&out, stage, &mut info)?;
+    Ok((out, info))
+}
+
+/// `[ k ]` with a literal k after `i`: (k, index after `]`).
+fn literal_index(toks: &[Tok<'_>], i: usize) -> Option<(u32, usize)> {
+    let open = next_solid(toks, i).filter(|&o| toks[o].is_punct("["))?;
+    let num = next_solid(toks, open + 1)?;
+    let Tok::Number(n) = toks[num] else {
+        return None;
+    };
+    let k = n.trim_end_matches(['u', 'U']).parse().ok()?;
+    let close = next_solid(toks, num + 1).filter(|&c| toks[c].is_punct("]"))?;
+    Some((k, close + 1))
+}
+
+fn apply_directive(text: &str, info: &mut StageInfo) -> Result<(), String> {
+    if let Some(v) = text.strip_prefix("DRAWBUFFERS:") {
+        let mut buffers = Vec::new();
+        for c in v.chars() {
+            match c.to_digit(10) {
+                Some(d) => buffers.push(d),
+                None => {
+                    log::warn!(
+                        "DRAWBUFFERS:{v}: '{c}' is not a buffer index; ignoring the directive"
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        info.draw_buffers = Some(buffers);
+    } else if let Some(v) = text.strip_prefix("RENDERTARGETS:") {
+        let buffers: Result<Vec<u32>, _> = v
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::parse)
+            .collect();
+        match buffers {
+            Ok(b) => info.draw_buffers = Some(b),
+            Err(_) => log::warn!("RENDERTARGETS:{v} isn't a list of numbers; ignoring it"),
+        }
+    } else if let Some(decl) = text.strip_prefix("const ")
+        && let Some((lhs, value)) = decl.split_once('=')
+        && let Some(name) = lhs.split_whitespace().nth(1)
+    {
+        info.consts
+            .push((name.to_string(), value.trim().to_string()));
+    }
+    Ok(())
+}
+
+/// A global statement: token range and, for functions, where the body starts.
+struct Statement {
+    start: usize,
+    end: usize,
+    /// Index of the `{` of a function body.
+    body: Option<usize>,
+}
+
+/// Splits the global scope into statements (directives, declarations, functions).
+fn statements(toks: &[Tok<'_>]) -> Vec<Statement> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        if toks[i].is_space() {
+            i += 1;
+            continue;
+        }
+        if matches!(toks[i], Tok::Directive(_)) {
+            out.push(Statement {
+                start: i,
+                end: i + 1,
+                body: None,
+            });
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut parens = 0i32;
+        let mut braces = 0i32;
+        let mut body = None;
+        let mut last_solid: Option<&str> = None;
+        while i < toks.len() {
+            let t = toks[i];
+            match t.text() {
+                "(" => parens += 1,
+                ")" => parens -= 1,
+                "{" => {
+                    if braces == 0 && parens == 0 && last_solid == Some(")") && body.is_none() {
+                        body = Some(i);
+                    }
+                    braces += 1;
+                }
+                "}" => {
+                    braces -= 1;
+                    if braces == 0 && body.is_some() {
+                        i += 1;
+                        break;
+                    }
+                }
+                ";" if parens == 0 && braces == 0 => {
+                    i += 1;
+                    break;
+                }
+                _ => {}
+            }
+            if !t.is_space() {
+                last_solid = Some(t.text());
+            }
+            i += 1;
+        }
+        out.push(Statement {
+            start,
+            end: i,
+            body,
+        });
+    }
+    out
+}
+
+/// A parsed global declaration.
+#[derive(Debug)]
+struct Decl {
+    /// Qualifier words (`uniform`, `flat`, …), without `layout(...)`.
+    qualifiers: Vec<String>,
+    /// Text inside `layout( … )`, if any.
+    layout: Option<String>,
+    /// Type name (with `[N]` if written after the type).
+    ty: String,
+    /// Declarators: (name, array text, initialiser text).
+    vars: Vec<(String, Option<String>, Option<String>)>,
+}
+
+impl Decl {
+    fn has(&self, q: &str) -> bool {
+        self.qualifiers.iter().any(|x| x == q)
+    }
+}
+
+/// Parses a global declaration statement (tokens without the final `;`). `None` for
+/// anything else (struct definitions, blocks, precision statements, layout-only lines).
+fn parse_decl(toks: &[Tok<'_>]) -> Option<Decl> {
+    let solid: Vec<Tok<'_>> = toks.iter().copied().filter(|t| !t.is_space()).collect();
+    let mut i = 0;
+    let mut qualifiers = Vec::new();
+    let mut layout = None;
+    while i < solid.len() {
+        match solid[i] {
+            Tok::Ident("layout") => {
+                if !solid.get(i + 1)?.is_punct("(") {
+                    return None;
+                }
+                let mut depth = 0;
+                let mut j = i + 1;
+                let mut text = String::new();
+                loop {
+                    let t = solid.get(j)?;
+                    if t.is_punct("(") {
+                        depth += 1;
+                        if depth > 1 {
+                            text.push('(');
+                        }
+                    } else if t.is_punct(")") {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                        text.push(')');
+                    } else {
+                        if !text.is_empty()
+                            && matches!(t, Tok::Ident(_) | Tok::Number(_))
+                            && !text.ends_with(['(', '='])
+                        {
+                            text.push(' ');
+                        }
+                        text.push_str(t.text());
+                    }
+                    j += 1;
+                }
+                layout = Some(text);
+                i = j + 1;
+            }
+            Tok::Ident(q) if QUALIFIERS.contains(&q) => {
+                qualifiers.push(q.to_string());
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    let Tok::Ident(ty) = *solid.get(i)? else {
+        return None;
+    };
+    if matches!(ty, "struct" | "precision") {
+        return None;
+    }
+    i += 1;
+    let mut ty = ty.to_string();
+    // `vec3[4] name` style arrays.
+    if solid.get(i).is_some_and(|t| t.is_punct("[")) {
+        let close = (i..solid.len()).find(|&j| solid[j].is_punct("]"))?;
+        ty.push_str(&solid[i..=close].iter().map(Tok::text).collect::<String>());
+        i = close + 1;
+    }
+    if solid.get(i).is_some_and(|t| t.is_punct("{")) {
+        return None; // interface block
+    }
+    let mut vars = Vec::new();
+    let rest = &solid[i..];
+    if rest.is_empty() {
+        return None;
+    }
+    let mut depth = 0;
+    let mut parts: Vec<Vec<Tok<'_>>> = vec![Vec::new()];
+    for t in rest {
+        match t.text() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => depth -= 1,
+            "," if depth == 0 => {
+                parts.push(Vec::new());
+                continue;
+            }
+            _ => {}
+        }
+        parts.last_mut()?.push(*t);
+    }
+    for part in parts {
+        let Tok::Ident(name) = *part.first()? else {
+            return None;
+        };
+        let mut j = 1;
+        let mut array = None;
+        if part.get(j).is_some_and(|t| t.is_punct("[")) {
+            let close = (j..part.len()).find(|&k| part[k].is_punct("]"))?;
+            array = Some(part[j + 1..close].iter().map(Tok::text).collect::<String>());
+            j = close + 1;
+        }
+        let init = if part.get(j).is_some_and(|t| t.is_punct("=")) {
+            Some(join_solid(&part[j + 1..]))
+        } else if j < part.len() {
+            return None;
+        } else {
+            None
+        };
+        vars.push((name.to_string(), array, init));
+    }
+    Some(Decl {
+        qualifiers,
+        layout,
+        ty,
+        vars,
+    })
+}
+
+/// Joins non-space tokens, with a space only between two words or numbers
+/// (`- 40.0` → `-40.0`, `vec4 ( 0.0 , 1.0 )` → `vec4(0.0,1.0)`, `a b` stays apart).
+fn join_solid(toks: &[Tok<'_>]) -> String {
+    let mut out = String::new();
+    let mut prev_word = false;
+    for t in toks {
+        let word = matches!(t, Tok::Ident(_) | Tok::Number(_));
+        if word && prev_word {
+            out.push(' ');
+        }
+        out.push_str(t.text());
+        prev_word = word;
+    }
+    out
+}
+
+fn location_from_layout(layout: Option<&str>) -> Option<u32> {
+    let l = layout?;
+    let pos = l.find("location")?;
+    let rest = l[pos + "location".len()..].trim_start().strip_prefix('=')?;
+    rest.trim_start()
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+/// Step 2: the global declarations of a renamed stage.
+fn analyse(src: &str, stage: Stage, info: &mut StageInfo) -> Result<(), String> {
+    let toks = tokenize(src);
+    for st in statements(&toks) {
+        if st.body.is_some() || matches!(toks[st.start], Tok::Directive(_)) {
+            continue;
+        }
+        let body = &toks[st.start..st.end.saturating_sub(1).max(st.start)];
+        let Some(decl) = parse_decl(body) else {
+            continue;
+        };
+        if decl.has("uniform") {
+            for (name, array, init) in &decl.vars {
+                if is_opaque(&decl.ty) {
+                    if array.is_some() {
+                        return Err(format!("arrays of samplers aren't supported ({name})"));
+                    }
+                    info.textures.push((name.clone(), decl.ty.clone()));
+                } else {
+                    let is_bool = decl.ty == "bool";
+                    if is_bool && array.is_some() {
+                        return Err(format!("bool uniform arrays aren't supported ({name})"));
+                    }
+                    info.uniforms.push(UniformSlot {
+                        name: name.clone(),
+                        member: if is_bool {
+                            format!("aktis_bool_{name}")
+                        } else {
+                            name.clone()
+                        },
+                        ty: if is_bool {
+                            "int".into()
+                        } else {
+                            decl.ty.clone()
+                        },
+                        array: array.clone(),
+                        is_bool,
+                        default: init.clone(),
+                        offset: 0,
+                        size: 0,
+                    });
+                }
+            }
+        } else if decl.has("const") {
+            for (name, _, init) in &decl.vars {
+                if let Some(v) = init {
+                    info.consts.push((name.clone(), v.clone()));
+                }
+            }
+        } else if decl.has("in") || decl.has("out") {
+            let output = decl.has("out");
+            for (name, array, _) in &decl.vars {
+                let array =
+                    match array {
+                        Some(a) => Some(a.trim().parse::<u32>().map_err(|_| {
+                            format!("varying {name}[{a}] needs a literal array size")
+                        })?),
+                        None => None,
+                    };
+                let var = InterfaceVar {
+                    name: name.clone(),
+                    ty: decl.ty.clone(),
+                    array,
+                    location: location_from_layout(decl.layout.as_deref()),
+                };
+                if output {
+                    info.outputs.push(var);
+                } else if stage != Stage::Compute {
+                    info.inputs.push(var);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Locations a varying takes (matrices one per column, arrays per element).
+fn slots(var: &InterfaceVar) -> u32 {
+    let per = match var.ty.as_str() {
+        t if t.starts_with("mat") || t.starts_with("dmat") => t
+            .trim_start_matches('d')
+            .trim_start_matches("mat")
+            .chars()
+            .next()
+            .and_then(|c| c.to_digit(10))
+            .unwrap_or(4),
+        _ => 1,
+    };
+    per * var.array.unwrap_or(1)
+}
+
+/// Builds the program's shared layout from its stages (vertex first).
+pub fn build_layout(stages: &[(Stage, &StageInfo)]) -> Result<ProgramLayout, String> {
+    let mut layout = ProgramLayout::default();
+    let add_uniform = |layout: &mut ProgramLayout, u: UniformSlot| -> Result<(), String> {
+        match layout.uniforms.iter().find(|x| x.name == u.name) {
+            Some(x) if x.ty != u.ty || x.array != u.array => Err(format!(
+                "uniform {} declared as {} and as {}",
+                u.name, x.ty, u.ty
+            )),
+            Some(_) => Ok(()),
+            None => {
+                layout.uniforms.push(u);
+                Ok(())
+            }
+        }
+    };
+    // Built-in uniforms first (table order), then the pack's.
+    for (gl, member, kind) in BUILTINS {
+        if let Builtin::Uniform(ty) = kind
+            && stages.iter().any(|(_, s)| s.builtins.contains(*gl))
+        {
+            let (ty, array) = match ty.split_once('[') {
+                Some((t, n)) => (t.to_string(), Some(n.trim_end_matches(']').to_string())),
+                None => (ty.to_string(), None),
+            };
+            add_uniform(
+                &mut layout,
+                UniformSlot {
+                    name: (*gl).into(),
+                    member: (*member).into(),
+                    ty,
+                    array,
+                    is_bool: false,
+                    default: None,
+                    offset: 0,
+                    size: 0,
+                },
+            )?;
+        }
+    }
+    for (field, ty) in FOG_MEMBERS {
+        let name = format!("gl_Fog.{field}");
+        if stages.iter().any(|(_, s)| s.builtins.contains(&name)) {
+            add_uniform(
+                &mut layout,
+                UniformSlot {
+                    name,
+                    member: format!("aktis_Fog_{field}"),
+                    ty: (*ty).into(),
+                    array: None,
+                    is_bool: false,
+                    default: None,
+                    offset: 0,
+                    size: 0,
+                },
+            )?;
+        }
+    }
+    for (_, s) in stages {
+        for u in &s.uniforms {
+            add_uniform(&mut layout, u.clone())?;
+        }
+    }
+
+    // Textures: two bindings each (texture, sampler), images one; from binding 1.
+    let mut binding = 1;
+    for (_, s) in stages {
+        for (name, ty) in &s.textures {
+            if let Some(t) = layout.texture(name) {
+                if t.ty != *ty {
+                    return Err(format!("texture {name} declared as {} and as {ty}", t.ty));
+                }
+                continue;
+            }
+            let sampled = sampler_parts(ty).is_some();
+            layout.textures.push(TextureSlot {
+                name: name.clone(),
+                ty: ty.clone(),
+                texture_binding: binding,
+                sampler_binding: sampled.then_some(binding + 1),
+            });
+            binding += if sampled { 2 } else { 1 };
+        }
+    }
+
+    // Vertex inputs.
+    if let Some((_, vs)) = stages.iter().find(|(st, _)| *st == Stage::Vertex) {
+        let mut used = BTreeMap::new();
+        for (gl, _, kind) in BUILTINS {
+            if let Builtin::Input(loc, ty) = kind
+                && vs.builtins.contains(*gl)
+            {
+                used.insert(*loc, (gl.to_string(), ty.to_string()));
+            }
+        }
+        let mut next_free = FIRST_FREE_ATTRIBUTE;
+        for a in &vs.inputs {
+            let loc = match KNOWN_ATTRIBUTES.iter().find(|(n, _)| *n == a.name) {
+                Some((_, l)) => *l,
+                None => {
+                    let l = next_free;
+                    next_free += slots(a);
+                    l
+                }
+            };
+            if loc + slots(a) > 16 {
+                return Err(format!(
+                    "vertex input {} doesn't fit in 16 locations",
+                    a.name
+                ));
+            }
+            if let Some((other, _)) = used.get(&loc)
+                && *other != a.name
+            {
+                return Err(format!(
+                    "vertex inputs {} and {} share location {loc}",
+                    a.name, other
+                ));
+            }
+            used.insert(loc, (a.name.clone(), a.ty.clone()));
+        }
+        // gl_MultiTexCoord1/2 share one input: report the first name used.
+        for (loc, (name, ty)) in used {
+            layout.vertex_inputs.push(VertexInput {
+                name,
+                location: loc,
+                ty,
+            });
+        }
+    }
+
+    // Varyings: vertex outputs in order, then built-in varyings, then fragment-only inputs.
+    let mut next = 0;
+    let mut add_varying = |layout: &mut ProgramLayout, name: &str, slots: u32| {
+        if layout.varying_location(name).is_none() {
+            layout.varyings.push((name.to_string(), next));
+            next += slots;
+        }
+    };
+    let vs = stages
+        .iter()
+        .find(|(st, _)| *st == Stage::Vertex)
+        .map(|(_, s)| *s);
+    let fs = stages
+        .iter()
+        .find(|(st, _)| *st == Stage::Fragment)
+        .map(|(_, s)| *s);
+    if let Some(vs) = vs {
+        for o in &vs.outputs {
+            add_varying(&mut layout, &o.name, slots(o));
+        }
+    }
+    let builtin_varyings: BTreeSet<String> = stages
+        .iter()
+        .flat_map(|(_, s)| s.builtins.iter())
+        .filter(|b| {
+            b.starts_with("aktis_TexCoord_")
+                || BUILTINS
+                    .iter()
+                    .any(|(gl, _, k)| gl == b && matches!(k, Builtin::Varying(_)))
+        })
+        .cloned()
+        .collect();
+    for b in &builtin_varyings {
+        add_varying(&mut layout, b, 1);
+    }
+    if let Some(fs) = fs {
+        for i in &fs.inputs {
+            add_varying(&mut layout, &i.name, slots(i));
+        }
+        // Fragment outputs.
+        let mut outs: BTreeSet<u32> = fs.frag_data.clone();
+        let unplaced = fs.outputs.iter().filter(|o| o.location.is_none()).count();
+        if unplaced > 1 {
+            return Err("several fragment outputs without layout(location = …)".into());
+        }
+        for o in &fs.outputs {
+            let l = o.location.unwrap_or(0);
+            for k in 0..o.array.unwrap_or(1) {
+                outs.insert(l + k);
+            }
+        }
+        layout.fragment_outputs = outs.into_iter().collect();
+    }
+    Ok(layout)
+}
+
+/// Step 3: writes a stage against the program layout.
+pub fn emit(
+    src: &str,
+    stage: Stage,
+    info: &StageInfo,
+    layout: &ProgramLayout,
+) -> Result<String, String> {
+    let vertex = stage == Stage::Vertex;
+    let fragment = stage == Stage::Fragment;
+    let toks = tokenize(src);
+    let mut body = String::with_capacity(src.len() + 2048);
+    let mut helpers: BTreeSet<&'static str> = BTreeSet::new();
+    let mut cursor = 0;
+    for st in statements(&toks) {
+        // Whitespace between statements.
+        body.push_str(&join(&toks[cursor..st.start]));
+        cursor = st.end;
+        let stoks = &toks[st.start..st.end];
+        if let Tok::Directive(d) = toks[st.start] {
+            body.push_str(d);
+            continue;
+        }
+        if let Some(b) = st.body {
+            rewrite_function(&toks, st.start, b, st.end, layout, &mut body, &mut helpers)?;
+            continue;
+        }
+        let decl = parse_decl(&stoks[..stoks.len().saturating_sub(1)]);
+        let Some(decl) = decl else {
+            if let Some(semi) = prototype_end(stoks) {
+                // `type name(params);`: split sampler parameters like a definition's.
+                let semi = st.start + semi;
+                rewrite_function(
+                    &toks,
+                    st.start,
+                    semi,
+                    st.end,
+                    layout,
+                    &mut body,
+                    &mut helpers,
+                )?;
+            } else {
+                rewrite_tokens(stoks, &BTreeMap::new(), layout, &mut body, &mut helpers)?;
+            }
+            continue;
+        };
+        let newlines = "\n".repeat(join(stoks).matches('\n').count());
+        if decl.has("uniform") {
+            if is_opaque(&decl.ty) {
+                for (name, _, _) in &decl.vars {
+                    let slot = layout
+                        .texture(name)
+                        .ok_or_else(|| format!("texture {name} missing from the layout"))?;
+                    match sampler_parts(&decl.ty) {
+                        Some((tex, _)) => body.push_str(&format!(
+                            "layout(set = 0, binding = {}) uniform {tex} {name}_t; layout(set = 0, binding = {}) uniform sampler {name}_s;",
+                            slot.texture_binding,
+                            slot.sampler_binding.unwrap_or_default()
+                        )),
+                        None => {
+                            let extra = decl.layout.as_deref().map(|l| format!("{l}, ")).unwrap_or_default();
+                            let quals: Vec<&str> = decl
+                                .qualifiers
+                                .iter()
+                                .map(String::as_str)
+                                .filter(|q| *q != "uniform")
+                                .collect();
+                            body.push_str(&format!(
+                                "layout({extra}set = 0, binding = {}) {} uniform {} {name};",
+                                slot.texture_binding,
+                                quals.join(" "),
+                                decl.ty
+                            ));
+                        }
+                    }
+                }
+            }
+            // Loose uniforms live in the block (prelude).
+            body.push_str(&newlines);
+            continue;
+        }
+        let interface = (decl.has("in") || decl.has("out")) && stage != Stage::Compute;
+        if interface {
+            let output = decl.has("out");
+            let quals: Vec<&str> = decl
+                .qualifiers
+                .iter()
+                .map(String::as_str)
+                .filter(|q| !matches!(*q, "in" | "out"))
+                .collect();
+            let dir = if output { "out" } else { "in" };
+            for (name, array, init) in &decl.vars {
+                if init.is_some() {
+                    return Err(format!("{dir} variable {name} has an initialiser"));
+                }
+                let location = if vertex && !output {
+                    layout
+                        .vertex_inputs
+                        .iter()
+                        .find(|v| v.name == *name)
+                        .map(|v| v.location)
+                } else if fragment && output {
+                    let var = info.outputs.iter().find(|o| o.name == *name);
+                    Some(var.and_then(|v| v.location).unwrap_or(0))
+                } else {
+                    layout.varying_location(name)
+                };
+                let location =
+                    location.ok_or_else(|| format!("{dir} variable {name} has no location"))?;
+                let array = array.as_ref().map(|a| format!("[{a}]")).unwrap_or_default();
+                body.push_str(&format!(
+                    "layout(location = {location}) {} {dir} {} {name}{array};",
+                    quals.join(" "),
+                    decl.ty
+                ));
+            }
+            body.push_str(&newlines);
+            continue;
+        }
+        rewrite_tokens(stoks, &BTreeMap::new(), layout, &mut body, &mut helpers)?;
+    }
+    body.push_str(&join(&toks[cursor..]));
+
+    // Prelude.
+    let mut p = String::from(
+        "#version 450 core\n#extension GL_GOOGLE_cpp_style_line_directive : require\n",
+    );
+    if !layout.uniforms.is_empty() {
+        p.push_str("layout(std140, set = 0, binding = 0) uniform AktisUniforms {\n");
+        for u in &layout.uniforms {
+            let array = u
+                .array
+                .as_ref()
+                .map(|a| format!("[{a}]"))
+                .unwrap_or_default();
+            p.push_str(&format!("    {} {}{array};\n", u.ty, u.member));
+        }
+        p.push_str("};\n");
+        for u in layout.uniforms.iter().filter(|u| u.is_bool) {
+            p.push_str(&format!("bool {} = {} != 0;\n", u.name, u.member));
+        }
+    }
+    if vertex {
+        for v in &layout.vertex_inputs {
+            if let Some((_, member, _)) = BUILTINS.iter().find(|(gl, _, _)| *gl == v.name) {
+                p.push_str(&format!(
+                    "layout(location = {}) in {} {member};\n",
+                    v.location, v.ty
+                ));
+            }
+        }
+    }
+    // Built-in varyings this stage uses.
+    for (name, loc) in &layout.varyings {
+        let used = info.builtins.contains(name);
+        if !used {
+            continue;
+        }
+        let (member, ty) = if let Some(k) = name.strip_prefix("aktis_TexCoord_") {
+            (format!("aktis_TexCoord_{k}"), "vec4")
+        } else if let Some((_, m, Builtin::Varying(ty))) =
+            BUILTINS.iter().find(|(gl, _, _)| gl == name)
+        {
+            ((*m).to_string(), *ty)
+        } else {
+            continue;
+        };
+        let dir = if vertex { "out" } else { "in" };
+        p.push_str(&format!("layout(location = {loc}) {dir} {ty} {member};\n"));
+    }
+    if fragment {
+        for k in &info.frag_data {
+            p.push_str(&format!(
+                "layout(location = {k}) out vec4 aktis_FragData_{k};\n"
+            ));
+        }
+    }
+    for (name, src) in HELPERS {
+        if helpers.contains(name) {
+            p.push_str(src);
+            p.push('\n');
+        }
+    }
+    let mut out = p;
+    out.push_str(&body);
+    if vertex {
+        // GL clip space → wgpu's, keeping GL's image layout (ADR 0014): flip y (images are
+        // stored bottom-up as in GL, so gl_FragCoord and texture coordinates match GL) and
+        // map z from −w..w to 0..w (depth values match GL's default depth range).
+        out.push_str(
+            "\nvoid main() {\n    aktis_main();\n    gl_Position.y = -gl_Position.y;\n    \
+             gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n}\n",
+        );
+    }
+    Ok(out)
+}
+
+/// Whether `name` is a built-in non-opaque GLSL type (`float`, `vec3`, `imat`…), i.e. a
+/// declaration starts with it.
+fn is_value_type(name: &str) -> bool {
+    if matches!(name, "float" | "double" | "int" | "uint" | "bool" | "const") {
+        return true;
+    }
+    ["vec", "dvec", "ivec", "uvec", "bvec", "mat", "dmat"]
+        .iter()
+        .any(|p| {
+            name.strip_prefix(p)
+                .is_some_and(|r| r.starts_with(['2', '3', '4']))
+        })
+}
+
+/// For a function prototype (`type name(params);`), the index of its `;` in `toks`.
+fn prototype_end(toks: &[Tok<'_>]) -> Option<usize> {
+    let solid: Vec<usize> = (0..toks.len()).filter(|&i| !toks[i].is_space()).collect();
+    let (&first, &second, &third) = (solid.first()?, solid.get(1)?, solid.get(2)?);
+    let shape = matches!(toks[first], Tok::Ident(_))
+        && matches!(toks[second], Tok::Ident(_))
+        && toks[third].is_punct("(");
+    let last = *solid.last()?;
+    (shape && toks[last].is_punct(";")).then_some(last)
+}
+
+/// Rewrites a function definition (or prototype, with `body` at its `;`): sampler
+/// parameters split, body rewritten.
+fn rewrite_function(
+    toks: &[Tok<'_>],
+    start: usize,
+    body: usize,
+    end: usize,
+    layout: &ProgramLayout,
+    out: &mut String,
+    helpers: &mut BTreeSet<&'static str>,
+) -> Result<(), String> {
+    // Header: up to the parameter list's `(`.
+    let open = (start..body)
+        .find(|&i| toks[i].is_punct("("))
+        .ok_or("function without parameters")?;
+    let close = (open..body)
+        .rev()
+        .find(|&i| toks[i].is_punct(")"))
+        .ok_or("function without `)`")?;
+    out.push_str(&join(&toks[start..=open]));
+    let mut locals = BTreeMap::new();
+    let params = &toks[open + 1..close];
+    let mut parts: Vec<&[Tok<'_>]> = Vec::new();
+    let mut depth = 0;
+    let mut s = 0;
+    for (i, t) in params.iter().enumerate() {
+        match t.text() {
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth -= 1,
+            "," if depth == 0 => {
+                parts.push(&params[s..i]);
+                s = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&params[s..]);
+    let mut first = true;
+    for part in parts {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        let solid: Vec<&str> = part
+            .iter()
+            .filter(|t| !t.is_space())
+            .map(Tok::text)
+            .collect();
+        let sampler = solid
+            .iter()
+            .position(|w| sampler_parts(w).is_some())
+            .filter(|&p| p + 1 < solid.len());
+        match sampler {
+            Some(p) => {
+                let ty = solid[p];
+                let name = solid[p + 1];
+                let (tex, _) = sampler_parts(ty).expect("checked");
+                out.push_str(&format!(" {tex} {name}_t, sampler {name}_s"));
+                locals.insert(name.to_string(), ty.to_string());
+            }
+            None => {
+                // A non-sampler parameter with a sampler's name hides the global sampler.
+                if let Some(Tok::Ident(name)) =
+                    part.iter().rev().find(|t| matches!(t, Tok::Ident(_)))
+                {
+                    locals.insert((*name).to_string(), String::new());
+                }
+                out.push_str(&join(part));
+            }
+        }
+    }
+    out.push_str(&join(&toks[close..body]));
+    rewrite_tokens(&toks[body..end], &locals, layout, out, helpers)
+}
+
+/// Rewrites sampler uses (and shadow lookups) in a token range: inside a texture function
+/// the pair is rebuilt (`sampler2D(t_t, t_s)`), as an argument of any other function it
+/// becomes two arguments (`t_t, t_s`).
+fn rewrite_tokens(
+    toks: &[Tok<'_>],
+    locals: &BTreeMap<String, String>,
+    layout: &ProgramLayout,
+    out: &mut String,
+    helpers: &mut BTreeSet<&'static str>,
+) -> Result<(), String> {
+    // Names a local declaration has taken from a global sampler (until the range ends:
+    // block scopes aren't tracked).
+    let mut hidden: BTreeSet<String> = BTreeSet::new();
+    let mut calls: Vec<Option<String>> = Vec::new();
+    let mut last_ident: Option<String> = None;
+    let mut prev_solid: Option<Tok<'_>> = None;
+    let sampler_type = |name: &str, hidden: &BTreeSet<String>| -> Option<String> {
+        if hidden.contains(name) {
+            return None;
+        }
+        if let Some(t) = locals.get(name) {
+            // An empty type marks a non-sampler parameter hiding a global.
+            return (!t.is_empty()).then(|| t.clone());
+        }
+        layout
+            .texture(name)
+            .filter(|t| t.sampler_binding.is_some())
+            .map(|t| t.ty.clone())
+    };
+    let mut i = 0;
+    while i < toks.len() {
+        let t = toks[i];
+        if let Tok::Ident(name) = t
+            && sampler_type(name, &hidden).is_some()
+        {
+            match prev_solid {
+                // `x.name` is a field, not the sampler.
+                Some(Tok::Punct(".")) => {
+                    out.push_str(name);
+                    prev_solid = Some(t);
+                    last_ident = Some(name.to_string());
+                    i += 1;
+                    continue;
+                }
+                // `float name …` declares a local with the sampler's name.
+                Some(Tok::Ident(ty)) if is_value_type(ty) => {
+                    hidden.insert(name.to_string());
+                }
+                _ => {}
+            }
+        }
+        if !t.is_space() {
+            prev_solid = Some(t);
+        }
+        match t {
+            Tok::Punct("(") => {
+                calls.push(last_ident.take());
+                out.push('(');
+            }
+            Tok::Punct(")") => {
+                calls.pop();
+                out.push(')');
+                last_ident = None;
+            }
+            Tok::Ident(name) => {
+                if let Some(ty) = sampler_type(name, &hidden) {
+                    let inside = calls.last().cloned().flatten();
+                    match inside.as_deref() {
+                        Some(f) if TEXTURE_FUNCTIONS.contains(&f) => {
+                            let ctor = sampler_parts(&ty).expect("sampler").1;
+                            out.push_str(&format!("{ctor}({name}_t, {name}_s)"));
+                        }
+                        Some(_) => out.push_str(&format!("{name}_t, {name}_s")),
+                        None => {
+                            return Err(format!("sampler {name} used outside a function call"));
+                        }
+                    }
+                    last_ident = None;
+                } else {
+                    // texture(shadowSampler, …) → manual compare.
+                    let mut emitted = name.to_string();
+                    if matches!(name, "texture" | "textureLod")
+                        && let Some(o) = next_solid(toks, i + 1).filter(|&o| toks[o].is_punct("("))
+                        && let Some(a) = next_solid(toks, o + 1)
+                        && let Tok::Ident(arg) = toks[a]
+                        && sampler_type(arg, &hidden).is_some_and(|t| is_shadow(&t))
+                    {
+                        emitted = format!("aktis_shadow_{name}");
+                    }
+                    if let Some((h, _)) = HELPERS.iter().find(|(h, _)| *h == emitted) {
+                        helpers.insert(h);
+                    }
+                    out.push_str(&emitted);
+                    last_ident = Some(emitted);
+                }
+            }
+            other => {
+                out.push_str(other.text());
+                if !other.is_space() {
+                    last_ident = None;
+                }
+            }
+        }
+        i += 1;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

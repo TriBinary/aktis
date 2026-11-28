@@ -7,7 +7,7 @@
 | `aktis-scene` | lib | Camera, sun, sky, fog; TOML scene files | — | Working (data + TOML) |
 | `aktis-render` | lib | wgpu context, `RenderEngine` trait, camera math, CPU meshing, preview engine, readback, PNG export | scene, world, assets | In progress (trait, camera, meshing incl. fluids and entities, fog math, preview, readback, export) |
 | `aktis-pt` | lib | Path-tracing engine | render, scene, world, assets (+ `oidn` with feature `denoise`) | Working for M4 (quad grid, GPU traversal, path + debug views, Preetham sky, LabPBR materials, glowing blocks as lights, water, fog, denoising) |
-| `aktis-sp` | lib | Shader-pack engine | render, scene, world, assets | In progress (pack loading: files, dimensions, options, properties, programs, macros; engine still a stub) |
+| `aktis-sp` | lib | Shader-pack engine | render, scene, world, assets (+ `shaderc`, `naga`) | In progress (pack loading; compiling programs to naga modules with shared layouts; engine still a stub) |
 | `aktis-app` | bin `aktis` | egui desktop app | all | In progress (project panel, background loading, fly-through preview) |
 
 ## Rules

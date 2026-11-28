@@ -1,0 +1,468 @@
+//! The patcher's rules end to end (M5 task 3): handmade programs compile through glslang
+//! and naga, and the program layout says what the engine needs. Every shader here is
+//! written for this test; nothing comes from a real pack.
+
+use std::collections::BTreeMap;
+
+use aktis_sp::programs::Stage;
+use aktis_sp::{CompileError, CompiledProgram, Environment, ProgramCompiler, ShaderPack};
+
+/// A pack from (path below `shaders/`, text) pairs.
+fn pack(files: &[(&str, &str)]) -> ShaderPack {
+    let files: BTreeMap<String, Vec<u8>> = files
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
+        .collect();
+    ShaderPack::from_files("test".into(), files, &Environment::default())
+}
+
+fn compile(files: &[(&str, &str)], program: &str) -> Result<CompiledProgram, CompileError> {
+    let pack = pack(files);
+    let set = pack.programs("minecraft:overworld");
+    let source = set
+        .programs
+        .get(program)
+        .unwrap_or_else(|| panic!("no program {program}"));
+    ProgramCompiler::new().unwrap().compile(&pack, source)
+}
+
+fn glsl(p: &CompiledProgram, stage: Stage) -> &str {
+    &p.stage(stage).expect("stage").glsl
+}
+
+/// The location the patched source gives `name` (`layout(location = N) … name`).
+fn location_of(glsl: &str, name: &str) -> Option<u32> {
+    glsl.lines().find_map(|line| {
+        line.split(';').find_map(|decl| {
+            let decl = decl.trim();
+            let words: Vec<&str> = decl.split_whitespace().collect();
+            if words.last().map(|w| w.split('[').next().unwrap()) != Some(name) {
+                return None;
+            }
+            let rest = decl.strip_prefix("layout(location = ")?;
+            rest.split(')').next()?.parse().ok()
+        })
+    })
+}
+
+const LEGACY_VSH: &str = "\
+#version 120
+varying vec2 texcoord;
+varying vec2 lmcoord;
+varying vec4 glcolor;
+attribute vec4 mc_Entity;
+varying float blockId;
+void main() {
+    gl_Position = ftransform();
+    texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy;
+    lmcoord = (gl_TextureMatrix[1] * gl_MultiTexCoord1).xy;
+    glcolor = gl_Color;
+    blockId = mc_Entity.x;
+}
+";
+
+const LEGACY_FSH: &str = "\
+#version 120
+uniform sampler2D texture;
+uniform sampler2D lightmap;
+uniform float viewWidth;
+/*
+const int colortex0Format = RGBA16;
+const bool colortex1Clear = false;
+*/
+// Declared in another order than the vertex stage writes them.
+varying vec4 glcolor;
+varying float blockId;
+varying vec2 lmcoord;
+varying vec2 texcoord;
+void main() {
+    vec4 color = texture2D(texture, texcoord) * glcolor;
+    color *= texture2D(lightmap, lmcoord);
+    /* DRAWBUFFERS:04 */
+    gl_FragData[0] = color;
+    gl_FragData[1] = vec4(blockId, gl_FragCoord.x / viewWidth, 0.0, 1.0);
+}
+";
+
+#[test]
+fn legacy_gbuffers_program() {
+    let p = compile(
+        &[
+            ("world0/gbuffers_terrain.vsh", LEGACY_VSH),
+            ("world0/gbuffers_terrain.fsh", LEGACY_FSH),
+        ],
+        "gbuffers_terrain",
+    )
+    .unwrap();
+    let l = &p.layout;
+    // Built-in matrices first, then the pack's uniforms.
+    let names: Vec<&str> = l.uniforms.iter().map(|u| u.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "gl_ModelViewProjectionMatrix",
+            "gl_TextureMatrix",
+            "viewWidth"
+        ]
+    );
+    // std140: mat4 (64) + mat4[8] (512) + float.
+    assert_eq!(l.uniforms[0].offset, 0);
+    assert_eq!(l.uniforms[1].offset, 64);
+    assert_eq!(l.uniforms[1].size, 512);
+    assert_eq!(l.uniforms[2].offset, 576);
+    assert!(l.uniform_block_size >= 580);
+    // `texture` became `gtexture`; each texture has a texture and a sampler binding.
+    let tex: Vec<(&str, u32, Option<u32>)> = l
+        .textures
+        .iter()
+        .map(|t| (t.name.as_str(), t.texture_binding, t.sampler_binding))
+        .collect();
+    assert_eq!(tex, [("gtexture", 1, Some(2)), ("lightmap", 3, Some(4))]);
+    // Vertex inputs at fixed locations.
+    let inputs: Vec<(&str, u32)> = l
+        .vertex_inputs
+        .iter()
+        .map(|v| (v.name.as_str(), v.location))
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            ("gl_Vertex", 0),
+            ("gl_Color", 1),
+            ("gl_MultiTexCoord0", 2),
+            ("gl_MultiTexCoord1", 3),
+            ("mc_Entity", 6)
+        ]
+    );
+    // Varyings matched by name across stages.
+    let (vs, fs) = (glsl(&p, Stage::Vertex), glsl(&p, Stage::Fragment));
+    for name in ["texcoord", "lmcoord", "glcolor", "blockId"] {
+        let loc = location_of(vs, name).unwrap_or_else(|| panic!("{name} in vsh"));
+        assert_eq!(location_of(fs, name), Some(loc), "{name}");
+    }
+    assert_eq!(l.varyings.len(), 4);
+    // Outputs and directives.
+    assert_eq!(l.fragment_outputs, [0, 1]);
+    assert_eq!(p.draw_buffers, Some(vec![0, 4]));
+    assert_eq!(p.const_value("colortex0Format"), Some("RGBA16"));
+    assert_eq!(p.const_value("colortex1Clear"), Some("false"));
+    // The vertex epilogue converts GL clip space.
+    assert!(vs.contains("aktis_main();"));
+    assert!(vs.contains("gl_Position.y = -gl_Position.y;"));
+    assert!(vs.contains("gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;"));
+}
+
+#[test]
+fn samplers_through_functions_and_shadow_compares() {
+    let fsh = "\
+#version 120
+uniform sampler2D colortex0;
+uniform sampler2DShadow shadowtex0;
+varying vec2 texcoord;
+vec4 sampleTwice(sampler2D tex, vec2 uv);
+float shadowAt(sampler2DShadow s, vec3 pos) {
+    return shadow2D(s, pos).x;
+}
+vec4 sampleTwice(sampler2D tex, vec2 uv) {
+    return texture2D(tex, uv) + texture2DLod(tex, uv, 0.0);
+}
+struct Material { float colortex0; };
+// Locals, parameters and fields may reuse a sampler's name.
+float hidden(float colortex0) { return colortex0 * 2.0; }
+float local() {
+    float colortex0 = 1.0;
+    Material m;
+    m.colortex0 = colortex0;
+    return m.colortex0;
+}
+void main() {
+    float s = shadowAt(shadowtex0, vec3(texcoord, 0.5));
+    gl_FragColor = sampleTwice(colortex0, texcoord) * s * hidden(local());
+}
+";
+    let vsh = "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n";
+    let p = compile(
+        &[("world0/composite.vsh", vsh), ("world0/composite.fsh", fsh)],
+        "composite",
+    )
+    .unwrap();
+    let fs = glsl(&p, Stage::Fragment);
+    assert!(
+        fs.contains("vec4 sampleTwice( texture2D tex_t, sampler tex_s, vec2 uv);"),
+        "prototype"
+    );
+    assert!(fs.contains("sampleTwice(colortex0_t, colortex0_s, texcoord)"));
+    assert!(fs.contains("texture(sampler2D(tex_t, tex_s), uv)"));
+    assert!(fs.contains("aktis_shadow2D(s_t, s_s, pos)"));
+    assert!(fs.contains("vec4 aktis_shadow2D(texture2D t, sampler s, vec3 c)"));
+    assert!(
+        fs.contains("return colortex0 * 2.0;"),
+        "parameter hides the sampler"
+    );
+    assert!(fs.contains("m.colortex0 = colortex0;"), "local and field");
+    assert_eq!(p.layout.textures[1].ty, "sampler2DShadow");
+    assert_eq!(p.layout.fragment_outputs, [0]);
+    assert_eq!(p.draw_buffers, None);
+}
+
+#[test]
+fn core_style_shadow_texture_and_outputs() {
+    let fsh = "\
+#version 330 compatibility
+uniform sampler2DShadow shadowtex1;
+in vec2 uv;
+/* RENDERTARGETS: 3,7 */
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outData;
+void main() {
+    float lit = texture(shadowtex1, vec3(uv, 0.5));
+    outColor = vec4(lit);
+    outData = vec4(0.0);
+}
+";
+    let vsh = "#version 330 compatibility\nout vec2 uv;\nvoid main() { gl_Position = ftransform(); uv = gl_MultiTexCoord0.xy; }\n";
+    let p = compile(
+        &[
+            ("world0/composite1.vsh", vsh),
+            ("world0/composite1.fsh", fsh),
+        ],
+        "composite1",
+    )
+    .unwrap();
+    let fs = glsl(&p, Stage::Fragment);
+    assert!(fs.contains("aktis_shadow_texture(shadowtex1_t, shadowtex1_s, vec3(uv, 0.5))"));
+    assert_eq!(p.layout.fragment_outputs, [0, 1]);
+    assert_eq!(p.draw_buffers, Some(vec![3, 7]));
+    assert_eq!(location_of(fs, "outData"), Some(1));
+}
+
+#[test]
+fn bool_uniforms_and_fog_and_texcoord_varyings() {
+    let vsh = "\
+#version 120
+void main() {
+    gl_Position = ftransform();
+    gl_TexCoord[0] = gl_MultiTexCoord0;
+    gl_FrontColor = gl_Color;
+    gl_FogFragCoord = length(gl_Position.xyz);
+}
+";
+    let fsh = "\
+#version 120
+uniform bool flipped;
+uniform sampler2D gcolor;
+void main() {
+    vec4 c = texture2D(gcolor, gl_TexCoord[0].st) * gl_Color;
+    if (flipped) c = c.bgra;
+    float fog = clamp((gl_FogFragCoord - gl_Fog.start) * gl_Fog.scale, 0.0, 1.0);
+    gl_FragData[0] = mix(c, gl_Fog.color, fog);
+}
+";
+    let p = compile(
+        &[
+            ("world0/gbuffers_basic.vsh", vsh),
+            ("world0/gbuffers_basic.fsh", fsh),
+        ],
+        "gbuffers_basic",
+    )
+    .unwrap();
+    let flipped = p
+        .layout
+        .uniforms
+        .iter()
+        .find(|u| u.name == "flipped")
+        .unwrap();
+    assert!(flipped.is_bool);
+    assert_eq!(flipped.ty, "int");
+    let fog: Vec<&str> = p
+        .layout
+        .uniforms
+        .iter()
+        .filter(|u| u.name.starts_with("gl_Fog."))
+        .map(|u| u.name.as_str())
+        .collect();
+    assert_eq!(fog, ["gl_Fog.color", "gl_Fog.start", "gl_Fog.scale"]);
+    let varyings: Vec<&str> = p.layout.varyings.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        varyings,
+        ["aktis_TexCoord_0", "gl_FogFragCoord", "gl_FrontColor"]
+    );
+    let (vs, fs) = (glsl(&p, Stage::Vertex), glsl(&p, Stage::Fragment));
+    for name in ["aktis_TexCoord_0", "aktis_FogFragCoord", "aktis_FrontColor"] {
+        assert_eq!(location_of(vs, name), location_of(fs, name), "{name}");
+        assert!(location_of(vs, name).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn includes_options_and_inactive_directives() {
+    let settings = "#define FANCY // Fancy mode\n#define LEVEL 2 // [1 2 3]\n";
+    let common = "\
+#include \"/lib/settings.glsl\"
+#ifdef FANCY
+float fancy() { return float(LEVEL); }
+#else
+float fancy() { return 0.0; }
+#endif
+";
+    let fsh = "\
+#version 120
+#include \"/lib/common.glsl\"
+#ifndef FANCY
+/* DRAWBUFFERS:7 */
+#endif
+void main() {
+    /* DRAWBUFFERS:2 */
+    gl_FragData[0] = vec4(fancy());
+}
+";
+    let vsh = "#version 120\nvoid main() { gl_Position = ftransform(); }\n";
+    let p = compile(
+        &[
+            ("lib/settings.glsl", settings),
+            ("lib/common.glsl", common),
+            ("world0/final.vsh", vsh),
+            ("world0/final.fsh", fsh),
+        ],
+        "final",
+    )
+    .unwrap();
+    assert_eq!(
+        p.draw_buffers,
+        Some(vec![2]),
+        "the inactive DRAWBUFFERS:7 is ignored"
+    );
+    assert!(
+        glsl(&p, Stage::Fragment).contains("float(2)"),
+        "LEVEL expanded"
+    );
+}
+
+#[test]
+fn errors_point_at_the_pack_file_and_line() {
+    let lib = "// line 1\n#ifdef NEVER\n/* DRAWBUFFERS:1 */\n#endif\nfloat broken() { return undefinedThing; }\n";
+    let fsh = "#version 120\n#include \"/lib/broken.glsl\"\nvoid main() { gl_FragColor = vec4(broken()); }\n";
+    let vsh = "#version 120\nvoid main() { gl_Position = ftransform(); }\n";
+    let err = compile(
+        &[
+            ("lib/broken.glsl", lib),
+            ("world0/final.vsh", vsh),
+            ("world0/final.fsh", fsh),
+        ],
+        "final",
+    )
+    .unwrap_err();
+    let msg = err.to_string();
+    assert!(matches!(err, CompileError::Glslang { .. }), "{msg}");
+    assert!(msg.contains("lib/broken.glsl:5:"), "{msg}");
+    assert!(msg.contains("undefinedThing"), "{msg}");
+}
+
+#[test]
+fn layout_conflicts_and_unsupported_stages_are_errors() {
+    let vsh = "#version 120\nuniform float a;\nvoid main() { gl_Position = ftransform() * a; }\n";
+    let fsh = "#version 120\nuniform int a;\nvoid main() { gl_FragColor = vec4(a); }\n";
+    let err = compile(
+        &[("world0/final.vsh", vsh), ("world0/final.fsh", fsh)],
+        "final",
+    )
+    .unwrap_err();
+    assert!(matches!(err, CompileError::Layout { .. }), "{err}");
+
+    let ok_vsh = "#version 120\nvoid main() { gl_Position = ftransform(); }\n";
+    let ok_fsh = "#version 120\nvoid main() { gl_FragColor = vec4(1.0); }\n";
+    let err = compile(
+        &[
+            ("world0/final.vsh", ok_vsh),
+            ("world0/final.fsh", ok_fsh),
+            ("world0/final.gsh", "#version 150\nvoid main() {}\n"),
+        ],
+        "final",
+    )
+    .unwrap_err();
+    assert!(matches!(err, CompileError::Unsupported { .. }), "{err}");
+
+    let vsh = "#version 330\nin vec3 vaPosition;\nvoid main() { gl_Position = gl_Vertex + vec4(vaPosition, 0.0); }\n";
+    let err = compile(
+        &[("world0/final.vsh", vsh), ("world0/final.fsh", ok_fsh)],
+        "final",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("share location 0"), "{err}");
+}
+
+#[test]
+fn iris_core_attributes_and_unknown_attributes() {
+    let vsh = "\
+#version 330 core
+in vec3 vaPosition;
+in vec4 vaColor;
+in vec2 vaUV0;
+in ivec2 vaUV2;
+in vec4 at_tangent;
+in vec3 my_extra;
+uniform mat4 modelViewMatrix;
+uniform mat4 projectionMatrix;
+uniform vec3 chunkOffset;
+out vec4 color;
+void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(vaPosition + chunkOffset + my_extra, 1.0);
+    color = vaColor * vec4(vaUV0, vec2(vaUV2)) + at_tangent;
+}
+";
+    let fsh = "#version 330 core\nin vec4 color;\nlayout(location = 0) out vec4 fragColor;\nvoid main() { fragColor = color; }\n";
+    let p = compile(
+        &[
+            ("world0/gbuffers_basic.vsh", vsh),
+            ("world0/gbuffers_basic.fsh", fsh),
+        ],
+        "gbuffers_basic",
+    )
+    .unwrap();
+    let inputs: Vec<(&str, u32)> = p
+        .layout
+        .vertex_inputs
+        .iter()
+        .map(|v| (v.name.as_str(), v.location))
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            ("vaPosition", 0),
+            ("vaColor", 1),
+            ("vaUV0", 2),
+            ("vaUV2", 3),
+            ("at_tangent", 8),
+            ("my_extra", 11)
+        ]
+    );
+    let uniforms: Vec<&str> = p.layout.uniforms.iter().map(|u| u.name.as_str()).collect();
+    assert_eq!(
+        uniforms,
+        ["modelViewMatrix", "projectionMatrix", "chunkOffset"]
+    );
+}
+
+#[test]
+fn compute_programs_with_images() {
+    let csh = "\
+#version 430
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba8) uniform writeonly image2D colorimg0;
+uniform sampler2D colortex0;
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    imageStore(colorimg0, p, texelFetch(colortex0, p, 0));
+}
+";
+    let p = compile(&[("world0/composite.csh", csh)], "composite").unwrap();
+    assert_eq!(p.stages.len(), 1);
+    assert_eq!(p.stages[0].stage, Stage::Compute);
+    let t: Vec<(&str, u32, Option<u32>)> = p
+        .layout
+        .textures
+        .iter()
+        .map(|t| (t.name.as_str(), t.texture_binding, t.sampler_binding))
+        .collect();
+    assert_eq!(t, [("colorimg0", 1, None), ("colortex0", 2, Some(3))]);
+}

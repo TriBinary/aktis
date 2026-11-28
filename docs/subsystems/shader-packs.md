@@ -7,11 +7,10 @@ re-creating their pipeline outside Minecraft.
 
 ## Status
 
-**In progress** (M5; plan in `docs/roadmap.md`). Working: loading a pack (task 2, "Loading"
-below): files, dimension folders, options, `shaders.properties`, programs with fallbacks and
-enables, the standard macros. Also the spike census test `tests/pack_census.rs` (task 1,
-"Spike results"). The engine is still the `ShaderPackEngine` / `ShaderPackSource` stub;
-nothing compiles in the library or renders yet.
+**In progress** (M5; plan in `docs/roadmap.md`). Working: loading a pack (task 2, "Loading")
+and compiling its programs to validated naga modules with a shared layout (task 3,
+"Compiling"). The engine itself is still the `ShaderPackEngine` / `ShaderPackSource` stub:
+nothing renders yet.
 
 ## Loading (M5 task 2, working)
 
@@ -67,6 +66,53 @@ What Iris 1.11.4 defines, re-implemented (Iris is the behavioural reference, no 
 | `MC_RENDER_STAGE_<NAME>` | Index in Iris's order: NONE 0, SKY, SUNSET, CUSTOM_SKY, SUN, MOON, STARS 6, VOID, TERRAIN_SOLID 8, TERRAIN_CUTOUT_MIPPED, TERRAIN_CUTOUT, ENTITIES 11, BLOCK_ENTITIES, DESTROY, OUTLINE, DEBUG, HAND_SOLID 16, TERRAIN_TRANSLUCENT 17, TRIPWIRE, PARTICLES, CLOUDS 20, RAIN_SNOW, WORLD_BORDER, HAND_TRANSLUCENT 23 |
 | Not defined | `MC_GL_ARB_*` extensions, mod macros (`DISTANT_HORIZONS`, …), `IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*` (until Aktis does what they promise) |
 
+## Compiling (M5 task 3, working)
+
+`ProgramCompiler::new()` once, then `compile(&pack, &program_source)` →
+`CompiledProgram { stages, layout, draw_buffers, consts }` (ADR 0014):
+
+```text
+raw source ─directives::lift─▶ glslang preprocess (standard macros, includes, #line kept)
+  ─patch::prepare─▶ renames + StageInfo ─build_layout (all stages)─▶ ProgramLayout
+  ─patch::emit─▶ core GLSL 4.50 ─glslang─▶ SPIR-V ─naga (no coordinate flip)─▶ validated Module
+```
+
+BSL v10.1.8: all 32 `world0` programs in ~200 ms (preprocess to HLSL); each Metal pipeline
+then compiles in ~0.3 s (task 7 builds them once per pack).
+
+**Program layout** (`compile::ProgramLayout`, shared by vertex and fragment):
+
+| Part | Rule |
+|---|---|
+| `uniforms` | One `std140` block at group 0, binding 0. Used legacy built-ins first (`gl_ModelViewMatrix`, `gl_ProjectionMatrix`(+`Inverse`), `gl_ModelViewProjectionMatrix`, `gl_NormalMatrix` (mat3), `gl_TextureMatrix` (mat4[8]), `gl_Fog.*`), then the pack's loose uniforms in declaration order. `name` is what the engine fills (`viewWidth`, `gl_Fog.color`), `offset` / `size` come from naga; `bool` → `int` member (`is_bool`); initialisers kept in `default` |
+| `textures` | In declaration order from binding 1: a sampler takes two bindings (`texture_binding`, `sampler_binding`), an image one. `ty` is the declared type (`sampler2DShadow`, `usampler3D`, `image2D`) |
+| `vertex_inputs` | Fixed locations by meaning: 0 `gl_Vertex`/`vaPosition`, 1 `gl_Color`/`vaColor`, 2 `gl_MultiTexCoord0`/`vaUV0`, 3 `gl_MultiTexCoord1`/`gl_MultiTexCoord2`/`vaUV2` (lightmap), 4 `gl_Normal`/`vaNormal`, 5 `vaUV1`, 6 `mc_Entity`, 7 `mc_midTexCoord`, 8 `at_tangent`, 9 `at_midBlock`, 10 `at_velocity`, other attributes from 11 (all < 16). Two names for one slot is an error |
+| `varyings` | Location by name: vertex outputs in declaration order, then built-in varyings (`gl_FrontColor`/`gl_Color`, `gl_TexCoord[k]`, `gl_FogFragCoord`), then fragment-only inputs; matrices and arrays take several |
+| `fragment_outputs` | `gl_FragData[k]` / `gl_FragColor` → location k; declared `out`s keep their `layout(location)` (one without is location 0) |
+| `draw_buffers` | Last active `DRAWBUFFERS:<digits>` or `RENDERTARGETS: a,b` of the fragment stage: output location i → colour buffer `draw_buffers[i]` |
+| `consts` | `const` declarations in active code and in directive comments (`colortex0Format`, `shadowMapResolution`, …), last one wins in `const_value` |
+
+**Patcher rules** (`compile/patch.rs`; each has a test in `tests/compile_rules.rs` or the
+unit tests):
+
+| # | Rule | Why |
+|---|---|---|
+| 1 | Directive comments → `#pragma aktis_directive x_<hex>` before preprocessing; in place when the comment has its lines to itself, else after the line plus `#line` | The preprocessor drops comments; in-place keeps line numbers exact even in inactive branches |
+| 2 | `#version` → `450 core` before preprocessing; `#version`/`#extension` dropped after it (lines kept); `#line` kept with `GL_GOOGLE_cpp_style_line_directive` | glslang has no legacy path to SPIR-V; errors name pack files |
+| 3 | `varying` → `out`/`in`, `attribute` → `in` | Core profile |
+| 4 | `texture2D`, `texture3D`, `textureCube`, `*Lod`, `*Grad(ARB/EXT)`, `texture2DProj(Lod)`, `texelFetch2D/3D`, `textureSize2D` → core names; a sampler called `texture` → `gtexture` | Core profile (Iris uses the same name) |
+| 5 | Legacy inputs, matrices, `gl_Fog.*`, `ftransform()`, `gl_FrontColor`/`gl_Color`, `gl_TexCoord[k]`, `gl_FogFragCoord`, `gl_FragData[k]`, `gl_FragColor` → declared inputs, block members, varyings and outputs | Core profile |
+| 6 | Loose uniforms → the program block; opaque ones → explicit bindings | Vulkan GLSL has no default uniform block; wgpu needs one layout per pipeline |
+| 7 | Samplers split into texture + sampler, also as function parameters (definitions and prototypes) and arguments; rebuilt only inside texture functions; names hidden by a parameter, a local `float name` or a `.name` field are left alone | naga can't load combined samplers |
+| 8 | `shadow2D(Lod)` and `texture(Lod)` on a shadow sampler → manual compare helpers | naga rejects depth compares on `texture2D` |
+| 9 | Explicit locations for every input, varying and output (no glslang auto-mapping) | Auto-mapping ignores explicit locations and differs between stages |
+| 10 | Vertex `main` → `aktis_main`, new `main` flips y and maps z to 0..w | GL conventions kept: buffers bottom-up, `gl_FragCoord` and depth as in GL (ADR 0014) |
+
+Rejected with an error: sampler arrays, `bool` uniform arrays, interface blocks, uniform
+blocks, non-constant `gl_FragData`/`gl_TexCoord` indices, geometry and tessellation stages,
+a uniform or texture declared with different types in two stages, several unplaced fragment
+outputs.
+
 ## Design (planned)
 
 ### Pipeline to emulate
@@ -84,19 +130,9 @@ pack option menus (`#define` toggles), `colortex0–15`, `depthtex0–2`, `shado
 `shadowcolor0/1`, and dozens of built-in inputs (`gbufferModelView`, `sunPosition`,
 `cameraPosition`, `frameTimeCounter`, `worldTime`, …).
 
-### Shader translation (ADR 0004)
+### Shader translation
 
-1. **Preprocess:** resolve `#include`, apply pack options as `#define`s, inject Aktis
-   declarations.
-2. **Patch:** rewrite legacy GLSL (`gl_FragData`, `texture2D`, `gl_ModelViewMatrix`,
-   `attribute`/`varying`, built-in inputs) into core-profile GLSL with explicit bindings.
-3. **Compile:** glslang (via `shaderc`) → SPIR-V.
-4. **Translate:** naga SPIR-V → the backend (MSL on Metal, HLSL/DXIL or SPIR-V on Windows).
-
-Findings from the spike (below) that the design must follow: glslang refuses legacy and
-compatibility-profile GLSL for SPIR-V, so step 2 is mandatory, and it is easiest *after*
-glslang's preprocessor (no `#ifdef` left to reason about); naga needs separate textures and
-samplers; one resource layout is shared by all stages of a program.
+See "Compiling" below (ADR 0004, ADR 0014).
 
 ### Compatibility strategy
 
@@ -108,8 +144,8 @@ samplers; one resource layout is shared by all stages of a program.
 
 | Pack | Version | Status | Notes |
 |---|---|---|---|
-| BSL | v10.1.8 | Loads; compiles (spike) | Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. With the standard macros 60 of 63 `world0` stages reach MSL and HLSL (spike patch); the 3 others are Distant Horizons programs and the disabled `shadowcomp`. `gbuffers_terrain` builds a Metal render pipeline. No image yet |
-| Complementary Reimagined | r5.10 | Loads; census only | Loader: overworld through `*` → `world0`, 411 options, 31 custom uniforms, Colorwheel programs ignored. 55 of 73 stages with the spike patch (BSL's rules only); not an M5 target |
+| BSL | v10.1.8 | Loads; compiles | Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. No image yet |
+| Complementary Reimagined | r5.10 | Loads; partly compiles | Loader: overworld through `*` → `world0`, 411 options, 31 custom uniforms, Colorwheel programs ignored. Compiler: 28 of 33 programs; open: Iris core uniforms used without a declaration (`projectionMatrix`), Distant Horizons, voxelisation (`voxel_sampler`), one naga validation error in `deferred1`. Not an M5 target (M6) |
 
 ## Spike results (M5 task 1, 2026-11-28)
 
@@ -129,7 +165,8 @@ limits (auto layout, `ShaderSource::Naga`). Results for BSL v10.1.8 on macOS (Me
 The whole pack takes ~150 ms through the patched mode (all stages, preprocess to HLSL).
 Creating the `gbuffers_terrain` pipeline on Metal (where the MSL is compiled) took 287 ms.
 
-**The spike patch** (crude identifier rewriting on preprocessed text; task 3 replaces it).
+**The spike patch** (crude identifier rewriting on preprocessed text; replaced by the real
+patcher in task 3, see "Compiling").
 Each rule was needed, in this order of discovery:
 
 | # | Rule | Why |
@@ -173,9 +210,10 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
   program after includes. (Default: keep the simpler rule until a pack differs.)
 - `MC_GL_VERSION` 460 makes packs pick their newest GLSL paths, some of which may use
   features Aktis can't translate. (Default: keep 460; revisit if a pack breaks on it.)
-- Buffer formats (`const int colortex0Format = …`, often inside a comment) and
-  `DRAWBUFFERS`/`RENDERTARGETS` comments depend on the preprocessed program source, and
-  glslang's preprocessor drops comments. (Default: task 3 turns them into `#pragma` lines
-  before preprocessing so they survive.)
+- One sampler per texture: Metal allows 16 samplers per stage (BSL's worst stage uses 8).
+  (Default: share samplers by filter mode when a pack needs it.)
+- wgpu's default limit of 16 inter-stage varyings: packs with more varyings fail at pipeline
+  creation. (Default: pack scalar varyings when a pack needs it.)
+- Sampler-name shadowing is tracked per function, not per block scope. (Default: keep.)
 - How to expose a pack's option menu in Aktis's simple UI?
 - Fallback plan: an optional Fabric + Iris backend controlled by Aktis, if emulation stalls?

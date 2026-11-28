@@ -18,14 +18,15 @@ aktis-scene.workspace = true
 aktis-world.workspace = true
 aktis-assets.workspace = true
 wgpu.workspace = true
+naga = { workspace = true, features = ["spv-in"] }
+shaderc.workspace = true
 zip.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
 [dev-dependencies]
-# Only the M5 spike test (tests/pack_census.rs) uses these so far; shaderc, naga and the
-# wgpu `naga-ir` feature move to [dependencies] when the engine compiles packs (M5 task 3).
-shaderc.workspace = true
+# The census translates to MSL/HLSL itself; the GPU tests hand wgpu naga modules (the
+# engine enables `naga-ir` itself when it creates pipelines, M5 task 7).
 naga = { workspace = true, features = ["spv-in", "msl-out", "hlsl-out"] }
 wgpu = { workspace = true, features = ["naga-ir"] }
 pollster.workspace = true
