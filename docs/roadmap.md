@@ -278,9 +278,15 @@ their own ADR (their geometry is in game code, rule 5).
       packed) start and log the denoiser from the bundle (x86_64 under Rosetta). Not checked
       here: Windows and the GitHub workflows themselves (first CI run and a dry run on the
       fork).
-- [ ] 3. **Denoiser** (pt): read back colour/albedo/normal, OIDN (HDR, clean aux) on a worker
+- [x] 3. **Denoiser** (pt): read back colour/albedo/normal, OIDN (HDR, clean aux) on a worker
       thread, upload, tonemap. *Verify:* test on a generated noisy image (skipped without
       OIDN): error against a 4096 spp reference drops clearly; denoise time at 1280×720.
+      *Done:* `denoise_input` / `denoise` / `Denoiser` worker / `show_denoised` /
+      `show_raw`, stamps against stale results, display pass `display.wgsl`. Changed from
+      the plan: the aux images go in as accumulated, `cleanAux` off and no prefiltering
+      (the `oidn` crate can't prefilter and its `clean_aux` is misnamed; maintainer,
+      2026-11-28). Metal: 4 spp RMSE 0.0223 → 0.0071 against 4096 spp (≈ raw 40 spp);
+      1280×720: readback 6.5 ms, OIDN 146 ms (CPU), display 3–4 ms.
 - [ ] 4. **Denoise UI** (app): on/off, auto on finish, "Denoise now", raw/denoised switch,
       Save PNG uses the denoised image. *Verify:* settings tests; by hand.
 - [ ] 5. **Block light table** (render): emission for blocks lit by block state (glowstone,

@@ -129,6 +129,11 @@ uses [Semantic Versioning](https://semver.org/).
   `scripts/bundle-oidn.sh` to ship it. Release archives are built with the feature and carry
   the OIDN libraries and licences (ADR 0011). CI also builds and tests with the feature; the
   release workflow can be run by hand as a dry run that publishes nothing.
+- Denoising in the path tracer (with the `denoise` feature): the path view's colour and
+  features are read back (`PathTracer::denoise_input`), denoised by OIDN on the CPU on the
+  calling thread or a worker thread (`aktis_pt::denoise::{denoise, Denoiser}`), and shown
+  tonemapped (`PathTracer::show_denoised`, `show_raw`). Results for an image that has moved
+  on are ignored. A 1280×720 image takes about 150 ms.
 - The opt-in real-world path-tracer test (`pt_real.rs`) takes resource packs and a texture
   size cap, and with LabPBR maps also times and saves the path view with PBR off and the map
   views. Real-world and real-pack timings are in the path-tracer docs.

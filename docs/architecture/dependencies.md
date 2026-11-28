@@ -36,7 +36,7 @@ used.
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `oidn` | 2.5 | pt (feature `denoise`) | Used | Intel Open Image Denoise binding (MIT); default features (finds the library through `OIDN_DIR` or pkg-config; brings `pkg-config`, `bitflags`, `num_enum`). Links the native OIDN library dynamically (Apache-2.0, with oneTBB, Apache-2.0): 2.5.1 from `scripts/fetch-oidn.sh`, shipped next to `aktis` in releases with its licence files. Keep the crate version on the OIDN version the script pins. ADR 0011. |
+| `oidn` | 2.5 | pt (feature `denoise`) | Used | Intel Open Image Denoise binding (MIT); default features (finds the library through `OIDN_DIR` or pkg-config; brings `pkg-config`, `bitflags`, `num_enum`). Links the native OIDN library dynamically (Apache-2.0, with oneTBB, Apache-2.0): 2.5.1 from `scripts/fetch-oidn.sh`, shipped next to `aktis` in releases with its licence files. Keep the crate version on the OIDN version the script pins. Its `clean_aux()` sets a misnamed parameter (no effect) and its `RT` filter can't prefilter aux images; we use neither. ADR 0011. |
 
 ## Utilities
 

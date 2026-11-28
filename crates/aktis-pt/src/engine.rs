@@ -8,6 +8,9 @@
 //!
 //! Every path pass also accumulates the **denoiser features** (first-hit albedo and shading
 //! normal, [`Features`]); the progressive views **albedo AOV** and **normal AOV** show them.
+//! [`PathTracer::denoise_input`] and [`PathTracer::show_denoised`] connect the path view to
+//! [`crate::denoise`]; a small display pass (`shaders/display.wgsl`) tonemaps the denoised
+//! image (or the accumulation again) into the output texture.
 
 use aktis_assets::{DEFAULT_NORMAL, DEFAULT_SPECULAR, TextureArray};
 use aktis_render::camera::CameraRig;
@@ -20,6 +23,7 @@ use wgpu::util::DeviceExt;
 
 use crate::accel::{EMPTY_BRICK, Quad, QuadGrid};
 use crate::color::{SKY_SRGB, srgb_to_linear};
+use crate::denoise::{DenoiseInput, DenoisedImage, Stamp};
 use crate::sky::SkyModel;
 use crate::{PathTracerSettings, PtView};
 
@@ -106,6 +110,24 @@ impl Features {
     }
 }
 
+/// Uniform block of the display pass, matches `Display` in `display.wgsl`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct DisplayUniform {
+    size: [u32; 4],
+    params: [f32; 4],
+}
+
+/// What the output texture shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Shown {
+    /// The current view, as the last pass (or [`PathTracer::show_raw`]) drew it.
+    #[default]
+    Raw,
+    /// A denoised image of the current accumulation.
+    Denoised,
+}
+
 /// Uniform block, matches `Frame` in `trace.wgsl`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -154,6 +176,8 @@ struct Target {
     accum: wgpu::Buffer,
     /// Denoiser features (see [`Features`]).
     features: wgpu::Buffer,
+    /// The last denoised image shown, `vec4<f32>` per pixel (a = 1); created when needed.
+    denoised: Option<wgpu::Buffer>,
     /// One `Band` uniform per band, `band_stride` bytes apart (dynamic offsets).
     bands: wgpu::Buffer,
     band_stride: u32,
@@ -168,6 +192,8 @@ pub struct PathTracer {
     pub settings: PathTracerSettings,
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    display_pipeline: wgpu::ComputePipeline,
+    display_layout: wgpu::BindGroupLayout,
     frame_buffer: wgpu::Buffer,
     sampler: wgpu::Sampler,
     world: Option<GpuWorld>,
@@ -177,6 +203,9 @@ pub struct PathTracer {
     generations: u64,
     /// Passes accumulated for the current input.
     samples: u32,
+    /// Accumulations started so far (part of [`Stamp`]).
+    accumulation: u64,
+    shown: Shown,
 }
 
 impl std::fmt::Debug for PathTracer {
@@ -303,6 +332,7 @@ impl PathTracer {
             compilation_options: Default::default(),
             cache: None,
         });
+        let (display_pipeline, display_layout) = display_pipeline(device);
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("aktis path tracer frame"),
             size: std::mem::size_of::<FrameUniform>() as u64,
@@ -332,6 +362,8 @@ impl PathTracer {
             settings: PathTracerSettings::default(),
             pipeline,
             layout,
+            display_pipeline,
+            display_layout,
             frame_buffer,
             sampler: textures::sampler(device),
             world: None,
@@ -339,6 +371,8 @@ impl PathTracer {
             target: None,
             generations: 0,
             samples: 0,
+            accumulation: 0,
+            shown: Shown::Raw,
         }
     }
 
@@ -377,7 +411,7 @@ impl PathTracer {
         }
         if grid.quads().is_empty() {
             self.world = None;
-            self.samples = 0;
+            self.restart();
             return Ok(());
         }
         let gpu_textures = textures::upload(gpu, textures)?;
@@ -419,14 +453,14 @@ impl PathTracer {
             has_pbr,
             stats,
         });
-        self.samples = 0;
+        self.restart();
         Ok(())
     }
 
     /// Drops the uploaded world (only the sky is drawn afterwards).
     pub fn clear_world(&mut self) {
         self.world = None;
-        self.samples = 0;
+        self.restart();
     }
 
     /// Whether the uploaded world has LabPBR maps (false without a world).
@@ -454,6 +488,166 @@ impl PathTracer {
         let bytes = readback::read_buffer(gpu, &target.features)?;
         let sums: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
         Ok(Some(Features::from_sums(target.size, sums)))
+    }
+
+    /// Identifies the current accumulation and how many passes it has.
+    pub fn stamp(&self) -> Stamp {
+        Stamp {
+            accumulation: self.accumulation,
+            samples: self.samples,
+        }
+    }
+
+    /// Whether the output texture shows a denoised image (until the next pass or
+    /// [`Self::show_raw`]).
+    pub fn showing_denoised(&self) -> bool {
+        self.shown == Shown::Denoised
+    }
+
+    /// Reads the path view's mean colour and the denoiser features back to the CPU (blocks
+    /// until the GPU is done). `None` outside the path view or before the first pass.
+    pub fn denoise_input(&self, gpu: &GpuContext) -> Result<Option<DenoiseInput>, RenderError> {
+        if self.settings.view != PtView::Path {
+            return Ok(None);
+        }
+        let Some(target) = self.target.as_ref().filter(|_| self.samples > 0) else {
+            return Ok(None);
+        };
+        let Some(features) = self.read_features(gpu)? else {
+            return Ok(None);
+        };
+        let bytes = readback::read_buffer(gpu, &target.accum)?;
+        let sums: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
+        let color = sums
+            .iter()
+            .map(|s| {
+                let n = s[3].max(1.0);
+                [s[0] / n, s[1] / n, s[2] / n]
+            })
+            .collect();
+        Ok(Some(DenoiseInput {
+            color,
+            features,
+            stamp: self.stamp(),
+        }))
+    }
+
+    /// Shows `image` in the output texture, tonemapped with `exposure` (EV), if it belongs to
+    /// the current accumulation at its current pass count and size; returns whether it did. A
+    /// later pass or [`Self::show_raw`] replaces it.
+    pub fn show_denoised(
+        &mut self,
+        gpu: &GpuContext,
+        image: &DenoisedImage,
+        exposure: f32,
+    ) -> Result<bool, RenderError> {
+        let stamp = self.stamp();
+        let Some(target) = self.target.as_mut() else {
+            return Ok(false);
+        };
+        if image.stamp != stamp
+            || image.size != target.size
+            || image.color.len() != (target.size.0 * target.size.1) as usize
+            || self.settings.view != PtView::Path
+        {
+            return Ok(false);
+        }
+        let data: Vec<[f32; 4]> = image
+            .color
+            .iter()
+            .map(|c| [c[0], c[1], c[2], 1.0])
+            .collect();
+        let bytes: &[u8] = bytemuck::cast_slice(&data);
+        let buffer = target.denoised.get_or_insert_with(|| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("aktis path tracer denoised image"),
+                size: bytes.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        gpu.queue.write_buffer(buffer, 0, bytes);
+        let target = self.target.as_ref().expect("checked above");
+        self.display(
+            gpu,
+            target,
+            target.denoised.as_ref().expect("just set"),
+            exposure,
+        );
+        self.shown = Shown::Denoised;
+        Ok(true)
+    }
+
+    /// Shows the path view's accumulation again (after [`Self::show_denoised`], or with a new
+    /// `exposure` in EV) without tracing a pass. Does nothing outside the path view or before
+    /// the first pass.
+    pub fn show_raw(&mut self, gpu: &GpuContext, exposure: f32) {
+        if self.settings.view != PtView::Path || self.samples == 0 {
+            return;
+        }
+        if let Some(target) = self.target.as_ref() {
+            self.display(gpu, target, &target.accum, exposure);
+        }
+        self.shown = Shown::Raw;
+    }
+
+    /// Tonemaps `image` (`vec4` per pixel: rgb sum, count) into the output texture.
+    fn display(&self, gpu: &GpuContext, target: &Target, image: &wgpu::Buffer, exposure: f32) {
+        let uniform = DisplayUniform {
+            size: [target.size.0, target.size.1, 0, 0],
+            params: [exposure.exp2(), 0.0, 0.0, 0.0],
+        };
+        let uniform = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("aktis path tracer display"),
+                contents: bytemuck::bytes_of(&uniform),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("aktis path tracer display"),
+            layout: &self.display_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: image.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&target.view),
+                },
+            ],
+        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("aktis path tracer display"),
+            });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("aktis path tracer display"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.display_pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(
+                target.size.0.div_ceil(WORKGROUP),
+                target.size.1.div_ceil(WORKGROUP),
+                1,
+            );
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// Starts a new accumulation: the next pass overwrites the sums.
+    fn restart(&mut self) {
+        self.samples = 0;
+        self.accumulation += 1;
+        self.shown = Shown::Raw;
     }
 
     /// Samples per pixel the current view needs: one for the debug views.
@@ -496,7 +690,7 @@ impl PathTracer {
         let accum = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("aktis path tracer accumulation"),
             size: pixels * ACCUM_BYTES_PER_PIXEL,
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let features = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -542,13 +736,14 @@ impl PathTracer {
                 usage: wgpu::BufferUsages::UNIFORM,
             });
         self.generations += 1;
-        self.samples = 0;
+        self.restart();
         self.target = Some(Target {
             size,
             view: texture.create_view(&Default::default()),
             texture,
             accum,
             features,
+            denoised: None,
             bands,
             band_stride,
             band_rows: rows,
@@ -557,6 +752,54 @@ impl PathTracer {
         });
         Ok(())
     }
+}
+
+/// The display pass (`shaders/display.wgsl`) and its bind group layout.
+fn display_pipeline(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("aktis path tracer display shader"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/display.wgsl").into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("aktis path tracer display layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            storage_entry(1),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: OUTPUT_FORMAT,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            },
+        ],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("aktis path tracer display pipeline layout"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("aktis path tracer display pipeline"),
+        layout: Some(&pipeline_layout),
+        module: &shader,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    (pipeline, layout)
 }
 
 fn storage(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
@@ -706,6 +949,7 @@ impl RenderEngine for PathTracer {
             gpu.queue.submit([encoder.finish()]);
         }
         self.samples = (self.samples + 1).min(self.target_samples());
+        self.shown = Shown::Raw;
         Ok(())
     }
 
@@ -719,7 +963,7 @@ impl RenderEngine for PathTracer {
     }
 
     fn reset(&mut self) {
-        self.samples = 0;
+        self.restart();
     }
 
     fn progress(&self) -> Option<Progress> {
@@ -734,20 +978,25 @@ impl RenderEngine for PathTracer {
 mod tests {
     /// Parses and validates the shader without a GPU, so CI (no adapter) catches WGSL errors.
     #[test]
-    fn shader_is_valid_wgsl() {
-        let module = naga::front::wgsl::parse_str(include_str!("../shaders/trace.wgsl"))
-            .unwrap_or_else(|e| {
-                panic!(
-                    "{}",
-                    e.emit_to_string(include_str!("../shaders/trace.wgsl"))
-                )
-            });
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
-        )
-        .validate(&module)
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    fn shaders_are_valid_wgsl() {
+        for source in [
+            include_str!("../shaders/trace.wgsl"),
+            include_str!("../shaders/display.wgsl"),
+        ] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::empty(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        }
+    }
+
+    #[test]
+    fn display_uniform_is_16_byte_aligned() {
+        assert_eq!(std::mem::size_of::<super::DisplayUniform>() % 16, 0);
     }
 
     #[test]

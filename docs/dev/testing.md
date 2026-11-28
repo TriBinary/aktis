@@ -32,10 +32,19 @@ These never run in CI.
 
 ## Denoiser (feature `denoise`)
 
-`aktis_pt::denoise`'s unit test checks that `probe()` matches the build: `NotBuilt` without
-the feature, a working CPU device with it (fails if the OIDN libraries can't be loaded). Run
-the whole suite with the feature as in `docs/dev/getting-started.md` → "Denoiser"; CI's
-`denoise` job does that on macOS and Windows.
+`aktis_pt::denoise`'s unit tests (no GPU needed): `probe()` matches the build (`NotBuilt`
+without the feature, a working CPU device with it; fails if the OIDN libraries can't be
+loaded); a generated noisy wall with an albedo edge loses at least 3/4 of its RMSE and keeps
+its stamp; mismatched image sizes are refused; the `Denoiser` worker always denoises the
+newest of several queued inputs. GPU tests in `pt_gpu.rs`: the denoised 4 spp image of a
+small scene is at least 2.5× closer to a 4096 spp reference than the raw one (display-space
+RMSE at −2 EV, skipped without the feature; with `AKTIS_TEST_PNG_DIR` it saves the three
+images), and `show_denoised` shows an image exactly through the tonemap only for its own
+accumulation (refused after a pass, a reset or a resize; `show_raw` brings back the raw
+image; no OIDN needed). `pt_bench.rs` times readback, OIDN and display at 1280×720 with the
+feature. Run the whole suite with the feature as in `docs/dev/getting-started.md` →
+"Denoiser"; CI's `denoise` job does that on macOS and Windows (no GPU there, so only the
+unit tests use OIDN).
 
 ## GPU tests
 

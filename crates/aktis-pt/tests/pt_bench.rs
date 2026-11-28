@@ -6,6 +6,9 @@
 //! AKTIS_BENCH=1 cargo test --release -p aktis-pt --test pt_bench -- --nocapture
 //! ```
 //!
+//! With the `denoise` feature it also times denoising a 16 spp image (readback, OIDN,
+//! display).
+//!
 //! Skips unless `AKTIS_BENCH` is set (and passes without a GPU). With `AKTIS_TEST_PNG_DIR`
 //! set it also saves a 256-spp image, `pt_bench_256spp.png`, there.
 
@@ -313,6 +316,58 @@ fn bench_generated_world() {
             );
         }
         eprintln!("{}×{} {line}", SIZE.0, SIZE.1);
+    }
+    // Denoising (with the `denoise` feature): readback and OIDN on the CPU, 16 spp image.
+    if aktis_pt::denoise::AVAILABLE {
+        let scene = Scene {
+            camera: overview(centre, Vec3::new(40.0, 30.0, 40.0)),
+            ..Scene::default()
+        };
+        pt.settings.max_bounces = 5;
+        pt.settings.target_spp = 16;
+        pt.reset();
+        let input = FrameInput {
+            scene: &scene,
+            resolution: SIZE,
+        };
+        for _ in 0..16 {
+            pt.render(&gpu, &input).unwrap();
+        }
+        // Let the passes finish first, so the readback time doesn't include them.
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let start = Instant::now();
+        let job = pt.denoise_input(&gpu).unwrap().unwrap();
+        let readback = start.elapsed();
+        // First run creates the device and loads the weights; the second is the steady cost.
+        let first = aktis_pt::denoise::denoise(&job).unwrap();
+        let denoiser = aktis_pt::denoise::Denoiser::new();
+        denoiser.submit(job.clone());
+        denoiser
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap()
+            .unwrap();
+        denoiser.submit(job);
+        let steady = denoiser
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap()
+            .unwrap();
+        let start = Instant::now();
+        assert!(pt.show_denoised(&gpu, &steady, 0.0).unwrap());
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let show = start.elapsed();
+        eprintln!(
+            "{}×{} denoise: readback {:.1} ms | OIDN {:.0} ms (first call {:.0} ms, with device) | upload + display {:.1} ms",
+            SIZE.0,
+            SIZE.1,
+            readback.as_secs_f64() * 1e3,
+            steady.elapsed.as_secs_f64() * 1e3,
+            first.elapsed.as_secs_f64() * 1e3,
+            show.as_secs_f64() * 1e3
+        );
     }
     // With AKTIS_TEST_PNG_DIR set, save a converged image (256 spp, 5 bounces) to look at.
     if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {

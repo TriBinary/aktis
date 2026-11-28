@@ -1424,3 +1424,169 @@ fn glass_tints_the_albedo_feature_of_what_lies_behind() {
     let aov = features_after(&gpu, &mut pt, &scene, PtView::AlbedoAov, size, n);
     assert_eq!(aov, f);
 }
+
+/// Exposure of the denoiser test scene: −2 EV puts the sunlit floor in the mid tones, where
+/// noise shows (at 0 EV it sits on the tonemap's shoulder).
+const DENOISE_EV: f32 = -2.0;
+
+/// Displayed value (0–1, before 8-bit rounding) of a linear radiance at [`DENOISE_EV`]: the
+/// error metric for the denoiser test, so bright sky and sun don't dominate it.
+fn shown(c: [f32; 3]) -> Vec3 {
+    aktis_pt::color::linear_to_srgb(aktis_pt::color::aces(Vec3::from(c) * DENOISE_EV.exp2()))
+}
+
+fn display_rmse(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    let sum: f32 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (shown(*x) - shown(*y)).length_squared())
+        .sum();
+    (sum / (a.len() * 3) as f32).sqrt()
+}
+
+/// A floor with a few stone blocks and a blue glass block: sun shadows, sky light, bounces.
+fn denoise_scene(base: IVec3) -> (Pack, WorldMesh, MeshAssets) {
+    let pack = materials_pack();
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    for p in [
+        IVec3::new(0, 1, 0),
+        IVec3::new(0, 2, 0),
+        IVec3::new(2, 1, 1),
+        IVec3::new(-2, 1, -1),
+    ] {
+        blocks.push(("stone", p));
+    }
+    blocks.push(("glass", IVec3::new(1, 1, -2)));
+    let (mesh, assets) = world(&pack, base, &blocks);
+    (pack, mesh, assets)
+}
+
+fn denoise_camera(scene: &mut Scene, base: IVec3) {
+    scene.camera.position = base.as_vec3() + Vec3::new(5.0, 5.0, 5.0);
+    scene.camera.yaw = 135.0;
+    scene.camera.pitch = 35.0;
+    scene.camera.fov_y = 60.0;
+    scene.camera.exposure = DENOISE_EV;
+}
+
+#[test]
+fn denoised_image_is_much_closer_to_the_reference() {
+    let Some(gpu) = gpu() else { return };
+    if !aktis_pt::denoise::AVAILABLE {
+        eprintln!("skipped: built without the `denoise` feature");
+        return;
+    }
+    let base = IVec3::new(800, 64, 800);
+    let (_pack, mesh, assets) = denoise_scene(base);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    denoise_camera(&mut scene, base);
+    let size = (96, 96);
+
+    pt.settings.target_spp = 4096;
+    passes(&gpu, &mut pt, &scene, size, 4096);
+    let reference = pt.denoise_input(&gpu).unwrap().unwrap().color;
+
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, size, 4);
+    let noisy = pt.denoise_input(&gpu).unwrap().unwrap();
+    let denoised = aktis_pt::denoise::denoise(&noisy).unwrap();
+    let before = display_rmse(&noisy.color, &reference);
+    let after = display_rmse(&denoised.color, &reference);
+    eprintln!(
+        "4 spp vs 4096 spp reference: RMSE {before:.4} noisy, {after:.4} denoised ({:?})",
+        denoised.elapsed
+    );
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let save = |name: &str, c: &[[f32; 3]]| {
+            let img = image::RgbaImage::from_fn(size.0, size.1, |x, y| {
+                let v = shown(c[(y * size.0 + x) as usize]) * 255.0;
+                image::Rgba([v.x.round() as u8, v.y.round() as u8, v.z.round() as u8, 255])
+            });
+            img.save(Path::new(&dir).join(name)).unwrap();
+        };
+        save("denoise_reference_4096spp.png", &reference);
+        save("denoise_noisy_4spp.png", &noisy.color);
+        save("denoise_denoised_4spp.png", &denoised.color);
+    }
+    // Measured on Metal: 0.0223 → 0.0071 (3.1×); keep some margin for other GPUs.
+    assert!(after < before / 2.5, "RMSE {before} → {after}");
+    // For scale: the raw error after more samples.
+    for spp in [16, 64, 256] {
+        pt.reset();
+        pt.settings.target_spp = spp;
+        passes(&gpu, &mut pt, &scene, size, spp);
+        let raw = pt.denoise_input(&gpu).unwrap().unwrap().color;
+        eprintln!(
+            "  raw {spp} spp: RMSE {:.4}",
+            display_rmse(&raw, &reference)
+        );
+    }
+}
+
+#[test]
+fn denoised_images_are_shown_only_for_their_own_accumulation() {
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(900, 64, 900);
+    let (_pack, mesh, assets) = denoise_scene(base);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    denoise_camera(&mut scene, base);
+    let size = (32, 24);
+    pt.settings.target_spp = 8;
+    passes(&gpu, &mut pt, &scene, size, 2);
+    let raw = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let input = pt.denoise_input(&gpu).unwrap().unwrap();
+    assert_eq!(input.stamp, pt.stamp());
+    assert_eq!(input.color.len(), 32 * 24);
+
+    // A made-up "denoised" image (no OIDN needed): a horizontal ramp.
+    let ramp: Vec<[f32; 3]> = (0..32 * 24).map(|i| [(i % 32) as f32 / 8.0; 3]).collect();
+    let image = aktis_pt::denoise::DenoisedImage {
+        size,
+        color: ramp.clone(),
+        stamp: input.stamp,
+        elapsed: std::time::Duration::ZERO,
+    };
+    assert!(pt.show_denoised(&gpu, &image, 1.0).unwrap());
+    assert!(pt.showing_denoised());
+    let out = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    for (i, p) in out.as_chunks::<4>().0.iter().enumerate() {
+        let want = display(Vec3::from(ramp[i]), 1.0);
+        assert!(
+            (0..3).all(|c| (i32::from(p[c]) - i32::from(want[c])).abs() <= 1),
+            "pixel {i}: {p:?}, want {want:?}"
+        );
+    }
+
+    // Back to the accumulation: the same image as the last pass drew.
+    pt.show_raw(&gpu, scene.camera.exposure);
+    assert!(!pt.showing_denoised());
+    let again = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    assert!(differing(&raw, &again, 1) == 0.0, "raw view changed");
+
+    // Stale results are refused: another pass, a reset, another size.
+    passes(&gpu, &mut pt, &scene, size, 1);
+    assert!(
+        !pt.show_denoised(&gpu, &image, 0.0).unwrap(),
+        "after a pass"
+    );
+    let mut fresh = image.clone();
+    fresh.stamp = pt.stamp();
+    pt.reset();
+    assert!(
+        !pt.show_denoised(&gpu, &fresh, 0.0).unwrap(),
+        "after a reset"
+    );
+    passes(&gpu, &mut pt, &scene, (16, 16), 1);
+    fresh.stamp = pt.stamp();
+    assert!(!pt.show_denoised(&gpu, &fresh, 0.0).unwrap(), "other size");
+
+    // Only the path view has a colour to denoise.
+    pt.settings.view = PtView::Albedo;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, size, 1);
+    assert_eq!(pt.denoise_input(&gpu).unwrap(), None);
+}

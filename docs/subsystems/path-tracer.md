@@ -14,8 +14,8 @@ accumulation and tonemapping) and the **albedo view** (matches the preview); sel
 the app, with M2 materials: cutout holes on every ray, tinted see-through translucent
 blocks, glowing emissive surfaces. PNG export (`aktis_render::export`) and the app's
 path-tracer controls work too. M4 so far: the **denoiser features** (first-hit albedo and
-normal, see "Denoiser features") and the OIDN build setup (see "Denoiser"); the denoising
-itself is `Planned` (M4 tasks 3–4). Performance: see
+normal, see "Denoiser features") and **denoising** with OIDN in the engine (see
+"Denoiser"); the app's Denoise controls are `Planned` (M4 task 4). Performance: see
 "Performance" below.
 
 ## Design
@@ -167,7 +167,7 @@ Views: **Albedo AOV** (mean albedo, sRGB-encoded) and **Normal AOV** (mean norma
 its first surface (`path_radiance(…, features_only = true)`), with the same random numbers as
 the path view up to there, so their features equal the path view's for the same passes.
 
-### Denoiser (`denoise`, In progress)
+### Denoiser (`denoise`, Working)
 
 ADR 0011. Intel Open Image Denoise behind the Cargo feature `denoise` (off by default;
 releases turn it on and ship the library). `aktis_pt::denoise`:
@@ -177,11 +177,35 @@ releases turn it on and ship the library). `aktis_pt::denoise`:
 | `AVAILABLE` | Whether this build has OIDN |
 | `OIDN_VERSION` | The pinned OIDN release (2.5.1, `scripts/fetch-oidn.sh`) |
 | `probe()` | Creates a CPU device and denoises an 8×8 flat image (loads the device module and weights); `Ok(DenoiserInfo { device: "CPU" })`, `Err(NotBuilt)` without the feature, `Err(Oidn(..))` for a broken install. The app calls it at start-up on a worker thread and logs the result |
-| Denoising | `Planned` (task 3): colour + `Features` → clean image on a worker thread |
+| `denoise(&DenoiseInput)` | Runs OIDN's `RT` filter on the calling thread (new CPU device each call): HDR colour + albedo + normal → `DenoisedImage { size, color, stamp, elapsed }`; non-finite outputs → 0, negatives clamped. `NotBuilt` without the feature, `Size` if the three images don't have one value per pixel |
+| `Denoiser` | Worker thread that keeps one CPU device: `submit(input)`, `try_recv()` / `recv_timeout()`. Queued inputs behind a newer one are skipped, so it always works on the newest image. Dropping it ends the thread after the current image |
+| `Stamp { accumulation, samples }` | Which accumulation, at how many passes, an image belongs to. `PathTracer::stamp()`; the accumulation counter goes up on every restart (reset, new world, new size) |
+
+Engine side (`PathTracer`):
+
+| Call | What it does |
+|---|---|
+| `denoise_input(gpu)` | Path view only, after the first pass: reads the accumulation (mean colour, linear radiance before exposure) and the features back → `DenoiseInput` with the current stamp. Blocks (6.5 ms at 1280×720 once the GPU is idle) |
+| `show_denoised(gpu, &image, exposure)` | If the image's stamp and size match the current accumulation: uploads it (`vec4<f32>` per pixel, a = 1, buffer created on first use) and runs the display pass into the output texture; returns `false` (and changes nothing) for a stale image. `showing_denoised()` is true until the next pass or `show_raw` |
+| `show_raw(gpu, exposure)` | Runs the display pass over the accumulation: the raw image again (or with a new exposure) without tracing |
+| Display pass | `shaders/display.wgsl`, its own pipeline and bind group (uniform, one read-only buffer, the output texture; so `trace.wgsl` keeps its storage-buffer count): rgb / a × 2^EV → ACES fit → sRGB, the path view's colour pipeline (ADR 0008; keep in step) |
+
+Auxiliary images: the accumulated albedo and normal means, passed as they are (OIDN's mode
+for aux images that may hold some noise: `cleanAux` off, no prefiltering; maintainer,
+2026-11-28). The `oidn` crate 2.5.1 can't prefilter aux images (its `RT` filter always sets
+a colour input) and its `clean_aux()` sets a parameter OIDN doesn't know (`clean_aux`
+instead of `cleanAux`), so we don't call it.
+
+Quality and speed (Metal, M5 Max): on the GPU test scene (floor, stone blocks, blue glass,
+96×96, −2 EV) the display-space RMSE against a 4096 spp reference drops from 0.0223 (4 spp)
+to 0.0071 denoised, between raw 16 spp (0.0115) and 64 spp (0.0058). At 1280×720 (benchmark
+world, 16 spp): readback 6.5 ms, OIDN 146 ms on the CPU (172 ms for the first call, which
+creates the device and loads the weights), upload + display 3–4 ms.
 
 Not done (and why): following delta paths through mirrors or glass to the first rough
 surface (OIDN's alternative; smooth surfaces here still have `ALPHA_MIN` roughness, and glass
-doesn't refract yet); feature prefiltering and `cleanAux` (M4 task 3).
+doesn't refract yet); prefiltered aux images with `cleanAux` (not possible with the `oidn`
+crate's safe API, see above); GPU devices (CPU only in M4, ADR 0011).
 
 ### Performance
 
@@ -227,7 +251,7 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 | Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR: debug views (task 6), normal maps (task 7), GGX specular with dielectric F0, the spec's metals and albedo metals, sun MIS (task 8, ADR 0010), emission maps (task 9). |
 | Sky | Done: Preetham (see Sky and sun). HDR skymaps later. |
 | Accumulation | Done (ADR 0008): linear `f32` storage buffer, tonemapped in the same pass. |
-| Denoise | Features done (see "Denoiser features"); OIDN on the final output: `Planned` (M4 tasks 2–4). |
+| Denoise | Done in the engine: features, OIDN on the CPU, display pass (see "Denoiser"). App controls: `Planned` (M4 task 4). |
 | Shaders | WGSL in `crates/aktis-pt/shaders/`. |
 
 ## Open questions
@@ -258,6 +282,10 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
   isn't selected. (Default: accept for M2; upload lazily if memory gets tight.)
 - Rays exactly along a free edge (no neighbouring face) can miss it (half-open cells).
   (Default: accept; neighbouring faces cover shared edges.)
+- Denoising uses the accumulated aux images without prefiltering (`cleanAux` off). OIDN
+  recommends prefiltering for final frames; that needs either a fixed `oidn` crate (its
+  `clean_aux` parameter name is wrong and it can't run aux-only filters) or our own code on
+  `oidn::sys`. (Default: accept; revisit if denoised textures look soft at low spp.)
 - Water and glass: refraction model and caustics budget?
 - The default `_n` texel (128, 128, 255) decodes to x = y = 1/255, so with PBR on, surfaces
   without a normal map are tilted by 0.2° (found by the M4 metal-feature test). Harmless so
