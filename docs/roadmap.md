@@ -256,10 +256,16 @@ their own ADR (their geometry is in game code, rule 5).
       warning from Cargo. *Done:* the field was removed (it duplicated `repository`). Cargo
       still warns about the unused `oidn` and `shaderc` workspace dependencies (planned for
       task 2 and M5) and the kept `aktis-world → aktis-assets` dependency.
-- [ ] 1. **Denoise buffers** (pt): first-hit albedo and normal accumulated in two f32 buffers
+- [x] 1. **Denoise buffers** (pt): first-hit albedo and normal accumulated in two f32 buffers
       (OIDN conventions for glass and mirrors); "Albedo AOV" / "Normal AOV" debug views.
       *Verify:* GPU tests: a flat plane gives exactly its albedo and normal; buffers reset
-      with the image; naga validation.
+      with the image; naga validation. *Done:* one feature buffer (two `vec4<f32>` per pixel,
+      binding 12) so the shader stays at 6 storage buffers of the 8 every device allows;
+      `PathTracer::read_features` reads the means back (`readback::read_buffer`). GPU tests
+      (Metal): grey floor exact albedo and normal, sky albedo 1 / normal 0, reset, iron =
+      conductor F0, blue glass roof matches the pass-through probabilities (0.876 vs 0.877),
+      AOV views identical to the path view's features. Benchmark (5 bounces, overview):
+      7.87 ms/spp (7.65 in M3).
 - [ ] 2. **OIDN packaging** (build, ci, deps): feature `denoise`, `OIDN_DIR`, CI and release
       bundling; ADR 0011; getting-started, CI/release and dependency docs. *Verify:* CI builds
       on macOS and Windows with and without the feature; release dry run bundles the library.

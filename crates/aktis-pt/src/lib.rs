@@ -11,7 +11,7 @@ mod engine;
 pub mod shading;
 pub mod sky;
 
-pub use engine::{MAX_PIXELS_PER_DISPATCH, PathTracer, PtStats, band_rows};
+pub use engine::{Features, MAX_PIXELS_PER_DISPATCH, PathTracer, PtStats, band_rows};
 
 /// What the path tracer shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -27,12 +27,19 @@ pub enum PtView {
     /// Debug: the LabPBR `_s` texel of the first surface, shown as stored (RGB = smoothness,
     /// F0/metal, porosity/SSS), one pass. Surfaces without a map show (0, 0, 0).
     SpecularMap,
+    /// Debug: the denoiser's albedo feature (first-hit reflectance, see [`Features`]),
+    /// accumulated like the path view.
+    AlbedoAov,
+    /// Debug: the denoiser's normal feature (first-hit shading normal in world space, shown as
+    /// `n × 0.5 + 0.5`, not sRGB-encoded), accumulated like the path view.
+    NormalAov,
 }
 
 impl PtView {
-    /// Whether the view accumulates samples (only the path view; debug views take one pass).
+    /// Whether the view accumulates samples (the path view and the AOV views; the other debug
+    /// views take one pass).
     pub fn is_progressive(self) -> bool {
-        self == PtView::Path
+        matches!(self, PtView::Path | PtView::AlbedoAov | PtView::NormalAov)
     }
 }
 

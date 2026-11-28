@@ -5,11 +5,16 @@
 //! one sample per pixel per pass, accumulated in an `f32` buffer and tonemapped, ADR 0008),
 //! and the one-pass debug views **albedo** (the preview's colours traced, should match the
 //! preview), **normal map** and **specular map** (the LabPBR texels as stored).
+//!
+//! Every path pass also accumulates the **denoiser features** (first-hit albedo and shading
+//! normal, [`Features`]); the progressive views **albedo AOV** and **normal AOV** show them.
 
 use aktis_assets::{DEFAULT_NORMAL, DEFAULT_SPECULAR, TextureArray};
 use aktis_render::camera::CameraRig;
 use aktis_render::textures::{self, GpuTextures};
-use aktis_render::{EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError};
+use aktis_render::{
+    EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, readback,
+};
 use glam::IVec3;
 use wgpu::util::DeviceExt;
 
@@ -28,10 +33,14 @@ const VIEW_ALBEDO: u32 = 0;
 const VIEW_PATH: u32 = 1;
 const VIEW_NORMAL_MAP: u32 = 2;
 const VIEW_SPECULAR_MAP: u32 = 3;
+const VIEW_ALBEDO_AOV: u32 = 4;
+const VIEW_NORMAL_AOV: u32 = 5;
 /// First bounce at which Russian roulette may end a path.
 const ROULETTE_START: u32 = 3;
 /// Bytes of accumulation per pixel (`vec4<f32>`).
 const ACCUM_BYTES_PER_PIXEL: u64 = 16;
+/// Bytes of denoiser features per pixel (two `vec4<f32>`: albedo + count, normal).
+const FEATURE_BYTES_PER_PIXEL: u64 = 32;
 /// Most pixels traced by one dispatch. A pass is split into bands of rows, each submitted on
 /// its own, so no single GPU submission runs long enough to trip a driver watchdog (Windows
 /// TDR, ~2 s) on slow GPUs or large images.
@@ -53,6 +62,48 @@ pub struct PtStats {
     pub quads: u64,
     /// Bytes of quads, grid, lists and textures on the GPU.
     pub gpu_bytes: u64,
+}
+
+/// Denoiser features of the current accumulation: per pixel, rows top to bottom, the mean
+/// over the passes so far of
+/// - `albedo`: the first-hit reflectance (diffuse colour, or a conductor's F0), times the
+///   colour of translucent layers passed on the way; 1 (or that colour) where the path
+///   reached the sky first; always within 0–1;
+/// - `normal`: the first-hit shading normal in world space (normal map applied); 0 where the
+///   path reached the sky first. Means of unit vectors, so not normalized (length ≤ 1).
+///
+/// These are the auxiliary images Intel Open Image Denoise takes (`albedo`, `normal`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Features {
+    /// Image size in pixels.
+    pub size: (u32, u32),
+    /// Mean albedo per pixel (linear RGB).
+    pub albedo: Vec<[f32; 3]>,
+    /// Mean shading normal per pixel (world space).
+    pub normal: Vec<[f32; 3]>,
+}
+
+impl Features {
+    /// Means from the raw feature buffer: per pixel `[albedo sum, count]`, `[normal sum, _]`.
+    fn from_sums(size: (u32, u32), sums: &[[f32; 4]]) -> Self {
+        let (albedo, normal) = sums
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[a, n]| {
+                let count = a[3].max(1.0);
+                (
+                    [a[0] / count, a[1] / count, a[2] / count],
+                    [n[0] / count, n[1] / count, n[2] / count],
+                )
+            })
+            .unzip();
+        Self {
+            size,
+            albedo,
+            normal,
+        }
+    }
 }
 
 /// Uniform block, matches `Frame` in `trace.wgsl`.
@@ -101,6 +152,8 @@ struct Target {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     accum: wgpu::Buffer,
+    /// Denoiser features (see [`Features`]).
+    features: wgpu::Buffer,
     /// One `Band` uniform per band, `band_stride` bytes apart (dynamic offsets).
     bands: wgpu::Buffer,
     band_stride: u32,
@@ -152,11 +205,17 @@ fn map_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 }
 
 fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    storage_entry_rw(binding, false)
+}
+
+fn storage_entry_rw(binding: u32, writable: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
         ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            ty: wgpu::BufferBindingType::Storage {
+                read_only: !writable,
+            },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -215,16 +274,7 @@ impl PathTracer {
                     },
                     count: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 8,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
+                storage_entry_rw(8, true),
                 wgpu::BindGroupLayoutEntry {
                     binding: 9,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -237,6 +287,7 @@ impl PathTracer {
                 },
                 map_entry(10),
                 map_entry(11),
+                storage_entry_rw(12, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -393,6 +444,18 @@ impl PathTracer {
         self.target.as_ref().map(|t| &t.texture)
     }
 
+    /// Reads the denoiser features of the current accumulation back to the CPU (blocks until
+    /// the GPU is done). `None` before the first pass or after a reset; the features are
+    /// written by the path view and the two AOV views.
+    pub fn read_features(&self, gpu: &GpuContext) -> Result<Option<Features>, RenderError> {
+        let Some(target) = self.target.as_ref().filter(|_| self.samples > 0) else {
+            return Ok(None);
+        };
+        let bytes = readback::read_buffer(gpu, &target.features)?;
+        let sums: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
+        Ok(Some(Features::from_sums(target.size, sums)))
+    }
+
     /// Samples per pixel the current view needs: one for the debug views.
     fn target_samples(&self) -> u32 {
         if self.settings.view.is_progressive() {
@@ -408,21 +471,38 @@ impl PathTracer {
             return Ok(());
         }
         let limits = gpu.device.limits();
-        let accum_bytes = u64::from(size.0) * u64::from(size.1) * ACCUM_BYTES_PER_PIXEL;
+        let pixels = u64::from(size.0) * u64::from(size.1);
         let max = limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size);
-        if accum_bytes > max {
-            return Err(RenderError::DeviceLimit {
-                what: "path-tracer accumulation buffer",
-                needed: accum_bytes,
-                available: max,
-            });
+        for (what, bytes) in [
+            (
+                "path-tracer accumulation buffer",
+                pixels * ACCUM_BYTES_PER_PIXEL,
+            ),
+            (
+                "path-tracer feature buffer",
+                pixels * FEATURE_BYTES_PER_PIXEL,
+            ),
+        ] {
+            if bytes > max {
+                return Err(RenderError::DeviceLimit {
+                    what,
+                    needed: bytes,
+                    available: max,
+                });
+            }
         }
         let accum = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("aktis path tracer accumulation"),
-            size: accum_bytes,
+            size: pixels * ACCUM_BYTES_PER_PIXEL,
             usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let features = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aktis path tracer features"),
+            size: pixels * FEATURE_BYTES_PER_PIXEL,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -468,6 +548,7 @@ impl PathTracer {
             view: texture.create_view(&Default::default()),
             texture,
             accum,
+            features,
             bands,
             band_stride,
             band_rows: rows,
@@ -504,6 +585,8 @@ impl RenderEngine for PathTracer {
             PtView::Albedo => VIEW_ALBEDO,
             PtView::NormalMap => VIEW_NORMAL_MAP,
             PtView::SpecularMap => VIEW_SPECULAR_MAP,
+            PtView::AlbedoAov => VIEW_ALBEDO_AOV,
+            PtView::NormalAov => VIEW_NORMAL_AOV,
         };
         let sky = SKY_SRGB.map(|c| srgb_to_linear(c) * scene.sky.intensity.max(0.0));
         let model = SkyModel::new(scene);
@@ -585,6 +668,10 @@ impl RenderEngine for PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 11,
                     resource: wgpu::BindingResource::TextureView(&world.specular_maps.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: target.features.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,

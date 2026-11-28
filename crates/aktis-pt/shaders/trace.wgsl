@@ -1,7 +1,8 @@
 // Aktis path tracer: ray traversal through the quad grid (a port of
-// `aktis_pt::accel::QuadGrid::trace`; keep the two in step), the path-traced view and the
-// albedo debug view. Colour pipeline (ADR 0008, mirrored by `aktis_pt::color`): linear
-// radiance accumulated in f32 → × 2^exposure → ACES fit → sRGB → rgba8unorm output.
+// `aktis_pt::accel::QuadGrid::trace`; keep the two in step), the path-traced view, the
+// debug views and the denoiser features. Colour pipeline (ADR 0008, mirrored by
+// `aktis_pt::color`): linear radiance accumulated in f32 → × 2^exposure → ACES fit → sRGB →
+// rgba8unorm output.
 //
 // Buffers (see `docs/subsystems/path-tracer.md`):
 //   quads       56-byte parallelograms, preview draw order
@@ -79,6 +80,9 @@ struct Band {
 // LabPBR maps (linear), same layers as `blocks`; 1×1 defaults when `frame.config.z == 0`.
 @group(0) @binding(10) var normal_maps: texture_2d_array<f32>;
 @group(0) @binding(11) var specular_maps: texture_2d_array<f32>;
+// Denoiser features, two entries per pixel (2i, 2i + 1): rgb = sum of first-hit albedo,
+// a = sample count; xyz = sum of first-hit shading normals (world space), w unused.
+@group(0) @binding(12) var<storage, read_write> features: array<vec4<f32>>;
 
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
@@ -91,6 +95,8 @@ const VIEW_ALBEDO: u32 = 0u;
 const VIEW_PATH: u32 = 1u;
 const VIEW_NORMAL_MAP: u32 = 2u;
 const VIEW_SPECULAR_MAP: u32 = 3u;
+const VIEW_ALBEDO_AOV: u32 = 4u;
+const VIEW_NORMAL_AOV: u32 = 5u;
 // aktis_assets::DEFAULT_NORMAL / DEFAULT_SPECULAR as unorm values.
 const DEFAULT_NORMAL: vec4<f32> = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
 const DEFAULT_SPECULAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -220,12 +226,18 @@ fn consider(qi: u32, ro: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: 
     // The albedo view matches the preview's mip choice; path tracing samples full-resolution
     // texels and anti-aliases by accumulating jittered samples.
     var lod = 0.0;
-    if frame.size.w != VIEW_PATH {
+    if !uses_path_rays() {
         lod = hit_lod(q, t, d);
     }
     if accept(q, uv, lod) {
         *best = Hit(true, qi, t, ab, uv, front, lod);
     }
+}
+
+// The path view and the feature views share the path's rays (level-0 texels, jitter).
+fn uses_path_rays() -> bool {
+    let v = frame.size.w;
+    return v == VIEW_PATH || v == VIEW_ALBEDO_AOV || v == VIEW_NORMAL_AOV;
 }
 
 struct Dda {
@@ -876,6 +888,19 @@ fn transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(0.0);
 }
 
+// Denoiser features of the current path sample (see path_radiance).
+var<private> feature_albedo: vec3<f32>;
+var<private> feature_normal: vec3<f32>;
+
+// Reflectance at normal incidence, for the albedo feature: the diffuse colour, or a
+// conductor's F0 (OIDN's advice for metals).
+fn feature_reflectance(m: Material) -> vec3<f32> {
+    if m.kind == REFL_CONDUCTOR {
+        return fresnel_conductor(m.n, m.k, 1.0) * m.albedo;
+    }
+    return m.albedo;
+}
+
 // One path sample:
 // - camera ray, jittered (in main);
 // - translucent hit: with probability alpha a diffuse surface, else the ray passes straight
@@ -891,7 +916,12 @@ fn transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 // - miss: Preetham sky; rays that haven't bounced yet (camera, or through glass) also see the
 //   sun disk, bounce rays don't (the shadow rays already count the sun).
 // Both faces of every quad are surfaces.
-fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+// Denoiser features (`feature_albedo`, `feature_normal`) come from the first surface the path
+// scatters at (translucent layers it passed through tint the albedo, as the colour behind
+// them is tinted); a path that leaves to the sky first gets albedo = the tint (1 without
+// glass) and normal 0. With `features_only` the path stops there (feature views); the random
+// numbers up to that point are the same, so the features equal the path view's.
+fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3<f32> {
     var radiance = vec3<f32>(0.0);
     var throughput = vec3<f32>(1.0);
     var ro = origin;
@@ -911,9 +941,15 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     var last_pdf = 0.0;
     var bounce = 0u;
     var passes = 0u;
+    var recorded = false;
+    feature_albedo = vec3<f32>(1.0);
+    feature_normal = vec3<f32>(0.0);
     loop {
         let h = trace(ro, rd, 0.0, BIG, true);
         if !h.found {
+            if !recorded {
+                feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
+            }
             var sky = sky_radiance(rd);
             let in_disk = dot(rd, frame.sun.xyz) >= frame.sun_light.w;
             if bounce == 0u && in_disk {
@@ -956,6 +992,15 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
             let m = decode_normal(sample_normal_map(q, h.uv, 0.0));
             n = shading_normal(tangent_frame(q), m, ng, -rd);
             mat = material_from(albedo, spec);
+        }
+        if !recorded {
+            recorded = true;
+            feature_albedo = clamp(throughput * feature_reflectance(mat), vec3<f32>(0.0),
+                vec3<f32>(1.0));
+            feature_normal = n;
+            if features_only {
+                break;
+            }
         }
         let v = -rd;
         let p = ro + rd * h.t + ng * RAY_OFFSET;
@@ -1047,7 +1092,28 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     rng_seed(index, frame.size.z);
     // Jittered position inside the pixel (anti-aliasing).
     let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
-    var l = path_radiance(frame.eye.xyz, primary_dir(pixel));
+    let feature_view = frame.size.w != VIEW_PATH;
+    var l = path_radiance(frame.eye.xyz, primary_dir(pixel), feature_view);
+
+    // Denoiser features, accumulated like the radiance (same jitter, so the same pixel filter).
+    var albedo_sum = vec4<f32>(feature_albedo, 1.0);
+    var normal_sum = vec4<f32>(feature_normal, 0.0);
+    if frame.size.z > 0u {
+        albedo_sum += features[2u * index];
+        normal_sum += features[2u * index + 1u];
+    }
+    features[2u * index] = albedo_sum;
+    features[2u * index + 1u] = normal_sum;
+    if feature_view {
+        let albedo_mean = albedo_sum.rgb / albedo_sum.a;
+        var shown = linear_to_srgb(albedo_mean);
+        if frame.size.w == VIEW_NORMAL_AOV {
+            // Data, not colour: x, y, z in −1…1 → 0…1, no sRGB encoding.
+            shown = normal_sum.xyz / albedo_sum.a * 0.5 + vec3<f32>(0.5);
+        }
+        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(shown, 1.0));
+        return;
+    }
     // Drop NaNs and clamp infinities so one bad sample can't ruin the image (the sun disk's
     // radiance is ~4·10⁴ and must pass).
     l = select(l, vec3<f32>(0.0), l != l);

@@ -118,6 +118,11 @@ uses [Semantic Versioning](https://semver.org/).
   and disabled when the loaded packs have no maps (`PathTracerSettings::pbr`).
 - Milestone M3 (PBR & packs) is complete: tested with a real LabPBR pack and smoke-tested on
   macOS.
+- Denoiser features in the path tracer: every path pass also accumulates the first surface's
+  albedo (a metal's reflectance, tinted by glass in front) and shading normal, the inputs
+  Intel Open Image Denoise will take (`PathTracer::read_features`, `aktis_pt::Features`).
+  Two new views, "Albedo AOV" and "Normal AOV", show them.
+- `aktis_render::readback::read_buffer` copies a GPU buffer to the CPU.
 - The opt-in real-world path-tracer test (`pt_real.rs`) takes resource packs and a texture
   size cap, and with LabPBR maps also times and saves the path view with PBR off and the map
   views. Real-world and real-pack timings are in the path-tracer docs.

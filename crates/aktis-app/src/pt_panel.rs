@@ -21,6 +21,8 @@ enum SavedView {
     Albedo,
     NormalMap,
     SpecularMap,
+    AlbedoAov,
+    NormalAov,
 }
 
 /// Path-tracer settings as kept between runs.
@@ -48,6 +50,8 @@ impl SavedPtSettings {
                 PtView::Albedo => SavedView::Albedo,
                 PtView::NormalMap => SavedView::NormalMap,
                 PtView::SpecularMap => SavedView::SpecularMap,
+                PtView::AlbedoAov => SavedView::AlbedoAov,
+                PtView::NormalAov => SavedView::NormalAov,
             },
             target_spp: s.target_spp,
             max_bounces: s.max_bounces,
@@ -63,6 +67,8 @@ impl SavedPtSettings {
                 SavedView::Albedo => PtView::Albedo,
                 SavedView::NormalMap => PtView::NormalMap,
                 SavedView::SpecularMap => PtView::SpecularMap,
+                SavedView::AlbedoAov => PtView::AlbedoAov,
+                SavedView::NormalAov => PtView::NormalAov,
             },
             target_spp: self.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1),
             max_bounces: self.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1),
@@ -133,6 +139,8 @@ pub fn view_label(view: PtView) -> &'static str {
         PtView::Albedo => "Albedo (debug)",
         PtView::NormalMap => "Normal map (debug)",
         PtView::SpecularMap => "Specular map (debug)",
+        PtView::AlbedoAov => "Albedo AOV (denoiser)",
+        PtView::NormalAov => "Normal AOV (denoiser)",
     }
 }
 
@@ -170,6 +178,8 @@ pub fn ui(
                 PtView::Albedo,
                 PtView::NormalMap,
                 PtView::SpecularMap,
+                PtView::AlbedoAov,
+                PtView::NormalAov,
             ] {
                 ui.selectable_value(&mut settings.view, v, view_label(v));
             }
@@ -178,7 +188,8 @@ pub fn ui(
         .on_hover_text(
             "Normal map and Specular map show the LabPBR texels of the first surface as \
              stored (normal x, y, AO / smoothness, F0 or metal, porosity or SSS); surfaces \
-             without maps show the defaults.",
+             without maps show the defaults. Albedo AOV and Normal AOV show what the \
+             denoiser gets: the first surface's colour and its normal (x, y, z as RGB).",
         );
     ui.add(
         egui::Slider::new(exposure, -6.0..=6.0)
@@ -187,7 +198,7 @@ pub fn ui(
     );
     let path = settings.view == PtView::Path;
     ui.add_enabled(
-        path,
+        settings.view.is_progressive(),
         egui::Slider::new(&mut settings.target_spp, SPP_RANGE.0..=4096)
             .logarithmic(true)
             .clamping(egui::SliderClamping::Never)
@@ -214,7 +225,7 @@ pub fn ui(
     settings.target_spp = settings.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
     settings.max_bounces = settings.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
 
-    if let Some(p) = progress.filter(|_| path) {
+    if let Some(p) = progress.filter(|_| settings.view.is_progressive()) {
         let fraction = p.samples as f32 / p.target.max(1) as f32;
         let mut text = progress_text(p, clock);
         if *paused {
@@ -270,7 +281,13 @@ mod tests {
             pbr: false,
         };
         assert_eq!(SavedPtSettings::from_settings(&s).to_settings(), s);
-        for view in [PtView::Path, PtView::NormalMap, PtView::SpecularMap] {
+        for view in [
+            PtView::Path,
+            PtView::NormalMap,
+            PtView::SpecularMap,
+            PtView::AlbedoAov,
+            PtView::NormalAov,
+        ] {
             let s = PathTracerSettings { view, ..s.clone() };
             assert_eq!(SavedPtSettings::from_settings(&s).to_settings(), s);
         }

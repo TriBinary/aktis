@@ -13,7 +13,9 @@ reference traversal; the `PathTracer` engine with GPU upload, the WGSL traversal
 accumulation and tonemapping) and the **albedo view** (matches the preview); selectable in
 the app, with M2 materials: cutout holes on every ray, tinted see-through translucent
 blocks, glowing emissive surfaces. PNG export (`aktis_render::export`) and the app's
-path-tracer controls work too. Performance: see "Performance" below.
+path-tracer controls work too. M4 so far: the **denoiser features** (first-hit albedo and
+normal, see "Denoiser features"); OIDN itself is `Planned` (M4 tasks 2–4). Performance: see
+"Performance" below.
 
 ## Design
 
@@ -48,19 +50,20 @@ speed for a real world; generated-world numbers are under "Performance".
 PathTracer::new(gpu)
 pt.upload_world(gpu, &quad_grid, mesh.origin, assets.textures())   replaces the world
 pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
+pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means so far (blocking)
 ```
 
 | Piece | Detail |
 |---|---|
 | Shader | `shaders/trace.wgsl`: `trace()` is a line-by-line port of `QuadGrid::trace` (keep them in step); `BIG = 1e30` replaces infinity. A unit test validates it with naga, so CI (no GPU) catches WGSL errors. |
-| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start, LabPBR flag `config.z`); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit); bindings 10, 11: LabPBR `_n` and `_s` arrays (same layers as the block textures, linear; 1×1 defaults and flag 0 when the world has no maps, so the shader returns `DEFAULT_NORMAL`/`DEFAULT_SPECULAR` without sampling) |
+| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start, LabPBR flag `config.z`); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit); bindings 10, 11: LabPBR `_n` and `_s` arrays (same layers as the block textures, linear; 1×1 defaults and flag 0 when the world has no maps, so the shader returns `DEFAULT_NORMAL`/`DEFAULT_SPECULAR` without sampling); binding 12: read-write feature buffer (two `vec4<f32>` per pixel, see "Denoiser features"; `DeviceLimit` like the accumulation). 6 storage buffers in all, under the 8 per stage every device allows |
 | Output | `Rgba8Unorm` storage texture (`STORAGE_BINDING \| TEXTURE_BINDING \| COPY_SRC`) holding sRGB-encoded values, the same convention as the preview's display view; recreated on resize |
 | Limits | `upload_world` fails with `DeviceLimit` if a buffer exceeds `max_storage_buffer_binding_size`/`max_buffer_size`; with no world (or no quads) only the sky is drawn |
 | Bands | A pass is split into bands of rows of at most `MAX_PIXELS_PER_DISPATCH` (2¹⁹ ≈ 524 k) pixels, a multiple of the 8-row workgroup; each band is its own submission, selected by a dynamic offset into a small uniform buffer of `(first_row, end_row)` pairs written once per size. No single submission runs long enough to trip the Windows GPU watchdog (TDR, ~2 s) on slow GPUs or big images. 1280×720 = 2 bands, 3840×2160 = 16 |
-| Progress | `progress()` = passes / target; `reset()` restarts (the next pass overwrites the sum). Target: `settings.target_spp` (default 256) for the path view, 1 for the debug views |
-| Settings | `PathTracerSettings { view: Path \| Albedo \| NormalMap \| SpecularMap, target_spp, max_bounces (5), pbr (true) }`; `pbr` = use the LabPBR maps in the path view when the world has them (`has_pbr_maps()`): frame flag `config.w` = maps bound and `pbr`, while `config.z` (maps bound) keeps the map views working with PBR off; off runs the no-maps integrator, so the image equals the world without maps; changing view, bounces or `pbr` needs a reset (the app invalidates the viewport); a higher `target_spp` just continues. The app's controls: `docs/subsystems/app.md` |
+| Progress | `progress()` = passes / target; `reset()` restarts (the next pass overwrites the sums, features included). Target: `settings.target_spp` (default 256) for the path view and the AOV views (`PtView::is_progressive`), 1 for the other debug views |
+| Settings | `PathTracerSettings { view: Path \| Albedo \| NormalMap \| SpecularMap \| AlbedoAov \| NormalAov, target_spp, max_bounces (5), pbr (true) }`; `pbr` = use the LabPBR maps in the path view when the world has them (`has_pbr_maps()`): frame flag `config.w` = maps bound and `pbr`, while `config.z` (maps bound) keeps the map views working with PBR off; off runs the no-maps integrator, so the image equals the world without maps; changing view, bounces or `pbr` needs a reset (the app invalidates the viewport); a higher `target_spp` just continues. The app's controls: `docs/subsystems/app.md` |
 | Alpha | `accept`: opaque quads always; cutout where alpha ≥ 0.5; translucent where alpha > 0 (sampled at the hit's mip level) |
-| Mip level | Path view: level 0 (full-resolution texels; jittered samples anti-alias). Debug views: estimate of the preview's level: pixel footprint `t · (2·tan(fov/2)/height) / abs(cos θ)` × UV per block × layer size, `log2` |
+| Mip level | Path view and AOV views: level 0 (full-resolution texels; jittered samples anti-alias). Debug views: estimate of the preview's level: pixel footprint `t · (2·tan(fov/2)/height) / abs(cos θ)` × UV per block × layer size, `log2` |
 
 **Path view** (default), one sample per pixel per pass:
 
@@ -74,7 +77,8 @@ pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
 | Bounce | Without maps: cosine-weighted direction around n (Duff et al. basis), throughput × albedo (Lambert BRDF × cos / pdf). With maps: sampled from the material's lobes, throughput × f·cos / pdf (mixture pdf). A direction below the geometric surface (n_g · d ≤ 0, possible with a tilted n) ends the path (absorbed); up to `max_bounces`; Russian roulette from the 3rd bounce (survival = max throughput channel, 0.05–0.95) |
 | Sky | A ray that hits nothing adds `throughput × sky_radiance(dir)` (Preetham). Camera rays (bounce 0) also add the sun disk's radiance inside the disk. Bounce rays: without maps they don't (the shadow rays already count the sun); with maps a bounce ray inside the disk adds it × the MIS weight of its BRDF density against the sun's (1/Ω) |
 | Offset | Secondary rays start 10⁻³ blocks off the surface along the geometric normal |
-| Output | NaNs dropped, radiance clamped to 10⁶ (the sun disk is ~4·10⁴ and must pass); added to the accumulation; mean × `2^camera.exposure` → ACES fit → sRGB → output (ADR 0008; CPU mirror `aktis_pt::color`) |
+| Features | At the first surface the path scatters at: albedo and shading normal (see "Denoiser features"); no random numbers used, so the image is unchanged |
+| Output | NaNs dropped, radiance clamped to 10⁶ (the sun disk is ~4·10⁴ and must pass); added to the accumulation; mean × `2^camera.exposure` → ACES fit → sRGB → output (ADR 0008; CPU mirror `aktis_pt::color`). The features are added to the feature buffer in the same pass |
 
 ### Materials (`brdf`, Working)
 
@@ -142,6 +146,30 @@ x, y, AO / smoothness, F0 or metal, porosity or SSS. Surfaces without maps show 
 ((128, 128, 255) and black); nothing hit is black. How the path view uses the maps: see
 "Normal mapping" and "Materials" above.
 
+### Denoiser features (Working)
+
+The auxiliary images Intel Open Image Denoise takes besides the colour (its `albedo` and
+`normal` inputs), following its documentation's advice. Every path-view pass (and every pass
+of the AOV views) adds one sample per pixel, from the same jittered camera ray as the colour,
+so they share its pixel filter.
+
+| Feature | Per sample |
+|---|---|
+| Recorded at | The first surface the path scatters at. A translucent layer the path passes through isn't one (its colour tints the albedo, as it tints the light behind it); one it stops at is. Where the path reaches the sky first: albedo = that tint (1 without glass), normal = 0 |
+| Albedo | Reflectance at normal incidence: the diffuse colour (texture × tint; also for dielectrics and albedo metals), for the LabPBR metals 230–237 the conductor Fresnel at 0° × albedo. × pass-through tint, clamped to 0–1. With PBR off: texture × tint |
+| Normal | The shading normal (normal map applied when PBR is on), world space, facing the viewer |
+| Buffer | `features[2i]` = (albedo sum, sample count), `features[2i + 1]` = (normal sum, 0); written over on the first pass after a reset |
+| Readback | `read_features` → `Features` with the means (normals are means of unit vectors: length ≤ 1, as OIDN expects); `None` before the first pass or after a reset |
+
+Views: **Albedo AOV** (mean albedo, sRGB-encoded) and **Normal AOV** (mean normal as
+`n × 0.5 + 0.5`, data, not sRGB), progressive up to `target_spp`. They run the path only to
+its first surface (`path_radiance(…, features_only = true)`), with the same random numbers as
+the path view up to there, so their features equal the path view's for the same passes.
+
+Not done (and why): following delta paths through mirrors or glass to the first rough
+surface (OIDN's alternative; smooth surfaces here still have `ALPHA_MIN` roughness, and glass
+doesn't refract yet); feature prefiltering and `cleanAux` (M4 task 3).
+
 ### Performance
 
 Generated world (`tests/pt_bench.rs`: radius 8, hills, caves, trees and translucent ice;
@@ -186,7 +214,7 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 | Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR: debug views (task 6), normal maps (task 7), GGX specular with dielectric F0, the spec's metals and albedo metals, sun MIS (task 8, ADR 0010), emission maps (task 9). |
 | Sky | Done: Preetham (see Sky and sun). HDR skymaps later. |
 | Accumulation | Done (ADR 0008): linear `f32` storage buffer, tonemapped in the same pass. |
-| Denoise | OIDN on final output (M4). |
+| Denoise | Features done (see "Denoiser features"); OIDN on the final output: `Planned` (M4 tasks 2–4). |
 | Shaders | WGSL in `crates/aktis-pt/shaders/`. |
 
 ## Open questions
@@ -218,6 +246,9 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 - Rays exactly along a free edge (no neighbouring face) can miss it (half-open cells).
   (Default: accept; neighbouring faces cover shared edges.)
 - Water and glass: refraction model and caustics budget?
+- The default `_n` texel (128, 128, 255) decodes to x = y = 1/255, so with PBR on, surfaces
+  without a normal map are tilted by 0.2° (found by the M4 metal-feature test). Harmless so
+  far. (Default: leave as the LabPBR decode gives it; revisit if a test or image shows it.)
 - Spectral vs RGB rendering? (Default: RGB.)
 - Rough metals lose energy (single-scattering GGX), so they look slightly darker than real.
   (Default: accept; Kulla–Conty compensation if packs look wrong.)

@@ -1,16 +1,17 @@
 //! GPU tests on handmade blocks. The albedo view against the rasterized preview (same mesh
 //! and camera; the images must match pixel for pixel within rounding), and the path-traced
 //! view against expected radiance from `aktis_pt::sky` (sky, a grey floor, a sun shadow,
-//! exposure, reset, the sun disk). Skip
+//! exposure, reset, the sun disk), and the denoiser features. Skip
 //! (pass) when no GPU adapter is available, e.g. on CI.
 
 use std::path::{Path, PathBuf};
 
 use aktis_assets::{AssetSource, AssetStack};
 use aktis_pt::accel::QuadGrid;
+use aktis_pt::brdf::{Material, Reflection, fresnel_conductor};
 use aktis_pt::color::{EMISSION_RADIANCE, display, srgb_to_linear};
 use aktis_pt::sky::SkyModel;
-use aktis_pt::{PathTracer, PtView};
+use aktis_pt::{Features, PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_world};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
@@ -1218,4 +1219,208 @@ fn pbr_off_renders_like_a_world_without_maps() {
     // And back on.
     pt.settings.pbr = true;
     assert_eq!(image(&mut pt), on);
+}
+
+/// Renders `n` passes of `view` (after a reset) and reads the denoiser features back.
+fn features_after(
+    gpu: &GpuContext,
+    pt: &mut PathTracer,
+    scene: &Scene,
+    view: PtView,
+    size: (u32, u32),
+    n: u32,
+) -> Features {
+    pt.settings.view = view;
+    pt.settings.target_spp = n;
+    pt.reset();
+    passes(gpu, pt, scene, size, n);
+    pt.read_features(gpu)
+        .unwrap()
+        .expect("features after a pass")
+}
+
+fn assert_all_near(what: &str, values: &[[f32; 3]], want: [f32; 3], tol: f32) {
+    for (i, v) in values.iter().enumerate() {
+        assert!(
+            (0..3).all(|c| (v[c] - want[c]).abs() <= tol),
+            "{what} at pixel {i}: {v:?}, want {want:?}"
+        );
+    }
+}
+
+#[test]
+fn features_hold_the_first_hits_albedo_and_normal() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-300, 64, 300);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    let size = (16, 16);
+    let grey = srgb_to_linear(188.0 / 255.0);
+
+    let f = features_after(&gpu, &mut pt, &scene, PtView::Path, size, 4);
+    assert_eq!(f.size, size);
+    assert_eq!((f.albedo.len(), f.normal.len()), (256, 256));
+    assert_all_near("albedo", &f.albedo, [grey; 3], 2e-3);
+    assert_all_near("normal", &f.normal, [0.0, 1.0, 0.0], 1e-5);
+
+    // The AOV views accumulate the same features; the normal view shows n × 0.5 + 0.5.
+    let aov = features_after(&gpu, &mut pt, &scene, PtView::AlbedoAov, size, 4);
+    assert_eq!(aov, f);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let shown = display_albedo(grey);
+    assert!(
+        rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [shown; 3]),
+        "albedo AOV view {:?}, want {shown}",
+        &rgba[..4]
+    );
+    features_after(&gpu, &mut pt, &scene, PtView::NormalAov, size, 1);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    assert!(
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[..3] == [128, 255, 128]),
+        "normal AOV view {:?}",
+        &rgba[..4]
+    );
+
+    // Looking up at the sky: albedo 1, normal 0.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        false,
+        30.0,
+    );
+    let sky = features_after(&gpu, &mut pt, &scene, PtView::Path, size, 1);
+    assert_all_near("sky albedo", &sky.albedo, [1.0; 3], 0.0);
+    assert_all_near("sky normal", &sky.normal, [0.0; 3], 0.0);
+}
+
+/// The 8-bit value the albedo views show for a linear albedo.
+fn display_albedo(linear: f32) -> u8 {
+    let s = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round() as u8
+}
+
+#[test]
+fn reset_restarts_the_features() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-400, 64, 400);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert_eq!(
+        pt.read_features(&gpu).unwrap(),
+        None,
+        "nothing rendered yet"
+    );
+    let mut scene = Scene::default();
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    pt.settings.target_spp = 3;
+    passes(&gpu, &mut pt, &scene, (16, 16), 3);
+    assert!(pt.read_features(&gpu).unwrap().is_some());
+    pt.reset();
+    assert_eq!(pt.read_features(&gpu).unwrap(), None, "reset drops them");
+
+    // The first pass after a reset replaces the floor's features with the sky's.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        false,
+        30.0,
+    );
+    passes(&gpu, &mut pt, &scene, (16, 16), 1);
+    let f = pt.read_features(&gpu).unwrap().unwrap();
+    assert_all_near("albedo", &f.albedo, [1.0; 3], 0.0);
+    assert_all_near("normal", &f.normal, [0.0; 3], 0.0);
+}
+
+#[test]
+fn metal_albedo_feature_is_its_reflectance_at_normal_incidence() {
+    let Some(gpu) = gpu() else { return };
+    // Iron (green 230), half smooth.
+    let texel = [128, 230, 0, 255];
+    let pack = grey_pack_with_specular(texel);
+    let base = IVec3::new(-500, 64, 500);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert!(pt.has_pbr_maps());
+    let mut scene = Scene::default();
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    let grey = srgb_to_linear(188.0 / 255.0);
+    let Reflection::Conductor { n, k } = Material::from_labpbr(Vec3::splat(grey), texel).reflection
+    else {
+        panic!("iron is a conductor");
+    };
+    let want = (fresnel_conductor(n, k, 1.0) * grey).to_array();
+    let f = features_after(&gpu, &mut pt, &scene, PtView::Path, (16, 16), 2);
+    assert_all_near("iron albedo", &f.albedo, want, 2e-3);
+    // With maps bound, the floor's normal comes from the default `_n` texel (128, 128, 255),
+    // which decodes to x = y = 1/255: a 0.2° tilt.
+    assert_all_near("normal", &f.normal, [0.0, 1.0, 0.0], 5e-3);
+
+    // With PBR off the floor is plain Lambert again: the albedo is the texture colour.
+    pt.settings.pbr = false;
+    let f = features_after(&gpu, &mut pt, &scene, PtView::Path, (16, 16), 2);
+    assert_all_near("albedo, PBR off", &f.albedo, [grey; 3], 2e-3);
+}
+
+#[test]
+fn glass_tints_the_albedo_feature_of_what_lies_behind() {
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(-600, 64, 600);
+    let (mesh, assets) = floor_with_roof(&pack, base, "glass", 3, 3);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    // Above the glass roof, looking down through its two faces at the floor.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.5, 0.5),
+        true,
+        30.0,
+    );
+    let size = (32, 32);
+    let n = 64;
+    let f = features_after(&gpu, &mut pt, &scene, PtView::Path, size, n);
+    // Each blue face (alpha a) is the first surface with probability a (albedo blue);
+    // otherwise the path passes it, tinted blue, down to the grey floor.
+    let a = 128.0 / 255.0;
+    let grey = srgb_to_linear(188.0 / 255.0);
+    let want_blue = a + (1.0 - a) * a + (1.0 - a) * (1.0 - a) * grey;
+    let mean_blue = f.albedo.iter().map(|v| v[2]).sum::<f32>() / f.albedo.len() as f32;
+    eprintln!("glass albedo feature: mean blue {mean_blue}, want {want_blue}");
+    assert!(
+        (mean_blue - want_blue).abs() < 0.02,
+        "{mean_blue} vs {want_blue}"
+    );
+    assert!(f.albedo.iter().all(|v| v[0] == 0.0 && v[1] == 0.0));
+    // Every first surface faces up (glass top, glass bottom seen from above, floor).
+    assert_all_near("normal", &f.normal, [0.0, 1.0, 0.0], 1e-5);
+
+    // The AOV view makes the same random choices as the path view.
+    let aov = features_after(&gpu, &mut pt, &scene, PtView::AlbedoAov, size, n);
+    assert_eq!(aov, f);
 }

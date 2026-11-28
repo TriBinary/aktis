@@ -46,7 +46,8 @@ preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`
   every engine: the preview draws it (**Working**), the path tracer sorts the same quads into
   its own grid (`aktis_pt::accel`, ADR 0007), and the shader-pack engine will draw it (M5).
 - **Readback:** `readback::read_rgba8(gpu, texture)` copies an RGBA8 texture into tightly
-  packed bytes (blocking).
+  packed bytes; `readback::read_buffer(gpu, buffer)` copies a whole buffer (needs
+  `COPY_SRC`; used for the path tracer's denoiser features). Both block.
 - **Export (`export`):** `write_png(path, w, h, rgba)` writes 8-bit sRGB RGBA as PNG (checks
   the buffer size); `save_png(gpu, texture, path)` = readback + `write_png`. Errors:
   `ExportError::{Readback, Size, Write}` (the message names the file). Saves exactly the

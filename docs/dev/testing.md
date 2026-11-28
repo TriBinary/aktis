@@ -42,7 +42,12 @@ the accumulation; the camera sees the sun disk and bounces don't count it twice;
 under a blue glass roof is exactly (1 − alpha)² × blue and bounces add only blue, a cutout
 sheet casts a 50 % checkerboard of sunlight, an emissive block shows albedo × level 15 ×
 `EMISSION_RADIANCE` and lights the floor beside it but not far away; export: the saved PNG
-holds exactly the displayed pixels; specular: a smooth albedo-metal floor mirrors the zenith sky × F0, smooth gold reflects the
+holds exactly the displayed pixels; denoiser features: a grey floor gives its exact albedo and
+an up normal in the path view and the AOV views (shown as the albedo's sRGB value and
+(128, 255, 128)), the sky gives albedo 1 and normal 0, a reset drops them and the next pass
+replaces them, an iron floor's albedo is its conductor F0 (the texture colour with PBR off),
+and through a blue glass roof the mean albedo matches the pass-through probabilities with the
+AOV view making the same random choices as the path view; specular: a smooth albedo-metal floor mirrors the zenith sky × F0, smooth gold reflects the
 sun at exactly disk radiance × conductor Fresnel × albedo (MIS counts it once); normal maps:
 a 45° tilt towards the sun lights the floor like the flat floor at +0.5 EV
 (both map axes), a tilt away gets no sunlight, a flat map changes nothing; emission maps: a half-emissive `_s` map glows at albedo × 0.5 × `EMISSION_RADIANCE` only on its half, a level-15 block with it glows fully everywhere; PBR off: a mapped world renders byte-identical to the same world without maps, and back on restores the PBR image; map views:
