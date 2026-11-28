@@ -303,9 +303,14 @@ their own ADR (their geometry is in game code, rule 5).
       glowstone, a lit/unlit furnace over a dimmer model element, and model-only emission.
       Left out as unsure: vaults, trial spawners, creaking hearts. Not yet looked at in a
       real world (smoke test in task 13).
-- [ ] 6. **Emissive light sampling** (pt): emissive-quad list, power-weighted pick, shadow
+- [x] 6. **Emissive light sampling** (pt): emissive-quad list, power-weighted pick, shadow
       rays, MIS with BRDF hits; ADR 0012. *Verify:* CPU tests of sampler and pdf; GPU test: a
       glowstone lighting a floor matches the hit-only result within noise, with less noise.
+      *Done:* `aktis_pt::lights` (alias table), binding 13, NEE + power-heuristic MIS for
+      Lambert and GGX, full weight at the last vertex, translucent emitters × alpha. GPU
+      (Metal), floor 5 blocks from the light: means within 1–3 % of hit-only, RMSE at 16
+      spp 12× (Lambert), 9× (GGX), 3× (translucent) lower; analytic check at the centre
+      within 0.6 %. Real saves: 10 753 / 7 421 lights, +32–34 % ms/spp at 5 bounces.
 - [ ] 7. **Water surface shape** (render): corner heights from neighbour levels, falling
       water, no faces between touching water. *Verify:* mesh tests on handmade layouts.
 - [ ] 8. **Water material** (pt): smooth dielectric (IOR 1.33), Fresnel reflection and

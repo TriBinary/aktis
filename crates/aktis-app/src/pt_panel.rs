@@ -73,6 +73,8 @@ impl SavedPtSettings {
             target_spp: self.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1),
             max_bounces: self.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1),
             pbr: self.pbr,
+            // Not a user setting: always sample glowing blocks as lights.
+            ..PathTracerSettings::default()
         }
     }
 }
@@ -279,6 +281,7 @@ mod tests {
             target_spp: 64,
             max_bounces: 3,
             pbr: false,
+            ..PathTracerSettings::default()
         };
         assert_eq!(SavedPtSettings::from_settings(&s).to_settings(), s);
         for view in [

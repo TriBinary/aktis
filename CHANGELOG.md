@@ -138,6 +138,11 @@ uses [Semantic Versioning](https://semver.org/).
   preview: glowstone, sea lanterns, torches, lanterns, froglights, lit furnaces, redstone
   lamps and torches, campfires, candles (by count), sea pickles under water, respawn anchors
   and more (`aktis_render::mesh::light_level`, Aktis's own table of the documented levels).
+- Glowing blocks are sampled as lights in the path tracer: each surface sends a shadow ray to
+  a point on a glowing quad picked by its power, combined with bounce hits by multiple
+  importance sampling (ADR 0012). Lamps, torches and lava light their surroundings with far
+  less noise (12× lower error in a test at 16 spp); scenes with glowing blocks take about a
+  third longer per sample.
 - Denoise controls in the Render panel (builds with the `denoise` feature): Denoise on/off,
   denoise automatically when finished, Denoised / Raw switch, Denoise now (when finished or
   paused) and a status line; saved between runs. Save PNG… saves the denoised image when it

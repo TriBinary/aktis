@@ -193,6 +193,30 @@ fn albedo_view_matches_preview_on_real_world() {
             t.elapsed().as_secs_f64() * 1e3 / 16.0
         );
     }
+    // Glowing quads sampled as lights, and what that costs (5 bounces, light sampling off).
+    eprintln!("lights: {} glowing quads", pt.light_count());
+    if pt.light_count() > 0 {
+        pt.settings.max_bounces = 5;
+        pt.settings.pbr = true;
+        pt.settings.light_sampling = false;
+        pt.reset();
+        pt.render(&gpu, &input).unwrap();
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let t = Instant::now();
+        for _ in 0..16 {
+            pt.render(&gpu, &input).unwrap();
+        }
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        eprintln!(
+            "path view, 5 bounces, light sampling off: {:.2} ms/spp",
+            t.elapsed().as_secs_f64() * 1e3 / 16.0
+        );
+        pt.settings.light_sampling = true;
+    }
     if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
         pt.settings.target_spp = 256;
         pt.settings.max_bounces = 5;

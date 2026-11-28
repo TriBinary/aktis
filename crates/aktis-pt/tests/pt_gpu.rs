@@ -1590,3 +1590,122 @@ fn denoised_images_are_shown_only_for_their_own_accumulation() {
     passes(&gpu, &mut pt, &scene, size, 1);
     assert_eq!(pt.denoise_input(&gpu).unwrap(), None);
 }
+
+// ---- Glowing blocks as lights ----
+
+/// Mean linear radiance per pixel of the path view after `spp` passes.
+fn linear_image(
+    gpu: &GpuContext,
+    pt: &mut PathTracer,
+    scene: &Scene,
+    size: (u32, u32),
+    spp: u32,
+) -> Vec<[f32; 3]> {
+    pt.settings.target_spp = spp;
+    pt.reset();
+    passes(gpu, pt, scene, size, spp);
+    pt.denoise_input(gpu).unwrap().unwrap().color
+}
+
+fn mean_luma(img: &[[f32; 3]]) -> f32 {
+    img.iter().map(|c| (c[0] + c[1] + c[2]) / 3.0).sum::<f32>() / img.len() as f32
+}
+
+fn linear_rmse(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    let sum: f32 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (Vec3::from(*x) - Vec3::from(*y)).length_squared())
+        .sum();
+    (sum / (a.len() * 3) as f32).sqrt()
+}
+
+#[test]
+fn light_sampling_matches_hit_only_light_with_far_less_noise() {
+    let Some(gpu) = gpu() else { return };
+    let plain = materials_pack();
+    plain.block(
+        "glow_glass",
+        r#"{"all": "block/blue"}"#,
+        &format!(
+            r#"[{{"from": [0,0,0], "to": [16,16,16], "light_emission": 15, "faces": {CUBE_FACES}}}]"#
+        ),
+    );
+    // The same blocks with a LabPBR specular map (rough dielectric, F0 ≈ 0.16): MIS with GGX.
+    let pbr = materials_pack();
+    pbr.png(
+        "grey_s",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([150, 40, 0, 255])),
+    );
+    let base = IVec3::new(-900, 64, 900);
+    for (name, pack, light) in [
+        ("plain", &plain, "glow"),
+        ("pbr", &pbr, "glow"),
+        ("translucent", &plain, "glow_glass"),
+    ] {
+        let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+            .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+            .collect();
+        blocks.push((light, IVec3::new(0, 1, 0)));
+        let (mesh, assets) = world(pack, base, &blocks);
+        let mut pt = path_tracer(&gpu, &mesh, &assets);
+        // Five faces: the bottom one is culled against the floor.
+        assert_eq!(
+            pt.light_count(),
+            5,
+            "{name}: the glowing cube's faces are lights"
+        );
+        // No sun or sky; looking down at the floor 5 blocks from the light (out of view),
+        // where it covers a small solid angle and bounces rarely find it.
+        let mut scene = Scene::default();
+        scene.sun.intensity = 0.0;
+        scene.sky.intensity = 0.0;
+        vertical_camera(
+            &mut scene,
+            base.as_vec3() + Vec3::new(5.5, 4.0, 0.5),
+            true,
+            30.0,
+        );
+        let size = (32, 32);
+
+        // Light sampling adds direct light at the last vertex too, which hit-only paths only
+        // reach with one bounce more: compare 3 bounces with 4.
+        pt.settings.light_sampling = true;
+        pt.settings.max_bounces = 3;
+        let reference = linear_image(&gpu, &mut pt, &scene, size, 4096);
+        let sampled = linear_image(&gpu, &mut pt, &scene, size, 16);
+        pt.settings.light_sampling = false;
+        pt.settings.max_bounces = 4;
+        // Hit-only is noisy here: more samples so its mean is good to ~1 %.
+        let hit_only = linear_image(&gpu, &mut pt, &scene, size, 16384);
+        let hit_only_16 = linear_image(&gpu, &mut pt, &scene, size, 16);
+
+        let (m_ref, m_hit) = (mean_luma(&reference), mean_luma(&hit_only));
+        let (e_sampled, e_hit) = (
+            linear_rmse(&sampled, &reference),
+            linear_rmse(&hit_only_16, &reference),
+        );
+        eprintln!(
+            "{name}: mean {m_ref:.5} sampled (4096 spp) vs {m_hit:.5} hit-only (16384 spp); \
+             16 spp RMSE {e_sampled:.4} sampled vs {e_hit:.4} hit-only"
+        );
+        assert!(m_ref > 1e-4, "{name}: the floor must be lit ({m_ref})");
+        // Same light on average (unbiased, no double counting) …
+        assert!(
+            (m_ref - m_hit).abs() < 0.03 * m_hit,
+            "{name}: {m_ref} vs {m_hit}"
+        );
+        // … with far less noise.
+        assert!(e_sampled < e_hit / 3.0, "{name}: {e_sampled} vs {e_hit}");
+    }
+}
+
+#[test]
+fn worlds_without_glowing_blocks_have_no_lights() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let (mesh, assets) = floor(&pack, IVec3::new(0, 64, 0), &[]);
+    let pt = path_tracer(&gpu, &mesh, &assets);
+    assert_eq!(pt.light_count(), 0);
+    assert_eq!(PathTracer::new(&gpu).light_count(), 0);
+}

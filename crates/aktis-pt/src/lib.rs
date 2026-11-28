@@ -9,6 +9,7 @@ pub mod brdf;
 pub mod color;
 pub mod denoise;
 mod engine;
+pub mod lights;
 pub mod shading;
 pub mod sky;
 
@@ -57,6 +58,10 @@ pub struct PathTracerSettings {
     /// view, when the world has them. Off renders exactly like a world without maps; the map
     /// debug views show the maps either way.
     pub pbr: bool,
+    /// Sample glowing quads as lights (shadow rays with MIS, ADR 0012). Off, they light the
+    /// scene only when bounces hit them: same image on average, much noisier. For tests and
+    /// comparisons; not in the app's UI.
+    pub light_sampling: bool,
 }
 
 impl Default for PathTracerSettings {
@@ -66,6 +71,7 @@ impl Default for PathTracerSettings {
             target_spp: 256,
             max_bounces: 5,
             pbr: true,
+            light_sampling: true,
         }
     }
 }

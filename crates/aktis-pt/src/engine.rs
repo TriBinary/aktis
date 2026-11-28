@@ -24,6 +24,7 @@ use wgpu::util::DeviceExt;
 use crate::accel::{EMPTY_BRICK, Quad, QuadGrid};
 use crate::color::{SKY_SRGB, srgb_to_linear};
 use crate::denoise::{DenoiseInput, DenoisedImage, Stamp};
+use crate::lights::{LightEntry, LightList};
 use crate::sky::SkyModel;
 use crate::{PathTracerSettings, PtView};
 
@@ -147,6 +148,7 @@ struct FrameUniform {
     sun_disk: [f32; 4],
     perez: [[f32; 4]; 5],
     zenith: [f32; 4],
+    lights: [u32; 4],
 }
 
 /// The uploaded world.
@@ -165,6 +167,10 @@ struct GpuWorld {
     specular_maps: GpuTextures,
     /// The world has LabPBR maps (else the shader uses the defaults without sampling).
     has_pbr: bool,
+    /// Alias table of the emissive quads (one zeroed entry when there are none).
+    lights: wgpu::Buffer,
+    light_count: u32,
+    light_power: f32,
     stats: PtStats,
 }
 
@@ -203,6 +209,8 @@ pub struct PathTracer {
     generations: u64,
     /// Passes accumulated for the current input.
     samples: u32,
+    /// Stand-in light entry for worlds without lights (bindings can't be empty).
+    empty_light: LightEntry,
     /// Accumulations started so far (part of [`Stamp`]).
     accumulation: u64,
     shown: Shown,
@@ -317,6 +325,7 @@ impl PathTracer {
                 map_entry(10),
                 map_entry(11),
                 storage_entry_rw(12, true),
+                storage_entry(13),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -356,6 +365,13 @@ impl PathTracer {
             normal_maps: textures::default_map(gpu, DEFAULT_NORMAL),
             specular_maps: textures::default_map(gpu, DEFAULT_SPECULAR),
             has_pbr: false,
+            lights: storage(
+                device,
+                "aktis pt lights",
+                bytemuck::bytes_of(&<LightEntry as bytemuck::Zeroable>::zeroed()),
+            ),
+            light_count: 0,
+            light_power: 0.0,
             stats: PtStats::default(),
         };
         Self {
@@ -371,6 +387,7 @@ impl PathTracer {
             target: None,
             generations: 0,
             samples: 0,
+            empty_light: <LightEntry as bytemuck::Zeroable>::zeroed(),
             accumulation: 0,
             shown: Shown::Raw,
         }
@@ -423,6 +440,20 @@ impl PathTracer {
                 false,
             ),
         };
+        let light_list = LightList::build(grid.quads());
+        let light_bytes: &[u8] = if light_list.is_empty() {
+            bytemuck::bytes_of(&self.empty_light)
+        } else {
+            bytemuck::cast_slice(light_list.entries())
+        };
+        if light_bytes.len() as u64 > max {
+            return Err(RenderError::DeviceLimit {
+                what: "path-tracer light list",
+                needed: light_bytes.len() as u64,
+                available: max,
+            });
+        }
+        let lights = storage(device, "path-tracer lights", light_bytes);
         let buffers = parts.map(|(what, data)| storage(device, what, data));
         let [quads, bricks, brick_data, lists] = buffers;
         let stats = PtStats {
@@ -430,11 +461,13 @@ impl PathTracer {
             gpu_bytes: grid.stats().bytes
                 + gpu_textures.bytes
                 + normal_maps.bytes
-                + specular_maps.bytes,
+                + specular_maps.bytes
+                + light_bytes.len() as u64,
         };
         log::info!(
-            "path tracer upload: {} quads, {:.1} MiB on the GPU",
+            "path tracer upload: {} quads, {} lights, {:.1} MiB on the GPU",
             stats.quads,
+            light_list.len(),
             stats.gpu_bytes as f64 / 1048576.0
         );
         let d = grid.dims();
@@ -451,6 +484,9 @@ impl PathTracer {
             normal_maps,
             specular_maps,
             has_pbr,
+            lights,
+            light_count: light_list.len() as u32,
+            light_power: light_list.total_power(),
             stats,
         });
         self.restart();
@@ -461,6 +497,11 @@ impl PathTracer {
     pub fn clear_world(&mut self) {
         self.world = None;
         self.restart();
+    }
+
+    /// Number of emissive quads sampled as lights in the uploaded world (0 without a world).
+    pub fn light_count(&self) -> u32 {
+        self.world.as_ref().map_or(0, |w| w.light_count)
     }
 
     /// Whether the uploaded world has LabPBR maps (false without a world).
@@ -849,7 +890,7 @@ impl RenderEngine for PathTracer {
             size: [target.size.0, target.size.1, self.samples, view],
             sun: sun.extend(scene.sun.intensity.max(0.0)).to_array(),
             sky: [sky[0], sky[1], sky[2], 0.0],
-            params: [scene.camera.exposure.exp2(), 0.0, 0.0, 0.0],
+            params: [scene.camera.exposure.exp2(), world.light_power, 0.0, 0.0],
             config: [
                 self.settings.max_bounces,
                 ROULETTE_START,
@@ -860,6 +901,16 @@ impl RenderEngine for PathTracer {
             sun_disk: model.sun_disk_radiance().extend(0.0).to_array(),
             perez: model.perez.map(|p| p.extend(0.0).to_array()),
             zenith: model.zenith.extend(0.0).to_array(),
+            lights: [
+                if self.settings.light_sampling {
+                    world.light_count
+                } else {
+                    0
+                },
+                0,
+                0,
+                0,
+            ],
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -915,6 +966,10 @@ impl RenderEngine for PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 12,
                     resource: target.features.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: world.lights.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,

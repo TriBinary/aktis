@@ -41,7 +41,14 @@ small scene is at least 2.5× closer to a 4096 spp reference than the raw one (d
 RMSE at −2 EV, skipped without the feature; with `AKTIS_TEST_PNG_DIR` it saves the three
 images), and `show_denoised` shows an image exactly through the tonemap only for its own
 accumulation (refused after a pass, a reset or a resize; `show_raw` brings back the raw
-image; no OIDN needed). App unit tests (`denoising.rs`): settings defaults and old saved
+image; no OIDN needed). Light sampling: `aktis_pt::lights` unit tests (power = area × level, only glowing quads are
+lights, the alias table's implied probabilities equal the power shares, stratified picks
+follow them, empty lists, the solid-angle pdf integrates to the pick probability); GPU tests
+in `pt_gpu.rs`: a floor lit only by a glowing cube 5 blocks away (Lambert, GGX and a
+translucent glowing cube) has the same mean with light sampling (3 bounces, 4096 spp) as
+hit-only (4 bounces, 16384 spp) within 3 % and at least 3× lower RMSE at 16 spp; worlds
+without glowing blocks have no lights. `pt_real.rs` prints the light count and the 5-bounce
+time with light sampling off. App unit tests (`denoising.rs`): settings defaults and old saved
 files, automatic denoising once per finished image (not again after a failure, again after
 Continue or a new accumulation), "Denoise now" only for a finished or paused image, and the
 `denoised` file name. `pt_bench.rs` times readback, OIDN and display at 1280×720 with the

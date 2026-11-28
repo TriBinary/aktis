@@ -20,7 +20,7 @@
 | **Mip / mip level** | Pre-shrunk copy of a texture (½, ¼ … size) used when it is drawn small, to avoid shimmering. |
 | **BRDF** | How a surface reflects light from one direction into another; Aktis uses GGX specular + Fresnel-weighted Lambert diffuse (`aktis_pt::brdf`, ADR 0010). |
 | **GGX** | Microfacet distribution for rough specular reflection (Trowbridge–Reitz); its alpha is LabPBR's roughness. |
-| **MIS** | Multiple importance sampling: combining two ways of finding a light (here: sampling the sun disk and sampling the BRDF) with weights, so each path counts once and sharp highlights stay low-noise. |
+| **MIS** | Multiple importance sampling: combining two ways of finding a light (here: sampling the sun disk or a glowing quad, and sampling the BRDF) with weights, so each path counts once and sharp highlights stay low-noise. |
 | **Tangent frame** | Per-quad directions of increasing texture u (T) and v (B) plus the face normal (N); places a normal-map normal on the surface (`aktis_pt::shading`). |
 | **Shading normal** | The normal used for lighting, from the normal map; the geometric normal (the face's own) still decides ray offsets and what is above the surface. |
 | **F0** | Reflectance of a surface seen straight on; LabPBR `_s` green stores it for dielectrics (0–229) or picks a metal (230–255). |
@@ -51,7 +51,8 @@
 | **Albedo view** | The path tracer's debug view: the preview's colours (texture × tint × face lighting), traced one ray per pixel, to check geometry against the preview. |
 | **OIDN** | Intel Open Image Denoise: a trained denoising filter (native library) for path-traced images; the `denoise` feature links it (ADR 0011). |
 | **AOV / denoiser features** | Arbitrary output variables: per-pixel images other than the colour. The path tracer accumulates first-hit albedo and normal, which guide the denoiser (OIDN) to keep edges and textures. |
-| **Next event estimation (NEE)** | Sampling a light directly (a shadow ray to the sun) at every hit instead of waiting for a random bounce to find it. |
+| **Next event estimation (NEE)** | Sampling a light directly (a shadow ray to the sun, or to a point on a glowing quad) at every hit instead of waiting for a random bounce to find it. |
+| **Alias table** | A table that picks one of n items with given probabilities in constant time (Vose's method); the path tracer picks glowing quads by power with it (ADR 0012). |
 | **Russian roulette** | Ending low-contribution paths at random and boosting the survivors, so results stay unbiased while paths stay short. |
 | **Exposure (EV)** | Brightness scale in stops: radiance × 2^EV before tonemapping. |
 | **Tonemap (ACES fit)** | Curve mapping unbounded radiance to 0–1 display values with a filmic shoulder. |

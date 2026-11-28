@@ -29,7 +29,7 @@ struct Frame {
     sun: vec4<f32>,
     // rgb = the preview's sky colour (albedo view only).
     sky: vec4<f32>,
-    // x = exposure scale (2^EV).
+    // x = exposure scale (2^EV), y = total power of the lights (see aktis_pt::lights).
     params: vec4<f32>,
     // x = max bounces, y = first bounce with Russian roulette, z = 1 if LabPBR maps are bound,
     // w = 1 if the path view uses them (maps bound and the PBR setting on).
@@ -45,6 +45,8 @@ struct Frame {
     perez_d: vec4<f32>,
     perez_e: vec4<f32>,
     zenith: vec4<f32>,
+    // x = number of lights to sample (0: no light sampling, glowing quads are only hit).
+    lights: vec4<u32>,
 }
 
 struct Quad {
@@ -83,6 +85,15 @@ struct Band {
 // Denoiser features, two entries per pixel (2i, 2i + 1): rgb = sum of first-hit albedo,
 // a = sample count; xyz = sum of first-hit shading normals (world space), w unused.
 @group(0) @binding(12) var<storage, read_write> features: array<vec4<f32>>;
+// Alias table of the glowing quads (aktis_pt::lights::LightEntry; `other` = its `alias`,
+// a WGSL keyword), `frame.lights.x` entries.
+struct LightEntry {
+    quad: u32,
+    prob: f32,
+    other: u32,
+    pad: u32,
+}
+@group(0) @binding(13) var<storage, read> lights: array<LightEntry>;
 
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
@@ -867,10 +878,15 @@ fn is_translucent(q: Quad) -> bool {
 // the first opaque or cutout surface; each translucent layer lets (1 − alpha) × its colour
 // through (the expected value of the path rays' random choice, so shadows are smooth).
 fn transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    return transmittance_to(origin, dir, BIG);
+}
+
+// Like `transmittance`, for surfaces closer than `t_max` only (shadow rays to a light).
+fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32) -> vec3<f32> {
     var t = vec3<f32>(1.0);
     var t_min = 0.0;
     for (var i = 0u; i < MAX_PASS_THROUGH; i++) {
-        let h = trace(origin, dir, t_min, BIG, true);
+        let h = trace(origin, dir, t_min, t_max, true);
         if !h.found {
             return t;
         }
@@ -886,6 +902,94 @@ fn transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
         t_min = h.t + tie_epsilon(h.t);
     }
     return vec3<f32>(0.0);
+}
+
+// ---- Glowing quads as lights (mirror of aktis_pt::lights, ADR 0012) ----
+
+// Solid-angle density of the light sampling choosing a point of quad `q` at distance `dist`
+// under `cos_light` (between the quad's normal and the direction, either side): picked by
+// power (area × level / 15) out of the total, uniform by area → level / total × d² / |cos|.
+// 0 when light sampling is off or the quad doesn't glow by its light level.
+fn light_pdf(q: Quad, dist: f32, cos_light: f32) -> f32 {
+    let level = f32(q.color >> 28u) / 15.0;
+    let c = abs(cos_light);
+    if frame.lights.x == 0u || level <= 0.0 || c <= 1e-6 || frame.params.y <= 0.0 {
+        return 0.0;
+    }
+    return level / frame.params.y * dist * dist / c;
+}
+
+// Radiance a glowing quad emits at `uv` (both sides): albedo × max(level / 15, map emission
+// with PBR) × EMISSION_RADIANCE, as a path that hits it counts it. A translucent quad is a
+// surface (and glows) only with probability alpha, so its expected emission is × alpha.
+fn emitted(q: Quad, uv: vec2<f32>) -> vec3<f32> {
+    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
+    let tex = sample_quad(q, uv, 0.0);
+    var e = f32(q.color >> 28u) / 15.0;
+    if frame.config.w != 0u {
+        e = max(e, map_emission(sample_specular_map(q, uv, 0.0)));
+    }
+    var le = tex.rgb * tint * (e * EMISSION_RADIANCE);
+    if is_translucent(q) {
+        le *= tex.a;
+    }
+    return le;
+}
+
+// Next event estimation for the glowing quads at shading point `p`: picks one light by
+// power (alias table), a point on it uniformly, and returns f · cos · L_e · T / pdf times the
+// power-heuristic MIS weight against the BRDF's density (the matching weight is applied when
+// a bounce hits a glowing quad). At the path's last vertex (`last`: no bounce follows, so no
+// BRDF sample can find the light) the weight is 1. Texels the alpha test removes give
+// nothing, as bounces pass through them.
+fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: Material,
+                 use_pbr: bool, last: bool) -> vec3<f32> {
+    let count = frame.lights.x;
+    let entry = lights[min(u32(rand() * f32(count)), count - 1u)];
+    var qi = entry.quad;
+    if rand() >= entry.prob {
+        qi = lights[entry.other].quad;
+    }
+    let q = quads[qi];
+    let ab = vec2<f32>(rand(), rand());
+    let point = quad_origin(q) + quad_a(q) * ab.x + quad_b(q) * ab.y;
+    let to_light = point - p;
+    let dist = length(to_light);
+    if dist <= 1e-4 {
+        return vec3<f32>(0.0);
+    }
+    let l = to_light / dist;
+    let n_dot_l = dot(n, l);
+    if n_dot_l <= 0.0 || dot(ng, l) <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let uv = quad_uv(q, ab);
+    if !accept(q, uv, 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let pdf = light_pdf(q, dist, dot(normalize(cross(quad_a(q), quad_b(q))), l));
+    if pdf <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    // Stop just short of the light so its own surface doesn't shadow it.
+    let t = transmittance_to(p, l, dist - max(1e-3, dist * 1e-4));
+    if max(t.x, max(t.y, t.z)) <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    var f: vec3<f32>;
+    var bsdf_pdf: f32;
+    if use_pbr {
+        f = brdf_eval(mat, n, v, l);
+        bsdf_pdf = brdf_pdf(mat, n, v, l);
+    } else {
+        f = mat.albedo * (n_dot_l / PI);
+        bsdf_pdf = n_dot_l / PI;
+    }
+    var w = 1.0;
+    if !last {
+        w = power_heuristic(pdf, bsdf_pdf);
+    }
+    return f * emitted(q, uv) * t * (w / pdf);
 }
 
 // Denoiser features of the current path sample (see path_radiance).
@@ -906,11 +1010,13 @@ fn feature_reflectance(m: Material) -> vec3<f32> {
 // - translucent hit: with probability alpha a diffuse surface, else the ray passes straight
 //   through, filtered by the surface colour (no refraction; not a bounce);
 // - surface: emission (light level × albedo, counted on every hit since emissive blocks
-//   aren't sampled as lights yet; with LabPBR maps the brighter of the light level and the
-//   `_s` map's emission); the sun via a shadow ray towards a random point of its
+//   with LabPBR maps the brighter of the light level and the `_s` map's emission; after a
+//   bounce weighted by MIS against the light sampling below); the sun via a shadow ray
+//   towards a random point of its
 //   disk (soft shadows, attenuated by translucent layers); then a bounce with Russian
 //   roulette: cosine-weighted (Lambert) without LabPBR maps, else sampled from the material's
-//   lobes, with the sun's light samples and BRDF samples that reach the disk combined by MIS.
+//   lobes, with the sun's light samples and BRDF samples that reach the disk combined by MIS;
+//   glowing quads: one shadow ray to a point on a light picked by power, MIS with bounces;
 //   Lighting uses the shading normal (normal map); offsets and the "above the surface" tests
 //   use the geometric normal;
 // - miss: Preetham sky; rays that haven't bounced yet (camera, or through glass) also see the
@@ -942,6 +1048,9 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
     var bounce = 0u;
     var passes = 0u;
     var recorded = false;
+    // Distance travelled since the last scattering point (through translucent layers), for
+    // the light sampling's density when a bounce hits a glowing quad.
+    var seg_t = 0.0;
     feature_albedo = vec3<f32>(1.0);
     feature_normal = vec3<f32>(0.0);
     loop {
@@ -966,6 +1075,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
         if is_translucent(q) && passes < MAX_PASS_THROUGH && rand() >= c.a {
             throughput *= c.rgb;
             ro = ro + rd * (h.t + RAY_OFFSET);
+            seg_t += h.t + RAY_OFFSET;
             passes++;
             continue;
         }
@@ -978,7 +1088,16 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             // The block's light level or the map's emission, whichever is brighter.
             emission = max(emission, map_emission(spec));
         }
-        radiance += throughput * albedo * (emission * EMISSION_RADIANCE);
+        // After a bounce, a glowing quad that light sampling could have chosen is weighted
+        // against that strategy (power heuristic).
+        var emission_weight = 1.0;
+        if bounce > 0u && emission > 0.0 {
+            let lp = light_pdf(q, seg_t + h.t, dot(normalize(cross(quad_a(q), quad_b(q))), rd));
+            if lp > 0.0 {
+                emission_weight = power_heuristic(last_pdf, lp);
+            }
+        }
+        radiance += throughput * albedo * (emission * EMISSION_RADIANCE) * emission_weight;
 
         // Geometric normal on the ray's side: ray offsets and what's above the surface.
         var ng = normalize(cross(quad_a(q), quad_b(q)));
@@ -1021,6 +1140,10 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 }
             }
         }
+        if frame.lights.x > 0u {
+            let last = bounce == frame.config.x;
+            radiance += throughput * sample_lights(p, n, ng, v, mat, use_pbr, last);
+        }
         if bounce == frame.config.x {
             break;
         }
@@ -1049,8 +1172,10 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             throughput /= survive;
         }
         ro = p;
+        seg_t = 0.0;
         if !use_pbr {
             rd = cosine_dir(n);
+            last_pdf = max(dot(n, rd), 0.0) / PI;
         }
         // A bounce around a tilted shading normal can point into the surface: absorbed.
         if dot(rd, ng) <= 0.0 {
