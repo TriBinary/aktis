@@ -52,6 +52,8 @@
 | **OIDN** | Intel Open Image Denoise: a trained denoising filter (native library) for path-traced images; the `denoise` feature links it (ADR 0011). |
 | **AOV / denoiser features** | Arbitrary output variables: per-pixel images other than the colour. The path tracer accumulates first-hit albedo and normal, which guide the denoiser (OIDN) to keep edges and textures. |
 | **Next event estimation (NEE)** | Sampling a light directly (a shadow ray to the sun, or to a point on a glowing quad) at every hit instead of waiting for a random bounce to find it. |
+| **Fresnel** | How much light a smooth surface reflects at a given angle (the rest is transmitted); grows towards grazing angles, 2 % for water at normal incidence. |
+| **Medium / Beer–Lambert** | What a ray travels through (air or water); inside an absorbing medium light falls off as `exp(−σ · distance)` per colour channel. |
 | **Alias table** | A table that picks one of n items with given probabilities in constant time (Vose's method); the path tracer picks glowing quads by power with it (ADR 0012). |
 | **Russian roulette** | Ending low-contribution paths at random and boosting the survivors, so results stay unbiased while paths stay short. |
 | **Exposure (EV)** | Brightness scale in stops: radiance × 2^EV before tonemapping. |

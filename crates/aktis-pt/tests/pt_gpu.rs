@@ -1790,3 +1790,195 @@ fn sloped_water_matches_the_preview() {
     }
     assert!(d < 0.02, "{:.3} % of pixels differ", d * 100.0);
 }
+
+// ---- Water material ----
+
+/// `materials_pack` (stone, glass, glow…) plus water and a black block `dark`.
+fn water_materials_pack() -> Pack {
+    let pack = materials_pack();
+    pack.write(
+        "assets/minecraft/blockstates/water.json",
+        r#"{"variants": {"": {"model": "block/water"}}}"#,
+    );
+    pack.write(
+        "assets/minecraft/models/block/water.json",
+        r#"{"textures": {"particle": "block/water_still"}}"#,
+    );
+    pack.png(
+        "water_still",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([180, 180, 180, 170])),
+    );
+    pack.block(
+        "dark",
+        r#"{"all": "block/black"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.png(
+        "black",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 0, 255])),
+    );
+    pack
+}
+
+/// Absorption coefficient of the mesher's water tint.
+fn water_sigma() -> Vec3 {
+    let t = aktis_render::mesh::WATER.map(|c| srgb_to_linear(f32::from(c) / 255.0));
+    aktis_pt::water::absorption(Vec3::from(t))
+}
+
+/// Interior surface height of a wide pool of sources (8/9 in the mesh's 1/1024 steps).
+fn pool_surface() -> f32 {
+    (8.0f32 / 9.0 * 1024.0).round() / 1024.0
+}
+
+fn mean_rgb_linear(img: &[[f32; 3]]) -> Vec3 {
+    img.iter().map(|c| Vec3::from(*c)).sum::<Vec3>() / img.len() as f32
+}
+
+#[test]
+fn sunlight_through_flat_water_is_absorbed_both_ways() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(-200, 64, -200);
+    // Grey floor, a pool of water two blocks deep over its middle.
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -5..=5 {
+        for z in -5..=5 {
+            blocks.push(("water", IVec3::new(x, 1, z)));
+            blocks.push(("water", IVec3::new(x, 2, z)));
+        }
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert!(pt.has_water());
+    let mut scene = Scene::default();
+    overhead_sun_only(&mut scene);
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        8.0,
+    );
+    pt.settings.max_bounces = 0;
+    let img = linear_image(&gpu, &mut pt, &scene, (16, 16), 256);
+    let got = mean_rgb_linear(&img);
+
+    // Camera ray: refracts in (1 − F0), crosses depth d to the floor and back up the same
+    // way for the sun's shadow ray: (1 − F0)² · e^(−2σd) · albedo · E / π.
+    let d = 1.0 + pool_surface();
+    let f0 = aktis_pt::water::fresnel_dielectric(1.0, 1.0 / aktis_pt::water::WATER_IOR);
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let sun = SkyModel::new(&scene).sun_irradiance;
+    let want = sun * albedo / std::f32::consts::PI
+        * (1.0 - f0).powi(2)
+        * aktis_pt::water::transmittance(water_sigma(), 2.0 * d);
+    eprintln!("floor under 2 blocks of water: {got} (want {want})");
+    for c in 0..3 {
+        assert!(
+            (got[c] - want[c]).abs() <= 0.02 * want[c].max(1e-3),
+            "channel {c}: {got} vs {want}"
+        );
+    }
+    // Blue survives best, red least.
+    assert!(got.z > got.y && got.y > got.x);
+}
+
+#[test]
+fn water_reflects_a_glowing_wall_by_fresnel_at_a_grazing_angle() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(-200, 64, 300);
+    // Black floor, one layer of water, a glowing wall beyond the pool's far edge.
+    let mut blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (-4..=9).map(move |z| ("dark", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -5..=5 {
+        for z in -3..=7 {
+            blocks.push(("water", IVec3::new(x, 1, z)));
+        }
+    }
+    for x in -6..=6 {
+        for y in 1..=6 {
+            blocks.push(("glow", IVec3::new(x, y, 8)));
+        }
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    // One block above the water, looking south 15° down: 75° from the surface normal.
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 1.0 + pool_surface() + 1.0, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 15.0;
+    scene.camera.fov_y = 2.0;
+    let img = linear_image(&gpu, &mut pt, &scene, (16, 16), 256);
+    let got = mean_rgb_linear(&img);
+
+    // Reflected with probability F into the wall (L = albedo × level 15 emission); refracted
+    // rays end on the black floor. F averaged over the pixel rows (74°–76°).
+    let n = 64;
+    let f = (0..n)
+        .map(|i| {
+            let deg = 74.0 + 2.0 * (i as f32 + 0.5) / n as f32;
+            aktis_pt::water::fresnel_dielectric(
+                deg.to_radians().cos(),
+                1.0 / aktis_pt::water::WATER_IOR,
+            )
+        })
+        .sum::<f32>()
+        / n as f32;
+    let le = srgb_to_linear(188.0 / 255.0) * EMISSION_RADIANCE;
+    let want = f * le;
+    eprintln!("grazing reflection: {got} (want {want}, F = {f})");
+    for c in 0..3 {
+        assert!((got[c] - want).abs() <= 0.04 * want, "{got} vs {want}");
+    }
+}
+
+#[test]
+fn an_underwater_camera_sees_through_absorbing_water() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(300, 64, 300);
+    // A pool three blocks deep over a black floor, a glowing wall at its south end.
+    let mut blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (-4..=7).map(move |z| ("dark", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -5..=5 {
+        for z in -3..=5 {
+            for y in 1..=3 {
+                blocks.push(("water", IVec3::new(x, y, z)));
+            }
+        }
+    }
+    for x in -6..=6 {
+        for y in 1..=5 {
+            blocks.push(("glow", IVec3::new(x, y, 6)));
+        }
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    // In the middle of the water, looking south (horizontally) at the wall 5.5 blocks away.
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 2.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 4.0;
+    pt.settings.max_bounces = 0;
+    let img = linear_image(&gpu, &mut pt, &scene, (16, 16), 16);
+    let got = mean_rgb_linear(&img);
+    let le = srgb_to_linear(188.0 / 255.0) * EMISSION_RADIANCE;
+    let want = le * aktis_pt::water::transmittance(water_sigma(), 5.5);
+    eprintln!("underwater: {got} (want {want})");
+    for c in 0..3 {
+        assert!(
+            (got[c] - want[c]).abs() <= 0.02 * want[c],
+            "channel {c}: {got} vs {want}"
+        );
+    }
+}

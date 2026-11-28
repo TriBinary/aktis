@@ -881,31 +881,125 @@ fn is_translucent(q: Quad) -> bool {
     return ((q.layer >> 16u) & 3u) == PASS_TRANSLUCENT;
 }
 
-// Fraction of light (per channel) that reaches `origin` from direction `dir` unblocked: 0 at
-// the first opaque or cutout surface; each translucent layer lets (1 − alpha) × its colour
-// through (the expected value of the path rays' random choice, so shadows are smooth).
-fn transmittance(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
-    return transmittance_to(origin, dir, BIG);
+// ---- Water (mirror of aktis_pt::water, ADR 0013) ----
+
+const WATER_IOR: f32 = 1.33;
+// Blocks of water after which light is filtered by the water's tint colour.
+const WATER_ABSORPTION_DISTANCE: f32 = 8.0;
+
+// The medium a ray travels in: air, or water with absorption coefficient `sigma` (per block).
+struct Medium {
+    inside: bool,
+    sigma: vec3<f32>,
+}
+
+// Water surface quads: the water texture's layer (`frame.lights.y` = layer + 1, 0 without
+// water) in the translucent pass.
+fn is_water(q: Quad) -> bool {
+    return frame.lights.y != 0u && (q.layer & 0xffffu) == frame.lights.y - 1u
+        && is_translucent(q);
+}
+
+// Absorption coefficient of the water behind quad `q`: −ln(tint) / WATER_ABSORPTION_DISTANCE.
+fn water_sigma(q: Quad) -> vec3<f32> {
+    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
+    return -log(max(tint, vec3<f32>(1e-4))) / WATER_ABSORPTION_DISTANCE;
+}
+
+// Unpolarized Fresnel reflectance of a smooth dielectric interface: `cos_i` on the incoming
+// side, `eta` = n_incident / n_transmitted; 1 for total internal reflection.
+fn fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
+    let c = clamp(cos_i, 0.0, 1.0);
+    let sin_t2 = eta * eta * (1.0 - c * c);
+    if sin_t2 >= 1.0 {
+        return 1.0;
+    }
+    let cos_t = sqrt(1.0 - sin_t2);
+    let rs = (eta * c - cos_t) / (eta * c + cos_t);
+    let rp = (c - eta * cos_t) / (c + eta * cos_t);
+    return 0.5 * (rs * rs + rp * rp);
+}
+
+// Whether the camera at `origin` is under water: the first water surface straight above it
+// is seen from its back (inside) before any opaque surface. Glass and other translucent
+// layers are skipped.
+fn camera_medium(origin: vec3<f32>) -> Medium {
+    var m = Medium(false, vec3<f32>(0.0));
+    if frame.lights.y == 0u {
+        return m;
+    }
+    var t_min = 0.0;
+    for (var i = 0u; i < MAX_PASS_THROUGH; i++) {
+        let h = trace(origin, vec3<f32>(0.0, 1.0, 0.0), t_min, BIG, true);
+        if !h.found {
+            return m;
+        }
+        let q = quads[h.quad];
+        if is_water(q) {
+            if !h.front {
+                m = Medium(true, water_sigma(q));
+            }
+            return m;
+        }
+        if !is_translucent(q) {
+            return m;
+        }
+        t_min = h.t + tie_epsilon(h.t);
+    }
+    return m;
+}
+
+// Fraction of light (per channel) that reaches `origin` from direction `dir` unblocked,
+// starting in `medium`: 0 at the first opaque or cutout surface; each translucent layer lets
+// (1 − alpha) × its colour through (the expected value of the path rays' random choice, so
+// shadows are smooth); a water surface lets 1 − Fresnel through, unbent (no caustics), and
+// water absorbs along the way (Beer–Lambert).
+fn transmittance(origin: vec3<f32>, dir: vec3<f32>, medium: Medium) -> vec3<f32> {
+    return transmittance_to(origin, dir, BIG, medium);
 }
 
 // Like `transmittance`, for surfaces closer than `t_max` only (shadow rays to a light).
-fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32) -> vec3<f32> {
+fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Medium)
+    -> vec3<f32> {
     var t = vec3<f32>(1.0);
     var t_min = 0.0;
+    var m = medium;
+    var last = 0.0;
     for (var i = 0u; i < MAX_PASS_THROUGH; i++) {
         let h = trace(origin, dir, t_min, t_max, true);
         if !h.found {
+            if m.inside {
+                if t_max >= BIG {
+                    return vec3<f32>(0.0);
+                }
+                t *= exp(-m.sigma * (t_max - last));
+            }
             return t;
         }
+        if m.inside {
+            t *= exp(-m.sigma * (h.t - last));
+        }
         let q = quads[h.quad];
-        if !is_translucent(q) {
+        if is_water(q) {
+            let nq = normalize(cross(quad_a(q), quad_b(q)));
+            let entering = dot(dir, nq) < 0.0;
+            let eta = select(WATER_IOR, 1.0 / WATER_IOR, entering);
+            t *= 1.0 - fresnel_dielectric(abs(dot(dir, nq)), eta);
+            if entering {
+                m = Medium(true, water_sigma(q));
+            } else {
+                m.inside = false;
+            }
+        } else if is_translucent(q) {
+            let c = hit_color(q, h);
+            t *= (1.0 - c.a) * c.rgb;
+        } else {
             return vec3<f32>(0.0);
         }
-        let c = hit_color(q, h);
-        t *= (1.0 - c.a) * c.rgb;
         if max(t.x, max(t.y, t.z)) < 1e-4 {
             return vec3<f32>(0.0);
         }
+        last = h.t;
         t_min = h.t + tie_epsilon(h.t);
     }
     return vec3<f32>(0.0);
@@ -951,7 +1045,7 @@ fn emitted(q: Quad, uv: vec2<f32>) -> vec3<f32> {
 // BRDF sample can find the light) the weight is 1. Texels the alpha test removes give
 // nothing, as bounces pass through them.
 fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: Material,
-                 use_pbr: bool, last: bool) -> vec3<f32> {
+                 use_pbr: bool, last: bool, medium: Medium) -> vec3<f32> {
     let count = frame.lights.x;
     let entry = lights[min(u32(rand() * f32(count)), count - 1u)];
     var qi = entry.quad;
@@ -984,7 +1078,7 @@ fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: M
         return vec3<f32>(0.0);
     }
     // Stop just short of the light so its own surface doesn't shadow it.
-    let t = transmittance_to(p, l, dist - max(1e-3, dist * 1e-4));
+    let t = transmittance_to(p, l, dist - max(1e-3, dist * 1e-4), medium);
     if max(t.x, max(t.y, t.z)) <= 0.0 {
         return vec3<f32>(0.0);
     }
@@ -1019,6 +1113,10 @@ fn feature_reflectance(m: Material) -> vec3<f32> {
 
 // One path sample:
 // - camera ray, jittered (in main);
+// - water surface (ADR 0013): reflect with the Fresnel probability, else refract (Snell),
+//   switching between air and water; inside water the throughput is absorbed (Beer–Lambert);
+//   not a bounce. Light found after a refraction since the last bounce isn't counted again
+//   (the shadow rays cross water unbent and already count it); after reflections only, it is;
 // - translucent hit: with probability alpha a diffuse surface, else the ray passes straight
 //   through, filtered by the surface colour (no refraction; not a bounce);
 // - surface: emission (light level × albedo, counted on every hit since emissive blocks
@@ -1063,10 +1161,19 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
     // Distance travelled since the last scattering point (through translucent layers), for
     // the light sampling's density when a bounce hits a glowing quad.
     var seg_t = 0.0;
+    // Air or water (the camera may start under water), and the specular events since the
+    // last bounce (water reflections / refractions).
+    var medium = camera_medium(origin);
+    var spec_chain = false;
+    var refracted = false;
     feature_albedo = vec3<f32>(1.0);
     feature_normal = vec3<f32>(0.0);
     loop {
         let h = trace(ro, rd, 0.0, BIG, true);
+        if medium.inside {
+            // Absorbed along the way (all of it if the ray leaves the world under water).
+            throughput *= exp(-medium.sigma * select(BIG, h.t, h.found));
+        }
         if !h.found {
             if !recorded {
                 feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -1075,6 +1182,12 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             let in_disk = dot(rd, frame.sun.xyz) >= frame.sun_light.w;
             if bounce == 0u && in_disk {
                 sky += frame.sun_disk.rgb;
+            } else if spec_chain {
+                // Reflected off water after a bounce: no shadow ray takes that path, count it.
+                // Refracted: the shadow rays (unbent) counted it already.
+                if in_disk && !refracted {
+                    sky += frame.sun_disk.rgb;
+                }
             } else if use_pbr && in_disk && sun_pdf > 0.0 {
                 // A BRDF-sampled bounce found the sun: weighted against the sun's own samples.
                 sky += frame.sun_disk.rgb * power_heuristic(last_pdf, sun_pdf);
@@ -1083,6 +1196,33 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             break;
         }
         let q = quads[h.quad];
+        if is_water(q) && passes < MAX_PASS_THROUGH {
+            passes++;
+            var nf = normalize(cross(quad_a(q), quad_b(q)));
+            let entering = dot(rd, nf) < 0.0;
+            if !entering {
+                nf = -nf;
+            }
+            let eta = select(WATER_IOR, 1.0 / WATER_IOR, entering);
+            let hit_p = ro + rd * h.t;
+            seg_t += h.t;
+            spec_chain = true;
+            let refr = refract(rd, nf, eta);
+            if rand() < fresnel_dielectric(-dot(rd, nf), eta) || dot(refr, refr) == 0.0 {
+                rd = reflect(rd, nf);
+                ro = hit_p + nf * RAY_OFFSET;
+            } else {
+                rd = normalize(refr);
+                ro = hit_p - nf * RAY_OFFSET;
+                refracted = true;
+                if entering {
+                    medium = Medium(true, water_sigma(q));
+                } else {
+                    medium.inside = false;
+                }
+            }
+            continue;
+        }
         let c = hit_color(q, h);
         if is_translucent(q) && passes < MAX_PASS_THROUGH && rand() >= c.a {
             throughput *= c.rgb;
@@ -1104,9 +1244,18 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
         // against that strategy (power heuristic).
         var emission_weight = 1.0;
         if bounce > 0u && emission > 0.0 {
-            let lp = light_pdf(q, seg_t + h.t, dot(normalize(cross(quad_a(q), quad_b(q))), rd));
-            if lp > 0.0 {
-                emission_weight = power_heuristic(last_pdf, lp);
+            if spec_chain {
+                // Through water: refracted paths were counted by the (unbent) light samples;
+                // reflected ones can't be, so they count fully.
+                if refracted && frame.lights.x > 0u {
+                    emission_weight = 0.0;
+                }
+            } else {
+                let lp = light_pdf(q, seg_t + h.t,
+                    dot(normalize(cross(quad_a(q), quad_b(q))), rd));
+                if lp > 0.0 {
+                    emission_weight = power_heuristic(last_pdf, lp);
+                }
             }
         }
         radiance += throughput * albedo * (emission * EMISSION_RADIANCE) * emission_weight;
@@ -1145,16 +1294,17 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                     if sun_pdf > 0.0 {
                         w = power_heuristic(sun_pdf, brdf_pdf(mat, n, v, l));
                     }
-                    radiance += throughput * brdf_eval(mat, n, v, l) * sun * transmittance(p, l)
-                        * w;
+                    radiance += throughput * brdf_eval(mat, n, v, l) * sun
+                        * transmittance(p, l, medium) * w;
                 } else {
-                    radiance += throughput * albedo * sun * transmittance(p, l) * (n_dot_l / PI);
+                    radiance += throughput * albedo * sun * transmittance(p, l, medium)
+                        * (n_dot_l / PI);
                 }
             }
         }
         if frame.lights.x > 0u {
             let last = bounce == frame.config.x;
-            radiance += throughput * sample_lights(p, n, ng, v, mat, use_pbr, last);
+            radiance += throughput * sample_lights(p, n, ng, v, mat, use_pbr, last, medium);
         }
         if bounce == frame.config.x {
             break;
@@ -1185,6 +1335,8 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
         }
         ro = p;
         seg_t = 0.0;
+        spec_chain = false;
+        refracted = false;
         if !use_pbr {
             rd = cosine_dir(n);
             last_pdf = max(dot(n, rd), 0.0) / PI;

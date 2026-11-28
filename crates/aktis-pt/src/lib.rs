@@ -12,6 +12,7 @@ mod engine;
 pub mod lights;
 pub mod shading;
 pub mod sky;
+pub mod water;
 
 pub use engine::{Features, MAX_PIXELS_PER_DISPATCH, PathTracer, PtStats, band_rows};
 

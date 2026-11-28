@@ -320,10 +320,15 @@ their own ADR (their geometry is in game code, rule 5).
       light sampling; ADR 0007 addendum). Mesh and accel tests; GPU: sloped water albedo
       view vs preview 0.07 % of pixels differ. Test save: 12 382 split quads, timings and
       preview match unchanged.
-- [ ] 8. **Water material** (pt): smooth dielectric (IOR 1.33), Fresnel reflection and
+- [x] 8. **Water material** (pt): smooth dielectric (IOR 1.33), Fresnel reflection and
       refraction, Beer–Lambert absorption, medium tracking; shadow rays pass the surface
       unbent (Fresnel × absorption); ADR 0013. *Verify:* CPU tests (Fresnel, absorption); GPU
-      tests: absorbed colour through flat water, grazing reflection.
+      tests: absorbed colour through flat water, grazing reflection. *Done:* `aktis_pt::water`
+      (CPU mirror), water quads by texture layer, σ from the tint (8 blocks), camera medium
+      by an upward ray, double-counting rules after refraction/reflection. GPU (Metal): floor
+      under 2 blocks, grazing reflection and an underwater camera match closed forms within
+      0.1–0.7 %. Test save: shallows clear, deep water blue; 11.30 ms/spp at 5 bounces
+      (+15 %).
 - [ ] 9. **Fog** (scene, pt, render, app): exponential height fog, HG phase, sun shadow rays
       in the medium (light shafts); simple preview fog; Fog panel. *Verify:* TOML round trip,
       old files load; CPU tests of optical depth and sampling against numeric integration;

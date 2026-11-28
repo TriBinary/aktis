@@ -48,6 +48,13 @@ outside its footprint; triangle bounds and the α + β ≤ 1 test) and a GPU tes
 pixels differ; with `AKTIS_TEST_PNG_DIR` it saves both). `accel_real.rs` checks
 `quads + degenerate = mesh quads + skewed`.
 
+Water: `aktis_pt::water` unit tests (Fresnel at normal incidence, grazing, Brewster, monotone
+from air; total internal reflection beyond the critical angle; Snell's law and mirror
+directions; absorption reaches the tint at 8 blocks) and GPU tests: a floor under two blocks
+of water lit by an overhead sun, a glowing wall reflected at a grazing angle over a black
+floor, and an underwater camera looking at a glowing wall all match their closed forms within
+2–4 % (measured 0.1–0.7 %).
+
 Light sampling: `aktis_pt::lights` unit tests (triangles: half the area, samples stay inside;power = area × level, only glowing quads are
 lights, the alias table's implied probabilities equal the power shares, stratified picks
 follow them, empty lists, the solid-angle pdf integrates to the pick probability); GPU tests

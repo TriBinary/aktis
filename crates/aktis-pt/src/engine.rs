@@ -12,7 +12,9 @@
 //! [`crate::denoise`]; a small display pass (`shaders/display.wgsl`) tonemaps the denoised
 //! image (or the accumulation again) into the output texture.
 
-use aktis_assets::{DEFAULT_NORMAL, DEFAULT_SPECULAR, TextureArray};
+use aktis_assets::{
+    DEFAULT_NORMAL, DEFAULT_SPECULAR, MISSING_LAYER, ResourceLocation, TextureArray,
+};
 use aktis_render::camera::CameraRig;
 use aktis_render::textures::{self, GpuTextures};
 use aktis_render::{
@@ -21,7 +23,7 @@ use aktis_render::{
 use glam::IVec3;
 use wgpu::util::DeviceExt;
 
-use crate::accel::{EMPTY_BRICK, Quad, QuadGrid};
+use crate::accel::{EMPTY_BRICK, PASS_TRANSLUCENT, Quad, QuadGrid};
 use crate::color::{SKY_SRGB, srgb_to_linear};
 use crate::denoise::{DenoiseInput, DenoisedImage, Stamp};
 use crate::lights::{LightEntry, LightList};
@@ -171,6 +173,8 @@ struct GpuWorld {
     lights: wgpu::Buffer,
     light_count: u32,
     light_power: f32,
+    /// Texture layer of the water surface + 1 when the world has water quads, else 0.
+    water: u32,
     stats: PtStats,
 }
 
@@ -372,6 +376,7 @@ impl PathTracer {
             ),
             light_count: 0,
             light_power: 0.0,
+            water: 0,
             stats: PtStats::default(),
         };
         Self {
@@ -441,6 +446,7 @@ impl PathTracer {
             ),
         };
         let light_list = LightList::build(grid.quads());
+        let water = water_layer(grid, textures);
         let light_bytes: &[u8] = if light_list.is_empty() {
             bytemuck::bytes_of(&self.empty_light)
         } else {
@@ -487,6 +493,7 @@ impl PathTracer {
             lights,
             light_count: light_list.len() as u32,
             light_power: light_list.total_power(),
+            water,
             stats,
         });
         self.restart();
@@ -497,6 +504,11 @@ impl PathTracer {
     pub fn clear_world(&mut self) {
         self.world = None;
         self.restart();
+    }
+
+    /// Whether the uploaded world has water surfaces (traced as water, ADR 0013).
+    pub fn has_water(&self) -> bool {
+        self.world.as_ref().is_some_and(|w| w.water != 0)
     }
 
     /// Number of emissive quads sampled as lights in the uploaded world (0 without a world).
@@ -795,6 +807,21 @@ impl PathTracer {
     }
 }
 
+/// Texture layer + 1 of the water surface (`block/water_still`, translucent pass) if any quad
+/// of `grid` uses it, else 0. The shader treats those quads as water (ADR 0013).
+fn water_layer(grid: &QuadGrid, textures: &TextureArray) -> u32 {
+    let Ok(loc) = ResourceLocation::parse("minecraft:block/water_still") else {
+        return 0;
+    };
+    let layer = textures.layer(&loc);
+    let used = layer != MISSING_LAYER
+        && grid
+            .quads()
+            .iter()
+            .any(|q| q.texture_layer() == layer && q.pass() == PASS_TRANSLUCENT);
+    if used { layer + 1 } else { 0 }
+}
+
 /// The display pass (`shaders/display.wgsl`) and its bind group layout.
 fn display_pipeline(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -907,7 +934,7 @@ impl RenderEngine for PathTracer {
                 } else {
                     0
                 },
-                0,
+                world.water,
                 0,
                 0,
             ],
