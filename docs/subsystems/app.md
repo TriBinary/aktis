@@ -11,7 +11,8 @@ settings panel, rendering and export.
 in the background into a fly-through preview viewport, with resource packs stacked per
 instance; choices persist between runs. The
 command line can load a world directly. The viewport can show the progressive path tracer
-(preview while moving) with its controls, and "Save PNG…" saves the current image.
+(preview while moving) with its controls, denoise it (builds with the `denoise` feature), and
+"Save PNG…" saves the current image.
 
 ## Design
 
@@ -126,6 +127,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `speed` | Fly speed |
 | `engine` | Selected engine (`Preview` or `PathTracer`) |
 | `path_tracer` | View, samples target, bounces (clamped on load: 1–1 048 576 spp, 0–32 bounces), `pbr` (default true when missing) |
+| `denoise` | `enabled`, `auto`, `show_denoised` (all default true when missing) |
 
 On start without arguments, if `reopen` is set and the instance (with its client jar) and the
 save still exist, the world is loaded again and the saved camera restored.
@@ -186,10 +188,26 @@ with the reason. Builds without the feature skip it.
   | Continue ×2 | Once finished: doubles the target and keeps refining the same image |
 
   View, Samples, Bounces and PBR materials are saved (`path_tracer`); the overlay adds "(paused)".
+- Denoise controls (path view only, and only in builds with the `denoise` feature;
+  `denoising` module, ADR 0011):
+
+  | Control | Does |
+  |---|---|
+  | Denoise | On by default. Off: no denoising, the raw image is shown |
+  | When finished | On by default: when the sample target is reached, the image is read back and sent to the denoiser worker (`aktis_pt::denoise::Denoiser`, CPU); once per image (stamp), also after a failure |
+  | Denoised / Raw | Which image to show when a denoised one exists for the current image; switching is instant (the denoised image is kept, `show_denoised` / `show_raw`) |
+  | Denoise now | Denoises the current image when it is finished or paused (disabled while samples are being added) |
+  | Status | Spinner "Denoising…", "Denoised in 146 ms", or "Denoising failed: …" |
+
+  A result for an image that has moved on (more samples, reset, resize) is kept but not
+  shown. While a job runs the app repaints every 30 ms to pick up the result. The overlay
+  adds "· denoised". Saved as `denoise` (see "Saved state").
 - **Save PNG…** (Render panel): native save dialog (`rfd`); saves the selected engine's
   current image at the viewport's pixel size (the path tracer's image as far as it has
-  converged, tonemapped). Suggested name: the world name made file-safe plus `<n>spp` or
-  `preview`; `.png` is added if missing. The panel shows "Saved <path>" or the error.
+  converged, tonemapped). With Denoise on and "Denoised" selected, the path tracer's image is
+  denoised first if it isn't yet (the app waits, a fraction of a second), so the file is the
+  denoised image; with "Raw", the raw one. Suggested name: the world name made file-safe plus
+  `<n>spp` (`<n>spp denoised`) or `preview`; `.png` is added if missing. The panel shows "Saved <path>" or the error.
   Disabled until the engine has rendered once.
 - While the path tracer is on screen the overlay shows its progress ("Path Tracer 37 / 256
   spp"); it adds one sample per frame until the target and then idles.

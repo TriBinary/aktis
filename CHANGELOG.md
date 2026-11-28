@@ -134,6 +134,11 @@ uses [Semantic Versioning](https://semver.org/).
   calling thread or a worker thread (`aktis_pt::denoise::{denoise, Denoiser}`), and shown
   tonemapped (`PathTracer::show_denoised`, `show_raw`). Results for an image that has moved
   on are ignored. A 1280×720 image takes about 150 ms.
+- Denoise controls in the Render panel (builds with the `denoise` feature): Denoise on/off,
+  denoise automatically when finished, Denoised / Raw switch, Denoise now (when finished or
+  paused) and a status line; saved between runs. Save PNG… saves the denoised image when it
+  is shown (denoising first if needed) and suggests a `… denoised.png` name. The overlay
+  says "· denoised".
 - The opt-in real-world path-tracer test (`pt_real.rs`) takes resource packs and a texture
   size cap, and with LabPBR maps also times and saves the path view with PBR off and the map
   views. Real-world and real-pack timings are in the path-tracer docs.

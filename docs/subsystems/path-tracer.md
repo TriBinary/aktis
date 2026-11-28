@@ -15,7 +15,7 @@ the app, with M2 materials: cutout holes on every ray, tinted see-through transl
 blocks, glowing emissive surfaces. PNG export (`aktis_render::export`) and the app's
 path-tracer controls work too. M4 so far: the **denoiser features** (first-hit albedo and
 normal, see "Denoiser features") and **denoising** with OIDN in the engine (see
-"Denoiser"); the app's Denoise controls are `Planned` (M4 task 4). Performance: see
+"Denoiser"), with Denoise controls in the app (`docs/subsystems/app.md`). Performance: see
 "Performance" below.
 
 ## Design
@@ -251,7 +251,7 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 | Materials | M2: vanilla albedo, cutout, translucent pass-through, emission (see Path view). LabPBR: debug views (task 6), normal maps (task 7), GGX specular with dielectric F0, the spec's metals and albedo metals, sun MIS (task 8, ADR 0010), emission maps (task 9). |
 | Sky | Done: Preetham (see Sky and sun). HDR skymaps later. |
 | Accumulation | Done (ADR 0008): linear `f32` storage buffer, tonemapped in the same pass. |
-| Denoise | Done in the engine: features, OIDN on the CPU, display pass (see "Denoiser"). App controls: `Planned` (M4 task 4). |
+| Denoise | Done: features, OIDN on the CPU, display pass (see "Denoiser"); app controls in `app.md`. |
 | Shaders | WGSL in `crates/aktis-pt/shaders/`. |
 
 ## Open questions

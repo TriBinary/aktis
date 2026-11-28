@@ -2,6 +2,7 @@
 
 mod app;
 mod cli;
+mod denoising;
 mod fly;
 mod loader;
 mod packs;

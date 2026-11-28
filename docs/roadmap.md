@@ -287,8 +287,13 @@ their own ADR (their geometry is in game code, rule 5).
       (the `oidn` crate can't prefilter and its `clean_aux` is misnamed; maintainer,
       2026-11-28). Metal: 4 spp RMSE 0.0223 → 0.0071 against 4096 spp (≈ raw 40 spp);
       1280×720: readback 6.5 ms, OIDN 146 ms (CPU), display 3–4 ms.
-- [ ] 4. **Denoise UI** (app): on/off, auto on finish, "Denoise now", raw/denoised switch,
-      Save PNG uses the denoised image. *Verify:* settings tests; by hand.
+- [x] 4. **Denoise UI** (app): on/off, auto on finish, "Denoise now", raw/denoised switch,
+      Save PNG uses the denoised image. *Verify:* settings tests; by hand. *Done:*
+      `denoising` module (settings saved as `denoise`, worker, status line); "Denoise now"
+      only when finished or paused; Save PNG denoises first when "Denoised" is selected;
+      smoke-test row 19. Unit tests for settings, the auto rule and file names. Run here
+      (macOS, release build with the feature, the 26.3 test world): auto denoise fired at
+      256 spp, 1130×1600 in 345 ms. The panel itself still needs a look by hand (row 19).
 - [ ] 5. **Block light table** (render): emission for blocks lit by block state (glowstone,
       torches, lanterns, sea lanterns, lit furnaces/lamps, candles…), our own table from
       public light levels. *Verify:* unit tests (state → level, `lit=false` → 0, candle

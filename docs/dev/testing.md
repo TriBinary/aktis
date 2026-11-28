@@ -41,7 +41,10 @@ small scene is at least 2.5× closer to a 4096 spp reference than the raw one (d
 RMSE at −2 EV, skipped without the feature; with `AKTIS_TEST_PNG_DIR` it saves the three
 images), and `show_denoised` shows an image exactly through the tonemap only for its own
 accumulation (refused after a pass, a reset or a resize; `show_raw` brings back the raw
-image; no OIDN needed). `pt_bench.rs` times readback, OIDN and display at 1280×720 with the
+image; no OIDN needed). App unit tests (`denoising.rs`): settings defaults and old saved
+files, automatic denoising once per finished image (not again after a failure, again after
+Continue or a new accumulation), "Denoise now" only for a finished or paused image, and the
+`denoised` file name. `pt_bench.rs` times readback, OIDN and display at 1280×720 with the
 feature. Run the whole suite with the feature as in `docs/dev/getting-started.md` →
 "Denoiser"; CI's `denoise` job does that on macOS and Windows (no GPU there, so only the
 unit tests use OIDN).
@@ -121,5 +124,7 @@ cargo run --release
 | 16 | Save PNG… (both engines) | The file opens and matches the viewport image |
 | 17 | Window at 4K / fullscreen with the path tracer (Windows especially) | No device-lost or driver reset (passes are split into bands) |
 | 18 | With a LabPBR pack enabled: toggle Render → PBR materials; View → Normal map / Specular map | The image starts over without a reload: off looks vanilla (diffuse), on shows normal-mapped, shiny and glowing surfaces; the map views show the pack's maps either way. Without maps the checkbox is disabled and its hover says why |
+
+| 19 | Build with `--features denoise` (see getting-started → "Denoiser"); path tracer, let it finish | Start-up log `denoiser: Open Image Denoise 2.5.1 (CPU)`; at the target the panel shows "Denoising…" then "Denoised in … ms", the image turns clean and the overlay says "· denoised"; Denoised / Raw switches instantly; Denoise now works when paused; Save PNG… suggests `… denoised.png` and the file matches the screen; moving the camera brings back the raw progress. A build without the feature shows no Denoise controls |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

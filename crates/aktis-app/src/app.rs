@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use aktis_pt::PathTracer;
+use aktis_pt::{PathTracer, PtView};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{GpuContext, RenderEngine};
 use aktis_scene::{Camera, Scene};
@@ -14,6 +14,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{Args, LARGE_RADIUS};
+use crate::denoising::{self, DenoiseSettings, Denoising};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, Shown};
@@ -42,6 +43,7 @@ struct Saved {
     speed: Option<f32>,
     engine: EngineChoice,
     path_tracer: SavedPtSettings,
+    denoise: DenoiseSettings,
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -181,6 +183,10 @@ pub struct AktisApp {
     pt_paused: bool,
     /// Render time of the path tracer's current image.
     pt_clock: ProgressClock,
+    /// Denoise settings (shown only in builds with OIDN).
+    denoise_settings: DenoiseSettings,
+    /// The denoiser worker and its latest result.
+    denoising: Denoising,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -234,6 +240,8 @@ impl AktisApp {
             export_status: None,
             pt_paused: false,
             pt_clock: ProgressClock::default(),
+            denoise_settings: saved.denoise,
+            denoising: Denoising::default(),
         };
         let sel = app.project.settings.selection.normalized();
         if let (Some(jar), Some(world)) = (args.jar, args.world) {
@@ -526,6 +534,21 @@ impl AktisApp {
                 self.path_tracer.reset();
                 ui.ctx().request_repaint();
             }
+            if self.path_tracer.settings.view == PtView::Path {
+                let before = self.denoise_settings;
+                let action = denoising::ui(
+                    ui,
+                    &mut self.denoise_settings,
+                    self.denoising.status(),
+                    denoising::can_denoise_now(progress, self.pt_paused),
+                );
+                if action.now {
+                    self.denoising.denoise_now(&self.gpu, &self.path_tracer);
+                }
+                if action.now || self.denoise_settings != before {
+                    ui.ctx().request_repaint();
+                }
+            }
         }
         if changed {
             self.viewport.invalidate();
@@ -588,15 +611,24 @@ impl AktisApp {
             .add_enabled(output.is_some(), egui::Button::new("Save PNG…"))
             .on_hover_text(
                 "Saves the image shown for the selected engine (path tracer: its current \
-                 samples) at the viewport's size.",
+                 samples, denoised first when Denoise shows the denoised image) at the \
+                 viewport's size.",
             )
             .clicked();
         if clicked && let Some(out) = output {
+            // Save PNG saves what is shown: with "Denoised" selected, denoise first if needed.
+            let denoised = self.engine == EngineChoice::PathTracer
+                && self.denoising.prepare_export(
+                    &self.gpu,
+                    &mut self.path_tracer,
+                    &self.denoise_settings,
+                    self.scene.camera.exposure,
+                );
             let world = self.world.as_ref().map_or("aktis", |w| w.name.as_str());
             let picked = rfd::FileDialog::new()
                 .set_title("Save image")
                 .add_filter("PNG image", &["png"])
-                .set_file_name(default_image_name(world, samples))
+                .set_file_name(default_image_name(world, samples, denoised))
                 .save_file();
             if let Some(path) = picked {
                 let path = with_png_extension(path);
@@ -686,6 +718,17 @@ impl AktisApp {
                 if shown.wants_redraw {
                     ctx.request_repaint();
                 }
+                let denoise_active = self.engine == EngineChoice::PathTracer
+                    && self.path_tracer.settings.view == PtView::Path;
+                if self.denoising.frame(
+                    &self.gpu,
+                    &mut self.path_tracer,
+                    &self.denoise_settings,
+                    self.scene.camera.exposure,
+                    denoise_active,
+                ) {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                }
             }
             Err(e) => {
                 log::error!("render failed: {e}");
@@ -704,11 +747,16 @@ impl AktisApp {
                 self.frame_rate.label(),
                 match (shown_source, shown_progress) {
                     (Source::Active, Some(p)) if p.target > 1 => format!(
-                        "{} {} / {} spp{}",
+                        "{} {} / {} spp{}{}",
                         self.path_tracer.name(),
                         p.samples,
                         p.target,
-                        if self.pt_paused { " (paused)" } else { "" }
+                        if self.pt_paused { " (paused)" } else { "" },
+                        if self.path_tracer.showing_denoised() {
+                            " · denoised"
+                        } else {
+                            ""
+                        }
                     ),
                     (Source::Active, _) => self.path_tracer.name().to_owned(),
                     (Source::Preview, _) => self.preview.name().to_owned(),
@@ -749,8 +797,8 @@ impl AktisApp {
 }
 
 /// Suggested file name for a saved image: the world name made file-safe, plus the sample
-/// count for path-traced images (`None` = preview).
-fn default_image_name(world: &str, samples: Option<u32>) -> String {
+/// count for path-traced images (`None` = preview) and whether the image is denoised.
+fn default_image_name(world: &str, samples: Option<u32>, denoised: bool) -> String {
     let safe: String = world
         .trim()
         .chars()
@@ -768,6 +816,7 @@ fn default_image_name(world: &str, samples: Option<u32>) -> String {
         safe.trim().to_owned()
     };
     match samples {
+        Some(n) if denoised => format!("{stem} {n}spp denoised.png"),
         Some(n) => format!("{stem} {n}spp.png"),
         None => format!("{stem} preview.png"),
     }
@@ -824,6 +873,7 @@ impl eframe::App for AktisApp {
             speed: Some(self.fly.speed),
             engine: self.engine,
             path_tracer: SavedPtSettings::from_settings(&self.path_tracer.settings),
+            denoise: self.denoise_settings,
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -858,12 +908,19 @@ mod tests {
     #[test]
     fn image_names_are_file_safe() {
         assert_eq!(
-            default_image_name("My World", Some(256)),
+            default_image_name("My World", Some(256), false),
             "My World 256spp.png"
         );
-        assert_eq!(default_image_name("a/b:c*", None), "a_b_c_ preview.png");
-        assert_eq!(default_image_name("  ", Some(1)), "aktis 1spp.png");
-        assert_eq!(default_image_name("Höhle", None), "Höhle preview.png");
+        assert_eq!(
+            default_image_name("My World", Some(256), true),
+            "My World 256spp denoised.png"
+        );
+        assert_eq!(
+            default_image_name("a/b:c*", None, false),
+            "a_b_c_ preview.png"
+        );
+        assert_eq!(default_image_name("  ", Some(1), false), "aktis 1spp.png");
+        assert_eq!(default_image_name("Höhle", None, true), "Höhle preview.png");
     }
 
     #[test]
