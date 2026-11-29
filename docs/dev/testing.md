@@ -150,7 +150,8 @@ Shader-pack engine (M5 task 10): unit tests of `engine` (warm-up counting, `Send
 worker build), `pack::find_packs` (zips and pack folders in a temporary folder), and
 `aktis-sp/tests/engine_gpu.rs`: a handmade pack whose `final` writes `frameCounter`, built
 on another thread and driven through `RenderEngine` (output size, warm-up, `frameCounter`
-across a reset, generation on resize; skips without a GPU). App: `viewport` scheduler tests
+across a reset, generation on resize; skips without a GPU), and a program needing more
+samplers than the GPU allows per stage is skipped with an error instead of a wgpu panic. App: `viewport` scheduler tests
 for the warm-up kind (live while moving, settles, ignores pause), `shader_pack` (choice
 lists, saved form, image names), `cli` (`--shaderpack`).
 
@@ -248,7 +249,7 @@ cargo run --release
 | 13 | Sun altitude/azimuth, Size, Haze, Exposure sliders | Sky colour, shadow direction and softness and brightness change; sun below −6° → black |
 | 14 | Pause, move, Resume; Restart; Continue ×2 when finished; Samples/Bounces | Pause keeps the image (preview after moving); Resume continues; Restart from 0; Continue doubles the target |
 | 15 | Glass, water, leaves, lava in view | Tinted see-through glass/water, light through leaf holes, lava glows |
-| 16 | Save PNG… (both engines) | The file opens and matches the viewport image |
+| 16 | Save PNG… (every engine) | The file opens and matches the viewport image |
 | 17 | Window at 4K / fullscreen with the path tracer (Windows especially) | No device-lost or driver reset (passes are split into bands) |
 | 18 | With a LabPBR pack enabled: toggle Render → PBR materials; View → Normal map / Specular map | The image starts over without a reload: off looks vanilla (diffuse), on shows normal-mapped, shiny and glowing surfaces; the map views show the pack's maps either way. Without maps the checkbox is disabled and its hover says why |
 

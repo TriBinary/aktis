@@ -544,4 +544,12 @@ bindings" task is folded into the patcher, so the list is one shorter).
       1.7 s on the worker, world geometry 0.07 s (Test, radius 4). Smoke-test row 24 (not
       yet run by the maintainer).
 - [ ] 11. **Close M5**: compatibility table, timings, docs pass. *Verify:* smoke test on
-      macOS.
+      macOS. *Done so far:* timings (BSL, 1280×720, M5 Max: 2.3–2.4 ms per frame at radius
+      4, 3.3–3.4 at radius 8 on Test and Test2; pack build 0.2–0.3 s with a warm shader
+      cache, 1.7–1.85 s cold; table in `shader-packs.md` → Performance). Compatibility
+      table: BSL renders; Complementary loads but every program needs 24 samplers per stage
+      (Metal: 16). Fix found on the way: that crashed in wgpu; such programs are now
+      skipped with an error (GPU test). Docs pass: README status and features, crate
+      statuses, shader-packs status and design labels, glossary (warm-up), smoke-test row
+      16. *Open:* smoke test on macOS (rows 1–24 of `testing.md`) by the maintainer; then
+      M5 is marked Done. Not run on Windows.

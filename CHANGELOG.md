@@ -231,6 +231,7 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- README and docs: M5 status (BSL renders), shader-pack performance and compatibility table.
 - Shader packs sample the block atlas raw (gamma-encoded), like the game's textures, instead
   of as sRGB (packs linearize it themselves).
 - Shader-pack geometry pulls atlas UVs 1/16 px into their tile, so faces no longer
@@ -244,6 +245,9 @@ uses [Semantic Versioning](https://semver.org/).
   memory).
 
 ### Fixed
+- A shader pack whose programs need more samplers per stage than the GPU allows (16 on
+  Metal; Complementary needs 24) crashed in wgpu; those programs are now skipped and listed
+  as problems.
 - Shader-pack buffers with formats that have no alpha (`RGB16F`, `R11F_G11F_B10F`, …) kept
   an alpha channel; they now read alpha 1, as in the game.
 - Cargo no longer warns about the unused `workspace.package.homepage` field (it duplicated

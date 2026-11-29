@@ -75,6 +75,7 @@
 | **TDR** | Windows' GPU watchdog (Timeout Detection and Recovery): resets the driver if one GPU job runs longer than ~2 s. |
 | **spp** | Samples per pixel, accumulated progressively by the path tracer. |
 | **Shader pack** | OptiFine/Iris package of GLSL programs (`shaders/`) that defines a real-time pipeline. |
+| **Warm-up** | Frames a real-time engine (Shader Pack) renders for a still view before its image counts as finished, so temporal effects (TAA, accumulated clouds) settle; 16 by default (`RenderEngine::warm_up`). |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |
 | **colortex / depthtex / shadowtex** | Named render targets that shader-pack programs read and write. |
 | **SPIR-V** | Intermediate shader format; GLSL is compiled to it, then translated to MSL/HLSL/WGSL. |

@@ -804,6 +804,20 @@ fn build_program(
             source,
         });
     }
+    // Over the device's limits wgpu would raise an uncaptured error (a panic by default):
+    // skip the program instead. Metal allows 16 samplers per stage.
+    let limits = device.limits();
+    let (textures, max_textures, max_samplers) = (
+        slots.len() as u32,
+        limits.max_sampled_textures_per_shader_stage,
+        limits.max_samplers_per_shader_stage,
+    );
+    if textures > max_samplers || textures > max_textures {
+        return Err(err(format!(
+            "uses {textures} textures with samplers; this GPU allows {max_textures} textures \
+             and {max_samplers} samplers per stage (shared samplers are planned)"
+        )));
+    }
     let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(&name),
         entries: &entries,
