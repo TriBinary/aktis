@@ -146,6 +146,14 @@ committed). Options: `AKTIS_TEST_CAMERA=x,y,z,yaw,pitch`, `AKTIS_TEST_SUN=azimut
 `--release -- --nocapture`. Unit test `runner::targets::alpha_channels` covers which pack
 formats have alpha.
 
+Shader-pack engine (M5 task 10): unit tests of `engine` (warm-up counting, `Send` for the
+worker build), `pack::find_packs` (zips and pack folders in a temporary folder), and
+`aktis-sp/tests/engine_gpu.rs`: a handmade pack whose `final` writes `frameCounter`, built
+on another thread and driven through `RenderEngine` (output size, warm-up, `frameCounter`
+across a reset, generation on resize; skips without a GPU). App: `viewport` scheduler tests
+for the warm-up kind (live while moving, settles, ignores pause), `shader_pack` (choice
+lists, saved form, image names), `cli` (`--shaderpack`).
+
 Water: `aktis_pt::water` unit tests (Fresnel at normal incidence, grazing, Brewster, monotone
 from air; total internal reflection beyond the critical angle; Snell's law and mirror
 directions; absorption reaches the tint at 8 blocks) and GPU tests: a floor under two blocks
@@ -250,5 +258,6 @@ cargo run --release
 | 21 | Water: look across it, down into shallows, and from under water (fly below the surface) | Sky and shore reflect at grazing angles; shallows show the floor, deep water turns blue; under water the view is clear but blue-tinted and the surface shows the sky; sloped water flows down from sources without gaps |
 | 22 | Fog panel: Density up from 0, Height falloff, Base height, Colour, Anisotropy; sun low | Haze thickens towards the horizon and below the base height; light shafts behind trees with a low sun; the preview fades to the fog colour; density 0 looks exactly as before; the settings come back after a restart |
 | 23 | A world with paintings, item frames (with items, rotated, glow, invisible, a map) and block/item displays | They appear in both engines, the same shape and place as in the game: paintings flat on the wall and the right way round, items in frames turned like in the game, displays scaled/rotated like in the game. Glowing block displays light their surroundings |
+| 24 | Render → Shader Pack; choose BSL from the instance's packs (or `--shaderpack`); fly around, stop, Save PNG… | The preview shows with "Preparing BSL…" for about 2 s, then BSL's image; moving stays live (no preview stand-in), the overlay shows "warming up n / 16" briefly after stopping; switching pack or Reload rebuilds; a broken pack shows its error in the Render panel; Save PNG… suggests `<world> <pack>.png` and matches the screen; the pack choice comes back after a restart (not one given with `--shaderpack`) |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

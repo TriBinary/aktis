@@ -1,0 +1,191 @@
+//! The shader-pack engine as a [`RenderEngine`] (M5 task 10): wraps a built
+//! [`ShaderPackRenderer`] and fills in the per-frame inputs a pack needs beyond the scene
+//! (frame counter, light and water at the camera, view distance).
+//!
+//! It is a real-time engine with a warm-up: every `render` draws a full frame, and
+//! [`RenderEngine::warm_up`] counts the frames drawn since the last [`RenderEngine::reset`]
+//! (the view changed), so the caller keeps rendering a still view until temporal effects
+//! (TAA, accumulated clouds) have settled. `frameCounter` keeps counting across resets and
+//! the history buffers are kept, as in the game.
+
+use std::sync::Arc;
+
+use aktis_render::{EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError};
+use aktis_world::{BlockGrid, Light};
+
+use crate::runner::ShaderPackRenderer;
+use crate::uniforms::FrameInputs;
+
+/// Frames rendered for a still view before it counts as finished (the M5 default).
+pub const WARM_UP_FRAMES: u32 = 16;
+
+/// The shader-pack engine.
+#[derive(Debug)]
+pub struct ShaderPackEngine {
+    renderer: Option<ShaderPackRenderer>,
+    /// The world's blocks, for the light and water at the camera.
+    grid: Option<Arc<BlockGrid>>,
+    /// View distance in blocks (`far`).
+    render_distance: f32,
+    /// `frameCounter`: every frame rendered by this renderer.
+    frame_counter: u32,
+    /// Frames rendered since the last reset.
+    warm: u32,
+    /// Frames a still view needs.
+    warm_up_frames: u32,
+    /// Bumped when the output texture may have been recreated.
+    generation: u64,
+    /// Size of the last frame.
+    size: Option<(u32, u32)>,
+}
+
+impl Default for ShaderPackEngine {
+    fn default() -> Self {
+        Self {
+            renderer: None,
+            grid: None,
+            render_distance: 128.0,
+            frame_counter: 0,
+            warm: 0,
+            warm_up_frames: WARM_UP_FRAMES,
+            generation: 0,
+            size: None,
+        }
+    }
+}
+
+impl ShaderPackEngine {
+    /// Puts a built renderer in place (or removes it with `None`); the counters start over.
+    pub fn set_renderer(&mut self, renderer: Option<ShaderPackRenderer>) {
+        self.renderer = renderer;
+        self.frame_counter = 0;
+        self.warm = 0;
+        self.size = None;
+        self.generation += 1;
+    }
+
+    /// Takes the renderer out (e.g. to upload another world on a worker thread).
+    pub fn take_renderer(&mut self) -> Option<ShaderPackRenderer> {
+        self.size = None;
+        self.generation += 1;
+        self.renderer.take()
+    }
+
+    /// The renderer, if one is in place.
+    pub fn renderer(&self) -> Option<&ShaderPackRenderer> {
+        self.renderer.as_ref()
+    }
+
+    /// Whether a renderer is in place, so frames can be rendered.
+    pub fn is_ready(&self) -> bool {
+        self.renderer.is_some()
+    }
+
+    /// The world's blocks (light and water at the camera) and its view distance in blocks
+    /// (`far`: the selection's radius in blocks). Without a grid the camera gets full sky
+    /// light and is never in water.
+    pub fn set_world(&mut self, grid: Option<Arc<BlockGrid>>, render_distance: f32) {
+        self.grid = grid;
+        self.render_distance = render_distance.max(16.0);
+        self.warm = 0;
+    }
+
+    /// Changes how many frames a still view needs (at least 1).
+    pub fn set_warm_up_frames(&mut self, frames: u32) {
+        self.warm_up_frames = frames.max(1);
+    }
+}
+
+impl RenderEngine for ShaderPackEngine {
+    fn name(&self) -> &'static str {
+        "Shader Pack"
+    }
+
+    fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
+        let Some(renderer) = self.renderer.as_mut() else {
+            return Err(RenderError::MissingInput("no shader pack built"));
+        };
+        let eye = input.scene.camera.position.floor().as_ivec3();
+        let (eye_light, eye_in_water) = match &self.grid {
+            Some(g) => (g.light(eye), g.state(eye).name == "minecraft:water"),
+            None => (Light::FALLBACK, false),
+        };
+        renderer.render(
+            gpu,
+            &FrameInputs {
+                scene: input.scene,
+                resolution: input.resolution,
+                frame_counter: self.frame_counter,
+                frame_time_counter: 0.0,
+                render_distance: self.render_distance,
+                eye_light,
+                eye_in_water,
+                atlas_size: renderer.atlas_size(),
+                shadow_distance: renderer.shadow_distance(),
+            },
+        )?;
+        if self.size != Some(input.resolution) {
+            self.size = Some(input.resolution);
+            self.generation += 1;
+        }
+        self.frame_counter = self.frame_counter.wrapping_add(1);
+        self.warm = self.warm.saturating_add(1);
+        Ok(())
+    }
+
+    fn output(&self) -> Option<EngineOutput> {
+        let r = self.renderer.as_ref()?;
+        let (texture, view) = (r.output()?, r.output_view()?);
+        Some(EngineOutput {
+            view: view.clone(),
+            texture: texture.clone(),
+            size: (texture.width(), texture.height()),
+            generation: self.generation,
+        })
+    }
+
+    fn reset(&mut self) {
+        self.warm = 0;
+    }
+
+    fn warm_up(&self) -> Option<Progress> {
+        Some(Progress {
+            samples: self.warm.min(self.warm_up_frames),
+            target: self.warm_up_frames,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warm_up_counts_from_reset() {
+        let mut e = ShaderPackEngine::default();
+        assert_eq!(e.warm_up().unwrap().target, WARM_UP_FRAMES);
+        e.warm = 20;
+        let p = e.warm_up().unwrap();
+        assert!(p.is_done() && p.samples == WARM_UP_FRAMES);
+        e.reset();
+        assert_eq!(e.warm_up().unwrap().samples, 0);
+        e.set_warm_up_frames(0);
+        assert_eq!(e.warm_up().unwrap().target, 1);
+    }
+
+    #[test]
+    fn can_be_built_on_a_worker_thread() {
+        fn send<T: Send + 'static>() {}
+        send::<ShaderPackRenderer>();
+        send::<crate::ShaderPack>();
+        send::<ShaderPackEngine>();
+    }
+
+    #[test]
+    fn rendering_needs_a_renderer() {
+        let e = ShaderPackEngine::default();
+        assert!(!e.is_ready());
+        assert!(e.output().is_none());
+        assert!(e.progress().is_none(), "not a progressive engine");
+    }
+}

@@ -532,8 +532,16 @@ bindings" task is folded into the patcher, so the list is one shorter).
       ocean with sky reflections, ruined portal, clouds), a close-up (correct textures)
       and night (stars, lava and torch glow) are recognizable. Gaps left: no shadows
       (M6), flat light without AO or smooth lighting, water surface light.
-- [ ] 10. **App integration** (app): engine choice, pack picker, compiling in the
+- [x] 10. **App integration** (app): engine choice, pack picker, compiling in the
       background, warm-up, compile errors, PNG export. *Verify:* settings tests; smoke-test
-      row.
+      row. *Done:* `ShaderPackEngine` is a `RenderEngine` with a warm-up
+      (`RenderEngine::warm_up`, a third engine kind); the viewport renders it live while
+      moving and 16 warm-up frames for a still view. Render panel: Shader Pack engine, pack
+      picker per instance (`shaderpacks/` + Add pack…), Rescan, Reload, status, Problems
+      list. Worker thread reads, compiles and uploads (the compiled pack is reused when only
+      the world changes); the preview stands in meanwhile. Save PNG after warm-up
+      (`<world> <pack>.png`). `--shaderpack <path>`. BSL in the app: 16 programs compiled in
+      1.7 s on the worker, world geometry 0.07 s (Test, radius 4). Smoke-test row 24 (not
+      yet run by the maintainer).
 - [ ] 11. **Close M5**: compatibility table, timings, docs pass. *Verify:* smoke test on
       macOS.

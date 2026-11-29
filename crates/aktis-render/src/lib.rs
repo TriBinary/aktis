@@ -99,6 +99,11 @@ impl Progress {
 ///   pass to an accumulation for the current input. The caller calls [`RenderEngine::reset`]
 ///   whenever the input (scene, resolution, world) changes, and keeps calling `render` until
 ///   [`Progress::is_done`].
+/// - **Real-time with warm-up** ([`RenderEngine::warm_up`] returns `Some`): each `render`
+///   call produces a finished frame, but temporal effects need several frames of a still
+///   view to settle. The caller renders every frame while the input changes, calls
+///   [`RenderEngine::reset`] when it changed, and keeps rendering a still view until the
+///   warm-up is done.
 pub trait RenderEngine {
     /// Human-readable engine name shown in the UI.
     fn name(&self) -> &'static str;
@@ -119,6 +124,13 @@ pub trait RenderEngine {
     /// Progressive engines: samples accumulated and the target. `None` (the default) marks a
     /// one-shot engine.
     fn progress(&self) -> Option<Progress> {
+        None
+    }
+
+    /// Real-time engines with a warm-up: frames rendered for the current input since the
+    /// last [`RenderEngine::reset`], and how many a still view needs. `None` (the default)
+    /// for other engines.
+    fn warm_up(&self) -> Option<Progress> {
         None
     }
 }

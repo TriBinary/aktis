@@ -12,7 +12,7 @@ pub const LARGE_RADIUS: i32 = 32;
 /// Usage text printed for `--help` and on bad arguments.
 pub const USAGE: &str = "\
 Usage: aktis [--jar <client.jar> --world <save folder>] [--pack <path>]... [--radius <chunks>]
-             [--center <x>,<z>]
+             [--center <x>,<z>] [--shaderpack <path>]
 
   --jar <path>      Minecraft client jar to read block assets from
   --pack <path>     resource pack (zip or folder) on top of the jar; repeat for more,
@@ -20,6 +20,8 @@ Usage: aktis [--jar <client.jar> --world <save folder>] [--pack <path>]... [--ra
   --world <path>    save folder to load (the one containing level.dat)
   --radius <n>      chunk radius around the centre (default 8)
   --center <x>,<z>  block position to centre the selection on (default: world spawn)
+  --shaderpack <path>
+                    render with this shader pack (zip or folder) for this run
   -h, --help        show this help
 ";
 
@@ -36,6 +38,8 @@ pub struct Args {
     pub radius: i32,
     /// Selection centre (block x, z); `None` = world spawn.
     pub center: Option<(i32, i32)>,
+    /// Shader pack to render with for this run (selects the Shader Pack engine).
+    pub shaderpack: Option<PathBuf>,
     /// `--help` was given.
     pub help: bool,
 }
@@ -48,6 +52,7 @@ impl Default for Args {
             world: None,
             radius: DEFAULT_RADIUS,
             center: None,
+            shaderpack: None,
             help: false,
         }
     }
@@ -74,6 +79,7 @@ impl Args {
                 "--jar" => out.jar = Some(value("--jar")?.into()),
                 "--world" => out.world = Some(value("--world")?.into()),
                 "--pack" => out.packs.push(value("--pack")?.into()),
+                "--shaderpack" => out.shaderpack = Some(value("--shaderpack")?.into()),
                 "--radius" => {
                     let v = value("--radius")?;
                     out.radius = v
@@ -162,6 +168,16 @@ mod tests {
         assert!(parse(&["--jar", "a"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--world"]).is_err());
+    }
+
+    #[test]
+    fn shader_pack_works_alone_or_with_a_world() {
+        let a = parse(&["--shaderpack", "/s/BSL.zip"]).unwrap();
+        assert_eq!(a.shaderpack, Some(PathBuf::from("/s/BSL.zip")));
+        assert!(a.jar.is_none());
+        let a = parse(&["--jar=j", "--world=w", "--shaderpack=/s/pack"]).unwrap();
+        assert_eq!(a.shaderpack, Some(PathBuf::from("/s/pack")));
+        assert!(parse(&["--shaderpack"]).is_err());
     }
 
     #[test]

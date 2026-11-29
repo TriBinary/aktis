@@ -14,8 +14,8 @@ compiling its programs to validated naga modules with a shared layout (task 3,
 "Pipeline runner": `ShaderPackRenderer` renders frames of a handmade pack correctly and
 builds and runs BSL's whole default pipeline), and the sky programs (task 8, "Sky": BSL
 draws its sky, clouds and sun), and BSL rendering a real world recognizably (task 9,
-"BSL bring-up"). Not yet: the `RenderEngine` / app hook-up (task 10; `ShaderPackEngine` is
-still a stub).
+"BSL bring-up"), and the engine in the app (task 10, "Engine": pick a pack, background
+build, live view with warm-up, Save PNG). Not yet: closing M5 (task 11).
 
 ## Loading (M5 task 2, working)
 
@@ -287,6 +287,30 @@ read alpha 1 as in GL (`runner::has_alpha`).
 Gaps left (see "Open questions"): no shadows (shadow stand-ins; M6), flat terrain light
 (no smooth lighting or AO), the water surface's light is its own block's (the game takes
 the brighter of it and the block above, so the surface is slightly darker here).
+
+## Engine (M5 task 10, working)
+
+`ShaderPackEngine` (`engine.rs`) is the `RenderEngine` the app uses. It holds a built
+`ShaderPackRenderer` (`set_renderer`, `take_renderer`) and the world's block grid and view
+distance (`set_world`), and fills the per-frame inputs a pack needs beyond the scene:
+
+| Input | Value |
+|---|---|
+| `frameCounter` | Every frame this renderer drew; keeps counting across view changes |
+| `frameTimeCounter` | 0 (still image; M5 decision) |
+| `eyeBrightness`, `isEyeInWater` | Saved light and block at the camera's block (full sky light, dry without a world) |
+| `far` | The selection's radius + half a chunk, in blocks |
+
+It is a real-time engine with a warm-up (`warm_up()`, `render-core.md`): every `render`
+draws a full frame; `reset()` (the view changed) only restarts the count of frames for this
+view, and a still view counts as finished after `WARM_UP_FRAMES` (16). History buffers
+stay, as in the game. `output()`'s generation changes with the size or the renderer.
+`find_packs(dir)` lists a `shaderpacks/` folder: `.zip` files and folders with `shaders/`
+at the top or one folder down.
+
+Building happens off the UI thread in the app (`docs/subsystems/app.md` → "Shader packs"):
+`ShaderPackRenderer`, `ShaderPack` and the engine are `Send`, and wgpu creates pipelines and
+buffers from any thread.
 
 ## Design (planned)
 

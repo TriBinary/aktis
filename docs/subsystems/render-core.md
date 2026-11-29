@@ -8,25 +8,25 @@ reading images back.
 ## Status
 
 **In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
 preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`).
 
 ## Design
 
 - **One device.** The app gets the wgpu device from eframe's render state and wraps it in
   `GpuContext`, so engines render into textures the egui viewport can show without copies.
-- **`RenderEngine` trait:** `name()`, `render(gpu, input)`, `output()`, `reset()` and
-  `progress()`. `render` (re)creates the output texture at `input.resolution`; `output()`
+- **`RenderEngine` trait:** `name()`, `render(gpu, input)`, `output()`, `reset()`,
+  `progress()` and `warm_up()`. `render` (re)creates the output texture at `input.resolution`; `output()`
   returns an `EngineOutput { view, texture, size, generation }` (`texture` for readback and
   export; the generation changes when the
-  texture is recreated, so the UI re-registers it). Default `output()` is `None` (the Shader
-  Pack stub). Three engines exist: Preview (here), Path Tracer (`aktis-pt`) and Shader Pack
-  (stub). See ADR 0006.
+  texture is recreated, so the UI re-registers it). Default `output()` is `None`. Three engines
+  exist: Preview (here), Path Tracer (`aktis-pt`) and Shader Pack (`aktis-sp`). See ADR 0006.
 
   | Kind | `progress()` | `render` adds | Caller |
   |---|---|---|---|
   | One-shot (Preview) | `None` (default) | A finished frame | Renders when scene, size or world change |
   | Progressive (Path Tracer) | `Some(Progress { samples, target })` | One sample pass to the accumulation | Calls `reset()` when the input changes, then `render` until `Progress::is_done()` |
+  | Real-time with warm-up (Shader Pack) | `None`; `warm_up()` = `Some(Progress { frames, target })` | A finished frame | Renders every frame while the input changes (calling `reset()` on each change), then keeps rendering a still view until the warm-up is done (temporal effects settle) |
 
 - **Camera (`camera`):** `CameraRig::new(&camera, origin, size)` gives the eye relative to
   the mesh origin, an orthonormal basis (`forward`, `right`, `up`), `view()`, `proj()`

@@ -220,6 +220,13 @@ uses [Semantic Versioning](https://semver.org/).
 - Shader-pack sky: the sky disc, stars, sun and moon for `gbuffers_skybasic` and
   `gbuffers_skytextured`, with the sun and moon textures from the client jar (26.x
   `celestial/` and older layouts). BSL draws its sky, clouds and sun.
+- Shader packs in the app: Render → Shader Pack with a pack picker per instance (its
+  `shaderpacks/` plus added packs), Rescan, Reload, build status and a Problems list. Packs
+  compile on a worker thread while the preview shows; the view is live while moving and
+  renders 16 warm-up frames when still; Save PNG… saves the pack's image. `--shaderpack
+  <path>` renders with a pack for one run.
+- `RenderEngine::warm_up` for real-time engines with a warm-up; `ShaderPackEngine` is a
+  working engine; `aktis_sp::find_packs`.
 - Opt-in real-world shader-pack test (`aktis-sp/tests/pack_real.rs`): renders a save with a
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 

@@ -12,7 +12,8 @@ in the background into a fly-through preview viewport, with resource packs stack
 instance; choices persist between runs. The
 command line can load a world directly. The viewport can show the progressive path tracer
 (preview while moving) with its controls, denoise it (builds with the `denoise` feature), and
-"Save PNG…" saves the current image.
+"Save PNG…" saves the current image. The Shader Pack engine renders the world with an
+OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
 
 ## Design
 
@@ -37,13 +38,14 @@ command line can load a world directly. The viewport can show the progressive pa
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
 | `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
+| `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (what a build needs of the loaded world), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
 | `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
 
 ### Command line
 
 ```sh
-aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chunks>] [--center <x>,<z>]
+aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chunks>] [--center <x>,<z>] [--shaderpack <path>]
 ```
 
 | Flag | Default | Meaning |
@@ -53,6 +55,7 @@ aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chu
 | `--pack` | none | Resource pack (zip or folder) on top of the jar; repeatable, **later packs win**; needs `--jar`/`--world` |
 | `--radius` | 8 | Chunk radius around the centre; above 32 the app warns |
 | `--center` | world spawn | Block `x,z` to centre the selection on |
+| `--shaderpack` | none | Shader pack (zip or folder): selects the Shader Pack engine with this pack for the run; works without `--jar`/`--world`; neither is saved |
 
 The command line overrides the saved choices for that run: its world loads instead of the
 saved one, with the panel's Y range. It is not remembered, so the next run without arguments
@@ -125,7 +128,8 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `project.max_texture_size` | Texture layer cap in px (default 128; clamped on use) |
 | `scene` | Camera, sun, sky, fog |
 | `speed` | Fly speed |
-| `engine` | Selected engine (`Preview` or `PathTracer`) |
+| `engine` | Selected engine (`Preview`, `PathTracer` or `ShaderPack`; not changed by `--shaderpack`) |
+| `shader_packs` | Per game folder (empty path without an instance): `selected` pack and `added` packs |
 | `path_tracer` | View, samples target, bounces (clamped on load: 1–1 048 576 spp, 0–32 bounces), `pbr` (default true when missing) |
 | `denoise` | `enabled`, `auto`, `show_denoised` (all default true when missing) |
 
@@ -156,6 +160,7 @@ with the reason. Builds without the feature skip it.
   |---|---|---|
   | Preview, or a one-shot engine | Render when the key changed, else reuse the image | Same |
   | Progressive (Path Tracer) | Show the **preview** instead (less GPU load); the accumulation is left alone | `reset()` if the accumulation belongs to another key, then one `render` pass per frame and a repaint request until `Progress::is_done()` |
+  | Real-time with warm-up (Shader Pack) | Render every frame the key changes (`reset()` each time); never the preview | Render until the warm-up is done, then reuse the image; Pause doesn't apply |
   | Progressive, paused | Preview, as above | Its image stays and gets no samples, no repaint requests; if the view changed since that image, the preview is shown until Resume |
 
   "Moves" means W/A/S/D/Space/Shift held or a right-drag look in progress. Returning to the
@@ -175,7 +180,7 @@ with the reason. Builds without the feature skip it.
   (0.01–1), Base height (y −64…320), Colour (linear RGB picker), Forward scattering
   (anisotropy −0.9…0.9, path tracer only). Part of the scene: saved, and changing it starts
   the path tracer over.
-- Engine selector (Render panel): Preview or Path Tracer; Shader Pack is greyed out.
+- Engine selector (Render panel): Preview, Path Tracer or Shader Pack (see "Shader packs").
   Switching engine forgets the current images so the new one renders at once.
 - Path-tracer controls (shown with the path tracer selected, `pt_panel`):
 
@@ -217,6 +222,37 @@ with the reason. Builds without the feature skip it.
   spp"); it adds one sample per frame until the target and then idles.
 - When a world finishes loading, the camera is put 40 blocks south-east of the centre and 30
   up, looking at it.
+
+### Shader packs
+
+Shown in the Render panel with Shader Pack selected (`shader_pack` module, M5 task 10).
+
+| Control | Does |
+|---|---|
+| Pack | None, or a pack from the chosen instance's `shaderpacks/` (`aktis_sp::find_packs`: zips and folders with `shaders/`) plus added packs; ✕ forgets an added pack. Saved per instance. With `--shaderpack` it shows that pack instead |
+| Add pack… | Zip file… or Folder… (native dialog); remembered for this instance and selected |
+| Rescan | Lists `shaderpacks/` again |
+| Reload | Reads and compiles the pack again (after editing it) |
+| Status | Spinner "Reading / Compiling / Building geometry for / Uploading <pack>…", then "16 programs · compiled in 1.7 s · world in 0.1 s" (hover: defaults only, no shadows), or the error |
+| Problems (n) | Programs that failed, unsupported passes, custom uniforms that didn't parse |
+
+**Building** (`ShaderPacks`): while the engine is selected and no world load is running,
+each frame compares (pack, world version) with what was built. On a change a worker thread
+(`aktis-shader-pack`) reads the pack, compiles its programs into a renderer, builds the
+atlas and pack vertices from the kept world (`PackWorld`: mesh, block grid, texture array,
+sun and moon textures, kept after every load) and uploads them. When only the world changed,
+the compiled pack is handed to the worker and reused (geometry only). A new change drops
+the running build (it stops at the next step; compiling, once started, finishes). A failed
+build isn't retried until the pack or world changes or Reload. Leaving the engine keeps
+the built pack, so switching back is instant. Memory: the CPU mesh and texture array of the
+loaded world stay in memory for this (tens of MiB at radius 8).
+
+**Viewport:** until the pack is built, the preview is shown with "Preparing <pack>… (the
+preview is shown meanwhile)", "Choose a shader pack in the Render panel." or a build-error
+hint. Once built, the pack renders every frame while the view changes (no preview stand-in;
+BSL takes ~4 ms per frame) and 16 warm-up frames for a still view, then idles (scheduler
+kind "warm-up"). The overlay shows "Shader Pack · <pack>" and "· warming up n / 16". Save
+PNG… is enabled after the warm-up and suggests `<world> <pack>.png` (`.zip` dropped).
 
 ### Fly camera
 

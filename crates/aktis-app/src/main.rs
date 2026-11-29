@@ -8,6 +8,7 @@ mod loader;
 mod packs;
 mod project;
 mod pt_panel;
+mod shader_pack;
 mod viewport;
 
 use std::sync::Arc;

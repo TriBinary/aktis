@@ -29,6 +29,28 @@ pub struct Engines<'a> {
     pub paused: bool,
 }
 
+/// How the selected engine renders, as [`Scheduler::plan`] sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Each frame is finished (`progress` and `warm_up` are `None`).
+    OneShot,
+    /// Accumulates samples ([`RenderEngine::progress`]).
+    Progressive(Progress),
+    /// Real time, plus warm-up frames for a still view ([`RenderEngine::warm_up`]).
+    WarmUp(Progress),
+}
+
+impl Kind {
+    /// The kind of `engine` right now.
+    pub fn of(engine: &dyn RenderEngine) -> Self {
+        match (engine.progress(), engine.warm_up()) {
+            (Some(p), _) => Self::Progressive(p),
+            (None, Some(w)) => Self::WarmUp(w),
+            (None, None) => Self::OneShot,
+        }
+    }
+}
+
 /// What [`Scheduler::plan`] decided for one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Plan {
@@ -52,6 +74,9 @@ pub struct Plan {
 /// - Paused progressive engine: its image stays as it is and gets no samples; if the key
 ///   changed since that image (the camera moved), the preview is shown instead until the
 ///   engine is resumed.
+/// - Real-time engine with a warm-up (shader packs): rendered and shown every frame while
+///   the key changes (no preview stand-in); when the key changed, the warm-up is reset; a
+///   still view keeps rendering until the warm-up is done. Pausing doesn't apply.
 #[derive(Debug, Default)]
 pub struct Scheduler {
     /// Key of the last frame (to detect changes between frames).
@@ -65,13 +90,12 @@ pub struct Scheduler {
 impl Scheduler {
     /// Decides what to render for `key`. `interacting` is true while the user moves or turns
     /// the camera. `active` is `None` when the preview is selected, else the active engine's
-    /// [`RenderEngine::progress`] (`Some(None)` = one-shot engine). `paused` only affects
-    /// progressive engines.
+    /// [`Kind`]. `paused` only affects progressive engines.
     pub fn plan(
         &mut self,
         key: &FrameKey,
         interacting: bool,
-        active: Option<Option<Progress>>,
+        active: Option<Kind>,
         paused: bool,
     ) -> Plan {
         let changing = interacting || self.last.as_ref() != Some(key);
@@ -82,20 +106,29 @@ impl Scheduler {
                 render_preview: stale(&self.preview),
                 ..Plan::default()
             },
-            Some(None) => Plan {
+            Some(Kind::OneShot) => Plan {
                 render_active: stale(&self.active),
                 show_active: true,
                 ..Plan::default()
             },
-            Some(Some(_)) if changing || (paused && stale(&self.active)) => Plan {
+            Some(Kind::WarmUp(warm)) => {
+                let reset = stale(&self.active);
+                Plan {
+                    reset_active: reset,
+                    render_active: reset || !warm.is_done(),
+                    show_active: true,
+                    ..Plan::default()
+                }
+            }
+            Some(Kind::Progressive(_)) if changing || (paused && stale(&self.active)) => Plan {
                 render_preview: stale(&self.preview),
                 ..Plan::default()
             },
-            Some(Some(_)) if paused => Plan {
+            Some(Kind::Progressive(_)) if paused => Plan {
                 show_active: true,
                 ..Plan::default()
             },
-            Some(Some(progress)) => {
+            Some(Kind::Progressive(progress)) => {
                 let reset = stale(&self.active);
                 Plan {
                     reset_active: reset,
@@ -123,11 +156,12 @@ impl Scheduler {
 
 /// Whether another frame is needed without new input: a running (not paused) progressive
 /// engine is selected and either the preview is standing in for it (it should start once
-/// input settles) or its accumulation isn't finished. `progress` is the active engine's
-/// progress after this frame.
-pub fn wants_redraw(plan: &Plan, progress: Option<Option<Progress>>, paused: bool) -> bool {
-    match progress {
-        Some(Some(p)) if !paused => !plan.show_active || !p.is_done(),
+/// input settles) or its accumulation isn't finished, or a real-time engine's warm-up isn't
+/// done. `kind` is the active engine's [`Kind`] after this frame.
+pub fn wants_redraw(plan: &Plan, kind: Option<Kind>, paused: bool) -> bool {
+    match kind {
+        Some(Kind::Progressive(p)) if !paused => !plan.show_active || !p.is_done(),
+        Some(Kind::WarmUp(w)) => !w.is_done(),
         _ => false,
     }
 }
@@ -149,6 +183,8 @@ pub struct Shown {
     pub source: Source,
     /// The active engine's progress after this frame (progressive engines only).
     pub progress: Option<Progress>,
+    /// The active engine's warm-up after this frame (real-time engines with a warm-up).
+    pub warm_up: Option<Progress>,
     /// Request another frame even without input (accumulation still running).
     pub wants_redraw: bool,
 }
@@ -177,12 +213,9 @@ impl Viewport {
             mut active,
             paused,
         } = engines;
-        let plan = self.scheduler.plan(
-            &key,
-            interacting,
-            active.as_ref().map(|engine| engine.progress()),
-            paused,
-        );
+        let plan = self
+            .scheduler
+            .plan(&key, interacting, active.as_deref().map(Kind::of), paused);
         let input = FrameInput {
             scene: &key.0,
             resolution: key.1,
@@ -207,7 +240,7 @@ impl Viewport {
             return Err(e);
         }
 
-        let progress = active.as_ref().map(|engine| engine.progress());
+        let kind = active.as_deref().map(Kind::of);
         let (source, output) = match active.as_deref() {
             Some(engine) if plan.show_active => (Source::Active, engine.output()),
             _ => (Source::Preview, preview.output()),
@@ -215,8 +248,15 @@ impl Viewport {
         Ok(Shown {
             texture: output.map(|out| self.show(render_state, source, out)),
             source,
-            progress: progress.flatten(),
-            wants_redraw: wants_redraw(&plan, progress, paused),
+            progress: match kind {
+                Some(Kind::Progressive(p)) => Some(p),
+                _ => None,
+            },
+            warm_up: match kind {
+                Some(Kind::WarmUp(w)) => Some(w),
+                _ => None,
+            },
+            wants_redraw: wants_redraw(&plan, kind, paused),
         })
     }
 
@@ -278,8 +318,15 @@ mod tests {
         (scene, (64, 48), 1)
     }
 
-    fn progress(samples: u32) -> Option<Option<Progress>> {
-        Some(Some(Progress { samples, target: 4 }))
+    fn progress(samples: u32) -> Option<Kind> {
+        Some(Kind::Progressive(Progress { samples, target: 4 }))
+    }
+
+    fn warm(frames: u32) -> Option<Kind> {
+        Some(Kind::WarmUp(Progress {
+            samples: frames,
+            target: 3,
+        }))
     }
 
     #[test]
@@ -304,7 +351,7 @@ mod tests {
     #[test]
     fn one_shot_engine_behaves_like_the_preview() {
         let mut s = Scheduler::default();
-        let p = s.plan(&key(0.0), false, Some(None), false);
+        let p = s.plan(&key(0.0), false, Some(Kind::OneShot), false);
         assert_eq!(
             p,
             Plan {
@@ -314,10 +361,13 @@ mod tests {
             }
         );
         // No preview stand-in while moving: one-shot engines are fast enough to show.
-        let p = s.plan(&key(1.0), true, Some(None), false);
+        let p = s.plan(&key(1.0), true, Some(Kind::OneShot), false);
         assert!(p.render_active && p.show_active && !p.render_preview);
-        assert!(!s.plan(&key(1.0), false, Some(None), false).render_active);
-        assert!(!wants_redraw(&p, Some(None), false));
+        assert!(
+            !s.plan(&key(1.0), false, Some(Kind::OneShot), false)
+                .render_active
+        );
+        assert!(!wants_redraw(&p, Some(Kind::OneShot), false));
     }
 
     #[test]
@@ -377,6 +427,43 @@ mod tests {
         s.plan(&key(0.0), true, progress(3), false);
         let p = s.plan(&key(0.0), false, progress(3), false);
         assert!(!p.reset_active && p.render_active && p.show_active);
+    }
+
+    #[test]
+    fn warm_up_engine_renders_live_then_settles() {
+        let mut s = Scheduler::default();
+        // New view: reset and render, shown at once (no preview stand-in).
+        let p = s.plan(&key(0.0), false, warm(0), false);
+        assert!(p.reset_active && p.render_active && p.show_active && !p.render_preview);
+        assert!(wants_redraw(&p, warm(1), false));
+        // Moving: a frame per change, each resetting the warm-up, still no preview.
+        for x in [1.0, 2.0] {
+            let p = s.plan(&key(x), true, warm(1), false);
+            assert!(p.reset_active && p.render_active && p.show_active && !p.render_preview);
+        }
+        // Still: keeps rendering without resets until the warm-up is done, then idles.
+        for n in 1..3 {
+            let p = s.plan(&key(2.0), false, warm(n), false);
+            assert!(p.render_active && !p.reset_active && p.show_active);
+        }
+        let p = s.plan(&key(2.0), false, warm(3), false);
+        assert!(!p.render_active && p.show_active);
+        assert!(!wants_redraw(&p, warm(3), false));
+        // Pausing (a path-tracer control) doesn't stop it.
+        let p = s.plan(&key(3.0), false, warm(3), true);
+        assert!(p.reset_active && p.render_active && p.show_active);
+    }
+
+    #[test]
+    fn engine_kind_follows_the_trait() {
+        let pack = aktis_sp::ShaderPackEngine::default();
+        assert_eq!(
+            Kind::of(&pack),
+            Kind::WarmUp(Progress {
+                samples: 0,
+                target: aktis_sp::engine::WARM_UP_FRAMES
+            })
+        );
     }
 
     #[test]

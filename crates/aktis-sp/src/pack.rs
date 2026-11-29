@@ -322,6 +322,35 @@ fn normalize(path: &str) -> String {
     parts.join("/")
 }
 
+/// The shader packs in a folder (an instance's `shaderpacks/`): `.zip` files and folders with
+/// `shaders/` at the top or one folder down, sorted by name (ignoring case). A missing folder
+/// has none.
+pub fn find_packs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let has_shaders = |p: &Path| {
+        p.join("shaders").is_dir()
+            || std::fs::read_dir(p)
+                .is_ok_and(|mut e| e.any(|e| e.is_ok_and(|e| e.path().join("shaders").is_dir())))
+    };
+    let mut out: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            if p.is_dir() {
+                has_shaders(p)
+            } else {
+                p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip"))
+            }
+        })
+        .collect();
+    out.sort_by_key(|p| {
+        let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        (name, p.clone())
+    });
+    out
+}
+
 /// Files below `<path>/shaders/` (or `<path>/<one folder>/shaders/`).
 fn read_folder(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, PackError> {
     let io = |p: &Path| {
@@ -435,6 +464,24 @@ fn read_zip(path: &Path) -> Result<BTreeMap<String, Vec<u8>>, PackError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_zips_and_pack_folders() {
+        let dir = std::env::temp_dir().join(format!("aktis-find-packs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Beta/shaders")).unwrap();
+        std::fs::create_dir_all(dir.join("nested/inner/shaders")).unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        std::fs::write(dir.join("alpha.ZIP"), b"").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"").unwrap();
+        let names: Vec<String> = find_packs(&dir)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["alpha.ZIP", "Beta", "nested"]);
+        assert!(find_packs(&dir.join("missing")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn include_paths() {

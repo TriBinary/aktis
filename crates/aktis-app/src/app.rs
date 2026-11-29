@@ -2,12 +2,12 @@
 //! settings on the right, viewport in the centre.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{GpuContext, RenderEngine};
 use aktis_scene::{Camera, Scene};
-use aktis_sp::ShaderPackEngine;
 use anyhow::Context;
 use eframe::egui_wgpu;
 use glam::Vec3;
@@ -19,6 +19,7 @@ use crate::fly::{FlyCamera, MoveKeys};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, Shown};
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
+use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
 use crate::viewport::{Engines, Source, Viewport, pixel_size};
 
 /// eframe storage key for [`Saved`].
@@ -32,6 +33,8 @@ enum EngineChoice {
     Preview,
     /// Path tracer (the preview stands in while the camera moves).
     PathTracer,
+    /// Shader-pack engine (the preview stands in until the pack is built).
+    ShaderPack,
 }
 
 /// State kept between runs (eframe storage).
@@ -44,6 +47,7 @@ struct Saved {
     engine: EngineChoice,
     path_tracer: SavedPtSettings,
     denoise: DenoiseSettings,
+    shader_packs: SavedShaderPacks,
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -70,6 +74,8 @@ struct WorldInfo {
     reused: bool,
     /// Texture array: layers, layer size, size without the cap, layers scaled down, bytes.
     textures: TextureInfo,
+    /// What the shader-pack engine builds its geometry from.
+    pack_world: Arc<PackWorld>,
 }
 
 /// Summary of a world's texture array.
@@ -165,8 +171,15 @@ pub struct AktisApp {
     preview: PreviewRenderer,
     path_tracer: PathTracer,
     engine: EngineChoice,
-    /// Engines that aren't built yet (shown greyed out).
-    planned_engines: Vec<Box<dyn RenderEngine>>,
+    /// The shader-pack engine and its background build.
+    shader_packs: ShaderPacks,
+    /// Shader-pack choices per instance (saved).
+    shader_pack_choices: SavedShaderPacks,
+    /// The chosen instance's `shaderpacks/` contents and the game folder they belong to
+    /// (`None` = list it again).
+    shader_packs_found: Option<(PathBuf, Option<Vec<PathBuf>>)>,
+    /// `--shaderpack`: the pack for this run (not saved), and the engine to save instead.
+    shader_pack_override: Option<(PathBuf, EngineChoice)>,
     viewport: Viewport,
     /// Bumped whenever the preview's world changes.
     world_version: u64,
@@ -229,7 +242,10 @@ impl AktisApp {
             preview,
             path_tracer,
             engine: saved.engine,
-            planned_engines: vec![Box::new(ShaderPackEngine::default())],
+            shader_packs: ShaderPacks::default(),
+            shader_pack_choices: saved.shader_packs,
+            shader_packs_found: None,
+            shader_pack_override: None,
             viewport: Viewport::default(),
             world_version: 0,
             world: None,
@@ -243,6 +259,10 @@ impl AktisApp {
             denoise_settings: saved.denoise,
             denoising: Denoising::default(),
         };
+        if let Some(pack) = args.shaderpack {
+            app.shader_pack_override = Some((pack, app.engine));
+            app.engine = EngineChoice::ShaderPack;
+        }
         let sel = app.project.settings.selection.normalized();
         if let (Some(jar), Some(world)) = (args.jar, args.world) {
             if args.radius > LARGE_RADIUS {
@@ -353,6 +373,13 @@ impl AktisApp {
             stats.quads,
             stats.gpu_bytes as f64 / 1048576.0
         );
+        let pack_world = Arc::new(PackWorld {
+            mesh: w.mesh,
+            grid: Arc::clone(&w.grid),
+            assets: w.assets,
+            celestial: w.celestial,
+            render_distance: (pending.request.radius as f32 + 0.5) * 16.0,
+        });
         if let Some(camera) = &pending.camera {
             self.scene.camera = camera.clone();
         } else {
@@ -366,7 +393,8 @@ impl AktisApp {
                 entities: w.entities,
             },
             reused: w.reused,
-            textures: TextureInfo::of(w.assets.textures()),
+            textures: TextureInfo::of(pack_world.assets.textures()),
+            pack_world,
             name: w.name,
             radius: pending.request.radius,
             quads: stats.quads,
@@ -422,6 +450,78 @@ impl AktisApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
         }
         true
+    }
+
+    /// Game folder of the chosen instance (the key for shader-pack choices; empty without
+    /// one).
+    fn instance_key(&self) -> PathBuf {
+        self.project.settings.instance.clone().unwrap_or_default()
+    }
+
+    /// The shader pack to render with: `--shaderpack`, else the instance's choice.
+    fn chosen_shader_pack(&self) -> Option<PathBuf> {
+        match &self.shader_pack_override {
+            Some((p, _)) => Some(p.clone()),
+            None => self
+                .shader_pack_choices
+                .get(&self.instance_key())
+                .and_then(|c| c.selected.clone()),
+        }
+    }
+
+    /// Picks up a finished shader-pack build and, with the Shader Pack engine selected,
+    /// starts one when the pack or the world changed.
+    fn sync_shader_pack(&mut self) {
+        let world = self
+            .world
+            .as_ref()
+            .map(|w| (self.world_version, &w.pack_world));
+        if self.shader_packs.poll(world) {
+            self.viewport.invalidate();
+        }
+        // Wait for a running load: its world would make the build start over.
+        if self.engine == EngineChoice::ShaderPack && self.load.is_none() {
+            let pack = self.chosen_shader_pack();
+            let ctx = self.egui_ctx.clone();
+            let world = self
+                .world
+                .as_ref()
+                .map(|w| (self.world_version, &w.pack_world));
+            self.shader_packs
+                .sync(&self.gpu, pack.as_deref(), world, move || {
+                    ctx.request_repaint()
+                });
+        }
+    }
+
+    /// The Render panel's shader-pack section.
+    fn shader_pack_ui(&mut self, ui: &mut egui::Ui) {
+        let key = self.instance_key();
+        // List the instance's shaderpacks/ when the instance changed or after Rescan.
+        if self
+            .shader_packs_found
+            .as_ref()
+            .is_none_or(|(k, found)| k != &key || found.is_none() && !k.as_os_str().is_empty())
+        {
+            let found = (!key.as_os_str().is_empty())
+                .then(|| aktis_sp::find_packs(&key.join("shaderpacks")));
+            self.shader_packs_found = Some((key.clone(), found));
+        }
+        let status = self.shader_packs.status();
+        let errors = self.shader_packs.errors().to_vec();
+        let found = &mut self.shader_packs_found.as_mut().expect("listed").1;
+        let choice: &mut ShaderPackChoice = self.shader_pack_choices.entry(key).or_default();
+        let action = shader_pack::ui(
+            ui,
+            choice,
+            found,
+            self.shader_pack_override.as_ref().map(|(p, _)| p.as_path()),
+            &status,
+            &errors,
+        );
+        if action.reload {
+            self.shader_packs.reload();
+        }
     }
 
     fn project_ui(&mut self, ui: &mut egui::Ui) {
@@ -517,7 +617,16 @@ impl AktisApp {
             self.path_tracer.name(),
         )
         .on_hover_text("The preview is shown while the camera moves.");
+        ui.radio_value(
+            &mut self.engine,
+            EngineChoice::ShaderPack,
+            self.shader_packs.engine.name(),
+        )
+        .on_hover_text("An OptiFine/Iris shader pack, such as BSL. Defaults only; no shadows yet.");
         let mut changed = self.engine != before;
+        if self.engine == EngineChoice::ShaderPack {
+            self.shader_pack_ui(ui);
+        }
         if self.engine == EngineChoice::PathTracer {
             let progress = self.path_tracer.progress();
             let has_maps = self.path_tracer.has_pbr_maps();
@@ -553,10 +662,6 @@ impl AktisApp {
         }
         if changed {
             self.viewport.invalidate();
-        }
-        for engine in &self.planned_engines {
-            ui.add_enabled(false, egui::RadioButton::new(false, engine.name()))
-                .on_disabled_hover_text("Not built yet");
         }
         self.export_ui(ui);
 
@@ -611,13 +716,21 @@ impl AktisApp {
                 self.path_tracer.output(),
                 self.path_tracer.progress().map(|p| p.samples),
             ),
+            EngineChoice::ShaderPack => (self.shader_packs.engine.output(), None),
         };
+        // Shader packs: only once the still view has warmed up.
+        let warming = self.engine == EngineChoice::ShaderPack
+            && self
+                .shader_packs
+                .engine
+                .warm_up()
+                .is_some_and(|w| !w.is_done());
         let clicked = ui
-            .add_enabled(output.is_some(), egui::Button::new("Save PNG…"))
+            .add_enabled(output.is_some() && !warming, egui::Button::new("Save PNG…"))
             .on_hover_text(
                 "Saves the image shown for the selected engine (path tracer: its current \
-                 samples, denoised first when Denoise shows the denoised image) at the \
-                 viewport's size.",
+                 samples, denoised first when Denoise shows the denoised image; shader \
+                 pack: once its warm-up frames are done) at the viewport's size.",
             )
             .clicked();
         if clicked && let Some(out) = output {
@@ -630,10 +743,14 @@ impl AktisApp {
                     self.scene.camera.exposure,
                 );
             let world = self.world.as_ref().map_or("aktis", |w| w.name.as_str());
+            let name = match (self.engine, self.shader_packs.built_name()) {
+                (EngineChoice::ShaderPack, Some(pack)) => shader_pack::image_name(world, &pack),
+                _ => default_image_name(world, samples, denoised),
+            };
             let picked = rfd::FileDialog::new()
                 .set_title("Save image")
                 .add_filter("PNG image", &["png"])
-                .set_file_name(default_image_name(world, samples, denoised))
+                .set_file_name(name)
                 .save_file();
             if let Some(path) = picked {
                 let path = with_png_extension(path);
@@ -699,11 +816,17 @@ impl AktisApp {
             active: match self.engine {
                 EngineChoice::Preview => None,
                 EngineChoice::PathTracer => Some(&mut self.path_tracer as &mut dyn RenderEngine),
+                // The preview stands in until the pack is built.
+                EngineChoice::ShaderPack if self.shader_packs.engine.is_ready() => {
+                    Some(&mut self.shader_packs.engine as &mut dyn RenderEngine)
+                }
+                EngineChoice::ShaderPack => None,
             },
             paused: self.pt_paused,
         };
         let mut shown_source = Source::Preview;
         let mut shown_progress = None;
+        let mut shown_warm_up = None;
         let key = (self.scene.clone(), size, self.world_version);
         match self
             .viewport
@@ -712,6 +835,7 @@ impl AktisApp {
             Ok(shown) => {
                 shown_source = shown.source;
                 shown_progress = shown.progress;
+                shown_warm_up = shown.warm_up;
                 if self.engine == EngineChoice::PathTracer {
                     self.pt_clock
                         .update(shown.progress, std::time::Duration::from_secs_f32(raw_dt));
@@ -751,6 +875,17 @@ impl AktisApp {
                 "{}  ·  {}  ·  speed {:.1} blocks/s",
                 self.frame_rate.label(),
                 match (shown_source, shown_progress) {
+                    (Source::Active, _) if self.engine == EngineChoice::ShaderPack => {
+                        let mut s = format!(
+                            "{} · {}",
+                            self.shader_packs.engine.name(),
+                            self.shader_packs.built_name().unwrap_or_default()
+                        );
+                        if let Some(w) = shown_warm_up.filter(|w| !w.is_done()) {
+                            s.push_str(&format!(" · warming up {} / {}", w.samples, w.target));
+                        }
+                        s
+                    }
                     (Source::Active, Some(p)) if p.target > 1 => format!(
                         "{} {} / {} spp{}{}",
                         self.path_tracer.name(),
@@ -780,6 +915,27 @@ impl AktisApp {
                 LoadStage::Grid => "Preparing the path tracer…".to_owned(),
             };
             Some((text, egui::Color32::WHITE))
+        } else if self.engine == EngineChoice::ShaderPack && !self.shader_packs.engine.is_ready() {
+            match self.shader_packs.status() {
+                shader_pack::Status::Working(..) | shader_pack::Status::Ready { .. } => {
+                    let name = self
+                        .chosen_shader_pack()
+                        .map(|p| crate::packs::pack_name(&p))
+                        .unwrap_or_default();
+                    Some((
+                        format!("Preparing {name}… (the preview is shown meanwhile)"),
+                        egui::Color32::WHITE,
+                    ))
+                }
+                shader_pack::Status::NoPack => Some((
+                    "Choose a shader pack in the Render panel.".to_owned(),
+                    egui::Color32::WHITE,
+                )),
+                shader_pack::Status::Failed(_) => Some((
+                    "The shader pack couldn't be built; see the Render panel.".to_owned(),
+                    egui::Color32::from_rgb(255, 120, 120),
+                )),
+            }
         } else if self.world.is_none() {
             Some((
                 "Choose a Minecraft instance and a world in the Project panel, then press Load."
@@ -920,15 +1076,21 @@ impl eframe::App for AktisApp {
             project,
             scene: self.scene.clone(),
             speed: Some(self.fly.speed),
-            engine: self.engine,
+            // `--shaderpack` isn't remembered: save the engine chosen before it.
+            engine: match &self.shader_pack_override {
+                Some((_, before)) if self.engine == EngineChoice::ShaderPack => *before,
+                _ => self.engine,
+            },
             path_tracer: SavedPtSettings::from_settings(&self.path_tracer.settings),
             denoise: self.denoise_settings,
+            shader_packs: self.shader_pack_choices.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_load();
+        self.sync_shader_pack();
         egui::Panel::left("project").show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.project_ui(ui));
         });

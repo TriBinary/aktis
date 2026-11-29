@@ -22,13 +22,15 @@
 //!
 //! Running (M5 task 7): [`runner::ShaderPackRenderer`] builds every program's pipeline and
 //! renders frames in Iris's order.
-
-use std::path::PathBuf;
+//!
+//! In the app (M5 task 10): [`ShaderPackEngine`] wraps a built renderer as a
+//! [`aktis_render::RenderEngine`] with a warm-up for still views.
 
 pub mod atlas;
 pub mod block_ids;
 pub mod compile;
 mod cpp;
+pub mod engine;
 pub mod geometry;
 pub mod macros;
 pub mod options;
@@ -44,33 +46,5 @@ pub use cpp::Defines;
 pub use macros::Environment;
 pub use pack::{PackError, ShaderPack};
 
-use aktis_render::{FrameInput, GpuContext, RenderEngine, RenderError};
-
-/// A shader pack chosen by the user (a `.zip` or a folder containing `shaders/`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShaderPackSource {
-    /// Path to the pack.
-    pub path: PathBuf,
-}
-
-/// The shader-pack engine.
-#[derive(Debug, Default)]
-pub struct ShaderPackEngine {
-    /// The active pack, if any.
-    pub pack: Option<ShaderPackSource>,
-}
-
-impl RenderEngine for ShaderPackEngine {
-    fn name(&self) -> &'static str {
-        "Shader Pack"
-    }
-
-    fn render(&mut self, _gpu: &GpuContext, _input: &FrameInput<'_>) -> Result<(), RenderError> {
-        if self.pack.is_none() {
-            return Err(RenderError::MissingInput("no shader pack selected"));
-        }
-        Err(RenderError::NotImplemented(
-            "shader-pack engine (milestone M5)",
-        ))
-    }
-}
+pub use engine::ShaderPackEngine;
+pub use pack::find_packs;

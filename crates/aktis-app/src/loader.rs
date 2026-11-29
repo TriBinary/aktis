@@ -14,6 +14,7 @@ use std::time::Instant;
 use aktis_assets::AssetStack;
 use aktis_pt::accel::QuadGrid;
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
+use aktis_sp::sky::CelestialTextures;
 use aktis_world::{BlockGrid, Dimension, Entity, Selection, World};
 use anyhow::Context;
 use glam::IVec3;
@@ -91,6 +92,8 @@ pub struct LoadedWorld {
     pub quad_grid: QuadGrid,
     /// Block assets (owns the texture array to upload).
     pub assets: MeshAssets,
+    /// Sun and moon textures for shader packs (from the jar and resource packs).
+    pub celestial: CelestialTextures,
     /// Resource packs actually used (some may have been left out, see `pack_warnings`).
     pub packs_used: usize,
     /// Problems with resource packs, for the user (also logged).
@@ -244,6 +247,7 @@ fn load(
             assets.unknown_blocks()
         );
     }
+    let celestial = CelestialTextures::load(&stack);
     let assets_ms = t.elapsed().as_secs_f64() * 1e3;
 
     check()?;
@@ -272,6 +276,7 @@ fn load(
         mesh,
         quad_grid,
         assets,
+        celestial,
         packs_used,
         pack_warnings: warnings.iter().map(ToString::to_string).collect(),
         seconds: start.elapsed().as_secs_f32(),
