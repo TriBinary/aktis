@@ -36,6 +36,7 @@ pub mod pack;
 pub mod programs;
 pub mod properties;
 pub mod runner;
+pub mod sky;
 pub mod uniforms;
 
 pub use compile::{CompileError, CompiledProgram, ProgramCompiler, ProgramOptions};

@@ -124,6 +124,12 @@ pub struct Resources {
     pub white: Tex,
     /// Transparent black 1×1.
     pub black: Tex,
+    /// The sun texture, once given.
+    pub sun: Option<Tex>,
+    /// The moon texture, once given.
+    pub moon: Option<Tex>,
+    /// The full moon's rectangle in `moon`.
+    pub moon_uv: [glam::Vec2; 2],
     /// Linear filtering, clamped (colour buffers, lightmap).
     pub linear_clamp: wgpu::Sampler,
     /// Nearest, clamped (depth, unfilterable formats).
@@ -159,7 +165,7 @@ impl Resources {
             })
         };
         Self {
-            atlas: one("atlas placeholder", F::Rgba8UnormSrgb, [255, 0, 255, 255]),
+            atlas: one("atlas placeholder", rgba, [255, 0, 255, 255]),
             atlas_normal: one("default normal", rgba, aktis_assets::DEFAULT_NORMAL),
             atlas_specular: one("default specular", rgba, aktis_assets::DEFAULT_SPECULAR),
             atlas_size: (1, 1),
@@ -168,6 +174,9 @@ impl Resources {
             shadow_depth: one("shadowtex stand-in", F::R32Float, 1.0f32.to_le_bytes()),
             shadow_color: one("shadowcolor stand-in", rgba, [255; 4]),
             white: one("white", rgba, [255; 4]),
+            sun: None,
+            moon: None,
+            moon_uv: [glam::Vec2::ZERO, glam::Vec2::ONE],
             black: one("black", rgba, [0; 4]),
             linear_clamp: sampler(
                 "linear clamp",
@@ -194,6 +203,22 @@ impl Resources {
                 wgpu::AddressMode::Repeat,
             ),
         }
+    }
+
+    /// Takes the sun and moon textures (raw RGBA8, sampled like the game's textures).
+    pub fn set_celestial(&mut self, gpu: &GpuContext, t: &crate::sky::CelestialTextures) {
+        let tex = |label: &str, img: &crate::sky::Image| {
+            texture_from_texels(
+                gpu,
+                label,
+                wgpu::TextureFormat::Rgba8Unorm,
+                (img.1, img.2),
+                &img.0,
+            )
+        };
+        self.sun = t.sun.as_ref().map(|i| tex("sun", i));
+        self.moon = t.moon.as_ref().map(|i| tex("moon", i));
+        self.moon_uv = t.moon_uv;
     }
 
     /// Takes a world's atlas.

@@ -41,7 +41,8 @@ pub struct Atlas {
 /// The atlas on the GPU.
 #[derive(Debug)]
 pub struct AtlasTextures {
-    /// Colour atlas (`Rgba8UnormSrgb`, all mips).
+    /// Colour atlas (`Rgba8Unorm`, all mips): sampled raw, gamma-encoded as stored, like the
+    /// game's GL textures (packs linearize themselves, e.g. `pow(albedo, 2.2)`).
     pub albedo: wgpu::Texture,
     /// LabPBR normal atlas (`Rgba8Unorm`), if the textures have maps.
     pub normal: Option<wgpu::Texture>,
@@ -194,7 +195,7 @@ impl Atlas {
         AtlasTextures {
             albedo: make(
                 "aktis shader-pack atlas",
-                wgpu::TextureFormat::Rgba8UnormSrgb,
+                wgpu::TextureFormat::Rgba8Unorm,
                 &self.mips,
             ),
             normal: self.normal.as_ref().map(|m| {

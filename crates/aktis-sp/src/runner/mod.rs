@@ -6,7 +6,7 @@
 //!   .upload_world(gpu, &pack_mesh, &atlas)    vertex buffers, atlas textures
 //!   .render(gpu, &frame_inputs)               one frame → output() (top-down Rgba8Unorm)
 //!
-//! frame: clear → prepare* → terrain solid → terrain cutout (alpha test) → depth copies
+//! frame: clear → prepare* → sky (disc, stars, sun, moon) → terrain solid → terrain cutout (alpha test) → depth copies
 //!        → deferred* → water (blended) → depth copies → composite* → final → flip to output
 //!        → copy flipped history buffers (not cleared) alt → main
 //! ```
@@ -51,6 +51,8 @@ enum Source {
     ShadowDepth,
     ShadowColor,
     Black,
+    /// The sun or moon texture (sky programs), white for the disc and stars.
+    SkyTexture,
 }
 
 /// What a program draws.
@@ -58,6 +60,8 @@ enum Source {
 enum Phase {
     /// World geometry into the gbuffers.
     Gbuffers,
+    /// The sky (disc, stars, sun, moon) into the gbuffers, before the world.
+    Sky,
     /// A full-screen pass (prepare, deferred, composite, final).
     FullScreen,
 }
@@ -73,6 +77,7 @@ struct Slot {
 #[derive(Debug)]
 struct Program {
     name: String,
+    role: &'static str,
     render_stage: i32,
     layout: ProgramLayout,
     pipeline: wgpu::RenderPipeline,
@@ -96,6 +101,10 @@ struct GpuWorld {
 /// Renders a shader pack.
 #[derive(Debug)]
 pub struct ShaderPackRenderer {
+    sky_basic: Option<Program>,
+    stars: Option<Program>,
+    sun: Option<Program>,
+    moon: Option<Program>,
     terrain_solid: Option<Program>,
     terrain_cutout: Option<Program>,
     water: Option<Program>,
@@ -142,6 +151,22 @@ impl ShaderPackRenderer {
                     Err(e) => errors.push(e.to_string()),
                 }
             };
+        let skybasic = set.resolve("gbuffers_skybasic");
+        let skytextured = set.resolve("gbuffers_skytextured");
+        for (role, source) in [
+            ("sky", skybasic),
+            ("stars", skybasic),
+            ("sun", skytextured),
+            ("moon", skytextured),
+        ] {
+            compile(
+                role,
+                source,
+                ProgramOptions {
+                    alpha_test: source.and_then(|p| alpha(&p.name, None)),
+                },
+            );
+        }
         let solid = set.resolve("gbuffers_terrain_solid");
         let cutout = set.resolve("gbuffers_terrain_cutout");
         let water = set.resolve("gbuffers_water");
@@ -220,6 +245,10 @@ impl ShaderPackRenderer {
             hit.into_iter().map(|(_, p)| p).collect()
         };
         let one = |v: Vec<Program>| v.into_iter().next();
+        let sky_basic = one(take(&mut programs, "sky"));
+        let stars = one(take(&mut programs, "stars"));
+        let sun = one(take(&mut programs, "sun"));
+        let moon = one(take(&mut programs, "moon"));
         let terrain_solid = one(take(&mut programs, "solid"));
         let terrain_cutout = one(take(&mut programs, "cutout"));
         let water = one(take(&mut programs, "water"));
@@ -283,6 +312,10 @@ impl ShaderPackRenderer {
                 })
         };
         Ok(Self {
+            sky_basic,
+            stars,
+            sun,
+            moon,
             terrain_solid,
             terrain_cutout,
             water,
@@ -335,6 +368,10 @@ impl ShaderPackRenderer {
     pub fn program_names(&self) -> Vec<&str> {
         self.prepare
             .iter()
+            .chain(self.sky_basic.iter())
+            .chain(self.stars.iter())
+            .chain(self.sun.iter())
+            .chain(self.moon.iter())
             .chain(self.terrain_solid.iter())
             .chain(self.terrain_cutout.iter())
             .chain(self.deferred.iter())
@@ -363,6 +400,12 @@ impl ShaderPackRenderer {
     /// A view of [`Self::output`].
     pub fn output_view(&self) -> Option<&wgpu::TextureView> {
         self.targets.as_ref().map(|t| &t.output.1)
+    }
+
+    /// Takes the sun and moon textures ([`crate::sky::CelestialTextures::load`] reads them
+    /// from the client jar and resource packs). Without them the sun and moon aren't drawn.
+    pub fn set_celestial(&mut self, gpu: &GpuContext, textures: &crate::sky::CelestialTextures) {
+        self.resources.set_celestial(gpu, textures);
     }
 
     /// Uploads the world's pack vertices and its atlas.
@@ -476,30 +519,54 @@ impl ShaderPackRenderer {
         for p in &self.prepare {
             ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
         }
-        // 3. opaque terrain
+        // 3. sky: disc, stars, sun, moon (camera-relative, no depth writes)
+        let far = base.float("far").unwrap_or(128.0);
+        let sky_color = match base.get("skyColor") {
+            Some(Value::Vec3(c)) => *c,
+            _ => glam::Vec3::ONE,
+        };
+        let sky = crate::sky::sky_mesh(
+            far * 4.0,
+            input.scene.sun.direction(),
+            sky_color,
+            crate::sky::star_brightness(base.float("sunAngle").unwrap_or(0.25)),
+            res.moon_uv,
+        );
+        let parts: [(&Option<Program>, &[PackVertex], bool); 4] = [
+            (&self.sky_basic, &sky.disc, true),
+            (&self.stars, &sky.stars, true),
+            (&self.sun, &sky.sun, res.sun.is_some()),
+            (&self.moon, &sky.moon, res.moon.is_some()),
+        ];
+        for (program, vertices, draw) in parts {
+            if let (Some(p), true, false) = (program, draw, vertices.is_empty()) {
+                ctx.sky_pass(&mut encoder, p, vertices, &flipped);
+            }
+        }
+        // 4. opaque terrain
         if let Some(p) = &self.terrain_solid {
             ctx.world_pass(&mut encoder, p, 0, &flipped);
         }
         if let Some(p) = &self.terrain_cutout {
             ctx.world_pass(&mut encoder, p, 1, &flipped);
         }
-        // 4. depth before translucents: depthtex0 (so far) and depthtex1
+        // 5. depth before translucents: depthtex0 (so far) and depthtex1
         copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 1]);
-        // 5. deferred
+        // 6. deferred
         for p in &self.deferred {
             ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
         }
-        // 6. translucent terrain
+        // 7. translucent terrain
         if let Some(p) = &self.water {
             ctx.world_pass(&mut encoder, p, 2, &flipped);
         }
-        // 7. full depth: depthtex0 and depthtex2 (no hand)
+        // 8. full depth: depthtex0 and depthtex2 (no hand)
         copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 2]);
-        // 8. composite
+        // 9. composite
         for p in &self.composite {
             ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
         }
-        // 9. final → flip into the output
+        // 10. final → flip into the output
         let source = match &self.final_pass {
             Some(p) => {
                 ctx.full_screen(&mut encoder, p, &mut flipped, &targets.final_target.1);
@@ -511,7 +578,7 @@ impl ShaderPackRenderer {
             }
         };
         flip_into(&mut encoder, gpu, &self.flip, source, &targets.output.1);
-        // 10. history: flipped buffers that aren't cleared copy alt → main
+        // 11. history: flipped buffers that aren't cleared copy alt → main
         for (i, b) in targets.buffers.iter().enumerate() {
             let Some(b) = b else { continue };
             if flipped[i] && !self.settings[i].clear {
@@ -595,17 +662,34 @@ const TRANSLUCENT_BLEND: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
+/// The game's blending for stars, sun and moon.
+const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::Zero,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
 fn phase_of(role: &str) -> Phase {
     match role {
         "solid" | "cutout" | "water" => Phase::Gbuffers,
+        "sky" | "stars" | "sun" | "moon" => Phase::Sky,
         _ => Phase::FullScreen,
     }
 }
 
 /// The texture a pack sampler binds to.
 fn source_for(name: &str, phase: Phase) -> Source {
-    let gbuffers = phase == Phase::Gbuffers;
+    // Sky programs follow the gbuffers rules, except that their texture is the sun or moon.
+    let gbuffers = phase != Phase::FullScreen;
     match name {
+        "gtexture" | "tex" | "texture" if phase == Phase::Sky => Source::SkyTexture,
         "gtexture" | "tex" | "texture" if gbuffers => Source::Atlas,
         "gtexture" | "tex" | "texture" => Source::Buffer(0),
         "normals" if gbuffers => Source::AtlasNormal,
@@ -768,6 +852,8 @@ fn build_program(
     let blend = match props.get(&format!("blend.{name}")) {
         Some(v) => parse_blend(v).map_err(err)?,
         None if role == "water" => Some(TRANSLUCENT_BLEND),
+        // The game draws stars, sun and moon additively.
+        None if matches!(role, "stars" | "sun" | "moon") => Some(ADDITIVE_BLEND),
         None => None,
     };
     let mut targets_state: Vec<Option<wgpu::ColorTargetState>> = vec![None; max_loc];
@@ -799,7 +885,7 @@ fn build_program(
     };
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let (vs, fs) = (module(Stage::Vertex), module(Stage::Fragment));
-    let gbuffers = phase == Phase::Gbuffers;
+    let gbuffers = phase != Phase::FullScreen;
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(&name),
         layout: Some(&pipeline_layout),
@@ -818,13 +904,18 @@ fn build_program(
             // The patch flips y (ADR 0014), so the game's counter-clockwise fronts arrive
             // clockwise.
             front_face: wgpu::FrontFace::Cw,
-            cull_mode: gbuffers.then_some(wgpu::Face::Back),
+            cull_mode: (phase == Phase::Gbuffers).then_some(wgpu::Face::Back),
             ..Default::default()
         },
+        // The sky doesn't touch depth (it stays 1 where only sky is seen, as packs expect).
         depth_stencil: gbuffers.then_some(wgpu::DepthStencilState {
             format: targets::DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            depth_write_enabled: Some(phase == Phase::Gbuffers),
+            depth_compare: Some(if phase == Phase::Sky {
+                wgpu::CompareFunction::Always
+            } else {
+                wgpu::CompareFunction::LessEqual
+            }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -853,10 +944,15 @@ fn build_program(
         "solid" => 8,
         "cutout" => 10,
         "water" => 17,
+        "sky" => 1,
+        "sun" => 4,
+        "moon" => 5,
+        "stars" => 6,
         _ => 0,
     };
     Ok(Program {
         name,
+        role,
         render_stage,
         layout: p.layout,
         pipeline,
@@ -1060,6 +1156,10 @@ impl PassContext<'_> {
         for s in &p.slots {
             let pair = match s.source {
                 Source::Atlas => (&r.atlas.view, &r.atlas_sampler),
+                Source::SkyTexture => match (p.role, &r.sun, &r.moon) {
+                    ("sun", Some(t), _) | ("moon", _, Some(t)) => (&t.view, &r.nearest_clamp),
+                    _ => (&r.white.view, &r.nearest_clamp),
+                },
                 Source::AtlasNormal => (&r.atlas_normal.view, &r.atlas_sampler),
                 Source::AtlasSpecular => (&r.atlas_specular.view, &r.atlas_sampler),
                 Source::Lightmap => (&r.lightmap.view, &r.linear_clamp),
@@ -1136,6 +1236,51 @@ impl PassContext<'_> {
             }
         }
         out
+    }
+
+    /// Draws sky triangles (camera-relative) with a sky program.
+    fn sky_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        vertices: &[PackVertex],
+        flipped: &[bool; BUFFERS],
+    ) {
+        use wgpu::util::DeviceExt;
+        self.upload_uniforms(p, DrawKind::Sky);
+        let buffer = self
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sky vertices"),
+                contents: bytemuck::cast_slice(vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let mut writes = [None; BUFFERS];
+        for &(_, b) in &p.outputs {
+            writes[b] = Some(usize::from(flipped[b]));
+        }
+        let bind = self.bind_group(p, flipped, &writes);
+        let attachments = self.attachments(p, |b| usize::from(flipped[b]));
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(&p.name),
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.targets.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&p.pipeline);
+        rp.set_bind_group(0, &bind, &[]);
+        rp.set_vertex_buffer(0, buffer.slice(..));
+        rp.draw(0..vertices.len() as u32, 0..1);
     }
 
     /// Draws one pass of the world (`pass` 0 solid, 1 cutout, 2 translucent).

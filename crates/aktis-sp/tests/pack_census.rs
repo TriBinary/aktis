@@ -478,7 +478,17 @@ fn runner_builds_the_pack() {
     for e in renderer.errors() {
         println!("- {e}");
     }
-    let scene = aktis_scene::Scene::default();
+    if let Ok(jar) = std::env::var("AKTIS_TEST_CLIENT_JAR") {
+        let mut stack = aktis_assets::AssetStack::new();
+        stack
+            .push(aktis_assets::AssetSource::ClientJar(jar.into()))
+            .unwrap();
+        renderer.set_celestial(&gpu, &aktis_sp::sky::CelestialTextures::load(&stack));
+    }
+    let mut scene = aktis_scene::Scene::default();
+    // Looking towards the sun, a little above the horizon.
+    scene.camera.yaw = 180.0 + scene.sun.azimuth;
+    scene.camera.pitch = -10.0;
     let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let start = std::time::Instant::now();
     for f in 0..2 {
@@ -506,5 +516,10 @@ fn runner_builds_the_pack() {
         start.elapsed().as_secs_f64() * 1000.0,
         &pixels[((90 * 320 + 160) * 4) as usize..((90 * 320 + 160) * 4 + 4) as usize]
     );
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let path = std::path::Path::new(&dir).join("runner_pack_sky.png");
+        aktis_render::export::write_png(&path, 320, 180, &pixels).unwrap();
+        println!("saved {}", path.display());
+    }
     assert!(error.is_none(), "{error:?}");
 }

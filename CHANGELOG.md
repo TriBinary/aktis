@@ -217,7 +217,13 @@ uses [Semantic Versioning](https://semver.org/).
   output; blend and alpha-test properties, `texture.noise`, a generated lightmap and
   shadow stand-ins. BSL's whole default pipeline builds and runs.
 
+- Shader-pack sky: the sky disc, stars, sun and moon for `gbuffers_skybasic` and
+  `gbuffers_skytextured`, with the sun and moon textures from the client jar (26.x
+  `celestial/` and older layouts). BSL draws its sky, clouds and sun.
+
 ### Changed
+- Shader packs sample the block atlas raw (gamma-encoded), like the game's textures, instead
+  of as sRGB (packs linearize it themselves).
 - Shader-pack geometry pulls atlas UVs 1/16 px into their tile, so faces no longer
   sample the neighbouring texture at their edges.
 - Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.

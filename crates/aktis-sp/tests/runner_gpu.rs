@@ -114,7 +114,7 @@ impl ResourcePack {
                 .save(path)
                 .unwrap();
         };
-        png("stone", &|_| [128, 128, 128, 255]);
+        png("stone", &|_| [100, 100, 100, 255]);
         // Glass: the left half fully transparent (cutout), the right half opaque green.
         png("glass", &|x| {
             if x < 8 {
@@ -259,14 +259,15 @@ fn a_handmade_pack_runs_every_stage() {
     // Sky (no depth after water): composite1 paints it magenta.
     assert_eq!(px((W - 2, 1))[..3], [255, 0, 255], "sky");
 
-    // Stone (upper half: the image is upright): sRGB 128 → linear, ×2 (composite),
+    // Stone (upper half: the image is upright): the atlas is sampled raw like the game's
+    // textures (100 / 255), ×2 (composite),
     // ×0.5 + (0.1, 0.2 for the deferred mask) (composite1).
     let stone_px = project(Vec3::new(0.5, 2.5, 0.0));
     assert!(
         stone_px.1 < H / 2,
         "stone above the eye is in the top half: {stone_px:?}"
     );
-    let lin = q(0.215_861);
+    let lin = q(100.0 / 255.0);
     let after = q(q(lin * 2.0) * 0.5 + 0.1);
     let s = px(stone_px);
     assert!(

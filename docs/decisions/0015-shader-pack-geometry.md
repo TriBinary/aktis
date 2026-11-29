@@ -87,3 +87,9 @@ fixed locations by meaning.
 
 Pack vertex positions stay relative to the mesh origin; the patcher makes `gl_Vertex`
 camera-relative by adding the `chunkOffset` uniform (ADR 0016).
+
+## Addendum (2026-11-29, M5 task 8)
+
+The colour atlas is uploaded as `Rgba8Unorm` and sampled raw (gamma-encoded), like the
+game's GL textures; packs linearize it themselves (`pow(albedo, 2.2)`). It was first
+uploaded as `Rgba8UnormSrgb`, which would have linearized twice.

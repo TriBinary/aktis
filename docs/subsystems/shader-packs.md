@@ -12,9 +12,9 @@ compiling its programs to validated naga modules with a shared layout (task 3,
 "Compiling"), the geometry packs draw: atlas, block ids, pack vertices (task 5,
 "Geometry"), every uniform value (task 6, "Uniforms"), and running the pipeline (task 7,
 "Pipeline runner": `ShaderPackRenderer` renders frames of a handmade pack correctly and
-builds and runs BSL's whole default pipeline). Not yet: the sky programs (task 8), BSL's
-image checked against the game (task 9), and the `RenderEngine` / app hook-up (task 10;
-`ShaderPackEngine` is still a stub).
+builds and runs BSL's whole default pipeline), and the sky programs (task 8, "Sky": BSL
+draws its sky, clouds and sun). Not yet: BSL's image checked against the game (task 9), and
+the `RenderEngine` / app hook-up (task 10; `ShaderPackEngine` is still a stub).
 
 ## Loading (M5 task 2, working)
 
@@ -133,7 +133,7 @@ atlas.upload(gpu) → AtlasTextures { albedo, normal?, specular? }
 
 | Piece | Rule |
 |---|---|
-| Atlas | Layer l at column `l % columns`, row `l / columns`, `columns = ⌈√layers⌉`; size `columns × tile` by `rows × tile` (`atlasSize`); mip k = each layer's mip k in the same grid; `Rgba8UnormSrgb` colour, `Rgba8Unorm` normal/specular (only with LabPBR maps); `AtlasError::TooLarge` past the device limit |
+| Atlas | Layer l at column `l % columns`, row `l / columns`, `columns = ⌈√layers⌉`; size `columns × tile` by `rows × tile` (`atlasSize`); mip k = each layer's mip k in the same grid; `Rgba8Unorm` colour, sampled raw (gamma-encoded, like the game's GL textures; packs linearize themselves), `Rgba8Unorm` normal/specular (only with LabPBR maps); `AtlasError::TooLarge` past the device limit |
 | `PackVertex` (52 B) | Location 0 position (mesh-relative `Float32x3`), 1 colour (tint, alpha = AO = 1), 2 atlas UV (`Unorm16x2`), 3 lightmap (block × 16, sky × 16 as `Float16x2`), 4 normal (`Snorm8x4`), 6 `mc_Entity` (id, render type −1 block / 1 fluid, `Float32x2`), 7 `mc_midTexCoord` (average of the quad's atlas UVs), 8 `at_tangent` (+u in the face plane, w handedness), 9 `at_midBlock` ((block centre − vertex) × 64 truncated, w −1, `Float16x4`). Nothing at 5 (`vaUV1`) or 10 (`at_velocity`). `PackVertex::attribute(location)` gives the wgpu attribute |
 | Block ids | `block.<id>=entry…` after preprocessing; entry `name` / `ns:name` / `…:key=value[:…]` (values may list alternatives with commas); first matching entry wins; unlisted −1; tags (`%…`) skipped. Fluid faces use the `water`/`lava` id; entities −1 |
 | Lightmap | Flat: a face on its block's boundary takes the light of the block it faces, everything else its own block's (`BlockGrid::light`). No smooth lighting, no AO |
@@ -195,16 +195,18 @@ render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's co
 **Frame:**
 1. Clear every buffer that clears (both sides) and the depth buffer (1).
 2. `prepare*`.
-3. `gbuffers_terrain_solid` (→ `gbuffers_terrain`…), then `gbuffers_terrain_cutout` with the
+3. Sky: `gbuffers_skybasic` (disc, then stars), `gbuffers_skytextured` (sun, then moon); no
+   depth writes (see "Sky").
+4. `gbuffers_terrain_solid` (→ `gbuffers_terrain`…), then `gbuffers_terrain_cutout` with the
    alpha test.
-4. Copy depth → `depthtex0`, `depthtex1`.
-5. `deferred*`.
-6. `gbuffers_water`, blended.
-7. Copy depth → `depthtex0`, `depthtex2`.
-8. `composite*`.
-9. `final` → bottom-up final texture → flipped into the output (no final pass: colortex0
+5. Copy depth → `depthtex0`, `depthtex1`.
+6. `deferred*`.
+7. `gbuffers_water`, blended.
+8. Copy depth → `depthtex0`, `depthtex2`.
+9. `composite*`.
+10. `final` → bottom-up final texture → flipped into the output (no final pass: colortex0
    is flipped).
-10. Buffers flipped an odd number of times that don't clear copy alt → main, so history
+11. Buffers flipped an odd number of times that don't clear copy alt → main, so history
     buffers (TAA) read their latest content next frame.
 
 | Piece | Rule |
@@ -219,7 +221,7 @@ render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's co
 | Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
 | Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` or 256² repeatable noise; `depthtex*`; `shadowtex*`/`shadow`: 1×1 depth 1 (nothing shadowed); `shadowcolor*`: white; unknown names: black (logged). Filtering: atlas nearest + linear mips, repeat; buffers linear (nearest if unfilterable), clamped; depth nearest; noise linear repeat |
 | Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, 0 passes), written with `write_block`; missing names logged once |
-| Not supported yet | Sky programs (task 8), compute passes, images, custom textures other than `texture.noise`, mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, shadow pass (M6) |
+| Not supported yet | The sunset fan, compute passes, images, custom textures other than `texture.noise`, mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, shadow pass (M6) |
 
 Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
 deferred (depth mask) → water blend → two composite flips of colortex0 → final, the image
@@ -228,6 +230,38 @@ an atlas-bleeding bug: corner UVs on a tile edge sampled the neighbouring tile, 
 geometry now pulls atlas UVs 1/16 px into the tile, as the game shrinks its UVs. BSL
 v10.1.8: all 12 programs of its default pipeline build in 1.85 s, and frames run without
 wgpu validation errors (`pack_census.rs` → `runner_builds_the_pack`).
+
+## Sky (M5 task 8, working)
+
+`sky::sky_mesh` builds the sky each frame (camera-relative triangles, `DrawKind::Sky`), and
+the runner draws it after `prepare` and before terrain, as the game does:
+
+| Draw | Program (`renderStage`) | Geometry | Colour, texture | Blend |
+|---|---|---|---|---|
+| Disc | `gbuffers_skybasic` (1 SKY) | Fan 16 above the camera, radius 512, 8 segments | `skyColor`, white | off |
+| Stars | `gbuffers_skybasic` (6 STARS) | 1500 quads (half-size 0.15–0.25) 100 away, Aktis's own repeatable field; only when the star brightness > 0 | (b, b, b, b), the game's curve: 0 by day, 0.28 at sunrise and sunset, 0.5 at night | additive |
+| Sun | `gbuffers_skytextured` (4 SUN) | Quad, half-size 30, 100 towards the scene's sun | white, the sun texture | additive |
+| Moon | `gbuffers_skytextured` (5 MOON) | Quad, half-size 20, opposite the sun | white, the full moon | additive |
+
+- Sky programs follow the gbuffers rules (write the buffer side being read; colortex0–3
+  unreadable) except that `gtexture` is the sun or moon texture. They test no depth and
+  write none, so depth stays 1 where only sky is seen (packs' sky test). No back-face
+  culling. `blend.<program>` overrides the blend.
+- Everything is scaled down together if the far plane (4 × `far`) is closer than the
+  disc's rim; packs only use directions.
+- Textures: `sky::CelestialTextures::load(&stack)` reads 26.x
+  `textures/environment/celestial/sun.png` and `celestial/moon/full_moon.png`, else the older
+  `environment/sun.png` and `moon_phases.png` (full moon = the top-left cell of the 4 × 2
+  grid), from the client jar and resource packs. `ShaderPackRenderer::set_celestial` takes
+  them; a missing texture means that body isn't drawn.
+- Checked with a handmade pack (`tests/sky_gpu.rs`): disc pixels carry half the sky colour
+  only under `renderStage` SKY, below the horizon the fog-coloured clear shows, the sun and
+  the full moon add their raw texture colour where their direction projects, no depth is
+  written; stars appear with renderStage STARS. BSL v10.1.8 draws its sky gradient, clouds
+  and sun (`runner_builds_the_pack` with `AKTIS_TEST_CLIENT_JAR`).
+- While building this, the atlas turned out to be uploaded as `Rgba8UnormSrgb` (shaders got
+  linear values, so packs that linearize, as BSL does, would have darkened textures twice).
+  The atlas and the sky textures are now sampled raw (`Rgba8Unorm`), like the game's.
 
 ## Design (planned)
 
@@ -335,6 +369,12 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
   computed; terrain gets flat light and AO 1. (Default: add after BSL renders, if the
   difference shows.)
 - Pack vertices are 52 bytes (274 MiB at radius 8). (Default: accept for M5; M8.)
+- The sun is drawn along Aktis's sun direction, while BSL computes its own sun from
+  `sunAngle` and `sunPathRotation` (the game's arc); they disagree when Aktis's azimuth
+  isn't on that arc. (Default: decide by eye in task 9; drawing on the game's arc would
+  part ways with the path tracer.)
+- No sunset fan (`renderStage` SUNSET) and no dark disc below the horizon. (Default: add
+  if a pack needs them.)
 - Bind groups are created every frame (a few dozen); cheap so far. (Default: cache per
   flip state if profiling shows it.)
 - A gbuffers program sampling a buffer it writes gets the other side, where Iris reads

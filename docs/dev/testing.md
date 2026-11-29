@@ -111,6 +111,14 @@ neighbouring atlas tiles, and the history over three frames. `AKTIS_TEST_PNG_DIR
 `runner_handmade.png`. `pack_census.rs` → `runner_builds_the_pack` builds a real pack's
 pipeline and renders two empty frames under a wgpu validation error scope.
 
+Sky: unit tests of `sky` (star brightness against the game's curve, disc/star/sun/moon
+layout, fitting a close far plane) and `aktis-sp/tests/sky_gpu.rs`: a handmade sky pack,
+day and night; checks the disc colour under renderStage SKY, the clear below the horizon,
+the additive sun and full moon at their projected directions, and that no depth is written
+(`AKTIS_TEST_PNG_DIR` saves `sky_day.png`, `sky_night.png`). With `AKTIS_TEST_CLIENT_JAR`,
+`pack_census.rs` → `runner_builds_the_pack` loads the sun and moon from the jar and, with
+`AKTIS_TEST_PNG_DIR`, saves `runner_pack_sky.png`.
+
 Shader compiling: unit tests of the tokenizer, directive lifting and patcher
 (`compile::{lex, directives, patch}`) and `aktis-sp/tests/compile_rules.rs`: handmade
 programs (legacy gbuffers, samplers through functions and prototypes, shadow compares, core

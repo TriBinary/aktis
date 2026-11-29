@@ -513,8 +513,15 @@ bindings" task is folded into the patcher, so the list is one shorter).
       atlas bleeding at tile edges (fixed in geometry: UVs pulled 1/16 px in). BSL: all 12
       default-pipeline programs build in 1.85 s; frames run without validation errors.
       The `RenderEngine` hook-up stays with task 10.
-- [ ] 8. **Sky** (sp): `gbuffers_skybasic` (own dome), `gbuffers_skytextured` (sun and moon
-      from the jar). *Verify:* GPU test.
+- [x] 8. **Sky** (sp): `gbuffers_skybasic` (own dome), `gbuffers_skytextured` (sun and moon
+      from the jar). *Verify:* GPU test. *Done:* `aktis_sp::sky` (disc, stars with the
+      game's brightness curve, sun and moon quads; `CelestialTextures::load` for the 26.x
+      `celestial/` textures and the older `sun.png` / `moon_phases.png`); the runner draws
+      them after `prepare` (renderStage SKY, STARS, SUN, MOON; no depth; additive stars,
+      sun, moon). Fix found on the way: the atlas was sampled as sRGB (packs would have
+      linearized twice); it's raw now, like the game's textures (ADR 0015 addendum).
+      Handmade-pack GPU test (disc, below-horizon clear, additive sun, full moon at night,
+      no depth). BSL renders its sky, clouds and sun from the 26.3 jar (empty world).
 - [ ] 9. **BSL bring-up** (sp): fix until recognizable; warm-up frames. *Verify:* gated
       real-world GPU test saves a PNG; checked by eye.
 - [ ] 10. **App integration** (app): engine choice, pack picker, compiling in the
