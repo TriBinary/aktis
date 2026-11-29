@@ -10,7 +10,7 @@ finishes.
 | M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Done |
 | M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Done |
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Done |
-| M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | In progress |
+| M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Done |
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Planned |
 | M7 | Animation | Keyframe timeline, frame sequences, video via ffmpeg (to be designed later) | Planned |
 | M8 | Big worlds | Chunk streaming, lower detail for far terrain, memory limits | Planned |
@@ -382,7 +382,7 @@ and displays; map pictures, item components, special item renderers, billboards 
 camera; caustics, a light grid for many lights, cheaper fog (see the Open questions of
 `subsystems/path-tracer.md`, `render-core.md` and `assets.md`).
 
-## M5: Shader packs MVP (in progress)
+## M5: Shader packs MVP (done)
 
 Goal: BSL renders a recognizable image of the scene through the shader-pack engine. Tested
 with the current BSL release (version recorded in the compatibility table of
@@ -543,13 +543,13 @@ bindings" task is folded into the patcher, so the list is one shorter).
       (`<world> <pack>.png`). `--shaderpack <path>`. BSL in the app: 16 programs compiled in
       1.7 s on the worker, world geometry 0.07 s (Test, radius 4). Smoke-test row 24 (not
       yet run by the maintainer).
-- [ ] 11. **Close M5**: compatibility table, timings, docs pass. *Verify:* smoke test on
-      macOS. *Done so far:* timings (BSL, 1280×720, M5 Max: 2.3–2.4 ms per frame at radius
+- [x] 11. **Close M5**: compatibility table, timings, docs pass. *Verify:* smoke test on
+      macOS. *Done:* timings (BSL, 1280×720, M5 Max: 2.3–2.4 ms per frame at radius
       4, 3.3–3.4 at radius 8 on Test and Test2; pack build 0.2–0.3 s with a warm shader
       cache, 1.7–1.85 s cold; table in `shader-packs.md` → Performance). Compatibility
       table: BSL renders; Complementary loads but every program needs 24 samplers per stage
       (Metal: 16). Fix found on the way: that crashed in wgpu; such programs are now
       skipped with an error (GPU test). Docs pass: README status and features, crate
       statuses, shader-packs status and design labels, glossary (warm-up), smoke-test row
-      16. *Open:* smoke test on macOS (rows 1–24 of `testing.md`) by the maintainer; then
-      M5 is marked Done. Not run on Windows.
+      16. Smoke test on macOS (rows 1–24 of `testing.md`, shader-pack row 24 included):
+      passed (maintainer, 2026-11-29, Apple M5 Max, Metal). Not run on Windows.

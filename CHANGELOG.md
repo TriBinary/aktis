@@ -236,7 +236,7 @@ uses [Semantic Versioning](https://semver.org/).
   of as sRGB (packs linearize it themselves).
 - Shader-pack geometry pulls atlas UVs 1/16 px into their tile, so faces no longer
   sample the neighbouring texture at their edges.
-- Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.
+- Roadmap: M4 and M5 (shader packs MVP) marked done.
 - `AssetStack::push` now opens the source and returns a `Result`.
 - README: current status (M1–M4 done) and feature list instead of the M0 placeholder.
 - `World::open` now reads `level.dat` and fails on a corrupt one.
