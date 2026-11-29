@@ -485,11 +485,20 @@ bindings" task is folded into the patcher, so the list is one shorter).
       handmade-pack geometry, atlas upload on the GPU. Test save + BSL: radius 4 → 463 k
       quads, 92 MiB, 48 ms, 98 % with a block id; radius 8 → 274 MiB, 136 ms; atlas 180
       tiles of 64 px.
-- [ ] 6. **Built-in and custom uniforms** (sp): values for the fixed block (matrices and
+- [x] 6. **Built-in and custom uniforms** (sp): values for the fixed block (matrices and
       inverses, previous-frame values, sun, time, resolution, near/far…) from the scene;
       custom uniforms (`uniform.*` / `variable.*` from `shaders.properties`: the expression
       language and the functions BSL uses). *Verify:* unit tests against hand maths and
-      handmade expressions.
+      handmade expressions. *Done:* `aktis_sp::uniforms`: `frame` (~100 built-ins from the
+      scene, ADR 0016), `with_draw` (terrain / sky / full-screen matrices),
+      `CustomUniforms` (OptiFine expression language), `write_block` (std140 by name).
+      Patcher: `gl_Vertex` is camera-relative through a built-in `chunkOffset`, as in Iris.
+      `sunAngle` from the sun's altitude and side of the sky, since BSL rebuilds its sun
+      from it. Tests: sun angle per quadrant, GL matrix conventions, terrain and
+      full-screen matrices, lightmap matrix, every expression feature, BSL's `timeAngle`
+      chain at noon and sunset by hand, std140 writing. BSL and Complementary: every
+      uniform of every enabled program gets a value (missing: none); unknown
+      `BIOME_*` names are −1.
 - [ ] 7. **Pipeline runner** (sp): `colortex`/`depthtex` and formats, buffer swapping,
       clears, gbuffers terrain/water → deferred → composite → final, stand-in noise and
       shadow textures; pipelines built once per pack (Metal compiles take ~0.3 s each);

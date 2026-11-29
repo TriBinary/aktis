@@ -377,3 +377,73 @@ fn pack_listing() {
     );
     assert!(set.get("final").is_some() || set.passes("composite").is_empty());
 }
+
+/// Every uniform the pack's enabled overworld programs declare gets a value (M5 task 6):
+/// built-ins from a default scene, the pack's custom uniforms, and the per-draw matrices.
+/// Prints what's left at zero; fails if a custom uniform doesn't parse or evaluate.
+#[test]
+fn uniforms_cover_the_pack() {
+    use aktis_sp::uniforms::{CustomUniforms, DrawKind, FrameInputs, frame, write_block};
+    let Some(pack) = open_pack() else { return };
+    let scene = aktis_scene::Scene::default();
+    let mut u = frame(&FrameInputs {
+        scene: &scene,
+        resolution: (1280, 720),
+        frame_counter: 0,
+        frame_time_counter: 0.0,
+        render_distance: 128.0,
+        eye_light: aktis_world::Light::FALLBACK,
+        eye_in_water: false,
+        atlas_size: (1024, 1024),
+        shadow_distance: 160.0,
+    });
+    let (custom, parse_errors) = CustomUniforms::parse(&pack.properties().custom_uniforms);
+    let eval_errors = custom.evaluate(&mut u);
+    println!(
+        "\n# Uniforms: {} built-in + custom values, {} custom entries",
+        u.iter().count(),
+        custom.len()
+    );
+    for name in [
+        "timeAngle",
+        "timeBrightness",
+        "shadowFade",
+        "framemod8",
+        "isCold",
+    ] {
+        if let Some(v) = u.get(name) {
+            println!("{name} = {v:?}");
+        }
+    }
+    let compiler = ProgramCompiler::new().expect("compiler");
+    let set = pack.programs("minecraft:overworld");
+    let mut all_missing = std::collections::BTreeSet::new();
+    for (name, program) in &set.programs {
+        if set.disabled.contains(name) || program.kind == ProgramKind::Other {
+            continue;
+        }
+        let Ok(p) = compiler.compile(&pack, program) else {
+            continue;
+        };
+        let kind = if name.starts_with("gbuffers_sky") {
+            DrawKind::Sky
+        } else if name.starts_with("gbuffers_") || name.starts_with("shadow") {
+            DrawKind::Terrain {
+                mesh_origin: glam::IVec3::ZERO,
+            }
+        } else {
+            DrawKind::FullScreen
+        };
+        let block = write_block(&p.layout, &u.with_draw(kind));
+        if !block.missing.is_empty() || !block.mismatched.is_empty() {
+            println!(
+                "{name}: missing {:?}, mismatched {:?}",
+                block.missing, block.mismatched
+            );
+        }
+        all_missing.extend(block.missing);
+    }
+    println!("missing anywhere: {all_missing:?}");
+    assert!(parse_errors.is_empty(), "{parse_errors:?}");
+    assert!(eval_errors.is_empty(), "{eval_errors:?}");
+}

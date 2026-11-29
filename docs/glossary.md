@@ -93,3 +93,5 @@
 | **Atlas** | One 2D texture holding every block texture as a tile; shader packs sample it (`gtexture`) and use `atlasSize` and `mc_midTexCoord` (`aktis_sp::atlas`, ADR 0015). |
 | **`mc_Entity`** | The vertex input carrying a block's id from the pack's `block.properties` (−1 if unlisted) and its render type (−1 block, 1 fluid). |
 | **Quad origin** | The block a meshed quad came from (position, kind, state), recorded by the mesher for the shader-pack engine (`aktis_render::mesh::QuadOrigin`). |
+| **`sunAngle`** | The game's time of day as a fraction: 0 sunrise, 0.25 noon, 0.5 sunset, 0.75 midnight; Aktis derives it from the sun's altitude and side of the sky (ADR 0016). |
+| **`chunkOffset`** | The offset from the mesh origin to the camera; added to pack vertices so `gl_Vertex` is camera-relative, as in Iris. |

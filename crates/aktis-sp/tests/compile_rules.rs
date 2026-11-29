@@ -102,15 +102,18 @@ fn legacy_gbuffers_program() {
         [
             "gl_ModelViewProjectionMatrix",
             "gl_TextureMatrix",
+            "chunkOffset",
             "viewWidth"
         ]
     );
-    // std140: mat4 (64) + mat4[8] (512) + float.
+    // std140: mat4 (64) + mat4[8] (512) + vec3 (12, 16-aligned) + float packed after it.
     assert_eq!(l.uniforms[0].offset, 0);
     assert_eq!(l.uniforms[1].offset, 64);
     assert_eq!(l.uniforms[1].size, 512);
     assert_eq!(l.uniforms[2].offset, 576);
-    assert!(l.uniform_block_size >= 580);
+    assert_eq!(l.uniforms[2].size, 12);
+    assert_eq!(l.uniforms[3].offset, 588);
+    assert!(l.uniform_block_size >= 592);
     // `texture` became `gtexture`; each texture has a texture and a sampler binding.
     let tex: Vec<(&str, u32, Option<u32>)> = l
         .textures
@@ -437,9 +440,11 @@ void main() {
         ]
     );
     let uniforms: Vec<&str> = p.layout.uniforms.iter().map(|u| u.name.as_str()).collect();
+    // `chunkOffset` is also a built-in (it makes `gl_Vertex` camera-relative), so it
+    // comes first.
     assert_eq!(
         uniforms,
-        ["modelViewMatrix", "projectionMatrix", "chunkOffset"]
+        ["chunkOffset", "modelViewMatrix", "projectionMatrix"]
     );
 }
 

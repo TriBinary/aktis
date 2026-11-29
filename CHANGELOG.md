@@ -205,6 +205,12 @@ uses [Semantic Versioning](https://semver.org/).
   ids (`aktis_sp::block_ids`); pack vertices with Iris's terrain attributes, saved light and
   block ids (`aktis_sp::geometry`, ADR 0015).
 
+- Shader-pack uniforms (`aktis_sp::uniforms`): ~100 built-ins computed from the scene
+  (camera, sun on the game's daily arc, still-image time and weather, saved light at the
+  eye), per-draw matrices, the custom-uniform expression language of `shaders.properties`,
+  and std140 block writing by name (ADR 0016). Terrain `gl_Vertex` is camera-relative, as in
+  Iris.
+
 ### Changed
 - Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.
 - `AssetStack::push` now opens the source and returns a `Result`.

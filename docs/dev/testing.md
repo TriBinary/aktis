@@ -94,6 +94,13 @@ and an atlas upload read back from the GPU (skipped without an adapter).
 `AKTIS_TEST_SHADERPACK` and `AKTIS_TEST_RADIUS`) prints atlas size, build time, memory and
 block-id coverage for a real save.
 
+Shader-pack uniforms: unit tests of `uniforms` (sun angle on the daily arc, camera and
+projection conventions, sun direction in view space, terrain/full-screen matrices, lightmap
+texture matrix, every custom-expression operator and function, variables vs. uniforms and
+type conversion, BSL's `timeAngle`/`shadowFade` chain against hand maths, std140 block
+writing). `pack_census.rs` → `uniforms_cover_the_pack` fills every enabled program's block
+for a real pack and fails if a custom uniform doesn't evaluate.
+
 Shader compiling: unit tests of the tokenizer, directive lifting and patcher
 (`compile::{lex, directives, patch}`) and `aktis-sp/tests/compile_rules.rs`: handmade
 programs (legacy gbuffers, samplers through functions and prototypes, shadow compares, core

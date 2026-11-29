@@ -15,6 +15,10 @@
 //! Geometry (M5 task 5): [`atlas::Atlas`] lays the block textures out as a 2D atlas,
 //! [`block_ids::BlockIdMap`] reads `block.properties`, and [`geometry::build`] turns the
 //! meshed world into [`geometry::PackVertex`] buffers.
+//!
+//! Uniforms (M5 task 6): [`uniforms::frame`] computes the built-ins from the scene,
+//! [`uniforms::CustomUniforms`] evaluates `shaders.properties` expressions, and
+//! [`uniforms::write_block`] fills a program's uniform block.
 
 use std::path::PathBuf;
 
@@ -28,6 +32,7 @@ pub mod options;
 pub mod pack;
 pub mod programs;
 pub mod properties;
+pub mod uniforms;
 
 pub use compile::{CompileError, CompiledProgram, ProgramCompiler};
 pub use cpp::Defines;

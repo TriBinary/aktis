@@ -202,6 +202,9 @@ const BUILTINS: &[(&str, &str, Builtin)] = &[
         "aktis_TextureMatrix",
         Builtin::Uniform("mat4[8]"),
     ),
+    // Pack vertices are relative to the mesh origin; `gl_Vertex` adds this to make them
+    // camera-relative as in Iris (it's also Iris's own core-profile uniform).
+    ("chunkOffset", "chunkOffset", Builtin::Uniform("vec3")),
     (
         "gl_FrontColor",
         "aktis_FrontColor",
@@ -457,7 +460,10 @@ pub fn prepare(pre: &str, stage: Stage) -> Result<(String, StageInfo), String> {
                     if let Some(c) = close {
                         info.builtins.insert("gl_ModelViewProjectionMatrix".into());
                         info.builtins.insert("gl_Vertex".into());
-                        out.push_str("(aktis_ModelViewProjectionMatrix * aktis_Vertex)");
+                        info.builtins.insert("chunkOffset".into());
+                        out.push_str(
+                            "(aktis_ModelViewProjectionMatrix * (aktis_Vertex + vec4(chunkOffset, 0.0)))",
+                        );
                         i = c + 1;
                         continue;
                     }
@@ -468,6 +474,11 @@ pub fn prepare(pre: &str, stage: Stage) -> Result<(String, StageInfo), String> {
                     "varying" => "in",
                     "attribute" => "in",
                     "main" if vertex => "aktis_main",
+                    "gl_Vertex" => {
+                        info.builtins.insert("gl_Vertex".into());
+                        info.builtins.insert("chunkOffset".into());
+                        "(aktis_Vertex + vec4(chunkOffset, 0.0))"
+                    }
                     "gl_FragColor" => {
                         info.frag_data.insert(0);
                         "aktis_FragData_0"

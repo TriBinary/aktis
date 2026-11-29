@@ -82,3 +82,8 @@ fixed locations by meaning.
   directly, and integer formats can't feed `vec4` inputs.
 - **Building the atlas with a rectangle packer**, as the game does. With equal tiles a grid
   is exact, and mips stay inside their tiles.
+
+## Addendum (2026-11-29, M5 task 6)
+
+Pack vertex positions stay relative to the mesh origin; the patcher makes `gl_Vertex`
+camera-relative by adding the `chunkOffset` uniform (ADR 0016).

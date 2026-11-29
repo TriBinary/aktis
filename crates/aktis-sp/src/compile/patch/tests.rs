@@ -22,7 +22,9 @@ fn legacy_names_are_renamed() {
     assert!(out.contains("void aktis_main()"));
     assert!(out.contains("(aktis_TextureMatrix[0] * aktis_MultiTexCoord0)"));
     assert!(out.contains("aktis_FrontColor = aktis_Color;"));
-    assert!(out.contains("gl_Position = (aktis_ModelViewProjectionMatrix * aktis_Vertex);"));
+    assert!(out.contains(
+        "gl_Position = (aktis_ModelViewProjectionMatrix * (aktis_Vertex + vec4(chunkOffset, 0.0)));"
+    ));
     assert!(out.contains("texture(gtexture, uv)"));
     // Same number of lines: dropped directives keep their newline.
     assert_eq!(out.matches('\n').count(), src.matches('\n').count());

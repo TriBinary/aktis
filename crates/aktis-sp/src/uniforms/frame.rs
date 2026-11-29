@@ -1,0 +1,553 @@
+//! Built-in uniforms of one frame, and the per-draw matrices.
+
+use aktis_scene::Scene;
+use aktis_world::Light;
+use glam::{IVec2, IVec3, Mat3, Mat4, Vec3, Vec4};
+
+use super::{Uniforms, Value};
+
+/// Vanilla biome ids, alphabetical (the registry's order); `BIOME_<NAME>` constants in
+/// custom uniform expressions and the `biome` uniform use these. Aktis doesn't read biomes
+/// yet: `biome` is always plains (M1's fixed tints are plains too).
+pub const BIOMES: &[&str] = &[
+    "badlands",
+    "bamboo_jungle",
+    "basalt_deltas",
+    "beach",
+    "birch_forest",
+    "cherry_grove",
+    "cold_ocean",
+    "crimson_forest",
+    "dark_forest",
+    "deep_cold_ocean",
+    "deep_dark",
+    "deep_frozen_ocean",
+    "deep_lukewarm_ocean",
+    "deep_ocean",
+    "desert",
+    "dripstone_caves",
+    "end_barrens",
+    "end_highlands",
+    "end_midlands",
+    "eroded_badlands",
+    "flower_forest",
+    "forest",
+    "frozen_ocean",
+    "frozen_peaks",
+    "frozen_river",
+    "grove",
+    "ice_spikes",
+    "jagged_peaks",
+    "jungle",
+    "lukewarm_ocean",
+    "lush_caves",
+    "mangrove_swamp",
+    "meadow",
+    "mushroom_fields",
+    "nether_wastes",
+    "ocean",
+    "old_growth_birch_forest",
+    "old_growth_pine_taiga",
+    "old_growth_spruce_taiga",
+    "pale_garden",
+    "plains",
+    "river",
+    "savanna",
+    "savanna_plateau",
+    "small_end_islands",
+    "snowy_beach",
+    "snowy_plains",
+    "snowy_slopes",
+    "snowy_taiga",
+    "soul_sand_valley",
+    "sparse_jungle",
+    "stony_peaks",
+    "stony_shore",
+    "sunflower_plains",
+    "swamp",
+    "taiga",
+    "the_end",
+    "the_void",
+    "warm_ocean",
+    "warped_forest",
+    "windswept_forest",
+    "windswept_gravelly_hills",
+    "windswept_hills",
+    "windswept_savanna",
+    "wooded_badlands",
+];
+
+/// Near plane (as the game's).
+pub const NEAR: f32 = 0.05;
+
+/// What a frame's uniforms are computed from.
+#[derive(Debug, Clone)]
+pub struct FrameInputs<'a> {
+    /// Camera, sun, sky, fog.
+    pub scene: &'a Scene,
+    /// Image size in pixels.
+    pub resolution: (u32, u32),
+    /// Frames rendered so far (`frameCounter`; counts up during warm-up).
+    pub frame_counter: u32,
+    /// Seconds of animation (`frameTimeCounter`); fixed for a still image.
+    pub frame_time_counter: f32,
+    /// View distance in blocks (`far`); the projection's far plane is 4 × this, as in the
+    /// game.
+    pub render_distance: f32,
+    /// Saved light at the camera's block (`eyeBrightness`).
+    pub eye_light: Light,
+    /// Whether the camera is inside water (`isEyeInWater` = 1).
+    pub eye_in_water: bool,
+    /// Atlas size in pixels (`atlasSize`).
+    pub atlas_size: (u32, u32),
+    /// The pack's `shadowDistance` (half the shadow box), blocks.
+    pub shadow_distance: f32,
+}
+
+/// What a draw call renders, for the `gl_*` / Iris core matrices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawKind {
+    /// Terrain whose vertices are relative to `mesh_origin` (pack vertices).
+    Terrain {
+        /// The mesh origin (world block position).
+        mesh_origin: IVec3,
+    },
+    /// Geometry around the camera (sky dome, sun, moon): camera-relative positions.
+    Sky,
+    /// A full-screen pass: a quad from (0, 0) to (1, 1) (`ftransform()` maps it to the
+    /// screen), texture coordinates 0..1.
+    FullScreen,
+}
+
+/// `sunAngle` from the sun's altitude and side of the sky, on the game's daily arc:
+/// 0 sunrise (east, horizon), 0.25 noon, 0.5 sunset (west), 0.75 midnight.
+pub fn sun_angle(direction: Vec3, altitude_deg: f32) -> f32 {
+    let east = direction.x >= 0.0;
+    let a = altitude_deg.clamp(-90.0, 90.0) / 360.0;
+    let angle = match (altitude_deg >= 0.0, east) {
+        (true, true) => a,
+        (true, false) => 0.5 - a,
+        (false, false) => 0.5 - a,
+        (false, true) => 1.0 + a,
+    };
+    angle.rem_euclid(1.0)
+}
+
+/// The built-in uniforms of a frame.
+pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
+    let mut u = Uniforms::default();
+    let cam = &input.scene.camera;
+    let (w, h) = (input.resolution.0.max(1), input.resolution.1.max(1));
+    let aspect = w as f32 / h as f32;
+    let forward = cam.forward();
+
+    // Camera: the model-view is rotation only (positions are camera-relative "player space").
+    let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, forward, Vec3::Y);
+    let far = input.render_distance.max(16.0);
+    let proj = glam::camera::rh::proj::opengl::perspective(
+        cam.fov_y.to_radians(),
+        aspect,
+        NEAR,
+        far * 4.0,
+    );
+    let mat = |m: Mat4| Value::Mat4(m);
+    u.set("gbufferModelView", mat(view));
+    u.set("gbufferModelViewInverse", mat(view.inverse()));
+    u.set("gbufferProjection", mat(proj));
+    u.set("gbufferProjectionInverse", mat(proj.inverse()));
+    // A still image: the previous frame is this one (TAA converges, no motion blur).
+    u.set("gbufferPreviousModelView", mat(view));
+    u.set("gbufferPreviousProjection", mat(proj));
+    let pos = cam.position;
+    u.set("cameraPosition", Value::Vec3(pos));
+    u.set("previousCameraPosition", Value::Vec3(pos));
+    u.set("cameraPositionInt", Value::IVec3(pos.floor().as_ivec3()));
+    u.set("cameraPositionFract", Value::Vec3(pos - pos.floor()));
+    u.set(
+        "previousCameraPositionInt",
+        Value::IVec3(pos.floor().as_ivec3()),
+    );
+    u.set(
+        "previousCameraPositionFract",
+        Value::Vec3(pos - pos.floor()),
+    );
+    u.set("eyeAltitude", Value::Float(pos.y));
+    u.set("relativeEyePosition", Value::Vec3(Vec3::ZERO));
+    u.set("eyePosition", Value::Vec3(pos));
+    u.set("playerLookVector", Value::Vec3(forward));
+    u.set("playerBodyVector", Value::Vec3(forward));
+    u.set("near", Value::Float(NEAR));
+    u.set("far", Value::Float(far));
+    u.set("viewWidth", Value::Float(w as f32));
+    u.set("viewHeight", Value::Float(h as f32));
+    u.set("aspectRatio", Value::Float(aspect));
+
+    // Sun, moon, time.
+    let sun = &input.scene.sun;
+    let sun_dir = sun.direction();
+    let angle = sun_angle(sun_dir, sun.altitude);
+    let day = angle < 0.5;
+    let to_view = |d: Vec3| (view * Vec4::from((d * 100.0, 0.0))).truncate();
+    u.set("sunAngle", Value::Float(angle));
+    u.set(
+        "shadowAngle",
+        Value::Float(if day { angle } else { angle - 0.5 }),
+    );
+    u.set("sunPosition", Value::Vec3(to_view(sun_dir)));
+    u.set("moonPosition", Value::Vec3(to_view(-sun_dir)));
+    u.set("upPosition", Value::Vec3(to_view(Vec3::Y)));
+    let light_dir = if day { sun_dir } else { -sun_dir };
+    u.set("shadowLightPosition", Value::Vec3(to_view(light_dir)));
+    u.set(
+        "worldTime",
+        Value::Int(((angle * 24000.0).round() as i32).rem_euclid(24000)),
+    );
+    u.set("worldDay", Value::Int(0));
+    u.set("moonPhase", Value::Int(0));
+
+    // Shadow camera: 100 blocks towards the light from the player, an ortho box of
+    // ±shadowDistance (no shadow pass in M5; packs still use the matrices).
+    let up = if light_dir.cross(Vec3::Z).length_squared() > 1e-6 {
+        Vec3::Z
+    } else {
+        Vec3::X
+    };
+    let shadow_view = glam::camera::rh::view::look_to_mat4(light_dir * 100.0, -light_dir, up);
+    let d = input.shadow_distance.max(1.0);
+    let shadow_proj = glam::camera::rh::proj::opengl::orthographic(-d, d, -d, d, 0.05, 256.0);
+    u.set("shadowModelView", mat(shadow_view));
+    u.set("shadowModelViewInverse", mat(shadow_view.inverse()));
+    u.set("shadowProjection", mat(shadow_proj));
+    u.set("shadowProjectionInverse", mat(shadow_proj.inverse()));
+
+    // Frame and time.
+    u.set(
+        "frameCounter",
+        Value::Int((input.frame_counter % 720_720) as i32),
+    );
+    u.set("frameTime", Value::Float(1.0 / 60.0));
+    u.set("frameTimeCounter", Value::Float(input.frame_time_counter));
+    u.set("frameTimeSmooth", Value::Float(1.0 / 60.0));
+
+    // Player and world state for a still image.
+    let light = input.eye_light;
+    let eye = IVec2::new(i32::from(light.block) * 16, i32::from(light.sky) * 16);
+    u.set("eyeBrightness", Value::IVec2(eye));
+    u.set("eyeBrightnessSmooth", Value::IVec2(eye));
+    u.set("isEyeInWater", Value::Int(i32::from(input.eye_in_water)));
+    for zero in [
+        "rainStrength",
+        "wetness",
+        "thunderStrength",
+        "nightVision",
+        "blindness",
+        "darknessFactor",
+        "darknessLightFactor",
+        "playerMood",
+        "endFlashIntensity",
+    ] {
+        u.set(zero, Value::Float(0.0));
+    }
+    u.set("lightningBoltPosition", Value::Vec4(Vec4::ZERO));
+    u.set("endFlashPosition", Value::Vec3(Vec3::ZERO));
+    u.set("screenBrightness", Value::Float(0.5));
+    u.set("heldItemId", Value::Int(-1));
+    u.set("heldItemId2", Value::Int(-1));
+    u.set("heldBlockLightValue", Value::Int(0));
+    u.set("heldBlockLightValue2", Value::Int(0));
+    u.set("isRightHanded", Value::Int(1));
+    u.set("hideGUI", Value::Int(1));
+    u.set("entityId", Value::Int(-1));
+    u.set("blockEntityId", Value::Int(-1));
+    u.set("currentRenderedItemId", Value::Int(-1));
+    u.set("entityColor", Value::Vec4(Vec4::ZERO));
+    u.set("renderStage", Value::Int(0));
+    u.set("bedrockLevel", Value::Int(-64));
+    u.set("heightLimit", Value::Int(384));
+    u.set("logicalHeightLimit", Value::Int(384));
+    u.set("cloudHeight", Value::Float(192.0));
+    u.set("alphaTestRef", Value::Float(0.1));
+    u.set(
+        "atlasSize",
+        Value::IVec2(IVec2::new(
+            input.atlas_size.0 as i32,
+            input.atlas_size.1 as i32,
+        )),
+    );
+    u.set(
+        "terrainTextureSize",
+        Value::IVec2(IVec2::new(
+            input.atlas_size.0 as i32,
+            input.atlas_size.1 as i32,
+        )),
+    );
+    u.set("terrainIconSize", Value::Int(16));
+    let plains = BIOMES.iter().position(|b| *b == "plains").expect("plains") as i32;
+    u.set("biome", Value::Int(plains));
+    u.set("biome_category", Value::Int(0));
+    u.set("biome_precipitation", Value::Int(1));
+    u.set("temperature", Value::Float(0.8));
+    u.set("rainfall", Value::Float(0.4));
+    // Sky and fog colours: the game's plains daytime sky, scaled by daylight.
+    let daylight = (angle * std::f32::consts::TAU).sin().clamp(0.0, 1.0);
+    let sky = Vec3::new(0.47, 0.65, 1.0) * (0.1 + 0.9 * daylight);
+    u.set("skyColor", Value::Vec3(sky));
+    u.set("fogColor", Value::Vec3(sky));
+    u.set("fogStart", Value::Float(far * 0.9));
+    u.set("fogEnd", Value::Float(far));
+    u.set("fogDensity", Value::Float(input.scene.fog.density));
+    // Legacy fog state (gl_Fog.*), from the same values.
+    u.set("gl_Fog.color", Value::Vec4(sky.extend(1.0)));
+    u.set("gl_Fog.density", Value::Float(input.scene.fog.density));
+    u.set("gl_Fog.start", Value::Float(far * 0.9));
+    u.set("gl_Fog.end", Value::Float(far));
+    u.set("gl_Fog.scale", Value::Float(1.0 / (far * 0.1)));
+    u.set("heavyFog", Value::Bool(false));
+    // Iris's player state: nothing of it applies to a still image.
+    for flag in [
+        "is_sneaking",
+        "is_sprinting",
+        "is_hurt",
+        "is_invisible",
+        "is_burning",
+        "is_on_ground",
+        "isElytraFlying",
+        "isSpectator",
+    ] {
+        u.set(flag, Value::Int(0));
+    }
+    u.set("velocity", Value::Float(0.0));
+    u.set("fogMode", Value::Int(9729)); // GL_LINEAR
+    u.set("fogShape", Value::Int(1)); // cylinder
+    u.set("centerDepthSmooth", Value::Float(1.0));
+    u
+}
+
+/// Adds the per-draw matrices of `kind` (legacy `gl_*` and Iris core names).
+pub(crate) fn draw_matrices(u: &mut Uniforms, kind: DrawKind) {
+    let get = |name: &str| match u.get(name) {
+        Some(Value::Mat4(m)) => *m,
+        _ => Mat4::IDENTITY,
+    };
+    let view = get("gbufferModelView");
+    let proj = get("gbufferProjection");
+    let camera = match u.get("cameraPosition") {
+        Some(Value::Vec3(v)) => *v,
+        _ => Vec3::ZERO,
+    };
+    let (model_view, projection, chunk_offset) = match kind {
+        DrawKind::Terrain { mesh_origin } => {
+            // Vertices are relative to the mesh origin; `gl_Vertex` adds `chunkOffset`
+            // (patcher) to make them camera-relative, as in Iris, so the model-view is the
+            // camera rotation alone. The difference is taken in f64 to stay exact.
+            let offset = (mesh_origin.as_dvec3() - camera.as_dvec3()).as_vec3();
+            (view, proj, offset)
+        }
+        DrawKind::Sky => (view, proj, Vec3::ZERO),
+        DrawKind::FullScreen => (
+            Mat4::IDENTITY,
+            glam::camera::rh::proj::opengl::orthographic(0.0, 1.0, 0.0, 1.0, -1.0, 1.0),
+            Vec3::ZERO,
+        ),
+    };
+    let normal = Mat3::from_mat4(model_view).inverse().transpose();
+    // Texture matrix 1 maps lightmap coordinates (0..240) to texel centres: (v + 8) / 256.
+    let lightmap =
+        Mat4::from_scale(Vec3::splat(1.0 / 256.0)) * Mat4::from_translation(Vec3::splat(8.0));
+    let mut textures = vec![Mat4::IDENTITY; 8];
+    textures[1] = lightmap;
+    textures[2] = lightmap;
+    u.set("gl_ModelViewMatrix", Value::Mat4(model_view));
+    u.set(
+        "gl_ModelViewMatrixInverse",
+        Value::Mat4(model_view.inverse()),
+    );
+    u.set("gl_ProjectionMatrix", Value::Mat4(projection));
+    u.set(
+        "gl_ProjectionMatrixInverse",
+        Value::Mat4(projection.inverse()),
+    );
+    u.set(
+        "gl_ModelViewProjectionMatrix",
+        Value::Mat4(projection * model_view),
+    );
+    u.set("gl_NormalMatrix", Value::Mat3(normal));
+    u.set("gl_TextureMatrix", Value::Mat4Array(textures));
+    // Iris core-profile names.
+    u.set("modelViewMatrix", Value::Mat4(model_view));
+    u.set("modelViewMatrixInverse", Value::Mat4(model_view.inverse()));
+    u.set("projectionMatrix", Value::Mat4(projection));
+    u.set("projectionMatrixInverse", Value::Mat4(projection.inverse()));
+    u.set("normalMatrix", Value::Mat3(normal));
+    u.set("textureMatrix", Value::Mat4(Mat4::IDENTITY));
+    u.set("chunkOffset", Value::Vec3(chunk_offset));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec4Swizzles;
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-4
+    }
+
+    #[test]
+    fn sun_angle_follows_the_daily_arc() {
+        let east = Vec3::X;
+        let west = -Vec3::X;
+        assert!(
+            (sun_angle(east, 30.0) - 30.0 / 360.0).abs() < 1e-6,
+            "morning"
+        );
+        assert!(
+            (sun_angle(west, 30.0) - (0.5 - 30.0 / 360.0)).abs() < 1e-6,
+            "afternoon"
+        );
+        assert!((sun_angle(east, 90.0) - 0.25).abs() < 1e-6);
+        assert!((sun_angle(west, 90.0) - 0.25).abs() < 1e-6);
+        assert!(
+            (sun_angle(west, -10.0) - (0.5 + 10.0 / 360.0)).abs() < 1e-6,
+            "evening"
+        );
+        assert!(
+            (sun_angle(east, -10.0) - (1.0 - 10.0 / 360.0)).abs() < 1e-6,
+            "before dawn"
+        );
+        assert!((sun_angle(west, -90.0) - 0.75).abs() < 1e-6, "midnight");
+    }
+
+    fn inputs(scene: &Scene) -> FrameInputs<'_> {
+        FrameInputs {
+            scene,
+            resolution: (1280, 720),
+            frame_counter: 3,
+            frame_time_counter: 0.0,
+            render_distance: 128.0,
+            eye_light: Light { block: 2, sky: 15 },
+            eye_in_water: false,
+            atlas_size: (896, 832),
+            shadow_distance: 160.0,
+        }
+    }
+
+    fn m4(u: &Uniforms, name: &str) -> Mat4 {
+        match u.get(name) {
+            Some(Value::Mat4(m)) => *m,
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn camera_matrices_follow_gl_conventions() {
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(10.5, 70.0, 20.0);
+        scene.camera.yaw = 0.0; // looking +z
+        scene.camera.pitch = 0.0;
+        scene.camera.fov_y = 90.0;
+        scene.sun.azimuth = 90.0; // east, on the horizon
+        scene.sun.altitude = 0.0;
+        let u = frame(&inputs(&scene));
+        let view = m4(&u, "gbufferModelView");
+        // The view looks down −z; world +x is to the camera's left when facing +z.
+        assert!(close(
+            (view * Vec4::new(0.0, 0.0, 1.0, 0.0)).xyz(),
+            -Vec3::Z
+        ));
+        assert!(close(
+            (view * Vec4::new(1.0, 0.0, 0.0, 0.0)).xyz(),
+            -Vec3::X
+        ));
+        assert!(
+            close((view * Vec4::new(0.0, 0.0, 0.0, 1.0)).xyz(), Vec3::ZERO),
+            "rotation only"
+        );
+        // GL projection: depth −1 at the near plane, 1 at 4 × far.
+        let proj = m4(&u, "gbufferProjection");
+        let near = proj * Vec4::new(0.0, 0.0, -NEAR, 1.0);
+        assert!((near.z / near.w + 1.0).abs() < 1e-4);
+        let far = proj * Vec4::new(0.0, 0.0, -512.0, 1.0);
+        assert!((far.z / far.w - 1.0).abs() < 1e-3);
+        // 90° fov: a point 45° up hits the top edge.
+        let top = proj * Vec4::new(0.0, 10.0, -10.0, 1.0);
+        assert!((top.y / top.w - 1.0).abs() < 1e-4);
+        let inv = m4(&u, "gbufferProjectionInverse");
+        assert!((inv * proj).abs_diff_eq(Mat4::IDENTITY, 1e-4));
+        assert_eq!(u.float("far"), Some(128.0));
+        assert_eq!(u.float("aspectRatio"), Some(1280.0 / 720.0));
+        assert_eq!(
+            u.get("cameraPositionFract"),
+            Some(&Value::Vec3(Vec3::new(0.5, 0.0, 0.0)))
+        );
+        // Sun east on the horizon: sunrise, worldTime 0; 100 blocks to the camera's left.
+        assert_eq!(u.float("sunAngle"), Some(0.0));
+        assert_eq!(u.get("worldTime"), Some(&Value::Int(0)));
+        match u.get("sunPosition") {
+            Some(Value::Vec3(v)) => assert!(close(*v, Vec3::new(-100.0, 0.0, 0.0)), "{v}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            u.get("eyeBrightnessSmooth"),
+            Some(&Value::IVec2(IVec2::new(32, 240)))
+        );
+        assert_eq!(u.get("frameCounter"), Some(&Value::Int(3)));
+    }
+
+    #[test]
+    fn noon_and_night() {
+        let mut scene = Scene::default();
+        scene.sun.altitude = 90.0;
+        let u = frame(&inputs(&scene));
+        assert_eq!(u.get("worldTime"), Some(&Value::Int(6000)));
+        scene.sun.azimuth = 270.0; // west, below the horizon
+        scene.sun.altitude = -45.0;
+        let u = frame(&inputs(&scene));
+        assert!((u.float("sunAngle").unwrap() - 0.625).abs() < 1e-6);
+        assert!((u.float("shadowAngle").unwrap() - 0.125).abs() < 1e-6);
+        // At night the shadow light is the moon (opposite the sun).
+        assert_eq!(u.get("shadowLightPosition"), u.get("moonPosition"));
+    }
+
+    #[test]
+    fn draw_matrices_place_terrain_and_full_screen_quads() {
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(100.25, 64.0, -30.5);
+        let u = frame(&inputs(&scene));
+        let origin = IVec3::new(96, -64, -48);
+        let t = u.with_draw(DrawKind::Terrain {
+            mesh_origin: origin,
+        });
+        // gl_Vertex = vertex + chunkOffset is camera-relative; the model-view is the view.
+        let offset = match t.get("chunkOffset") {
+            Some(Value::Vec3(v)) => *v,
+            other => panic!("{other:?}"),
+        };
+        let vertex = Vec3::new(5.0, 130.0, 20.0); // world (101, 66, -28)
+        let world = origin.as_vec3() + vertex;
+        assert!(close(vertex + offset, world - scene.camera.position));
+        let mvp = m4(&t, "gl_ModelViewProjectionMatrix");
+        let direct = m4(&u, "gbufferProjection") * m4(&u, "gbufferModelView");
+        let a = mvp * (vertex + offset).extend(1.0);
+        let b = direct * (world - scene.camera.position).extend(1.0);
+        assert!((a - b).length() < 1e-3);
+        assert_eq!(m4(&t, "gl_ModelViewMatrix"), m4(&u, "gbufferModelView"));
+        // Lightmap texture matrix: 240 → (240 + 8) / 256.
+        let Some(Value::Mat4Array(tex)) = t.get("gl_TextureMatrix") else {
+            panic!()
+        };
+        let lm = tex[1] * Vec4::new(240.0, 0.0, 0.0, 1.0);
+        assert!((lm.x - 248.0 / 256.0).abs() < 1e-6 && (lm.y - 8.0 / 256.0).abs() < 1e-6);
+        assert_eq!(tex[0], Mat4::IDENTITY);
+        // Full screen: (0, 0) and (1, 1) are the corners of clip space.
+        let f = u.with_draw(DrawKind::FullScreen);
+        let mvp = m4(&f, "gl_ModelViewProjectionMatrix");
+        assert!(close(
+            (mvp * Vec4::new(0.0, 0.0, 0.0, 1.0)).xyz(),
+            Vec3::new(-1.0, -1.0, 0.0)
+        ));
+        assert!(close(
+            (mvp * Vec4::new(1.0, 1.0, 0.0, 1.0)).xyz(),
+            Vec3::new(1.0, 1.0, 0.0)
+        ));
+    }
+}

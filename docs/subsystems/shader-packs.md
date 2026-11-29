@@ -9,8 +9,8 @@ re-creating their pipeline outside Minecraft.
 
 **In progress** (M5; plan in `docs/roadmap.md`). Working: loading a pack (task 2, "Loading"),
 compiling its programs to validated naga modules with a shared layout (task 3,
-"Compiling"), and the geometry packs draw: atlas, block ids, pack vertices (task 5,
-"Geometry"). The engine itself is still the `ShaderPackEngine` / `ShaderPackSource` stub:
+"Compiling"), the geometry packs draw: atlas, block ids, pack vertices (task 5,
+"Geometry"), and every uniform value (task 6, "Uniforms"). The engine itself is still the `ShaderPackEngine` / `ShaderPackSource` stub:
 nothing renders yet.
 
 ## Loading (M5 task 2, working)
@@ -108,6 +108,7 @@ unit tests):
 | 8 | `shadow2D(Lod)` and `texture(Lod)` on a shadow sampler → manual compare helpers | naga rejects depth compares on `texture2D` |
 | 9 | Explicit locations for every input, varying and output (no glslang auto-mapping) | Auto-mapping ignores explicit locations and differs between stages |
 | 10 | Vertex `main` → `aktis_main`, new `main` flips y and maps z to 0..w | GL conventions kept: buffers bottom-up, `gl_FragCoord` and depth as in GL (ADR 0014) |
+| 11 | `gl_Vertex` → `(aktis_Vertex + vec4(chunkOffset, 0.0))` (also inside `ftransform()`); `chunkOffset` becomes a built-in block member | Pack vertices are mesh-relative; Iris's `gl_Vertex` is camera-relative and packs use it as such (ADR 0016) |
 
 Rejected with an error: sampler arrays, `bool` uniform arrays, interface blocks, uniform
 blocks, non-constant `gl_FragData`/`gl_TexCoord` indices, geometry and tessellation stages,
@@ -138,6 +139,44 @@ Test save with BSL v10.1.8 (release, M5 Max): radius 4 → 463 k quads, 91.9 MiB
 vertices in 48 ms, 98 % of quads with a block id; radius 8 → 1.38 M quads, 274 MiB in
 136 ms. Atlas: 180 tiles of 64 px (the painting textures set the tile size), 896×832,
 built in under 1 ms.
+
+## Uniforms (M5 task 6, working)
+
+ADR 0016. Per frame:
+
+```text
+frame(&FrameInputs { scene, resolution, frame_counter, frame_time_counter, render_distance,
+                     eye_light, eye_in_water, atlas_size, shadow_distance }) → Uniforms
+CustomUniforms::parse(&pack.properties().custom_uniforms).evaluate(&mut uniforms)
+uniforms.with_draw(DrawKind::Terrain { mesh_origin } | Sky | FullScreen)
+write_block(&program.layout, &values) → BlockData { bytes, missing, mismatched }
+```
+
+| Group | Uniforms and values |
+|---|---|
+| Camera | `gbufferModelView` (rotation only) and inverse; `gbufferProjection` (GL, near 0.05, far plane 4 × `far`) and inverse; previous = current; `cameraPosition` (+ `Int`/`Fract`, previous), `eyeAltitude`, `relativeEyePosition` 0, `near` 0.05, `far` = render distance, `viewWidth/Height`, `aspectRatio` |
+| Sun and time | `sunAngle` from the sun's altitude and side (east = morning, west = afternoon; 0 sunrise, 0.25 noon, 0.5 sunset), `shadowAngle`, `worldTime` = 24000 × `sunAngle`, `worldDay` 0, `moonPhase` 0; `sunPosition`/`moonPosition`/`shadowLightPosition`/`upPosition` = view-space direction × 100 (Aktis's real sun) |
+| Shadow | `shadowModelView`: 100 blocks towards the light from the player; `shadowProjection`: ortho ±`shadowDistance`, 0.05–256; inverses |
+| Frame | `frameCounter` (warm-up frames), `frameTime` 1/60, `frameTimeCounter` (caller, fixed for a still) |
+| World and player | `eyeBrightness(Smooth)` = saved light at the camera × 16, `isEyeInWater`; weather, night vision, blindness, darkness, player flags 0; held items −1; `screenBrightness` 0.5; `bedrockLevel` −64, `heightLimit` 384, `cloudHeight` 192; `atlasSize`; `biome` = plains, `temperature` 0.8, `rainfall` 0.4; `skyColor`/`fogColor` (plains day sky × daylight), `gl_Fog.*`, `fogStart/End`; `entityId`/`blockEntityId` −1, `renderStage` 0 (per draw later) |
+| Per draw | `gl_ModelViewMatrix` (terrain/sky: the view; full screen: identity), `gl_ProjectionMatrix` (full screen: ortho 0..1), `gl_ModelViewProjectionMatrix`, `gl_NormalMatrix`, inverses, `gl_TextureMatrix` (1 and 2: lightmap (v + 8) / 256), Iris core `modelViewMatrix`, `projectionMatrix`, `normalMatrix`, `chunkOffset` (terrain: mesh origin − camera) |
+
+**Custom uniforms** (`uniforms::custom`): `uniform.<type>.<name>` (sent to shaders) and
+`variable.<type>.<name>` (helpers), evaluated in file order. Numbers, `true/false`, `pi`,
+vectors with swizzles; `! - + * / % < <= > >= == != && ||`; functions `sin cos tan asin acos
+atan atan2 torad todeg min max clamp abs floor ceil round exp exp2 log log2 sqrt pow frac
+signum fmod if between equals in smooth random vec2 vec3 vec4`; names from earlier entries,
+the built-ins and `BIOME_*` (vanilla biomes in alphabetical order; unknown ones −1).
+`smooth` returns its target, `random()` 0.5. Entries that fail evaluate to 0 and are
+reported.
+
+**Block writing** (`uniforms::write_block`): by the name in `ProgramLayout`, at naga's
+offsets; float/int/bool convert both ways; `mat3` columns padded to 16 bytes; `mat4[n]`;
+unset members stay 0 and are listed in `missing`, wrong shapes in `mismatched`.
+
+BSL v10.1.8 and Complementary r5.10: every uniform of every enabled overworld program gets a
+value (`pack_census.rs` → `uniforms_cover_the_pack`); BSL's 27 custom entries evaluate
+without errors (`timeAngle` at noon = 0.25 by hand and in the test).
 
 ## Design (planned)
 
