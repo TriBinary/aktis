@@ -228,12 +228,13 @@ fn pack_vertices_carry_ids_light_and_atlas_coordinates() {
     );
     for v in top {
         let uv = Vec2::new(v.uv[0] as f32, v.uv[1] as f32) / 65535.0;
-        assert!(
-            uv.x >= ox as f32 / aw as f32 - 1e-4 && uv.x <= (ox as f32 + tile) / aw as f32 + 1e-4
-        );
-        assert!(
-            uv.y >= oy as f32 / ah as f32 - 1e-4 && uv.y <= (oy as f32 + tile) / ah as f32 + 1e-4
-        );
+        // Strictly inside the tile (pulled in so nearest sampling can't reach the
+        // neighbour), but within 1/16 px of its edge.
+        let px = Vec2::new(uv.x * aw as f32 - ox as f32, uv.y * ah as f32 - oy as f32);
+        for c in [px.x, px.y] {
+            assert!(c > 0.03 && c < tile - 0.03, "{px} not inside the tile");
+            assert!(c < 0.07 || c > tile - 0.07, "{px} moved more than 1/16 px");
+        }
         let mid = Vec2::new(v.mid_uv[0] as f32, v.mid_uv[1] as f32) / 65535.0;
         assert!((mid - centre).length() < 1e-4, "{mid} vs {centre}");
         // Tangent: unit, in the face's plane.

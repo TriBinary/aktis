@@ -21,7 +21,7 @@ use crate::block_ids::BlockIdMap;
 /// |---|---|---|---|
 /// | `position` | `Float32x3` | 0 | `gl_Vertex` / `vaPosition`: relative to the mesh origin |
 /// | `color` | `Unorm8x4` | 1 | `gl_Color`: rgb = tint, a = ambient occlusion (1; `separateAo` style) |
-/// | `uv` | `Unorm16x2` | 2 | `gl_MultiTexCoord0`: atlas coordinates |
+/// | `uv` | `Unorm16x2` | 2 | `gl_MultiTexCoord0`: atlas coordinates, pulled 1/16 px into the tile |
 /// | `lightmap` | `Float16x2` | 3 | `gl_MultiTexCoord1/2`: block light × 16, sky light × 16 (0–240) |
 /// | `normal` | `Snorm8x4` | 4 | `gl_Normal` |
 /// | `entity` | `Float32x2` | 6 | `mc_Entity`: block id (−1 if unlisted), render type (−1 block, 1 fluid) |
@@ -183,6 +183,12 @@ fn quad_vertices(
     let layer = u32::from(quad[0].layer);
     let atlas_uv: [Vec2; 4] = std::array::from_fn(|i| atlas.uv(layer, uvs[i]));
     let mid_uv = (atlas_uv[0] + atlas_uv[1] + atlas_uv[2] + atlas_uv[3]) / 4.0;
+    // Corners on a tile's edge would sample the neighbouring tile (nearest filtering): pull
+    // each corner up to 1/16 atlas pixel towards the quad's centre, as the game shrinks its
+    // UVs.
+    let (aw, ah) = atlas.size();
+    let max_step = Vec2::new(1.0 / (16.0 * aw as f32), 1.0 / (16.0 * ah as f32));
+    let atlas_uv: [Vec2; 4] = atlas_uv.map(|uv| uv + (mid_uv - uv).clamp(-max_step, max_step));
 
     let n = (local[1] - local[0]).cross(local[2] - local[0]);
     let n = if n.length_squared() > 1e-12 {
