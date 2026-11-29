@@ -21,7 +21,8 @@ mod targets;
 
 pub use resources::{Resources, lightmap_texels, noise_texels};
 pub use targets::{
-    BUFFERS, BufferSettings, LEGACY_NAMES, Targets, buffer_index, buffer_settings, pack_format,
+    BUFFERS, BufferSettings, LEGACY_NAMES, Targets, buffer_index, buffer_settings, has_alpha,
+    pack_format,
 };
 
 use aktis_render::mesh::quad_indices;
@@ -230,8 +231,10 @@ impl ShaderPackRenderer {
         used[0] = true; // the default output when there's no final pass
 
         let features = gpu.device.features();
-        let formats: [(wgpu::TextureFormat, bool); BUFFERS] =
-            std::array::from_fn(|i| pack_format(&settings[i].format, features));
+        let formats: [(wgpu::TextureFormat, bool, bool); BUFFERS] = std::array::from_fn(|i| {
+            let (f, filterable) = pack_format(&settings[i].format, features);
+            (f, filterable, has_alpha(&settings[i].format))
+        });
         let mut programs: Vec<(&'static str, Program)> = Vec::new();
         for (role, p) in compiled {
             match build_program(gpu, props, role, p, &formats) {
@@ -481,11 +484,14 @@ impl ShaderPackRenderer {
             if !self.settings[i].clear {
                 continue;
             }
-            let c = self.settings[i].clear_color.unwrap_or(match i {
+            let mut c = self.settings[i].clear_color.unwrap_or(match i {
                 0 => fog,
                 1 => [1.0; 4],
                 _ => [0.0; 4],
             });
+            if !has_alpha(&self.settings[i].format) {
+                c[3] = 1.0;
+            }
             for view in &b.views {
                 clear_pass(&mut encoder, view, c);
             }
@@ -733,7 +739,7 @@ fn build_program(
     props: &crate::properties::ShaderProperties,
     role: &'static str,
     p: CompiledProgram,
-    formats: &[(wgpu::TextureFormat, bool); BUFFERS],
+    formats: &[(wgpu::TextureFormat, bool, bool); BUFFERS],
 ) -> Result<Program, String> {
     let device = &gpu.device;
     let phase = phase_of(role);
@@ -861,7 +867,12 @@ fn build_program(
         targets_state[*loc as usize] = Some(wgpu::ColorTargetState {
             format: formats[*b].0,
             blend,
-            write_mask: wgpu::ColorWrites::ALL,
+            // Formats without alpha keep it at 1 (GL reads them so).
+            write_mask: if formats[*b].2 {
+                wgpu::ColorWrites::ALL
+            } else {
+                wgpu::ColorWrites::COLOR
+            },
         });
     }
     if role == "final" {

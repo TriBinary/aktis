@@ -23,8 +23,10 @@ when they are unset:
 | `AKTIS_TEST_PNG` | `preview_real.rs` saves its 1280×720 frame here (look at it to check rendering) |
 | `AKTIS_TEST_PNG_DIR` | Folder for images: `pt_real.rs` (preview, albedo view and a diff with differing pixels in magenta, overview camera, 1280×720, plus a 256-spp `pt_real_path.png`; with LabPBR packs also `pt_real_path_nopbr.png`, `pt_real_normal_map.png`, `pt_real_specular_map.png`), `pt_bench.rs` (`pt_bench_256spp.png`) and `pt_gpu.rs` (mixed-block scene) |
 | `AKTIS_TEST_FOG` | Fog density for `pt_real.rs`'s path view (base y 63, falloff 0.05): timings and `pt_real_path.png` with fog |
-| `AKTIS_TEST_CAMERA` | `x,y,z,yaw,pitch` for `pt_real.rs` instead of the overview camera (e.g. aimed at a lit area or water) |
-| `AKTIS_TEST_SHADERPACK` | A shader pack (`.zip` or folder with `shaders/`) for `aktis-sp/tests/pack_census.rs`: what the loader reads (`pack_listing`), the census of every overworld program through `ProgramCompiler` to MSL and HLSL (layout sizes, draw buffers, first error), and `gbuffers_terrain` as a GPU pipeline. Packs are never committed (licences) |
+| `AKTIS_TEST_CAMERA` | `x,y,z,yaw,pitch` for `pt_real.rs` and `pack_real.rs` instead of the overview camera (e.g. aimed at a lit area or water) |
+| `AKTIS_TEST_SUN` | `azimuth,altitude` of the sun for `pack_real.rs` (e.g. a negative altitude for night) |
+| `AKTIS_TEST_FRAMES` | Warm-up frames before `pack_real.rs` reads its image (default 16) |
+| `AKTIS_TEST_SHADERPACK` | A shader pack (`.zip` or folder with `shaders/`) for `aktis-sp/tests/pack_real.rs` (with the jar and world) and `aktis-sp/tests/pack_census.rs`: what the loader reads (`pack_listing`), the census of every overworld program through `ProgramCompiler` to MSL and HLSL (layout sizes, draw buffers, first error), and `gbuffers_terrain` as a GPU pipeline. Packs are never committed (licences) |
 | `AKTIS_TEST_SP_DUMP` | Folder where `pack_census.rs` writes each compiled stage's patched GLSL (`<program>.<vsh/fsh/csh>.glsl`) |
 | `AKTIS_BENCH` | Runs `aktis-pt/tests/pt_bench.rs`: a generated radius-8 world (no assets needed), prints quad-grid size/build time and ms per pass for the albedo view and the path view with 0, 2 and 5 bounces at 1280×720 |
 
@@ -133,6 +135,16 @@ in the same file fails if BSL's
 `gbuffers_terrain` stops compiling or can't become a pipeline; it skips without a pack or an
 adapter. Example:
 `AKTIS_TEST_SHADERPACK=path/to/BSL_v10.1.8.zip cargo test --release -p aktis-sp --test pack_census -- --nocapture`.
+
+Real-world shader-pack render: `aktis-sp/tests/pack_real.rs` needs `AKTIS_TEST_CLIENT_JAR`,
+`AKTIS_TEST_WORLD`, `AKTIS_TEST_SHADERPACK` and a GPU (skips otherwise). It renders the
+world around spawn at 1280×720 from the app's overview camera, fails on a wgpu validation
+error or a one-colour image, prints timings and pack errors, and with `AKTIS_TEST_PNG_DIR`
+saves `pack_real.png`; the image is checked by eye (pack-derived images are never
+committed). Options: `AKTIS_TEST_CAMERA=x,y,z,yaw,pitch`, `AKTIS_TEST_SUN=azimuth,altitude`,
+`AKTIS_TEST_RADIUS` (default 4), `AKTIS_TEST_FRAMES` (warm-up frames, default 16). Run with
+`--release -- --nocapture`. Unit test `runner::targets::alpha_channels` covers which pack
+formats have alpha.
 
 Water: `aktis_pt::water` unit tests (Fresnel at normal incidence, grazing, Brewster, monotone
 from air; total internal reflection beyond the critical angle; Snell's law and mirror

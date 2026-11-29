@@ -29,6 +29,14 @@ pub fn buffer_index(name: &str) -> Option<usize> {
     (n < BUFFERS).then_some(n)
 }
 
+/// Whether a pack format has an alpha channel (`RGBA*`, `RGB10_A2`, `RGB5_A1`). Without
+/// one, GL reads alpha as 1; Aktis's RGBA fallbacks then keep alpha at 1 (writes masked,
+/// cleared to 1).
+pub fn has_alpha(name: &str) -> bool {
+    let n = name.trim();
+    n.starts_with("RGBA") || n == "RGB10_A2" || n == "RGB5_A1"
+}
+
 /// A pack format name → the wgpu format used, given the device's features: (format,
 /// filterable). Formats wgpu can't render to on this device fall back to `Rgba16Float`
 /// (or `Rgba32Float` for 32-bit ones); unknown names to `Rgba8Unorm`.
@@ -247,6 +255,17 @@ impl Targets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alpha_channels() {
+        assert!(has_alpha("RGBA16F") && has_alpha("RGBA") && has_alpha("RGB10_A2"));
+        assert!(
+            !has_alpha("R11F_G11F_B10F")
+                && !has_alpha("RGB8")
+                && !has_alpha("R32F")
+                && !has_alpha("RG16")
+        );
+    }
 
     #[test]
     fn buffer_names() {

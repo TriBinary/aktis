@@ -13,8 +13,9 @@ compiling its programs to validated naga modules with a shared layout (task 3,
 "Geometry"), every uniform value (task 6, "Uniforms"), and running the pipeline (task 7,
 "Pipeline runner": `ShaderPackRenderer` renders frames of a handmade pack correctly and
 builds and runs BSL's whole default pipeline), and the sky programs (task 8, "Sky": BSL
-draws its sky, clouds and sun). Not yet: BSL's image checked against the game (task 9), and
-the `RenderEngine` / app hook-up (task 10; `ShaderPackEngine` is still a stub).
+draws its sky, clouds and sun), and BSL rendering a real world recognizably (task 9,
+"BSL bring-up"). Not yet: the `RenderEngine` / app hook-up (task 10; `ShaderPackEngine` is
+still a stub).
 
 ## Loading (M5 task 2, working)
 
@@ -263,6 +264,30 @@ the runner draws it after `prepare` and before terrain, as the game does:
   linear values, so packs that linearize, as BSL does, would have darkened textures twice).
   The atlas and the sky textures are now sampled raw (`Rgba8Unorm`), like the game's.
 
+## BSL bring-up (M5 task 9, working)
+
+`tests/pack_real.rs` renders a real world with a real pack (gated, see
+`docs/dev/testing.md`): the world around spawn, the vanilla mesh and entities, the atlas,
+the pack's block ids, the sun and moon from the jar, then warm-up frames (default 16) at
+1280×720 under a validation error scope.
+
+| View | Result (BSL v10.1.8, Test save, radius 4) |
+|---|---|
+| Day overview | Trees, grass, beach, ocean with sky reflections, ruined portal, clouds, sky gradient |
+| Close-up (oak log) | Textures correct, no atlas bleeding |
+| Night | Stars, dark sky, lava and magma glowing, torch light on sand |
+
+3.9 ms per frame on an M5 Max; 16 programs (sky included), no errors.
+
+Fix found on the way: buffer formats without alpha (`RGB8`, `RGB16F`, `R11F_G11F_B10F`, …)
+map to RGBA wgpu formats, so passes stored and read back an alpha GL doesn't have. Colour
+targets of those formats now write RGB only (`write_mask`) and clear alpha to 1, so they
+read alpha 1 as in GL (`runner::has_alpha`).
+
+Gaps left (see "Open questions"): no shadows (shadow stand-ins; M6), flat terrain light
+(no smooth lighting or AO), the water surface's light is its own block's (the game takes
+the brighter of it and the block above, so the surface is slightly darker here).
+
 ## Design (planned)
 
 ### Pipeline to emulate
@@ -294,7 +319,7 @@ See "Compiling" below (ADR 0004, ADR 0014).
 
 | Pack | Version | Status | Notes |
 |---|---|---|---|
-| BSL | v10.1.8 | Loads; compiles | Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. No image yet |
+| BSL | v10.1.8 | Loads; compiles | Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. Runner: all 16 default-pipeline programs build and run; renders a real world recognizably by day and night at 3.9 ms per frame (1280×720, radius 4); no shadows yet |
 | Complementary Reimagined | r5.10 | Loads; partly compiles | Loader: overworld through `*` → `world0`, 411 options, 31 custom uniforms, Colorwheel programs ignored. Compiler: 28 of 33 programs; open: Iris core uniforms used without a declaration (`projectionMatrix`), Distant Horizons, voxelisation (`voxel_sampler`), one naga validation error in `deferred1`. Not an M5 target (M6) |
 
 ## Spike results (M5 task 1, 2026-11-28)
@@ -371,8 +396,10 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 - Pack vertices are 52 bytes (274 MiB at radius 8). (Default: accept for M5; M8.)
 - The sun is drawn along Aktis's sun direction, while BSL computes its own sun from
   `sunAngle` and `sunPathRotation` (the game's arc); they disagree when Aktis's azimuth
-  isn't on that arc. (Default: decide by eye in task 9; drawing on the game's arc would
-  part ways with the path tracer.)
+  isn't on that arc. (Default after task 9: keep Aktis's direction; BSL's images look
+  right with it, and the game's arc would part ways with the path tracer.)
+- Water surface light: fluid top faces use their own block's light; the game uses the
+  brighter of it and the block above. (Default: fix when it shows in a comparison.)
 - No sunset fan (`renderStage` SUNSET) and no dark disc below the horizon. (Default: add
   if a pack needs them.)
 - Bind groups are created every frame (a few dozen); cheap so far. (Default: cache per

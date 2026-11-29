@@ -220,6 +220,8 @@ uses [Semantic Versioning](https://semver.org/).
 - Shader-pack sky: the sky disc, stars, sun and moon for `gbuffers_skybasic` and
   `gbuffers_skytextured`, with the sun and moon textures from the client jar (26.x
   `celestial/` and older layouts). BSL draws its sky, clouds and sun.
+- Opt-in real-world shader-pack test (`aktis-sp/tests/pack_real.rs`): renders a save with a
+  pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
 - Shader packs sample the block atlas raw (gamma-encoded), like the game's textures, instead
@@ -235,6 +237,8 @@ uses [Semantic Versioning](https://semver.org/).
   memory).
 
 ### Fixed
+- Shader-pack buffers with formats that have no alpha (`RGB16F`, `R11F_G11F_B10F`, …) kept
+  an alpha channel; they now read alpha 1, as in the game.
 - Cargo no longer warns about the unused `workspace.package.homepage` field (it duplicated
   `repository` and no crate inherited it).
 - The opt-in real-model test (`model_real.rs`) failed on resource packs that ship a stray

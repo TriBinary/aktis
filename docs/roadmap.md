@@ -522,8 +522,16 @@ bindings" task is folded into the patcher, so the list is one shorter).
       linearized twice); it's raw now, like the game's textures (ADR 0015 addendum).
       Handmade-pack GPU test (disc, below-horizon clear, additive sun, full moon at night,
       no depth). BSL renders its sky, clouds and sun from the 26.3 jar (empty world).
-- [ ] 9. **BSL bring-up** (sp): fix until recognizable; warm-up frames. *Verify:* gated
-      real-world GPU test saves a PNG; checked by eye.
+- [x] 9. **BSL bring-up** (sp): fix until recognizable; warm-up frames. *Verify:* gated
+      real-world GPU test saves a PNG; checked by eye. *Done:* `tests/pack_real.rs` (client
+      jar + world + pack; overview camera or `AKTIS_TEST_CAMERA`, sun, radius, warm-up
+      frames; no validation errors, not one colour, PNG). Fix found on the way: formats
+      without alpha (`RGB16F`, `R11F_G11F_B10F`, …) stored into an alpha channel; their
+      alpha is now masked off and cleared to 1, as GL reads it. BSL v10.1.8 on the Test
+      save (radius 4, 1280×720, M5 Max): 16 programs, 3.9 ms per frame; day (trees, beach,
+      ocean with sky reflections, ruined portal, clouds), a close-up (correct textures)
+      and night (stars, lava and torch glow) are recognizable. Gaps left: no shadows
+      (M6), flat light without AO or smooth lighting, water surface light.
 - [ ] 10. **App integration** (app): engine choice, pack picker, compiling in the
       background, warm-up, compile errors, PNG export. *Verify:* settings tests; smoke-test
       row.
