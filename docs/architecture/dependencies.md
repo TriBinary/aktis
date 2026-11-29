@@ -10,12 +10,12 @@ used.
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `wgpu` | 30 | render, pt, sp | Used | GPU API over Metal / DX12 / Vulkan. **Must match the wgpu major version used by `eframe`** (egui-wgpu shares the device). sp's tests enable `naga-ir` (`ShaderSource::Naga`: hand wgpu the compiled naga module). |
+| `wgpu` | 30 | render, pt, sp | Used | GPU API over Metal / DX12 / Vulkan. **Must match the wgpu major version used by `eframe`** (egui-wgpu shares the device). sp enables `naga-ir` (`ShaderSource::Naga`: pipelines are built from the compiled naga modules). |
 | `eframe` | 0.37 | app | Used | egui windowing + wgpu integration. Features: `wgpu`, `default_fonts`, `persistence` (+ `x11`, `wayland` on Linux). |
 | `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. |
 | `naga` | 30 | pt (tests), sp | Used | Shader translation/validation. pt: validates `trace.wgsl` in a unit test (`wgsl-in`), so CI without a GPU catches WGSL errors. sp: `spv-in` (SPIR-V from glslang → module, validated, uniform offsets read back); its tests add `msl-out`/`hlsl-out` (census). Same major version as wgpu. |
 | `bytemuck` | 1 | render, pt, sp | Used | Safe casting of GPU buffer structs (sp: `PackVertex`). |
-| `pollster` | 1 | render, pt, sp (tests) | Used | Blocking on wgpu futures in tests. |
+| `pollster` | 1 | render, pt (tests), sp | Used | Blocking on wgpu futures in tests; sp: reading the error scope after building a pipeline. |
 | `shaderc` | 0.10 | sp | Used | GLSL → SPIR-V via glslang for shader packs (ADR 0004, ADR 0014), and its preprocessor with an include callback. Feature `build-from-source`: always builds glslang (~1.5 min the first time on an M5 Max), never a system or Vulkan SDK library; needs CMake, Python 3 and a C++ toolchain for every build of `aktis-sp` and the app. |
 
 ## Data & formats
@@ -27,7 +27,7 @@ used.
 | `serde_json` | 1 | assets (app: tests only) | Used | Blockstate/model JSON; app tests parse saved settings. |
 | `toml` | 1 | scene | Used | Scene/project files. |
 | `zip` | 9 | assets, sp | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`). |
-| `image` | 0.25 | assets, render (pt, sp: tests only) | Used | PNG decode/encode (`png` only); render: PNG export; sp tests write handmade textures. |
+| `image` | 0.25 | assets, render, sp (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export; sp: a pack's `texture.noise`, and its tests write handmade textures. |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
 | `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |

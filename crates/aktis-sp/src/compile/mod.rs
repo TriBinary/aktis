@@ -135,6 +135,14 @@ impl CompiledProgram {
     }
 }
 
+/// Per-compile choices that change the generated code.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ProgramOptions {
+    /// Discard fragments whose first output has an alpha below this (Iris's alpha test:
+    /// 0.1 for cutout terrain, or the pack's `alphaTest.<program>`).
+    pub alpha_test: Option<f32>,
+}
+
 /// Compiles programs of a pack. Holds the glslang compiler; make one and reuse it.
 pub struct ProgramCompiler {
     compiler: Compiler,
@@ -216,6 +224,16 @@ impl ProgramCompiler {
         pack: &ShaderPack,
         program: &ProgramSource,
     ) -> Result<CompiledProgram, CompileError> {
+        self.compile_with(pack, program, &ProgramOptions::default())
+    }
+
+    /// Like [`Self::compile`], with options (Iris's alpha test for cutout geometry).
+    pub fn compile_with(
+        &self,
+        pack: &ShaderPack,
+        program: &ProgramSource,
+        options: &ProgramOptions,
+    ) -> Result<CompiledProgram, CompileError> {
         let name = program.name.clone();
         let unsupported = |message: String| CompileError::Unsupported {
             program: name.clone(),
@@ -275,13 +293,13 @@ impl ProgramCompiler {
         // Emit, compile, translate.
         let mut compiled = Vec::new();
         for (stage, path, text, info) in &prepared {
-            let glsl = patch::emit(text, *stage, info, &layout).map_err(|message| {
-                CompileError::Patch {
+            let glsl = patch::emit(text, *stage, info, &layout, options.alpha_test).map_err(
+                |message| CompileError::Patch {
                     program: name.clone(),
                     path: path.clone(),
                     message,
-                }
-            })?;
+                },
+            )?;
             let opts = self.options(pack)?;
             let spv = self
                 .compiler

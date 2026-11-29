@@ -19,6 +19,9 @@
 //! Uniforms (M5 task 6): [`uniforms::frame`] computes the built-ins from the scene,
 //! [`uniforms::CustomUniforms`] evaluates `shaders.properties` expressions, and
 //! [`uniforms::write_block`] fills a program's uniform block.
+//!
+//! Running (M5 task 7): [`runner::ShaderPackRenderer`] builds every program's pipeline and
+//! renders frames in Iris's order.
 
 use std::path::PathBuf;
 
@@ -32,9 +35,10 @@ pub mod options;
 pub mod pack;
 pub mod programs;
 pub mod properties;
+pub mod runner;
 pub mod uniforms;
 
-pub use compile::{CompileError, CompiledProgram, ProgramCompiler};
+pub use compile::{CompileError, CompiledProgram, ProgramCompiler, ProgramOptions};
 pub use cpp::Defines;
 pub use macros::Environment;
 pub use pack::{PackError, ShaderPack};

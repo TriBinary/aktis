@@ -473,7 +473,7 @@ pub fn prepare(pre: &str, stage: Stage) -> Result<(String, StageInfo), String> {
                     "varying" if vertex => "out",
                     "varying" => "in",
                     "attribute" => "in",
-                    "main" if vertex => "aktis_main",
+                    "main" if vertex || fragment => "aktis_main",
                     "gl_Vertex" => {
                         info.builtins.insert("gl_Vertex".into());
                         info.builtins.insert("chunkOffset".into());
@@ -1071,6 +1071,7 @@ pub fn emit(
     stage: Stage,
     info: &StageInfo,
     layout: &ProgramLayout,
+    alpha_test: Option<f32>,
 ) -> Result<String, String> {
     let vertex = stage == Stage::Vertex;
     let fragment = stage == Stage::Fragment;
@@ -1257,6 +1258,25 @@ pub fn emit(
             "\nvoid main() {\n    aktis_main();\n    gl_Position.y = -gl_Position.y;\n    \
              gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n}\n",
         );
+    }
+    if fragment {
+        // Iris's alpha test (cutout terrain, `alphaTest.<program>`): discard when the first
+        // output's alpha is below the reference.
+        let first = if info.frag_data.contains(&0) {
+            Some("aktis_FragData_0".to_string())
+        } else {
+            info.outputs
+                .iter()
+                .find(|o| o.location.unwrap_or(0) == 0)
+                .map(|o| o.name.clone())
+        };
+        let test = match (alpha_test, first) {
+            (Some(reference), Some(output)) => {
+                format!("    if ({output}.a < {reference:?}) discard;\n")
+            }
+            _ => String::new(),
+        };
+        out.push_str(&format!("\nvoid main() {{\n    aktis_main();\n{test}}}\n"));
     }
     Ok(out)
 }

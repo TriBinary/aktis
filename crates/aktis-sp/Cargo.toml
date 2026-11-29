@@ -17,19 +17,18 @@ aktis-render.workspace = true
 aktis-scene.workspace = true
 aktis-world.workspace = true
 aktis-assets.workspace = true
-wgpu.workspace = true
+# naga-ir: pipelines are created from the naga modules the compiler produces.
+wgpu = { workspace = true, features = ["naga-ir"] }
 naga = { workspace = true, features = ["spv-in"] }
 shaderc.workspace = true
 zip.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
+image.workspace = true
+pollster.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
 [dev-dependencies]
-# The census translates to MSL/HLSL itself; the GPU tests hand wgpu naga modules (the
-# engine enables `naga-ir` itself when it creates pipelines, M5 task 7).
+# The census translates to MSL/HLSL itself.
 naga = { workspace = true, features = ["spv-in", "msl-out", "hlsl-out"] }
-wgpu = { workspace = true, features = ["naga-ir"] }
-pollster.workspace = true
-image.workspace = true

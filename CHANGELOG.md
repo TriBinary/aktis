@@ -211,7 +211,15 @@ uses [Semantic Versioning](https://semver.org/).
   and std140 block writing by name (ADR 0016). Terrain `gl_Vertex` is camera-relative, as in
   Iris.
 
+- Shader-pack pipeline runner (`aktis_sp::runner::ShaderPackRenderer`): colour buffers
+  with pack formats, Iris's clears and main/alt ping-pong, history buffers, depth copies,
+  terrain (with the cutout alpha test) → deferred → water → composite → final → upright
+  output; blend and alpha-test properties, `texture.noise`, a generated lightmap and
+  shadow stand-ins. BSL's whole default pipeline builds and runs.
+
 ### Changed
+- Shader-pack geometry pulls atlas UVs 1/16 px into their tile, so faces no longer
+  sample the neighbouring texture at their edges.
 - Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.
 - `AssetStack::push` now opens the source and returns a `Result`.
 - README: current status (M1–M4 done) and feature list instead of the M0 placeholder.

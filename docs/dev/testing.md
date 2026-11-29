@@ -101,6 +101,16 @@ type conversion, BSL's `timeAngle`/`shadowFade` chain against hand maths, std140
 writing). `pack_census.rs` → `uniforms_cover_the_pack` fills every enabled program's block
 for a real pack and fails if a custom uniform doesn't evaluate.
 
+Shader-pack runner: unit tests (buffer names, formats with and without device features,
+buffer settings from consts, blend and alpha-test properties, sampler sources, lightmap and
+noise stand-ins) and `aktis-sp/tests/runner_gpu.rs` (skipped without an adapter): a
+handmade pack (terrain, deferred depth mask, blended water, two composites flipping
+colortex0, a never-cleared history buffer, final) draws a handmade world; it checks exact
+pixel values, that the image is upright, the cutout alpha test, no texels from
+neighbouring atlas tiles, and the history over three frames. `AKTIS_TEST_PNG_DIR` saves
+`runner_handmade.png`. `pack_census.rs` → `runner_builds_the_pack` builds a real pack's
+pipeline and renders two empty frames under a wgpu validation error scope.
+
 Shader compiling: unit tests of the tokenizer, directive lifting and patcher
 (`compile::{lex, directives, patch}`) and `aktis-sp/tests/compile_rules.rs`: handmade
 programs (legacy gbuffers, samplers through functions and prototypes, shadow compares, core

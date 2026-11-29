@@ -10,8 +10,11 @@ re-creating their pipeline outside Minecraft.
 **In progress** (M5; plan in `docs/roadmap.md`). Working: loading a pack (task 2, "Loading"),
 compiling its programs to validated naga modules with a shared layout (task 3,
 "Compiling"), the geometry packs draw: atlas, block ids, pack vertices (task 5,
-"Geometry"), and every uniform value (task 6, "Uniforms"). The engine itself is still the `ShaderPackEngine` / `ShaderPackSource` stub:
-nothing renders yet.
+"Geometry"), every uniform value (task 6, "Uniforms"), and running the pipeline (task 7,
+"Pipeline runner": `ShaderPackRenderer` renders frames of a handmade pack correctly and
+builds and runs BSL's whole default pipeline). Not yet: the sky programs (task 8), BSL's
+image checked against the game (task 9), and the `RenderEngine` / app hook-up (task 10;
+`ShaderPackEngine` is still a stub).
 
 ## Loading (M5 task 2, working)
 
@@ -109,6 +112,7 @@ unit tests):
 | 9 | Explicit locations for every input, varying and output (no glslang auto-mapping) | Auto-mapping ignores explicit locations and differs between stages |
 | 10 | Vertex `main` → `aktis_main`, new `main` flips y and maps z to 0..w | GL conventions kept: buffers bottom-up, `gl_FragCoord` and depth as in GL (ADR 0014) |
 | 11 | `gl_Vertex` → `(aktis_Vertex + vec4(chunkOffset, 0.0))` (also inside `ftransform()`); `chunkOffset` becomes a built-in block member | Pack vertices are mesh-relative; Iris's `gl_Vertex` is camera-relative and packs use it as such (ADR 0016) |
+| 12 | Fragment `main` → `aktis_main`, new `main` calls it, then (with `ProgramOptions::alpha_test`) discards when output 0's alpha is below the reference | Iris's alpha test for cutout terrain (0.1) and `alphaTest.<program>` |
 
 Rejected with an error: sampler arrays, `bool` uniform arrays, interface blocks, uniform
 blocks, non-constant `gl_FragData`/`gl_TexCoord` indices, geometry and tessellation stages,
@@ -177,6 +181,53 @@ unset members stay 0 and are listed in `missing`, wrong shapes in `mismatched`.
 BSL v10.1.8 and Complementary r5.10: every uniform of every enabled overworld program gets a
 value (`pack_census.rs` → `uniforms_cover_the_pack`); BSL's 27 custom entries evaluate
 without errors (`timeAngle` at noon = 0.25 by hand and in the test).
+
+## Pipeline runner (M5 task 7, working)
+
+`runner::ShaderPackRenderer` (Iris as the behavioural reference, no code copied):
+
+```text
+new(gpu, &pack)                 compile the overworld programs, build their wgpu pipelines (once)
+upload_world(gpu, &pack_mesh, &atlas)
+render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's colours
+```
+
+**Frame:**
+1. Clear every buffer that clears (both sides) and the depth buffer (1).
+2. `prepare*`.
+3. `gbuffers_terrain_solid` (→ `gbuffers_terrain`…), then `gbuffers_terrain_cutout` with the
+   alpha test.
+4. Copy depth → `depthtex0`, `depthtex1`.
+5. `deferred*`.
+6. `gbuffers_water`, blended.
+7. Copy depth → `depthtex0`, `depthtex2`.
+8. `composite*`.
+9. `final` → bottom-up final texture → flipped into the output (no final pass: colortex0
+   is flipped).
+10. Buffers flipped an odd number of times that don't clear copy alt → main, so history
+    buffers (TAA) read their latest content next frame.
+
+| Piece | Rule |
+|---|---|
+| Colour buffers | colortex0–15 (legacy names `gcolor gdepth gnormal composite gaux1–4`); only those a program samples or writes (plus colortex0) are created, at the image size, each with a main and an alt texture |
+| Formats | `const int colortexNFormat` / `<legacy>Format` from any program: RGBA/RGBA8/RGB8 → `Rgba8Unorm`, RG8, R8, RGBA16F/RGB16F → `Rgba16Float`, RG16F, R16F, RGBA32F/RGB32F, RG32F, R32F, RGB10_A2 → `Rgb10a2Unorm`; RGBA16 → `Rgba16Unorm` with `TEXTURE_FORMAT_16BIT_NORM` else `Rgba16Float`; R11F_G11F_B10F → `Rg11b10Ufloat` with `RG11B10UFLOAT_RENDERABLE` else `Rgba16Float`; snorm → 16-bit float; unknown → RGBA8. 32-bit float buffers are sampled unfiltered without `FLOAT32_FILTERABLE`. Default RGBA8; colortex1 RGBA32F if a program declares `gdepth` |
+| Clears | `colortexNClear` (default true) and `colortexNClearColor`; defaults: colortex0 = `fogColor` (alpha 1), colortex1 = white, others transparent black |
+| Ping-pong | A full-screen pass reads each buffer's current side and writes the other; the buffers it wrote flip. gbuffers programs write the current side; when one samples a buffer it writes it gets the other side (wgpu forbids sampling an attachment). gbuffers programs see colortex0–3 as black (as in Iris) |
+| Depth | One `Depth32Float` buffer; `depthtex0/1/2` are `R32Float` copies made at the points above (`shaders/depth_copy.wgsl`) |
+| Pipelines | Explicit bind-group layout per program (uniforms at 0, then texture + sampler per sampler; filterability from the bound format), pack vertex buffer (`PackVertex::attribute` per input; integer inputs and inputs without data are errors), colour targets per output location → draw buffer, `Cw` front faces and back-face culling for gbuffers (the patch flips y), depth `LessEqual`, no depth for full-screen passes; `final` writes the 8-bit output |
+| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off |
+| Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
+| Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` or 256² repeatable noise; `depthtex*`; `shadowtex*`/`shadow`: 1×1 depth 1 (nothing shadowed); `shadowcolor*`: white; unknown names: black (logged). Filtering: atlas nearest + linear mips, repeat; buffers linear (nearest if unfilterable), clamped; depth nearest; noise linear repeat |
+| Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, 0 passes), written with `write_block`; missing names logged once |
+| Not supported yet | Sky programs (task 8), compute passes, images, custom textures other than `texture.noise`, mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, shadow pass (M6) |
+
+Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
+deferred (depth mask) → water blend → two composite flips of colortex0 → final, the image
+upright, the cutout alpha test, a history buffer accumulating over three frames. It found
+an atlas-bleeding bug: corner UVs on a tile edge sampled the neighbouring tile, so
+geometry now pulls atlas UVs 1/16 px into the tile, as the game shrinks its UVs. BSL
+v10.1.8: all 12 programs of its default pipeline build in 1.85 s, and frames run without
+wgpu validation errors (`pack_census.rs` → `runner_builds_the_pack`).
 
 ## Design (planned)
 
@@ -284,6 +335,10 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
   computed; terrain gets flat light and AO 1. (Default: add after BSL renders, if the
   difference shows.)
 - Pack vertices are 52 bytes (274 MiB at radius 8). (Default: accept for M5; M8.)
+- Bind groups are created every frame (a few dozen); cheap so far. (Default: cache per
+  flip state if profiling shows it.)
+- A gbuffers program sampling a buffer it writes gets the other side, where Iris reads
+  the same texture (undefined in GL). (Default: keep; watch for packs that rely on it.)
 - Integer vertex input declarations (`in ivec2 mc_Entity`) can't read the float buffer.
   (Default: error in task 7 until a pack needs them.)
 - How to expose a pack's option menu in Aktis's simple UI?

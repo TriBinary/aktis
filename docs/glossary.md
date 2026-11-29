@@ -95,3 +95,5 @@
 | **Quad origin** | The block a meshed quad came from (position, kind, state), recorded by the mesher for the shader-pack engine (`aktis_render::mesh::QuadOrigin`). |
 | **`sunAngle`** | The game's time of day as a fraction: 0 sunrise, 0.25 noon, 0.5 sunset, 0.75 midnight; Aktis derives it from the sun's altitude and side of the sky (ADR 0016). |
 | **`chunkOffset`** | The offset from the mesh origin to the camera; added to pack vertices so `gl_Vertex` is camera-relative, as in Iris. |
+| **Colour buffer (`colortexN`)** | One of a pack's 16 render targets, with a main and an alt texture that passes read from and write to in turn ("ping-pong"; `aktis_sp::runner`). |
+| **Draw buffers** | Which colour buffers a program's outputs go to (`DRAWBUFFERS:045`, `RENDERTARGETS: 0,4,5`). |

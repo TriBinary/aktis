@@ -447,3 +447,64 @@ fn uniforms_cover_the_pack() {
     assert!(parse_errors.is_empty(), "{parse_errors:?}");
     assert!(eval_errors.is_empty(), "{eval_errors:?}");
 }
+
+/// The pipeline runner builds every program of the pack and renders a frame of an empty
+/// world without wgpu validation errors (M5 task 7). Prints build time, programs and errors.
+#[test]
+fn runner_builds_the_pack() {
+    use aktis_sp::runner::ShaderPackRenderer;
+    use aktis_sp::uniforms::FrameInputs;
+    let Some(pack) = open_pack() else { return };
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("census runner"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .expect("device");
+    let gpu = aktis_render::GpuContext { device, queue };
+    let start = std::time::Instant::now();
+    let mut renderer = ShaderPackRenderer::new(&gpu, &pack).expect("renderer");
+    println!(
+        "\n# Runner: {} programs built in {:.2} s: {:?}",
+        renderer.program_names().len(),
+        start.elapsed().as_secs_f64(),
+        renderer.program_names()
+    );
+    for e in renderer.errors() {
+        println!("- {e}");
+    }
+    let scene = aktis_scene::Scene::default();
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let start = std::time::Instant::now();
+    for f in 0..2 {
+        renderer
+            .render(
+                &gpu,
+                &FrameInputs {
+                    scene: &scene,
+                    resolution: (320, 180),
+                    frame_counter: f,
+                    frame_time_counter: 0.0,
+                    render_distance: 128.0,
+                    eye_light: aktis_world::Light::FALLBACK,
+                    eye_in_water: false,
+                    atlas_size: renderer.atlas_size(),
+                    shadow_distance: renderer.shadow_distance(),
+                },
+            )
+            .expect("frame");
+    }
+    let error = pollster::block_on(scope.pop());
+    let pixels = aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap();
+    println!(
+        "2 frames in {:.1} ms; centre pixel {:?}",
+        start.elapsed().as_secs_f64() * 1000.0,
+        &pixels[((90 * 320 + 160) * 4) as usize..((90 * 320 + 160) * 4 + 4) as usize]
+    );
+    assert!(error.is_none(), "{error:?}");
+}

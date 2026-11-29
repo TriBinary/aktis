@@ -1,0 +1,332 @@
+//! The pipeline runner on the GPU (M5 task 7): a handmade shader pack draws a handmade world
+//! through every stage, and pixels are checked where the blocks project. Skips without a GPU.
+//! Every shader, model and texture here is written by the test.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use aktis_assets::{AssetSource, AssetStack};
+use aktis_render::GpuContext;
+use aktis_render::mesh::{MeshAssets, mesh_world};
+use aktis_scene::Scene;
+use aktis_sp::atlas::Atlas;
+use aktis_sp::block_ids::BlockIdMap;
+use aktis_sp::runner::ShaderPackRenderer;
+use aktis_sp::uniforms::{FrameInputs, Value, frame};
+use aktis_sp::{Environment, ShaderPack, geometry};
+use aktis_world::{BlockGrid, BlockState, Light, Selection};
+use glam::{IVec3, Mat4, Vec3, Vec4};
+
+const W: u32 = 96;
+const H: u32 = 64;
+
+/// The shader pack: (path below `shaders/`, source).
+const PACK: &[(&str, &str)] = &[
+    (
+        "gbuffers_terrain.vsh",
+        "#version 120\nvarying vec2 texcoord;\nvarying vec4 glcolor;\n\
+         void main() { gl_Position = ftransform(); texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy; glcolor = gl_Color; }\n",
+    ),
+    (
+        "gbuffers_terrain.fsh",
+        "#version 120\nuniform sampler2D texture;\nvarying vec2 texcoord;\nvarying vec4 glcolor;\n\
+         void main() {\n    /* DRAWBUFFERS:0 */\n    gl_FragData[0] = texture2D(texture, texcoord) * glcolor;\n}\n",
+    ),
+    (
+        "gbuffers_water.vsh",
+        "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+    ),
+    (
+        "gbuffers_water.fsh",
+        "#version 120\nvoid main() {\n    /* DRAWBUFFERS:0 */\n    gl_FragData[0] = vec4(0.0, 0.0, 1.0, 0.5);\n}\n",
+    ),
+    ("deferred.vsh", FULL_VSH),
+    (
+        "deferred.fsh",
+        "#version 120\nuniform sampler2D depthtex0;\nvarying vec2 texcoord;\n\
+         void main() {\n    /* DRAWBUFFERS:4 */\n    gl_FragData[0] = vec4(texture2D(depthtex0, texcoord).r < 1.0 ? 1.0 : 0.0, 0.0, 0.0, 1.0);\n}\n",
+    ),
+    ("composite.vsh", FULL_VSH),
+    (
+        "composite.fsh",
+        "#version 120\nuniform sampler2D colortex0;\nuniform sampler2D depthtex0;\nuniform sampler2D depthtex1;\n\
+         uniform sampler2D gaux1;\nvarying vec2 texcoord;\n\
+         void main() {\n    /* DRAWBUFFERS:03 */\n    gl_FragData[0] = texture2D(colortex0, texcoord) * 2.0;\n\
+             gl_FragData[1] = vec4(float(texture2D(depthtex0, texcoord).r < 1.0), float(texture2D(depthtex1, texcoord).r < 1.0), texture2D(gaux1, texcoord).r, 1.0);\n}\n",
+    ),
+    ("composite1.vsh", FULL_VSH),
+    (
+        "composite1.fsh",
+        "#version 120\nuniform sampler2D colortex0;\nuniform sampler2D colortex3;\nuniform sampler2D colortex5;\n\
+         varying vec2 texcoord;\n/*\nconst bool colortex5Clear = false;\n*/\n\
+         void main() {\n    vec4 m = texture2D(colortex3, texcoord);\n    vec4 c = texture2D(colortex0, texcoord);\n\
+             /* DRAWBUFFERS:05 */\n    gl_FragData[0] = m.r < 0.5 ? vec4(1.0, 0.0, 1.0, 1.0) : c * 0.5 + vec4(0.1, m.b * 0.2, 0.0, 0.0);\n\
+             gl_FragData[1] = texture2D(colortex5, texcoord) + vec4(0.25, 0.0, 0.0, 0.0);\n}\n",
+    ),
+    ("final.vsh", FULL_VSH),
+    (
+        "final.fsh",
+        "#version 120\nuniform sampler2D colortex0;\nuniform sampler2D colortex5;\nvarying vec2 texcoord;\n\
+         void main() { gl_FragColor = texcoord.x < 0.1 ? texture2D(colortex5, texcoord) : texture2D(colortex0, texcoord); }\n",
+    ),
+];
+
+const FULL_VSH: &str = "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n";
+
+struct ResourcePack(PathBuf);
+
+impl ResourcePack {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("aktis-sp-runner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let p = Self(root);
+        p.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
+        p.write(
+            "assets/minecraft/models/block/cube.json",
+            r##"{"elements": [{"from": [0,0,0], "to": [16,16,16], "faces": {
+                "down": {"texture": "#all", "cullface": "down"}, "up": {"texture": "#all", "cullface": "up"},
+                "north": {"texture": "#all", "cullface": "north"}, "south": {"texture": "#all", "cullface": "south"},
+                "west": {"texture": "#all", "cullface": "west"}, "east": {"texture": "#all", "cullface": "east"}}}]}"##,
+        );
+        for name in ["stone", "glass"] {
+            p.write(
+                &format!("assets/minecraft/models/block/{name}.json"),
+                &format!(r#"{{"parent": "block/cube", "textures": {{"all": "block/{name}"}}}}"#),
+            );
+            p.write(
+                &format!("assets/minecraft/blockstates/{name}.json"),
+                &format!(r#"{{"variants": {{"": {{"model": "block/{name}"}}}}}}"#),
+            );
+        }
+        p.write(
+            "assets/minecraft/models/block/water.json",
+            r#"{"textures": {"particle": "block/water_still"}}"#,
+        );
+        p.write(
+            "assets/minecraft/blockstates/water.json",
+            r#"{"variants": {"": {"model": "block/water"}}}"#,
+        );
+        let png = |name: &str, f: &dyn Fn(u32) -> [u8; 4]| {
+            let path =
+                p.0.join(format!("assets/minecraft/textures/block/{name}.png"));
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            image::RgbaImage::from_fn(16, 16, |x, _| image::Rgba(f(x)))
+                .save(path)
+                .unwrap();
+        };
+        png("stone", &|_| [128, 128, 128, 255]);
+        // Glass: the left half fully transparent (cutout), the right half opaque green.
+        png("glass", &|x| {
+            if x < 8 {
+                [0, 0, 0, 0]
+            } else {
+                [0, 200, 0, 255]
+            }
+        });
+        png("water_still", &|_| [60, 90, 200, 180]);
+        p
+    }
+
+    fn write(&self, rel: &str, data: &str) {
+        let path = self.0.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+}
+
+impl Drop for ResourcePack {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn gpu() -> Option<GpuContext> {
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("runner test"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .ok()?;
+    Some(GpuContext { device, queue })
+}
+
+#[test]
+fn a_handmade_pack_runs_every_stage() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    // World: stone above the eye, water below it, glass to one side.
+    let rp = ResourcePack::new();
+    let mut stack = AssetStack::new();
+    stack.push(AssetSource::ResourcePack(rp.0.clone())).unwrap();
+    let mut grid = BlockGrid::new(Selection::new(IVec3::new(-8, -4, -8), IVec3::new(7, 11, 7)));
+    let stone = IVec3::new(0, 2, 0);
+    let water = IVec3::new(0, 0, 0);
+    let glass = IVec3::new(-2, 1, 0);
+    for (pos, state) in [
+        (stone, BlockState::new("minecraft:stone")),
+        (water, BlockState::new("minecraft:water").with("level", "0")),
+        (glass, BlockState::new("minecraft:glass")),
+    ] {
+        let id = grid.states_mut().intern(state).unwrap();
+        grid.set(pos, id);
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
+    let pack_mesh = geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default());
+
+    let files: BTreeMap<String, Vec<u8>> = PACK
+        .iter()
+        .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
+        .collect();
+    let pack = ShaderPack::from_files("handmade".into(), files, &Environment::default());
+    let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
+    assert_eq!(
+        renderer.program_names(),
+        [
+            "gbuffers_terrain",
+            "gbuffers_terrain",
+            "deferred",
+            "gbuffers_water",
+            "composite",
+            "composite1",
+            "final"
+        ]
+    );
+    renderer.upload_world(&gpu, &pack_mesh, &atlas);
+
+    let mut scene = Scene::default();
+    scene.camera.position = Vec3::new(0.5, 1.5, -4.0);
+    scene.camera.yaw = 0.0; // looking +z
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    let (atlas_size, shadow_distance) = (renderer.atlas_size(), renderer.shadow_distance());
+    let inputs = |frame_counter| FrameInputs {
+        scene: &scene,
+        resolution: (W, H),
+        frame_counter,
+        frame_time_counter: 0.0,
+        render_distance: 64.0,
+        eye_light: Light::FALLBACK,
+        eye_in_water: false,
+        atlas_size,
+        shadow_distance,
+    };
+    let u = frame(&inputs(0));
+    let m4 = |n: &str| match u.get(n) {
+        Some(Value::Mat4(m)) => *m,
+        _ => panic!("{n}"),
+    };
+    let view_proj: Mat4 = m4("gbufferProjection") * m4("gbufferModelView");
+    let fog = match u.get("fogColor") {
+        Some(Value::Vec3(c)) => *c,
+        _ => panic!(),
+    };
+    // Pixel (top-down) where a world point lands.
+    let project = |p: Vec3| -> (u32, u32) {
+        let c = view_proj * Vec4::from((p - scene.camera.position, 1.0));
+        let ndc = c.truncate() / c.w;
+        let x = ((ndc.x * 0.5 + 0.5) * W as f32) as u32;
+        let y = ((0.5 - ndc.y * 0.5) * H as f32) as u32;
+        (x.min(W - 1), y.min(H - 1))
+    };
+
+    let mut history = Vec::new();
+    let mut pixels = Vec::new();
+    for f in 0..3 {
+        renderer.render(&gpu, &inputs(f)).unwrap();
+        pixels = aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap();
+        // The history strip (x < 0.1): colortex5 grows by 0.25 per frame (never cleared).
+        history.push(pixels[((H / 2 * W + 2) * 4) as usize]);
+    }
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let path = std::path::Path::new(&dir).join("runner_handmade.png");
+        aktis_render::export::write_png(&path, W, H, &pixels).unwrap();
+        eprintln!("saved {}", path.display());
+    }
+    let px = |(x, y): (u32, u32)| -> [u8; 4] {
+        let i = ((y * W + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+    let near = |a: u8, b: f32| (f32::from(a) - b).abs() <= 3.0;
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0; // an RGBA8 buffer write
+
+    // Sky (no depth after water): composite1 paints it magenta.
+    assert_eq!(px((W - 2, 1))[..3], [255, 0, 255], "sky");
+
+    // Stone (upper half: the image is upright): sRGB 128 → linear, ×2 (composite),
+    // ×0.5 + (0.1, 0.2 for the deferred mask) (composite1).
+    let stone_px = project(Vec3::new(0.5, 2.5, 0.0));
+    assert!(
+        stone_px.1 < H / 2,
+        "stone above the eye is in the top half: {stone_px:?}"
+    );
+    let lin = q(0.215_861);
+    let after = q(q(lin * 2.0) * 0.5 + 0.1);
+    let s = px(stone_px);
+    assert!(
+        near(s[0], after * 255.0),
+        "stone R {s:?} vs {}",
+        after * 255.0
+    );
+    assert!(
+        near(s[1], q(q(lin * 2.0) * 0.5 + 0.2) * 255.0),
+        "stone G {s:?} (deferred mask)"
+    );
+    assert!(near(s[2], q(q(lin * 2.0) * 0.5) * 255.0), "stone B {s:?}");
+
+    // Every covered pixel of the stone's rectangle (front and bottom faces, edges included)
+    // is stone: no texels from neighbouring atlas tiles.
+    let (a, b) = (
+        project(Vec3::new(0.0, 3.0, 0.0)),
+        project(Vec3::new(1.0, 2.0, 0.0)),
+    );
+    for y in a.1.min(b.1)..=a.1.max(b.1) {
+        for x in a.0.min(b.0)..=a.0.max(b.0) {
+            let p = px((x, y));
+            if p[..3] != [255, 0, 255] {
+                assert!(
+                    near(p[0], after * 255.0) && near(p[2], q(q(lin * 2.0) * 0.5) * 255.0),
+                    "({x}, {y}) {p:?}"
+                );
+            }
+        }
+    }
+
+    // Water front face (lower half): blended over the fog-coloured clear, no opaque depth
+    // behind it (deferred mask 0).
+    let water_px = project(Vec3::new(0.5, 0.4, 0.0));
+    assert!(
+        water_px.1 > H / 2,
+        "water below the eye is in the bottom half: {water_px:?}"
+    );
+    let blend = |f: f32, w: f32| q(f * 0.5 + w * 0.5);
+    let expect = |f: f32, w: f32, add: f32| q(q(blend(f, w) * 2.0) * 0.5 + add) * 255.0;
+    let wpx = px(water_px);
+    assert!(
+        near(wpx[0], expect(fog.x, 0.0, 0.1)),
+        "water R {wpx:?} fog {fog}"
+    );
+    assert!(near(wpx[1], expect(fog.y, 0.0, 0.0)), "water G {wpx:?}");
+    assert!(near(wpx[2], expect(fog.z, 1.0, 0.0)), "water B {wpx:?}");
+
+    // Glass: one half discarded by the alpha test (sky → magenta), the other green.
+    let halves = [Vec3::new(-1.25, 1.5, 0.0), Vec3::new(-1.75, 1.5, 0.0)].map(|p| px(project(p)));
+    let magenta = halves.iter().filter(|p| p[..3] == [255, 0, 255]).count();
+    let green = halves.iter().filter(|p| p[1] > 150 && p[0] < 60).count();
+    assert_eq!((magenta, green), (1, 1), "glass halves {halves:?}");
+
+    // History: 0.25, 0.5, 0.75.
+    assert!(
+        history
+            .iter()
+            .zip([64.0, 128.0, 191.0])
+            .all(|(&h, e)| near(h, e)),
+        "{history:?}"
+    );
+}

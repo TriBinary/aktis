@@ -499,11 +499,20 @@ bindings" task is folded into the patcher, so the list is one shorter).
       chain at noon and sunset by hand, std140 writing. BSL and Complementary: every
       uniform of every enabled program gets a value (missing: none); unknown
       `BIOME_*` names are −1.
-- [ ] 7. **Pipeline runner** (sp): `colortex`/`depthtex` and formats, buffer swapping,
+- [x] 7. **Pipeline runner** (sp): `colortex`/`depthtex` and formats, buffer swapping,
       clears, gbuffers terrain/water → deferred → composite → final, stand-in noise and
       shadow textures; pipelines built once per pack (Metal compiles take ~0.3 s each);
-      clockwise front faces and a final y flip (ADR 0014).
-      *Verify:* GPU test with a handmade pack and pixel checks.
+      clockwise front faces and a final y flip (ADR 0014). *Verify:* GPU test with a
+      handmade pack and pixel checks. *Done:* `aktis_sp::runner::ShaderPackRenderer`
+      (targets, formats with device fallbacks, Iris's clears and main/alt ping-pong,
+      end-of-frame history copies, depth copies, explicit bind-group layouts, blend and
+      alpha-test properties, generated lightmap and noise, shadow stand-ins; helper
+      shaders `depth_copy.wgsl`, `flip.wgsl`); the patcher's alpha-test option
+      (`ProgramOptions`). Handmade-pack GPU test checks exact pixels through every stage,
+      orientation, the cutout alpha test and a three-frame history buffer; it found
+      atlas bleeding at tile edges (fixed in geometry: UVs pulled 1/16 px in). BSL: all 12
+      default-pipeline programs build in 1.85 s; frames run without validation errors.
+      The `RenderEngine` hook-up stays with task 10.
 - [ ] 8. **Sky** (sp): `gbuffers_skybasic` (own dome), `gbuffers_skytextured` (sun and moon
       from the jar). *Verify:* GPU test.
 - [ ] 9. **BSL bring-up** (sp): fix until recognizable; warm-up frames. *Verify:* gated
