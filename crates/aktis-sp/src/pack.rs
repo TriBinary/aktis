@@ -160,6 +160,14 @@ impl ShaderPack {
         &self.properties
     }
 
+    /// `block.properties` (preprocessed with [`Self::defines`]): the `mc_Entity` ids. Empty
+    /// if the pack has none (every block is then −1).
+    pub fn block_ids(&self) -> crate::block_ids::BlockIdMap {
+        self.properties_text("block.properties")
+            .map(|t| crate::block_ids::BlockIdMap::parse(&t, &self.defines()))
+            .unwrap_or_default()
+    }
+
     /// Dimension id (`"minecraft:overworld"`, `"*"` for any) → folder (`"world0"`).
     pub fn dimensions(&self) -> &BTreeMap<String, String> {
         &self.dimensions

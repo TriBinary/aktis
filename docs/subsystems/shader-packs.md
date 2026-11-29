@@ -7,9 +7,10 @@ re-creating their pipeline outside Minecraft.
 
 ## Status
 
-**In progress** (M5; plan in `docs/roadmap.md`). Working: loading a pack (task 2, "Loading")
-and compiling its programs to validated naga modules with a shared layout (task 3,
-"Compiling"). The engine itself is still the `ShaderPackEngine` / `ShaderPackSource` stub:
+**In progress** (M5; plan in `docs/roadmap.md`). Working: loading a pack (task 2, "Loading"),
+compiling its programs to validated naga modules with a shared layout (task 3,
+"Compiling"), and the geometry packs draw: atlas, block ids, pack vertices (task 5,
+"Geometry"). The engine itself is still the `ShaderPackEngine` / `ShaderPackSource` stub:
 nothing renders yet.
 
 ## Loading (M5 task 2, working)
@@ -113,6 +114,31 @@ blocks, non-constant `gl_FragData`/`gl_TexCoord` indices, geometry and tessellat
 a uniform or texture declared with different types in two stages, several unplaced fragment
 outputs.
 
+## Geometry (M5 task 5, working)
+
+ADR 0015. From the shared `WorldMesh` (with its quad origins), the saved light and the
+pack's `block.properties`:
+
+```text
+Atlas::from_array(mesh_assets.textures(), max_texture_dimension_2d)   2D grid of equal tiles
+pack.block_ids()                                                     block.properties → ids
+geometry::build(&world_mesh, &grid, &atlas, &ids) → PackMesh         PackVertex per vertex
+atlas.upload(gpu) → AtlasTextures { albedo, normal?, specular? }
+```
+
+| Piece | Rule |
+|---|---|
+| Atlas | Layer l at column `l % columns`, row `l / columns`, `columns = ⌈√layers⌉`; size `columns × tile` by `rows × tile` (`atlasSize`); mip k = each layer's mip k in the same grid; `Rgba8UnormSrgb` colour, `Rgba8Unorm` normal/specular (only with LabPBR maps); `AtlasError::TooLarge` past the device limit |
+| `PackVertex` (52 B) | Location 0 position (mesh-relative `Float32x3`), 1 colour (tint, alpha = AO = 1), 2 atlas UV (`Unorm16x2`), 3 lightmap (block × 16, sky × 16 as `Float16x2`), 4 normal (`Snorm8x4`), 6 `mc_Entity` (id, render type −1 block / 1 fluid, `Float32x2`), 7 `mc_midTexCoord` (average of the quad's atlas UVs), 8 `at_tangent` (+u in the face plane, w handedness), 9 `at_midBlock` ((block centre − vertex) × 64 truncated, w −1, `Float16x4`). Nothing at 5 (`vaUV1`) or 10 (`at_velocity`). `PackVertex::attribute(location)` gives the wgpu attribute |
+| Block ids | `block.<id>=entry…` after preprocessing; entry `name` / `ns:name` / `…:key=value[:…]` (values may list alternatives with commas); first matching entry wins; unlisted −1; tags (`%…`) skipped. Fluid faces use the `water`/`lava` id; entities −1 |
+| Lightmap | Flat: a face on its block's boundary takes the light of the block it faces, everything else its own block's (`BlockGrid::light`). No smooth lighting, no AO |
+| Passes | `solid` and `cutout` (→ `gbuffers_terrain`), `translucent` (→ `gbuffers_water`), same quad order as the mesh |
+
+Test save with BSL v10.1.8 (release, M5 Max): radius 4 → 463 k quads, 91.9 MiB of pack
+vertices in 48 ms, 98 % of quads with a block id; radius 8 → 1.38 M quads, 274 MiB in
+136 ms. Atlas: 180 tiles of 64 px (the painting textures set the tile size), 896×832,
+built in under 1 ms.
+
 ## Design (planned)
 
 ### Pipeline to emulate
@@ -215,5 +241,11 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 - wgpu's default limit of 16 inter-stage varyings: packs with more varyings fail at pipeline
   creation. (Default: pack scalar varyings when a pack needs it.)
 - Sampler-name shadowing is tracked per function, not per block scope. (Default: keep.)
+- Smooth lighting and ambient occlusion (vertex colour alpha with `separateAo`) aren't
+  computed; terrain gets flat light and AO 1. (Default: add after BSL renders, if the
+  difference shows.)
+- Pack vertices are 52 bytes (274 MiB at radius 8). (Default: accept for M5; M8.)
+- Integer vertex input declarations (`in ivec2 mc_Entity`) can't read the float buffer.
+  (Default: error in task 7 until a pack needs them.)
 - How to expose a pack's option menu in Aktis's simple UI?
 - Fallback plan: an optional Fabric + Iris backend controlled by Aktis, if emulation stalls?

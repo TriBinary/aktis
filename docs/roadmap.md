@@ -473,9 +473,18 @@ bindings" task is folded into the patcher, so the list is one shorter).
       with 15. Unit tests, fixture world with light, real saves: all chunks lit, open sky
       15 in every column, all lava at block light 15, caves dark (Test) or falling off near
       openings (Test2).
-- [ ] 5. **Shader-pack geometry** (render, sp): 2D atlas (+ normals/specular), pack vertex
+- [x] 5. **Shader-pack geometry** (render, sp): 2D atlas (+ normals/specular), pack vertex
       format (lightmap, `mc_Entity` from `block.properties`, `mc_midTexCoord`, tangent),
-      block-state index per quad; ADR 0015. *Verify:* mesh and atlas tests.
+      block-state index per quad; ADR 0015. *Verify:* mesh and atlas tests. *Done:*
+      `QuadOrigin` per quad in the mesher (block position, kind, state); `aktis_sp::atlas`
+      (grid of equal tiles, per-tile mips, LabPBR atlases, upload), `block_ids`
+      (`ShaderPack::block_ids`), `geometry` (`PackVertex`, 52 B, Iris's terrain attributes
+      at the patcher's locations; `build`). Vertex semantics from Iris: `mc_Entity` = (id
+      or −1, −1 block / 1 fluid), `at_midBlock` = (centre − vertex) × 64 with w −1, colour
+      alpha = AO. Flat lightmap, AO 1 (open question). Tests: unit, mesh origins,
+      handmade-pack geometry, atlas upload on the GPU. Test save + BSL: radius 4 → 463 k
+      quads, 92 MiB, 48 ms, 98 % with a block id; radius 8 → 274 MiB, 136 ms; atlas 180
+      tiles of 64 px.
 - [ ] 6. **Built-in and custom uniforms** (sp): values for the fixed block (matrices and
       inverses, previous-frame values, sun, time, resolution, near/far…) from the scene;
       custom uniforms (`uniform.*` / `variable.*` from `shaders.properties`: the expression

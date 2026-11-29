@@ -200,6 +200,11 @@ uses [Semantic Versioning](https://semver.org/).
   of the loaded chunks, with rules for the arrays the game leaves out; `LoadStats::unlit`
   counts chunks saved without light.
 
+- Shader-pack geometry: the mesher records each quad's block (`QuadOrigin`); a 2D block
+  atlas with per-tile mips and LabPBR atlases (`aktis_sp::atlas`); `block.properties` block
+  ids (`aktis_sp::block_ids`); pack vertices with Iris's terrain attributes, saved light and
+  block ids (`aktis_sp::geometry`, ADR 0015).
+
 ### Changed
 - Roadmap: M4 marked done; M5 (shader packs MVP) plan added and started.
 - `AssetStack::push` now opens the source and returns a `Result`.

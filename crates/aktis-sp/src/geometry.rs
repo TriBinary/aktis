@@ -1,0 +1,347 @@
+//! Shader-pack geometry: the meshed world as vertices in the layout packs expect
+//! (ADR 0015).
+//!
+//! [`PackVertex`] carries what Iris gives terrain (`Position`, `Color`, `UV0`, `UV2`,
+//! `Normal`, `mc_Entity`, `mc_midTexCoord`, `at_tangent`, `at_midBlock`) at the locations
+//! the patcher assigns ([`crate::compile::VertexInput`], ADR 0014). [`build`] turns a
+//! [`WorldMesh`] into it, using the quad origins, the saved light and the pack's block ids.
+
+use aktis_assets::Direction;
+use aktis_render::mesh::{QuadKind, QuadOrigin, Vertex, WorldMesh};
+use aktis_world::{BlockGrid, BlockState};
+use bytemuck::{Pod, Zeroable};
+use glam::{IVec3, Vec2, Vec3};
+
+use crate::atlas::Atlas;
+use crate::block_ids::BlockIdMap;
+
+/// One vertex for a pack's gbuffers programs (52 bytes).
+///
+/// | Field | Format | Location | Pack sees |
+/// |---|---|---|---|
+/// | `position` | `Float32x3` | 0 | `gl_Vertex` / `vaPosition`: relative to the mesh origin |
+/// | `color` | `Unorm8x4` | 1 | `gl_Color`: rgb = tint, a = ambient occlusion (1; `separateAo` style) |
+/// | `uv` | `Unorm16x2` | 2 | `gl_MultiTexCoord0`: atlas coordinates |
+/// | `lightmap` | `Float16x2` | 3 | `gl_MultiTexCoord1/2`: block light × 16, sky light × 16 (0–240) |
+/// | `normal` | `Snorm8x4` | 4 | `gl_Normal` |
+/// | `entity` | `Float32x2` | 6 | `mc_Entity`: block id (−1 if unlisted), render type (−1 block, 1 fluid) |
+/// | `mid_uv` | `Unorm16x2` | 7 | `mc_midTexCoord`: centre of the quad's texture in the atlas |
+/// | `tangent` | `Snorm8x4` | 8 | `at_tangent`: xyz along +u, w handedness |
+/// | `mid_block` | `Float16x4` | 9 | `at_midBlock`: (block centre − vertex) × 64, w = −1 |
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct PackVertex {
+    /// Position relative to the mesh origin.
+    pub position: [f32; 3],
+    /// Tint and ambient occlusion.
+    pub color: [u8; 4],
+    /// Atlas coordinates, 0..1 as 0..65535.
+    pub uv: [u16; 2],
+    /// Lightmap coordinates as `f16` bits.
+    pub lightmap: [u16; 2],
+    /// Normal, −1..1 as −127..127.
+    pub normal: [i8; 4],
+    /// `mc_Entity`.
+    pub entity: [f32; 2],
+    /// `mc_midTexCoord`, 0..1 as 0..65535.
+    pub mid_uv: [u16; 2],
+    /// `at_tangent`, −1..1 as −127..127.
+    pub tangent: [i8; 4],
+    /// `at_midBlock` as `f16` bits.
+    pub mid_block: [u16; 4],
+}
+
+impl PackVertex {
+    /// Bytes per vertex.
+    pub const SIZE: u64 = std::mem::size_of::<PackVertex>() as u64;
+
+    /// Every attribute: (shader location, format, byte offset).
+    pub const ATTRIBUTES: [(u32, wgpu::VertexFormat, u64); 9] = [
+        (0, wgpu::VertexFormat::Float32x3, 0),
+        (1, wgpu::VertexFormat::Unorm8x4, 12),
+        (2, wgpu::VertexFormat::Unorm16x2, 16),
+        (3, wgpu::VertexFormat::Float16x2, 20),
+        (4, wgpu::VertexFormat::Snorm8x4, 24),
+        (6, wgpu::VertexFormat::Float32x2, 28),
+        (7, wgpu::VertexFormat::Unorm16x2, 36),
+        (8, wgpu::VertexFormat::Snorm8x4, 40),
+        (9, wgpu::VertexFormat::Float16x4, 44),
+    ];
+
+    /// The attribute at a shader location, if the buffer has one there.
+    pub fn attribute(location: u32) -> Option<wgpu::VertexAttribute> {
+        Self::ATTRIBUTES
+            .iter()
+            .find(|(l, _, _)| *l == location)
+            .map(|&(shader_location, format, offset)| wgpu::VertexAttribute {
+                format,
+                offset,
+                shader_location,
+            })
+    }
+}
+
+/// The vertices of one section, per pass.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PackSection {
+    /// Section coordinates.
+    pub key: IVec3,
+    /// Opaque quads (`gbuffers_terrain`, Iris's solid layer).
+    pub solid: Vec<PackVertex>,
+    /// Alpha-tested quads (`gbuffers_terrain`, cutout layer).
+    pub cutout: Vec<PackVertex>,
+    /// Blended quads, water among them (`gbuffers_water`).
+    pub translucent: Vec<PackVertex>,
+}
+
+/// The meshed world for a shader pack.
+#[derive(Debug, Clone, Default)]
+pub struct PackMesh {
+    /// Same origin as the [`WorldMesh`]: positions are relative to it.
+    pub origin: IVec3,
+    /// Sections with geometry, sorted like the [`WorldMesh`].
+    pub sections: Vec<PackSection>,
+}
+
+impl PackMesh {
+    /// Total vertices.
+    pub fn vertex_count(&self) -> usize {
+        self.sections
+            .iter()
+            .map(|s| s.solid.len() + s.cutout.len() + s.translucent.len())
+            .sum()
+    }
+}
+
+/// Builds pack vertices for every quad of `mesh` (four per quad, same order, so
+/// [`aktis_render::mesh::quad_indices`] still applies).
+pub fn build(mesh: &WorldMesh, grid: &BlockGrid, atlas: &Atlas, ids: &BlockIdMap) -> PackMesh {
+    // mc_Entity per block state, once.
+    let block_ids: Vec<i32> = grid.states().iter().map(|(_, s)| ids.id(s)).collect();
+    let water = ids.id(&BlockState::new("minecraft:water").with("level", "0"));
+    let lava = ids.id(&BlockState::new("minecraft:lava").with("level", "0"));
+    let fluid_id = |state: &BlockState, own: i32| match state.name.as_str() {
+        "minecraft:water" | "minecraft:lava" => own,
+        "minecraft:lava_cauldron" => lava,
+        _ => water, // waterlogged blocks and always-underwater plants
+    };
+    let sections = mesh
+        .sections
+        .iter()
+        .map(|s| {
+            let pass = |data: &aktis_render::mesh::MeshData| {
+                let mut out = Vec::with_capacity(data.vertices.len());
+                for (quad, origin) in data.vertices.as_chunks::<4>().0.iter().zip(&data.origins) {
+                    let entity = match origin.kind {
+                        QuadKind::Block => [block_ids[usize::from(origin.state)] as f32, -1.0],
+                        QuadKind::Fluid => {
+                            let state = grid.states().get(origin.state);
+                            let own = block_ids[usize::from(origin.state)];
+                            [fluid_id(state, own) as f32, 1.0]
+                        }
+                        QuadKind::Entity => [-1.0, -1.0],
+                    };
+                    out.extend(quad_vertices(
+                        quad,
+                        origin,
+                        s.key,
+                        mesh.origin,
+                        grid,
+                        atlas,
+                        entity,
+                    ));
+                }
+                out
+            };
+            PackSection {
+                key: s.key,
+                solid: pass(&s.opaque),
+                cutout: pass(&s.cutout),
+                translucent: pass(&s.translucent),
+            }
+        })
+        .collect();
+    PackMesh {
+        origin: mesh.origin,
+        sections,
+    }
+}
+
+fn quad_vertices(
+    quad: &[Vertex],
+    origin: &QuadOrigin,
+    key: IVec3,
+    mesh_origin: IVec3,
+    grid: &BlockGrid,
+    atlas: &Atlas,
+    entity: [f32; 2],
+) -> [PackVertex; 4] {
+    let block = origin.block_pos(key);
+    let block_local = (block - key * 16).as_vec3();
+    let local: [Vec3; 4] = std::array::from_fn(|i| quad[i].local_position());
+    let uvs: [Vec2; 4] = std::array::from_fn(|i| quad[i].uv());
+    let layer = u32::from(quad[0].layer);
+    let atlas_uv: [Vec2; 4] = std::array::from_fn(|i| atlas.uv(layer, uvs[i]));
+    let mid_uv = (atlas_uv[0] + atlas_uv[1] + atlas_uv[2] + atlas_uv[3]) / 4.0;
+
+    let n = (local[1] - local[0]).cross(local[2] - local[0]);
+    let n = if n.length_squared() > 1e-12 {
+        n.normalize()
+    } else {
+        Vec3::Y
+    };
+    let tangent = tangent(&local, &uvs, n);
+
+    // Flat lighting: a face on its block's boundary takes the light of the block it faces;
+    // anything inside the block (plants, slab tops, entities) takes the block's own.
+    let light = {
+        let d = Direction::nearest(n);
+        let a = d.normal().abs();
+        let axis = if a.x >= a.y && a.x >= a.z {
+            0
+        } else if a.y >= a.z {
+            1
+        } else {
+            2
+        };
+        let edge = if d.normal()[axis] > 0.0 { 1.0 } else { 0.0 };
+        let on_edge = origin.kind != QuadKind::Entity
+            && local
+                .iter()
+                .all(|p| ((p[axis] - block_local[axis]) - edge).abs() < 1e-3);
+        let pos = if on_edge {
+            block + d.normal().as_ivec3()
+        } else {
+            block
+        };
+        grid.light(pos)
+    };
+    let lightmap = [
+        f16_bits(f32::from(light.block) * 16.0),
+        f16_bits(f32::from(light.sky) * 16.0),
+    ];
+    let unorm16 = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    let snorm8 = |v: f32| (v.clamp(-1.0, 1.0) * 127.0).round() as i8;
+    let offset = (key * 16 - mesh_origin).as_vec3();
+    std::array::from_fn(|i| {
+        let tint = quad[i].tint();
+        // (block centre − vertex) × 64, truncated like Iris's byte cast.
+        let mid = (block_local + Vec3::splat(0.5) - local[i]) * 64.0;
+        PackVertex {
+            position: (offset + local[i]).to_array(),
+            color: [tint[0], tint[1], tint[2], 255],
+            uv: [unorm16(atlas_uv[i].x), unorm16(atlas_uv[i].y)],
+            lightmap,
+            normal: [snorm8(n.x), snorm8(n.y), snorm8(n.z), 0],
+            entity,
+            mid_uv: [unorm16(mid_uv.x), unorm16(mid_uv.y)],
+            tangent: [
+                snorm8(tangent.x),
+                snorm8(tangent.y),
+                snorm8(tangent.z),
+                snorm8(tangent.w),
+            ],
+            mid_block: [
+                f16_bits(mid.x.trunc()),
+                f16_bits(mid.y.trunc()),
+                f16_bits(mid.z.trunc()),
+                f16_bits(-1.0),
+            ],
+        }
+    })
+}
+
+/// Tangent along +u in the quad's plane, w = ±1 handedness (bitangent = w · n × t).
+fn tangent(p: &[Vec3; 4], uv: &[Vec2; 4], n: Vec3) -> glam::Vec4 {
+    let (e1, e2) = (p[1] - p[0], p[3] - p[0]);
+    let (d1, d2) = (uv[1] - uv[0], uv[3] - uv[0]);
+    let det = d1.x * d2.y - d2.x * d1.y;
+    if det.abs() < 1e-12 {
+        // No usable texture mapping: any direction in the plane.
+        let t = n.any_orthonormal_vector();
+        return t.extend(1.0);
+    }
+    let t = (e1 * d2.y - e2 * d1.y) / det;
+    let b = (e2 * d1.x - e1 * d2.x) / det;
+    let t = (t - n * n.dot(t)).normalize_or(n.any_orthonormal_vector());
+    let w = if n.cross(t).dot(b) < 0.0 { -1.0 } else { 1.0 };
+    t.extend(w)
+}
+
+/// `f32` → IEEE half bits (round to nearest even; overflow → infinity, tiny → zero).
+pub fn f16_bits(v: f32) -> u16 {
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mant = bits & 0x7F_FFFF;
+    if exp == 0xFF {
+        return sign | 0x7C00 | if mant != 0 { 0x200 } else { 0 };
+    }
+    let e = exp - 127 + 15;
+    if e >= 0x1F {
+        return sign | 0x7C00;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        // Subnormal half.
+        let m = (mant | 0x80_0000) >> (1 - e);
+        let round = (m >> 12) & 1 != 0 && ((m & 0x1FFF) != 0x1000 || (m >> 13) & 1 != 0);
+        return sign | ((m >> 13) as u16 + u16::from(round));
+    }
+    let half = ((e as u32) << 10) | (mant >> 13);
+    let rest = mant & 0x1FFF;
+    let round = rest > 0x1000 || (rest == 0x1000 && half & 1 == 1);
+    sign | (half + u32::from(round)) as u16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vertex_layout() {
+        assert_eq!(PackVertex::SIZE, 52);
+        let mut end = 0;
+        for (_, format, offset) in PackVertex::ATTRIBUTES {
+            assert_eq!(offset, end, "attributes are packed");
+            end = offset + format.size();
+        }
+        assert_eq!(end, PackVertex::SIZE);
+        assert!(
+            PackVertex::attribute(5).is_none(),
+            "vaUV1 (overlay) isn't provided"
+        );
+        assert_eq!(PackVertex::attribute(6).unwrap().offset, 28);
+    }
+
+    #[test]
+    fn half_floats() {
+        assert_eq!(f16_bits(0.0), 0);
+        assert_eq!(f16_bits(1.0), 0x3C00);
+        assert_eq!(f16_bits(-1.0), 0xBC00);
+        assert_eq!(f16_bits(240.0), 0x5B80);
+        assert_eq!(f16_bits(-32.0), 0xD000);
+        assert_eq!(f16_bits(65504.0), 0x7BFF);
+        assert_eq!(f16_bits(1e6), 0x7C00);
+        assert_eq!(f16_bits(1.0 + 1.0 / 2048.0), 0x3C00, "ties to even");
+        assert_eq!(f16_bits(1.0 + 3.0 / 2048.0), 0x3C02);
+        assert_eq!(f16_bits(6.0e-8), 0x0001, "subnormal");
+    }
+
+    #[test]
+    fn tangents_follow_u() {
+        // A +y face, u along +x, v along +z.
+        let p = [Vec3::ZERO, Vec3::Z, Vec3::new(1.0, 0.0, 1.0), Vec3::X];
+        let uv = [Vec2::ZERO, Vec2::Y, Vec2::ONE, Vec2::X];
+        let t = tangent(&p, &uv, Vec3::Y);
+        assert!((t.truncate() - Vec3::X).length() < 1e-5);
+        // Bitangent (along +v = +z) = w · n × t = w · (y × x) = −w z → w = −1.
+        assert_eq!(t.w, -1.0);
+        // Mirrored u flips the tangent.
+        let uv2 = [Vec2::X, Vec2::ONE, Vec2::Y, Vec2::ZERO];
+        let t2 = tangent(&p, &uv2, Vec3::Y);
+        assert!((t2.truncate() + Vec3::X).length() < 1e-5);
+    }
+}

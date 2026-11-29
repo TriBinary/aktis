@@ -13,7 +13,7 @@ mod light;
 mod tint;
 
 use aktis_assets::{AlphaKind, Direction};
-use aktis_world::{AIR, BlockGrid, Section};
+use aktis_world::{AIR, BlockGrid, BlockId, Section};
 use glam::{IVec3, Vec3};
 use rayon::prelude::*;
 
@@ -112,11 +112,49 @@ pub fn quad_indices(quads: u32) -> Vec<u32> {
         .collect()
 }
 
+/// What a quad belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuadKind {
+    /// A block model face.
+    Block,
+    /// A water or lava face (the fluid of `state`, which may be waterlogged).
+    Fluid,
+    /// A painting, item frame, framed item or display entity.
+    Entity,
+}
+
+/// Where a quad came from, one per quad (M5: the shader-pack engine needs the block for
+/// `mc_Entity`, the lightmap and `at_midBlock`; the preview and the path tracer ignore it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuadOrigin {
+    /// Block position relative to the section's corner (`key × 16`); 0..16 for blocks, a
+    /// little outside for entity quads that spill over a section edge.
+    pub local: [i8; 3],
+    /// Block, fluid or entity.
+    pub kind: QuadKind,
+    /// The block's state ([`AIR`] for entities).
+    pub state: BlockId,
+}
+
+impl QuadOrigin {
+    /// World block position, given the section key.
+    pub fn block_pos(&self, key: IVec3) -> IVec3 {
+        key * 16
+            + IVec3::new(
+                self.local[0].into(),
+                self.local[1].into(),
+                self.local[2].into(),
+            )
+    }
+}
+
 /// Vertices of one pass (four per quad).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeshData {
     /// Four vertices per quad, counter-clockwise front faces.
     pub vertices: Vec<Vertex>,
+    /// One [`QuadOrigin`] per quad (`origins[k]` is quad `vertices[4k..4k + 4]`).
+    pub origins: Vec<QuadOrigin>,
 }
 
 impl MeshData {
@@ -130,8 +168,15 @@ impl MeshData {
         self.vertices.len() / 4
     }
 
-    fn push_quad(&mut self, corners: [Vertex; 4]) {
+    fn push_quad(&mut self, corners: [Vertex; 4], origin: QuadOrigin) {
         self.vertices.extend_from_slice(&corners);
+        self.origins.push(origin);
+    }
+
+    /// Appends another pass's quads.
+    pub(crate) fn append(&mut self, other: MeshData) {
+        self.vertices.extend(other.vertices);
+        self.origins.extend(other.origins);
     }
 }
 
@@ -247,7 +292,8 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
                 }
                 let local = (pos - base).as_vec3();
                 if let Some(f) = entry.fluid {
-                    culled += mesh_fluid(grid, assets, pos, local, f, &mut mesh);
+                    let o = origin(pos - base, QuadKind::Fluid, id);
+                    culled += mesh_fluid(grid, assets, pos, local, f, o, &mut mesh);
                 }
                 for part in &entry.parts {
                     for q in &part.pick(pos.to_array()).quads {
@@ -269,7 +315,10 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
                             AlphaKind::Cutout => &mut mesh.cutout,
                             AlphaKind::Translucent => &mut mesh.translucent,
                         };
-                        target.push_quad(quad_vertices(q, local, layer, entry.tint, entry.light));
+                        target.push_quad(
+                            quad_vertices(q, local, layer, entry.tint, entry.light),
+                            origin(pos - base, QuadKind::Block, id),
+                        );
                     }
                 }
             }
@@ -290,6 +339,7 @@ fn mesh_fluid(
     pos: IVec3,
     local: Vec3,
     f: fluid::Fluid,
+    origin: QuadOrigin,
     mesh: &mut SectionMesh,
 ) -> usize {
     let same = |p: IVec3| {
@@ -334,7 +384,10 @@ fn mesh_fluid(
             culled += 1;
             continue;
         }
-        target.push_quad(fluid::face_vertices(f.kind, d, corners, local, layer));
+        target.push_quad(
+            fluid::face_vertices(f.kind, d, corners, local, layer),
+            origin,
+        );
     }
     culled
 }
@@ -366,6 +419,16 @@ fn quad_vertices(
             q.light_emission.max(light),
         )
     })
+}
+
+/// A quad origin for a block at `local` (section-relative, 0..16 or a little outside).
+pub(crate) fn origin(local: IVec3, kind: QuadKind, state: BlockId) -> QuadOrigin {
+    let c = |v: i32| v.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8;
+    QuadOrigin {
+        local: [c(local.x), c(local.y), c(local.z)],
+        kind,
+        state,
+    }
 }
 
 fn opposite(d: Direction) -> Direction {

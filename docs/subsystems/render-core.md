@@ -78,6 +78,13 @@ max_texture_size)` also loads what the entities need (see "Entities" below).
   data: `quad_indices(n)` gives the shared pattern `4k + [0,1,2, 0,2,3]`). A vertex's world
   position is `key × 16 − origin + local_position()`, relative to `origin` (the selection's
   min corner) to keep `f32` precise far from 0,0.
+- **Quad origins (M5, ADR 0015):** `MeshData::origins` has one `QuadOrigin { local, kind,
+  state }` per quad: the block position relative to the section corner (`i8`s;
+  `block_pos(key)` gives the world position), `QuadKind::{Block, Fluid, Entity}` and the
+  block state (`AIR` for entities). Fluid faces carry the state that holds the fluid
+  (waterlogged blocks included); an entity quad takes the block holding its centre, moved
+  1/1000 against its normal so boundary faces count towards their own block. 6 bytes per
+  quad; only the shader-pack engine reads them.
 - **`Vertex` (16 bytes, `Pod`), ADR 0006:**
 
   | Bytes | Field | wgpu format | Meaning |

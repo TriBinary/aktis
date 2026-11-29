@@ -21,6 +21,8 @@ wgpu.workspace = true
 naga = { workspace = true, features = ["spv-in"] }
 shaderc.workspace = true
 zip.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
@@ -30,3 +32,4 @@ log.workspace = true
 naga = { workspace = true, features = ["spv-in", "msl-out", "hlsl-out"] }
 wgpu = { workspace = true, features = ["naga-ir"] }
 pollster.workspace = true
+image.workspace = true

@@ -1153,3 +1153,87 @@ fn display_light_billboards_sections_and_item_displays() {
     ));
     assert!(close(hi - lo, Vec3::new(1.0, 1.0, 1.0 / 16.0)));
 }
+
+#[test]
+fn every_quad_records_its_origin() {
+    let pack = Pack::new("origins");
+    let slab = b("slab").with("type", "bottom").with("waterlogged", "true");
+    let stone_pos = IVec3::new(-3, 17, 5);
+    let (m, _, grid) = mesh(
+        &pack,
+        &[(stone_pos, b("stone")), (IVec3::new(2, 0, 2), slab.clone())],
+    );
+    let stone_id = grid.states().id(&b("stone")).unwrap();
+    let slab_id = grid.get(IVec3::new(2, 0, 2));
+    let mut kinds = Vec::new();
+    for s in &m.sections {
+        for data in [&s.opaque, &s.cutout, &s.translucent] {
+            assert_eq!(data.origins.len(), data.quad_count());
+            for (o, quad) in data.origins.iter().zip(data.vertices.chunks(4)) {
+                let pos = o.block_pos(s.key);
+                // Every vertex lies within (or on the border of) its block.
+                for v in quad {
+                    let p = s.key * 16 + IVec3::ZERO;
+                    let world = p.as_vec3() + v.local_position();
+                    let rel = world - pos.as_vec3();
+                    assert!(
+                        rel.min_element() >= -1e-3 && rel.max_element() <= 1.0 + 1e-3,
+                        "{rel}"
+                    );
+                }
+                kinds.push((pos, o.kind, o.state));
+            }
+        }
+    }
+    let count = |k: QuadKind, p: IVec3, id: BlockId| {
+        kinds
+            .iter()
+            .filter(|(pos, kind, s)| *kind == k && *pos == p && *s == id)
+            .count()
+    };
+    assert_eq!(count(QuadKind::Block, stone_pos, stone_id), 6);
+    assert_eq!(count(QuadKind::Block, IVec3::new(2, 0, 2), slab_id), 6);
+    assert_eq!(
+        count(QuadKind::Fluid, IVec3::new(2, 0, 2), slab_id),
+        6,
+        "waterlogged water box"
+    );
+    assert_eq!(kinds.len(), 18);
+}
+
+#[test]
+fn entity_quads_record_the_block_they_are_in() {
+    let pack = entity_pack("entity-origin");
+    let pos = DVec3::new(5.0 + 1.0 / 32.0, 3.5, 2.0);
+    let painting = entity(
+        pos,
+        EntityKind::Painting(Painting {
+            variant: Some("minecraft:wide".into()),
+            facing: Direction::East,
+            block_pos: IVec3::new(5, 3, 1),
+        }),
+    );
+    let (m, stats, _) = mesh_entities_in(&pack, &[], &[painting]);
+    let origins: Vec<(IVec3, QuadOrigin)> = m
+        .sections
+        .iter()
+        .flat_map(|s| {
+            [&s.opaque, &s.cutout, &s.translucent]
+                .into_iter()
+                .flat_map(move |d| d.origins.iter().map(move |o| (o.block_pos(s.key), *o)))
+        })
+        .collect();
+    assert_eq!(origins.len(), stats.quads);
+    assert!(
+        origins
+            .iter()
+            .all(|(_, o)| o.kind == QuadKind::Entity && o.state == AIR)
+    );
+    // The painting spans blocks z 1..3 at x 5, y 3.
+    assert!(
+        origins
+            .iter()
+            .all(|(p, _)| p.x == 5 && p.y == 3 && (1..=2).contains(&p.z)),
+        "{origins:?}"
+    );
+}

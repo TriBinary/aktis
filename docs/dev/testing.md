@@ -83,6 +83,17 @@ which writes a small handmade pack as a folder and as zips (at the top, one fold
 with an unsafe `..` entry) and checks dimensions, includes, options, properties and
 program enables.
 
+Shader-pack geometry: unit tests (atlas grid placement, `block.properties` matching and
+preprocessing, `PackVertex` layout, half floats, tangents), mesh tests that every quad
+records its origin (blocks, a waterlogged fluid face, painting quads on block boundaries),
+and `aktis-sp/tests/pack_geometry.rs`: a handmade resource pack and grid with saved light,
+checking ids, lightmap (boundary faces vs. inner planes and water), atlas UVs and
+`mc_midTexCoord`, tint, `at_midBlock`, tangents, every atlas tile and mip against the array,
+and an atlas upload read back from the GPU (skipped without an adapter).
+`geometry_real.rs` (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`, optional
+`AKTIS_TEST_SHADERPACK` and `AKTIS_TEST_RADIUS`) prints atlas size, build time, memory and
+block-id coverage for a real save.
+
 Shader compiling: unit tests of the tokenizer, directive lifting and patcher
 (`compile::{lex, directives, patch}`) and `aktis-sp/tests/compile_rules.rs`: handmade
 programs (legacy gbuffers, samplers through functions and prototypes, shadow compares, core

@@ -90,3 +90,6 @@
 | **Program layout** | The resources and interface a program's stages share: uniform block members with offsets, texture/sampler bindings, vertex input and varying locations (`aktis_sp::compile::ProgramLayout`). |
 | **Directive comment** | A comment a pack uses to tell the engine something: `/* DRAWBUFFERS:01 */`, `/* RENDERTARGETS: 0,3 */`, `const int colortex0Format = RGBA16;` inside a comment. |
 | **Block light / sky light** | The game's two light levels per block, 0–15: from glowing blocks, and from the sky (the maximum, regardless of time of day). Saved per section as `BlockLight` / `SkyLight` (`aktis_world::Light`); shader packs get them as the lightmap coordinates. |
+| **Atlas** | One 2D texture holding every block texture as a tile; shader packs sample it (`gtexture`) and use `atlasSize` and `mc_midTexCoord` (`aktis_sp::atlas`, ADR 0015). |
+| **`mc_Entity`** | The vertex input carrying a block's id from the pack's `block.properties` (−1 if unlisted) and its render type (−1 block, 1 fluid). |
+| **Quad origin** | The block a meshed quad came from (position, kind, state), recorded by the mesher for the shader-pack engine (`aktis_render::mesh::QuadOrigin`). |

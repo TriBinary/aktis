@@ -355,17 +355,25 @@ impl Sink<'_> {
             AlphaKind::Translucent => &mut section.translucent,
         };
         let layer = u16::try_from(layer).unwrap_or(u16::MAX);
-        target.push_quad(std::array::from_fn(|i| {
-            Vertex::new(
-                p[i] - offset,
-                uv[i],
-                layer,
-                tint,
-                direction,
-                shaded,
-                emission,
-            )
-        }));
+        // A hair back against the normal, so a face on a block boundary counts towards
+        // the block it closes off (the top of a painting belongs to its own block).
+        let inside = centre - n.normalize() * 1e-3;
+        let block = (inside + self.origin.as_vec3()).floor().as_ivec3();
+        let origin = super::origin(block - key * 16, super::QuadKind::Entity, aktis_world::AIR);
+        target.push_quad(
+            std::array::from_fn(|i| {
+                Vertex::new(
+                    p[i] - offset,
+                    uv[i],
+                    layer,
+                    tint,
+                    direction,
+                    shaded,
+                    emission,
+                )
+            }),
+            origin,
+        );
         self.quads += 1;
     }
 
@@ -538,9 +546,9 @@ impl Sink<'_> {
                 mesh.sections.len() - 1
             });
             let s = &mut mesh.sections[i];
-            s.opaque.vertices.extend(add.opaque.vertices);
-            s.cutout.vertices.extend(add.cutout.vertices);
-            s.translucent.vertices.extend(add.translucent.vertices);
+            s.opaque.append(add.opaque);
+            s.cutout.append(add.cutout);
+            s.translucent.append(add.translucent);
         }
         mesh.sections.sort_by_key(|s| (s.key.y, s.key.z, s.key.x));
         mesh.stats.quads += self.quads;

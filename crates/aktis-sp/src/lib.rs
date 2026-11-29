@@ -11,11 +11,18 @@
 //!
 //! Compiling (M5 task 3): [`ProgramCompiler::compile`] turns a program into validated naga
 //! modules plus the [`compile::ProgramLayout`] its stages share (see [`compile`]).
+//!
+//! Geometry (M5 task 5): [`atlas::Atlas`] lays the block textures out as a 2D atlas,
+//! [`block_ids::BlockIdMap`] reads `block.properties`, and [`geometry::build`] turns the
+//! meshed world into [`geometry::PackVertex`] buffers.
 
 use std::path::PathBuf;
 
+pub mod atlas;
+pub mod block_ids;
 pub mod compile;
 mod cpp;
+pub mod geometry;
 pub mod macros;
 pub mod options;
 pub mod pack;

@@ -21,3 +21,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0012](0012-emissive-light-sampling.md) | Glowing quads are sampled as lights from one power-weighted list, with MIS | Accepted |
 | [0013](0013-water-and-media.md) | Water is a refracting surface around an absorbing medium; shadow rays cross it unbent (addendum: height fog) | Accepted |
 | [0014](0014-shader-pack-patching.md) | Pack GLSL is patched by tokens after glslang's preprocessor, into GL-convention core GLSL | Accepted |
+| [0015](0015-shader-pack-geometry.md) | Shader packs get a 2D atlas and their own vertex buffers, built from the shared mesh | Accepted |
