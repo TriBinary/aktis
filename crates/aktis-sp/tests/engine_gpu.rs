@@ -93,3 +93,48 @@ fn engine_renders_and_warms_up() {
     assert_eq!(out.size, (6, 6));
     assert_ne!(out.generation, generation);
 }
+
+#[test]
+fn too_many_samplers_skip_the_program_instead_of_panicking() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let limit = gpu.device.limits().max_samplers_per_shader_stage as usize;
+    // Buffers and depth textures a final pass may read: 19 names, above Metal's 16.
+    let names: Vec<String> = (0..16)
+        .map(|i| format!("colortex{i}"))
+        .chain((0..3).map(|i| format!("depthtex{i}")))
+        .collect();
+    if names.len() <= limit {
+        eprintln!("this GPU allows {limit} samplers per stage; nothing to test");
+        return;
+    }
+    let decls: String = names
+        .iter()
+        .map(|n| format!("uniform sampler2D {n};\n"))
+        .collect();
+    let sum: String = names
+        .iter()
+        .map(|n| format!(" + texture2D({n}, texcoord)"))
+        .collect();
+    let fsh = format!(
+        "#version 120\n{decls}varying vec2 texcoord;\nvoid main() {{ gl_FragColor = vec4(0.0){sum}; }}\n"
+    );
+    let files: BTreeMap<String, Vec<u8>> = [
+        ("final.vsh".to_owned(), PACK[0].1.as_bytes().to_vec()),
+        ("final.fsh".to_owned(), fsh.into_bytes()),
+    ]
+    .into();
+    let pack = ShaderPack::from_files("samplers".into(), files, &Environment::default());
+    let renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    assert!(renderer.program_names().is_empty());
+    assert!(
+        renderer
+            .errors()
+            .iter()
+            .any(|e| e.contains("samplers per stage")),
+        "{:?}",
+        renderer.errors()
+    );
+}
