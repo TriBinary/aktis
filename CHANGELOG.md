@@ -231,6 +231,8 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- Roadmap: M6 (shader-pack compatibility) planned and started; the shader-pack
+  compatibility table records Complementary r5.10's census in detail.
 - README and docs: M5 status (BSL renders), shader-pack performance and compatibility table.
 - Shader packs sample the block atlas raw (gamma-encoded), like the game's textures, instead
   of as sRGB (packs linearize it themselves).

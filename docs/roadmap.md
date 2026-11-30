@@ -11,7 +11,7 @@ finishes.
 | M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Done |
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Done |
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Done |
-| M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Planned |
+| M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | In progress |
 | M7 | Animation | Keyframe timeline, frame sequences, video via ffmpeg (to be designed later) | Planned |
 | M8 | Big worlds | Chunk streaming, lower detail for far terrain, memory limits | Planned |
 
@@ -553,3 +553,59 @@ bindings" task is folded into the patcher, so the list is one shorter).
       statuses, shader-packs status and design labels, glossary (warm-up), smoke-test row
       16. Smoke test on macOS (rows 1–24 of `testing.md`, shader-pack row 24 included):
       passed (maintainer, 2026-11-29, Apple M5 Max, Metal). Not run on Windows.
+
+## M6: Shader-pack compatibility (in progress)
+
+Goal: Complementary renders; BSL renders with shadows. Tested with BSL v10.1.8 and
+Complementary Reimagined r5.10, both placed by the maintainer in the 26.3 Prism instance's
+`shaderpacks/` (never committed; CI sees only handmade test packs).
+
+Decisions (maintainer, 2026-11-30, all defaults): "Complementary renders" = a recognizable
+image of the Test and Test2 saves by day and night at its default options, with shadows and
+its clouds, no validation errors, and no programs skipped except Distant Horizons and those
+off by default. Shadow compares stay manual, with the 2×2 hardware filter emulated by four
+texel reads when `shadowHardwareFiltering` is on (ADR 0017). Unused textures leave the
+layout and samplers are shared by filter state (addendum to ADR 0014). The shadow map gets
+the whole loaded selection (no culling), entities drawn with the `shadow` program; the light
+is Aktis's sun (`sunPathRotation` ignored), the moon at night. Custom textures: PNG paths
+only (raw/`.dat` and resource locations logged as unsupported). No pack options UI (pack
+defaults). Judged by eye (no in-game reference). Windows as in M5: HLSL through the census
+and handmade packs in CI, smoke test open. Smooth lighting and AO out of scope. No shadow
+speed target: timings recorded, shadow map at the pack's default resolution.
+
+- [x] 0. **M5 leftovers + M6 start** (docs): M6 in progress with this checklist;
+      compatibility table with the r5.10 census details (24 textures declared by every
+      program, `deferred1`'s naga error, custom textures, per-buffer blends); per-buffer
+      blends listed as unsupported. *Verify:* docs read correctly. *Done:* M5 audit:
+      every item ticked, docs match the code except per-buffer blends being silently
+      ignored (now listed); Windows smoke tests for M3 row 18, M4 and M5 row 24 still open.
+      fmt, clippy and tests clean.
+- [ ] 1. **Sampler budget** (sp): textures a program never uses dropped from its layout;
+      samplers shared by filter state (ADR 0014 addendum). *Verify:* fixture test (24
+      declared, 3 used → 3 bound); BSL's `pack_real` image identical before and after; the
+      census prints textures and samplers per program; every Complementary program fits 16
+      samplers and its pipeline builds.
+- [ ] 2. **Complementary compile fixes** (sp): `deferred1` (naga "Special type is not
+      registered", probably a `modf`/`frexp` result) through a patch rule; Iris core
+      uniforms used without a declaration (`projectionMatrix`, `modelViewMatrix`, …)
+      declared by the patcher; Distant Horizons programs stay skipped. *Verify:* a rule test
+      per fix; the census compiles every enabled non-DH program.
+- [ ] 3. **Shadow pass** (sp): `shadowtex0/1`, `shadowcolor0/1` (formats, clears,
+      `shadowMapResolution`); `shadow_solid`/`_cutout`/`_water` (→ `shadow`); solid and
+      cutout → copy to `shadowtex1`, water → `shadowtex0`; `shadowModelView` from Aktis's
+      sun with Iris's interval snapping, the moon at night. *Verify:* handmade-pack GPU test
+      with pixel checks (a block's shadow where the maths puts it; translucent blocks in
+      `shadowtex0`, not `shadowtex1`; `shadowcolor` written).
+- [ ] 4. **Shadow sampling** (sp): compare and filtering (`shadowHardwareFiltering`,
+      `shadowtexNNearest`, `shadowcolorNNearest`); ADR 0017; closes the shadow-comparison
+      open question. *Verify:* unit and GPU tests (lit 1, shadowed 0, edge ≈ 0.5 filtered).
+- [ ] 5. **BSL with shadows** (sp): bring-up. *Verify:* `pack_real` PNGs at noon, sunset
+      and night checked by eye (trees cast shadows, no acne), no validation errors; shadow
+      pass timings.
+- [ ] 6. **Custom textures and per-buffer blend** (sp): `texture.<stage>.<buffer>` PNGs,
+      `blend.<program>.<buffer>`. *Verify:* handmade-pack GPU test with pixel checks.
+- [ ] 7. **Complementary bring-up** (sp): fix until it renders; re-planned from the first
+      render. *Verify:* `pack_real` PNGs by day and night, no validation errors, only DH and
+      off-by-default programs skipped.
+- [ ] 8. **Close M6**: compatibility table, timings for both packs, docs pass, smoke-test
+      row (shadows, Complementary in the app). *Verify:* smoke test on macOS.

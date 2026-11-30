@@ -7,14 +7,14 @@ re-creating their pipeline outside Minecraft.
 
 ## Status
 
-**Working** (M5 MVP, plan and results in `docs/roadmap.md`). BSL renders a recognizable
-image of a real world in the app: a pack is loaded ("Loading"), its programs compiled to
-naga ("Compiling"), the world turned into pack geometry ("Geometry"), every uniform filled
-("Uniforms"), the pipeline run in Iris's order ("Pipeline runner", "Sky"), and the engine
-drives it from the app ("Engine"). Not yet (M6): the shadow pass, custom textures,
-`shadowcomp`, clouds/weather/hand/particles/entities programs, pack options, and packs
-that need more than 16 samplers per stage (Complementary). See "Compatibility table" and
-"Performance".
+**Working** (M5 MVP; M6 compatibility in progress; plans and results in `docs/roadmap.md`).
+BSL renders a recognizable image of a real world in the app: a pack is loaded ("Loading"),
+its programs compiled to naga ("Compiling"), the world turned into pack geometry
+("Geometry"), every uniform filled ("Uniforms"), the pipeline run in Iris's order ("Pipeline
+runner", "Sky"), and the engine drives it from the app ("Engine"). Not yet (M6): the shadow
+pass, custom textures, `shadowcomp`, clouds/weather/hand/particles/entities programs, pack
+options, and packs that need more than 16 samplers per stage (Complementary). See
+"Compatibility table" and "Performance".
 
 ## Loading (M5 task 2, working)
 
@@ -221,7 +221,7 @@ render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's co
 | Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
 | Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` or 256² repeatable noise; `depthtex*`; `shadowtex*`/`shadow`: 1×1 depth 1 (nothing shadowed); `shadowcolor*`: white; unknown names: black (logged). Filtering: atlas nearest + linear mips, repeat; buffers linear (nearest if unfilterable), clamped; depth nearest; noise linear repeat |
 | Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, 0 passes), written with `write_block`; missing names logged once |
-| Not supported yet | The sunset fan, compute passes, images, custom textures other than `texture.noise`, mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, shadow pass (M6) |
+| Not supported yet | The sunset fan, compute passes, images, custom textures other than `texture.noise`, per-buffer blends (`blend.<program>.<buffer>`, ignored), mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, shadow pass (M6) |
 
 Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
 deferred (depth mask) → water blend → two composite flips of colortex0 → final, the image
@@ -364,7 +364,7 @@ See "Compiling" below (ADR 0004, ADR 0014).
 | Pack | Version | Status | Notes |
 |---|---|---|---|
 | BSL | v10.1.8 | **Renders** (M5 target) | Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. Runner: all 16 default-pipeline programs build and run, no errors; renders the Test and Test2 saves recognizably by day and night (trees, beach, snow, water with sky reflections, clouds, stars, block light); see "Performance". Missing: shadows, clouds drawn as geometry, entities beyond paintings/frames/displays |
-| Complementary Reimagined | r5.10 | Loads; partly compiles; doesn't render | Loader: overworld through `*` → `world0`, 411 options, 31 custom uniforms, Colorwheel programs ignored. Compiler: 28 of 33 programs; open: Iris core uniforms used without a declaration (`projectionMatrix`), Distant Horizons, voxelisation (`voxel_sampler`), one naga validation error in `deferred1`. Runner: every program needs 24 textures with samplers, above Metal's 16 per stage, so all are skipped with that error (no image; before M5 task 11 this crashed wgpu). Not an M5 target (M6) |
+| Complementary Reimagined | r5.10 | Loads; partly compiles; doesn't render (M6 target) | Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults; passes deferred1, composite, composite1, composite4–7), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; needs custom textures (`texture.deferred.colortex3`, `texture.gbuffers.gaux4` = `lib/textures/cloud-water.png`), per-buffer blends (`blend.gbuffers_water.colortex4 = off`, …), `alphaTest.*` on most programs, colour buffers up to colortex13. Compiler (census, 2026-11-30): 28 of 33 programs; open: `deferred1` (clouds) fails naga validation in `GetRoundedCloudCoord` ("Special type is not registered"), `gbuffers_line` uses the Iris core uniform `projectionMatrix` without declaring it, `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`), the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Every program, `shadow` and `final` included, declares the same 24 textures with samplers (most unused), above Metal's 16 samplers per stage, so the runner skips all of them (no image; before M5 task 11 this crashed wgpu). Uniforms: every uniform of every enabled program gets a value; `gbuffers_terrain` 89 uniforms (1824-byte block), 9 varyings |
 
 ## Spike results (M5 task 1, 2026-11-28)
 
