@@ -128,6 +128,22 @@ the open floor (lit), the stone's shadow (both maps, stone colour), the water's 
 `shadowtex0`, blended water colour) and holes in the glass's (cutout alpha test).
 `AKTIS_TEST_PNG_DIR` saves `shadow_handmade.png`.
 
+Shadow sampling (M6 task 4): `runner::shadow`'s filtering unit test
+(`shadowHardwareFiltering`, the per-map setting winning, `…Nearest` options). The
+`compile_rules` shadow test checks:
+
+- the compare helper and its `constant_id = 0` filter constant are emitted;
+- `CompiledStage::has_shadow_filter` is true on the fragment stage only;
+- MSL and HLSL are written with the constant off and on, after `process_overrides`.
+
+`shadow_gpu.rs` renders the same scene with a `shadow2D` terrain program twice: without and
+with `const bool shadowHardwareFiltering = true;`. Both: lit floor 1, stone shadow 0.
+Without the filter: every terrain pixel is 0 or 1, one step across the shadow's edge. With
+it: soft edges (at least 10 pixels in between), and a rising ramp across the edge with
+values on both sides of 0.5. `AKTIS_TEST_PNG_DIR` saves `shadow_compare.png` and
+`shadow_compare_filtered.png`. The census resolves the filter override (on) before it
+writes MSL and HLSL.
+
 Sky: unit tests of `sky` (star brightness against the game's curve, disc/star/sun/moon
 layout, fitting a close far plane) and `aktis-sp/tests/sky_gpu.rs`: a handmade sky pack,
 day and night; checks the disc colour under renderStage SKY, the clear below the horizon,

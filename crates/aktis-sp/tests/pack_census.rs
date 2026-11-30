@@ -43,6 +43,20 @@ fn backends(
         Stage::Compute => naga::ShaderStage::Compute,
         _ => naga::ShaderStage::Vertex,
     };
+    // Overrides (the shadow-compare filter, ADR 0017) get their values first, as wgpu does
+    // when it makes the pipeline; the filter on, the larger case.
+    let mut constants = naga::back::PipelineConstants::default();
+    if module
+        .overrides
+        .iter()
+        .any(|(_, o)| o.id == Some(aktis_sp::compile::SHADOW_FILTER_CONSTANT))
+    {
+        constants.insert(aktis_sp::compile::SHADOW_FILTER_CONSTANT.to_string(), 1.0);
+    }
+    let (module, info) =
+        naga::back::pipeline_constants::process_overrides(module, info, None, &constants)
+            .map_err(|e| format!("overrides: {e}"))?;
+    let (module, info) = (module.as_ref(), info.as_ref());
     let ep = Some((stage, "main".to_string()));
     let msl = naga::back::msl::PipelineOptions {
         entry_point: ep.clone(),

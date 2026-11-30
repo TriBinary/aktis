@@ -79,6 +79,7 @@
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |
 | **colortex / depthtex / shadowtex** | Named render targets that shader-pack programs read and write. |
 | **Shadow pass / shadow map** | The first step of a shader-pack frame: the world drawn from the light's view by the `shadow` programs into `shadowtex0/1` (depth) and `shadowcolor*`, which later programs sample to decide what's in shadow. |
+| **Hardware shadow filtering (PCF)** | GL's depth-compare mode with a linear filter (`shadowHardwareFiltering`): four shadow-map texels are compared and the results blended, so shadow edges are soft. Aktis does the same four compares in the shader (ADR 0017). |
 | **SPIR-V** | Intermediate shader format; GLSL is compiled to it, then translated to MSL/HLSL/WGSL. |
 | **ADR** | Architecture Decision Record, in `docs/decisions/`. |
 | **Shader-pack census** | `aktis-sp/tests/pack_census.rs`: runs every stage of a real shader pack through glslang, naga and the backends and reports how far each gets (M5). |

@@ -343,8 +343,16 @@ const TEXTURE_FUNCTIONS: &[&str] = &[
     "textureQueryLevels",
 ];
 
+/// The helper every shadow compare calls ([`HELPERS`]).
+const SHADOW_COMPARE: &str = "aktis_shadow_cmp";
+
+/// The specialization constant (`constant_id`) that turns on the 2×2 filter in shadow
+/// compares: 1 when the pack sets `shadowHardwareFiltering` (ADR 0017). It is a naga
+/// override with this id; the runner sets it when it makes the pipeline.
+pub const SHADOW_FILTER_CONSTANT: u16 = 0;
+
 /// Helper functions, added to a stage that calls them: (name, source). Shadow comparisons
-/// are done by hand (naga rejects depth compares on `texture2D`; ADR 0014;
+/// are done by hand (naga rejects depth compares on `texture2D`; ADR 0014 and 0017;
 /// `aktis_shadow2D` keeps the legacy `vec4` result); `modf` and `frexp` are rebuilt from
 /// simpler functions (see [`FUNCTION_RENAMES`]).
 const HELPERS: &[(&str, &str)] = &[
@@ -366,21 +374,39 @@ const HELPERS: &[(&str, &str)] = &[
          vec3 aktis_frexp(vec3 x, out ivec3 e) { int a, b, c; vec3 m = vec3(aktis_frexp(x.x, a), aktis_frexp(x.y, b), aktis_frexp(x.z, c)); e = ivec3(a, b, c); return m; } \
          vec4 aktis_frexp(vec4 x, out ivec4 e) { int a, b, c, d; vec4 m = vec4(aktis_frexp(x.x, a), aktis_frexp(x.y, b), aktis_frexp(x.z, c), aktis_frexp(x.w, d)); e = ivec4(a, b, c, d); return m; }",
     ),
+    // Every shadow compare goes through `aktis_shadow_cmp` (ADR 0017): one texel, or GL's
+    // 2×2 linear filter of four compares when the pack turns hardware filtering on (the
+    // `aktis_shadow_filter` specialization constant, set when the pipeline is made).
+    (
+        "aktis_shadow_cmp",
+        "layout(constant_id = 0) const bool aktis_shadow_filter = false; \
+         float aktis_shadow_cmp(texture2D t, sampler s, vec3 c) { \
+             ivec2 size = textureSize(sampler2D(t, s), 0); ivec2 hi = size - 1; \
+             if (aktis_shadow_filter) { \
+                 vec2 p = c.xy * vec2(size) - 0.5; vec2 f = fract(p); ivec2 i = ivec2(floor(p)); \
+                 float a = float(c.z <= texelFetch(sampler2D(t, s), clamp(i, ivec2(0), hi), 0).r); \
+                 float b = float(c.z <= texelFetch(sampler2D(t, s), clamp(i + ivec2(1, 0), ivec2(0), hi), 0).r); \
+                 float d = float(c.z <= texelFetch(sampler2D(t, s), clamp(i + ivec2(0, 1), ivec2(0), hi), 0).r); \
+                 float e = float(c.z <= texelFetch(sampler2D(t, s), clamp(i + ivec2(1, 1), ivec2(0), hi), 0).r); \
+                 return mix(mix(a, b, f.x), mix(d, e, f.x), f.y); } \
+             ivec2 i = clamp(ivec2(floor(c.xy * vec2(size))), ivec2(0), hi); \
+             return float(c.z <= texelFetch(sampler2D(t, s), i, 0).r); }",
+    ),
     (
         "aktis_shadow2D",
-        "vec4 aktis_shadow2D(texture2D t, sampler s, vec3 c) { return vec4(float(c.z <= texture(sampler2D(t, s), c.xy).r)); }",
+        "vec4 aktis_shadow2D(texture2D t, sampler s, vec3 c) { return vec4(aktis_shadow_cmp(t, s, c)); }",
     ),
     (
         "aktis_shadow2DLod",
-        "vec4 aktis_shadow2DLod(texture2D t, sampler s, vec3 c, float l) { return vec4(float(c.z <= textureLod(sampler2D(t, s), c.xy, l).r)); }",
+        "vec4 aktis_shadow2DLod(texture2D t, sampler s, vec3 c, float l) { return vec4(aktis_shadow_cmp(t, s, c)); }",
     ),
     (
         "aktis_shadow_texture",
-        "float aktis_shadow_texture(texture2D t, sampler s, vec3 c) { return float(c.z <= texture(sampler2D(t, s), c.xy).r); }",
+        "float aktis_shadow_texture(texture2D t, sampler s, vec3 c) { return aktis_shadow_cmp(t, s, c); }",
     ),
     (
         "aktis_shadow_textureLod",
-        "float aktis_shadow_textureLod(texture2D t, sampler s, vec3 c, float l) { return float(c.z <= textureLod(sampler2D(t, s), c.xy, l).r); }",
+        "float aktis_shadow_textureLod(texture2D t, sampler s, vec3 c, float l) { return aktis_shadow_cmp(t, s, c); }",
     ),
 ];
 
@@ -1629,6 +1655,9 @@ fn rewrite_tokens(
                     }
                     if let Some((h, _)) = HELPERS.iter().find(|(h, _)| *h == emitted) {
                         helpers.insert(h);
+                        if h.starts_with("aktis_shadow") {
+                            helpers.insert(SHADOW_COMPARE);
+                        }
                     }
                     out.push_str(&emitted);
                     last_ident = Some(emitted);

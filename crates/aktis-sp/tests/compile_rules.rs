@@ -198,6 +198,39 @@ void main() {
     assert!(fs.contains("texture(sampler2D(tex_t, tex_s), uv)"));
     assert!(fs.contains("aktis_shadow2D(s_t, s_s, pos)"));
     assert!(fs.contains("vec4 aktis_shadow2D(texture2D t, sampler s, vec3 c)"));
+    // Every compare goes through the filtered compare, switched by a spec constant that
+    // naga keeps as an override (ADR 0017).
+    assert!(fs.contains("layout(constant_id = 0) const bool aktis_shadow_filter = false;"));
+    assert!(fs.contains("return vec4(aktis_shadow_cmp(t, s, c));"));
+    let stage = p.stage(Stage::Fragment).unwrap();
+    assert!(stage.has_shadow_filter());
+    assert!(!p.stage(Stage::Vertex).unwrap().has_shadow_filter());
+    // Both settings translate for Metal and DX12.
+    for on in [0.0, 1.0] {
+        let constants: naga::back::PipelineConstants =
+            [(aktis_sp::compile::SHADOW_FILTER_CONSTANT.to_string(), on)].into();
+        let (module, info) = naga::back::pipeline_constants::process_overrides(
+            &stage.module,
+            &stage.info,
+            None,
+            &constants,
+        )
+        .unwrap();
+        let ep = Some((naga::ShaderStage::Fragment, "main".to_string()));
+        let msl = naga::back::msl::PipelineOptions {
+            entry_point: ep.clone(),
+            ..Default::default()
+        };
+        naga::back::msl::write_string(&module, &info, &Default::default(), &msl).unwrap();
+        let mut hlsl = String::new();
+        naga::back::hlsl::Writer::new(
+            &mut hlsl,
+            &Default::default(),
+            &naga::back::hlsl::PipelineOptions { entry_point: ep },
+        )
+        .write(&module, &info, None)
+        .unwrap();
+    }
     assert!(
         fs.contains("return colortex0 * 2.0;"),
         "parameter hides the sampler"

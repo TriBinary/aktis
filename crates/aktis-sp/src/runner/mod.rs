@@ -32,7 +32,9 @@ use aktis_render::{GpuContext, RenderError};
 
 use self::shadow::{SHADOW_COLORS, ShadowSettings, ShadowTargets, shadow_color_index};
 use crate::atlas::Atlas;
-use crate::compile::{CompiledProgram, ProgramLayout, ProgramOptions, TextureSlot};
+use crate::compile::{
+    CompiledProgram, ProgramLayout, ProgramOptions, SHADOW_FILTER_CONSTANT, TextureSlot,
+};
 use crate::geometry::{PackMesh, PackVertex};
 use crate::pack::ShaderPack;
 use crate::programs::{ProgramSource, Stage};
@@ -83,7 +85,7 @@ enum SamplerKind {
     /// Nearest, clamped (depth, unfilterable buffers, sun/moon, stand-ins). Also fits
     /// unfilterable textures.
     NearestClamp,
-    /// Linear, clamped (filterable buffers, the lightmap).
+    /// Linear, clamped (filterable buffers and shadowcolors, the lightmap).
     LinearClamp,
     /// Linear, repeating (noise).
     LinearRepeat,
@@ -95,7 +97,7 @@ impl SamplerKind {
             Source::Atlas | Source::AtlasNormal | Source::AtlasSpecular => Self::Atlas,
             Source::Lightmap => Self::LinearClamp,
             Source::Noise => Self::LinearRepeat,
-            Source::Buffer(_) if filterable => Self::LinearClamp,
+            Source::Buffer(_) | Source::ShadowColor(_) if filterable => Self::LinearClamp,
             Source::Buffer(_)
             | Source::Depth(_)
             | Source::ShadowTex(_)
@@ -120,11 +122,14 @@ struct Slot {
 }
 
 /// wgpu formats of the targets programs write and sample: (format, filterable, has
-/// alpha) per colour buffer and per shadowcolor buffer.
+/// alpha) per colour buffer and per shadowcolor buffer (filterable is off for a
+/// `shadowcolorNNearest` buffer); and the shadow-compare filter.
 #[derive(Debug, Clone, Copy)]
 struct Formats {
     buffers: [(wgpu::TextureFormat, bool, bool); BUFFERS],
     shadow_colors: [(wgpu::TextureFormat, bool, bool); SHADOW_COLORS],
+    /// Shadow compares use the 2×2 filter ([`ShadowSettings::compare_filter`]).
+    compare_filter: bool,
 }
 
 /// What a built program binds ([`ShaderPackRenderer::program_bindings`]).
@@ -350,7 +355,12 @@ impl ShaderPackRenderer {
         };
         let formats = Formats {
             buffers: std::array::from_fn(|i| format_of(&settings[i])),
-            shadow_colors: std::array::from_fn(|i| format_of(&shadow_settings.colors[i])),
+            // `shadowcolorNNearest` samples without filtering.
+            shadow_colors: std::array::from_fn(|i| {
+                let (f, filterable, alpha) = format_of(&shadow_settings.colors[i]);
+                (f, filterable && !shadow_settings.color_nearest[i], alpha)
+            }),
+            compare_filter: shadow_settings.compare_filter,
         };
         let mut programs: Vec<(&'static str, Program)> = Vec::new();
         for (role, p) in compiled {
@@ -1179,6 +1189,24 @@ fn build_program(
             source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(s.module.clone())),
         })
     };
+    // The shadow-compare filter (ADR 0017), for stages that do shadow compares (wgpu
+    // rejects a constant the module doesn't have).
+    let filter_key = SHADOW_FILTER_CONSTANT.to_string();
+    let filter = [(
+        filter_key.as_str(),
+        f64::from(u8::from(formats.compare_filter)),
+    )];
+    let constants = |stage: Stage| -> &[(&str, f64)] {
+        if p.stage(stage).is_some_and(|s| s.has_shadow_filter()) {
+            &filter
+        } else {
+            &[]
+        }
+    };
+    let options = |stage: Stage| wgpu::PipelineCompilationOptions {
+        constants: constants(stage),
+        ..Default::default()
+    };
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let (vs, fs) = (module(Stage::Vertex), module(Stage::Fragment));
     let gbuffers = phase != Phase::FullScreen;
@@ -1188,7 +1216,7 @@ fn build_program(
         vertex: wgpu::VertexState {
             module: &vs,
             entry_point: Some("main"),
-            compilation_options: Default::default(),
+            compilation_options: options(Stage::Vertex),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: PackVertex::SIZE,
                 step_mode: wgpu::VertexStepMode::Vertex,
@@ -1221,7 +1249,7 @@ fn build_program(
         fragment: Some(wgpu::FragmentState {
             module: &fs,
             entry_point: Some("main"),
-            compilation_options: Default::default(),
+            compilation_options: options(Stage::Fragment),
             targets: &targets_state,
         }),
         multiview_mask: None,

@@ -12,7 +12,7 @@ mod directives;
 mod lex;
 mod patch;
 
-pub use patch::{ProgramLayout, TextureSlot, UniformSlot, VertexInput};
+pub use patch::{ProgramLayout, SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot, VertexInput};
 
 use shaderc::{
     CompileOptions, Compiler, EnvVersion, ResolvedInclude, ShaderKind, SpirvVersion, TargetEnv,
@@ -100,6 +100,17 @@ pub struct CompiledStage {
     pub info: naga::valid::ModuleInfo,
     /// The patched GLSL glslang compiled (for debugging and error reports).
     pub glsl: String,
+}
+
+impl CompiledStage {
+    /// Whether the stage does shadow compares, so takes the
+    /// [`SHADOW_FILTER_CONSTANT`] override (ADR 0017).
+    pub fn has_shadow_filter(&self) -> bool {
+        self.module
+            .overrides
+            .iter()
+            .any(|(_, o)| o.id == Some(SHADOW_FILTER_CONSTANT))
+    }
 }
 
 /// A compiled program.

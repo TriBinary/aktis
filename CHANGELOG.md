@@ -11,6 +11,11 @@ uses [Semantic Versioning](https://semver.org/).
   (`shadowtex0`/`shadowtex1`, `shadowcolor0–7` with their formats and clears,
   `shadowMapResolution`, `shadowDistance`, `shadowIntervalSize`) before the frame, so BSL
   and Complementary render shadows.
+- Shader-pack shadow filtering: with `shadowHardwareFiltering` on, shadow compares
+  (`shadow2D`, `texture` on a `sampler2DShadow`) blend four compares as GL's linear filter
+  does, so shadow edges are soft. Set per pack through a pipeline constant (ADR 0017).
+  `shadowtexNearest` turns it off. `shadowcolor` is sampled linear unless
+  `shadowcolorNNearest` is set.
 - Cargo workspace with crates `aktis-assets`, `aktis-world`, `aktis-scene`, `aktis-render`,
   `aktis-pt`, `aktis-sp` and `aktis-app`.
 - `RenderEngine` trait with stub Path Tracer and Shader Pack engines.

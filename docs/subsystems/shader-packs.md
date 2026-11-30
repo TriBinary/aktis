@@ -12,7 +12,7 @@ BSL renders a recognizable image of a real world in the app: a pack is loaded ("
 its programs compiled to naga ("Compiling"), the world turned into pack geometry
 ("Geometry"), every uniform filled ("Uniforms"), the pipeline run in Iris's order ("Pipeline
 runner", "Sky", "Shadow pass"), and the engine drives it from the app ("Engine"). Not yet
-(M6): shadow filtering options, custom textures, `shadowcomp`, clouds/weather/hand/particles/entities programs, pack
+(M6): custom textures, `shadowcomp`, clouds/weather/hand/particles/entities programs, pack
 options. See "Compatibility table" and "Performance".
 
 ## Loading (M5 task 2, working)
@@ -111,7 +111,7 @@ unit tests):
 | 5 | Legacy inputs, matrices, `gl_Fog.*`, `ftransform()`, `gl_FrontColor`/`gl_Color`, `gl_TexCoord[k]`, `gl_FogFragCoord`, `gl_FragData[k]`, `gl_FragColor` → declared inputs, block members, varyings and outputs | Core profile |
 | 6 | Loose uniforms → the program block; opaque ones → explicit bindings | Vulkan GLSL has no default uniform block; wgpu needs one layout per pipeline |
 | 7 | Samplers split into texture + sampler, also as function parameters (definitions and prototypes) and arguments; rebuilt only inside texture functions; names hidden by a parameter, a local `float name` or a `.name` field are left alone | naga can't load combined samplers |
-| 8 | `shadow2D(Lod)` and `texture(Lod)` on a shadow sampler → manual compare helpers | naga rejects depth compares on `texture2D` |
+| 8 | `shadow2D(Lod)` and `texture(Lod)` on a shadow sampler → manual compare helpers, all through `aktis_shadow_cmp`: one texel, or GL's 2×2 filter when the `aktis_shadow_filter` specialization constant (id `SHADOW_FILTER_CONSTANT`, a naga override) is on (ADR 0017) | naga rejects depth compares on `texture2D` |
 | 9 | Explicit locations for every input, varying and output (no glslang auto-mapping) | Auto-mapping ignores explicit locations and differs between stages |
 | 10 | Vertex `main` → `aktis_main`, new `main` flips y and maps z to 0..w | GL conventions kept: buffers bottom-up, `gl_FragCoord` and depth as in GL (ADR 0014) |
 | 11 | `gl_Vertex` → `(aktis_Vertex + vec4(chunkOffset, 0.0))` (also inside `ftransform()`); `chunkOffset` becomes a built-in block member | Pack vertices are mesh-relative; Iris's `gl_Vertex` is camera-relative and packs use it as such (ADR 0016) |
@@ -226,7 +226,7 @@ render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's co
 | Pipelines | Explicit bind-group layout per program (uniforms at 0, each used texture, then one sampler per kind (below); filterability from the bound format; over the device's textures or samplers per stage the program is skipped with an error), pack vertex buffer (`PackVertex::attribute` per input; integer inputs and inputs without data are errors), colour targets per output location → draw buffer, `Cw` front faces and back-face culling for gbuffers (the patch flips y), depth `LessEqual`, no depth for full-screen passes; `final` writes the 8-bit output |
 | Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off |
 | Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
-| Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` or 256² repeatable noise; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, shadow stand-ins, unfilterable buffers, sun/moon, black; non-filtering); linear + clamp (filterable buffers, lightmap); linear + repeat (noise). `program_bindings()` reports textures and samplers per program |
+| Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` or 256² repeatable noise; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise). `program_bindings()` reports textures and samplers per program |
 | Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once |
 | Not supported yet | The sunset fan, compute passes, images, custom textures other than `texture.noise`, per-buffer blends (`blend.<program>.<buffer>`, ignored), mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, `shadowcomp` |
 
@@ -238,7 +238,7 @@ geometry now pulls atlas UVs 1/16 px into the tile, as the game shrinks its UVs.
 v10.1.8: all 12 programs of its default pipeline build in 1.85 s, and frames run without
 wgpu validation errors (`pack_census.rs` → `runner_builds_the_pack`).
 
-## Shadow pass (M6 task 3, working)
+## Shadow pass (M6 tasks 3–4, working)
 
 Iris as the behavioural reference, re-implemented. When the pack has a `shadow` program (or
 `shadow_solid` / `shadow_cutout` / `shadow_water`), the frame starts with:
@@ -259,8 +259,8 @@ Iris as the behavioural reference, re-implemented. When the pack has a `shadow` 
 | shadowcolor | Shadow programs write `gl_FragData[i]` / `DRAWBUFFERS` / `RENDERTARGETS` index i → shadowcolor i. `shadowcolorNFormat` (legacy `shadowcolor` = 0; pack format names as for colour buffers, default RGBA8), `shadowcolorNClear` (default true), `shadowcolorNClearColor` (default white). No ping-pong |
 | Drawing | Every pass of the loaded selection, entities included (they are part of the terrain mesh), both sides of every face (no culling, as the game draws shadows), depth `LessEqual` |
 | Shadow programs' samplers | Atlas, normal/specular atlases, lightmap, noise as in the gbuffers; colour and depth buffers are black; `shadowtex`/`shadowcolor` are the stand-ins (the map is being drawn) |
-| Sampling | Through the patcher's manual compare (ADR 0014) with nearest filtering; hardware-style filtering (`shadowHardwareFiltering`) and the `…Nearest` options are task 4 |
-| Not honoured yet | `shadowEntities` / `shadowBlockEntities` / `shadowPlayer` (both target packs set entities off; Aktis's few entities still cast shadows), `shadowTerrain` / `shadowTranslucent`, `shadow.culling` and `shadowDistanceRenderMul` (nothing is culled), `shadowcomp`, shadowcolor mipmaps |
+| Sampling (M6 task 4, ADR 0017) | Compares (`shadow2D`, `texture` on a `sampler2DShadow`) go through the patcher's manual compare. They use GL's 2×2 linear filter when `ShadowSettings::compare_filter` is on, which needs `shadowHardwareFiltering` (or `shadowHardwareFiltering0`) on and `shadowtex0Nearest` / `shadowtexNearest` / `shadow0MinMagNearest` off. One texel otherwise. The runner sets the filter constant on each pipeline stage that compares. One setting for both maps: a different one for `shadowtex1` is logged. Plain reads of `shadowtex0/1` are nearest (`R32Float`; `FLOAT32_FILTERABLE` isn't requested). `shadowcolorN` is linear when its format is filterable, nearest with `shadowcolorNNearest` (`shadowColorNNearest`, `shadowColorNMinMagNearest`) |
+| Not honoured yet | `shadowEntities` / `shadowBlockEntities` / `shadowPlayer` (both target packs set entities off; Aktis's few entities still cast shadows), `shadowTerrain` / `shadowTranslucent`, `shadow.culling` and `shadowDistanceRenderMul` (nothing is culled), `shadowcomp`, shadow mipmaps (`shadowtexNMipmap`, `shadowcolorNMipmap`; the level of `shadow2DLod` is ignored), per-map compare filtering |
 
 Checked with a handmade pack (`tests/shadow_gpu.rs`, 320×240): a stone floor and floating
 stone, water and glass blocks under a 60° sun; the pack's terrain program reads
@@ -269,13 +269,25 @@ floor is lit in both maps; under the stone block (where the light through its ce
 the floor) it is shadowed in both, with the stone's colour in `shadowcolor0`; under the
 water only `shadowtex0` shadows it and `shadowcolor0` holds the water blended over the floor
 (once or twice: both faces are drawn); under the glass the cutout alpha test leaves holes.
-Unit tests cover the settings (consts, option defaults, defaults, clamping), shadowcolor
-names, sampler sources, the snapped centre and the shadow draw matrices.
+A second test renders the same scene with `shadow2D` on a `sampler2DShadow`. Without
+`shadowHardwareFiltering`, every terrain pixel is 0 or 1 and the stone shadow's edge is one
+step. With it, the open floor stays 1 and the shadow's middle 0, but edges are soft: across
+the edge, values climb through steps on both sides of 0.5 (0 → 52 → 197 → 255). Unit tests
+cover:
+
+- the settings (consts, option defaults, defaults, clamping, the filter and nearest flags);
+- shadowcolor names and sampler sources;
+- the snapped centre and the shadow draw matrices.
+
+A rule test checks that compares carry the filter constant and still translate to MSL and
+HLSL with it off and on.
 
 BSL v10.1.8 and Complementary r5.10 on the Test save (radius 4, 1280×720, M5 Max): both
 draw shadows from trees and blocks with no validation errors; BSL 19 programs, 4.4 ms per
 frame (3.6 without), pack build 0.46 s; Complementary 18 programs, 4.9 ms per frame. BSL's
-shadows are tuned in task 5.
+shadows are tuned in task 5. With the compare filter (task 4) both packs filter their
+compares. BSL: 4.1–4.5 ms per frame, a few hundred pixels change, all at shadow edges.
+Complementary: 5.1 ms per frame. Neither has a validation error.
 
 ## Sky (M5 task 8, working)
 
@@ -409,8 +421,8 @@ See "Compiling" below (ADR 0004, ADR 0014).
 
 | Pack | Version | Status | Notes |
 |---|---|---|---|
-| BSL | v10.1.8 | **Renders, with shadows** (M5 target; shadows tuned in M6 task 5) | Shadow pass (M6 task 3): `shadow` for solid, cutout and translucent terrain (19 programs), 2048² map, shadows from trees and blocks, 4.4 ms per frame. Bindings (M6 task 1): at most 8 textures and 4 samplers in one program (`gbuffers_water`); image byte-identical to before sampler sharing. Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. Runner: all 16 default-pipeline programs build and run, no errors; renders the Test and Test2 saves recognizably by day and night (trees, beach, snow, water with sky reflections, clouds, stars, block light); see "Performance". Missing: shadows, clouds drawn as geometry, entities beyond paintings/frames/displays |
-| Complementary Reimagined | r5.10 | **Renders partly** (M6 target): recognizable terrain, trees, beach and ocean by day and night, with shadows; clouds wrong (their shape map is a custom texture, M6 task 6) | M6 task 3: shadow pass (18 programs), shadows from trees and blocks, 4.9 ms per frame. M6 task 2: 30 of 33 programs compile, every enabled one but Distant Horizons (`modf` helper for `deferred1`, Iris core names declared for `gbuffers_line`, `gl_VertexIndex`); all 15 programs of its pipeline build (at most 14 textures, 4 samplers; 0.32 s pack build), Test renders without validation errors at 3.8–4.0 ms per frame. Clouds draw, but their shape comes from `colortex3`, which `texture.deferred.colortex3` replaces with `cloud-water.png`; until custom textures load the gbuffer's colortex3 is sampled and the clouds copy terrain shapes. M6 task 1: unused textures dropped and samplers shared. Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults; passes deferred1, composite, composite1, composite4–7), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; needs custom textures (`texture.deferred.colortex3`, `texture.gbuffers.gaux4` = `lib/textures/cloud-water.png`), per-buffer blends (`blend.gbuffers_water.colortex4 = off`, …), `alphaTest.*` on most programs, colour buffers up to colortex13. Compiler (census before M6 task 2): 28 of 33 programs; `deferred1` failed naga validation in `GetRoundedCloudCoord` (`modf`), `gbuffers_line` used `projectionMatrix`, `vaPosition`, `vaNormal` undeclared and `gl_VertexID`. Still open: `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`), the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Every program, `shadow` and `final` included, declares the same 24 textures with samplers (most unused; until M6 task 1 that exceeded Metal's 16 samplers per stage and every program was skipped). Uniforms: every uniform of every enabled program gets a value; `gbuffers_terrain` 89 uniforms (1824-byte block), 9 varyings |
+| BSL | v10.1.8 | **Renders, with shadows** (M5 target; shadows tuned in M6 task 5) | Shadow sampling (M6 task 4): `shadowHardwareFiltering` on, so its `shadow2D` compares get the emulated 2×2 filter under its own 9-sample blur; softer edges, 4.1–4.5 ms per frame. Shadow pass (M6 task 3): `shadow` for solid, cutout and translucent terrain (19 programs), 2048² map, shadows from trees and blocks, 4.4 ms per frame. Bindings (M6 task 1): at most 8 textures and 4 samplers in one program (`gbuffers_water`); image byte-identical to before sampler sharing. Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. Runner: all 16 default-pipeline programs build and run, no errors; renders the Test and Test2 saves recognizably by day and night (trees, beach, snow, water with sky reflections, clouds, stars, block light); see "Performance". Missing: clouds drawn as geometry, entities beyond paintings/frames/displays |
+| Complementary Reimagined | r5.10 | **Renders partly** (M6 target): recognizable terrain, trees, beach and ocean by day and night, with shadows; clouds wrong (their shape map is a custom texture, M6 task 6) | M6 task 4: `shadowHardwareFiltering` on, compares filtered 2×2 (5.1 ms per frame). M6 task 3: shadow pass (18 programs), shadows from trees and blocks, 4.9 ms per frame. M6 task 2: 30 of 33 programs compile, every enabled one but Distant Horizons (`modf` helper for `deferred1`, Iris core names declared for `gbuffers_line`, `gl_VertexIndex`); all 15 programs of its pipeline build (at most 14 textures, 4 samplers; 0.32 s pack build), Test renders without validation errors at 3.8–4.0 ms per frame. Clouds draw, but their shape comes from `colortex3`, which `texture.deferred.colortex3` replaces with `cloud-water.png`; until custom textures load the gbuffer's colortex3 is sampled and the clouds copy terrain shapes. M6 task 1: unused textures dropped and samplers shared. Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults; passes deferred1, composite, composite1, composite4–7), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; needs custom textures (`texture.deferred.colortex3`, `texture.gbuffers.gaux4` = `lib/textures/cloud-water.png`), per-buffer blends (`blend.gbuffers_water.colortex4 = off`, …), `alphaTest.*` on most programs, colour buffers up to colortex13. Compiler (census before M6 task 2): 28 of 33 programs; `deferred1` failed naga validation in `GetRoundedCloudCoord` (`modf`), `gbuffers_line` used `projectionMatrix`, `vaPosition`, `vaNormal` undeclared and `gl_VertexID`. Still open: `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`), the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Every program, `shadow` and `final` included, declares the same 24 textures with samplers (most unused; until M6 task 1 that exceeded Metal's 16 samplers per stage and every program was skipped). Uniforms: every uniform of every enabled program gets a value; `gbuffers_terrain` 89 uniforms (1824-byte block), 9 varyings |
 
 ## Spike results (M5 task 1, 2026-11-28)
 
@@ -446,7 +458,7 @@ Each rule was needed, in this order of discovery:
 | 8 | Combined samplers → `textureNx` + `sampler` pairs, also as **function parameters** and arguments; rebuilt as `sampler2D(t, s)` only inside texture functions | naga's SPIR-V reader can't load `OpTypeSampledImage` variables (`InvalidId`); glslang only allows the rebuilt pair at the point of use |
 | 9 | No `auto_combined_image_sampler` | It silently joins the pairs again |
 | 10 | Vertex inputs at fixed locations away from auto-mapped ones (10–15) | `auto_map_locations` doesn't avoid explicit locations (naga: "multiple bindings at location 0") |
-| 11 | `shadow2D` → manual compare (`c.z <= texture(…).r`) | naga rejects a depth comparison on an image declared as `texture2D` (GLSL can't declare a depth texture type; "Invalid scalar") |
+| 11 | `shadow2D` → manual compare (since M6: `texelFetch`, with GL's 2×2 filter emulated, ADR 0017) | naga rejects a depth comparison on an image declared as `texture2D` (GLSL can't declare a depth texture type; "Invalid scalar") |
 | 12 | One layout per program: both stages share the block members and the binding of each texture | wgpu's auto layout failed: "derived bind group layout type is not consistent between stages" |
 
 **What still breaks (4 BSL stages):** `dh_terrain.vsh`, `dh_water.vsh` (`dhMaterialId`, a
@@ -465,9 +477,10 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 
 ## Open questions
 
-- Shadow comparison: manual compare (spike, loses hardware PCF) or a depth image type fixed
-  up after naga parses the SPIR-V? (Decided for M6: manual compare with an emulated 2×2
-  filter, ADR 0017 in task 4.)
+- Per-map shadow compare filtering (`shadowHardwareFiltering1`, `shadowtex1Nearest`):
+  one setting covers both maps because compares often reach the map through a function
+  parameter (ADR 0017). (Default: keep; pass the map's index where the call site names it
+  if a pack needs it.)
 - The shadow pass draws the whole selection, entities included, and ignores
   `shadowEntities`, `shadow.culling` and `shadowDistanceRenderMul`. (Default: fine at small
   radii; cull to the shadow box and split entities out when big worlds (M8) or a pack

@@ -622,9 +622,20 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       `shadowcolor0`), unit tests. BSL and Complementary draw shadows (4.4 / 4.9 ms per
       frame). Found: both packs turn `shadowEntities` off, which Aktis doesn't honour yet
       (open question).
-- [ ] 4. **Shadow sampling** (sp): compare and filtering (`shadowHardwareFiltering`,
+- [x] 4. **Shadow sampling** (sp): compare and filtering (`shadowHardwareFiltering`,
       `shadowtexNNearest`, `shadowcolorNNearest`); ADR 0017; closes the shadow-comparison
       open question. *Verify:* unit and GPU tests (lit 1, shadowed 0, edge ≈ 0.5 filtered).
+      *Done:* every compare helper calls `aktis_shadow_cmp` (`texelFetch`; one texel, or
+      GL's 2×2 filter of four compares). A specialization constant switches the filter
+      (naga override `SHADOW_FILTER_CONSTANT`); the runner sets it per pipeline stage from
+      `ShadowSettings::compare_filter`, one setting for both maps. `shadowcolor` is linear
+      unless `shadowcolorNNearest`; plain `shadowtex` reads stay nearest (`R32Float`).
+      Tests: settings unit test; rule test (constant emitted, MSL/HLSL with it off and on);
+      `shadow_gpu.rs` compare test: lit 1, shadowed 0, one step without the filter, a ramp
+      through 52 and 197 with it. The ≈ 0.5 check is a value on each side of 0.5, because
+      pixels land on fixed points of the ramp. Census unchanged (29/32, 30/33); both packs
+      render with softer edges, no validation errors (BSL 4.1–4.5 ms, Complementary 5.1 ms
+      per frame).
 - [ ] 5. **BSL with shadows** (sp): bring-up. *Verify:* `pack_real` PNGs at noon, sunset
       and night checked by eye (trees cast shadows, no acne), no validation errors; shadow
       pass timings.

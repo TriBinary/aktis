@@ -30,6 +30,12 @@ pub struct ShadowSettings {
     /// `shadowcolorN`: format (default `RGBA`), clear (default true), clear colour
     /// (default white, as Iris).
     pub colors: [BufferSettings; SHADOW_COLORS],
+    /// Shadow compares (`shadow2D`, `texture` on a `sampler2DShadow`) use GL's 2×2 linear
+    /// filter: `shadowHardwareFiltering` (or `shadowHardwareFiltering0`) on and
+    /// `shadowtex0Nearest` off. One setting for both maps (ADR 0017).
+    pub compare_filter: bool,
+    /// `shadowcolorNNearest`: sample shadowcolor N without filtering (default linear).
+    pub color_nearest: [bool; SHADOW_COLORS],
 }
 
 impl ShadowSettings {
@@ -82,11 +88,54 @@ impl ShadowSettings {
             }
             s
         });
+        let flag = |names: &[&str]| -> Option<bool> {
+            names
+                .iter()
+                .filter_map(|n| values.get(n))
+                .next_back()
+                .map(|v| v.trim() == "true")
+        };
+        let hardware = |i: usize| {
+            flag(&[&format!("shadowHardwareFiltering{i}")])
+                .or(flag(&["shadowHardwareFiltering"]))
+                .unwrap_or(false)
+        };
+        let tex_nearest = |i: usize| {
+            let mut names = vec![
+                format!("shadowtex{i}Nearest"),
+                format!("shadow{i}MinMagNearest"),
+            ];
+            if i == 0 {
+                names.insert(0, "shadowtexNearest".into());
+            }
+            flag(&names.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or(false)
+        };
+        let compare = |i: usize| hardware(i) && !tex_nearest(i);
+        let compare_filter = compare(0);
+        if compare(1) != compare_filter {
+            log::warn!(
+                "shadowtex1 asks for other shadow filtering than shadowtex0; Aktis uses \
+                 shadowtex0's for both (ADR 0017)"
+            );
+        }
+        let color_nearest = std::array::from_fn(|i| {
+            let mut names = vec![
+                format!("shadowcolor{i}Nearest"),
+                format!("shadowColor{i}Nearest"),
+                format!("shadowColor{i}MinMagNearest"),
+            ];
+            if i == 0 {
+                names.insert(0, "shadowcolorNearest".into());
+            }
+            flag(&names.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or(false)
+        });
         Self {
             resolution,
             distance,
             interval,
             colors,
+            compare_filter,
+            color_nearest,
         }
     }
 }
@@ -218,6 +267,41 @@ mod tests {
         // Clamped to the device.
         let small = ShadowSettings::from_consts(&consts, &options, 1024);
         assert_eq!(small.resolution, 1024);
+    }
+
+    #[test]
+    fn filtering_settings() {
+        let none = ShadowSettings::from_consts(&[], &BTreeMap::new(), 16384);
+        assert!(
+            !none.compare_filter,
+            "Iris's default: no hardware filtering"
+        );
+        assert_eq!(
+            none.color_nearest, [false; SHADOW_COLORS],
+            "linear by default"
+        );
+
+        let on = kv(&[("shadowHardwareFiltering", "true")]);
+        assert!(ShadowSettings::from_consts(&on, &BTreeMap::new(), 16384).compare_filter);
+        let per_map = kv(&[("shadowHardwareFiltering0", "true")]);
+        assert!(ShadowSettings::from_consts(&per_map, &BTreeMap::new(), 16384).compare_filter);
+        let nearest = kv(&[
+            ("shadowHardwareFiltering", "true"),
+            ("shadowtex0Nearest", "true"),
+            ("shadowcolor1Nearest", "true"),
+            ("shadowcolorNearest", "false"),
+        ]);
+        let s = ShadowSettings::from_consts(&nearest, &BTreeMap::new(), 16384);
+        assert!(!s.compare_filter, "nearest turns the filter off");
+        assert_eq!(s.color_nearest[..3], [false, true, false]);
+        let off = kv(&[
+            ("shadowHardwareFiltering", "true"),
+            ("shadowHardwareFiltering0", "false"),
+        ]);
+        assert!(
+            !ShadowSettings::from_consts(&off, &BTreeMap::new(), 16384).compare_filter,
+            "the per-map setting wins"
+        );
     }
 
     #[test]

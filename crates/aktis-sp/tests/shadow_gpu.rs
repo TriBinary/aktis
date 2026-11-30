@@ -144,13 +144,60 @@ fn gpu() -> Option<GpuContext> {
     Some(GpuContext { device, queue })
 }
 
-#[test]
-fn the_shadow_pass_fills_shadowtex_and_shadowcolor() {
+/// A rendered frame of the test world and what's needed to find things in it.
+struct Frame {
+    pixels: Vec<u8>,
+    view_proj: Mat4,
+    camera: Vec3,
+    light: Vec3,
+}
+
+const STONE: IVec3 = IVec3::new(0, 4, 0);
+const WATER: IVec3 = IVec3::new(0, 4, -4);
+const GLASS: IVec3 = IVec3::new(0, 4, 4);
+
+impl Frame {
+    /// Pixel position of a world point.
+    fn project(&self, p: Vec3) -> (u32, u32) {
+        let c = self.view_proj * Vec4::from((p - self.camera, 1.0));
+        let ndc = c.truncate() / c.w;
+        assert!(ndc.x.abs() < 1.0 && ndc.y.abs() < 1.0, "{p} is off screen");
+        let x = ((ndc.x * 0.5 + 0.5) * W as f32) as u32;
+        let y = ((0.5 - ndc.y * 0.5) * H as f32) as u32;
+        (x.min(W - 1), y.min(H - 1))
+    }
+
+    fn at(&self, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * W + x) * 4) as usize;
+        [
+            self.pixels[i],
+            self.pixels[i + 1],
+            self.pixels[i + 2],
+            self.pixels[i + 3],
+        ]
+    }
+
+    fn px(&self, p: Vec3) -> [u8; 4] {
+        let (x, y) = self.project(p);
+        self.at(x, y)
+    }
+
+    /// Where the light through a block's centre meets the floor (y 1).
+    fn shadow_of(&self, block: IVec3) -> Vec3 {
+        let c = block.as_vec3() + Vec3::splat(0.5);
+        c - self.light * ((c.y - 1.0) / self.light.y)
+    }
+}
+
+/// Renders the test world (a stone floor with its top at y 1; stone, water and glass
+/// blocks at y 4) with a pack whose terrain program is `terrain_fsh`. The sun is in the
+/// east (+x) at 60°, so shadows fall west; the camera looks east from the west, so every
+/// shadow is in front of the block casting it. `None` without a GPU.
+fn render(terrain_fsh: &str, consts: &str, png: &str) -> Option<(Frame, ShaderPackRenderer)> {
     let Some(gpu) = gpu() else {
         eprintln!("no GPU adapter; skipping");
-        return;
+        return None;
     };
-    // World: a stone floor (top at y 1) and, at y 4, stone, water and glass blocks.
     let rp = ResourcePack::new();
     let mut stack = AssetStack::new();
     stack.push(AssetSource::ResourcePack(rp.0.clone())).unwrap();
@@ -164,12 +211,9 @@ fn the_shadow_pass_fills_shadowtex_and_shadowcolor() {
             put(IVec3::new(x, 0, z), BlockState::new("minecraft:stone"));
         }
     }
-    let stone = IVec3::new(0, 4, 0);
-    let water = IVec3::new(0, 4, -4);
-    let glass = IVec3::new(0, 4, 4);
-    put(stone, BlockState::new("minecraft:stone"));
-    put(water, BlockState::new("minecraft:water").with("level", "0"));
-    put(glass, BlockState::new("minecraft:glass"));
+    put(STONE, BlockState::new("minecraft:stone"));
+    put(WATER, BlockState::new("minecraft:water").with("level", "0"));
+    put(GLASS, BlockState::new("minecraft:glass"));
     let assets = MeshAssets::build(&stack, grid.states());
     let mesh = mesh_world(&grid, &assets);
     let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
@@ -180,8 +224,8 @@ fn the_shadow_pass_fills_shadowtex_and_shadowcolor() {
         ("shadow.vsh", SHADOW_VSH),
         ("shadow.fsh", SHADOW_FSH),
         ("gbuffers_terrain.vsh", TERRAIN_VSH),
-        ("gbuffers_terrain.fsh", TERRAIN_FSH),
-        ("lib/settings.glsl", SHADOW_CONSTS),
+        ("gbuffers_terrain.fsh", terrain_fsh),
+        ("lib/settings.glsl", consts),
     ]
     .iter()
     .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
@@ -189,18 +233,8 @@ fn the_shadow_pass_fills_shadowtex_and_shadowcolor() {
     let pack = ShaderPack::from_files("shadows".into(), files, &Environment::default());
     let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
     assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
-    assert!(renderer.has_shadow_pass());
-    let settings = renderer.shadow_settings().clone();
-    assert_eq!((settings.resolution, settings.distance), (512, 32.0));
-    assert_eq!(
-        renderer.program_names()[..3],
-        ["shadow", "shadow", "shadow"],
-        "solid, cutout and water fall back to shadow"
-    );
     renderer.upload_world(&gpu, &pack_mesh, &atlas);
 
-    // Sun in the east (+x) at 60°: shadows fall west. The camera looks east from the west,
-    // so every shadow is in front of the block casting it.
     let mut scene = Scene::default();
     scene.sun.azimuth = 90.0;
     scene.sun.altitude = 60.0;
@@ -225,44 +259,47 @@ fn the_shadow_pass_fills_shadowtex_and_shadowcolor() {
     renderer.render(&gpu, &inputs).unwrap();
     let pixels = aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap();
     if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
-        let path = std::path::Path::new(&dir).join("shadow_handmade.png");
+        let path = std::path::Path::new(&dir).join(png);
         aktis_render::export::write_png(&path, W, H, &pixels).unwrap();
         eprintln!("saved {}", path.display());
     }
-
     let u = frame(&inputs);
     let m4 = |n: &str| match u.get(n) {
         Some(Value::Mat4(m)) => *m,
         _ => panic!("{n}"),
     };
-    let view_proj: Mat4 = m4("gbufferProjection") * m4("gbufferModelView");
-    let project = |p: Vec3| -> (u32, u32) {
-        let c = view_proj * Vec4::from((p - scene.camera.position, 1.0));
-        let ndc = c.truncate() / c.w;
-        assert!(ndc.x.abs() < 1.0 && ndc.y.abs() < 1.0, "{p} is off screen");
-        let x = ((ndc.x * 0.5 + 0.5) * W as f32) as u32;
-        let y = ((0.5 - ndc.y * 0.5) * H as f32) as u32;
-        (x.min(W - 1), y.min(H - 1))
+    let frame = Frame {
+        pixels,
+        view_proj: m4("gbufferProjection") * m4("gbufferModelView"),
+        camera: scene.camera.position,
+        light,
     };
-    let px = |p: Vec3| -> [u8; 4] {
-        let (x, y) = project(p);
-        let i = ((y * W + x) * 4) as usize;
-        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    Some((frame, renderer))
+}
+
+#[test]
+fn the_shadow_pass_fills_shadowtex_and_shadowcolor() {
+    let Some((f, renderer)) = render(TERRAIN_FSH, SHADOW_CONSTS, "shadow_handmade.png") else {
+        return;
     };
-    // Where the light through a block's centre meets the floor (y 1).
-    let shadow_of = |block: IVec3| {
-        let c = block.as_vec3() + Vec3::splat(0.5);
-        c - light * ((c.y - 1.0) / light.y)
-    };
+    assert!(renderer.has_shadow_pass());
+    let settings = renderer.shadow_settings().clone();
+    assert_eq!((settings.resolution, settings.distance), (512, 32.0));
+    assert!(!settings.compare_filter);
+    assert_eq!(
+        renderer.program_names()[..3],
+        ["shadow", "shadow", "shadow"],
+        "solid, cutout and water fall back to shadow"
+    );
     let near = |a: u8, b: f32| (f32::from(a) - b).abs() <= 3.0;
 
     // Open floor: lit in both maps; shadowcolor0 holds the floor's own blue (100).
-    let open = px(Vec3::new(-7.0, 1.0, 0.5));
+    let open = f.px(Vec3::new(-7.0, 1.0, 0.5));
     assert_eq!(open[..2], [255, 255], "open floor is lit {open:?}");
     assert!(near(open[2], 100.0), "{open:?}");
 
     // Under the stone block: shadowed in both maps; shadowcolor0 = stone (100).
-    let s = px(shadow_of(stone));
+    let s = f.px(f.shadow_of(STONE));
     assert_eq!(s[..2], [0, 0], "stone shadow {s:?}");
     assert!(near(s[2], 100.0), "{s:?}");
 
@@ -273,7 +310,7 @@ fn the_shadow_pass_fills_shadowtex_and_shadowcolor() {
     let a = 180.0 / 255.0;
     let one = 200.0 * a + 100.0 * (1.0 - a);
     let two = 200.0 * a + one * (1.0 - a);
-    let w = px(shadow_of(water));
+    let w = f.px(f.shadow_of(WATER));
     assert_eq!(w[..2], [0, 255], "water shadow is in shadowtex0 only {w:?}");
     assert!(
         near(w[2], one) || near(w[2], two),
@@ -282,18 +319,18 @@ fn the_shadow_pass_fills_shadowtex_and_shadowcolor() {
 
     // Under the glass: the shadow program's cutout alpha test leaves holes, so its footprint has both lit
     // and shadowed pixels (an opaque block's footprint is all shadow).
-    let centre = shadow_of(glass);
+    let centre = f.shadow_of(GLASS);
     let (mut lit, mut dark) = (0, 0);
     let (mut stone_lit, mut stone_dark) = (0, 0);
     for i in -3..=3 {
         for j in -3..=3 {
             let d = Vec3::new(i as f32, 0.0, j as f32) * 0.1;
-            match px(centre + d)[0] {
+            match f.px(centre + d)[0] {
                 255 => lit += 1,
                 0 => dark += 1,
                 v => panic!("glass shadow value {v}"),
             }
-            match px(shadow_of(stone) + d)[0] {
+            match f.px(f.shadow_of(STONE) + d)[0] {
                 255 => stone_lit += 1,
                 _ => stone_dark += 1,
             }
@@ -306,4 +343,75 @@ fn the_shadow_pass_fills_shadowtex_and_shadowcolor() {
         "glass shadow: {lit} lit, {dark} dark"
     );
     assert_eq!((stone_lit, stone_dark), (0, 49), "stone footprint");
+}
+
+/// A terrain program that writes `shadow2D(shadowtex0, …)` (a `sampler2DShadow`) into R and
+/// marks terrain with G = 1.
+const COMPARE_FSH: &str = "#version 120
+uniform sampler2DShadow shadowtex0;
+varying vec4 shadowPos;
+void main() {
+    vec3 c = shadowPos.xyz / shadowPos.w * 0.5 + 0.5;
+    c.z -= 0.002;
+    gl_FragData[0] = vec4(shadow2D(shadowtex0, c).x, 1.0, 0.0, 1.0);
+}
+/* DRAWBUFFERS:0 */
+";
+
+#[test]
+fn shadow_compares_are_filtered_with_hardware_filtering() {
+    let filtered_consts = format!("{SHADOW_CONSTS}const bool shadowHardwareFiltering = true;\n");
+    let Some((plain, r)) = render(COMPARE_FSH, SHADOW_CONSTS, "shadow_compare.png") else {
+        return;
+    };
+    assert!(!r.shadow_settings().compare_filter);
+    let (soft, r) = render(COMPARE_FSH, &filtered_consts, "shadow_compare_filtered.png").unwrap();
+    assert!(r.shadow_settings().compare_filter);
+
+    for f in [&plain, &soft] {
+        assert_eq!(
+            f.px(Vec3::new(-7.0, 1.0, 0.5))[..2],
+            [255, 255],
+            "lit floor"
+        );
+        assert_eq!(f.px(f.shadow_of(STONE))[..2], [0, 255], "stone shadow");
+    }
+    // Terrain pixels in between 0 and 1: none with one texel, some (shadow edges) with
+    // the 2×2 filter.
+    let between = |f: &Frame| {
+        (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = f.at(x, y);
+                p[1] == 255 && p[0] > 0 && p[0] < 255
+            })
+            .count()
+    };
+    assert_eq!(between(&plain), 0, "one texel: only lit or shadowed");
+    let soft_edges = between(&soft);
+    assert!(soft_edges >= 10, "filtered edges: {soft_edges} pixels");
+
+    // Across the stone shadow's north edge (z = 1, the light has no z part): one step
+    // without the filter, a ramp with it.
+    let line = |f: &Frame| -> Vec<u8> {
+        (0..=40)
+            .map(|i| f.px(f.shadow_of(STONE) + Vec3::new(0.0, 0.0, i as f32 * 0.02))[0])
+            .collect()
+    };
+    let (hard, ramp) = (line(&plain), line(&soft));
+    assert!(hard.iter().all(|&v| v == 0 || v == 255), "{hard:?}");
+    assert_eq!((hard[0], hard[40]), (0, 255), "{hard:?}");
+    assert_eq!((ramp[0], ramp[40]), (0, 255), "{ramp:?}");
+    assert!(
+        ramp.windows(2).all(|w| w[1].saturating_add(2) >= w[0]),
+        "the ramp rises: {ramp:?}"
+    );
+    // Pixels land on fixed points of the ramp, so check it passes 0.5 in steps: values on
+    // both sides of 0.5, neither end.
+    let steps: std::collections::BTreeSet<u8> =
+        ramp.iter().copied().filter(|&v| v > 0 && v < 255).collect();
+    assert!(
+        steps.iter().any(|&v| v < 128) && steps.iter().any(|&v| v > 128),
+        "the edge passes 0.5 in steps: {ramp:?}"
+    );
 }
