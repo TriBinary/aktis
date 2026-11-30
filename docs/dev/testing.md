@@ -97,7 +97,7 @@ and an atlas upload read back from the GPU (skipped without an adapter).
 block-id coverage for a real save.
 
 Shader-pack uniforms: unit tests of `uniforms` (sun angle on the daily arc, camera and
-projection conventions, sun direction in view space, terrain/full-screen matrices, lightmap
+projection conventions, camera roll in `gbufferModelView` and `upPosition`, sun direction in view space, terrain/full-screen matrices, lightmap
 texture matrix, every custom-expression operator and function, variables vs. uniforms and
 type conversion, BSL's `timeAngle`/`shadowFade` chain against hand maths, std140 block
 writing). `pack_census.rs` → `uniforms_cover_the_pack` fills every enabled program's block
@@ -237,7 +237,8 @@ unit tests use OIDN).
 
 Current GPU tests: `aktis-render/tests/preview_gpu.rs` (renders a red cube, checks the face
 and sky pixel colours), `aktis-pt/tests/pt_gpu.rs` (path tracer's albedo view against the
-preview on handmade blocks: a red cube from two angles, a coplanar overlay with holes, a
+preview on handmade blocks: a red cube from two angles, the cube with the camera rolled 90°
+(both engines agree, and the image is the level one turned counter-clockwise), a coplanar overlay with holes, a
 cutout block and translucent glass; sky before upload; path view: a grey floor and the sky
 match the expected radiance exactly through the tonemap, exposure doubles radiance, a sun
 shadow falls on the cell away from the sun and open floor matches sun + sky, reset replaces

@@ -171,7 +171,7 @@ write_block(&program.layout, &values) → BlockData { bytes, missing, mismatched
 
 | Group | Uniforms and values |
 |---|---|
-| Camera | `gbufferModelView` (rotation only) and inverse; `gbufferProjection` (GL, near 0.05, far plane 4 × `far`) and inverse; previous = current; `cameraPosition` (+ `Int`/`Fract`, previous), `eyeAltitude`, `relativeEyePosition` 0, `near` 0.05, `far` = render distance, `viewWidth/Height`, `aspectRatio` |
+| Camera | `gbufferModelView` (rotation only, from `Camera::basis()`, so roll included) and inverse; `gbufferProjection` (GL, near 0.05, far plane 4 × `far`) and inverse; previous = current; `cameraPosition` (+ `Int`/`Fract`, previous), `eyeAltitude`, `relativeEyePosition` 0, `near` 0.05, `far` = render distance, `viewWidth/Height`, `aspectRatio` |
 | Sun and time | `sunAngle` from the sun's altitude and side (east = morning, west = afternoon; 0 sunrise, 0.25 noon, 0.5 sunset), `shadowAngle`, `worldTime` = 24000 × `sunAngle`, `worldDay` 0, `moonPhase` 0; `sunPosition`/`moonPosition`/`shadowLightPosition`/`upPosition` = view-space direction × 100 (Aktis's real sun) |
 | Shadow | `shadowModelView`: 100 blocks towards the light from the camera's `shadowIntervalSize` grid cell centre (see "Shadow pass"); `shadowProjection`: ortho ±`shadowDistance`, 0.05–256; inverses |
 | Frame | `frameCounter` (warm-up frames), `frameTime` 1/60, `frameTimeCounter` (caller, fixed for a still). M7 (`Planned`): both from `FrameClock`, plus real previous-frame matrices on consecutive frames ([animation.md](animation.md#engines)) |

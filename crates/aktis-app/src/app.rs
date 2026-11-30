@@ -675,6 +675,11 @@ impl AktisApp {
             cam.position.x, cam.position.y, cam.position.z
         ));
         ui.label(format!("Yaw {:.1}°, pitch {:.1}°", cam.yaw, cam.pitch));
+        ui.add(egui::Slider::new(&mut cam.roll, -180.0..=180.0).text("Roll (°)"))
+            .on_hover_text(
+                "Tilts the camera around its view direction; positive turns it clockwise. \
+                 0 = level. The fly camera keeps the roll.",
+            );
         ui.add(egui::Slider::new(&mut cam.fov_y, 30.0..=110.0).text("FOV"));
         ui.add(
             egui::Slider::new(&mut self.fly.speed, 0.5..=500.0)

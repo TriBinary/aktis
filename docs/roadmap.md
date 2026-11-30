@@ -717,10 +717,24 @@ notifications or keep-awake.
 
 - [x] 0. **Design** (docs): interview, `animation.md`, ADR 0018, project-file format in
       `scene.md`, roadmap. *Verify:* docs read correctly and agree with each other.
-- [ ] 1. **Camera roll** (scene, render, pt, sp): `camera.roll` in `Scene`, the shared
+      *Done:* M6 audit at the start of M7 (2026-11-30): every item ticked, docs match the
+      code; fmt, clippy and 422 tests clean. Plan approved with tasks 5 and 9 split into
+      5a–5c and 9a–9b (maintainer, all defaults: order kept, no new ADR, Windows smoke
+      tests from M3–M6 stay open apart from M7, the ffmpeg test skips in CI).
+- [x] 1. **Camera roll** (scene, render, pt, sp): `camera.roll` in `Scene`, the shared
       camera matrices and the shader-pack matrices; roll field in the Camera panel.
       *Verify:* unit tests (matrix with roll 90°, TOML default 0, old files load); GPU test
       renders a rolled red cube in preview and path tracer and compares pixels.
+      *Done:* `Camera::roll` and `Camera::basis()` (rolled forward/right/up, positive =
+      clockwise as seen through the camera); `CameraRig` takes its basis from it and
+      `view()` uses the rig's `up`, so the path tracer's rays follow; the shader-pack
+      model-view uses the same basis. Roll slider (−180…180°) in the Camera panel; the fly
+      camera's mouse look turns yaw/pitch only and keeps the roll. Tests: scene (default 0,
+      old files, round trip, basis at 90° and orthonormal for any angles), camera rig
+      (rays project back with roll, roll 90° turns the image counter-clockwise, world up
+      → view −X), sp (`gbufferModelView`, inverse, `upPosition` at roll 90°), GPU
+      (`pt_gpu.rs`: rolled cube identical in preview and path tracer, and equal to the
+      level image turned 90°).
 - [ ] 2. **Timeline model** (scene): `Timeline`, `Track`, `Key`, `Interp`, evaluation
       (`scene_at`), angle unwrapping, centripetal Catmull-Rom position path, constant-speed
       arc-length tables, Look at → yaw/pitch, TOML. *Verify:* unit tests for each mode
@@ -735,10 +749,16 @@ notifications or keep-awake.
       consecutive frames. *Verify:* GPU tests: two frames with different `frame` give
       different noise, the same `frame` gives identical images; a handmade pack writes
       `frameTimeCounter` and a previous-matrix difference into pixels.
-- [ ] 5. **Timeline panel** (app): bottom panel with tabs, dope sheet, stopwatches, value
-      fields, key navigation, selection/drag/delete/copy-paste, mode menu, auto-key,
-      "Key camera", undo/redo. *Verify:* unit tests for the editing logic (snap, paste
-      offsets, auto-key rules, undo steps); by hand.
+- [ ] 5a. **Timeline panel: basics** (app): bottom panel with Timeline and Render queue
+      tabs, dope sheet (groups, ruler, playhead, key diamonds), stopwatches, value fields,
+      ◀ ◆ ▶ key navigation, auto-key, "Camera not keyed" and "Key camera". *Verify:* unit
+      tests for the auto-key and Key camera rules; by hand.
+- [ ] 5b. **Timeline panel: key editing** (app): click/Shift/box selection, drag with frame
+      snap (Alt: free), delete, copy-paste at the playhead, right-click mode and Constant
+      speed menu. *Verify:* unit tests for snapping and paste offsets; by hand.
+- [ ] 5c. **Undo/redo** (app): snapshots of (base scene, timeline), up to 100, one step per
+      committed edit, Cmd/Ctrl-Z and Shift-Cmd/Ctrl-Z. *Verify:* unit tests for undo steps
+      (drag = one step, limit, redo cleared by a new edit); by hand.
 - [ ] 6. **Playback and overlays** (app, render): play/pause/loop/in-out, K, scheduler treats
       playback as movement, path overlay in the preview, frame guide. *Verify:* scheduler
       unit tests; preview GPU test draws the path line; by hand.
@@ -748,10 +768,15 @@ notifications or keep-awake.
 - [ ] 8. **Output resolution** (app, render): output settings, offscreen render at that
       size, Save PNG… at output resolution. *Verify:* GPU test renders 1920×1080 with a
       smaller viewport; by hand.
-- [ ] 9. **Render queue** (app): job snapshots (animation, still), run loop with world loads,
-      PNG frames, pause/cancel/resume, saved queue, progress and ETA. *Verify:* unit tests:
-      snapshot isolation, frame naming, resume skips existing frames, ETA; opt-in test
-      renders a 10-frame job on the 26.3 world; by hand.
+- [ ] 9a. **Job runner** (app): one job (animation or still) rendered offscreen to PNG
+      frames, pause/cancel, the viewport shows the frame and can't be flown, progress, ETA
+      and one log line per frame. *Verify:* unit tests for frame naming and ETA; opt-in
+      test renders a 10-frame job on the 26.3 world; by hand.
+- [ ] 9b. **Render queue** (app): job snapshots, Add to queue (animation, still), the
+      Render queue tab (reorder, remove, duplicate, open as project), world loads between
+      jobs, queue saved in `app.ron`, resume skips frames on disk, quit confirmation.
+      *Verify:* unit tests: snapshot isolation, resume skips existing frames, saved queue
+      round trip; by hand.
 - [ ] 10. **Video encoding** (app): ffmpeg discovery and Settings, presets, encode step,
       Keep frames, Encode again, errors in the job. *Verify:* unit tests for argument lists
       and discovery; opt-in test encodes a short sequence when ffmpeg is installed (skips

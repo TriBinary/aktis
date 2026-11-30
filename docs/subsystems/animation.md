@@ -8,8 +8,9 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 
 ## Status
 
-**Planned.** Design agreed with the maintainer on 2026-11-30 (five interview rounds; all
-defaults except per-property keys, which the maintainer asked for explicitly). No code yet.
+**In progress.** Design agreed with the maintainer on 2026-11-30 (five interview rounds; all
+defaults except per-property keys, which the maintainer asked for explicitly). Built so far:
+`camera.roll` in the scene and all three engines (task 1). Everything else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -93,9 +94,11 @@ each key is unwrapped against the previous one (350° → 10° goes through 360�
 - **Look at:** an optional vec3 track. When it has keys and is enabled, evaluation computes
   yaw and pitch from `position` towards the target and ignores the yaw/pitch tracks. Roll
   still applies. A target closer than 0.01 blocks keeps the previous direction.
-- **Roll:** new scene field `camera.roll` (degrees, default 0, positive tilts clockwise as
-  seen through the camera). Both engines' view matrices and the shader-pack matrices
-  include it. Old files load with 0.
+- **Roll:** scene field `camera.roll` (degrees, default 0, positive turns the camera
+  clockwise as seen through it, so the horizon tilts counter-clockwise in the image).
+  `Camera::basis()` returns the rolled `(forward, right, up)`; the shared `CameraRig` (preview
+  and path tracer) and the shader-pack `gbufferModelView` are built from it. Old files load
+  with 0. Built (task 1).
 - **Path overlay:** the preview draws the evaluated position path as a line strip (one
   vertex per frame, depth-tested, drawn last), a dot at each position key, and the playhead's
   key in a highlight colour. Shown only in the preview and only while the Timeline tab is

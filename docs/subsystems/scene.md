@@ -8,8 +8,9 @@ renderers read and that a future animation system can interpolate.
 ## Status
 
 **Working** for the current fields (defaults, TOML round-trip, missing fields fall back to
-defaults). Height fog (M4): both engines read `[fog]`. The timeline, `camera.roll` and the
-project file are `Planned` (M7, see [animation.md](animation.md)).
+defaults). Height fog (M4): both engines read `[fog]`. `camera.roll` (M7): all three engines
+apply it; `Camera::basis()` gives the rolled image axes. The timeline and the project file
+are `Planned` (M7, see [animation.md](animation.md)).
 
 ## Design
 
@@ -33,9 +34,9 @@ TOML, extension `.aktis-scene.toml` (planned). Example:
 position = [0.0, 80.0, 0.0]
 yaw = 0.0
 pitch = 20.0
+roll = 0.0          # degrees; positive turns the camera clockwise as seen through it
 fov_y = 70.0
 exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
-roll = 0.0          # degrees, clockwise as seen through the camera (Planned, M7)
 
 [sun]
 azimuth = 135.0

@@ -21,7 +21,8 @@ OptiFine/Iris pack chosen per instance, built in the background (see "Shader pac
   in the central panel.
 - **Layout:** left = project (instance, world, resource packs, selection); centre =
   viewport (overlay: frame rate, engine, samples); right = engine, path-tracer controls with
-  progress, Save PNG, camera, sun. A bottom panel with the Timeline and Render queue tabs
+  progress, Save PNG, camera (position and yaw/pitch readout, Roll −180…180°, FOV, fly
+  speed), sun. A bottom panel with the Timeline and Render queue tabs
   is `Planned` (M7, [animation.md](animation.md)).
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
   "Advanced" sections.
@@ -264,7 +265,7 @@ PNG… is enabled after the warm-up and suggests `<world> <pack>.png` (`.zip` dr
 | A / D | Left / right, parallel to the ground |
 | Space / Shift | Straight up / down |
 | Ctrl (held) | ×4 speed |
-| Right-drag | Look (0.2° per unit of raw mouse motion; pitch limited to ±89.5°). The cursor is hidden and held where the drag started |
+| Right-drag | Look (0.2° per unit of raw mouse motion; pitch limited to ±89.5°). The cursor is hidden and held where the drag started. Turns yaw and pitch only; roll (Camera panel) stays as set |
 | Scroll (over viewport) | Speed ×1.2 per wheel notch, 0.5–500 blocks/s (default 10) |
 
 **Mouse look and the cursor:** on a right-drag the app hides the cursor and grabs it

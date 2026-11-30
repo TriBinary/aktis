@@ -31,6 +31,9 @@ pub struct Camera {
     pub yaw: f32,
     /// Pitch in degrees (Minecraft convention).
     pub pitch: f32,
+    /// Roll in degrees around the view direction: positive turns the camera clockwise as
+    /// seen through it, so the horizon tilts counter-clockwise in the image. `0` = level.
+    pub roll: f32,
     /// Vertical field of view in degrees.
     pub fov_y: f32,
     /// Exposure in stops (EV): the path tracer scales radiance by `2^exposure` before
@@ -97,10 +100,25 @@ impl Camera {
         )
     }
 
-    /// Unit vector to the camera's right, parallel to the ground.
+    /// Unit vector to the camera's right, parallel to the ground. Ignores roll (the fly
+    /// camera strafes along the ground); see [`Camera::basis`] for the image axes.
     pub fn right(&self) -> Vec3 {
         let yaw = self.yaw.to_radians();
         Vec3::new(-yaw.cos(), 0.0, -yaw.sin())
+    }
+
+    /// The image axes `(forward, right, up)`: orthonormal unit vectors, right-handed
+    /// (`right × up = −forward`), with roll applied. At roll 0, `right` is parallel to the
+    /// ground; looking straight up or down it falls back to [`Camera::right`].
+    pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
+        let forward = self.forward();
+        let right = forward
+            .cross(Vec3::Y)
+            .try_normalize()
+            .unwrap_or_else(|| self.right());
+        let up = right.cross(forward);
+        let (sin, cos) = self.roll.to_radians().sin_cos();
+        (forward, right * cos - up * sin, up * cos + right * sin)
     }
 }
 
@@ -119,6 +137,7 @@ impl Default for Camera {
             position: Vec3::new(0.0, 80.0, 0.0),
             yaw: 0.0,
             pitch: 20.0,
+            roll: 0.0,
             fov_y: 70.0,
             exposure: 0.0,
         }
@@ -258,6 +277,55 @@ mod tests {
             (20.0, 0.53)
         );
         assert_eq!((scene.sky.intensity, scene.sky.turbidity), (0.5, 3.0));
+    }
+
+    #[test]
+    fn roll_defaults_to_zero_and_round_trips() {
+        // Files from before M7 have no roll.
+        let old = Scene::from_toml("[camera]\nyaw = 45.0\npitch = 10.0\n").unwrap();
+        assert_eq!(old.camera.roll, 0.0);
+        assert_eq!(Camera::default().roll, 0.0);
+        let mut scene = Scene::default();
+        scene.camera.roll = -12.5;
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("roll = -12.5"), "{text}");
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+    }
+
+    #[test]
+    fn basis_applies_roll() {
+        let close = |a: Vec3, b: Vec3| (a - b).abs().max_element() < 1e-5;
+        let mut cam = Camera {
+            yaw: 0.0, // facing south (+Z)
+            pitch: 0.0,
+            ..Camera::default()
+        };
+        let (f, r, u) = cam.basis();
+        assert!(close(f, Vec3::Z) && close(r, Vec3::NEG_X) && close(u, Vec3::Y));
+        // Roll 90°: clockwise as seen through the camera, so the image's top points to
+        // where its right was.
+        cam.roll = 90.0;
+        let (f, r, u) = cam.basis();
+        assert!(close(f, Vec3::Z), "{f}");
+        assert!(close(u, Vec3::NEG_X), "{u}");
+        assert!(close(r, Vec3::NEG_Y), "{r}");
+        // Any yaw, pitch and roll: orthonormal and right-handed.
+        for (yaw, pitch, roll) in [
+            (33.0, -40.0, 17.0),
+            (200.0, 89.5, -135.0),
+            (5.0, 90.0, 30.0),
+        ] {
+            let (f, r, u) = Camera {
+                yaw,
+                pitch,
+                roll,
+                ..Camera::default()
+            }
+            .basis();
+            assert!((f.length() - 1.0).abs() < 1e-5 && (r.length() - 1.0).abs() < 1e-5);
+            assert!(f.dot(r).abs() < 1e-5 && f.dot(u).abs() < 1e-5 && r.dot(u).abs() < 1e-5);
+            assert!(close(r.cross(u), -f), "{yaw} {pitch} {roll}");
+        }
     }
 
     #[test]

@@ -35,28 +35,22 @@ impl CameraRig {
     /// Places `camera` relative to `origin` for an image of `size` pixels.
     pub fn new(camera: &Camera, origin: IVec3, size: (u32, u32)) -> Self {
         let size = (size.0.max(1), size.1.max(1));
-        let forward = camera.forward();
-        // Same basis as `look_to_mat4(eye, forward, Y)`; pitch is limited to ±89.5° by the
-        // fly camera, so `forward` is never parallel to Y in practice. Fall back to the
-        // ground-parallel right vector if it is.
-        let right = forward
-            .cross(Vec3::Y)
-            .try_normalize()
-            .unwrap_or_else(|| camera.right());
+        // Roll is in the basis; `view()` uses the same `up`, so rays and matrices agree.
+        let (forward, right, up) = camera.basis();
         Self {
             eye: camera.position - origin.as_vec3(),
             forward,
             right,
-            up: right.cross(forward),
+            up,
             tan_half_fov: (camera.fov_y.to_radians() * 0.5).tan(),
             aspect: size.0 as f32 / size.1 as f32,
             size,
         }
     }
 
-    /// World → view matrix (right-handed, looking down −Z).
+    /// World → view matrix (right-handed, looking down −Z, roll included).
     pub fn view(&self) -> Mat4 {
-        glam::camera::rh::view::look_to_mat4(self.eye, self.forward, Vec3::Y)
+        glam::camera::rh::view::look_to_mat4(self.eye, self.forward, self.up)
     }
 
     /// Projection with reverse-Z and an infinite far plane; wgpu clip space (depth 0..1,
@@ -107,10 +101,15 @@ mod tests {
     use super::*;
 
     fn rig(yaw: f32, pitch: f32, size: (u32, u32)) -> CameraRig {
+        rolled(yaw, pitch, 0.0, size)
+    }
+
+    fn rolled(yaw: f32, pitch: f32, roll: f32, size: (u32, u32)) -> CameraRig {
         let camera = Camera {
             position: Vec3::new(1000.5, 70.0, -2000.25),
             yaw,
             pitch,
+            roll,
             fov_y: 70.0,
             ..Camera::default()
         };
@@ -135,8 +134,16 @@ mod tests {
     #[test]
     fn rays_land_on_their_pixel_when_projected() {
         // The path tracer's primary rays and the preview's matrices must agree.
-        for &(yaw, pitch) in &[(0.0, 0.0), (135.0, 30.0), (271.0, -60.0), (45.0, 89.5)] {
-            let r = rig(yaw, pitch, (1280, 720));
+        for &(yaw, pitch, roll) in &[
+            (0.0, 0.0, 0.0),
+            (135.0, 30.0, 0.0),
+            (271.0, -60.0, 0.0),
+            (45.0, 89.5, 0.0),
+            (0.0, 0.0, 90.0),
+            (135.0, 30.0, -25.0),
+            (300.0, -10.0, 180.0),
+        ] {
+            let r = rolled(yaw, pitch, roll, (1280, 720));
             for &px in &[
                 Vec2::new(0.5, 0.5),
                 Vec2::new(1279.5, 0.5),
@@ -149,7 +156,7 @@ mod tests {
                     let back = r.project(p).expect("in front of the camera");
                     assert!(
                         back.abs_diff_eq(px, 5e-2),
-                        "yaw {yaw} pitch {pitch} pixel {px} t {t} → {back}"
+                        "yaw {yaw} pitch {pitch} roll {roll} pixel {px} t {t} → {back}"
                     );
                 }
             }
@@ -165,6 +172,24 @@ mod tests {
         let edge = r.ray_dir(Vec2::new(100.0, 25.0));
         let tan = edge.dot(r.right) / edge.dot(r.forward);
         assert!((tan - r.tan_half_fov * 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn roll_90_turns_the_image_counter_clockwise() {
+        // Facing south: world west (−X) is on the right at roll 0. Rolled 90° clockwise, the
+        // camera's top points west, so a point to the west shows above the centre and the
+        // view matrix maps world up to view −X.
+        let level = rig(0.0, 0.0, (64, 64));
+        let r = rolled(0.0, 0.0, 90.0, (64, 64));
+        let west = r.eye + Vec3::new(-1.5, 0.0, 4.0);
+        let a = level.project(west).unwrap();
+        let b = r.project(west).unwrap();
+        assert!(a.x > 32.0 && (a.y - 32.0).abs() < 1e-3, "level {a}");
+        assert!(b.y < 32.0 && (b.x - 32.0).abs() < 1e-3, "rolled {b}");
+        // Pixel (x, y) at roll 0 lands on (y, 64 − x) at roll 90 (square image).
+        assert!(b.abs_diff_eq(Vec2::new(a.y, 64.0 - a.x), 1e-3), "{a} → {b}");
+        let up = r.view() * Vec3::Y.extend(0.0);
+        assert!(up.xyz().abs_diff_eq(Vec3::NEG_X, 1e-5), "{up}");
     }
 
     #[test]

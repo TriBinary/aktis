@@ -29,7 +29,9 @@ preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`
   | Real-time with warm-up (Shader Pack) | `None`; `warm_up()` = `Some(Progress { frames, target })` | A finished frame | Renders every frame while the input changes (calling `reset()` on each change), then keeps rendering a still view until the warm-up is done (temporal effects settle) |
 
 - **Camera (`camera`):** `CameraRig::new(&camera, origin, size)` gives the eye relative to
-  the mesh origin, an orthonormal basis (`forward`, `right`, `up`), `view()`, `proj()`
+  the mesh origin, an orthonormal basis (`forward`, `right`, `up`) from `Camera::basis()`
+  (roll included; at roll 0 `right` is parallel to the ground), `view()` (looks along
+  `forward` with the rig's `up`), `proj()`
   (reverse-Z, infinite far, near `NEAR` = 0.05, wgpu clip space), `view_proj()`,
   `ray_dir(pixel)` (primary ray for the path tracer) and `project(point)`. Pixel
   coordinates: (0, 0) is the image's top-left corner, y down, pixel centres at `i + 0.5`.

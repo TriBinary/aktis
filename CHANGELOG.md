@@ -7,6 +7,9 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Camera roll: `[camera] roll` in degrees (default 0; positive turns the camera clockwise),
+  a Roll slider in the Camera panel, applied by the preview, the path tracer and shader
+  packs. Old scene files load level.
 - Animation (M7) design: `docs/subsystems/animation.md` (per-property keyframe tracks,
   camera paths, timeline panel, playback, output, ffmpeg video, render queue), ADR 0018,
   the planned `*.aktis.toml` project-file format in `scene.md`, and the M7 task list in the

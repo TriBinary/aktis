@@ -160,10 +160,11 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     let cam = &input.scene.camera;
     let (w, h) = (input.resolution.0.max(1), input.resolution.1.max(1));
     let aspect = w as f32 / h as f32;
-    let forward = cam.forward();
+    let (forward, _, up) = cam.basis();
 
-    // Camera: the model-view is rotation only (positions are camera-relative "player space").
-    let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, forward, Vec3::Y);
+    // Camera: the model-view is rotation only (positions are camera-relative "player space"),
+    // roll included, as in the preview and the path tracer.
+    let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, forward, up);
     let far = input.render_distance.max(16.0);
     let proj = glam::camera::rh::proj::opengl::perspective(
         cam.fov_y.to_radians(),
@@ -550,6 +551,39 @@ mod tests {
         match u.get(name) {
             Some(Value::Mat4(m)) => *m,
             other => panic!("{name}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn camera_roll_rotates_the_model_view() {
+        let mut scene = Scene::default();
+        scene.camera.yaw = 0.0; // looking +z
+        scene.camera.pitch = 0.0;
+        scene.camera.roll = 90.0;
+        let u = frame(&inputs(&scene));
+        let view = m4(&u, "gbufferModelView");
+        // Rolled 90° clockwise: the camera's top points to world −x (its right at roll 0),
+        // so world up lands on view −x and world −x on view up. Forward is unchanged.
+        assert!(close(
+            (view * Vec4::new(0.0, 1.0, 0.0, 0.0)).xyz(),
+            -Vec3::X
+        ));
+        assert!(close(
+            (view * Vec4::new(-1.0, 0.0, 0.0, 0.0)).xyz(),
+            Vec3::Y
+        ));
+        assert!(close(
+            (view * Vec4::new(0.0, 0.0, 1.0, 0.0)).xyz(),
+            -Vec3::Z
+        ));
+        assert!(
+            m4(&u, "gbufferModelViewInverse").abs_diff_eq(view.inverse(), 1e-5),
+            "inverse follows"
+        );
+        // upPosition is world up in view space (100 blocks long), so it follows the roll.
+        match u.get("upPosition") {
+            Some(Value::Vec3(v)) => assert!(close(*v / 100.0, -Vec3::X), "{v}"),
+            other => panic!("upPosition: {other:?}"),
         }
     }
 
