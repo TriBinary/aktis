@@ -1000,13 +1000,24 @@ optional project-file fields.
       4.2 GiB (three runs within 1 %), peak unchanged. Found: batches of 1 024 lose most of
       the gain (radius 64 371 ms); decompression stays sequential per region file (task 4
       revisits it). Tests: 2 new unit tests, 1 opt-in real-save test.
-- [ ] 2c. **Slimmer shader-pack geometry** (sp, app): a smaller `PackVertex` (half floats
+- [x] 2c. **Slimmer shader-pack geometry** (sp, app): a smaller `PackVertex` (half floats
       and normalised integers, ~52 → ~32 bytes) and an upload streamed batch by batch
       (no whole-world `PackMesh` and no per-pass copy at once). *Verify:* shader-pack GPU
       tests and the handmade-pack tests unchanged (pixels equal or within a stated
       tolerance); BSL and Complementary screenshots; `m8_big_world` steady and peak at
       radius 64 before/after. Added after task 1 (maintainer, 2026-11-30): the pack
       geometry is the largest per-chunk cost (785 KiB) and causes the load peak.
+      *Done (2026-12-01):* `PackVertex` 52 → 44 bytes (`mc_Entity` as `Unorm16x2` + 1,
+      `at_midBlock` as `Snorm8x4`; the patcher declares them `aktis_raw_*` and defines the
+      pack's name as an exact decode). ~32 bytes would need 16-bit positions and a draw
+      per region; not done (open question in shader-packs.md). The app streams sections
+      through `SectionBuilder` and `WorldUpload` (32 MiB batches) instead of building a
+      `PackMesh`. Radius 64 with BSL: build 5.8–7.4 → 4.8–5.2 s, Shader Pack steady 13.4
+      → 5.5–5.6 GiB, process peak 18.6 → 11.5 GiB (now the path-tracer upload), 8.1 →
+      1.1 GiB left after freeing everything. Images at radius 8: Complementary identical;
+      BSL 29 of 921 600 pixels differ by ≤ 2/255. Tests: 1 unit, 1 compile rule, 1 GPU
+      (a pack reads exact packed values); the handmade-pack GPU test also streams the
+      world in one-quad batches and must render the same pixels.
 - [ ] 3. **Memory budget** (app, world): load-size estimate from task 1's per-chunk costs,
       a Memory budget setting (Auto), the detail radius shrinks over budget and the app says
       so; GPU out-of-memory errors caught. *Verify:* unit tests for the estimate; a low

@@ -45,7 +45,7 @@ fn vertex(p: Vec3, color: [f32; 4], uv: Vec2) -> PackVertex {
         uv: [u(uv.x), u(uv.y)],
         lightmap: [f16_bits(240.0); 2],
         normal: [s(n.x), s(n.y), s(n.z), 0],
-        entity: [-1.0, -1.0],
+        entity: PackVertex::NO_ENTITY,
         mid_uv: [32768; 2],
         tangent: [127, 0, 0, 127],
         mid_block: [0; 4],

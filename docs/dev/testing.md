@@ -87,7 +87,7 @@ with an unsafe `..` entry) and checks dimensions, includes, options, properties 
 program enables.
 
 Shader-pack geometry: unit tests (atlas grid placement, `block.properties` matching and
-preprocessing, `PackVertex` layout, half floats, tangents), mesh tests that every quad
+preprocessing, `PackVertex` layout, packed `mc_Entity`/`at_midBlock` values and their decode, half floats, tangents), mesh tests that every quad
 records its origin (blocks, a waterlogged fluid face, painting quads on block boundaries),
 and `aktis-sp/tests/pack_geometry.rs`: a handmade resource pack and grid with saved light,
 checking ids, lightmap (boundary faces vs. inner planes and water), atlas UVs and
@@ -114,7 +114,11 @@ neighbouring atlas tiles, and the history over three frames. `AKTIS_TEST_PNG_DIR
 `runner_handmade.png`. A second test (M6 task 1) has a `final` pass sample 19 textures
 (more than Metal's 16 samplers per stage): it must build with 3 shared samplers and read
 the right values from each kind (buffers, depth). A third checks the `modf`/`frexp`
-helpers' values on the GPU (negative numbers, vectors, exponents). `pack_census.rs` →
+helpers' values on the GPU (negative numbers, vectors, exponents). M8 task 2c: the first
+test also streams the world in one-quad batches (`begin_world`, `WorldUpload::push`,
+`finish_world`) and must render the same pixels; `packed_attributes_reach_the_pack_exactly`
+renders a block whose pack compares `mc_Entity` and `at_midBlock` with exact values
+(legacy `vec4` and core `vec2`/`vec3` declarations). `pack_census.rs` →
 `runner_builds_the_pack` builds a real pack's pipeline, prints textures and samplers per
 built program, and renders two empty frames under a wgpu validation error scope.
 
@@ -181,7 +185,7 @@ inactive directives, error file and line, layout conflicts, Iris core attributes
 with images, a 24-texture header with 3 used (unused textures and samplers leave the layout
 and the modules), samplers shared by kind across stages, still translating to MSL and
 HLSL; `modf`/`frexp` with out parameters; Iris core uniforms and attributes used
-undeclared, aliasing legacy inputs, `gl_VertexID`) compiled through glslang and naga
+undeclared, aliasing legacy inputs, `gl_VertexID`, packed `mc_Entity`/`at_midBlock` decoded for every float type) compiled through glslang and naga
 with their layouts checked.
 
 Shader packs (M5): `aktis-sp/tests/pack_census.rs` never fails on shader errors; it prints

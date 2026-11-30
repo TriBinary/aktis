@@ -11,6 +11,7 @@ use aktis_render::mesh::{MeshAssets, mesh_world};
 use aktis_scene::Scene;
 use aktis_sp::atlas::Atlas;
 use aktis_sp::block_ids::BlockIdMap;
+use aktis_sp::geometry::PackVertex;
 use aktis_sp::runner::ShaderPackRenderer;
 use aktis_sp::uniforms::{FrameInputs, Value, frame};
 use aktis_sp::{Environment, ShaderPack, geometry};
@@ -77,7 +78,12 @@ struct ResourcePack(PathBuf);
 
 impl ResourcePack {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("aktis-sp-runner-{}", std::process::id()));
+        Self::named("runner")
+    }
+
+    /// A resource pack in its own temp folder (tests run in parallel).
+    fn named(tag: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("aktis-sp-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let p = Self(root);
         p.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
@@ -337,6 +343,109 @@ fn a_handmade_pack_runs_every_stage() {
             .all(|(&h, e)| near(h, e)),
         "{history:?}"
     );
+
+    // M8 task 2c: the same world streamed section by section, split into one-quad
+    // batches (a vertex buffer and a draw per quad), renders the same image.
+    let mut streamed = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    let mut upload = ShaderPackRenderer::begin_world(&gpu, mesh.origin).with_batch_quads(1);
+    let builder = geometry::SectionBuilder::new(&grid, &atlas, &BlockIdMap::default());
+    for section in &mesh.sections {
+        upload.push(&gpu, &builder.section(section, mesh.origin));
+    }
+    let quads = pack_mesh.vertex_count() as u64 / 4;
+    assert_eq!(upload.uploaded_bytes(), quads * 4 * PackVertex::SIZE);
+    streamed.finish_world(&gpu, upload, &atlas);
+    let mut again = Vec::new();
+    for f in 0..3 {
+        streamed.render(&gpu, &inputs(f)).unwrap();
+        again = aktis_render::readback::read_rgba8(&gpu, streamed.output().unwrap()).unwrap();
+    }
+    assert!(again == pixels, "streamed upload renders differently");
+}
+
+/// M8 task 2c: `mc_Entity` and `at_midBlock` are stored packed (`PackVertex`); a pack
+/// still reads the exact whole numbers, in legacy and core declarations.
+#[test]
+fn packed_attributes_reach_the_pack_exactly() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let rp = ResourcePack::named("packed");
+    let mut stack = AssetStack::new();
+    stack.push(AssetSource::ResourcePack(rp.0.clone())).unwrap();
+    let mut grid = BlockGrid::new(Selection::new(IVec3::new(-8, -4, -8), IVec3::new(7, 11, 7)));
+    let id = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    grid.set(IVec3::new(0, 1, 0), id);
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
+
+    for vsh in [
+        // Legacy: vec4 mc_Entity (z, w default to 0, 1).
+        "#version 120\nattribute vec4 mc_Entity;\nattribute vec4 at_midBlock;\nvarying vec4 ok;\n\
+         void main() { gl_Position = ftransform();\n\
+           ok = vec4(float(mc_Entity == vec4(30001.0, -1.0, 0.0, 1.0)),\n\
+                     float(at_midBlock.w == -1.0 && abs(at_midBlock.x) == 32.0 && abs(at_midBlock.y) == 32.0),\n\
+                     float(abs(at_midBlock.z) == 32.0), 1.0); }\n",
+        // Core: vec2 mc_Entity, vec3 at_midBlock.
+        "#version 330 core\nin vec3 vaPosition;\nin vec2 mc_Entity;\nin vec3 at_midBlock;\n\
+         uniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform vec3 chunkOffset;\nout vec4 ok;\n\
+         void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(vaPosition + chunkOffset, 1.0);\n\
+           ok = vec4(float(mc_Entity == vec2(30001.0, -1.0)),\n\
+                     float(abs(at_midBlock.x) == 32.0 && abs(at_midBlock.y) == 32.0),\n\
+                     float(abs(at_midBlock.z) == 32.0), 1.0); }\n",
+    ] {
+        let fsh = if vsh.contains("330") {
+            "#version 330 core\nin vec4 ok;\nlayout(location = 0) out vec4 c;\nvoid main() { c = ok; }\n"
+        } else {
+            "#version 120\nvarying vec4 ok;\nvoid main() {\n    /* DRAWBUFFERS:0 */\n    gl_FragData[0] = ok;\n}\n"
+        };
+        let files: BTreeMap<String, Vec<u8>> = [
+            ("gbuffers_terrain.vsh", vsh),
+            ("gbuffers_terrain.fsh", fsh),
+            ("block.properties", "block.30001=minecraft:stone\n"),
+        ]
+        .iter()
+        .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
+        .collect();
+        let pack = ShaderPack::from_files("packed".into(), files, &Environment::default());
+        let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+        assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
+        let pack_mesh = geometry::build(&mesh, &grid, &atlas, &pack.block_ids());
+        renderer.upload_world(&gpu, &pack_mesh, &atlas);
+
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(0.5, 1.5, -3.0);
+        scene.camera.yaw = 0.0;
+        scene.camera.pitch = 0.0;
+        scene.camera.fov_y = 70.0;
+        renderer
+            .render(
+                &gpu,
+                &FrameInputs {
+                    scene: &scene,
+                    resolution: (W, H),
+                    frame_counter: 0,
+                    frame_time_counter: 0.0,
+                    frame_time: 1.0 / 60.0,
+                    previous_camera: None,
+                    render_distance: 64.0,
+                    eye_light: Light::FALLBACK,
+                    eye_in_water: false,
+                    atlas_size: renderer.atlas_size(),
+                    shadow_distance: renderer.shadow_distance(),
+                    shadow_interval: renderer.shadow_interval(),
+                },
+            )
+            .unwrap();
+        let pixels = aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap();
+        let i = ((H / 2 * W + W / 2) * 4) as usize;
+        assert_eq!(pixels[i..i + 4], [255, 255, 255, 255], "{vsh}");
+    }
 }
 
 /// M6 task 1: a pass sampling 19 textures (more than Metal's 16 samplers per stage) builds,

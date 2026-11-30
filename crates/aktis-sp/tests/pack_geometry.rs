@@ -202,14 +202,14 @@ fn pack_vertices_carry_ids_light_and_atlas_coordinates() {
     let top = find(IVec3::new(1, 1, 1), Vec3::Y);
     for v in top {
         assert_eq!(v.lightmap, [half(16.0), half(32.0)]);
-        assert_eq!(v.entity, [10003.0, -1.0]);
+        assert_eq!(v.entity_value(), [10003.0, -1.0]);
         assert_eq!(v.color[3], 255, "alpha = ambient occlusion (none yet)");
         let w = world(v);
         assert!((w.y - 2.0).abs() < 1e-4 && (1.0..=2.0).contains(&w.x));
         // (block centre − vertex) × 64: y = (1.5 − 2) × 64 = −32; x, z = ±32.
-        assert_eq!(v.mid_block[1], half(-32.0));
-        assert!([half(32.0), half(-32.0)].contains(&v.mid_block[0]));
-        assert_eq!(v.mid_block[3], half(-1.0));
+        assert_eq!(v.mid_block_value()[1], -32.0);
+        assert!([32.0, -32.0].contains(&v.mid_block_value()[0]));
+        assert_eq!(v.mid_block_value()[3], -1.0);
     }
     // Stone west face: light of the block at x = 0 (block light 0, sky 1).
     let west = find(IVec3::new(1, 1, 1), -Vec3::X);
@@ -250,16 +250,20 @@ fn pack_vertices_carry_ids_light_and_atlas_coordinates() {
     // Grass top: tinted, id 10001.
     let grass = find(IVec3::new(4, 1, 1), Vec3::Y);
     assert_eq!(&grass[0].color[..3], &GRASS);
-    assert_eq!(grass[0].entity, [10001.0, -1.0]);
+    assert_eq!(grass[0].entity_value(), [10001.0, -1.0]);
 
     // The fern's planes are inside its block: its own light (x = 7, y = 1).
     let fern = find(IVec3::new(7, 1, 1), Vec3::X);
     assert_eq!(fern[0].lightmap, [half(7.0 * 16.0), half(16.0)]);
-    assert_eq!(fern[0].entity, [-1.0, -1.0], "not in block.properties");
+    assert_eq!(
+        fern[0].entity_value(),
+        [-1.0, -1.0],
+        "not in block.properties"
+    );
 
     // Water: fluid render type 1, id 10002; its top is below full height, so own light.
     let water_top = find(IVec3::new(10, 1, 1), Vec3::Y);
-    assert_eq!(water_top[0].entity, [10002.0, 1.0]);
+    assert_eq!(water_top[0].entity_value(), [10002.0, 1.0]);
     assert_eq!(water_top[0].lightmap, [half(10.0 * 16.0), half(16.0)]);
 }
 

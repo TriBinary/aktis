@@ -4,6 +4,7 @@
 //! ```text
 //! ShaderPackRenderer::new(gpu, pack)          compile programs, build pipelines (once)
 //!   .upload_world(gpu, &pack_mesh, &atlas)    vertex buffers, atlas textures
+//!     (or begin_world → WorldUpload::push per section → finish_world, streamed)
 //!   .render(gpu, &frame_inputs)               one frame → output() (top-down Rgba8Unorm)
 //!
 //! frame: shadow pass (solid, cutout → shadowtex1, translucent → shadowtex0)
@@ -44,7 +45,7 @@ use crate::uniforms::{CustomUniforms, DrawKind, FrameInputs, Uniforms, Value, fr
 use crate::{CompileError, ProgramCompiler};
 
 /// Largest vertex buffer the runner creates (sections are split across several).
-const MAX_BATCH_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_BATCH_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Where a sampler's texture comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,6 +178,73 @@ struct GpuWorld {
     /// (vertex buffer, quads) per batch; solid, cutout, translucent.
     passes: [Vec<(wgpu::Buffer, u32)>; 3],
     index: Option<wgpu::Buffer>,
+}
+
+/// A world upload in progress ([`ShaderPackRenderer::begin_world`]): sections are copied
+/// into one staging list per pass, and each list goes to a vertex buffer whenever it holds
+/// a batch ([`MAX_BATCH_BYTES`]). At most one batch per pass is held on the CPU.
+#[derive(Debug)]
+pub struct WorldUpload {
+    world: GpuWorld,
+    /// Vertices not uploaded yet: solid, cutout, translucent.
+    staging: [Vec<PackVertex>; 3],
+    /// Vertices per batch (whole quads).
+    batch_vertices: usize,
+    /// Quads in the largest batch (sizes the index buffer).
+    largest: usize,
+}
+
+impl WorldUpload {
+    /// Uses batches of `quads` quads instead of [`MAX_BATCH_BYTES`] (tests and tuning).
+    pub fn with_batch_quads(mut self, quads: usize) -> Self {
+        self.batch_vertices = quads.max(1) * 4;
+        self
+    }
+
+    /// Adds a section's vertices, uploading every batch that fills up.
+    pub fn push(&mut self, gpu: &GpuContext, section: &crate::geometry::PackSection) {
+        let lists = [&section.solid, &section.cutout, &section.translucent];
+        for (pass, mut vertices) in lists.into_iter().map(|v| v.as_slice()).enumerate() {
+            while !vertices.is_empty() {
+                let room = self.batch_vertices - self.staging[pass].len();
+                let (now, rest) = vertices.split_at(room.min(vertices.len()));
+                self.staging[pass].extend_from_slice(now);
+                vertices = rest;
+                if self.staging[pass].len() == self.batch_vertices {
+                    self.flush(gpu, pass);
+                }
+            }
+        }
+    }
+
+    /// Vertex buffers created so far, bytes.
+    pub fn uploaded_bytes(&self) -> u64 {
+        self.world
+            .passes
+            .iter()
+            .flatten()
+            .map(|(b, _)| b.size())
+            .sum()
+    }
+
+    fn flush(&mut self, gpu: &GpuContext, pass: usize) {
+        use wgpu::util::DeviceExt;
+        let staging = &mut self.staging[pass];
+        if staging.is_empty() {
+            return;
+        }
+        let quads = staging.len() / 4;
+        self.largest = self.largest.max(quads);
+        let buffer = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("shader-pack vertices"),
+                contents: bytemuck::cast_slice(staging),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        self.world.passes[pass].push((buffer, quads as u32));
+        staging.clear();
+    }
 }
 
 /// Renders a shader pack.
@@ -416,7 +484,7 @@ impl ShaderPackRenderer {
                 uv: [(x * 65535.0) as u16, (y * 65535.0) as u16],
                 lightmap: [crate::geometry::f16_bits(240.0); 2],
                 normal: [0, 0, 127, 0],
-                entity: [-1.0, -1.0],
+                entity: PackVertex::NO_ENTITY,
                 mid_uv: [32768; 2],
                 tangent: [127, 0, 0, 127],
                 mid_block: [0; 4],
@@ -582,46 +650,46 @@ impl ShaderPackRenderer {
             .sum()
     }
 
-    /// Uploads the world's pack vertices and its atlas.
+    /// Uploads the world's pack vertices and its atlas (all at once; the app streams them
+    /// with [`Self::begin_world`]).
     pub fn upload_world(&mut self, gpu: &GpuContext, mesh: &PackMesh, atlas: &Atlas) {
-        use wgpu::util::DeviceExt;
-        let max = MAX_BATCH_BYTES.min(gpu.device.limits().max_buffer_size);
-        let per_batch_quads = (max / (PackVertex::SIZE * 4)).max(1) as usize;
-        let mut world = GpuWorld {
-            origin: mesh.origin,
-            ..Default::default()
-        };
-        let mut largest = 0usize;
-        for (pass, out) in world.passes.iter_mut().enumerate() {
-            let vertices: Vec<PackVertex> = mesh
-                .sections
-                .iter()
-                .flat_map(|s| match pass {
-                    0 => s.solid.iter(),
-                    1 => s.cutout.iter(),
-                    _ => s.translucent.iter(),
-                })
-                .copied()
-                .collect();
-            for chunk in vertices.chunks(per_batch_quads * 4) {
-                let quads = chunk.len() / 4;
-                largest = largest.max(quads);
-                let buffer = gpu
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("shader-pack vertices"),
-                        contents: bytemuck::cast_slice(chunk),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    });
-                out.push((buffer, quads as u32));
-            }
+        let mut upload = Self::begin_world(gpu, mesh.origin);
+        for s in &mesh.sections {
+            upload.push(gpu, s);
         }
-        if largest > 0 {
+        self.finish_world(gpu, upload, atlas);
+    }
+
+    /// Starts a streamed world upload with positions relative to `origin`: push sections
+    /// with [`WorldUpload::push`], then [`Self::finish_world`]. The world drawn so far stays
+    /// until then.
+    pub fn begin_world(gpu: &GpuContext, origin: glam::IVec3) -> WorldUpload {
+        let max = MAX_BATCH_BYTES.min(gpu.device.limits().max_buffer_size);
+        WorldUpload {
+            world: GpuWorld {
+                origin,
+                ..Default::default()
+            },
+            staging: Default::default(),
+            batch_vertices: ((max / (PackVertex::SIZE * 4)).max(1) * 4) as usize,
+            largest: 0,
+        }
+    }
+
+    /// Ends a streamed upload: the last batches, the index buffer and the atlas. Replaces
+    /// the world drawn so far.
+    pub fn finish_world(&mut self, gpu: &GpuContext, mut upload: WorldUpload, atlas: &Atlas) {
+        use wgpu::util::DeviceExt;
+        for pass in 0..3 {
+            upload.flush(gpu, pass);
+        }
+        let mut world = upload.world;
+        if upload.largest > 0 {
             world.index = Some(
                 gpu.device
                     .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("shader-pack indices"),
-                        contents: bytemuck::cast_slice(&quad_indices(largest as u32)),
+                        contents: bytemuck::cast_slice(&quad_indices(upload.largest as u32)),
                         usage: wgpu::BufferUsages::INDEX,
                     }),
             );

@@ -314,6 +314,11 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- Shader packs need much less memory on big worlds: pack vertices are 44 bytes instead of
+  52 (`mc_Entity` and `at_midBlock` are stored as integers; packs still read the exact
+  values), and the world is turned into pack vertices and uploaded section by section
+  instead of all at once. Radius 64 on the test save with BSL: 5.6 GiB instead of
+  13.4 GiB, the build no longer peaks at 18.6 GiB, and it takes ~5 s instead of ~6–7 s.
 - Worlds load faster: chunks are parsed in parallel (radius 64 on the test save: 0.66 s →
   0.25 s), with the same result as before.
 - Only the engine in use keeps world geometry on the GPU (ADR 0020): a load builds the

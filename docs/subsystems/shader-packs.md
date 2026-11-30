@@ -148,14 +148,20 @@ pack's `block.properties`:
 ```text
 Atlas::from_array(mesh_assets.textures(), max_texture_dimension_2d)   2D grid of equal tiles
 pack.block_ids()                                                     block.properties → ids
-geometry::build(&world_mesh, &grid, &atlas, &ids) → PackMesh         PackVertex per vertex
+SectionBuilder::new(&grid, &atlas, &ids).section(&s, origin)         PackSection per section
+geometry::build(&world_mesh, &grid, &atlas, &ids) → PackMesh         whole world (tests)
 atlas.upload(gpu) → AtlasTextures { albedo, normal?, specular? }
 ```
+
+The app never builds the whole `PackMesh`: it streams sections into the runner
+(`begin_world` → `WorldUpload::push` → `finish_world`, see "Pipeline runner"), freeing each
+section mesh as it goes (M8 task 2c).
 
 | Piece | Rule |
 |---|---|
 | Atlas | Layer l at column `l % columns`, row `l / columns`, `columns = ⌈√layers⌉`; size `columns × tile` by `rows × tile` (`atlasSize`); mip k = each layer's mip k in the same grid; `Rgba8Unorm` colour, sampled raw (gamma-encoded, like the game's GL textures; packs linearize themselves), `Rgba8Unorm` normal/specular (only with LabPBR maps); `AtlasError::TooLarge` past the device limit |
-| `PackVertex` (52 B) | Location 0 position (mesh-relative `Float32x3`), 1 colour (tint, alpha = AO = 1), 2 atlas UV (`Unorm16x2`), 3 lightmap (block × 16, sky × 16 as `Float16x2`), 4 normal (`Snorm8x4`), 6 `mc_Entity` (id, render type −1 block / 1 fluid, `Float32x2`), 7 `mc_midTexCoord` (average of the quad's atlas UVs), 8 `at_tangent` (+u in the face plane, w handedness), 9 `at_midBlock` ((block centre − vertex) × 64 truncated, w −1, `Float16x4`). Nothing at 5 (`vaUV1`) or 10 (`at_velocity`). `PackVertex::attribute(location)` gives the wgpu attribute |
+| `PackVertex` (44 B) | Location 0 position (mesh-relative `Float32x3`), 1 colour (tint, alpha = AO = 1), 2 atlas UV (`Unorm16x2`), 3 lightmap (block × 16, sky × 16 as `Float16x2`), 4 normal (`Snorm8x4`), 6 `mc_Entity` (id, render type −1 block / 1 fluid, stored + 1 as `Unorm16x2`, so −1..65534), 7 `mc_midTexCoord` (average of the quad's atlas UVs), 8 `at_tangent` (+u in the face plane, w handedness), 9 `at_midBlock` ((block centre − vertex) × 64 truncated and clamped to ±127, w −1, `Snorm8x4`). Nothing at 5 (`vaUV1`) or 10 (`at_velocity`). `PackVertex::attribute(location)` gives the wgpu attribute |
+| Packed inputs | `mc_Entity` and `at_midBlock` are whole numbers stored as normalised integers (M8 task 2c; 52 → 44 B). The patcher declares a pack's input as `aktis_raw_<name>` and defines the name as its decode (`compile::packed_input`): `round(raw × 65535) − 1` for `mc_Entity`'s first two components (z, w stay 0, 1), `round(raw × 127)` for `at_midBlock`. Packs see the same exact values as with float attributes, in legacy and core declarations of any float type. Iris passes both as integers too (shorts and bytes), so the ranges match |
 | Block ids | `block.<id>=entry…` after preprocessing; entry `name` / `ns:name` / `…:key=value[:…]` (values may list alternatives with commas); first matching entry wins; unlisted −1; tags (`%…`) skipped. Fluid faces use the `water`/`lava` id; entities −1 |
 | Lightmap | Flat: a face on its block's boundary takes the light of the block it faces, everything else its own block's (`BlockGrid::light`). No smooth lighting, no AO |
 | Passes | `solid` and `cutout` (→ `gbuffers_terrain`), `translucent` (→ `gbuffers_water`), same quad order as the mesh |
@@ -209,7 +215,8 @@ without errors (`timeAngle` at noon = 0.25 by hand and in the test).
 
 ```text
 new(gpu, &pack)                 compile the overworld programs, build their wgpu pipelines (once)
-upload_world(gpu, &pack_mesh, &atlas)
+upload_world(gpu, &pack_mesh, &atlas)        or, streamed (the app):
+  begin_world(gpu, origin) → WorldUpload; push(gpu, &section)…; finish_world(gpu, upload, &atlas)
 render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's colours
 ```
 
@@ -239,6 +246,7 @@ render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's co
 | Ping-pong | A full-screen pass reads each buffer's current side and writes the other; the buffers it wrote flip. gbuffers programs write the current side; when one samples a buffer it writes it gets the other side (wgpu forbids sampling an attachment). gbuffers programs see colortex0–3 as black (as in Iris) |
 | Depth | One `Depth32Float` buffer; `depthtex0/1/2` are `R32Float` copies made at the points above (`shaders/depth_copy.wgsl`) |
 | Pipelines | Explicit bind-group layout per program (uniforms at 0, each used texture, then one sampler per kind (below); filterability from the bound format; over the device's textures or samplers per stage the program is skipped with an error), pack vertex buffer (`PackVertex::attribute` per input; integer inputs and inputs without data are errors), colour targets per output location → draw buffer, `Cw` front faces and back-face culling for gbuffers (the patch flips y), depth `LessEqual`, no depth for full-screen passes; `final` writes the 8-bit output |
+| World upload | Vertex buffers of up to 32 MiB per pass (solid, cutout, translucent), one draw each, sharing one quad index buffer sized for the largest. `WorldUpload` copies pushed sections into one staging list per pass and creates a buffer whenever a list fills, so at most one batch per pass waits on the CPU (M8 task 2c; before, the whole `PackMesh` plus a per-pass copy of it). The world drawn so far stays until `finish_world` |
 | Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off. `blend.<program>.<buffer>` (M6 task 6) overrides it for one output buffer (`colortexN` or a legacy name; `shadowcolorN` in shadow programs); unknown buffer names are logged |
 | Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
 | Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` (a custom texture) or 256² repeatable noise; custom textures (see "Custom textures") replace a sampler's source in their stage; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise); nearest + repeat (custom textures without `blur`; non-filtering). Custom textures use the kind their `.mcmeta` gives. `program_bindings()` reports textures and samplers per program |
@@ -471,7 +479,8 @@ frames, overview camera, noon). Frame times include the final readback.
 geometry and uploading them. The first build after a change compiles every Metal pipeline
 (1.7–1.85 s for BSL, measured in tasks 7 and 10); macOS caches them, so later builds of the
 same pack take a fifth of a second. In the app the warm-up (16 frames) takes about 50 ms.
-Pack vertices are 52 bytes (`geometry.rs`), about 4× the preview's.
+Pack vertices were 52 bytes at the time (`geometry.rs`), about 4× the preview's; 44 bytes
+since M8 task 2c.
 
 **M6 (2026-11-30), with shadows.** Same machine and test, 128 frames, overview camera,
 sun 200°/55°, two runs each; frame times agree within 0.1 ms. Pack build is warm: the first
@@ -631,7 +640,9 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 - Smooth lighting and ambient occlusion (vertex colour alpha with `separateAo`) aren't
   computed; terrain gets flat light and AO 1. (Default: add after BSL renders, if the
   difference shows.)
-- Pack vertices are 52 bytes (274 MiB at radius 8). (Default: accept for M5; M8.)
+- Pack vertices are 44 bytes (M8 task 2c; 52 before). Positions take 12 of them: smaller
+  positions (16-bit, relative to a region) would need one draw per region with its offset.
+  (Default: keep; revisit if the shader pack's memory limits the detail radius.)
 - The sun is drawn along Aktis's sun direction, while BSL computes its own sun from
   `sunAngle` and `sunPathRotation` (the game's arc); they disagree when Aktis's azimuth
   isn't on that arc. (Default after task 9: keep Aktis's direction; BSL's images look

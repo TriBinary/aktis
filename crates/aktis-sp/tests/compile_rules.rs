@@ -144,6 +144,11 @@ fn legacy_gbuffers_program() {
         assert_eq!(location_of(fs, name), Some(loc), "{name}");
     }
     assert_eq!(l.varyings.len(), 4);
+    // `mc_Entity` is stored packed: declared raw, decoded by a define.
+    assert_eq!(location_of(vs, "aktis_raw_mc_Entity"), Some(6));
+    assert!(vs.contains(
+        "#define mc_Entity vec4(round(aktis_raw_mc_Entity.xy * 65535.0) - 1.0, aktis_raw_mc_Entity.zw)"
+    ));
     // Outputs and directives.
     assert_eq!(l.fragment_outputs, [0, 1]);
     assert_eq!(p.draw_buffers, Some(vec![0, 4]));
@@ -479,6 +484,47 @@ void main() {
         uniforms,
         ["chunkOffset", "modelViewMatrix", "projectionMatrix"]
     );
+}
+
+#[test]
+fn packed_attributes_decode_for_every_declared_type() {
+    // mc_Entity and at_midBlock are stored as normalised integers (PackVertex); each
+    // declared type gets a decode that compiles and keeps the pack's name usable.
+    for (entity, mid) in [
+        ("float", "vec3"),
+        ("vec2", "vec4"),
+        ("vec3", "vec2"),
+        ("vec4", "float"),
+    ] {
+        let vsh = format!(
+            "#version 330 core\nin vec3 vaPosition;\nin {entity} mc_Entity;\nin {mid} at_midBlock;\n\
+             uniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nout float v;\n\
+             void main() {{\n    gl_Position = projectionMatrix * modelViewMatrix * vec4(vaPosition, 1.0);\n\
+             \x20   v = float(mc_Entity{e}) + float(at_midBlock{m});\n}}\n",
+            e = if entity == "float" { "" } else { ".x" },
+            m = if mid == "float" { "" } else { ".x" },
+        );
+        let fsh = "#version 330 core\nin float v;\nlayout(location = 0) out vec4 c;\nvoid main() { c = vec4(v); }\n";
+        let p = compile(
+            &[
+                ("world0/gbuffers_terrain.vsh", vsh.as_str()),
+                ("world0/gbuffers_terrain.fsh", fsh),
+            ],
+            "gbuffers_terrain",
+        )
+        .unwrap_or_else(|e| panic!("{entity}/{mid}: {e}"));
+        let vs = glsl(&p, Stage::Vertex);
+        assert_eq!(location_of(vs, "aktis_raw_mc_Entity"), Some(6), "{entity}");
+        assert_eq!(location_of(vs, "aktis_raw_at_midBlock"), Some(9), "{mid}");
+        assert!(vs.contains("#define at_midBlock round(aktis_raw_at_midBlock * 127.0)"));
+        let names: Vec<&str> = p
+            .layout
+            .vertex_inputs
+            .iter()
+            .map(|v| v.name.as_str())
+            .collect();
+        assert!(names.contains(&"mc_Entity") && names.contains(&"at_midBlock"));
+    }
 }
 
 #[test]

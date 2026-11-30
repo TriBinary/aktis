@@ -19,7 +19,9 @@ holds). Tasks: [roadmap.md → M8](../roadmap.md#m8-big-worlds-in-progress).
 **In progress.** M8 design agreed with the maintainer on 2026-11-30 (all defaults). Built:
 the `m8_big_world` benchmark and byte counts per structure (task 1, see "Measurements");
 one geometry copy per engine in use (task 2a, see "Memory budget and residency");
-parallel chunk reading (task 2b, [world.md → Loading](world.md#loading)).
+parallel chunk reading (task 2b, [world.md → Loading](world.md#loading)); 44-byte
+shader-pack vertices and a streamed pack upload (task 2c,
+[shader-packs.md → Geometry](shader-packs.md#geometry-m5-task-5-working)).
 The rest is `Planned`; each part names the M8 task that builds it.
 
 ## Design
@@ -185,7 +187,7 @@ Cost per loaded chunk (the same at radius 8, 32 and 64):
 | Quad grid | 257 | 68 | No (freed after the path-tracer upload) |
 | Preview | 242 | 64 | Yes (GPU) |
 | Path tracer | 259 | 69 | Yes (GPU) |
-| Shader pack (vertices, 52 bytes each) | 785 | 209 | Yes (GPU) |
+| Shader pack (vertices, 52 bytes each; 44 since task 2c: 663 KiB, 176 B) | 785 | 209 | Yes (GPU) |
 
 Radius 64 (6 820 chunks, 26.3 M quads), run 2:
 
@@ -244,6 +246,22 @@ freed the footprint stays at 7.7 GiB. A fresh app building only for BSL doesn't 
 (steady 6.2 GiB ≈ grid + assets + 5.1 GiB of pack vertices). Task 2c's streamed upload
 removes those temporaries.
 
+**After task 2c** (44-byte pack vertices, streamed upload; radius 64, BSL, same machine,
+two runs each of the committed tree and the change, back to back):
+
+| `m8_big_world` | Before | After |
+|---|---|---|
+| Shader-pack build time | 5.8–7.4 s | 4.8–5.2 s |
+| Pack vertices on the GPU | 5.1 GiB (785 KiB per chunk) | 4.3 GiB (663 KiB per chunk) |
+| Footprint after the build | 15.0 GiB | 5.6–6.0 GiB |
+| Steady: Shader Pack engine | 13.4 GiB | 5.5–5.6 GiB |
+| Process peak | 18.6 GiB (the shader-pack build) | 11.5 GiB (the path-tracer upload, unchanged) |
+| Footprint after freeing everything | 8.1 GiB (malloc keeps the build's temporaries) | 1.1–1.2 GiB |
+
+The build now holds the world mesh (1.7 GiB, freed section by section) and at most one
+32 MiB batch per pass on the CPU, so malloc no longer keeps gigabytes of freed
+temporaries. The Path Tracer rows are unchanged (steady 4.2–4.3 GiB).
+
 **Consequences for the next tasks:** with one engine's data kept (task 2a), steady memory at
 radius 64 would be ~3.9 GiB with the path tracer (grid + preview + path tracer) and ~5.7 GiB
 with a shader pack (grid + its vertices). The shader-pack build peak stays unless its
@@ -269,8 +287,5 @@ engines), radius 128 on a fully generated map (66 k chunks) would need ~120 GB.
   needed.)
 - Far columns have no overhangs, caves, entities or biome tints. (Default: accept.)
 - Ring widths and the "highest column" rule are a first guess. (Default: tune in task 6.)
-- The shader pack's 52-byte vertex is the largest per-chunk cost (785 KiB). A slimmer
-  vertex (half floats and normalised integers) and a streamed upload would cut both
-  steady and peak memory. (Default: not planned in M8; raised after task 1.)
 - Old project files without `far_radius` load with far terrain off, so M7 renders and queued
   jobs look as before; new projects write 64. (Default: off when missing.)

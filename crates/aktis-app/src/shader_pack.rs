@@ -100,9 +100,9 @@ pub enum BuildStage {
     Reading,
     /// Compiling programs and building pipelines.
     Compiling,
-    /// Building the atlas and the pack's vertices.
+    /// Building the atlas and meshing the world.
     Geometry,
-    /// Uploading them to the GPU.
+    /// Turning the mesh into the pack's vertices and uploading them, section by section.
     Uploading,
 }
 
@@ -240,16 +240,24 @@ fn build(
             gpu.device.limits().max_texture_dimension_2d,
         )
         .context("building the block atlas")?;
-        // The world mesh isn't kept after a load (ADR 0020): mesh it here, turn it into pack
-        // vertices and drop it before uploading.
+        // The world mesh isn't kept after a load (ADR 0020): mesh it here, then stream it
+        // section by section into pack vertices and vertex buffers, freeing each section
+        // mesh as it goes, so the whole world's pack vertices never sit on the CPU.
         let mut world_mesh = mesh_world(&w.grid, &w.assets);
         mesh_entities(&w.entities, &w.assets, &mut world_mesh);
         check()?;
-        let mesh = geometry::build(&world_mesh, &w.grid, &atlas, &pack.block_ids());
-        drop(world_mesh);
-        check()?;
         stage(BuildStage::Uploading);
-        renderer.upload_world(gpu, &mesh, &atlas);
+        let ids = pack.block_ids();
+        let builder = geometry::SectionBuilder::new(&w.grid, &atlas, &ids);
+        let mut upload = ShaderPackRenderer::begin_world(gpu, world_mesh.origin);
+        for (i, section) in world_mesh.sections.drain(..).enumerate() {
+            if i % 1024 == 0 {
+                check()?;
+            }
+            upload.push(gpu, &builder.section(&section, world_mesh.origin));
+        }
+        drop(world_mesh);
+        renderer.finish_world(gpu, upload, &atlas);
         renderer.set_celestial(gpu, &w.celestial);
         log::info!(
             "shader pack {}: world geometry in {:.2} s",

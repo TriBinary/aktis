@@ -7,7 +7,7 @@
 //! [`WorldMesh`] into it, using the quad origins, the saved light and the pack's block ids.
 
 use aktis_assets::Direction;
-use aktis_render::mesh::{QuadKind, QuadOrigin, Vertex, WorldMesh};
+use aktis_render::mesh::{MeshData, QuadKind, QuadOrigin, SectionMesh, Vertex, WorldMesh};
 use aktis_world::{BlockGrid, BlockState};
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Vec2, Vec3};
@@ -15,7 +15,7 @@ use glam::{IVec3, Vec2, Vec3};
 use crate::atlas::Atlas;
 use crate::block_ids::BlockIdMap;
 
-/// One vertex for a pack's gbuffers programs (52 bytes).
+/// One vertex for a pack's gbuffers programs (44 bytes).
 ///
 /// | Field | Format | Location | Pack sees |
 /// |---|---|---|---|
@@ -24,10 +24,14 @@ use crate::block_ids::BlockIdMap;
 /// | `uv` | `Unorm16x2` | 2 | `gl_MultiTexCoord0`: atlas coordinates, pulled 1/16 px into the tile |
 /// | `lightmap` | `Float16x2` | 3 | `gl_MultiTexCoord1/2`: block light × 16, sky light × 16 (0–240) |
 /// | `normal` | `Snorm8x4` | 4 | `gl_Normal` |
-/// | `entity` | `Float32x2` | 6 | `mc_Entity`: block id (−1 if unlisted), render type (−1 block, 1 fluid) |
+/// | `entity` | `Unorm16x2` | 6 | `mc_Entity`: block id (−1 if unlisted), render type (−1 block, 1 fluid); stored + 1 |
 /// | `mid_uv` | `Unorm16x2` | 7 | `mc_midTexCoord`: centre of the quad's texture in the atlas |
 /// | `tangent` | `Snorm8x4` | 8 | `at_tangent`: xyz along +u, w handedness |
-/// | `mid_block` | `Float16x4` | 9 | `at_midBlock`: (block centre − vertex) × 64, w = −1 |
+/// | `mid_block` | `Snorm8x4` | 9 | `at_midBlock`: (block centre − vertex) × 64, w = −1 |
+///
+/// `mc_Entity` and `at_midBlock` are whole numbers stored as normalised integers; the
+/// patcher decodes them back to the exact values ([`crate::compile::packed_input`]), so
+/// packs see the same numbers as with plain floats.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct PackVertex {
@@ -41,14 +45,14 @@ pub struct PackVertex {
     pub lightmap: [u16; 2],
     /// Normal, −1..1 as −127..127.
     pub normal: [i8; 4],
-    /// `mc_Entity`.
-    pub entity: [f32; 2],
+    /// `mc_Entity` + 1 ([`Self::entity_bits`]).
+    pub entity: [u16; 2],
     /// `mc_midTexCoord`, 0..1 as 0..65535.
     pub mid_uv: [u16; 2],
     /// `at_tangent`, −1..1 as −127..127.
     pub tangent: [i8; 4],
-    /// `at_midBlock` as `f16` bits.
-    pub mid_block: [u16; 4],
+    /// `at_midBlock`, whole numbers −127..127 ([`Self::mid_block_bits`]).
+    pub mid_block: [i8; 4],
 }
 
 impl PackVertex {
@@ -62,11 +66,37 @@ impl PackVertex {
         (2, wgpu::VertexFormat::Unorm16x2, 16),
         (3, wgpu::VertexFormat::Float16x2, 20),
         (4, wgpu::VertexFormat::Snorm8x4, 24),
-        (6, wgpu::VertexFormat::Float32x2, 28),
-        (7, wgpu::VertexFormat::Unorm16x2, 36),
-        (8, wgpu::VertexFormat::Snorm8x4, 40),
-        (9, wgpu::VertexFormat::Float16x4, 44),
+        (6, wgpu::VertexFormat::Unorm16x2, 28),
+        (7, wgpu::VertexFormat::Unorm16x2, 32),
+        (8, wgpu::VertexFormat::Snorm8x4, 36),
+        (9, wgpu::VertexFormat::Snorm8x4, 40),
     ];
+
+    /// `mc_Entity` (−1, −1): no block id, not a block or fluid (sky, entities).
+    pub const NO_ENTITY: [u16; 2] = [0, 0];
+
+    /// Stores `mc_Entity` = (block id, render type). Values are kept + 1 so −1 fits;
+    /// they're clamped to −1..65534 (Iris passes them as shorts, so packs use far less).
+    pub fn entity_bits(id: i32, render_type: i32) -> [u16; 2] {
+        let b = |v: i32| (v.clamp(-1, 65534) + 1) as u16;
+        [b(id), b(render_type)]
+    }
+
+    /// `mc_Entity` as the pack sees it.
+    pub fn entity_value(&self) -> [f32; 2] {
+        self.entity.map(|v| f32::from(v) - 1.0)
+    }
+
+    /// Stores `at_midBlock`, each component truncated to a whole number and clamped to
+    /// −127..127 (Iris truncates it to a byte).
+    pub fn mid_block_bits(v: glam::Vec4) -> [i8; 4] {
+        v.to_array().map(|c| c.trunc().clamp(-127.0, 127.0) as i8)
+    }
+
+    /// `at_midBlock` as the pack sees it.
+    pub fn mid_block_value(&self) -> [f32; 4] {
+        self.mid_block.map(f32::from)
+    }
 
     /// The attribute at a shader location, if the buffer has one there.
     pub fn attribute(location: u32) -> Option<wgpu::VertexAttribute> {
@@ -124,56 +154,82 @@ impl PackMesh {
 }
 
 /// Builds pack vertices for every quad of `mesh` (four per quad, same order, so
-/// [`aktis_render::mesh::quad_indices`] still applies).
+/// [`aktis_render::mesh::quad_indices`] still applies). This holds the whole world's pack
+/// vertices at once; the app streams sections instead ([`SectionBuilder`],
+/// [`crate::runner::WorldUpload`]).
 pub fn build(mesh: &WorldMesh, grid: &BlockGrid, atlas: &Atlas, ids: &BlockIdMap) -> PackMesh {
-    // mc_Entity per block state, once.
-    let block_ids: Vec<i32> = grid.states().iter().map(|(_, s)| ids.id(s)).collect();
-    let water = ids.id(&BlockState::new("minecraft:water").with("level", "0"));
-    let lava = ids.id(&BlockState::new("minecraft:lava").with("level", "0"));
-    let fluid_id = |state: &BlockState, own: i32| match state.name.as_str() {
-        "minecraft:water" | "minecraft:lava" => own,
-        "minecraft:lava_cauldron" => lava,
-        _ => water, // waterlogged blocks and always-underwater plants
-    };
-    let sections = mesh
-        .sections
-        .iter()
-        .map(|s| {
-            let pass = |data: &aktis_render::mesh::MeshData| {
-                let mut out = Vec::with_capacity(data.vertices.len());
-                for (quad, origin) in data.vertices.as_chunks::<4>().0.iter().zip(&data.origins) {
-                    let entity = match origin.kind {
-                        QuadKind::Block => [block_ids[usize::from(origin.state)] as f32, -1.0],
-                        QuadKind::Fluid => {
-                            let state = grid.states().get(origin.state);
-                            let own = block_ids[usize::from(origin.state)];
-                            [fluid_id(state, own) as f32, 1.0]
-                        }
-                        QuadKind::Entity => [-1.0, -1.0],
-                    };
-                    out.extend(quad_vertices(
-                        quad,
-                        origin,
-                        s.key,
-                        mesh.origin,
-                        grid,
-                        atlas,
-                        entity,
-                    ));
-                }
-                out
-            };
-            PackSection {
-                key: s.key,
-                solid: pass(&s.opaque),
-                cutout: pass(&s.cutout),
-                translucent: pass(&s.translucent),
-            }
-        })
-        .collect();
+    let builder = SectionBuilder::new(grid, atlas, ids);
     PackMesh {
         origin: mesh.origin,
-        sections,
+        sections: mesh
+            .sections
+            .iter()
+            .map(|s| builder.section(s, mesh.origin))
+            .collect(),
+    }
+}
+
+/// Turns one section mesh at a time into pack vertices (block ids looked up once).
+#[derive(Debug)]
+pub struct SectionBuilder<'a> {
+    grid: &'a BlockGrid,
+    atlas: &'a Atlas,
+    /// `mc_Entity` per block state.
+    block_ids: Vec<i32>,
+    water: i32,
+    lava: i32,
+}
+
+impl<'a> SectionBuilder<'a> {
+    /// A builder for sections of `grid`'s world, with `ids` from the pack.
+    pub fn new(grid: &'a BlockGrid, atlas: &'a Atlas, ids: &BlockIdMap) -> Self {
+        Self {
+            grid,
+            atlas,
+            block_ids: grid.states().iter().map(|(_, s)| ids.id(s)).collect(),
+            water: ids.id(&BlockState::new("minecraft:water").with("level", "0")),
+            lava: ids.id(&BlockState::new("minecraft:lava").with("level", "0")),
+        }
+    }
+
+    /// The pack vertices of section `s` of a mesh whose origin is `mesh_origin`.
+    pub fn section(&self, s: &SectionMesh, mesh_origin: IVec3) -> PackSection {
+        let grid = self.grid;
+        let fluid_id = |state: &BlockState, own: i32| match state.name.as_str() {
+            "minecraft:water" | "minecraft:lava" => own,
+            "minecraft:lava_cauldron" => self.lava,
+            _ => self.water, // waterlogged blocks and always-underwater plants
+        };
+        let pass = |data: &MeshData| {
+            let mut out = Vec::with_capacity(data.vertices.len());
+            for (quad, origin) in data.vertices.as_chunks::<4>().0.iter().zip(&data.origins) {
+                let own = || self.block_ids[usize::from(origin.state)];
+                let entity = match origin.kind {
+                    QuadKind::Block => PackVertex::entity_bits(own(), -1),
+                    QuadKind::Fluid => {
+                        let state = grid.states().get(origin.state);
+                        PackVertex::entity_bits(fluid_id(state, own()), 1)
+                    }
+                    QuadKind::Entity => PackVertex::NO_ENTITY,
+                };
+                out.extend(quad_vertices(
+                    quad,
+                    origin,
+                    s.key,
+                    mesh_origin,
+                    grid,
+                    self.atlas,
+                    entity,
+                ));
+            }
+            out
+        };
+        PackSection {
+            key: s.key,
+            solid: pass(&s.opaque),
+            cutout: pass(&s.cutout),
+            translucent: pass(&s.translucent),
+        }
     }
 }
 
@@ -184,7 +240,7 @@ fn quad_vertices(
     mesh_origin: IVec3,
     grid: &BlockGrid,
     atlas: &Atlas,
-    entity: [f32; 2],
+    entity: [u16; 2],
 ) -> [PackVertex; 4] {
     let block = origin.block_pos(key);
     let block_local = (block - key * 16).as_vec3();
@@ -257,12 +313,7 @@ fn quad_vertices(
                 snorm8(tangent.z),
                 snorm8(tangent.w),
             ],
-            mid_block: [
-                f16_bits(mid.x.trunc()),
-                f16_bits(mid.y.trunc()),
-                f16_bits(mid.z.trunc()),
-                f16_bits(-1.0),
-            ],
+            mid_block: PackVertex::mid_block_bits(mid.extend(-1.0)),
         }
     })
 }
@@ -318,7 +369,7 @@ mod tests {
 
     #[test]
     fn vertex_layout() {
-        assert_eq!(PackVertex::SIZE, 52);
+        assert_eq!(PackVertex::SIZE, 44);
         let mut end = 0;
         for (_, format, offset) in PackVertex::ATTRIBUTES {
             assert_eq!(offset, end, "attributes are packed");
@@ -330,6 +381,29 @@ mod tests {
             "vaUV1 (overlay) isn't provided"
         );
         assert_eq!(PackVertex::attribute(6).unwrap().offset, 28);
+    }
+
+    #[test]
+    fn packed_values_round_trip() {
+        for (id, ty) in [(-1, -1), (0, 1), (10003, -1), (32767, 1), (65534, -1)] {
+            let v = PackVertex {
+                entity: PackVertex::entity_bits(id, ty),
+                ..Zeroable::zeroed()
+            };
+            assert_eq!(v.entity_value(), [id as f32, ty as f32]);
+        }
+        assert_eq!(PackVertex::entity_bits(-5, 70000), [0, 65535], "clamped");
+        let m = PackVertex::mid_block_bits(glam::Vec4::new(31.9, -32.0, 200.0, -1.0));
+        assert_eq!(m, [31, -32, 127, -1]);
+        // The decode the patcher emits: round(snorm * 127) and round(unorm * 65535) − 1.
+        for b in [-127i8, -32, -1, 0, 1, 31, 127] {
+            let snorm = (f32::from(b) / 127.0).max(-1.0);
+            assert_eq!((snorm * 127.0).round(), f32::from(b));
+        }
+        for b in [0u16, 1, 10004, 32768, 65535] {
+            let unorm = f32::from(b) / 65535.0;
+            assert_eq!((unorm * 65535.0).round() - 1.0, f32::from(b) - 1.0);
+        }
     }
 
     #[test]

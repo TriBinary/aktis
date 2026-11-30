@@ -260,6 +260,23 @@ const KNOWN_ATTRIBUTES: &[(&str, u32)] = &[
     ("at_velocity", 10),
 ];
 
+/// The value of a vertex input that the pack vertex buffer stores packed
+/// ([`crate::geometry::PackVertex`]), as an expression over `aktis_raw_<name>` of GLSL
+/// type `ty`; `None` for inputs read as they are. `mc_Entity` is a `Unorm16x2` holding
+/// value + 1, `at_midBlock` a `Snorm8x4` of whole numbers: both decode to exact integers.
+pub fn packed_input(name: &str, ty: &str) -> Option<String> {
+    let raw = format!("aktis_raw_{name}");
+    match (name, ty) {
+        ("mc_Entity", "float" | "vec2") => Some(format!("(round({raw} * 65535.0) - 1.0)")),
+        ("mc_Entity", "vec3") => Some(format!("vec3(round({raw}.xy * 65535.0) - 1.0, {raw}.z)")),
+        ("mc_Entity", "vec4") => Some(format!("vec4(round({raw}.xy * 65535.0) - 1.0, {raw}.zw)")),
+        ("at_midBlock", "float" | "vec2" | "vec3" | "vec4") => {
+            Some(format!("round({raw} * 127.0)"))
+        }
+        _ => None,
+    }
+}
+
 /// Iris's core-profile uniforms, declared by the patcher when a stage uses one without
 /// declaring it (Iris declares them for packs; Complementary's `gbuffers_line` relies on
 /// it): (name, type).
@@ -1331,6 +1348,12 @@ pub fn emit(
                 let location =
                     location.ok_or_else(|| format!("{dir} variable {name} has no location"))?;
                 let array = array.as_ref().map(|a| format!("[{a}]")).unwrap_or_default();
+                // Packed inputs are declared raw; the prelude defines the name as the decode.
+                let name = if vertex && !output && packed_input(name, &decl.ty).is_some() {
+                    format!("aktis_raw_{name}")
+                } else {
+                    name.clone()
+                };
                 body.push_str(&format!(
                     "layout(location = {location}) {} {dir} {} {name}{array};",
                     quals.join(" "),
@@ -1375,6 +1398,8 @@ pub fn emit(
                     "layout(location = {}) in {} {};\n",
                     v.location, v.ty, v.name
                 ));
+            } else if let Some(value) = packed_input(&v.name, &v.ty) {
+                p.push_str(&format!("#define {} {value}\n", v.name));
             }
         }
         // Undeclared core attributes sharing a legacy input's slot alias that input.

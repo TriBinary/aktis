@@ -77,7 +77,7 @@ fn builds_pack_geometry_for_a_real_world() {
         .iter()
         .flat_map(|s| s.solid.iter().chain(&s.cutout).chain(&s.translucent))
         .step_by(4)
-        .filter(|v| v.entity[0] >= 0.0)
+        .filter(|v| v.entity_value()[0] >= 0.0)
         .count();
     let lit = pm
         .sections

@@ -12,7 +12,9 @@ mod directives;
 mod lex;
 mod patch;
 
-pub use patch::{ProgramLayout, SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot, VertexInput};
+pub use patch::{
+    ProgramLayout, SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot, VertexInput, packed_input,
+};
 
 use shaderc::{
     CompileOptions, Compiler, EnvVersion, ResolvedInclude, ShaderKind, SpirvVersion, TargetEnv,
