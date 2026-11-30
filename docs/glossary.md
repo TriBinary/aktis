@@ -110,4 +110,6 @@
 | **Spatial path** | The curve the camera position follows through its keys (centripetal Catmull-Rom); "constant speed" re-times it by arc length. |
 | **Frame clock** | Time, frame duration and frame index passed to engines with each frame (`aktis_render::FrameClock`, M7). |
 | **Render job** | A snapshot of everything one render needs (world, packs, engine settings, scene, timeline, output), waiting in the **render queue**; an animation or a still. |
+| **Path overlay** | The camera path drawn over the preview (line through every frame, dots at position keys); screen only, never rendered into images. |
+| **Frame guide** | Darkened bars in the viewport outside the output's aspect, showing what a render at the output resolution will frame. |
 | **Output resolution** | The fixed pixel size jobs render at offscreen, independent of the viewport. |

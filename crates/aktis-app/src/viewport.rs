@@ -2,12 +2,27 @@
 //! at the panel's pixel size and shows its output texture in egui (registered with
 //! egui-wgpu as a native texture).
 
-use aktis_render::{EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError};
+use aktis_render::path_overlay::PathOverlay;
+use aktis_render::{
+    EngineOutput, FrameClock, FrameInput, GpuContext, Progress, RenderEngine, RenderError,
+};
 use aktis_scene::Scene;
 use eframe::egui_wgpu::{self, wgpu};
 
-/// What an engine's image depends on: scene, pixel size and world version.
-pub type FrameKey = (Scene, (u32, u32), u64);
+/// What an engine's image depends on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameKey {
+    /// The scene shown.
+    pub scene: Scene,
+    /// Pixel size.
+    pub size: (u32, u32),
+    /// Bumped whenever the engines' world changes.
+    pub world_version: u64,
+    /// The playhead's frame clock.
+    pub clock: FrameClock,
+    /// The preview's camera-path overlay (already set on the preview renderer).
+    pub overlay: Option<PathOverlay>,
+}
 
 /// Which engine's output is on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +80,7 @@ pub struct Plan {
 }
 
 /// Frame-to-frame decisions, without any GPU work (so they can be unit tested).
+/// `interacting` covers playback too: a playing timeline counts as camera movement.
 ///
 /// - Preview selected, or a one-shot engine: render only when the [`FrameKey`] changes.
 /// - Progressive engine: while the user is moving the camera or the key changed since the
@@ -217,9 +233,9 @@ impl Viewport {
             .scheduler
             .plan(&key, interacting, active.as_deref().map(Kind::of), paused);
         let input = FrameInput {
-            scene: &key.0,
-            resolution: key.1,
-            clock: aktis_render::FrameClock::STILL,
+            scene: &key.scene,
+            resolution: key.size,
+            clock: key.clock,
         };
         let result = (|| {
             if plan.render_preview {
@@ -309,14 +325,99 @@ pub fn pixel_size(rect: egui::Rect, pixels_per_point: f32, max_dimension: u32) -
     (px(rect.width()), px(rect.height()))
 }
 
+/// The output frame inside the viewport `rect`: the largest centred rectangle with the
+/// output's aspect. `None` when the aspects match within half a percent (no guide needed).
+pub fn frame_guide(rect: egui::Rect, output: (u32, u32)) -> Option<egui::Rect> {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 || output.0 == 0 || output.1 == 0 {
+        return None;
+    }
+    let aspect = output.0 as f32 / output.1 as f32;
+    let view = rect.width() / rect.height();
+    if (aspect / view - 1.0).abs() < 0.005 {
+        return None;
+    }
+    let size = if aspect > view {
+        egui::vec2(rect.width(), rect.width() / aspect)
+    } else {
+        egui::vec2(rect.height() * aspect, rect.height())
+    };
+    Some(egui::Rect::from_center_size(rect.center(), size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn frame_guide_fits_the_output_aspect() {
+        let r = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(800.0, 600.0));
+        // 16:9 in 4:3: full width, bars above and below.
+        let g = frame_guide(r, (1920, 1080)).unwrap();
+        assert_eq!(g.width(), 800.0);
+        assert_eq!(g.height(), 450.0);
+        assert_eq!(g.center(), r.center());
+        // Portrait: full height, bars at the sides.
+        let g = frame_guide(r, (1080, 1920)).unwrap();
+        assert_eq!(g.height(), 600.0);
+        assert!((g.width() - 337.5).abs() < 1e-3);
+        // Same aspect (within half a percent): no guide.
+        assert_eq!(frame_guide(r, (1600, 1200)), None);
+        assert_eq!(frame_guide(r, (1602, 1200)), None);
+        assert_eq!(frame_guide(egui::Rect::NOTHING, (1920, 1080)), None);
+    }
+
     fn key(x: f32) -> FrameKey {
         let mut scene = Scene::default();
         scene.camera.position.x = x;
-        (scene, (64, 48), 1)
+        FrameKey {
+            scene,
+            size: (64, 48),
+            world_version: 1,
+            clock: FrameClock::animation(0, 30),
+            overlay: None,
+        }
+    }
+
+    #[test]
+    fn playback_shows_the_preview_until_it_stops() {
+        let mut s = Scheduler::default();
+        s.plan(&key(0.0), false, progress(0), false);
+        s.plan(&key(0.0), false, progress(0), false);
+        // Playing: each frame has a new clock (and maybe the same camera); the path tracer
+        // waits behind the preview, its accumulation untouched.
+        for frame in 1..4 {
+            let k = FrameKey {
+                clock: FrameClock::animation(frame, 30),
+                ..key(0.0)
+            };
+            let p = s.plan(&k, true, progress(2), false);
+            assert!(p.render_preview && !p.render_active && !p.reset_active && !p.show_active);
+        }
+        // Stopped on the last frame played: the key is stable, so the engine resets for
+        // that frame at once.
+        let k = FrameKey {
+            clock: FrameClock::animation(3, 30),
+            ..key(0.0)
+        };
+        let p = s.plan(&k, false, progress(2), false);
+        assert!(p.reset_active && p.render_active && p.show_active);
+    }
+
+    #[test]
+    fn a_new_frame_or_overlay_renders_the_preview_again() {
+        let mut s = Scheduler::default();
+        assert!(s.plan(&key(0.0), false, None, false).render_preview);
+        let k = FrameKey {
+            clock: FrameClock::animation(1, 30),
+            ..key(0.0)
+        };
+        assert!(s.plan(&k, false, None, false).render_preview, "scrubbed");
+        let k = FrameKey {
+            overlay: Some(PathOverlay::default()),
+            ..k
+        };
+        assert!(s.plan(&k, false, None, false).render_preview, "overlay");
+        assert!(!s.plan(&k, false, None, false).render_preview);
     }
 
     fn progress(samples: u32) -> Option<Kind> {

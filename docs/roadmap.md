@@ -818,9 +818,20 @@ notifications or keep-awake.
       Cmd-Z; New/Open clear the history, not saved. Found while building (reported): a
       world load that moves the camera is a step (open question in app.md). Tests: 7
       `history` tests. Not checked by hand yet (maintainer).
-- [ ] 6. **Playback and overlays** (app, render): play/pause/loop/in-out, K, scheduler treats
+- [x] 6. **Playback and overlays** (app, render): play/pause/loop/in-out, K, scheduler treats
       playback as movement, path overlay in the preview, frame guide. *Verify:* scheduler
       unit tests; preview GPU test draws the path line; by hand.
+      *Done:* `aktis_render::path_overlay` (`PreviewRenderer::set_overlay`,
+      `path_overlay.wgsl`), `playback.rs` (`Playback`, `clock`, `path_overlay`), `FrameKey`
+      as a struct with the frame clock and overlay, Play/Pause and Loop in the header, K,
+      the frame guide. Answers (maintainer, all defaults): Play from the playhead or in,
+      stop on the last frame without Loop; Loop saved in `app.ron`; playhead moves drop the
+      fly override; the viewport always passes the playhead's clock; overlay only with the
+      Preview engine and the Timeline tab, 1-px line and 7-px dots, no Look at marker; Save
+      PNG renders without it; frame guide always on. Tests: 7 `playback`, 3 viewport, 1 GPU.
+      Checked by screenshot on macOS: header, Edit menu and frame guide with the shader
+      pack. Not checked by hand yet: playing, Loop, K, the overlay on a keyed path
+      (maintainer).
 - [ ] 7. **Orbit helper** (app): dialog and key generation, one undo step. *Verify:* unit
       tests: positions on the circle, turns and direction, look-at key, keys in range
       replaced.

@@ -230,3 +230,93 @@ fn coplanar_overlay_draws_over_the_base_face() {
         "centre should be the green overlay, got {c:?}"
     );
 }
+
+/// The camera-path overlay: a line and key dots over the sky, hidden behind blocks, and
+/// gone again once cleared.
+#[test]
+fn draws_the_camera_path_overlay() {
+    use aktis_render::path_overlay::PathOverlay;
+    let Some(gpu) = gpu() else { return };
+    let pack = Pack::new();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+    let base = IVec3::new(10_000, 64, -20_000);
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    grid.set(base, stone);
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+
+    // Camera 2.5 blocks north of the cube looking south; the cube covers the centre.
+    let mut scene = Scene::default();
+    let eye = base.as_vec3() + Vec3::new(0.5, 0.5, -2.5);
+    scene.camera.position = eye;
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    let far = 8.0;
+    preview.set_overlay(Some(PathOverlay {
+        // A horizontal line across the image behind the cube.
+        points: vec![
+            eye + Vec3::new(-20.0, 0.0, far),
+            eye + Vec3::new(20.0, 0.0, far),
+        ],
+        // One key above the centre (highlighted), one below.
+        keys: vec![
+            eye + Vec3::new(0.0, 2.0, far),
+            eye + Vec3::new(0.0, -2.0, far),
+        ],
+        highlight: Some(0),
+    }));
+    let render = |preview: &mut PreviewRenderer| {
+        preview
+            .render(
+                &gpu,
+                &FrameInput {
+                    scene: &scene,
+                    resolution: (64, 64),
+                    clock: aktis_render::FrameClock::STILL,
+                },
+            )
+            .unwrap();
+        readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap()
+    };
+    let rgba = render(&mut preview);
+    // Line colour: linear (1.0, 0.65, 0.05) → sRGB (255, 210, 63).
+    let line = [255, 210, 63];
+    let on_line = |rgba: &[u8], x: u32| (30..=33).any(|y| near(pixel(rgba, 64, x, y), line, 4));
+    assert!(on_line(&rgba, 2), "line over the sky at the left edge");
+    assert!(on_line(&rgba, 61), "line over the sky at the right edge");
+    assert!(
+        !on_line(&rgba, 32),
+        "the cube hides the line: {:?}",
+        pixel(&rgba, 64, 32, 32)
+    );
+    // Keys: tan(35°) ≈ 0.7, so 2 blocks up at distance 8 is 0.25 / 0.7 ≈ 0.36 of the half
+    // height above the centre: y ≈ 32 − 11.4.
+    let highlight = [89, 160, 255]; // linear (0.1, 0.35, 1.0)
+    assert!(
+        near(pixel(&rgba, 64, 32, 21), highlight, 4),
+        "highlighted key {:?}",
+        pixel(&rgba, 64, 32, 21)
+    );
+    assert!(
+        near(pixel(&rgba, 64, 32, 43), line, 4),
+        "other key {:?}",
+        pixel(&rgba, 64, 32, 43)
+    );
+
+    preview.set_overlay(None);
+    let rgba = render(&mut preview);
+    assert!(!on_line(&rgba, 2), "cleared overlay");
+    assert!(near(pixel(&rgba, 64, 2, 2), [135, 184, 255], 3));
+}

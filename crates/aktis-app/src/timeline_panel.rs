@@ -9,6 +9,7 @@ use egui::{Align, Color32, Layout, Pos2, Rect, Sense, Stroke, UiBuilder, Vec2, p
 use serde::{Deserialize, Serialize};
 
 use crate::animate::{self, CopiedKeys, KeyRef};
+use crate::playback::Playback;
 
 /// Height of a dope-sheet row.
 const ROW_H: f32 = 22.0;
@@ -45,6 +46,8 @@ pub struct PanelState {
     pub collapsed: Vec<String>,
     /// Visible time range `(start, length)` in seconds; `None` = the whole duration.
     pub view: Option<(f64, f64)>,
+    /// Playback wraps from out to in.
+    pub looping: bool,
     /// Stopwatch off waiting for "Delete keys?".
     #[serde(skip)]
     pending_off: Option<Property>,
@@ -89,6 +92,7 @@ impl Default for PanelState {
             tab: Tab::Timeline,
             collapsed: vec!["Sun".into(), "Sky".into(), "Fog".into()],
             view: None,
+            looping: false,
             pending_off: None,
             selected: Vec::new(),
             drag: None,
@@ -150,6 +154,7 @@ pub fn ui(
     base: &mut Scene,
     playhead: &mut f64,
     shown: &Scene,
+    playback: &mut Playback,
 ) -> PanelResponse {
     let mut response = PanelResponse::default();
     match state.tab {
@@ -160,7 +165,7 @@ pub fn ui(
         Tab::Timeline => {
             let before = *playhead;
             key_shortcuts(ui.ctx(), state, timeline, *playhead);
-            header(ui, timeline, playhead);
+            header(ui, state, timeline, playhead, playback);
             ui.separator();
             dope_sheet(ui, state, timeline, base, playhead, shown);
             confirm_off(ui.ctx(), state, timeline, base, shown);
@@ -170,9 +175,26 @@ pub fn ui(
     response
 }
 
-/// Time, frame, fps, duration, in/out.
-fn header(ui: &mut egui::Ui, timeline: &mut Timeline, playhead: &mut f64) {
+/// Play/Pause, Loop, time, frame, fps, duration, in/out.
+fn header(
+    ui: &mut egui::Ui,
+    state: &mut PanelState,
+    timeline: &mut Timeline,
+    playhead: &mut f64,
+    playback: &mut Playback,
+) {
     ui.horizontal(|ui| {
+        let playing = playback.is_playing();
+        let can_play = playing || !timeline.frame_range().is_empty();
+        if icon(ui, Icon::Play(playing), can_play)
+            .on_hover_text(if playing { "Pause (K)" } else { "Play (K)" })
+            .clicked()
+        {
+            *playhead = playback.toggle(timeline, *playhead);
+        }
+        ui.toggle_value(&mut state.looping, "Loop")
+            .on_hover_text("Play from out back to in");
+        ui.separator();
         ui.monospace(animate::format_time(*playhead, timeline.fps));
         let last = timeline.frame_at(timeline.duration);
         let mut frame = timeline.frame_at(*playhead);
@@ -888,6 +910,8 @@ enum Icon {
     Key(bool),
     /// ▼ when open, ▶ when closed.
     Disclosure(bool),
+    /// ‖ while playing, ▶ otherwise.
+    Play(bool),
 }
 
 /// A small painted button (glyph-free, so it looks the same with any font).
@@ -938,6 +962,26 @@ fn icon(ui: &mut egui::Ui, kind: Icon, enabled: bool) -> egui::Response {
             };
             painter.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE))
         }
+        Icon::Play(true) => painter.add(egui::Shape::Vec(
+            [-3.0, 3.0]
+                .map(|dx| {
+                    egui::Shape::rect_filled(
+                        egui::Rect::from_center_size(c + vec2(dx, 0.0), vec2(3.0, 10.0)),
+                        0.0,
+                        color,
+                    )
+                })
+                .to_vec(),
+        )),
+        Icon::Play(false) => painter.add(egui::Shape::convex_polygon(
+            vec![
+                c + vec2(5.0, 0.0),
+                c + vec2(-4.0, 5.5),
+                c + vec2(-4.0, -5.5),
+            ],
+            color,
+            Stroke::NONE,
+        )),
         Icon::Key(filled) => {
             let pts = diamond(c, 5.0);
             if filled {

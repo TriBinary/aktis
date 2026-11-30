@@ -15,6 +15,7 @@ use wgpu::util::DeviceExt;
 use crate::camera::CameraRig;
 use crate::fog::FogModel;
 use crate::mesh::{MeshData, Vertex, WorldMesh, quad_indices};
+use crate::path_overlay::{OverlayRenderer, PathOverlay};
 use crate::textures;
 use crate::{EngineOutput, FrameInput, GpuContext, RenderEngine, RenderError};
 
@@ -79,6 +80,8 @@ pub struct PreviewRenderer {
     texture_bytes: u64,
     target: Option<Target>,
     generations: u64,
+    /// Camera-path overlay drawn after the world ([`Self::set_overlay`]).
+    overlay: OverlayRenderer,
 }
 
 impl std::fmt::Debug for PreviewRenderer {
@@ -245,7 +248,20 @@ impl PreviewRenderer {
             texture_bytes: 0,
             target: None,
             generations: 0,
+            overlay: OverlayRenderer::new(gpu, OUTPUT_FORMAT, DEPTH_FORMAT),
         }
+    }
+
+    /// Sets the camera-path overlay drawn over the world from the next frame on (`None` =
+    /// none). Only the preview draws it; callers that save the image should render without
+    /// it.
+    pub fn set_overlay(&mut self, overlay: Option<PathOverlay>) {
+        self.overlay.set(overlay);
+    }
+
+    /// The overlay set with [`Self::set_overlay`].
+    pub fn overlay(&self) -> Option<&PathOverlay> {
+        self.overlay.get()
     }
 
     /// Uploads a meshed world and its texture array, replacing any previous world.
@@ -461,6 +477,9 @@ impl RenderEngine for PreviewRenderer {
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+        let overlay = self
+            .overlay
+            .prepare(gpu, origin, rig.view_proj(), target.size);
 
         let sky =
             SKY_SRGB.map(|c| srgb_to_linear(c) * f64::from(input.scene.sky.intensity.max(0.0)));
@@ -511,6 +530,9 @@ impl RenderEngine for PreviewRenderer {
                         }
                     }
                 }
+            }
+            if overlay {
+                self.overlay.draw(&mut pass);
             }
         }
         gpu.queue.submit([encoder.finish()]);

@@ -16,7 +16,9 @@ command line can load a world directly. The viewport can show the progressive pa
 OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
 Project files (`*.aktis.toml`) open and save from the File menu (see "Project files"). A
 bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Undo/Redo
-step through scene and timeline edits (see "Undo and redo").
+step through scene and timeline edits (see "Undo and redo"). The timeline plays in real
+time (K), the preview draws the camera path, and a frame guide shows the output's aspect
+(see "Playback").
 
 ## Design
 
@@ -47,6 +49,7 @@ step through scene and timeline edits (see "Undo and redo").
 | `project_file.rs` | `ProjectFile`: the `*.aktis.toml` format (sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
 | `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`; stored only until M7 tasks 8–10) |
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
+| `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
 | `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
@@ -286,6 +289,37 @@ An Edit menu next to File (M7 task 5c):
   nothing while a mouse button is held or the "Save changes?" dialog is open. Undo and Redo
   drop the fly camera's override, like moving the playhead.
 
+### Playback
+
+M7 task 6; design in [animation.md](animation.md#playback).
+
+| Control | Does |
+|---|---|
+| ▶ / ‖ (header), K | Play/Pause. Play starts at the playhead, or at in when the playhead is outside in/out or on the last frame; disabled when in = out. K works anywhere unless a text field has the keyboard (Space is the fly camera's) |
+| Loop (header) | Past the last frame before out, wrap to in; off: stop on that last frame. Saved with the panel layout in `app.ron`, not in the project |
+
+- **Timing** (`playback::Playback`, unit tested): the exact time runs on with the wall clock
+  (`Instant` between frames, at most 0.25 s per frame after a stall) and the playhead is the
+  frame that time is in, so slow frames skip frames instead of slowing down. Moving the
+  playhead while playing continues from there. New and Open stop playback.
+- **Camera:** every frame the playhead moves, the fly camera's override is dropped (camera
+  values without keys can still be flown). Edits while playing auto-key at the moving
+  playhead as usual.
+- **Engines:** the viewport always passes the playhead's clock
+  (`FrameClock::animation(frame, fps)`), playing or not, so a shader pack shows its waves
+  and clouds at the playhead's time and the path tracer the frame's own noise (frame 0 =
+  the still seed). Playing counts as camera movement for the scheduler: the path tracer
+  shows the preview and accumulates once playback stops.
+- **Path overlay:** with the Preview engine selected and the Timeline tab open, the preview
+  draws the camera path (one point per frame from the first position key to the last; 1-px
+  line, hidden behind blocks), a 7-px dot per position key and the key at the playhead in
+  blue (`aktis_render::path_overlay`). Not when the preview stands in for the path tracer.
+  Save PNG renders the preview again without it.
+- **Frame guide:** when the output's aspect (`[output]` width × height, default 1920×1080)
+  differs from the viewport's by more than 0.5 %, the area outside the largest centred
+  output-shaped rectangle is darkened and the rectangle outlined (egui paint, never in
+  saved images), for every engine.
+
 ### GPU device
 
 eframe creates the wgpu device. `main.rs` replaces `WgpuSetupCreateNew::device_descriptor` so
@@ -303,8 +337,9 @@ with the reason. Builds without the feature skip it.
 
 - Each frame, the viewport size in physical pixels (`rect × pixels_per_point`, clamped to
   `max_texture_dimension_2d`) is the render resolution.
-- **Scheduling** (`viewport::Scheduler`, pure logic, unit tested). The frame key is
-  (scene, size, world version):
+- **Scheduling** (`viewport::Scheduler`, pure logic, unit tested). The frame key
+  (`FrameKey`) is scene, size, world version, the playhead's frame clock and the preview's
+  path overlay. Playback counts as the camera moving:
 
   | Selected engine | While the camera moves or the key just changed | Once the key is stable |
   |---|---|---|
@@ -362,7 +397,7 @@ with the reason. Builds without the feature skip it.
   shown. While a job runs the app repaints every 30 ms to pick up the result. The overlay
   adds "· denoised". Saved as `denoise` (see "Saved state").
 - **Save PNG…** (Render panel): native save dialog (`rfd`); saves the selected engine's
-  current image at the viewport's pixel size (the path tracer's image as far as it has
+  current image at the viewport's pixel size (the preview without the path overlay) (the path tracer's image as far as it has
   converged, tonemapped). With Denoise on and "Denoised" selected, the path tracer's image is
   denoised first if it isn't yet (the app waits, a fraction of a second), so the file is the
   denoised image; with "Raw", the raw one. Suggested name: the world name made file-safe plus

@@ -9,7 +9,7 @@ reading images back.
 
 **In progress.** Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
 trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
-preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`).
+preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`) and PNG export (`export`).
 
 ## Design
 
@@ -220,6 +220,7 @@ textures to the one texture array.
 | Lighting | Shaded faces: per-face brightness (up 1.0, down 0.5, N/S 0.8, W/E 0.6) × (0.6 + 0.4 × sun diffuse × intensity). Unshaded faces: 1.0. Emission raises the factor to at least light/15. Tint converted sRGB → linear. No shadows or AO. |
 | Fog | With `fog.density` > 0 each fragment fades to `fog.color × sky colour` by the fog's transmittance between the eye and the fragment (`mix(fog, c, e^−τ)`, same optical depth as `aktis_render::fog`); the cleared sky behind isn't fogged. Frame uniform: `eye`, `fog`, `fog_color` (binding 0 visible to the fragment stage) |
 | Sky | Clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity` |
+| Path overlay | `set_overlay(Option<PathOverlay>)` (world-space points, key points, highlighted key): drawn last in the same pass by `shaders/path_overlay.wgsl` — a `LineStrip` (1 px) and instanced 7-px screen-space squares, depth-tested (`GreaterEqual`) without depth writes, colours linear (line and keys orange-yellow, highlight blue). Uploaded relative to the mesh origin when it or the origin changes. The app sets it only for the screen |
 
 Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU, upload
 15 ms, ~2.9 ms per 1280×720 frame (M5 Max, Metal, release).

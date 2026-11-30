@@ -14,8 +14,9 @@ defaults except per-property keys, which the maintainer asked for explicitly). B
 evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (task 3;
 `[output]` is stored but not used yet); the frame clock in all three engines (task 4);
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
-(task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b).
-Everything else is `Planned`.
+(task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
+undo/redo (task 5c); playback, the path overlay and the frame guide (task 6). Everything
+else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -129,7 +130,10 @@ component on its own.
 - **Path overlay:** the preview draws the evaluated position path as a line strip (one
   vertex per frame, depth-tested, drawn last), a dot at each position key, and the playhead's
   key in a highlight colour. Shown only in the preview and only while the Timeline tab is
-  open; never in renders or exports.
+  open; never in renders or exports. Built (task 6): `aktis_render::path_overlay`
+  (`PreviewRenderer::set_overlay`), a 1-px line strip from the first position key to the
+  last and 7-px square dots, depth-tested without depth writes; only with the Preview engine
+  selected (not when it stands in for the path tracer); Save PNG renders without it.
 - **Orbit helper** (Timeline tab, "Orbit…"): centre (default: the selection's centre at the
   camera's height), radius, height, start angle, turns (±, sign = direction), start time and
   duration. It writes position keys (4 per turn, `smooth`, `constant_speed` on) and a single
@@ -167,8 +171,8 @@ and the timeline; the image and the panels show `scene_at(base, playhead)` with 
 camera's override on top. Code: `aktis-app/src/animate.rs`.
 
 **Header:** Play/Pause, Loop, current time (`mm:ss.ff` and frame number), fps, duration, in/out
-fields, Orbit…, and Add to queue. Built so far: time, frame, fps, duration, in/out (Play and
-Loop come with task 6, Orbit… with 7, Add to queue with 9).
+fields, Orbit…, and Add to queue. Built so far: Play/Pause, Loop, time, frame, fps,
+duration, in/out (Orbit… comes with task 7, Add to queue with 9).
 
 **Dope sheet (After Effects style):**
 
@@ -232,6 +236,14 @@ their own undo; New and Open clear the history and it isn't saved. Details:
   camera movement).
 - **Frame guide:** when the output aspect differs from the viewport's, the viewport darkens
   the area outside the output frame. Off for stills that use the viewport size.
+
+Built (task 6), with these details (maintainer, all defaults): Play starts at the playhead,
+or at in when it is outside in/out or on the last frame; without Loop it stops on the last
+frame before out; Loop is saved with the panel layout (`app.ron`), not in the project; the
+playhead always lands on frames; each playhead move drops the fly camera's override; the
+viewport always passes the playhead's clock to the engines (not only while playing); the
+frame guide is always on for now (task 8 adds viewport-size output). Details:
+[app.md → Playback](app.md#playback).
 
 ### Engines
 

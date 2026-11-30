@@ -21,6 +21,7 @@ use crate::fly::{FlyCamera, MoveKeys};
 use crate::history::History;
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
 use crate::output::OutputSettings;
+use crate::playback::{self, Playback};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
 use crate::project_file::{
     self, EngineChoice, EngineSection, PacksSection, ProjectFile, WorldSection,
@@ -28,7 +29,7 @@ use crate::project_file::{
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
 use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
 use crate::timeline_panel::{self, PanelState};
-use crate::viewport::{Engines, Source, Viewport, pixel_size};
+use crate::viewport::{Engines, FrameKey, Source, Viewport, frame_guide, pixel_size};
 
 /// eframe storage key for [`Saved`].
 const STORAGE_KEY: &str = "aktis";
@@ -262,6 +263,10 @@ pub struct AktisApp {
     timeline_panel: PanelState,
     /// Undo/redo of the base scene and the timeline (not saved).
     history: History,
+    /// Timeline playback.
+    playback: Playback,
+    /// When playback last advanced (`None` while paused).
+    last_tick: Option<std::time::Instant>,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -333,6 +338,8 @@ impl AktisApp {
             camera_override: CameraOverride::default(),
             timeline_panel: saved.timeline_panel,
             history,
+            playback: Playback::default(),
+            last_tick: None,
         };
         app.playhead = animate::snap(
             &app.timeline,
@@ -649,6 +656,17 @@ impl AktisApp {
         self.history.absorb_camera(&self.scene.camera);
     }
 
+    /// The camera-path overlay: only with the Preview engine selected and the Timeline tab
+    /// open.
+    fn path_overlay(&self) -> Option<aktis_render::path_overlay::PathOverlay> {
+        let timeline_shown =
+            self.timeline_panel.open && self.timeline_panel.tab == timeline_panel::Tab::Timeline;
+        if self.engine != EngineChoice::Preview || !timeline_shown {
+            return None;
+        }
+        playback::path_overlay(&self.timeline, self.playhead)
+    }
+
     /// The bottom panel: tab bar, and the Timeline or Render queue tab when open.
     fn bottom_panel_ui(&mut self, ui: &mut egui::Ui) {
         timeline_panel::tab_bar(ui, &mut self.timeline_panel);
@@ -663,10 +681,12 @@ impl AktisApp {
             &mut self.scene,
             &mut self.playhead,
             &shown,
+            &mut self.playback,
         );
         if response.playhead_moved {
             // Moving the playhead puts the camera back on the timeline.
             self.camera_override = CameraOverride::default();
+            self.playback.seek(self.playhead);
         }
     }
 
@@ -794,6 +814,40 @@ impl AktisApp {
         } else if undo {
             self.undo_redo(false);
         }
+    }
+
+    /// K: Play/Pause (Space is the fly camera's). Not while a text field has the keyboard.
+    fn play_shortcut(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::K)) {
+            self.playhead = self.playback.toggle(&self.timeline, self.playhead);
+            self.camera_override = CameraOverride::default();
+        }
+    }
+
+    /// Advances playback by the wall-clock time since the last frame; while playing, the
+    /// camera follows the timeline and frames keep coming.
+    fn tick_playback(&mut self, ctx: &egui::Context) {
+        if !self.playback.is_playing() {
+            self.last_tick = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        let dt = self
+            .last_tick
+            .map_or(0.0, |last| now.duration_since(last).as_secs_f64());
+        self.last_tick = Some(now);
+        if let Some(t) = self
+            .playback
+            .advance(&self.timeline, dt, self.timeline_panel.looping)
+            && t != self.playhead
+        {
+            self.playhead = t;
+            self.camera_override = CameraOverride::default();
+        }
+        ctx.request_repaint();
     }
 
     /// Undo (`redo = false`) or Redo; the camera goes back on the timeline.
@@ -928,6 +982,7 @@ impl AktisApp {
                 self.project_notes.clear();
                 self.camera_override = CameraOverride::default();
                 self.playhead = 0.0;
+                self.playback.pause();
                 self.history.reset(&self.scene, &self.timeline);
                 log::info!("new project");
             }
@@ -958,6 +1013,7 @@ impl AktisApp {
         self.camera_override = CameraOverride::default();
         self.playhead = animate::snap(&self.timeline, self.timeline.in_point);
         self.history.reset(&self.scene, &self.timeline);
+        self.playback.pause();
         self.output = file.output.clone();
         self.engine = file.engine.kind;
         self.shader_pack_override = None;
@@ -1348,6 +1404,26 @@ impl AktisApp {
                 .save_file();
             if let Some(path) = picked {
                 let path = with_png_extension(path);
+                // The path overlay is for the screen only: render the preview without it.
+                if self.engine == EngineChoice::Preview && self.preview.overlay().is_some() {
+                    let overlay = self.preview.overlay().cloned();
+                    self.preview.set_overlay(None);
+                    let scene = self.shown_scene();
+                    let rendered = self.preview.render(
+                        &self.gpu,
+                        &aktis_render::FrameInput {
+                            scene: &scene,
+                            resolution: out.size,
+                            clock: playback::clock(&self.timeline, self.playhead),
+                        },
+                    );
+                    self.preview.set_overlay(overlay);
+                    // The next frame draws the overlay again.
+                    self.viewport.invalidate();
+                    if let Err(e) = rendered {
+                        log::error!("export failed: {e}");
+                    }
+                }
                 self.export_status = Some(
                     aktis_render::export::save_png(&self.gpu, &out.texture, &path)
                         .map(|()| path)
@@ -1396,7 +1472,8 @@ impl AktisApp {
         if moving {
             self.fly_camera(|fly, camera| fly.step(camera, keys, dt));
         }
-        let active = moving || looking;
+        // Playback counts as camera movement (the path tracer waits behind the preview).
+        let active = moving || looking || self.playback.is_playing();
         self.frame_rate.update(active, dt);
         if active {
             ctx.request_repaint();
@@ -1407,6 +1484,8 @@ impl AktisApp {
         let size = pixel_size(rect, ctx.pixels_per_point(), max_dim);
         let shown_scene = self.shown_scene();
         let exposure = shown_scene.camera.exposure;
+        let overlay = self.path_overlay();
+        self.preview.set_overlay(overlay.clone());
         let engines = Engines {
             preview: &mut self.preview,
             active: match self.engine {
@@ -1423,7 +1502,13 @@ impl AktisApp {
         let mut shown_source = Source::Preview;
         let mut shown_progress = None;
         let mut shown_warm_up = None;
-        let key = (shown_scene, size, self.world_version);
+        let key = FrameKey {
+            scene: shown_scene,
+            size,
+            world_version: self.world_version,
+            clock: playback::clock(&self.timeline, self.playhead),
+            overlay,
+        };
         match self
             .viewport
             .render(&self.render_state, &self.gpu, engines, key, active)
@@ -1439,6 +1524,7 @@ impl AktisApp {
                 if let Some(id) = shown.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     ui.painter().image(id, rect, uv, egui::Color32::WHITE);
+                    paint_frame_guide(ui.painter(), rect, (self.output.width, self.output.height));
                 }
                 if shown.wants_redraw {
                     ctx.request_repaint();
@@ -1692,6 +1778,37 @@ fn with_png_extension(path: PathBuf) -> PathBuf {
 }
 
 /// Draws `text` on a dark translucent box anchored at `pos`.
+/// Darkens the viewport outside the output frame and outlines it (screen only; never in
+/// saved images).
+fn paint_frame_guide(painter: &egui::Painter, rect: egui::Rect, output: (u32, u32)) {
+    let Some(frame) = frame_guide(rect, output) else {
+        return;
+    };
+    let shade = egui::Color32::from_black_alpha(140);
+    for bar in [
+        egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, frame.min.y)),
+        egui::Rect::from_min_max(egui::pos2(rect.min.x, frame.max.y), rect.max),
+        egui::Rect::from_min_max(
+            egui::pos2(rect.min.x, frame.min.y),
+            egui::pos2(frame.min.x, frame.max.y),
+        ),
+        egui::Rect::from_min_max(
+            egui::pos2(frame.max.x, frame.min.y),
+            egui::pos2(rect.max.x, frame.max.y),
+        ),
+    ] {
+        if bar.width() > 0.0 && bar.height() > 0.0 {
+            painter.rect_filled(bar, 0.0, shade);
+        }
+    }
+    painter.rect_stroke(
+        frame,
+        0.0,
+        egui::Stroke::new(1.0, egui::Color32::from_white_alpha(90)),
+        egui::StrokeKind::Inside,
+    );
+}
+
 fn overlay_text(
     painter: &egui::Painter,
     pos: egui::Pos2,
@@ -1749,6 +1866,8 @@ impl eframe::App for AktisApp {
         self.sync_shader_pack();
         self.file_shortcuts(ui.ctx());
         self.edit_shortcuts(ui.ctx());
+        self.play_shortcut(ui.ctx());
+        self.tick_playback(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| self.menu_ui(ui));
         if self.timeline_panel.open {
             egui::Panel::bottom("timeline")

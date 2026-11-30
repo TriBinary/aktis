@@ -9,6 +9,7 @@ mod history;
 mod loader;
 mod output;
 mod packs;
+mod playback;
 mod project;
 mod project_file;
 mod pt_panel;
