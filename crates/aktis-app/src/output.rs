@@ -46,6 +46,38 @@ pub enum OutputFormat {
 }
 
 impl OutputFormat {
+    /// Every format, in menu order.
+    pub const ALL: [Self; 4] = [Self::Png, Self::Mp4H264, Self::Mp4H265, Self::MovProres];
+
+    /// Menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG sequence",
+            Self::Mp4H264 => "MP4 H.264",
+            Self::Mp4H265 => "MP4 H.265",
+            Self::MovProres => "MOV ProRes 422 HQ",
+        }
+    }
+
+    /// Whether ffmpeg encodes it (everything but the PNG sequence).
+    pub fn is_video(self) -> bool {
+        self != Self::Png
+    }
+
+    /// Whether it has a quality (CRF) setting.
+    pub fn has_quality(self) -> bool {
+        matches!(self, Self::Mp4H264 | Self::Mp4H265)
+    }
+
+    /// The video file's extension.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::MovProres => "mov",
+            Self::Png => "png",
+            _ => "mp4",
+        }
+    }
+
     /// Default quality (CRF) for the codec; ProRes has none.
     pub fn default_quality(self) -> u32 {
         match self {

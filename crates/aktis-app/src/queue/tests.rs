@@ -24,11 +24,14 @@ fn queue_of(n: usize) -> RenderQueue {
     for i in 0..n {
         q.add(
             &project(),
-            format!("job{i}"),
-            JobKind::Animation,
-            0,
-            seq("/out"),
-            false,
+            NewJob {
+                name: format!("job{i}"),
+                kind: JobKind::Animation,
+                still_frame: 0,
+                target: seq("/out"),
+                video: None,
+                replace: false,
+            },
         )
         .unwrap();
     }
@@ -44,7 +47,17 @@ fn a_job_is_a_snapshot() {
     let mut p = project();
     let mut q = RenderQueue::default();
     let id = q
-        .add(&p, "a".into(), JobKind::Animation, 0, seq("/out"), false)
+        .add(
+            &p,
+            NewJob {
+                name: "a".into(),
+                kind: JobKind::Animation,
+                still_frame: 0,
+                target: seq("/out"),
+                video: None,
+                replace: false,
+            },
+        )
         .unwrap();
     // Editing the project afterwards doesn't reach the job.
     p.scene.sun.altitude = 80.0;
@@ -64,13 +77,17 @@ fn stills_render_their_frame_and_replace_turns_skipping_off() {
     let id = q
         .add(
             &project(),
-            "s".into(),
-            JobKind::Still,
-            42,
-            JobTarget::File("/out/s.png".into()),
-            true,
+            NewJob {
+                name: "s".into(),
+                kind: JobKind::Still,
+                still_frame: 42,
+                target: JobTarget::File("/out/s.png".into()),
+                video: Some("/out/s.mp4".into()),
+                replace: true,
+            },
         )
         .unwrap();
+    assert_eq!(q.get(id).unwrap().video, None, "stills are never videos");
     let spec = q.get(id).unwrap().spec(8192).unwrap();
     assert_eq!(spec.frames, 42..43);
     assert!(!spec.skip_existing);
@@ -88,7 +105,17 @@ fn resume_skips_frames_on_disk() {
     };
     let mut q = RenderQueue::default();
     let id = q
-        .add(&project(), "a".into(), JobKind::Animation, 0, target, false)
+        .add(
+            &project(),
+            NewJob {
+                name: "a".into(),
+                kind: JobKind::Animation,
+                still_frame: 0,
+                target,
+                video: None,
+                replace: false,
+            },
+        )
         .unwrap();
     let todo = q.get(id).unwrap().spec(8192).unwrap().frames_to_render();
     assert_eq!(todo.len(), 28);
@@ -114,7 +141,17 @@ fn the_saved_queue_round_trips_and_running_jobs_come_back_interrupted() {
     // New ids don't clash with restored ones.
     let mut restored = restored;
     let id = restored
-        .add(&project(), "d".into(), JobKind::Still, 0, seq("/o"), false)
+        .add(
+            &project(),
+            NewJob {
+                name: "d".into(),
+                kind: JobKind::Still,
+                still_frame: 0,
+                target: seq("/o"),
+                video: None,
+                replace: false,
+            },
+        )
         .unwrap();
     assert!(restored.jobs[..3].iter().all(|j| j.id != id));
     // Missing fields read as an empty queue.
@@ -156,6 +193,41 @@ fn reorder_duplicate_remove_and_run_again() {
     assert_eq!(names(&q), ["job0", "job2", "job1"]);
     q.remove(ids[2]);
     assert_eq!(names(&q), ["job0", "job1"]);
+}
+
+#[test]
+fn encode_again_is_for_finished_video_jobs() {
+    let mut q = RenderQueue::default();
+    let video = q
+        .add(
+            &project(),
+            NewJob {
+                name: "v".into(),
+                kind: JobKind::Animation,
+                still_frame: 0,
+                target: seq("/out/v_frames"),
+                video: Some("/out/v.mp4".into()),
+                replace: false,
+            },
+        )
+        .unwrap();
+    let png = queue_of(1).jobs[0].clone();
+    q.jobs.push(QueuedJob { id: 99, ..png });
+    for id in [video, 99] {
+        q.get_mut(id).unwrap().status = QueueStatus::Failed("ffmpeg failed".into());
+        q.encode_again(id);
+    }
+    let v = q.get(video).unwrap();
+    assert_eq!((&v.status, v.encode_only), (&QueueStatus::Queued, true));
+    assert!(
+        q.get(99).unwrap().status.is_finished(),
+        "a PNG job has nothing to encode"
+    );
+    // Run again renders (missing frames) and encodes.
+    q.get_mut(video).unwrap().status = QueueStatus::Cancelled;
+    q.run_again(video);
+    assert!(!q.get(video).unwrap().encode_only);
+    assert!(QueueStatus::Encoding.is_running());
 }
 
 #[test]

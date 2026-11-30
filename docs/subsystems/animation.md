@@ -17,7 +17,8 @@ the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Ke
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
 undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
 helper (task 7); the output resolution and Render size (task 8); render jobs to PNG and the
-render queue (tasks 9a, 9b). Everything else is `Planned`.
+render queue (tasks 9a, 9b); video encoding through the user's ffmpeg (task 10). Everything
+else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -325,6 +326,18 @@ frame guide shows with Render size = Output (task 8). Details:
 
 No audio. ffmpeg's stderr goes to the log, and its last lines show in the job on failure.
 An ffmpeg build without the codec fails with that message.
+
+Built (task 10, maintainer, all defaults), with these additions to the table: every preset
+also gets `-hide_banner -nostdin -nostats -loglevel warning -y` (the save dialog already
+asked about replacing), `-start_number <first frame number>` (frames are numbered from the
+in point), the pattern's digit count matching the frame names, `-frames:v <count>` (leftover
+frames from a longer earlier render aren't swept in), and BT.709 colour:
+`-vf scale=out_color_matrix=bt709:out_range=tv -colorspace bt709 -color_primaries bt709
+-color_trc bt709` (ffmpeg would otherwise convert the sRGB PNGs with BT.601 and leave the
+file untagged, so players shift the colours). ffmpeg is also looked for in the usual
+install folders, since an app started from Finder doesn't get the shell's `PATH`. The
+"Settings" for ffmpeg are a line in the Output section. Details:
+[app.md → Video encoding](app.md#video-encoding).
 
 ### Render queue
 

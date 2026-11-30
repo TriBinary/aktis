@@ -4,6 +4,7 @@ mod animate;
 mod app;
 mod cli;
 mod denoising;
+mod ffmpeg;
 mod fly;
 mod history;
 mod job;

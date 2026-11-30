@@ -1,7 +1,7 @@
 //! Top-level application state and layout: project panel on the left, render and scene
 //! settings on the right, viewport in the centre.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aktis_pt::{PathTracer, PtView};
@@ -17,20 +17,21 @@ use serde::{Deserialize, Serialize};
 use crate::animate::{self, CameraOverride};
 use crate::cli::{Args, LARGE_RADIUS};
 use crate::denoising::{self, DenoiseSettings, Denoising};
+use crate::ffmpeg::{self, Encoder, Ffmpeg};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::history::History;
 use crate::job::{JobKind, JobStatus, JobTarget};
 use crate::job_runner::{JobEngines, JobRunner};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
 use crate::orbit::Orbit;
-use crate::output::{self, OutputSettings, RenderSize};
+use crate::output::{self, OutputFormat, OutputSettings, RenderSize};
 use crate::playback::{self, Playback};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
 use crate::project_file::{
     self, EngineChoice, EngineSection, PacksSection, ProjectFile, WorldSection,
 };
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
-use crate::queue::{self, QueueStatus, RenderQueue};
+use crate::queue::{self, NewJob, QueueStatus, RenderQueue};
 use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
 use crate::timeline_panel::{self, PanelState};
 use crate::viewport::{Engines, FrameKey, Source, Viewport, frame_guide, pixel_size};
@@ -74,6 +75,7 @@ struct PendingAdd {
     kind: JobKind,
     frame: u32,
     target: JobTarget,
+    video: Option<PathBuf>,
     existing: usize,
 }
 
@@ -104,6 +106,8 @@ struct Saved {
     render_size: RenderSize,
     /// The render queue.
     queue: RenderQueue,
+    /// The ffmpeg chosen with "Choose…"; `None` = search automatically.
+    ffmpeg_path: Option<PathBuf>,
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -311,6 +315,12 @@ pub struct AktisApp {
     quit_confirm: bool,
     /// Quit was confirmed: let the window close.
     allow_close: bool,
+    /// The ffmpeg chosen with "Choose…" (saved); `None` = search.
+    ffmpeg_choice: Option<PathBuf>,
+    /// The ffmpeg in use, or why there is none.
+    ffmpeg: Result<Ffmpeg, String>,
+    /// The running encode and its job.
+    encoder: Option<(u64, Encoder)>,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -396,7 +406,14 @@ impl AktisApp {
             queue_add: None,
             quit_confirm: false,
             allow_close: false,
+            ffmpeg: ffmpeg::find(saved.ffmpeg_path.as_deref()),
+            ffmpeg_choice: saved.ffmpeg_path,
+            encoder: None,
         };
+        match &app.ffmpeg {
+            Ok(f) => log::info!("ffmpeg {} at {}", f.version, f.path.display()),
+            Err(e) => log::info!("video encoding unavailable: {e}"),
+        }
         app.playhead = animate::snap(
             &app.timeline,
             app.playhead.clamp(0.0, app.timeline.duration),
@@ -759,6 +776,19 @@ impl AktisApp {
     /// Runs the queue for this frame: the job's slice of work, its status in the list, and
     /// between jobs the next one's world load and shader-pack build.
     fn step_queue(&mut self, ctx: &egui::Context) {
+        if let Some((id, encoder)) = &self.encoder {
+            match encoder.try_result() {
+                None => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    return;
+                }
+                Some(result) => {
+                    let id = *id;
+                    self.encoder = None;
+                    self.finish_encode(id, result);
+                }
+            }
+        }
         if let Some(job) = &mut self.job {
             let mut engines = JobEngines {
                 preview: &mut self.preview,
@@ -787,10 +817,18 @@ impl AktisApp {
                 ended => {
                     // The viewport's scheduler takes the engines back.
                     self.job = None;
-                    self.queue_job = None;
+                    let id = self.queue_job.take();
                     self.viewport.invalidate();
                     if ended == JobStatus::Cancelled {
                         self.finish_queue();
+                        return;
+                    }
+                    // A video job encodes its frames next.
+                    if let Some(id) = id.filter(|&id| {
+                        ended == JobStatus::Done
+                            && self.queue.get(id).is_some_and(|j| j.video.is_some())
+                    }) {
+                        self.start_encode(id);
                         return;
                     }
                 }
@@ -817,6 +855,10 @@ impl AktisApp {
             Ok(r) => r,
             Err(missing) => return self.fail_queued(id, missing.join(" ")),
         };
+        if entry.encode_only {
+            // Encode again: the frames are on disk; no world or engine needed.
+            return self.start_encode(id);
+        }
         if let Some(e) = self.queue.get_mut(id) {
             e.status = QueueStatus::Preparing;
         }
@@ -857,6 +899,12 @@ impl AktisApp {
             Ok(spec) => spec,
             Err(e) => return self.fail_queued(id, e),
         };
+        // A video's `<name>_frames/` folder doesn't exist before its first run.
+        if let JobTarget::Sequence { dir, .. } = &spec.target
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            return self.fail_queued(id, format!("can't create {}: {e}", dir.display()));
+        }
         if let Some(e) = self.queue.get_mut(id) {
             e.replace = false;
             e.status = QueueStatus::Rendering;
@@ -871,6 +919,97 @@ impl AktisApp {
         self.job = Some(JobRunner::start(spec, &mut engines));
         self.viewport.invalidate();
         ctx.request_repaint();
+    }
+
+    /// Starts ffmpeg over job `id`'s frames (all must be on disk).
+    fn start_encode(&mut self, id: u64) {
+        let Some(entry) = self.queue.get(id).cloned() else {
+            return;
+        };
+        let (project, spec) = match entry.project().and_then(|p| Ok((p, entry.spec(u32::MAX)?))) {
+            Ok(x) => x,
+            Err(e) => return self.fail_queued(id, e),
+        };
+        let (Some(video), JobTarget::Sequence { dir, name }) = (entry.video.clone(), &spec.target)
+        else {
+            return self.fail_queued(id, "The job has no video to encode.".to_owned());
+        };
+        if !project.output.format.is_video() {
+            return self.fail_queued(id, "The job's format isn't a video.".to_owned());
+        }
+        let ffmpeg = match &self.ffmpeg {
+            Ok(f) => f.path.clone(),
+            Err(e) => {
+                let why = format!("{e}. {}", ffmpeg::install_hint());
+                return self.fail_queued(id, why);
+            }
+        };
+        let missing = spec
+            .frames
+            .clone()
+            .filter(|&f| !spec.path(f).is_file())
+            .count();
+        if missing > 0 {
+            return self.fail_queued(
+                id,
+                format!(
+                    "{missing} frame(s) missing in {}; Run again renders them.",
+                    dir.display()
+                ),
+            );
+        }
+        let input = ffmpeg::EncodeInput {
+            format: project.output.format,
+            quality: project.output.quality,
+            fps: project.timeline.fps,
+            pattern: crate::job::frame_pattern(dir, name, spec.frames.end.saturating_sub(1)),
+            start_number: u64::from(spec.frames.start) + 1,
+            frames: spec.frame_count(),
+            output: video,
+        };
+        match Encoder::spawn(&ffmpeg, &input) {
+            Ok(encoder) => {
+                if let Some(e) = self.queue.get_mut(id) {
+                    e.status = QueueStatus::Encoding;
+                    e.encode_only = false;
+                }
+                self.queue_job = Some(id);
+                self.encoder = Some((id, encoder));
+            }
+            Err(e) => self.fail_queued(id, e),
+        }
+    }
+
+    /// ffmpeg finished for job `id`: Done (frames deleted unless Keep frames) or Failed (the
+    /// frames stay for Encode again).
+    fn finish_encode(&mut self, id: u64, result: Result<(), String>) {
+        self.queue_job = None;
+        let Some(entry) = self.queue.get(id).cloned() else {
+            return;
+        };
+        if let Err(e) = result {
+            return self.fail_queued(id, e);
+        }
+        let keep = entry
+            .project()
+            .map(|p| p.output.keep_frames)
+            .unwrap_or(true);
+        if let (false, Ok(spec)) = (keep, entry.spec(u32::MAX)) {
+            for f in spec.frames.clone() {
+                let _ = std::fs::remove_file(spec.path(f));
+            }
+            if let JobTarget::Sequence { dir, .. } = &spec.target {
+                // Only if nothing else is in it.
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+        log::info!(
+            "render queue: encoded {}",
+            entry.video.as_deref().unwrap_or(Path::new("?")).display()
+        );
+        if let Some(e) = self.queue.get_mut(id) {
+            e.status = QueueStatus::Done;
+        }
     }
 
     /// Loads a job's world, keeping the editor's camera.
@@ -936,6 +1075,9 @@ impl AktisApp {
 
     /// Cancel: stops the running (or preparing) job and the queue.
     fn cancel_queue(&mut self) {
+        if let Some((_, encoder)) = self.encoder.take() {
+            encoder.kill();
+        }
         if let Some(job) = &mut self.job {
             let mut engines = JobEngines {
                 preview: &mut self.preview,
@@ -969,8 +1111,41 @@ impl AktisApp {
     /// the project (asking about frames already there).
     fn add_job(&mut self, kind: JobKind) {
         let frame = self.timeline.frame_at(self.playhead);
-        let name = self.job_name();
+        let mut name = self.job_name();
+        let mut video = None;
+        let format = self.output.format;
         let target = match kind {
+            JobKind::Animation if format.is_video() => {
+                let ext = format.extension();
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Save video")
+                    .add_filter(format.label(), &[ext])
+                    .set_file_name(format!("{name}.{ext}"));
+                if let Some(dir) = self.output.path.as_ref().and_then(|p| p.parent()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                let Some(path) = dialog.save_file() else {
+                    return;
+                };
+                let path = with_extension(path, ext);
+                self.output.path = Some(path.clone());
+                // Frames go next to the video: `<video>_frames/<video>_0001.png`.
+                name = file_stem(
+                    &path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                );
+                let dir = path
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join(format!("{name}_frames"));
+                video = Some(path);
+                JobTarget::Sequence {
+                    dir,
+                    name: name.clone(),
+                }
+            }
             JobKind::Animation => {
                 let mut dialog = rfd::FileDialog::new().set_title("Folder for the frames");
                 if let Some(dir) = self.output.path.as_ref().filter(|p| p.is_dir()) {
@@ -1005,6 +1180,7 @@ impl AktisApp {
             kind,
             frame,
             target,
+            video,
             existing,
         };
         match kind {
@@ -1018,11 +1194,14 @@ impl AktisApp {
     fn push_job(&mut self, add: PendingAdd, replace: bool) {
         match self.queue.add(
             &add.project,
-            add.name,
-            add.kind,
-            add.frame,
-            add.target,
-            replace,
+            NewJob {
+                name: add.name,
+                kind: add.kind,
+                still_frame: add.frame,
+                target: add.target,
+                video: add.video,
+                replace,
+            },
         ) {
             Ok(_) => log::info!("render queue: job added"),
             Err(e) => self.project_notes = vec![(true, e)],
@@ -1142,6 +1321,7 @@ impl AktisApp {
             Duplicate(u64),
             Remove(u64),
             Again(u64),
+            Encode(u64),
             Open(u64),
             Pause,
             Resume,
@@ -1179,11 +1359,12 @@ impl AktisApp {
                         });
                         ui.label(queue::engine_label(job.engine));
                         ui.label(format!("{} × {}", job.size.0, job.size.1));
-                        let target = match &job.target {
-                            JobTarget::Sequence { dir, name } => {
+                        let target = match (&job.video, &job.target) {
+                            (Some(video), _) => video.display().to_string(),
+                            (None, JobTarget::Sequence { dir, name }) => {
                                 format!("{}/{name}_####.png", dir.display())
                             }
-                            JobTarget::File(p) => p.display().to_string(),
+                            (None, JobTarget::File(p)) => p.display().to_string(),
                         };
                         ui.add(egui::Label::new(egui::RichText::new(&target).weak()).truncate())
                             .on_hover_text(&target);
@@ -1270,6 +1451,18 @@ impl AktisApp {
                             {
                                 action = Some(Action::Again(id));
                             }
+                            if job.video.is_some()
+                                && matches!(
+                                    job.status,
+                                    QueueStatus::Failed(_) | QueueStatus::Cancelled
+                                )
+                                && ui
+                                    .small_button("Encode again")
+                                    .on_hover_text("Runs ffmpeg again over the frames on disk.")
+                                    .clicked()
+                            {
+                                action = Some(Action::Encode(id));
+                            }
                             if ui
                                 .add_enabled(!busy, egui::Button::new("Open as project").small())
                                 .on_hover_text(
@@ -1306,6 +1499,7 @@ impl AktisApp {
             Some(Action::Duplicate(id)) => self.queue.duplicate(id),
             Some(Action::Remove(id)) => self.queue.remove(id),
             Some(Action::Again(id)) => self.queue.run_again(id),
+            Some(Action::Encode(id)) => self.queue.encode_again(id),
             Some(Action::Open(id)) => self.request_replace(ReplaceProject::Job(id)),
             Some(Action::Pause) => {
                 if let Some(job) = &mut self.job {
@@ -1353,6 +1547,9 @@ impl AktisApp {
         }
         match answer {
             Some(true) => {
+                if let Some((_, encoder)) = self.encoder.take() {
+                    encoder.kill();
+                }
                 if let Some(job) = &mut self.job {
                     let mut engines = JobEngines {
                         preview: &mut self.preview,
@@ -2316,6 +2513,77 @@ impl AktisApp {
         if (self.render_size, self.output.size()) != before {
             self.viewport.invalidate();
         }
+        self.format_ui(ui);
+    }
+
+    /// Format, quality and Keep frames for animation jobs, and the ffmpeg in use.
+    fn format_ui(&mut self, ui: &mut egui::Ui) {
+        let have_ffmpeg = self.ffmpeg.is_ok();
+        let before = self.output.format;
+        egui::ComboBox::from_label("Format")
+            .selected_text(self.output.format.label())
+            .show_ui(ui, |ui| {
+                for f in OutputFormat::ALL {
+                    let enabled = !f.is_video() || have_ffmpeg;
+                    ui.add_enabled_ui(enabled, |ui| {
+                        ui.selectable_value(&mut self.output.format, f, f.label())
+                    })
+                    .response
+                    .on_disabled_hover_text("Needs ffmpeg (see below).");
+                }
+            })
+            .response
+            .on_hover_text("What animation jobs write (stills are always PNG).");
+        if self.output.format != before {
+            self.output.quality = self.output.format.default_quality();
+        }
+        if self.output.format.has_quality() {
+            ui.add(egui::Slider::new(&mut self.output.quality, 0..=51).text("Quality (CRF)"))
+                .on_hover_text("Lower is better and larger; 18 looks lossless for H.264.");
+        }
+        if self.output.format.is_video() {
+            ui.checkbox(&mut self.output.keep_frames, "Keep frames")
+                .on_hover_text("Keep the PNG frames next to the video after encoding.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            match &self.ffmpeg {
+                Ok(f) => {
+                    ui.weak(format!("ffmpeg {}", f.version))
+                        .on_hover_text(f.path.display().to_string());
+                }
+                Err(e) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, e)
+                        .on_hover_text(ffmpeg::install_hint());
+                }
+            }
+            let mut changed = false;
+            if ui
+                .small_button("Choose…")
+                .on_hover_text("Pick the ffmpeg executable to use.")
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose ffmpeg")
+                    .pick_file()
+            {
+                self.ffmpeg_choice = Some(path);
+                changed = true;
+            }
+            if self.ffmpeg_choice.is_some()
+                && ui
+                    .small_button("Automatic")
+                    .on_hover_text("Search PATH and the usual install folders again.")
+                    .clicked()
+            {
+                self.ffmpeg_choice = None;
+                changed = true;
+            }
+            if changed {
+                self.ffmpeg = ffmpeg::find(self.ffmpeg_choice.as_deref());
+            }
+        });
+        if !have_ffmpeg {
+            ui.weak(ffmpeg::install_hint());
+        }
     }
 
     fn export_ui(&mut self, ui: &mut egui::Ui) {
@@ -2737,16 +3005,7 @@ fn default_image_name(world: &str, samples: Option<u32>, denoised: bool) -> Stri
 
 /// Adds `.png` unless the path already ends in it (any case).
 fn with_png_extension(path: PathBuf) -> PathBuf {
-    let is_png = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
-    if is_png {
-        path
-    } else {
-        let mut s = path.into_os_string();
-        s.push(".png");
-        PathBuf::from(s)
-    }
+    with_extension(path, "png")
 }
 
 /// Draws `text` on a dark translucent box anchored at `pos`.
@@ -2779,6 +3038,20 @@ fn paint_frame_guide(painter: &egui::Painter, rect: egui::Rect, output: (u32, u3
         egui::Stroke::new(1.0, egui::Color32::from_white_alpha(90)),
         egui::StrokeKind::Inside,
     );
+}
+
+/// `path` with `.<ext>` unless it already ends in it (any case).
+fn with_extension(path: PathBuf, ext: &str) -> PathBuf {
+    let has = path
+        .extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext));
+    if has {
+        path
+    } else {
+        let mut s = path.into_os_string();
+        s.push(format!(".{ext}"));
+        PathBuf::from(s)
+    }
 }
 
 fn overlay_text(
@@ -2831,6 +3104,7 @@ impl eframe::App for AktisApp {
             timeline_panel: self.timeline_panel.clone(),
             render_size: self.render_size,
             queue: self.queue.clone(),
+            ffmpeg_path: self.ffmpeg_choice.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

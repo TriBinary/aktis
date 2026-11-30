@@ -20,7 +20,8 @@ step through scene and timeline edits (see "Undo and redo"). The timeline plays 
 time (K), the preview draws the camera path, and a frame guide shows the output's aspect
 (see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper"). The viewport renders at the
 output resolution (see "Output"). The Render queue tab renders an animation or a still to
-PNG files through a render queue (see "Render queue").
+PNG files or a video (your own ffmpeg) through a render queue (see "Render queue" and
+"Video encoding").
 
 ## Design
 
@@ -54,6 +55,7 @@ PNG files through a render queue (see "Render queue").
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
 | `orbit.rs` | The Orbit helper's values and key generation |
 | `job.rs` | What a job run renders (`JobSpec`), frame file names, frames to render, status, time left |
+| `ffmpeg.rs` | Finding ffmpeg, the argument list per preset, the encoder child process |
 | `queue.rs` | The render queue: jobs as project snapshots, order, status, saved form |
 | `job_runner.rs` | Runs one job through the viewport's engines, a slice per UI frame, with a PNG writer thread and the denoiser |
 | `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
@@ -160,6 +162,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `playhead` | Playhead time in seconds (snapped to a frame on start) |
 | `timeline_panel` | Bottom panel open/collapsed, tab, collapsed groups, zoom (`view`), Loop |
 | `render_size` | `Output` or `Viewport` (see "Output") |
+| `ffmpeg_path` | The ffmpeg chosen with "Choose…"; missing = search automatically |
 | `queue` | The render queue: jobs (project snapshot as TOML, kind, target, status…) and the next id (see "Render queue") |
 
 On start without arguments, if `reopen` is set and the instance (with its client jar) and the
@@ -352,12 +355,12 @@ An Output section in the right panel under Render (M7 task 8):
 
 ### Render queue
 
-M7 tasks 9a (one job) and 9b (the queue); design in
-[animation.md](animation.md#render-queue). Video comes with task 10: jobs write PNG.
+M7 tasks 9a (one job), 9b (the queue) and 10 (video, see "Video encoding"); design in
+[animation.md](animation.md#render-queue).
 
 | Control (Render queue tab) | Does |
 |---|---|
-| Add animation… | Picks a folder (remembered in `[output] path`) and queues a snapshot of the project; frames in to out go to `<name>_0001.png`… (numbered from the frame index + 1, 4 digits or more; `<name>` = the project file's name, else the world's, made file-safe). If frames with those names exist: "N frames are already there" with **Replace** (render every frame again), **Keep** (render only the missing ones) or Cancel. Disabled when in = out |
+| Add animation… | With a video format: a save dialog for the video (`<name>.mp4` / `.mov`); frames go to `<video name>_frames/` next to it. Else picks a folder (remembered in `[output] path`) and queues a snapshot of the project; frames in to out go to `<name>_0001.png`… (numbered from the frame index + 1, 4 digits or more; `<name>` = the project file's name, else the world's, made file-safe). If frames with those names exist: "N frames are already there" with **Replace** (render every frame again), **Keep** (render only the missing ones) or Cancel. Disabled when in = out |
 | Add still… | Save dialog (suggests `<name>_<frame>.png`; it asks about replacing the file), then queues the frame at the playhead |
 | Start | Runs the Queued and Interrupted jobs from the top. Disabled while a load runs or nothing waits |
 | Cancel | (while running) Stops the running or loading job and the queue; frames written stay |
@@ -374,7 +377,8 @@ written). The latest failure's message shows under the list.
 | Pause / Resume | The running job (as in task 9a) |
 | ▲ ▼ | Reorder; the running job and its place stay put |
 | Duplicate | A queued copy right below (it resumes over what's on disk) |
-| Run again | Done, Failed or Cancelled → Queued; its run skips frames on disk |
+| Run again | Done, Failed or Cancelled → Queued; its run skips frames on disk (then encodes, for a video) |
+| Encode again | Failed or Cancelled video jobs: runs only ffmpeg over the frames on disk (no world load) |
 | Open as project | Loads the snapshot into the editor as an untitled project (asking about unsaved changes first); disabled while the queue runs |
 | Remove | Not for the running job |
 
@@ -424,6 +428,35 @@ written). The latest failure's message shows under the list.
 - **Log:** one line per written frame (`frame 37/300 · 4.1 s`, the time from the frame's
   start to its file), plus a line at start and at the end. A render, read-back, denoise or
   write error fails the job with the message.
+
+### Video encoding
+
+M7 task 10 (ADR 0018; presets in [animation.md](animation.md#video-encoding-ffmpeg)).
+
+**Output section** (under the resolution):
+
+| Control | Does |
+|---|---|
+| Format | PNG sequence, MP4 H.264 (default), MP4 H.265, MOV ProRes 422 HQ. Video formats are greyed out without ffmpeg. Animation jobs only; stills are always PNG. Changing it resets the quality to the codec's default |
+| Quality (CRF) | H.264/H.265 only: 0–51 (18 / 22) |
+| Keep frames | Video only: keep the PNG frames after encoding |
+| ffmpeg line | "ffmpeg 9.1" (path on hover), or "ffmpeg not found" with how to install it (Homebrew / winget). **Choose…** picks the executable (saved as `ffmpeg_path` in `app.ron`), **Automatic** searches again |
+
+- **Finding ffmpeg** (`ffmpeg::find`, at start and when the choice changes): the chosen
+  executable, else the first working one on `PATH`, then in the usual folders (macOS
+  `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/usr/bin`; Windows winget's
+  `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `~\scoop\shims`, `C:\ffmpeg\bin`). An app started
+  from Finder doesn't get the shell's `PATH`, hence the folders. "Working" = `ffmpeg
+  -version` prints `ffmpeg version …`.
+- **Encode step** (`ffmpeg::Encoder`): after a video job's last frame, its status becomes
+  Encoding and ffmpeg runs as a child process (no shell; no console window on Windows)
+  with `ffmpeg::encode_args`; its output goes to the log and its last 12 lines into the
+  error. All frames must be on disk first (else the job fails, naming how many are
+  missing). Success: the job's frames are deleted (and the folder if it's empty) unless
+  Keep frames, then Done. Failure: Failed with ffmpeg's message; the frames stay for Encode
+  again. The queue waits for the encode before the next job. Cancel kills ffmpeg (job
+  Cancelled); quitting kills it (job Interrupted: the next Start finds every frame and only
+  encodes). No ffmpeg when a video job gets there: it fails with the install hint.
 
 ### Orbit helper
 

@@ -882,10 +882,18 @@ notifications or keep-awake.
       (maintainer, all defaults). Tests: 6 `queue`, 1 more `job`, 1 more GPU `job_runner`.
       Not checked by hand yet: the tab, a queue across two worlds and a shader-pack job,
       quitting mid-job and resuming (maintainer).
-- [ ] 10. **Video encoding** (app): ffmpeg discovery and Settings, presets, encode step,
+- [x] 10. **Video encoding** (app): ffmpeg discovery and Settings, presets, encode step,
       Keep frames, Encode again, errors in the job. *Verify:* unit tests for argument lists
       and discovery; opt-in test encodes a short sequence when ffmpeg is installed (skips
       otherwise); by hand on macOS and Windows.
+      *Done:* `ffmpeg.rs` (discovery in PATH and install folders, version, `encode_args`,
+      `Encoder`), Format / Quality / Keep frames and the ffmpeg line in the Output section,
+      video targets (`<video>_frames/`), the Encoding step, frame clean-up, Encode again,
+      Cancel/quit killing ffmpeg. Answers (maintainer, all defaults; the design gained
+      BT.709 colour, `-start_number`, `-frames:v` and install-folder search). Tests: 6
+      `ffmpeg`, 1 `job`, 1 `queue`; the encode test ran with ffmpeg 9.1 (Homebrew) on macOS:
+      all three presets decode back to 10 frames. Not checked by hand yet: a video job in
+      the app on macOS, anything on Windows (maintainer).
 - [ ] 11. **Close M7**: frame times per engine (1080p, path tracer at 256 spp, BSL and
       Complementary), docs pass, smoke-test rows (timeline, playback, queue, video).
       *Verify:* smoke test on macOS (and Windows if possible).

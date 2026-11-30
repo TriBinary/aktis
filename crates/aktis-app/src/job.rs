@@ -130,6 +130,13 @@ pub fn frame_path(dir: &Path, name: &str, frame: u32, last_frame: u32) -> PathBu
     dir.join(format!("{name}_{:0width$}.png", u64::from(frame) + 1))
 }
 
+/// The ffmpeg input pattern matching [`frame_path`]: `<dir>/<name>_%04d.png` (as many
+/// digits as the job's frame names have).
+pub fn frame_pattern(dir: &Path, name: &str, last_frame: u32) -> PathBuf {
+    let width = digits(last_frame.saturating_add(1)).max(MIN_DIGITS);
+    dir.join(format!("{name}_%0{width}d.png"))
+}
+
 fn digits(n: u32) -> usize {
     n.max(1).ilog10() as usize + 1
 }

@@ -7,6 +7,11 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Video: animation jobs can write MP4 (H.264 or H.265) or MOV (ProRes 422 HQ) through your
+  own ffmpeg, found on PATH or in the usual install folders (or chosen in the Output
+  section). Frames render first, then ffmpeg encodes them with BT.709 colour; the frames
+  are deleted unless Keep frames is on. A failed encode shows ffmpeg's message and offers
+  Encode again.
 - Render queue: "Add animation…" and "Add still…" in the Render queue tab queue a snapshot
   of the project; Start renders the jobs one after another at the output resolution to
   numbered PNG files, loading each job's world and shader pack as needed, with

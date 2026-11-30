@@ -19,6 +19,8 @@ pub enum QueueStatus {
     Rendering,
     /// Paused by the user.
     Paused,
+    /// ffmpeg is encoding the frames.
+    Encoding,
     /// Every frame written.
     Done,
     /// Stopped by an error.
@@ -37,7 +39,10 @@ impl QueueStatus {
 
     /// Whether it is the queue's current job.
     pub fn is_running(&self) -> bool {
-        matches!(self, Self::Preparing | Self::Rendering | Self::Paused)
+        matches!(
+            self,
+            Self::Preparing | Self::Rendering | Self::Paused | Self::Encoding
+        )
     }
 
     /// Whether it has stopped for good (Run again puts it back).
@@ -52,6 +57,7 @@ impl QueueStatus {
             Self::Preparing => "Loading",
             Self::Rendering => "Rendering",
             Self::Paused => "Paused",
+            Self::Encoding => "Encoding",
             Self::Done => "Done",
             Self::Failed(_) => "Failed",
             Self::Cancelled => "Cancelled",
@@ -81,6 +87,13 @@ pub struct QueuedJob {
     pub frames: std::ops::Range<u32>,
     /// Where the frames go.
     pub target: JobTarget,
+    /// The video ffmpeg makes from the frames (`None` = a PNG sequence); format, quality
+    /// and Keep frames come from the snapshot's `[output]`.
+    #[serde(default)]
+    pub video: Option<std::path::PathBuf>,
+    /// The next run only encodes (Encode again: the frames are on disk).
+    #[serde(default)]
+    pub encode_only: bool,
     /// The next run renders every frame, replacing files (cleared once it starts, so a
     /// resume keeps what that run wrote).
     pub replace: bool,
@@ -140,6 +153,23 @@ pub fn spec_from(
     }
 }
 
+/// What [`RenderQueue::add`] needs besides the project.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewJob {
+    /// The frames' file name.
+    pub name: String,
+    /// Animation or still.
+    pub kind: JobKind,
+    /// The still's frame.
+    pub still_frame: u32,
+    /// Where the frames go.
+    pub target: JobTarget,
+    /// The video file (animations with a video format).
+    pub video: Option<std::path::PathBuf>,
+    /// The first run replaces frames already there.
+    pub replace: bool,
+}
+
 /// The ordered jobs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -163,15 +193,15 @@ impl RenderQueue {
 
     /// Adds a job at the bottom and returns its id. `project` is copied as text, so later
     /// edits don't reach it.
-    pub fn add(
-        &mut self,
-        project: &ProjectFile,
-        name: String,
-        kind: JobKind,
-        still_frame: u32,
-        target: JobTarget,
-        replace: bool,
-    ) -> Result<u64, String> {
+    pub fn add(&mut self, project: &ProjectFile, job: NewJob) -> Result<u64, String> {
+        let NewJob {
+            name,
+            kind,
+            still_frame,
+            target,
+            video,
+            replace,
+        } = job;
         let text = project
             .to_toml()
             .map_err(|e| format!("can't snapshot the project: {e}"))?;
@@ -188,6 +218,8 @@ impl RenderQueue {
             size: project.output.size(),
             frames: spec.frames,
             target,
+            video: video.filter(|_| kind == JobKind::Animation),
+            encode_only: false,
             replace,
             status: QueueStatus::Queued,
             frames_done: 0,
@@ -239,6 +271,7 @@ impl RenderQueue {
         self.next_id += 1;
         copy.status = QueueStatus::Queued;
         copy.frames_done = 0;
+        copy.encode_only = false;
         self.jobs.insert(i + 1, copy);
     }
 
@@ -257,6 +290,18 @@ impl RenderQueue {
         if let Some(job) = self.get_mut(id).filter(|j| j.status.is_finished()) {
             job.status = QueueStatus::Queued;
             job.frames_done = 0;
+            job.encode_only = false;
+        }
+    }
+
+    /// Puts a finished video job back to encode only (its frames are on disk).
+    pub fn encode_again(&mut self, id: u64) {
+        if let Some(job) = self
+            .get_mut(id)
+            .filter(|j| j.video.is_some() && j.status.is_finished())
+        {
+            job.status = QueueStatus::Queued;
+            job.encode_only = true;
         }
     }
 

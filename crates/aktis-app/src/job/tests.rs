@@ -46,6 +46,19 @@ fn frames_are_numbered_from_one_with_at_least_four_digits() {
 }
 
 #[test]
+fn the_ffmpeg_pattern_matches_the_frame_names() {
+    let dir = Path::new("/out");
+    assert_eq!(
+        frame_pattern(dir, "fly", 299),
+        PathBuf::from("/out/fly_%04d.png")
+    );
+    assert_eq!(
+        frame_pattern(dir, "fly", 9999),
+        PathBuf::from("/out/fly_%05d.png")
+    );
+}
+
+#[test]
 fn spec_paths_follow_the_target() {
     let s = spec(
         30..60,
