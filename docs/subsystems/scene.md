@@ -10,8 +10,8 @@ renderers read and that a future animation system can interpolate.
 **Working** for the current fields (defaults, TOML round-trip, missing fields fall back to
 defaults). Height fog (M4): both engines read `[fog]`. `camera.roll` (M7): all three engines
 apply it; `Camera::basis()` gives the rolled image axes. The timeline (M7): the `timeline`
-module reads, writes and evaluates `[timeline]` (`Timeline::scene_at`). The project file is
-`Planned` (M7, see [animation.md](animation.md)).
+module reads, writes and evaluates `[timeline]` (`Timeline::scene_at`). Project files (M7):
+read and written by `aktis-app` (`project_file.rs`); see "Project file".
 
 ## Design
 
@@ -62,12 +62,14 @@ before M4 have only `density` (always 0 then) and load with the other defaults.
 
 Breaking changes to this format need a CHANGELOG entry and a migration note here.
 
-### Project file (Planned, M7)
+### Project file
 
-`<name>.aktis.toml` holds everything a render needs; render-queue jobs store the same
-format (ADR 0018). The scene tables above appear unchanged at the top level. Paths are
-absolute, written with the OS's separators. Every table and field is optional and falls
-back to its default.
+`<name>.aktis.toml` holds everything a render needs; render-queue jobs will store the same
+format (ADR 0018). Built in M7 task 3 (`aktis-app/src/project_file.rs`; the File menu is in
+[app.md → Project files](app.md#project-files)). The scene tables above appear unchanged at
+the top level. Paths are absolute, written with the OS's separators. Every table and field
+is optional and falls back to its default; an empty path (`""`) means none, and optional
+paths that are none aren't written.
 
 ```toml
 [project]
@@ -146,9 +148,16 @@ for each fix:
 | `enabled` missing | `true` |
 | `constant_speed` on a track other than `camera.position` | Ignored |
 
-The writer (`toml::to_string_pretty`) emits keys as `[[timeline.tracks.keys]]` tables rather
-than the inline arrays above; both forms read the same. `constant_speed` is written only
+`Timeline::to_toml_section` writes the section compactly, one line per key as above
+(floats in their shortest round-trip form); `toml`'s own writer would give each key a
+`[[timeline.tracks.keys]]` table, which reads the same. `constant_speed` is written only
 when on.
+
+Reading the rest of a project file clamps hand-edited values: radius 0–128, `y_range`
+into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 048 576,
+`bounces` 0–32, output sides 16–16 384, `quality` 0–51. A `format` newer than this build's
+loads with a warning and is written back as this build's format. Output `format` is one of
+`png`, `mp4_h264` (default), `mp4_h265`, `mov_prores`; `quality` defaults to 18.
 
 ## Open questions
 

@@ -483,6 +483,37 @@ fn toml_round_trip() {
 }
 
 #[test]
+fn compact_section_reads_back_equal() {
+    let mut tl = timeline(vec![
+        path_track(
+            &[
+                (0.0, Vec3::new(10.0, 80.0, 10.0), Interp::Smooth),
+                (1.0 / 30.0, Vec3::new(0.1, -64.25, 1e-7), Interp::Step),
+                (5.0, Vec3::new(40.0, 90.0, -20.0), Interp::Ease),
+            ],
+            true,
+        ),
+        scalar_track(
+            Property::SunAltitude,
+            &[(0.0, 30.0, Interp::Ease), (7.1, 0.3, Interp::Linear)],
+        ),
+        Track::new(Property::FogDensity),
+    ]);
+    tl.tracks[1].enabled = false;
+    tl.in_point = 0.1;
+    let text = tl.to_toml_section();
+    let back = toml::from_str::<File>(&text).unwrap().timeline;
+    assert_eq!(back, tl, "{text}");
+    // One line per key, as in the documented example.
+    assert!(
+        text.contains("  { time = 0.0, value = [10.0, 80.0, 10.0], interp = \"smooth\" },"),
+        "{text}"
+    );
+    assert!(text.contains("keys = []"), "{text}");
+    assert_eq!(text.matches("constant_speed").count(), 1, "{text}");
+}
+
+#[test]
 fn reads_the_documented_example_and_cleans_it_up() {
     // The example from scene.md → "Project file", plus things a newer or edited file may hold.
     let text = r#"

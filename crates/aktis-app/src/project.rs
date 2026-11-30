@@ -235,6 +235,58 @@ impl ProjectPanel {
         });
     }
 
+    /// Whether `dir` is one of the scanned instances' game folders.
+    pub fn has_instance(&self, dir: &Path) -> bool {
+        self.instances.iter().any(|i| i.game_dir == dir)
+    }
+
+    /// Game folder of an instance whose client jar is `jar`, preferring the chosen one.
+    pub fn instance_for_jar(&self, jar: &Path) -> Option<PathBuf> {
+        if let Some(i) = self.chosen_instance().filter(|i| i.client_jar == jar) {
+            return Some(i.game_dir.clone());
+        }
+        self.instances
+            .iter()
+            .find(|i| i.client_jar == jar)
+            .map(|i| i.game_dir.clone())
+    }
+
+    /// Client jar of the chosen instance, if it has one.
+    pub fn chosen_jar(&self) -> Option<PathBuf> {
+        self.chosen_instance()
+            .filter(|i| i.has_client_jar())
+            .map(|i| i.client_jar.clone())
+    }
+
+    /// Takes a project file's choices: instance, world, selection, texture cap and the
+    /// instance's enabled packs (highest priority first). Packs outside the instance's
+    /// `resourcepacks/` are added to its list so they stay available when disabled.
+    pub fn set_choices(
+        &mut self,
+        instance: Option<PathBuf>,
+        world: Option<PathBuf>,
+        selection: SelectionSettings,
+        max_texture_size: u32,
+        packs: Vec<PathBuf>,
+    ) {
+        if let Some(dir) = &instance {
+            let folder = dir.join("resourcepacks");
+            let choice = self.settings.packs.entry(dir.clone()).or_default();
+            for pack in &packs {
+                if !pack.starts_with(&folder) && !choice.added.contains(pack) {
+                    choice.added.push(pack.clone());
+                }
+            }
+            choice.enabled = packs;
+        }
+        self.settings.instance = instance;
+        self.settings.world = world;
+        self.settings.selection = selection.normalized();
+        self.settings.max_texture_size = max_texture_size;
+        self.packs.clear();
+        self.refresh_saves();
+    }
+
     fn chosen_instance(&self) -> Option<&GameInstance> {
         let dir = self.settings.instance.as_ref()?;
         self.instances.iter().find(|i| &i.game_dir == dir)
@@ -544,6 +596,64 @@ fn folder_name(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_choices_takes_a_project_and_keeps_outside_packs_available() {
+        let mut panel = ProjectPanel {
+            settings: ProjectSettings::default(),
+            instances: Vec::new(),
+            saves: Vec::new(),
+            world_summary: None,
+            message: None,
+            packs: PacksCache::default(),
+        };
+        let game = PathBuf::from("/games/26.3/minecraft");
+        let inside = game.join("resourcepacks/pbr.zip");
+        let outside = PathBuf::from("/elsewhere/extra");
+        panel.set_choices(
+            Some(game.clone()),
+            Some(game.join("saves/Test")),
+            SelectionSettings {
+                center: Some((5, -7)),
+                radius: 500,
+                min_y: 100,
+                max_y: 0,
+            },
+            64,
+            vec![outside.clone(), inside.clone()],
+        );
+        let s = &panel.settings;
+        assert_eq!(s.instance.as_ref(), Some(&game));
+        assert_eq!(s.world, Some(game.join("saves/Test")));
+        assert_eq!(
+            s.selection,
+            SelectionSettings {
+                center: Some((5, -7)),
+                radius: MAX_RADIUS,
+                min_y: 0,
+                max_y: 100,
+            },
+            "normalised"
+        );
+        assert_eq!(s.max_texture_size, 64);
+        let choice = &s.packs[&game];
+        assert_eq!(choice.enabled, [outside.clone(), inside]);
+        assert_eq!(
+            choice.added,
+            [outside],
+            "only the pack outside resourcepacks/"
+        );
+        // Opening it again doesn't add it twice.
+        panel.set_choices(
+            Some(game.clone()),
+            None,
+            SelectionSettings::default(),
+            128,
+            vec![],
+        );
+        assert_eq!(panel.settings.packs[&game].added.len(), 1);
+        assert!(panel.settings.packs[&game].enabled.is_empty());
+    }
 
     #[test]
     fn selection_normalizes() {

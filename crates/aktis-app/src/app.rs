@@ -7,6 +7,7 @@ use std::sync::Arc;
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{GpuContext, RenderEngine};
+use aktis_scene::timeline::Timeline;
 use aktis_scene::{Camera, Scene};
 use anyhow::Context;
 use eframe::egui_wgpu;
@@ -17,7 +18,11 @@ use crate::cli::{Args, LARGE_RADIUS};
 use crate::denoising::{self, DenoiseSettings, Denoising};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
-use crate::project::{PanelAction, ProjectPanel, ProjectSettings, Shown};
+use crate::output::OutputSettings;
+use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
+use crate::project_file::{
+    self, EngineChoice, EngineSection, PacksSection, ProjectFile, WorldSection,
+};
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
 use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
 use crate::viewport::{Engines, Source, Viewport, pixel_size};
@@ -25,16 +30,23 @@ use crate::viewport::{Engines, Source, Viewport, pixel_size};
 /// eframe storage key for [`Saved`].
 const STORAGE_KEY: &str = "aktis";
 
-/// The engine shown in the viewport.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-enum EngineChoice {
-    /// Rasterized preview.
-    #[default]
-    Preview,
-    /// Path tracer (the preview stands in while the camera moves).
-    PathTracer,
-    /// Shader-pack engine (the preview stands in until the pack is built).
-    ShaderPack,
+/// File menu shortcuts.
+const SHORTCUT_NEW: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
+const SHORTCUT_OPEN: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+const SHORTCUT_SAVE: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+const SHORTCUT_SAVE_AS: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
+    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+    egui::Key::S,
+);
+
+/// A File menu action that replaces the project, so it asks about unsaved changes first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplaceProject {
+    New,
+    Open,
 }
 
 /// State kept between runs (eframe storage).
@@ -48,6 +60,14 @@ struct Saved {
     path_tracer: SavedPtSettings,
     denoise: DenoiseSettings,
     shader_packs: SavedShaderPacks,
+    /// The timeline being edited (also in the project file).
+    timeline: Timeline,
+    /// Output settings (also in the project file).
+    output: OutputSettings,
+    /// The open project file; `None` = untitled.
+    project_path: Option<PathBuf>,
+    /// The open project's world when it couldn't be loaded (see `AktisApp::world_override`).
+    world_override: Option<(WorldSection, PacksSection)>,
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -200,6 +220,25 @@ pub struct AktisApp {
     denoise_settings: DenoiseSettings,
     /// The denoiser worker and its latest result.
     denoising: Denoising,
+    /// The keyframe timeline (M7; edited from task 5 on).
+    timeline: Timeline,
+    /// Output resolution, format and destination (M7; used from task 8 on).
+    output: OutputSettings,
+    /// The open project file; `None` = untitled.
+    project_path: Option<PathBuf>,
+    /// What the open project file holds (as last opened or saved), to tell whether there
+    /// are unsaved changes; `None` for an untitled project.
+    project_baseline: Option<ProjectFile>,
+    /// The project's world and packs when they couldn't be loaded: Save writes these
+    /// instead of the world on screen until the user loads a world.
+    world_override: Option<(WorldSection, PacksSection)>,
+    /// Messages about the open project (missing world, read or write errors); `true` =
+    /// error. Shown under the menu bar until dismissed.
+    project_notes: Vec<(bool, String)>,
+    /// New/Open waiting for the "Save changes?" answer.
+    confirm: Option<ReplaceProject>,
+    /// The window title last sent.
+    title: String,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -258,7 +297,31 @@ impl AktisApp {
             pt_clock: ProgressClock::default(),
             denoise_settings: saved.denoise,
             denoising: Denoising::default(),
+            timeline: saved.timeline,
+            output: saved.output,
+            project_baseline: None,
+            project_path: saved.project_path,
+            world_override: saved.world_override,
+            project_notes: Vec::new(),
+            confirm: None,
+            title: String::new(),
         };
+        // Compare the restored session with the file on disk (the session may hold unsaved
+        // changes from the last run).
+        if let Some(path) = &app.project_path {
+            match ProjectFile::read(path) {
+                Ok(file) => app.project_baseline = Some(file),
+                Err(e) => {
+                    log::warn!("last project: {e:#}");
+                    app.project_notes.push((
+                        false,
+                        format!(
+                            "The project file can't be read any more ({e:#}); Save writes it again."
+                        ),
+                    ));
+                }
+            }
+        }
         if let Some(pack) = args.shaderpack {
             app.shader_pack_override = Some((pack, app.engine));
             app.engine = EngineChoice::ShaderPack;
@@ -524,6 +587,368 @@ impl AktisApp {
         }
     }
 
+    /// The current state as a project file: the open project's world when it couldn't be
+    /// loaded, else the world being loaded, else the world on screen, else the Project
+    /// panel's choices.
+    fn project_snapshot(&self) -> ProjectFile {
+        let (world, packs) = self
+            .world_override
+            .clone()
+            .unwrap_or_else(|| self.world_sections());
+        let pt = &self.path_tracer.settings;
+        ProjectFile {
+            header: Default::default(),
+            world,
+            packs,
+            engine: EngineSection {
+                kind: self.engine,
+                spp: pt.target_spp,
+                bounces: pt.max_bounces,
+                pbr: pt.pbr,
+                denoise: self.denoise_settings.enabled,
+                shader_pack: self.chosen_shader_pack(),
+            },
+            scene: self.scene.clone(),
+            timeline: self.timeline.clone(),
+            output: self.output.clone(),
+        }
+    }
+
+    /// `[world]` and `[packs]` for the world being loaded or shown, else the panel's choices.
+    fn world_sections(&self) -> (WorldSection, PacksSection) {
+        let request = self
+            .load
+            .as_ref()
+            .map(|l| &l.request)
+            .or(self.world.as_ref().map(|w| &w.request));
+        let mut world = WorldSection::default();
+        if let Some(r) = request {
+            world.game_folder = self.project.instance_for_jar(&r.jar);
+            world.jar = Some(r.jar.clone());
+            world.save = Some(r.world.clone());
+            world.set_selection(&SelectionSettings {
+                center: r.center,
+                radius: r.radius,
+                min_y: r.min_y,
+                max_y: r.max_y,
+            });
+            world.max_texture_size = r.max_texture_size;
+            let packs = PacksSection {
+                enabled: r.packs.iter().rev().cloned().collect(),
+            };
+            return (world, packs);
+        }
+        let settings = &self.project.settings;
+        world.game_folder = settings.instance.clone();
+        world.jar = self.project.chosen_jar();
+        world.save = settings.world.clone();
+        world.set_selection(&settings.selection);
+        world.max_texture_size = aktis_assets::clamp_texture_size_cap(settings.max_texture_size);
+        let packs = PacksSection {
+            enabled: settings
+                .instance
+                .as_ref()
+                .and_then(|i| settings.packs.get(i))
+                .map(|c| c.enabled.clone())
+                .unwrap_or_default(),
+        };
+        (world, packs)
+    }
+
+    /// Whether New/Open would lose work: a saved project that differs from its file, or an
+    /// untitled one with keys on its timeline.
+    fn has_unsaved_changes(&self) -> bool {
+        match &self.project_baseline {
+            Some(file) => self.project_snapshot() != *file,
+            None if self.project_path.is_some() => true,
+            None => timeline_has_keys(&self.timeline),
+        }
+    }
+
+    fn file_shortcuts(&mut self, ctx: &egui::Context) {
+        // Shift-Cmd-S before Cmd-S: shortcuts ignore extra Shift.
+        let (new, open, save_as, save) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&SHORTCUT_NEW),
+                i.consume_shortcut(&SHORTCUT_OPEN),
+                i.consume_shortcut(&SHORTCUT_SAVE_AS),
+                i.consume_shortcut(&SHORTCUT_SAVE),
+            )
+        });
+        if self.confirm.is_some() {
+            return;
+        }
+        if new {
+            self.request_replace(ReplaceProject::New);
+        } else if open {
+            self.request_replace(ReplaceProject::Open);
+        } else if save_as {
+            self.save_project_as();
+        } else if save {
+            self.save_project();
+        }
+    }
+
+    /// The menu bar and the project notes under it.
+    fn menu_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                let item = |ui: &mut egui::Ui, label: &str, shortcut: &egui::KeyboardShortcut| {
+                    ui.add(egui::Button::new(label).shortcut_text(ctx.format_shortcut(shortcut)))
+                        .clicked()
+                };
+                if item(ui, "New", &SHORTCUT_NEW) {
+                    self.request_replace(ReplaceProject::New);
+                }
+                if item(ui, "Open…", &SHORTCUT_OPEN) {
+                    self.request_replace(ReplaceProject::Open);
+                }
+                ui.separator();
+                if item(ui, "Save", &SHORTCUT_SAVE) {
+                    self.save_project();
+                }
+                if item(ui, "Save As…", &SHORTCUT_SAVE_AS) {
+                    self.save_project_as();
+                }
+            });
+        });
+        let mut dismiss = false;
+        if !self.project_notes.is_empty() {
+            for (error, text) in &self.project_notes {
+                let color = if *error {
+                    egui::Color32::from_rgb(255, 120, 120)
+                } else {
+                    ui.visuals().warn_fg_color
+                };
+                ui.colored_label(color, text);
+            }
+            dismiss = ui.small_button("Dismiss").clicked();
+            ui.add_space(2.0);
+        }
+        if dismiss {
+            self.project_notes.clear();
+        }
+    }
+
+    /// New/Open: asks about unsaved changes first.
+    fn request_replace(&mut self, action: ReplaceProject) {
+        if self.has_unsaved_changes() {
+            self.confirm = Some(action);
+        } else {
+            self.replace_project(action);
+        }
+    }
+
+    /// The "Save changes?" dialog for a pending New/Open.
+    fn confirm_ui(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.confirm else { return };
+        let name = project_file::display_name(self.project_path.as_deref());
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.heading(format!("Save changes to {name}?"));
+            ui.label("Your changes are lost if you don't save them.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Don't Save").clicked() {
+                    answer = Some(false);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm = None;
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            self.confirm = None;
+        }
+        if let Some(save) = answer {
+            self.confirm = None;
+            if !save || self.save_project() {
+                self.replace_project(action);
+            }
+        }
+    }
+
+    fn replace_project(&mut self, action: ReplaceProject) {
+        match action {
+            ReplaceProject::New => {
+                // Keeps the world, packs, engine and scene: a new animation of this view.
+                self.project_path = None;
+                self.project_baseline = None;
+                self.timeline = Timeline::default();
+                self.output = OutputSettings::default();
+                self.world_override = None;
+                self.project_notes.clear();
+                log::info!("new project");
+            }
+            ReplaceProject::Open => {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Open project")
+                    .add_filter("Aktis project", &["toml"])
+                    .pick_file();
+                let Some(path) = picked else { return };
+                match ProjectFile::read(&path) {
+                    Ok(file) => self.apply_project(file, path),
+                    Err(e) => {
+                        log::error!("open failed: {e:#}");
+                        self.project_notes = vec![(true, format!("{e:#}"))];
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes an opened project: scene, timeline, output and engine settings, the Project
+    /// panel's choices, and loads its world when the jar and save exist (warnings otherwise).
+    fn apply_project(&mut self, file: ProjectFile, path: PathBuf) {
+        log::info!("opening project {}", path.display());
+        let mut notes = Vec::new();
+        self.scene = file.scene.clone();
+        self.timeline = file.timeline.clone();
+        self.output = file.output.clone();
+        self.engine = file.engine.kind;
+        self.shader_pack_override = None;
+        let pt = &mut self.path_tracer.settings;
+        pt.target_spp = file.engine.spp;
+        pt.max_bounces = file.engine.bounces;
+        pt.pbr = file.engine.pbr;
+        self.denoise_settings.enabled = file.engine.denoise;
+        self.viewport.invalidate();
+
+        // Project panel: the instance by game folder, else by jar.
+        let instance = file.world.game_folder.clone().or_else(|| {
+            file.world
+                .jar
+                .as_ref()
+                .and_then(|j| self.project.instance_for_jar(j))
+        });
+        if let Some(dir) = &file.world.game_folder
+            && !self.project.has_instance(dir)
+        {
+            notes.push(format!(
+                "Minecraft instance not found in the Project panel: {} (add its folder there to choose other worlds).",
+                dir.display()
+            ));
+        }
+        self.project.set_choices(
+            instance.clone(),
+            file.world.save.clone(),
+            file.world.selection(),
+            file.world.max_texture_size,
+            file.packs.enabled.clone(),
+        );
+
+        // Shader pack: the instance's choice.
+        let key = instance.unwrap_or_default();
+        if let Some(pack) = &file.engine.shader_pack
+            && !pack.exists()
+        {
+            notes.push(format!("Shader pack not found: {}", pack.display()));
+        }
+        let choice = self.shader_pack_choices.entry(key.clone()).or_default();
+        choice.selected = file.engine.shader_pack.clone();
+        if let Some(pack) = &file.engine.shader_pack
+            && !pack.starts_with(key.join("shaderpacks"))
+            && !choice.added.contains(pack)
+        {
+            choice.added.push(pack.clone());
+        }
+        self.shader_packs_found = None;
+
+        match file.request() {
+            Ok(request) => {
+                self.world_override = None;
+                let shown = self.load.is_none()
+                    && self.world.as_ref().is_some_and(|w| w.request == request);
+                if !shown {
+                    self.start_load(request, true, Some(file.scene.camera.clone()), None);
+                }
+            }
+            Err(missing) => {
+                notes.extend(missing);
+                notes.push(
+                    "The scene, timeline and settings are open. Choose a world in the Project panel and press Load."
+                        .to_owned(),
+                );
+                self.world_override = Some((file.world.clone(), file.packs.clone()));
+            }
+        }
+        for note in &notes {
+            log::warn!("{note}");
+        }
+        self.project_notes = notes.into_iter().map(|n| (false, n)).collect();
+        self.project_path = Some(path);
+        self.project_baseline = Some(self.project_snapshot());
+    }
+
+    /// Save: writes the open project, or asks where (Save As) when untitled. Returns whether
+    /// it was written.
+    fn save_project(&mut self) -> bool {
+        match self.project_path.clone() {
+            Some(path) => self.write_project(path),
+            None => self.save_project_as(),
+        }
+    }
+
+    /// Save As: asks for a file, then writes it. Returns whether it was written.
+    fn save_project_as(&mut self) -> bool {
+        let name = match &self.project_path {
+            Some(p) => project_file::display_name(Some(p)),
+            None => {
+                let world = self.world.as_ref().map_or("aktis", |w| w.name.as_str());
+                format!("{}.{}", file_stem(world), project_file::EXTENSION)
+            }
+        };
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Save project")
+            .add_filter("Aktis project", &["toml"])
+            .set_file_name(name);
+        if let Some(dir) = self.project_path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        match dialog.save_file() {
+            Some(path) => self.write_project(project_file::with_extension(path)),
+            None => false,
+        }
+    }
+
+    fn write_project(&mut self, path: PathBuf) -> bool {
+        let file = self.project_snapshot();
+        match file.write(&path) {
+            Ok(()) => {
+                log::info!("saved project {}", path.display());
+                self.project_notes.retain(|(error, _)| !error);
+                self.project_path = Some(path);
+                self.project_baseline = Some(file);
+                true
+            }
+            Err(e) => {
+                log::error!("save failed: {e:#}");
+                self.project_notes.push((true, format!("{e:#}")));
+                false
+            }
+        }
+    }
+
+    /// "flyover.aktis.toml • — Aktis" (• = unsaved changes).
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let name = project_file::display_name(self.project_path.as_deref());
+        let dot = if self.has_unsaved_changes() {
+            " •"
+        } else {
+            ""
+        };
+        let title = format!("{name}{dot} — Aktis");
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
     fn project_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Project");
         let loading = self.load.is_some();
@@ -539,8 +964,12 @@ impl AktisApp {
             .project
             .ui(ui, loading, self.scene.camera.position, shown)
         {
-            Some(PanelAction::Load(request)) => self.start_load(request, true, None, None),
+            Some(PanelAction::Load(request)) => {
+                self.world_override = None;
+                self.start_load(request, true, None, None);
+            }
             Some(PanelAction::Apply(request)) => {
+                self.world_override = None;
                 let from_panel = self.world.as_ref().is_none_or(|w| w.from_panel);
                 let reuse = self
                     .world
@@ -1008,10 +1437,15 @@ fn fog_ui(ui: &mut egui::Ui, fog: &mut aktis_scene::Fog) {
     });
 }
 
-/// Suggested file name for a saved image: the world name made file-safe, plus the sample
-/// count for path-traced images (`None` = preview) and whether the image is denoised.
-fn default_image_name(world: &str, samples: Option<u32>, denoised: bool) -> String {
-    let safe: String = world
+/// Whether any track of `timeline` has keys.
+fn timeline_has_keys(timeline: &Timeline) -> bool {
+    timeline.tracks.iter().any(|t| !t.keys.is_empty())
+}
+
+/// `name` made file-safe (letters, digits, `-`, `_` and spaces), or "aktis" when nothing is
+/// left.
+fn file_stem(name: &str) -> String {
+    let safe: String = name
         .trim()
         .chars()
         .map(|c| {
@@ -1022,11 +1456,17 @@ fn default_image_name(world: &str, samples: Option<u32>, denoised: bool) -> Stri
             }
         })
         .collect();
-    let stem = if safe.trim().is_empty() {
+    if safe.trim().is_empty() {
         "aktis".to_owned()
     } else {
         safe.trim().to_owned()
-    };
+    }
+}
+
+/// Suggested file name for a saved image: the world name made file-safe, plus the sample
+/// count for path-traced images (`None` = preview) and whether the image is denoised.
+fn default_image_name(world: &str, samples: Option<u32>, denoised: bool) -> String {
+    let stem = file_stem(world);
     match samples {
         Some(n) if denoised => format!("{stem} {n}spp denoised.png"),
         Some(n) => format!("{stem} {n}spp.png"),
@@ -1091,6 +1531,10 @@ impl eframe::App for AktisApp {
             path_tracer: SavedPtSettings::from_settings(&self.path_tracer.settings),
             denoise: self.denoise_settings,
             shader_packs: self.shader_pack_choices.clone(),
+            timeline: self.timeline.clone(),
+            output: self.output.clone(),
+            project_path: self.project_path.clone(),
+            world_override: self.world_override.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -1098,6 +1542,10 @@ impl eframe::App for AktisApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_load();
         self.sync_shader_pack();
+        self.file_shortcuts(ui.ctx());
+        egui::Panel::top("menu").show(ui, |ui| self.menu_ui(ui));
+        self.confirm_ui(ui.ctx());
+        self.update_title(ui.ctx());
         egui::Panel::left("project").show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.project_ui(ui));
         });
@@ -1121,6 +1569,28 @@ mod tests {
         let to_target = (target - cam.position).normalize();
         assert!(cam.forward().abs_diff_eq(to_target, 1e-5));
         assert_eq!(cam.fov_y, Camera::default().fov_y);
+    }
+
+    #[test]
+    fn file_stems_and_timeline_keys() {
+        assert_eq!(file_stem(" My: World "), "My_ World");
+        assert_eq!(file_stem("///"), "___");
+        assert_eq!(file_stem("  "), "aktis");
+        let mut timeline = Timeline::default();
+        assert!(!timeline_has_keys(&timeline));
+        timeline.track_mut(aktis_scene::timeline::Property::SunAltitude);
+        assert!(
+            !timeline_has_keys(&timeline),
+            "an empty track isn't work to lose"
+        );
+        timeline
+            .track_mut(aktis_scene::timeline::Property::SunAltitude)
+            .set_key(aktis_scene::timeline::Key {
+                time: 1.0,
+                value: aktis_scene::timeline::Value::Scalar(10.0),
+                interp: aktis_scene::timeline::Interp::Smooth,
+            });
+        assert!(timeline_has_keys(&timeline));
     }
 
     #[test]

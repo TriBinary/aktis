@@ -11,7 +11,8 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 **In progress.** Design agreed with the maintainer on 2026-11-30 (five interview rounds; all
 defaults except per-property keys, which the maintainer asked for explicitly). Built so far:
 `camera.roll` in the scene and all three engines (task 1); the timeline model and its
-evaluation in `aktis_scene::timeline` (task 2). Everything else is `Planned`.
+evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (task 3;
+`[output]` is stored but not used yet). Everything else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -146,9 +147,11 @@ render needs, so the render queue and a later headless `aktis render` can use it
 | `[timeline]` | fps, duration, in/out, tracks with keys |
 | `[output]` | Resolution, format, preset, quality, output path, keep frames |
 
-The full format is in [scene.md → File format](scene.md#file-format). Open/Save/Save As
-live in a File menu. `app.ron` keeps UI state and the last opened project path. A project
-that refers to a missing instance or save opens with a warning and its timeline intact.
+The full format is in [scene.md → File format](scene.md#file-format). New/Open/Save/Save
+As live in a File menu ([app.md → Project files](app.md#project-files)). `app.ron` keeps
+the session (including the timeline) and the open project's path; the session wins on
+start. A project that refers to a missing instance or save opens with a warning and its
+timeline intact. Built (task 3).
 
 ### Timeline panel
 

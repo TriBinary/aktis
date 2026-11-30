@@ -7,6 +7,11 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Project files: a File menu with New, Open…, Save and Save As… (Cmd/Ctrl-N, -O, -S,
+  Shift-Cmd/Ctrl-S) reads and writes `*.aktis.toml` (world, packs, engine, scene,
+  timeline, output). The title shows the file and `•` for unsaved changes; New and Open
+  ask before discarding them. A project whose world is missing opens with notes and keeps
+  its timeline.
 - Keyframe timeline model (`aktis_scene::timeline`): one track per animatable scene value,
   key modes step/linear/smooth/ease, angles taking the shorter way round, a centripetal
   Catmull-Rom camera path with optional constant speed, Look at, and `[timeline]` TOML.

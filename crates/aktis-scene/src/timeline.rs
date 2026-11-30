@@ -421,6 +421,56 @@ impl Timeline {
         self.frame_at(self.in_point)..self.frame_at(self.out_point)
     }
 
+    /// The `[timeline]` section as compact TOML: one line per key, as in the documented
+    /// project-file example (`toml`'s own writer would give every key its own table). Reads
+    /// back with `toml` into an equal timeline.
+    pub fn to_toml_section(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(out, "[timeline]");
+        let _ = writeln!(out, "fps = {}", self.fps);
+        let _ = writeln!(out, "duration = {}", toml_float(self.duration));
+        let _ = writeln!(out, "in = {}", toml_float(self.in_point));
+        let _ = writeln!(out, "out = {}", toml_float(self.out_point));
+        for track in &self.tracks {
+            let _ = writeln!(out, "\n[[timeline.tracks]]");
+            let _ = writeln!(out, "property = \"{}\"", track.property.path());
+            let _ = writeln!(out, "enabled = {}", track.enabled);
+            if track.constant_speed {
+                let _ = writeln!(out, "constant_speed = true");
+            }
+            if track.keys.is_empty() {
+                let _ = writeln!(out, "keys = []");
+                continue;
+            }
+            let _ = writeln!(out, "keys = [");
+            for key in &track.keys {
+                let value = match key.value {
+                    Value::Scalar(x) => toml_float32(x),
+                    Value::Vec3(v) => format!(
+                        "[{}, {}, {}]",
+                        toml_float32(v.x),
+                        toml_float32(v.y),
+                        toml_float32(v.z)
+                    ),
+                };
+                let interp = match key.interp {
+                    Interp::Step => "step",
+                    Interp::Linear => "linear",
+                    Interp::Smooth => "smooth",
+                    Interp::Ease => "ease",
+                };
+                let _ = writeln!(
+                    out,
+                    "  {{ time = {}, value = {value}, interp = \"{interp}\" }},",
+                    toml_float(key.time)
+                );
+            }
+            let _ = writeln!(out, "]");
+        }
+        out
+    }
+
     /// The camera path, when `camera.position` is active.
     pub fn position_path(&self) -> Option<PositionPath> {
         self.track(Property::CameraPosition)
@@ -478,6 +528,27 @@ pub fn look_angles(eye: Vec3, target: Vec3) -> Option<(f32, f32)> {
     let yaw = (-d.x).atan2(d.z).to_degrees().rem_euclid(360.0);
     let pitch = (-d.y / len).clamp(-1.0, 1.0).asin().to_degrees();
     Some((yaw, pitch))
+}
+
+/// A TOML float that reads back to exactly `x` (shortest round-trip form; TOML spells the
+/// special values `inf`, `-inf` and `nan`).
+fn toml_float(x: f64) -> String {
+    if x.is_nan() {
+        "nan".to_owned()
+    } else if x.is_infinite() {
+        if x > 0.0 { "inf" } else { "-inf" }.to_owned()
+    } else {
+        format!("{x:?}")
+    }
+}
+
+/// [`toml_float`] for `f32`: the shortest form that reads back to the same `f32`.
+fn toml_float32(x: f32) -> String {
+    if x.is_finite() {
+        format!("{x:?}")
+    } else {
+        toml_float(f64::from(x))
+    }
 }
 
 /// Maps an angle difference into (−180, 180]; exactly 180 stays positive.

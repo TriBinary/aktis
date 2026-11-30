@@ -14,21 +14,24 @@ command line can load a world directly. The viewport can show the progressive pa
 (preview while moving) with its controls, denoise it (builds with the `denoise` feature), and
 "Save PNG…" saves the current image. The Shader Pack engine renders the world with an
 OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
+Project files (`*.aktis.toml`) open and save from the File menu (see "Project files").
 
 ## Design
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
   in the central panel.
-- **Layout:** left = project (instance, world, resource packs, selection); centre =
+- **Layout:** top = menu bar (File) and project notes; left = project (instance, world,
+  resource packs, selection); centre =
   viewport (overlay: frame rate, engine, samples); right = engine, path-tracer controls with
   progress, Save PNG, camera (position and yaw/pitch readout, Roll −180…180°, FOV, fly
   speed), sun. A bottom panel with the Timeline and Render queue tabs
   is `Planned` (M7, [animation.md](animation.md)).
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
   "Advanced" sections.
-- **Persistence:** window state and the app's choices through eframe `persistence`
-  (see "Saved state"); project files (`*.aktis.toml`, `scene.md` → "Project file") are
-  `Planned` (M7).
+- **Persistence:** window state and the app's choices (the whole session, including the
+  timeline) through eframe `persistence` (see "Saved state"); project files
+  (`*.aktis.toml`, `scene.md` → "Project file") through the File menu (see "Project
+  files").
 
 ### Modules
 
@@ -39,7 +42,9 @@ OptiFine/Iris pack chosen per instance, built in the background (see "Shader pac
 | `loader.rs` | `LoadTask`: opens the world, reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and meshes blocks and entities on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels |
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, Load/Cancel; `ProjectSettings` (saved) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
-| `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state |
+| `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state; File menu, project snapshots, unsaved-changes dialog |
+| `project_file.rs` | `ProjectFile`: the `*.aktis.toml` format (sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
+| `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`; stored only until M7 tasks 8–10) |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
 | `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (what a build needs of the loaded world), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
@@ -135,9 +140,57 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `shader_packs` | Per game folder (empty path without an instance): `selected` pack and `added` packs |
 | `path_tracer` | View, samples target, bounces (clamped on load: 1–1 048 576 spp, 0–32 bounces), `pbr` (default true when missing) |
 | `denoise` | `enabled`, `auto`, `show_denoised` (all default true when missing) |
+| `timeline` | The timeline being edited (`[timeline]` form) |
+| `output` | Output settings (`[output]` form) |
+| `project_path` | The open project file; missing = untitled |
+| `world_override` | The open project's `[world]` and `[packs]` when its world couldn't be loaded |
 
 On start without arguments, if `reopen` is set and the instance (with its client jar) and the
-save still exist, the world is loaded again and the saved camera restored.
+save still exist, the world is loaded again and the saved camera restored. The open project
+is not read again on start: the session (which may hold unsaved changes) wins; the file is
+only read to tell whether there are unsaved changes.
+
+### Project files
+
+A File menu at the top (M7 task 3). The project file format is in
+[scene.md → Project file](scene.md#project-file).
+
+| Item | Shortcut | Does |
+|---|---|---|
+| New | Cmd/Ctrl-N | Forgets the file and resets the timeline and output; keeps the loaded world, packs, engine and scene (a new animation of this view) |
+| Open… | Cmd/Ctrl-O | Reads a project (see below) |
+| Save | Cmd/Ctrl-S | Writes the open file; Save As when untitled |
+| Save As… | Shift-Cmd/Ctrl-S | Asks for a file (`.aktis.toml` added; `name.toml` becomes `name.aktis.toml`), then writes it |
+
+- **Title:** `flyover.aktis.toml • — Aktis`, or `Untitled — Aktis`; `•` = unsaved changes.
+  A saved project has unsaved changes when the current state written as a project differs
+  from what was last opened or saved (moving the camera counts: it is in the file). An
+  untitled project has them only when its timeline has keys.
+- **New and Open** ask "Save changes to …?" (Save / Don't Save / Cancel) when there are
+  unsaved changes; Save on an untitled project asks for a file first and Cancel there
+  cancels New/Open. Quitting doesn't ask: the session keeps the changes.
+- **What Save writes** for `[world]` and `[packs]`: the open project's world when it
+  couldn't be loaded (until a world is loaded from the panel), else the world being loaded,
+  else the world on screen, else the Project panel's choices. `game_folder` is the panel's
+  instance whose client jar matches. Engine view settings (path-tracer view, denoise auto /
+  show denoised) stay in `app.ron`. Files are written to `<file>.tmp` and renamed.
+- **Open** takes the scene, timeline, output and engine settings (`--shaderpack` no longer
+  applies), sets the Project panel to the file's instance, world, selection, texture cap and
+  packs (packs outside the instance's `resourcepacks/` are added to its list) and the
+  instance's shader pack. When the jar and the save exist it loads the world, keeping the
+  file's camera, even if the instance isn't listed in the panel; when that world is already
+  on screen with the same packs and selection, it isn't loaded again. Otherwise the world
+  on screen stays and notes under the menu name what's missing:
+
+  | Note | When |
+  |---|---|
+  | "Client jar not found: …" / "The project names no client jar." | `[world] jar` missing on disk / empty |
+  | "World not found: …" / "The project names no world." | No `level.dat` in `[world] save` / empty |
+  | "Minecraft instance not found in the Project panel: …" | `game_folder` isn't a scanned instance (the world still loads if jar and save exist) |
+  | "Shader pack not found: …" | `[engine] shader_pack` missing on disk |
+
+  Missing resource packs are reported by the load as before. Read and write errors show
+  as red notes. "Dismiss" clears the notes.
 
 ### GPU device
 

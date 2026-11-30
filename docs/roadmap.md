@@ -750,9 +750,20 @@ notifications or keep-awake.
       and sampled many times. 19 unit tests; the no-loops test fails with uniform
       Catmull-Rom. Found for task 3: the TOML writer emits keys as `[[timeline.tracks.keys]]`
       tables, which makes project files long.
-- [ ] 3. **Project file** (app): `*.aktis.toml` Open/Save/Save As, last project in
+- [x] 3. **Project file** (app): `*.aktis.toml` Open/Save/Save As, last project in
       `app.ron`, missing world/instance warnings. *Verify:* round trip of every section;
       a file with a missing save opens with its timeline; by hand.
+      *Done:* `project_file.rs` (`ProjectFile`, sections, clamping, atomic write, load
+      request), `output.rs` (`[output]`, stored only), File menu New/Open/Save/Save As with
+      shortcuts, title with `•`, "Save changes?" before New/Open. Decisions (maintainer, all
+      defaults): the session wins on start (the file is read only to compare); New keeps
+      world, packs, engine and scene; quitting doesn't ask; a project whose jar and save
+      exist loads even if its instance isn't listed, else notes name what's missing and the
+      world on screen stays; Save writes the world on screen (or the unloadable project's
+      own world); keys written one per line (`Timeline::to_toml_section`). Tests: 7 project
+      file tests, a panel test, a helper test, a compact-writer test. Smoke: the app starts
+      and restores an old session. Not checked by hand yet: the menu, dialogs and opening a
+      project with a missing save (maintainer).
 - [ ] 4. **Frame clock** (render, pt, sp): `FrameInput::clock`; per-frame path-tracer seed;
       shader-pack `frameTimeCounter`, `frameTime` and previous-frame matrices on
       consecutive frames. *Verify:* GPU tests: two frames with different `frame` give
