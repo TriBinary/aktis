@@ -17,6 +17,7 @@
 //! gbuffers programs write the side being read. Details in `docs/subsystems/shader-packs.md`
 //! → "Pipeline runner".
 
+mod custom;
 mod resources;
 pub mod shadow;
 mod targets;
@@ -30,6 +31,7 @@ pub use targets::{
 use aktis_render::mesh::quad_indices;
 use aktis_render::{GpuContext, RenderError};
 
+use self::custom::CustomTextures;
 use self::shadow::{SHADOW_COLORS, ShadowSettings, ShadowTargets, shadow_color_index};
 use crate::atlas::Atlas;
 use crate::compile::{
@@ -62,6 +64,9 @@ enum Source {
     Black,
     /// The sun or moon texture (sky programs), white for the disc and stars.
     SkyTexture,
+    /// A custom texture (`texture.<stage>.<name>`, `customTexture.<name>`, `texture.noise`):
+    /// its index in `Resources::custom`.
+    Custom(usize),
 }
 
 /// What a program draws.
@@ -89,6 +94,8 @@ enum SamplerKind {
     LinearClamp,
     /// Linear, repeating (noise).
     LinearRepeat,
+    /// Nearest, repeating (custom textures without `blur`).
+    NearestRepeat,
 }
 
 impl SamplerKind {
@@ -97,6 +104,8 @@ impl SamplerKind {
             Source::Atlas | Source::AtlasNormal | Source::AtlasSpecular => Self::Atlas,
             Source::Lightmap => Self::LinearClamp,
             Source::Noise => Self::LinearRepeat,
+            // Custom textures carry their own kind (see `build_program`).
+            Source::Custom(_) => Self::LinearClamp,
             Source::Buffer(_) | Source::ShadowColor(_) if filterable => Self::LinearClamp,
             Source::Buffer(_)
             | Source::Depth(_)
@@ -109,7 +118,7 @@ impl SamplerKind {
 
     fn binding_type(self) -> wgpu::SamplerBindingType {
         match self {
-            Self::NearestClamp => wgpu::SamplerBindingType::NonFiltering,
+            Self::NearestClamp | Self::NearestRepeat => wgpu::SamplerBindingType::NonFiltering,
             _ => wgpu::SamplerBindingType::Filtering,
         }
     }
@@ -362,9 +371,10 @@ impl ShaderPackRenderer {
             }),
             compare_filter: shadow_settings.compare_filter,
         };
+        let custom_textures = CustomTextures::load(gpu, pack);
         let mut programs: Vec<(&'static str, Program)> = Vec::new();
         for (role, p) in compiled {
-            match build_program(gpu, props, role, p, &formats, watershadow) {
+            match build_program(gpu, props, role, p, &formats, watershadow, &custom_textures) {
                 Ok(prog) => programs.push((role, prog)),
                 Err(e) => errors.push(e),
             }
@@ -394,25 +404,6 @@ impl ShaderPackRenderer {
 
         let (custom, custom_errors) = CustomUniforms::parse(&props.custom_uniforms);
         errors.extend(custom_errors.into_iter().map(|e| e.to_string()));
-        let noise = props.get("texture.noise").and_then(|path| {
-            let bytes = pack.file(path.trim_start_matches('/'))?;
-            match image::load_from_memory(bytes) {
-                Ok(img) => {
-                    let img = img.to_rgba8();
-                    let (w, h) = img.dimensions();
-                    Some((img.into_raw(), w, h))
-                }
-                Err(e) => {
-                    log::warn!("texture.noise {path}: {e}");
-                    None
-                }
-            }
-        });
-        for (key, _) in props.with_prefix("texture.") {
-            if key != "noise" {
-                log::info!("custom texture texture.{key} isn't supported yet (M6)");
-            }
-        }
         for e in &errors {
             log::warn!("shader pack: {e}");
         }
@@ -461,7 +452,7 @@ impl ShaderPackRenderer {
             custom,
             shadow_settings,
             shadow,
-            resources: Resources::new(gpu, noise),
+            resources: Resources::new(gpu, custom_textures),
             targets: None,
             world: GpuWorld::default(),
             quad: buffer(
@@ -894,6 +885,30 @@ fn parse_blend(v: &str) -> Result<Option<wgpu::BlendState>, String> {
     }))
 }
 
+/// `blend.<program>.<buffer>` lines: buffer index (shadowcolor index in the shadow pass)
+/// → blend state. Unknown buffer names are logged and skipped.
+fn buffer_blends(
+    props: &crate::properties::ShaderProperties,
+    program: &str,
+    phase: Phase,
+) -> Result<std::collections::BTreeMap<usize, Option<wgpu::BlendState>>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for (buffer, value) in props.with_prefix(&format!("blend.{program}.")) {
+        let index = if phase == Phase::Shadow {
+            shadow_color_index(buffer)
+        } else {
+            buffer_index(buffer)
+        };
+        match index {
+            Some(i) => {
+                out.insert(i, parse_blend(value)?);
+            }
+            None => log::warn!("blend.{program}.{buffer}: unknown buffer"),
+        }
+    }
+    Ok(out)
+}
+
 /// Iris's default blending for translucent geometry.
 const TRANSLUCENT_BLEND: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent {
@@ -991,6 +1006,7 @@ fn build_program(
     mut p: CompiledProgram,
     formats: &Formats,
     watershadow: bool,
+    customs: &CustomTextures,
 ) -> Result<Program, String> {
     let device = &gpu.device;
     let phase = phase_of(role);
@@ -1014,9 +1030,14 @@ fn build_program(
             return Err(err(format!("{} {} isn't supported yet", t.ty, t.name)));
         }
     }
-    let kind_of = |t: &TextureSlot| {
-        let source = source_for(&t.name, phase, watershadow);
-        SamplerKind::of(source, filterable(source))
+    // A custom texture replaces the sampler's usual source in its stage.
+    let source_of = |t: &TextureSlot| match customs.find(role, &t.name) {
+        Some(i) => Source::Custom(i),
+        None => source_for(&t.name, phase, watershadow),
+    };
+    let kind_of = |t: &TextureSlot| match source_of(t) {
+        Source::Custom(i) => customs.0[i].kind,
+        source => SamplerKind::of(source, filterable(source)),
     };
     p.share_samplers(kind_of).map_err(|e| e.to_string())?;
 
@@ -1038,7 +1059,7 @@ fn build_program(
     let mut slots = Vec::new();
     let mut samplers: Vec<(u32, SamplerKind)> = Vec::new();
     for t in &p.layout.textures {
-        let source = source_for(&t.name, phase, watershadow);
+        let source = source_of(t);
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: t.texture_binding,
             visibility: vis,
@@ -1156,12 +1177,14 @@ fn build_program(
         None if matches!(role, "stars" | "sun" | "moon") => Some(ADDITIVE_BLEND),
         None => None,
     };
+    // `blend.<program>.<buffer>` overrides the program's blend for one buffer.
+    let per_buffer = buffer_blends(props, &name, phase).map_err(err)?;
     let mut targets_state: Vec<Option<wgpu::ColorTargetState>> = vec![None; max_loc];
     for (loc, b) in &outputs {
         let (format, _, alpha) = target_format(*b);
         targets_state[*loc as usize] = Some(wgpu::ColorTargetState {
             format,
-            blend,
+            blend: per_buffer.get(b).copied().unwrap_or(blend),
             // Formats without alpha keep it at 1 (GL reads them so).
             write_mask: if alpha {
                 wgpu::ColorWrites::ALL
@@ -1491,6 +1514,7 @@ impl PassContext<'_> {
                 Source::AtlasSpecular => &r.atlas_specular.view,
                 Source::Lightmap => &r.lightmap.view,
                 Source::Noise => &r.noise.view,
+                Source::Custom(i) => &r.custom.0[i].tex.view,
                 // Inside the shadow pass the shadow map is being drawn: stand-ins.
                 Source::ShadowTex(i) => match self.shadow {
                     Some(s) if phase_of(p.role) != Phase::Shadow => &s.copies[i].1,
@@ -1526,6 +1550,7 @@ impl PassContext<'_> {
                 SamplerKind::NearestClamp => &r.nearest_clamp,
                 SamplerKind::LinearClamp => &r.linear_clamp,
                 SamplerKind::LinearRepeat => &r.linear_repeat,
+                SamplerKind::NearestRepeat => &r.nearest_repeat,
             };
             entries.push(wgpu::BindGroupEntry {
                 binding: *binding,
@@ -1795,6 +1820,34 @@ mod tests {
         assert_eq!(b.alpha.src_factor, wgpu::BlendFactor::Zero);
         assert!(parse_blend("SRC_ALPHA ONE").is_err());
         assert!(parse_blend("SRC_ALPHA ONE BOGUS ONE").is_err());
+    }
+
+    #[test]
+    fn per_buffer_blends_parse() {
+        let props = crate::properties::ShaderProperties::parse(
+            "blend.gbuffers_water=SRC_ALPHA ONE_MINUS_SRC_ALPHA ONE ONE_MINUS_SRC_ALPHA\n\
+             blend.gbuffers_water.colortex4=off\n\
+             blend.gbuffers_water.gaux2=ONE ONE ONE ONE\n\
+             blend.gbuffers_water.nonsense=off\n\
+             blend.shadow.shadowcolor1=off\n",
+            &mut crate::cpp::Defines::default(),
+        );
+        let b = buffer_blends(&props, "gbuffers_water", Phase::Gbuffers).unwrap();
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert_eq!(b[&4], None, "colortex4 off");
+        let gaux2 = b[&5].expect("gaux2 = colortex5 blends");
+        assert_eq!(gaux2.color.src_factor, wgpu::BlendFactor::One);
+        let s = buffer_blends(&props, "shadow", Phase::Shadow).unwrap();
+        assert_eq!(
+            s.get(&1),
+            Some(&None),
+            "shadowcolor index in the shadow pass"
+        );
+        assert!(
+            buffer_blends(&props, "gbuffers_terrain", Phase::Gbuffers)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

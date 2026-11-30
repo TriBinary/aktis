@@ -646,8 +646,17 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       wall is the wall's shadow (same by day with the sun where the moon was). Shadow pass
       ≈ 0.9 ms (Test) and 0.7 ms (Test2) per frame. That is BSL with and without its
       `shadow` program: 3.0 vs 2.0 and 2.7 vs 1.9 ms, 128 frames, 2048² map.
-- [ ] 6. **Custom textures and per-buffer blend** (sp): `texture.<stage>.<buffer>` PNGs,
+- [x] 6. **Custom textures and per-buffer blend** (sp): `texture.<stage>.<buffer>` PNGs,
       `blend.<program>.<buffer>`. *Verify:* handmade-pack GPU test with pixel checks.
+      *Done:* `runner::custom` loads `texture.<stage>.<name>` (gbuffers also covers sky
+      and shadow, composite also covers final), `customTexture.<name>` and `texture.noise`
+      PNGs. Filtering comes from the `.mcmeta` (`blur`, `clamp`; default nearest +
+      repeat); buffer names match by buffer (`gaux4` = `colortex7`). Raw and
+      resource-location lines are logged. `blend.<program>.<buffer>` overrides one
+      attachment. Tests: unit tests; GPU test (checker texels, linear clamped ramp, blend
+      kept vs off). Complementary's blocky clouds now render in the sky. BSL's dirt texture
+      loads, with byte-identical images. Found for task 7: a white haze in tree and island
+      shapes over Complementary's sea, present before this task too.
 - [ ] 7. **Complementary bring-up** (sp): fix until it renders; re-planned from the first
       render. *Verify:* `pack_real` PNGs by day and night, no validation errors, only DH and
       off-by-default programs skipped.

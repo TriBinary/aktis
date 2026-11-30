@@ -138,6 +138,7 @@ dependencies = [
  "log",
  "naga",
  "pollster",
+ "serde_json",
  "shaderc",
  "thiserror 2.0.21",
  "wgpu",

@@ -12,7 +12,7 @@ BSL renders a recognizable image of a real world in the app: a pack is loaded ("
 its programs compiled to naga ("Compiling"), the world turned into pack geometry
 ("Geometry"), every uniform filled ("Uniforms"), the pipeline run in Iris's order ("Pipeline
 runner", "Sky", "Shadow pass"), and the engine drives it from the app ("Engine"). Not yet
-(M6): custom textures, `shadowcomp`, clouds/weather/hand/particles/entities programs, pack
+(M6): raw and resource-location custom textures, `shadowcomp`, clouds/weather/hand/particles/entities programs, pack
 options. See "Compatibility table" and "Performance".
 
 ## Loading (M5 task 2, working)
@@ -33,7 +33,7 @@ ShaderPack::open(path, &Environment)   .zip or folder → files below shaders/ (
 | Programs (`programs`) | Stage files `<name>.vsh/.fsh/.gsh/.tcs/.tes/.csh` directly in the folder, grouped by name. Kinds: single programs (`PROGRAMS`, with fallbacks), passes `setup`, `begin`, `shadowcomp`, `prepare`, `deferred`, `composite` with index 0 = bare name and 1–99, and unknown names (ignored, e.g. Colorwheel's `clrwl_*`). Usable = enabled and vertex + fragment (or compute). `resolve(name)` walks the fallback chain; `passes(group)` lists usable passes in index order |
 | Enables | `program.<folder>/<name>.enabled`, else `program.<name>.enabled`: an expression over the options (on = 1, off = 0), e.g. `TAA && !RETRO_FILTER`; no key = enabled |
 | Options (`options`) | OptiFine/Iris line rules (table in `options.rs`): boolean `#define` (on) / `//#define` (off), value `#define NAME v // [a b c]`, `const int/float/bool` for Iris's fixed list of const names. A boolean `#define` needs an `#ifdef`/`#ifndef` reference somewhere; conflicting declarations are dropped as ambiguous. Defaults only for now |
-| Properties (`properties`) | Java properties (`=`/`:` separators, `\` continuations, `#`/`!` comments) after a C-style preprocessor (`#if/#ifdef/#ifndef/#elif/#else/#endif/#define/#undef`, C expressions with `defined`). Every entry is kept in order; typed so far: `program.*.enabled`, `uniform.*` / `variable.*` (custom uniforms, expressions stored as text), `with_prefix("texture.")` etc. |
+| Properties (`properties`) | Java properties (`=`/`:` separators, `\` continuations, `#`/`!` comments) after a C-style preprocessor (`#if/#ifdef/#ifndef/#elif/#else/#endif/#define/#undef`, C expressions with `defined`). Every entry is kept in order; typed so far: `program.*.enabled`, `uniform.*` / `variable.*` (custom uniforms, expressions stored as text), `with_prefix("texture.")` etc. Custom textures and blends are read by the runner (`runner::custom`, `buffer_blends`) |
 
 ### Programs and fallbacks
 
@@ -224,11 +224,11 @@ render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's co
 | Ping-pong | A full-screen pass reads each buffer's current side and writes the other; the buffers it wrote flip. gbuffers programs write the current side; when one samples a buffer it writes it gets the other side (wgpu forbids sampling an attachment). gbuffers programs see colortex0–3 as black (as in Iris) |
 | Depth | One `Depth32Float` buffer; `depthtex0/1/2` are `R32Float` copies made at the points above (`shaders/depth_copy.wgsl`) |
 | Pipelines | Explicit bind-group layout per program (uniforms at 0, each used texture, then one sampler per kind (below); filterability from the bound format; over the device's textures or samplers per stage the program is skipped with an error), pack vertex buffer (`PackVertex::attribute` per input; integer inputs and inputs without data are errors), colour targets per output location → draw buffer, `Cw` front faces and back-face culling for gbuffers (the patch flips y), depth `LessEqual`, no depth for full-screen passes; `final` writes the 8-bit output |
-| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off |
+| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off. `blend.<program>.<buffer>` (M6 task 6) overrides it for one output buffer (`colortexN` or a legacy name; `shadowcolorN` in shadow programs); unknown buffer names are logged |
 | Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
-| Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` or 256² repeatable noise; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise). `program_bindings()` reports textures and samplers per program |
+| Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` (a custom texture) or 256² repeatable noise; custom textures (see "Custom textures") replace a sampler's source in their stage; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise); nearest + repeat (custom textures without `blur`; non-filtering). Custom textures use the kind their `.mcmeta` gives. `program_bindings()` reports textures and samplers per program |
 | Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once |
-| Not supported yet | The sunset fan, compute passes, images, custom textures other than `texture.noise`, per-buffer blends (`blend.<program>.<buffer>`, ignored), mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, `shadowcomp` |
+| Not supported yet | The sunset fan, compute passes, images, raw and resource-location custom textures (logged), mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, `shadowcomp` |
 
 Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
 deferred (depth mask) → water blend → two composite flips of colortex0 → final, the image
@@ -237,6 +237,52 @@ an atlas-bleeding bug: corner UVs on a tile edge sampled the neighbouring tile, 
 geometry now pulls atlas UVs 1/16 px into the tile, as the game shrinks its UVs. BSL
 v10.1.8: all 12 programs of its default pipeline build in 1.85 s, and frames run without
 wgpu validation errors (`pack_census.rs` → `runner_builds_the_pack`).
+
+## Custom textures (M6 task 6, working)
+
+`runner::custom`, with Iris as the behavioural reference (re-implemented). Lines in
+`shaders.properties`:
+
+| Line | Applies to |
+|---|---|
+| `texture.gbuffers.<name>` | Gbuffers programs, the sky programs and the shadow programs (as Iris) |
+| `texture.prepare.<name>`, `texture.deferred.<name>` | Those passes |
+| `texture.composite.<name>` | Composite passes and `final` (as Iris) |
+| `texture.begin/setup/shadowcomp.<name>` | Ignored (Aktis doesn't run those passes; logged) |
+| `customTexture.<name>` | Every program, as a new sampler name |
+| `texture.noise` | `noisetex` in every program |
+
+How a line is matched and loaded:
+
+- **Matching:** a buffer name matches by buffer, so `gaux4` also replaces `colortex7`.
+  Other names match exactly. The first matching line wins. A custom texture replaces the
+  sampler's usual source, including a buffer the program could otherwise read. The buffer
+  still exists, and other stages still read and write it.
+- **Files:** the value is a path below `shaders/` (a leading `/` is allowed). The PNG is
+  decoded to RGBA8 with one mip level.
+- **Sampling:** the PNG's `<file>.mcmeta` sets `texture.blur` (linear) and `texture.clamp`
+  (clamp to edge). Without them it is nearest and repeating, as Iris.
+- **Unsupported:** raw textures (`path TEXTURE_3D RGB8 …`) and resource locations
+  (`minecraft:textures/…`) are logged and skipped, and so are missing or undecodable files.
+  The engine's built-in noise is used when `texture.noise` doesn't load.
+
+Tests:
+
+- Unit tests: parsing (stages, the dropped forms), matching (stage, buffer aliases,
+  `final` in composite, shadow in gbuffers) and `.mcmeta` → sampler.
+- `runner_gpu.rs` handmade pack: a checker PNG replaces `colortex3` in `final` and wins
+  over what `deferred` wrote there. `customTexture.lutTex` samples it too, nearest and
+  repeating at coordinates past 1. A 2-texel ramp with blur and clamp is linear between its
+  texel centres and clamped outside. `blend.composite=ZERO ONE …` keeps `colortex6`, while
+  `blend.composite.colortex7=off` lets `colortex7` take the written value.
+
+Real packs:
+
+- Complementary: `texture.deferred.colortex3` and `texture.gbuffers.gaux4` load its cloud
+  shape map, so its blocky clouds render in the sky. Its per-buffer blends
+  (`gbuffers_water.colortex4/8`, `gbuffers_textured.colortex4`) are honoured.
+- BSL: `texture.composite.colortex7` now loads `tex/dirt.png`. Its image is byte-identical
+  at defaults, because the lens dirt that reads it is off.
 
 ## Shadow pass (M6 tasks 3–4, working)
 
@@ -443,8 +489,8 @@ See "Compiling" below (ADR 0004, ADR 0014).
 
 | Pack | Version | Status | Notes |
 |---|---|---|---|
-| BSL | v10.1.8 | **Renders, with shadows** (M6 target met) | Bring-up (M6 task 5): Test and Test2 checked by eye at noon, sunset and night. Trees and terrain cast shadows, the moon casts them at night, no acne, no validation errors, no unset uniforms. Shadow pass ≈ 0.7–0.9 ms of 2.7–3.0 ms per frame (128 frames, radius 4). Shadow sampling (M6 task 4): `shadowHardwareFiltering` on, so its `shadow2D` compares get the emulated 2×2 filter under its own 9-sample blur; softer edges, 4.1–4.5 ms per frame. Shadow pass (M6 task 3): `shadow` for solid, cutout and translucent terrain (19 programs), 2048² map, shadows from trees and blocks, 4.4 ms per frame. Bindings (M6 task 1): at most 8 textures and 4 samplers in one program (`gbuffers_water`); image byte-identical to before sampler sharing. Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. Runner: all 16 default-pipeline programs build and run, no errors; renders the Test and Test2 saves recognizably by day and night (trees, beach, snow, water with sky reflections, clouds, stars, block light); see "Performance". Missing: clouds drawn as geometry, entities beyond paintings/frames/displays |
-| Complementary Reimagined | r5.10 | **Renders partly** (M6 target): recognizable terrain, trees, beach and ocean by day and night, with shadows; clouds wrong (their shape map is a custom texture, M6 task 6) | M6 task 4: `shadowHardwareFiltering` on, compares filtered 2×2 (5.1 ms per frame). M6 task 3: shadow pass (18 programs), shadows from trees and blocks, 4.9 ms per frame. M6 task 2: 30 of 33 programs compile, every enabled one but Distant Horizons (`modf` helper for `deferred1`, Iris core names declared for `gbuffers_line`, `gl_VertexIndex`); all 15 programs of its pipeline build (at most 14 textures, 4 samplers; 0.32 s pack build), Test renders without validation errors at 3.8–4.0 ms per frame. Clouds draw, but their shape comes from `colortex3`, which `texture.deferred.colortex3` replaces with `cloud-water.png`; until custom textures load the gbuffer's colortex3 is sampled and the clouds copy terrain shapes. M6 task 1: unused textures dropped and samplers shared. Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults; passes deferred1, composite, composite1, composite4–7), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; needs custom textures (`texture.deferred.colortex3`, `texture.gbuffers.gaux4` = `lib/textures/cloud-water.png`), per-buffer blends (`blend.gbuffers_water.colortex4 = off`, …), `alphaTest.*` on most programs, colour buffers up to colortex13. Compiler (census before M6 task 2): 28 of 33 programs; `deferred1` failed naga validation in `GetRoundedCloudCoord` (`modf`), `gbuffers_line` used `projectionMatrix`, `vaPosition`, `vaNormal` undeclared and `gl_VertexID`. Still open: `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`), the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Every program, `shadow` and `final` included, declares the same 24 textures with samplers (most unused; until M6 task 1 that exceeded Metal's 16 samplers per stage and every program was skipped). Uniforms: every uniform of every enabled program gets a value; `gbuffers_terrain` 89 uniforms (1824-byte block), 9 varyings |
+| BSL | v10.1.8 | **Renders, with shadows** (M6 target met) | Custom textures (M6 task 6): `texture.composite.colortex7` loads `tex/dirt.png` (linear, clamped); images byte-identical at defaults (lens dirt off). Bring-up (M6 task 5): Test and Test2 checked by eye at noon, sunset and night. Trees and terrain cast shadows, the moon casts them at night, no acne, no validation errors, no unset uniforms. Shadow pass ≈ 0.7–0.9 ms of 2.7–3.0 ms per frame (128 frames, radius 4). Shadow sampling (M6 task 4): `shadowHardwareFiltering` on, so its `shadow2D` compares get the emulated 2×2 filter under its own 9-sample blur; softer edges, 4.1–4.5 ms per frame. Shadow pass (M6 task 3): `shadow` for solid, cutout and translucent terrain (19 programs), 2048² map, shadows from trees and blocks, 4.4 ms per frame. Bindings (M6 task 1): at most 8 textures and 4 samplers in one program (`gbuffers_water`); image byte-identical to before sampler sharing. Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. Runner: all 16 default-pipeline programs build and run, no errors; renders the Test and Test2 saves recognizably by day and night (trees, beach, snow, water with sky reflections, clouds, stars, block light); see "Performance". Missing: clouds drawn as geometry, entities beyond paintings/frames/displays |
+| Complementary Reimagined | r5.10 | **Renders partly** (M6 target): recognizable terrain, trees, beach and ocean by day and night, with shadows and its blocky clouds; a white haze in tree and island shapes lies over the sea (task 7) | M6 task 6: custom textures load (`colortex3` in deferred, `gaux4` in gbuffers = `cloud-water.png`, linear and repeating from its `.mcmeta`), so the clouds take their real shape; per-buffer blends honoured; 4.7–5.3 ms per frame. The white haze over the sea was there before this task too. M6 task 4: `shadowHardwareFiltering` on, compares filtered 2×2 (5.1 ms per frame). M6 task 3: shadow pass (18 programs), shadows from trees and blocks, 4.9 ms per frame. M6 task 2: 30 of 33 programs compile, every enabled one but Distant Horizons (`modf` helper for `deferred1`, Iris core names declared for `gbuffers_line`, `gl_VertexIndex`); all 15 programs of its pipeline build (at most 14 textures, 4 samplers; 0.32 s pack build), Test renders without validation errors at 3.8–4.0 ms per frame. Clouds draw, but their shape comes from `colortex3`, which `texture.deferred.colortex3` replaces with `cloud-water.png`; until custom textures load the gbuffer's colortex3 is sampled and the clouds copy terrain shapes. M6 task 1: unused textures dropped and samplers shared. Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults; passes deferred1, composite, composite1, composite4–7), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; needs custom textures (`texture.deferred.colortex3`, `texture.gbuffers.gaux4` = `lib/textures/cloud-water.png`), per-buffer blends (`blend.gbuffers_water.colortex4 = off`, …), `alphaTest.*` on most programs, colour buffers up to colortex13. Compiler (census before M6 task 2): 28 of 33 programs; `deferred1` failed naga validation in `GetRoundedCloudCoord` (`modf`), `gbuffers_line` used `projectionMatrix`, `vaPosition`, `vaNormal` undeclared and `gl_VertexID`. Still open: `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`), the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Every program, `shadow` and `final` included, declares the same 24 textures with samplers (most unused; until M6 task 1 that exceeded Metal's 16 samplers per stage and every program was skipped). Uniforms: every uniform of every enabled program gets a value; `gbuffers_terrain` 89 uniforms (1824-byte block), 9 varyings |
 
 ## Spike results (M5 task 1, 2026-11-28)
 

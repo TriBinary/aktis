@@ -462,3 +462,146 @@ fn modf_and_frexp_helpers_compute_glsl_results() {
         assert!((f32::from(*got) - want).abs() <= 1.0, "{p:?} vs {expect:?}");
     }
 }
+
+/// M6 task 6: custom textures (`texture.<stage>.<name>`, `customTexture.<name>`, with their
+/// `.mcmeta` filtering) and per-buffer blends (`blend.<program>.<buffer>`).
+#[test]
+fn custom_textures_and_per_buffer_blends() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let png = |w: u32, h: u32, texels: &[[u8; 4]]| {
+        let img = image::RgbaImage::from_fn(w, h, |x, y| image::Rgba(texels[(y * w + x) as usize]));
+        let mut bytes = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        bytes
+    };
+    // 2×2 checker, PNG row 0 first: red, green / blue, white.
+    const CHECKER: [[u8; 4]; 4] = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 255, 255],
+    ];
+    let checker = png(2, 2, &CHECKER);
+    let ramp = png(2, 1, &[[0, 0, 0, 255], [255, 255, 255, 255]]);
+    let properties = "\
+texture.composite.colortex3=tex/checker.png
+texture.composite.gaux1=/tex/ramp.png
+customTexture.lutTex=tex/checker.png
+blend.composite=ZERO ONE ZERO ONE
+blend.composite.colortex7=off
+";
+    // deferred writes grey into colortex3: the custom texture must win over it in final.
+    let deferred = "#version 120\nvarying vec2 texcoord;\n\
+        void main() {\n    /* DRAWBUFFERS:3 */\n    gl_FragData[0] = vec4(0.2);\n}\n";
+    // composite writes 0.25 to colortex6 (blend ZERO ONE keeps what's there: 0) and
+    // colortex7 (blend off: 0.25).
+    let composite = "#version 120\nvarying vec2 texcoord;\n\
+        void main() {\n    /* DRAWBUFFERS:67 */\n    gl_FragData[0] = vec4(0.25);\n    gl_FragData[1] = vec4(0.25);\n}\n";
+    // Top half: the checker through colortex3 (left) and lutTex (right), at coordinates
+    // shifted by 1 (repeat). Bottom half: R = the ramp across [-0.5, 1.5] (linear, clamped),
+    // G = colortex6, B = colortex7.
+    let final_fsh = "#version 120\nuniform sampler2D colortex3;\nuniform sampler2D gaux1;\n\
+        uniform sampler2D lutTex;\nuniform sampler2D colortex6;\nuniform sampler2D colortex7;\n\
+        varying vec2 texcoord;\n\
+        void main() {\n\
+            vec2 t = texcoord;\n\
+            if (t.y > 0.5) {\n\
+                vec2 u = vec2(fract(t.x * 2.0), (t.y - 0.5) * 2.0) + vec2(1.0);\n\
+                gl_FragColor = t.x < 0.5 ? texture2D(colortex3, u) : texture2D(lutTex, u);\n\
+            } else {\n\
+                gl_FragColor = vec4(texture2D(gaux1, vec2(t.x * 2.0 - 0.5, 0.5)).r,\n\
+                    texture2D(colortex6, t).r, texture2D(colortex7, t).r, 1.0);\n\
+            }\n\
+        }\n";
+    let mut files: BTreeMap<String, Vec<u8>> = [
+        ("shaders.properties", properties),
+        ("deferred.vsh", FULL_VSH),
+        ("deferred.fsh", deferred),
+        ("composite.vsh", FULL_VSH),
+        ("composite.fsh", composite),
+        ("final.vsh", FULL_VSH),
+        ("final.fsh", final_fsh),
+        (
+            "tex/ramp.png.mcmeta",
+            r#"{"texture": {"blur": true, "clamp": true}}"#,
+        ),
+    ]
+    .iter()
+    .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
+    .collect();
+    files.insert("tex/checker.png".into(), checker);
+    files.insert("tex/ramp.png".into(), ramp);
+    let pack = ShaderPack::from_files("custom".into(), files, &Environment::default());
+    let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
+    let scene = Scene::default();
+    renderer
+        .render(
+            &gpu,
+            &FrameInputs {
+                scene: &scene,
+                resolution: (W, H),
+                frame_counter: 0,
+                frame_time_counter: 0.0,
+                render_distance: 64.0,
+                eye_light: Light::FALLBACK,
+                eye_in_water: false,
+                atlas_size: renderer.atlas_size(),
+                shadow_distance: renderer.shadow_distance(),
+                shadow_interval: renderer.shadow_interval(),
+            },
+        )
+        .unwrap();
+    let pixels = aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap();
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let path = std::path::Path::new(&dir).join("custom_textures.png");
+        aktis_render::export::write_png(&path, W, H, &pixels).unwrap();
+    }
+    // The pixel showing texture coordinate t (GL layout: t.y = 0 at the bottom row).
+    let at = |tx: f32, ty: f32| -> [u8; 4] {
+        let x = ((tx * W as f32) as u32).min(W - 1);
+        let y = (((1.0 - ty) * H as f32) as u32).min(H - 1);
+        let i = ((y * W + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+    };
+
+    // Top half: u = (fract(2x), 2(y − 0.5)), checker texel (floor(2u.x), floor(2u.y)),
+    // row 0 = the PNG's first row. Both samplers, nearest (no .mcmeta), repeating.
+    for (tx, ty) in [(0.1, 0.6), (0.4, 0.6), (0.1, 0.9), (0.4, 0.9)] {
+        for left in [true, false] {
+            let x = if left { tx } else { tx + 0.5 };
+            let u = ((x * 2.0f32).fract(), (ty - 0.5) * 2.0);
+            let texel = CHECKER[(u.1 * 2.0) as usize * 2 + (u.0 * 2.0) as usize];
+            assert_eq!(at(x, ty), texel, "checker at ({x}, {ty}), left {left}");
+        }
+    }
+    // Bottom half, R: the ramp is linear and clamped (blur + clamp in its .mcmeta).
+    // At pixel x the coordinate is u = 2 × (x + 0.5) / W − 0.5; texel centres are at 0.25
+    // and 0.75, so the ramp is clamp((u − 0.25) / 0.5).
+    let r = |tx: f32| at(tx, 0.25)[0];
+    assert_eq!(r(0.05), 0, "clamped to black");
+    assert_eq!(r(0.95), 255, "clamped to white");
+    for x in (W / 4 + 2)..(3 * W / 4 - 2) {
+        let u = 2.0 * (x as f32 + 0.5) / W as f32 - 0.5;
+        let want = ((u - 0.25) / 0.5).clamp(0.0, 1.0) * 255.0;
+        let got = r((x as f32 + 0.5) / W as f32);
+        assert!(
+            (f32::from(got) - want).abs() <= 3.0,
+            "ramp at x {x}: {got} vs {want}"
+        );
+    }
+    // G: colortex6 kept the cleared 0 (ZERO ONE); B: colortex7 took 0.25 (blend off).
+    let p = at(0.5, 0.25);
+    assert_eq!(p[1], 0, "program blend on colortex6 {p:?}");
+    assert!(
+        (i32::from(p[2]) - 64).abs() <= 1,
+        "per-buffer blend off on colortex7 {p:?}"
+    );
+}

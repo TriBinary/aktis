@@ -16,6 +16,11 @@ uses [Semantic Versioning](https://semver.org/).
   does, so shadow edges are soft. Set per pack through a pipeline constant (ADR 0017).
   `shadowtexNearest` turns it off. `shadowcolor` is sampled linear unless
   `shadowcolorNNearest` is set.
+- Shader-pack custom textures: `texture.<stage>.<sampler>`, `customTexture.<name>` and
+  `texture.noise` PNGs, sampled with the filtering their `.mcmeta` gives. Complementary's
+  clouds take their real shape. Raw and resource-location textures are logged as
+  unsupported.
+- Shader-pack per-buffer blends: `blend.<program>.<buffer>`.
 - Cargo workspace with crates `aktis-assets`, `aktis-world`, `aktis-scene`, `aktis-render`,
   `aktis-pt`, `aktis-sp` and `aktis-app`.
 - `RenderEngine` trait with stub Path Tracer and Shader Pack engines.

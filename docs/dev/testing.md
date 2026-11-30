@@ -144,6 +144,22 @@ values on both sides of 0.5. `AKTIS_TEST_PNG_DIR` saves `shadow_compare.png` and
 `shadow_compare_filtered.png`. The census resolves the filter override (on) before it
 writes MSL and HLSL.
 
+Custom textures and per-buffer blends (M6 task 6): unit tests in `runner::custom`
+(parsing `texture.<stage>.<name>`, `customTexture.<name>` and `texture.noise`; raw,
+resource-location, `begin` and unknown-stage lines dropped; matching by stage and buffer
+alias; `.mcmeta` → sampler kind) and `runner::tests::per_buffer_blends_parse`.
+`runner_gpu.rs` → `custom_textures_and_per_buffer_blends` uses a handmade full-screen pack
+with PNGs written by the test:
+
+- a 2×2 checker replaces `colortex3` in `final` (over `deferred`'s grey), and
+  `customTexture.lutTex` samples it too; both nearest and repeating, checked texel by texel;
+- a 2-texel ramp with `blur` + `clamp` is checked pixel by pixel against the linear,
+  clamped value;
+- `blend.composite=ZERO ONE ZERO ONE` keeps `colortex6` at 0, and
+  `blend.composite.colortex7=off` gives 0.25.
+
+`AKTIS_TEST_PNG_DIR` saves `custom_textures.png`.
+
 Sky: unit tests of `sky` (star brightness against the game's curve, disc/star/sun/moon
 layout, fitting a close far plane) and `aktis-sp/tests/sky_gpu.rs`: a handmade sky pack,
 day and night; checks the disc colour under renderStage SKY, the clear below the horizon,

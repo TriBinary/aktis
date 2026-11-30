@@ -24,10 +24,10 @@ used.
 |---|---|---|---|---|
 | `glam` | 0.34 | assets, world, scene, render, pt, sp, app | Used | Vector/matrix math (`serde`, `bytemuck` features). |
 | `serde` | 1 | assets, world, scene, app | Used | Serialization derive. |
-| `serde_json` | 1 | assets (app: tests only) | Used | Blockstate/model JSON; app tests parse saved settings. |
+| `serde_json` | 1 | assets, sp (app: tests only) | Used | Blockstate/model JSON; sp: custom textures' `.mcmeta` filtering; app tests parse saved settings. |
 | `toml` | 1 | scene | Used | Scene/project files. |
 | `zip` | 9 | assets, sp | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`). |
-| `image` | 0.25 | assets, render, sp (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export; sp: a pack's `texture.noise`, and its tests write handmade textures. |
+| `image` | 0.25 | assets, render, sp (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export; sp: a pack's custom textures (`texture.noise`, `texture.<stage>.<name>`, `customTexture.<name>`), and its tests write handmade textures. |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
 | `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |

@@ -3,6 +3,7 @@
 
 use aktis_render::GpuContext;
 
+use super::custom::CustomTextures;
 use crate::atlas::AtlasTextures;
 
 /// A 2D texture with its view.
@@ -114,8 +115,10 @@ pub struct Resources {
     pub atlas_size: (u32, u32),
     /// The lightmap.
     pub lightmap: Tex,
-    /// `noisetex`.
+    /// The built-in `noisetex` (a pack's `texture.noise` is a custom texture).
     pub noise: Tex,
+    /// The pack's custom textures.
+    pub(super) custom: CustomTextures,
     /// Shadow-map stand-in: depth 1 everywhere (nothing shadowed).
     pub shadow_depth: Tex,
     /// Shadow-colour stand-in: white.
@@ -134,21 +137,22 @@ pub struct Resources {
     pub linear_clamp: wgpu::Sampler,
     /// Nearest, clamped (depth, unfilterable formats).
     pub nearest_clamp: wgpu::Sampler,
-    /// Linear, repeating (`noisetex`).
+    /// Linear, repeating (`noisetex`, blurred custom textures).
     pub linear_repeat: wgpu::Sampler,
+    /// Nearest, repeating (custom textures without `blur`).
+    pub nearest_repeat: wgpu::Sampler,
     /// The atlas: nearest texels, linear between mips, repeating (as the game).
     pub atlas_sampler: wgpu::Sampler,
 }
 
 impl Resources {
-    /// Creates the stand-ins; `noise` = the pack's `texture.noise` image (RGBA8, w, h).
-    pub fn new(gpu: &GpuContext, noise: Option<(Vec<u8>, u32, u32)>) -> Self {
+    /// Creates the stand-ins and takes the pack's custom textures.
+    pub(super) fn new(gpu: &GpuContext, custom: CustomTextures) -> Self {
         use wgpu::TextureFormat as F;
         let rgba = F::Rgba8Unorm;
         let one = |label: &str, format: F, texel: [u8; 4]| {
             texture_from_texels(gpu, label, format, (1, 1), &texel)
         };
-        let (noise_texels, nw, nh) = noise.unwrap_or_else(|| (noise_texels(256), 256, 256));
         let sampler = |label: &str,
                        filter: wgpu::FilterMode,
                        mip: wgpu::MipmapFilterMode,
@@ -170,7 +174,8 @@ impl Resources {
             atlas_specular: one("default specular", rgba, aktis_assets::DEFAULT_SPECULAR),
             atlas_size: (1, 1),
             lightmap: texture_from_texels(gpu, "lightmap", rgba, (16, 16), &lightmap_texels()),
-            noise: texture_from_texels(gpu, "noisetex", rgba, (nw, nh), &noise_texels),
+            noise: texture_from_texels(gpu, "noisetex", rgba, (256, 256), &noise_texels(256)),
+            custom,
             shadow_depth: one("shadowtex stand-in", F::R32Float, 1.0f32.to_le_bytes()),
             shadow_color: one("shadowcolor stand-in", rgba, [255; 4]),
             white: one("white", rgba, [255; 4]),
@@ -193,6 +198,12 @@ impl Resources {
             linear_repeat: sampler(
                 "linear repeat",
                 wgpu::FilterMode::Linear,
+                wgpu::MipmapFilterMode::Nearest,
+                wgpu::AddressMode::Repeat,
+            ),
+            nearest_repeat: sampler(
+                "nearest repeat",
+                wgpu::FilterMode::Nearest,
                 wgpu::MipmapFilterMode::Nearest,
                 wgpu::AddressMode::Repeat,
             ),
