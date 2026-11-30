@@ -230,6 +230,24 @@ seconds, frame steps).
 | ◀ ▶ | Playhead to the previous/next key (more than half a frame away); disabled when there is none |
 | Value fields | Drag or type; yaw and pitch are greyed out while Look at has keys |
 
+Key editing (M7 task 5b):
+
+| Action | Does |
+|---|---|
+| Click a key | Selects it (a ring shows the selection); Shift-click adds or removes it |
+| Click empty key space | Clears the selection (not with Shift) |
+| Drag from empty key space | Box selection across rows (Shift adds) |
+| Drag a key | Moves the selected keys; the grabbed key snaps to frames (Alt: free), nothing goes before 0, keys landed on are replaced |
+| Group-row mark | Stands for every child key at that time: click selects them all, drag moves them |
+| Right-click a key | Mode (Step, Linear, Smooth, Ease in and out) for the selected keys; Constant speed for position keys (the mode is greyed out while it's on) |
+| Delete / Backspace | Removes the selected keys (the stopwatch stays on) |
+| Escape | Clears the selection |
+| Cmd/Ctrl-C | Copies the selected keys to the system clipboard as text (`# aktis keys 1` + TOML) |
+| Cmd/Ctrl-V | Pastes clipboard keys with the earliest at the playhead's frame, onto the same properties (stopwatches turned on); the pasted keys become the selection |
+
+Shortcuts work while the Timeline tab is open and no text field has the keyboard. A drag
+rebuilds the timeline from where it started every frame, so keys never drift.
+
 **Fly camera.** Flying changes the shown camera. Camera values the timeline animates
 (position when its stopwatch is on; yaw and pitch when theirs is on or Look at has keys)
 go to a temporary override; the rest go to the base, so without camera tracks flying works

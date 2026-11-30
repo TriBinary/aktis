@@ -14,7 +14,8 @@ defaults except per-property keys, which the maintainer asked for explicitly). B
 evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (task 3;
 `[output]` is stored but not used yet); the frame clock in all three engines (task 4);
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
-(task 5a). Everything else is `Planned`.
+(task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b).
+Everything else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -186,8 +187,16 @@ Loop come with task 6, Orbit… with 7, Add to queue with 9).
 | Delete | Remove selected keys |
 | Cmd/Ctrl-C, Cmd/Ctrl-V | Copy keys; paste with the earliest at the playhead, onto the same properties |
 | Right-click | Interpolation mode; Constant speed (position) |
+| Escape | Clear the selection (added in task 5b) |
 | Click the ruler / drag the playhead | Move the playhead; the scene shows the evaluated values |
 | K | Play/Pause (Space is taken by the fly camera) |
+
+Editing is built (task 5b), with these details: a drag snaps the grabbed key to a frame
+(Alt: free) and stops when the earliest key reaches 0; moved or pasted keys replace keys
+they land on; group-row marks select and drag every child key at that time; Copy puts the
+keys on the system clipboard as text (`# aktis keys 1` + TOML), so they also paste into
+another project, and other clipboard text is never pasted as keys; deleting keys leaves
+the stopwatch on. With Constant speed on, the position keys' mode menu is greyed out.
 
 **Auto-key:** with a property's stopwatch on, changing its value (Camera/Sun/Fog panels or
 the value field) sets or updates its key at the playhead. With the stopwatch off, a change

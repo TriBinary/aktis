@@ -260,6 +260,175 @@ pub fn toggle_key_here(timeline: &mut Timeline, property: Property, shown: &Scen
     }
 }
 
+// ---- Key editing (task 5b) ----
+
+/// A key, identified by its property and time (indices change when keys move).
+pub type KeyRef = (Property, f64);
+
+/// Whether `key` names an existing key.
+pub fn key_exists(timeline: &Timeline, key: KeyRef) -> bool {
+    timeline
+        .track(key.0)
+        .is_some_and(|t| t.keys.iter().any(|k| k.time == key.1))
+}
+
+/// The key `key` names.
+fn find_key(timeline: &Timeline, key: KeyRef) -> Option<Key> {
+    timeline
+        .track(key.0)?
+        .keys
+        .iter()
+        .find(|k| k.time == key.1)
+        .copied()
+}
+
+/// Puts `key` on `property`, replacing a key within half a frame of it, and turns the
+/// stopwatch on.
+fn put_key(timeline: &mut Timeline, property: Property, key: Key) {
+    let half = 0.5 / f64::from(timeline.fps.max(1));
+    let track = timeline.track_mut(property);
+    track.enabled = true;
+    track.keys.retain(|k| (k.time - key.time).abs() >= half);
+    track.set_key(key);
+}
+
+/// How far a drag moves keys: the grabbed key (at `grab_time`) lands on the frame nearest
+/// `grab_time + raw` (exactly there with `free`), and no key goes before 0 (`earliest` is
+/// the earliest dragged key).
+pub fn drag_delta(timeline: &Timeline, grab_time: f64, raw: f64, earliest: f64, free: bool) -> f64 {
+    let target = grab_time + raw;
+    let target = if free { target } else { snap(timeline, target) };
+    (target - grab_time).max(-earliest)
+}
+
+/// `before` with the `selected` keys moved by `delta` seconds; moved keys replace keys they
+/// land on. Returns the timeline and the moved keys' new references.
+pub fn move_keys(before: &Timeline, selected: &[KeyRef], delta: f64) -> (Timeline, Vec<KeyRef>) {
+    let mut timeline = before.clone();
+    let moving: Vec<(Property, Key)> = selected
+        .iter()
+        .filter_map(|&r| find_key(before, r).map(|k| (r.0, k)))
+        .collect();
+    for (p, key) in &moving {
+        timeline.track_mut(*p).keys.retain(|k| k.time != key.time);
+    }
+    let mut moved = Vec::with_capacity(moving.len());
+    for (p, key) in moving {
+        let time = key.time + delta;
+        put_key(&mut timeline, p, Key { time, ..key });
+        moved.push((p, time));
+    }
+    (timeline, moved)
+}
+
+/// Removes the `selected` keys (tracks stay, with their stopwatches on).
+pub fn delete_keys(timeline: &mut Timeline, selected: &[KeyRef]) {
+    for &(p, time) in selected {
+        if let Some(track) = timeline.tracks.iter_mut().find(|t| t.property == p) {
+            track.keys.retain(|k| k.time != time);
+        }
+    }
+}
+
+/// Sets the mode of the `selected` keys.
+pub fn set_interp(timeline: &mut Timeline, selected: &[KeyRef], interp: Interp) {
+    for &(p, time) in selected {
+        if let Some(track) = timeline.tracks.iter_mut().find(|t| t.property == p) {
+            for k in track.keys.iter_mut().filter(|k| k.time == time) {
+                k.interp = interp;
+            }
+        }
+    }
+}
+
+/// Copied keys, with times relative to the earliest one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopiedKeys {
+    /// The keys: property, offset in seconds, value, mode.
+    pub keys: Vec<CopiedKey>,
+}
+
+/// One copied key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CopiedKey {
+    /// The property it was copied from (and is pasted onto).
+    pub property: Property,
+    /// Seconds after the earliest copied key.
+    pub offset: f64,
+    /// Its value.
+    pub value: Value,
+    /// Its mode.
+    pub interp: Interp,
+}
+
+/// First line of copied keys on the clipboard, so other text is never pasted as keys.
+const CLIPBOARD_HEADER: &str = "# aktis keys 1";
+
+impl CopiedKeys {
+    /// The `selected` keys, offsets from the earliest; `None` when none exist.
+    pub fn copy(timeline: &Timeline, selected: &[KeyRef]) -> Option<Self> {
+        let keys: Vec<(Property, Key)> = selected
+            .iter()
+            .filter_map(|&r| find_key(timeline, r).map(|k| (r.0, k)))
+            .collect();
+        let earliest = keys
+            .iter()
+            .map(|(_, k)| k.time)
+            .fold(f64::INFINITY, f64::min);
+        (!keys.is_empty()).then(|| Self {
+            keys: keys
+                .into_iter()
+                .map(|(property, k)| CopiedKey {
+                    property,
+                    offset: k.time - earliest,
+                    value: k.value,
+                    interp: k.interp,
+                })
+                .collect(),
+        })
+    }
+
+    /// Clipboard text (TOML under [`CLIPBOARD_HEADER`]).
+    pub fn to_text(&self) -> String {
+        format!(
+            "{CLIPBOARD_HEADER}\n{}",
+            toml::to_string(self).unwrap_or_default()
+        )
+    }
+
+    /// Keys from clipboard text; `None` for any other text.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let body = text.strip_prefix(CLIPBOARD_HEADER)?;
+        toml::from_str(body)
+            .ok()
+            .filter(|c: &Self| !c.keys.is_empty())
+    }
+
+    /// Pastes with the earliest key at the playhead's frame, onto the same properties
+    /// (stopwatches turned on, keys there replaced). Returns the pasted keys.
+    pub fn paste(&self, timeline: &mut Timeline, playhead: f64) -> Vec<KeyRef> {
+        let start = snap(timeline, playhead);
+        let mut pasted = Vec::new();
+        for c in &self.keys {
+            if c.value.kind() != c.property.kind() {
+                continue;
+            }
+            let time = start + c.offset;
+            put_key(
+                timeline,
+                c.property,
+                Key {
+                    time,
+                    value: c.value,
+                    interp: c.interp,
+                },
+            );
+            pasted.push((c.property, time));
+        }
+        pasted
+    }
+}
+
 /// Group and name shown for a property.
 pub fn label(property: Property) -> (&'static str, &'static str) {
     match property {

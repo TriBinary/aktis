@@ -8,7 +8,7 @@ use aktis_scene::timeline::{FPS_CHOICES, Interp, Property, Timeline, Value};
 use egui::{Align, Color32, Layout, Pos2, Rect, Sense, Stroke, UiBuilder, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::animate;
+use crate::animate::{self, CopiedKeys, KeyRef};
 
 /// Height of a dope-sheet row.
 const ROW_H: f32 = 22.0;
@@ -48,6 +48,38 @@ pub struct PanelState {
     /// Stopwatch off waiting for "Delete keys?".
     #[serde(skip)]
     pending_off: Option<Property>,
+    /// Selected keys.
+    #[serde(skip)]
+    selected: Vec<KeyRef>,
+    /// Keys being dragged.
+    #[serde(skip)]
+    drag: Option<KeyDrag>,
+    /// Where a box selection started.
+    #[serde(skip)]
+    box_start: Option<Pos2>,
+}
+
+/// A key drag in progress: every frame rebuilds the timeline from `before`, so the keys
+/// follow the pointer without drifting.
+#[derive(Debug, Clone, PartialEq)]
+struct KeyDrag {
+    before: Timeline,
+    keys: Vec<KeyRef>,
+    /// Time of the key under the pointer when the drag started.
+    grab_time: f64,
+    /// Pointer x when the drag started.
+    start_x: f32,
+}
+
+/// One key mark on a row: a key, or (on a group row) every child key at that time.
+struct Mark {
+    time: f64,
+    interp: Interp,
+    color: Color32,
+    radius: f32,
+    keys: Vec<KeyRef>,
+    /// A `camera.position` key with constant speed on (its mode is ignored).
+    constant_speed: bool,
 }
 
 impl Default for PanelState {
@@ -58,6 +90,9 @@ impl Default for PanelState {
             collapsed: vec!["Sun".into(), "Sky".into(), "Fog".into()],
             view: None,
             pending_off: None,
+            selected: Vec::new(),
+            drag: None,
+            box_start: None,
         }
     }
 }
@@ -124,6 +159,7 @@ pub fn ui(
         }
         Tab::Timeline => {
             let before = *playhead;
+            key_shortcuts(ui.ctx(), state, timeline, *playhead);
             header(ui, timeline, playhead);
             ui.separator();
             dope_sheet(ui, state, timeline, base, playhead, shown);
@@ -230,6 +266,30 @@ fn dope_sheet(
     }
     paint_ruler(ui, ruler, &axis, timeline, *playhead);
 
+    // Selection follows edits elsewhere (◆, stopwatch off); a drag rebuilds from its start.
+    let (primary_down, alt, shift, pointer) = ui.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.modifiers.alt,
+            i.modifiers.shift,
+            i.pointer.interact_pos(),
+        )
+    });
+    if let Some(drag) = &state.drag {
+        if let (true, Some(p)) = (primary_down, pointer) {
+            let raw = f64::from((p.x - drag.start_x) / axis.width) * axis.length;
+            let earliest = drag.keys.iter().map(|k| k.1).fold(f64::INFINITY, f64::min);
+            let delta = animate::drag_delta(&drag.before, drag.grab_time, raw, earliest, alt);
+            let (moved, refs) = animate::move_keys(&drag.before, &drag.keys, delta);
+            *timeline = moved;
+            state.selected = refs;
+        } else {
+            state.drag = None;
+        }
+    }
+    state.selected.retain(|k| animate::key_exists(timeline, *k));
+    let mut hits: Vec<(Pos2, Vec<KeyRef>)> = Vec::new();
+
     let mut edited = shown.clone();
     let look_at = animate::look_at_active(timeline);
     let mut key_area_hovered = ruler_response.hovered();
@@ -261,15 +321,18 @@ fn dope_sheet(
                     },
                 );
                 key_area_hovered |= ui.rect_contains_pointer(right);
-                let times: Vec<f64> = props
-                    .iter()
-                    .filter_map(|p| timeline.track(*p))
-                    .flat_map(|t| t.keys.iter().map(|k| k.time))
-                    .collect();
                 paint_row_background(ui, right, &axis, timeline, *playhead, true);
-                for t in times {
-                    paint_key(ui, &axis, right, t, Interp::Linear, Color32::GRAY, 4.0);
-                }
+                let marks = group_marks(timeline, &props);
+                key_row(
+                    ui,
+                    state,
+                    timeline,
+                    &axis,
+                    right,
+                    ui.scope_id().with(group),
+                    marks,
+                    &mut hits,
+                );
                 if collapsed {
                     continue;
                 }
@@ -296,18 +359,20 @@ fn dope_sheet(
                         },
                     );
                     paint_row_background(ui, right, &axis, timeline, *playhead, false);
-                    if let Some(track) = timeline.track(p) {
-                        let color = if track.enabled {
-                            KEY_COLOR
-                        } else {
-                            Color32::DARK_GRAY
-                        };
-                        for k in &track.keys {
-                            paint_key(ui, &axis, right, k.time, k.interp, color, 5.5);
-                        }
-                    }
+                    let marks = property_marks(timeline, p);
+                    key_row(
+                        ui,
+                        state,
+                        timeline,
+                        &axis,
+                        right,
+                        ui.scope_id().with(p.path()),
+                        marks,
+                        &mut hits,
+                    );
                 }
             }
+            box_select(ui, state, &hits, primary_down, shift, pointer);
         });
 
     // Value-field edits: keys where the stopwatch is on, else the base (Look at keys itself
@@ -525,6 +590,257 @@ fn confirm_off(
     });
     if close || modal.should_close() {
         state.pending_off = None;
+    }
+}
+
+/// Marks for one property's keys.
+fn property_marks(timeline: &Timeline, p: Property) -> Vec<Mark> {
+    let Some(track) = timeline.track(p) else {
+        return Vec::new();
+    };
+    let color = if track.enabled {
+        KEY_COLOR
+    } else {
+        Color32::DARK_GRAY
+    };
+    track
+        .keys
+        .iter()
+        .map(|k| Mark {
+            time: k.time,
+            interp: k.interp,
+            color,
+            radius: 5.5,
+            keys: vec![(p, k.time)],
+            constant_speed: p == Property::CameraPosition && track.constant_speed,
+        })
+        .collect()
+}
+
+/// A group row's marks: one per time any child has a key, standing for all of them.
+fn group_marks(timeline: &Timeline, props: &[Property]) -> Vec<Mark> {
+    let mut keys: Vec<KeyRef> = props
+        .iter()
+        .filter_map(|p| timeline.track(*p))
+        .flat_map(|t| t.keys.iter().map(move |k| (t.property, k.time)))
+        .collect();
+    keys.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut marks: Vec<Mark> = Vec::new();
+    for key in keys {
+        match marks.last_mut() {
+            Some(m) if m.time == key.1 => m.keys.push(key),
+            _ => marks.push(Mark {
+                time: key.1,
+                interp: Interp::Linear,
+                color: Color32::GRAY,
+                radius: 4.0,
+                keys: vec![key],
+                constant_speed: false,
+            }),
+        }
+    }
+    marks
+}
+
+/// A row's key area: clicking empty space clears the selection (dragging starts a box),
+/// keys select on click (Shift toggles), drag (snapped to frames, Alt: free) and have a
+/// right-click menu for the mode (and Constant speed on position keys).
+#[allow(clippy::too_many_arguments)]
+fn key_row(
+    ui: &mut egui::Ui,
+    state: &mut PanelState,
+    timeline: &mut Timeline,
+    axis: &TimeAxis,
+    row: Rect,
+    id: egui::Id,
+    marks: Vec<Mark>,
+    hits: &mut Vec<(Pos2, Vec<KeyRef>)>,
+) {
+    let shift = ui.input(|i| i.modifiers.shift);
+    let background = ui.interact(row, id.with("bg"), Sense::click_and_drag());
+    if background.clicked() && !shift {
+        state.selected.clear();
+    }
+    if background.drag_started() {
+        state.box_start = background.interact_pointer_pos();
+    }
+    for mark in marks {
+        let x = axis.x(mark.time);
+        if x < row.left() - mark.radius || x > row.right() + mark.radius {
+            continue;
+        }
+        let centre = pos2(x, row.center().y);
+        hits.push((centre, mark.keys.clone()));
+        let selected = mark.keys.iter().all(|k| state.selected.contains(k));
+        paint_key(
+            ui,
+            axis,
+            row,
+            mark.time,
+            mark.interp,
+            mark.color,
+            mark.radius,
+        );
+        if selected {
+            ui.painter_at(row.expand2(vec2(mark.radius + 2.0, 0.0)))
+                .circle_stroke(
+                    centre,
+                    mark.radius + 2.5,
+                    Stroke::new(1.5, ui.visuals().strong_text_color()),
+                );
+        }
+        let hit = Rect::from_center_size(centre, Vec2::splat(mark.radius * 2.0 + 4.0));
+        let response = ui.interact(hit, id.with(mark.time.to_bits()), Sense::click_and_drag());
+        let select_only = |state: &mut PanelState| {
+            state.selected = mark.keys.clone();
+        };
+        if response.clicked() {
+            if shift {
+                if selected {
+                    state.selected.retain(|k| !mark.keys.contains(k));
+                } else {
+                    state.selected.extend(mark.keys.iter().copied());
+                }
+            } else {
+                select_only(state);
+            }
+        }
+        if response.drag_started() {
+            if !selected {
+                if shift {
+                    state.selected.extend(mark.keys.iter().copied());
+                } else {
+                    select_only(state);
+                }
+            }
+            if let Some(p) = response.interact_pointer_pos() {
+                state.drag = Some(KeyDrag {
+                    before: timeline.clone(),
+                    keys: state.selected.clone(),
+                    grab_time: mark.time,
+                    start_x: p.x,
+                });
+            }
+        }
+        if response.secondary_clicked() && !selected {
+            select_only(state);
+        }
+        response.context_menu(|ui| {
+            key_menu(ui, state, timeline, &mark);
+        });
+    }
+}
+
+/// The right-click menu of a key: its mode for every selected key, and Constant speed for
+/// the position track.
+fn key_menu(ui: &mut egui::Ui, state: &mut PanelState, timeline: &mut Timeline, mark: &Mark) {
+    ui.add_enabled_ui(!mark.constant_speed, |ui| {
+        for (interp, name) in [
+            (Interp::Step, "Step"),
+            (Interp::Linear, "Linear"),
+            (Interp::Smooth, "Smooth"),
+            (Interp::Ease, "Ease in and out"),
+        ] {
+            let current = mark.keys.len() == 1 && mark.interp == interp;
+            if ui.radio(current, name).clicked() {
+                animate::set_interp(timeline, &state.selected, interp);
+                ui.close();
+            }
+        }
+    })
+    .response
+    .on_disabled_hover_text("Constant speed: the camera moves evenly along the whole path.");
+    if mark.keys.iter().any(|k| k.0 == Property::CameraPosition) {
+        ui.separator();
+        let track = timeline.track_mut(Property::CameraPosition);
+        if ui
+            .checkbox(&mut track.constant_speed, "Constant speed")
+            .on_hover_text("Spread the time between the first and last key evenly over the path.")
+            .changed()
+        {
+            ui.close();
+        }
+    }
+}
+
+/// A box drag over empty key space selects the keys inside (Shift adds to the selection).
+fn box_select(
+    ui: &egui::Ui,
+    state: &mut PanelState,
+    hits: &[(Pos2, Vec<KeyRef>)],
+    primary_down: bool,
+    shift: bool,
+    pointer: Option<Pos2>,
+) {
+    let Some(start) = state.box_start else { return };
+    let Some(end) = pointer else {
+        state.box_start = None;
+        return;
+    };
+    let rect = Rect::from_two_pos(start, end);
+    if primary_down {
+        let painter = ui.painter();
+        let accent = ui.visuals().selection.bg_fill;
+        painter.rect_filled(rect, 0.0, accent.gamma_multiply(0.25));
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, accent),
+            egui::StrokeKind::Inside,
+        );
+        return;
+    }
+    if !shift {
+        state.selected.clear();
+    }
+    for (centre, keys) in hits {
+        if rect.contains(*centre) {
+            for k in keys {
+                if !state.selected.contains(k) {
+                    state.selected.push(*k);
+                }
+            }
+        }
+    }
+    state.box_start = None;
+}
+
+/// Delete/Backspace removes the selected keys, Escape clears the selection, Cmd/Ctrl-C puts
+/// them on the clipboard and Cmd/Ctrl-V pastes keys from it at the playhead. Not while a
+/// text field has the keyboard.
+fn key_shortcuts(
+    ctx: &egui::Context,
+    state: &mut PanelState,
+    timeline: &mut Timeline,
+    playhead: f64,
+) {
+    if ctx.egui_wants_keyboard_input() || state.drag.is_some() {
+        return;
+    }
+    let (delete, escape, copy, paste) = ctx.input(|i| {
+        let paste = i.events.iter().find_map(|e| match e {
+            egui::Event::Paste(text) => Some(text.clone()),
+            _ => None,
+        });
+        (
+            i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+            i.key_pressed(egui::Key::Escape),
+            i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            paste,
+        )
+    });
+    if delete && !state.selected.is_empty() {
+        animate::delete_keys(timeline, &state.selected);
+        state.selected.clear();
+    }
+    if escape {
+        state.selected.clear();
+    }
+    if copy && let Some(keys) = CopiedKeys::copy(timeline, &state.selected) {
+        ctx.copy_text(keys.to_text());
+    }
+    if let Some(keys) = paste.as_deref().and_then(CopiedKeys::from_text) {
+        state.selected = keys.paste(timeline, playhead);
     }
 }
 

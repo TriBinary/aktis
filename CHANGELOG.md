@@ -7,6 +7,9 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Timeline key editing: click, Shift-click and box selection; drag keys (snapped to
+  frames, Alt for free); Delete; Cmd/Ctrl-C and -V to copy and paste keys at the playhead
+  (also between projects); right-click to change a key's mode or turn on Constant speed.
 - Timeline panel: a bottom panel with Timeline and Render queue tabs. The dope sheet lists
   Camera, Sun, Sky and Fog values with a stopwatch, value fields and ◀ ◆ ▶ each, a time
   ruler with the playhead, and key diamonds shaped by mode. With a stopwatch on, changes

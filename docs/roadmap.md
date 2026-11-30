@@ -796,9 +796,17 @@ notifications or keep-awake.
       render (font glyphs for the arrows didn't, so icons are painted). Not checked by hand
       yet: clicking stopwatches and ◆, the ruler, zoom, the dialog and Key camera
       (maintainer).
-- [ ] 5b. **Timeline panel: key editing** (app): click/Shift/box selection, drag with frame
+- [x] 5b. **Timeline panel: key editing** (app): click/Shift/box selection, drag with frame
       snap (Alt: free), delete, copy-paste at the playhead, right-click mode and Constant
       speed menu. *Verify:* unit tests for snapping and paste offsets; by hand.
+      *Done:* `animate.rs` key editing (`KeyRef` = property + time, `drag_delta`,
+      `move_keys`, `delete_keys`, `set_interp`, `CopiedKeys` with clipboard text) and the
+      panel's selection ring, key and group-mark drags, box selection, right-click menu and
+      shortcuts (Delete/Backspace, Escape, Cmd/Ctrl-C/V). Choices made while building
+      (reported): Copy uses the system clipboard as text, because Cmd/Ctrl-V only reaches
+      the app with clipboard text (so keys also paste across projects); Escape clears the
+      selection. Tests: 4 new `animate` tests. Not checked by hand yet (needs keys on
+      screen): selection, drags, box, menu, copy-paste (maintainer).
 - [ ] 5c. **Undo/redo** (app): snapshots of (base scene, timeline), up to 100, one step per
       committed edit, Cmd/Ctrl-Z and Shift-Cmd/Ctrl-Z. *Verify:* unit tests for undo steps
       (drag = one step, limit, redo cleared by a new edit); by hand.

@@ -245,3 +245,119 @@ fn time_format_and_snapping() {
     assert_eq!(snap(&tl, 1.01), 1.0);
     assert_eq!(snap(&tl, 1.02), 31.0 / 30.0);
 }
+
+// ---- Key editing ----
+
+fn three_keys() -> Timeline {
+    let mut tl = Timeline::default();
+    for (t, v) in [(1.0, 10.0), (2.0, 20.0), (3.0, 30.0)] {
+        set_key(&mut tl, Property::SunAltitude, t, Value::Scalar(v));
+    }
+    set_key(&mut tl, Property::CameraRoll, 2.0, Value::Scalar(5.0));
+    tl
+}
+
+#[test]
+fn drags_snap_to_frames_unless_free_and_stop_at_zero() {
+    let tl = Timeline::default(); // 30 fps
+    // Grabbed key at 1.0 s dragged 0.51 s: lands on frame 45 (1.5 s), not 1.51 s.
+    assert!((drag_delta(&tl, 1.0, 0.51, 1.0, false) - 0.5).abs() < 1e-9);
+    // A grabbed key that is off a frame snaps onto one.
+    let d = drag_delta(&tl, 1.01, 0.0, 1.01, false);
+    assert!((1.01 + d - 1.0).abs() < 1e-9, "{d}");
+    // Alt: exactly where the pointer is.
+    assert_eq!(drag_delta(&tl, 1.0, 0.51, 1.0, true), 0.51);
+    // Never before 0: the earliest key stops there.
+    assert_eq!(drag_delta(&tl, 2.0, -5.0, 0.5, false), -0.5);
+}
+
+#[test]
+fn moving_keys_keeps_their_values_and_replaces_what_they_land_on() {
+    let tl = three_keys();
+    let sel = [(Property::SunAltitude, 1.0), (Property::CameraRoll, 2.0)];
+    let (moved, refs) = move_keys(&tl, &sel, 1.0);
+    assert_eq!(
+        refs,
+        [(Property::SunAltitude, 2.0), (Property::CameraRoll, 3.0)]
+    );
+    // Altitude: the key from 1.0 replaced the one at 2.0.
+    assert_eq!(
+        keyed(&moved, Property::SunAltitude),
+        [(2.0, Value::Scalar(10.0)), (3.0, Value::Scalar(30.0))]
+    );
+    assert_eq!(
+        keyed(&moved, Property::CameraRoll),
+        [(3.0, Value::Scalar(5.0))]
+    );
+    // The original is untouched (drags rebuild from it every frame).
+    assert_eq!(keyed(&tl, Property::SunAltitude).len(), 3);
+    // Moving by 0 changes nothing.
+    assert_eq!(move_keys(&tl, &sel, 0.0).0, tl);
+}
+
+#[test]
+fn delete_and_mode_change() {
+    let mut tl = three_keys();
+    set_interp(&mut tl, &[(Property::SunAltitude, 2.0)], Interp::Step);
+    assert_eq!(
+        tl.track(Property::SunAltitude).unwrap().keys[1].interp,
+        Interp::Step
+    );
+    delete_keys(
+        &mut tl,
+        &[(Property::SunAltitude, 2.0), (Property::CameraRoll, 2.0)],
+    );
+    assert_eq!(keyed(&tl, Property::SunAltitude).len(), 2);
+    let roll = tl.track(Property::CameraRoll).unwrap();
+    assert!(
+        roll.keys.is_empty() && roll.enabled,
+        "track and stopwatch stay"
+    );
+    assert!(key_exists(&tl, (Property::SunAltitude, 3.0)));
+    assert!(!key_exists(&tl, (Property::SunAltitude, 2.0)));
+}
+
+#[test]
+fn paste_puts_the_earliest_key_at_the_playhead() {
+    let mut tl = three_keys();
+    tl.track_mut(Property::SunAltitude).keys[2].interp = Interp::Ease;
+    let copied = CopiedKeys::copy(
+        &tl,
+        &[
+            (Property::SunAltitude, 3.0),
+            (Property::SunAltitude, 2.0),
+            (Property::CameraRoll, 2.0),
+        ],
+    )
+    .unwrap();
+    // Through the clipboard text, as Cmd-C / Cmd-V do.
+    let text = copied.to_text();
+    let copied = CopiedKeys::from_text(&text).unwrap();
+    // Playhead between frames: pasted from the nearest frame (5.0 s).
+    let pasted = copied.paste(&mut tl, 5.01);
+    assert_eq!(pasted.len(), 3);
+    assert!(pasted.contains(&(Property::SunAltitude, 5.0)));
+    assert!(
+        pasted.contains(&(Property::SunAltitude, 6.0)),
+        "offset kept"
+    );
+    assert!(
+        pasted.contains(&(Property::CameraRoll, 5.0)),
+        "same property"
+    );
+    let alt = tl.track(Property::SunAltitude).unwrap();
+    assert_eq!(alt.keys.len(), 5);
+    assert_eq!(
+        (alt.keys[4].time, alt.keys[4].value),
+        (6.0, Value::Scalar(30.0))
+    );
+    assert_eq!(alt.keys[4].interp, Interp::Ease, "mode kept");
+    // Pasting onto a property without a track turns its stopwatch on.
+    let mut empty = Timeline::default();
+    copied.paste(&mut empty, 0.0);
+    assert!(empty.track(Property::CameraRoll).unwrap().enabled);
+    // Other text isn't keys; nothing selected copies nothing.
+    assert!(CopiedKeys::from_text("hello").is_none());
+    assert!(CopiedKeys::from_text("# aktis keys 1\nkeys = []\n").is_none());
+    assert!(CopiedKeys::copy(&tl, &[(Property::FogDensity, 1.0)]).is_none());
+}
