@@ -5,6 +5,7 @@ mod app;
 mod cli;
 mod denoising;
 mod fly;
+mod history;
 mod loader;
 mod output;
 mod packs;

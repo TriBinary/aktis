@@ -15,7 +15,8 @@ command line can load a world directly. The viewport can show the progressive pa
 "Save PNG…" saves the current image. The Shader Pack engine renders the world with an
 OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
 Project files (`*.aktis.toml`) open and save from the File menu (see "Project files"). A
-bottom panel holds the timeline's dope sheet (see "Timeline panel").
+bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Undo/Redo
+step through scene and timeline edits (see "Undo and redo").
 
 ## Design
 
@@ -46,6 +47,7 @@ bottom panel holds the timeline's dope sheet (see "Timeline panel").
 | `project_file.rs` | `ProjectFile`: the `*.aktis.toml` format (sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
 | `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`; stored only until M7 tasks 8–10) |
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
+| `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
 | `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (what a build needs of the loaded world), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
@@ -259,6 +261,31 @@ the override. Opening a project puts the playhead at its in point; New at 0.
 Icons (arrows, stopwatch, ◀ ◆ ▶) are painted, not font glyphs, because the default fonts
 lack some of them.
 
+### Undo and redo
+
+An Edit menu next to File (M7 task 5c):
+
+| Item | Shortcut | Does |
+|---|---|---|
+| Undo | Cmd/Ctrl-Z | Goes back one step; greyed out when there is none |
+| Redo | Shift-Cmd/Ctrl-Z | Goes forward one step; greyed out when there is none |
+
+- **What a step holds:** the base scene and the whole timeline (keys, stopwatches, modes,
+  fps, duration, in/out). Not the playhead (clamped to the duration after a step), the
+  selection (keys that are gone drop out of it), engine, output or world settings.
+- **When a step is made** (`history.rs`): once per frame the app compares the scene and
+  timeline with the last recorded state. A difference becomes one step when it is
+  *settled*: no mouse button held and no text field being typed in. So a key drag, a
+  slider pull or a frame scrub is one step, and every edit site is covered without its own
+  record call. Undo while an edit isn't recorded yet undoes that edit.
+- **Not steps:** fly-camera movement (taken into the recorded state as it happens; Key
+  camera is a step). A world load that moves the camera is a step.
+- **Limits:** 100 steps; the oldest is dropped. A new edit clears Redo. New and Open clear
+  the history; Save doesn't. It isn't saved between runs.
+- **Shortcuts** are left to a text field that has the keyboard (its own text undo), and do
+  nothing while a mouse button is held or the "Save changes?" dialog is open. Undo and Redo
+  drop the fly camera's override, like moving the playhead.
+
 ### GPU device
 
 eframe creates the wgpu device. `main.rs` replaces `WgpuSetupCreateNew::device_descriptor` so
@@ -399,6 +426,10 @@ Keys are ignored while a text field has keyboard focus. The app redraws continuo
 while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 
 ## Open questions
+
+- A world load that moves the camera (Load, Open with another world) is an undo step, so
+  Undo can put the camera back in the old world's coordinates. (Default: keep it; revisit
+  if it surprises in use.)
 
 - Changing the selection doesn't reload by itself; press Load. (Default: explicit loads, since
   a big radius takes seconds.)

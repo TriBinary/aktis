@@ -18,6 +18,7 @@ use crate::animate::{self, CameraOverride};
 use crate::cli::{Args, LARGE_RADIUS};
 use crate::denoising::{self, DenoiseSettings, Denoising};
 use crate::fly::{FlyCamera, MoveKeys};
+use crate::history::History;
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
 use crate::output::OutputSettings;
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
@@ -42,6 +43,14 @@ const SHORTCUT_SAVE: egui::KeyboardShortcut =
 const SHORTCUT_SAVE_AS: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
     egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
     egui::Key::S,
+);
+
+/// Edit menu shortcuts.
+const SHORTCUT_UNDO: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
+const SHORTCUT_REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
+    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+    egui::Key::Z,
 );
 
 /// A File menu action that replaces the project, so it asks about unsaved changes first.
@@ -251,6 +260,8 @@ pub struct AktisApp {
     camera_override: CameraOverride,
     /// Bottom panel state.
     timeline_panel: PanelState,
+    /// Undo/redo of the base scene and the timeline (not saved).
+    history: History,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -279,6 +290,7 @@ impl AktisApp {
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
         let preview = PreviewRenderer::new(&gpu);
+        let history = History::new(&saved.scene, &saved.timeline);
         let mut path_tracer = PathTracer::new(&gpu);
         path_tracer.settings = saved.path_tracer.to_settings();
         let mut app = Self {
@@ -320,6 +332,7 @@ impl AktisApp {
             playhead: saved.playhead,
             camera_override: CameraOverride::default(),
             timeline_panel: saved.timeline_panel,
+            history,
         };
         app.playhead = animate::snap(
             &app.timeline,
@@ -632,6 +645,8 @@ impl AktisApp {
             &evaluated,
             &camera,
         );
+        // Flying isn't an edit: it never becomes an undo step.
+        self.history.absorb_camera(&self.scene.camera);
     }
 
     /// The bottom panel: tab bar, and the Timeline or Render queue tab when open.
@@ -757,6 +772,46 @@ impl AktisApp {
         }
     }
 
+    /// Cmd/Ctrl-Z and Shift-Cmd/Ctrl-Z. A text field being typed in keeps them for its own
+    /// undo; nothing happens while a mouse button is held (an edit in progress).
+    fn edit_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() {
+            return;
+        }
+        // Shift-Cmd-Z before Cmd-Z: shortcuts ignore extra Shift.
+        let (redo, undo, busy) = ctx.input_mut(|i| {
+            (
+                i.consume_shortcut(&SHORTCUT_REDO),
+                i.consume_shortcut(&SHORTCUT_UNDO),
+                i.pointer.any_down(),
+            )
+        });
+        if busy {
+            return;
+        }
+        if redo {
+            self.undo_redo(true);
+        } else if undo {
+            self.undo_redo(false);
+        }
+    }
+
+    /// Undo (`redo = false`) or Redo; the camera goes back on the timeline.
+    fn undo_redo(&mut self, redo: bool) {
+        let changed = if redo {
+            self.history.redo(&mut self.scene, &mut self.timeline)
+        } else {
+            self.history.undo(&mut self.scene, &mut self.timeline)
+        };
+        if changed {
+            self.camera_override = CameraOverride::default();
+            self.playhead = animate::snap(
+                &self.timeline,
+                self.playhead.clamp(0.0, self.timeline.duration),
+            );
+        }
+    }
+
     /// The menu bar and the project notes under it.
     fn menu_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -778,6 +833,26 @@ impl AktisApp {
                 }
                 if item(ui, "Save As…", &SHORTCUT_SAVE_AS) {
                     self.save_project_as();
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                let item = |ui: &mut egui::Ui,
+                            enabled: bool,
+                            label: &str,
+                            shortcut: &egui::KeyboardShortcut| {
+                    ui.add_enabled(
+                        enabled,
+                        egui::Button::new(label).shortcut_text(ctx.format_shortcut(shortcut)),
+                    )
+                    .clicked()
+                };
+                let can_undo = self.history.can_undo(&self.scene, &self.timeline);
+                let can_redo = self.history.can_redo(&self.scene, &self.timeline);
+                if item(ui, can_undo, "Undo", &SHORTCUT_UNDO) {
+                    self.undo_redo(false);
+                }
+                if item(ui, can_redo, "Redo", &SHORTCUT_REDO) {
+                    self.undo_redo(true);
                 }
             });
         });
@@ -853,6 +928,7 @@ impl AktisApp {
                 self.project_notes.clear();
                 self.camera_override = CameraOverride::default();
                 self.playhead = 0.0;
+                self.history.reset(&self.scene, &self.timeline);
                 log::info!("new project");
             }
             ReplaceProject::Open => {
@@ -881,6 +957,7 @@ impl AktisApp {
         self.timeline = file.timeline.clone();
         self.camera_override = CameraOverride::default();
         self.playhead = animate::snap(&self.timeline, self.timeline.in_point);
+        self.history.reset(&self.scene, &self.timeline);
         self.output = file.output.clone();
         self.engine = file.engine.kind;
         self.shader_pack_override = None;
@@ -1671,6 +1748,7 @@ impl eframe::App for AktisApp {
         self.poll_load();
         self.sync_shader_pack();
         self.file_shortcuts(ui.ctx());
+        self.edit_shortcuts(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| self.menu_ui(ui));
         if self.timeline_panel.open {
             egui::Panel::bottom("timeline")
@@ -1694,6 +1772,11 @@ impl eframe::App for AktisApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.viewport_ui(ui));
+        // An edit becomes one undo step once it's finished: no mouse button held, no text
+        // field being typed in.
+        let ctx = ui.ctx();
+        let settled = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
+        self.history.observe(&self.scene, &self.timeline, settled);
     }
 }
 

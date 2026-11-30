@@ -7,6 +7,9 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Undo and redo: an Edit menu with Undo (Cmd/Ctrl-Z) and Redo (Shift-Cmd/Ctrl-Z) for scene
+  and timeline edits, up to 100 steps. A drag or slider pull is one step; flying the camera
+  isn't recorded. New and Open clear the history.
 - Timeline key editing: click, Shift-click and box selection; drag keys (snapped to
   frames, Alt for free); Delete; Cmd/Ctrl-C and -V to copy and paste keys at the playhead
   (also between projects); right-click to change a key's mode or turn on Constant speed.

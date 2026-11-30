@@ -212,9 +212,14 @@ blocks ahead of the camera. Turning it off asks "Delete N keys of Group › Name
 the value at the playhead as the base. ◆ is disabled while the stopwatch is off; a key
 within half a frame of the playhead counts as "here".
 
-**Undo/redo** (Cmd/Ctrl-Z, Shift-Cmd/Ctrl-Z): snapshots of (base scene, timeline), up to 100.
-One step per committed edit (end of a drag, a key press, Orbit…). Covers timeline and scene
-edits only. Fly-camera movement isn't recorded until it's keyed.
+**Undo/redo** (Cmd/Ctrl-Z, Shift-Cmd/Ctrl-Z, Edit menu): snapshots of (base scene, timeline),
+up to 100. One step per committed edit (end of a drag, a key press, Orbit…). Covers timeline
+and scene edits only. Fly-camera movement isn't recorded until it's keyed. Built (task 5c),
+with these details (maintainer, all defaults): an edit is committed once nothing is being
+dragged or typed (the app compares the state each frame, so no edit site needs its own
+record call); the playhead and selection aren't part of a step; text fields keep Cmd-Z for
+their own undo; New and Open clear the history and it isn't saved. Details:
+[app.md → Undo and redo](app.md#undo-and-redo).
 
 ### Playback
 

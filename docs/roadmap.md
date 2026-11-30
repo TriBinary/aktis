@@ -807,9 +807,17 @@ notifications or keep-awake.
       the app with clipboard text (so keys also paste across projects); Escape clears the
       selection. Tests: 4 new `animate` tests. Not checked by hand yet (needs keys on
       screen): selection, drags, box, menu, copy-paste (maintainer).
-- [ ] 5c. **Undo/redo** (app): snapshots of (base scene, timeline), up to 100, one step per
+- [x] 5c. **Undo/redo** (app): snapshots of (base scene, timeline), up to 100, one step per
       committed edit, Cmd/Ctrl-Z and Shift-Cmd/Ctrl-Z. *Verify:* unit tests for undo steps
       (drag = one step, limit, redo cleared by a new edit); by hand.
+      *Done:* `history.rs` (`History`: undo/redo stacks and the recorded state) and an Edit
+      menu. Answers (maintainer, all defaults): the app compares scene and timeline each
+      frame and records a step once no mouse button is held and no text field is typed in;
+      a step is base scene + timeline (not the playhead or selection); fly movement is
+      never a step; engine, output and world settings aren't covered; text fields keep
+      Cmd-Z; New/Open clear the history, not saved. Found while building (reported): a
+      world load that moves the camera is a step (open question in app.md). Tests: 7
+      `history` tests. Not checked by hand yet (maintainer).
 - [ ] 6. **Playback and overlays** (app, render): play/pause/loop/in-out, K, scheduler treats
       playback as movement, path overlay in the preview, frame guide. *Verify:* scheduler
       unit tests; preview GPU test draws the path line; by hand.
