@@ -21,11 +21,13 @@ OptiFine/Iris pack chosen per instance, built in the background (see "Shader pac
   in the central panel.
 - **Layout:** left = project (instance, world, resource packs, selection); centre =
   viewport (overlay: frame rate, engine, samples); right = engine, path-tracer controls with
-  progress, Save PNG, camera, sun. A render queue (bottom panel) is `Planned`.
+  progress, Save PNG, camera, sun. A bottom panel with the Timeline and Render queue tabs
+  is `Planned` (M7, [animation.md](animation.md)).
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
   "Advanced" sections.
 - **Persistence:** window state and the app's choices through eframe `persistence`
-  (see "Saved state"); project files as TOML are Planned.
+  (see "Saved state"); project files (`*.aktis.toml`, `scene.md` → "Project file") are
+  `Planned` (M7).
 
 ### Modules
 

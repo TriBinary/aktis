@@ -102,3 +102,12 @@
 | **`chunkOffset`** | The offset from the mesh origin to the camera; added to pack vertices so `gl_Vertex` is camera-relative, as in Iris. |
 | **Colour buffer (`colortexN`)** | One of a pack's 16 render targets, with a main and an alt texture that passes read from and write to in turn ("ping-pong"; `aktis_sp::runner`). |
 | **Draw buffers** | Which colour buffers a program's outputs go to (`DRAWBUFFERS:045`, `RENDERTARGETS: 0,4,5`). |
+| **Timeline** | A project's animation: fps, duration, in/out range and its tracks (`aktis_scene::timeline`, Planned, M7). |
+| **Track** | The keys of one animatable property (`camera.position`, `sun.altitude`…), with its stopwatch (on/off). |
+| **Keyframe (key)** | A property's value at a time (seconds) plus the interpolation mode for the segment to the next key: step, linear, smooth or ease. |
+| **Stopwatch** | A track's on switch in the timeline; while on, editing that property at the playhead sets a key (auto-key). |
+| **Playhead** | The current time on the timeline; the viewport shows the scene evaluated there. |
+| **Spatial path** | The curve the camera position follows through its keys (centripetal Catmull-Rom); "constant speed" re-times it by arc length. |
+| **Frame clock** | Time, frame duration and frame index passed to engines with each frame (`aktis_render::FrameClock`, Planned, M7). |
+| **Render job** | A snapshot of everything one render needs (world, packs, engine settings, scene, timeline, output), waiting in the **render queue**; an animation or a still. |
+| **Output resolution** | The fixed pixel size jobs render at offscreen, independent of the viewport. |

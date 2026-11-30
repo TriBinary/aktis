@@ -1,0 +1,280 @@
+# Animation (M7)
+
+## Purpose
+
+Turn a still into a shot: keyframe scene values on a timeline, play them back in the
+viewport, and render every frame with either engine to a PNG sequence or a video. Jobs
+(animations and stills) wait in a render queue and run one after another.
+
+## Status
+
+**Planned.** Design agreed with the maintainer on 2026-11-30 (five interview rounds; all
+defaults except per-property keys, which the maintainer asked for explicitly). No code yet.
+Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
+the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
+
+## Design
+
+### Where the code goes
+
+No new crate. Everything stays inside the existing dependency direction.
+
+| Crate | Gets |
+|---|---|
+| `aktis-scene` | `camera.roll`; the `timeline` module: `Timeline`, `Track`, `Key`, `Interp`, evaluation `Timeline::scene_at(&Scene, t) -> Scene`, TOML (de)serialization. Pure data, no GPU, unit tested |
+| `aktis-render` | `FrameInput::clock` (`FrameClock`, see "Engines"); roll in the shared camera matrices; the preview draws the camera path overlay; readback at any resolution (already exists in `export`) |
+| `aktis-pt` | Per-frame random seed from `FrameClock::frame` |
+| `aktis-sp` | `frameTimeCounter`, `frameTime` and previous-frame matrices from `FrameClock` |
+| `aktis-app` | Project file, timeline panel, playback, undo/redo, Orbit helper, render queue, ffmpeg encoding |
+
+Engines never see the timeline. They get a finished `Scene` plus a `FrameClock` for each
+frame, as `overview.md` foresaw.
+
+### What can be animated
+
+Every numeric field of `Scene`, each as its own track. The camera's position is one 3D
+track; everything else is a scalar track.
+
+| Group | Tracks |
+|---|---|
+| Camera | `position` (vec3, spatial path), `yaw`, `pitch`, `roll` (new), `fov_y`, `exposure`, `look_at` (vec3, optional, see "Camera paths") |
+| Sun | `azimuth`, `altitude`, `intensity`, `angular_diameter` |
+| Sky | `intensity`, `turbidity` |
+| Fog | `density`, `height_falloff`, `base_height`, `color` (vec3, linear RGB), `anisotropy` |
+
+Not keyframed, but driven by the timeline clock:
+
+- **Shader-pack time:** `frameTimeCounter` = timeline time in seconds, `frameTime` = 1/fps.
+  `worldTime` still comes from the sun's position, as ADR 0016 says.
+
+Not animated in M7: engine settings (spp, bounces, denoise, shader pack and its options),
+the world, the selection, resource packs, and animated block textures (`.mcmeta`), which
+keep their first frame (`assets.md`).
+
+### Data model
+
+- **Timeline:** `fps` (24, 25, 30 or 60; default 30), `duration` (seconds, default 10),
+  `in`/`out` (render range, default 0…duration) and a list of tracks.
+- **Track:** a property path (`camera.position`, `sun.altitude`…), `enabled` (the
+  stopwatch), optional `constant_speed` (position only) and keys sorted by time. A property
+  with no enabled track keeps the base scene's value.
+- **Key:** `time` (seconds), `value` (f32 or vec3) and `interp`, which controls the segment
+  from this key to the next one.
+- **Times are seconds,** so changing the fps never moves a key. The UI snaps edits to whole
+  frames.
+
+Interpolation modes (`Interp`):
+
+| Mode | Segment to the next key |
+|---|---|
+| `step` | Holds this key's value until the next key |
+| `linear` | Straight line |
+| `smooth` (default) | Cubic Hermite with automatic tangents (Catmull-Rom slopes, clamped so the curve never overshoots its neighbours: monotone where the keys are) |
+| `ease` | Cubic ease in and out (zero slope at both keys) |
+
+No editable Bézier handles in M7. Before the first key a track holds the first value; after
+the last key it holds the last.
+
+**Angles** (`yaw`, `roll`, `sun.azimuth`) take the shorter way round: before interpolating,
+each key is unwrapped against the previous one (350° → 10° goes through 360°/0°).
+`pitch` and `sun.altitude` are not wrapped (they are clamped ranges).
+
+### Camera paths
+
+- **Position** is one vec3 track with a **spatial path**: a centripetal Catmull-Rom curve
+  (α = 0.5) through the position keys, so it doesn't loop or cusp when keys are uneven.
+  Key timing gives the speed. `step` and `linear` keys make straight or held segments.
+  `smooth` and `ease` follow the curve: `ease` changes the timing along the curve, not its
+  shape.
+- **Constant speed** (track option): the time between the first and last key is spread
+  over the path by arc length (a table of ~64 samples per segment), so the camera doesn't
+  slow down at keys. Times of interior keys are then only where the curve passes; the UI
+  greys out their interpolation menu.
+- **Look at:** an optional vec3 track. When it has keys and is enabled, evaluation computes
+  yaw and pitch from `position` towards the target and ignores the yaw/pitch tracks. Roll
+  still applies. A target closer than 0.01 blocks keeps the previous direction.
+- **Roll:** new scene field `camera.roll` (degrees, default 0, positive tilts clockwise as
+  seen through the camera). Both engines' view matrices and the shader-pack matrices
+  include it. Old files load with 0.
+- **Path overlay:** the preview draws the evaluated position path as a line strip (one
+  vertex per frame, depth-tested, drawn last), a dot at each position key, and the playhead's
+  key in a highlight colour. Shown only in the preview and only while the Timeline tab is
+  open; never in renders or exports.
+- **Orbit helper** (Timeline tab, "Orbit…"): centre (default: the selection's centre at the
+  camera's height), radius, height, start angle, turns (±, sign = direction), start time and
+  duration. It writes position keys (4 per turn, `smooth`, `constant_speed` on) and a single
+  Look at key on the centre, replacing existing keys in that time range. One undo step.
+
+### Project file
+
+M7 adds the project file the scene doc planned: `<name>.aktis.toml`. It holds everything a
+render needs, so the render queue and a later headless `aktis render` can use it directly.
+
+| Section | Content |
+|---|---|
+| `[project]` | `format = 1` |
+| `[world]` | Game folder, client jar, save folder, selection (centre, radius, Y range), texture cap |
+| `[packs]` | Enabled resource packs, highest priority first |
+| `[engine]` | Engine; path-tracer settings (view, spp, bounces, PBR); denoise; shader pack path |
+| `[scene]` … | The base scene (`[camera]`, `[sun]`, `[sky]`, `[fog]` as in `scene.md`) |
+| `[timeline]` | fps, duration, in/out, tracks with keys |
+| `[output]` | Resolution, format, preset, quality, output path, keep frames |
+
+The full format is in [scene.md → File format](scene.md#file-format). Open/Save/Save As
+live in a File menu. `app.ron` keeps UI state and the last opened project path. A project
+that refers to a missing instance or save opens with a warning and its timeline intact.
+
+### Timeline panel
+
+A collapsible bottom panel with two tabs, **Timeline** and **Render queue** (the bottom
+panel `app.md` planned).
+
+**Header:** Play/Pause, Loop, current time (`mm:ss.ff` and frame number), fps, duration, in/out
+fields, Orbit…, and Add to queue.
+
+**Dope sheet (After Effects style):**
+
+| Left (property list) | Right (keys) |
+|---|---|
+| Groups Camera / Sun / Sky / Fog, collapsible | Time ruler with frame ticks, in/out shading, the playhead |
+| Per property: **stopwatch** (turns the track on; turning it off asks before it deletes the keys), the value at the playhead (drag or type), ◀ ◆ ▶ (previous key, add/remove key here, next key) | A diamond per key; its shape shows the mode (step ■, linear ◆, smooth ●, ease ⧗) |
+| Group rows show a combined key row (keys of any child) | Scroll = pan, Cmd/Ctrl + scroll = zoom |
+
+**Editing:**
+
+| Action | Effect |
+|---|---|
+| Click / Shift-click / box drag | Select keys |
+| Drag selected keys | Move in time, snapped to frames (Alt: free) |
+| Delete | Remove selected keys |
+| Cmd/Ctrl-C, Cmd/Ctrl-V | Copy keys; paste with the earliest at the playhead, onto the same properties |
+| Right-click | Interpolation mode; Constant speed (position) |
+| Click the ruler / drag the playhead | Move the playhead; the scene shows the evaluated values |
+| K | Play/Pause (Space is taken by the fly camera) |
+
+**Auto-key:** with a property's stopwatch on, changing its value (Camera/Sun/Fog panels or
+the value field) sets or updates its key at the playhead. With the stopwatch off, a change
+edits the base scene. The **fly camera never auto-keys.** When the camera differs from
+the timeline's values at the playhead, the viewport shows "Camera not keyed" with a
+**Key camera** button. It keys `position`, `yaw` and `pitch`, turning on their stopwatches
+if needed (it keys `position` only when Look at is on). Moving the playhead or starting
+playback puts the camera back on the timeline.
+
+**Undo/redo** (Cmd/Ctrl-Z, Shift-Cmd/Ctrl-Z): snapshots of (base scene, timeline), up to 100.
+One step per committed edit (end of a drag, a key press, Orbit…). Covers timeline and scene
+edits only. Fly-camera movement isn't recorded until it's keyed.
+
+### Playback
+
+- Real-time: each frame the app advances the playhead by wall-clock time (wrapping with
+  Loop between in and out, else stopping at out) and shows the scene at that time. It
+  drops frames rather than slowing down.
+- **Engines while playing:** Preview and Shader Pack render live (Shader Pack gets the clock,
+  so its waves and clouds move). With Path Tracer selected, playback shows the preview. The
+  path tracer accumulates only while stopped on a frame (the scheduler treats playback like
+  camera movement).
+- **Frame guide:** when the output aspect differs from the viewport's, the viewport darkens
+  the area outside the output frame. Off for stills that use the viewport size.
+
+### Engines
+
+`FrameInput` gains `clock: FrameClock`:
+
+| Field | Still (today's behaviour) | Animation frame |
+|---|---|---|
+| `time` | 0.0 | Timeline seconds |
+| `delta` | 1/60 | 1/fps |
+| `frame` | `None` | `Some(n)`, frame index from 0 |
+
+- **Path tracer:** the per-pixel seed mixes in `frame` so each frame has its own noise.
+  Each frame accumulates to the job's spp from a reset. With Denoise on, OIDN runs per
+  frame on the denoise worker while the next frame traces. No temporal denoising or motion
+  blur in M7.
+- **Shader packs:** before the first frame, the 16 warm-up frames run at that frame's
+  scene and time. After that, each output frame is exactly one pack frame. When `frame` is
+  the previous frame plus one, the engine keeps its previous-frame matrices and camera
+  position (`gbufferPreviousModelView`, `previousCameraPosition`…) from the last frame;
+  otherwise (a still, or a jump) previous = current, as today. TAA and pack motion blur then
+  behave as in the game at that fps.
+- **Preview:** ignores the clock.
+
+### Output
+
+| Setting | Values (default) |
+|---|---|
+| Resolution | 1280×720, 1920×1080 (default), 2560×1440, 3840×2160, custom (each side 16 to the device's `max_texture_dimension_2d`); "Viewport size" for stills |
+| Format | PNG sequence; MP4 H.264; MP4 H.265; MOV ProRes 422 HQ |
+| Quality | Slider per codec: H.264/H.265 CRF 0–51 (18 / 22); ProRes fixed (hidden) |
+| Keep frames | Video only: keep the PNG frames after encoding (off) |
+
+- Frames render offscreen at the output resolution: the engines already size their output
+  from `FrameInput::resolution`, so a job renders through the same engine instances as the
+  viewport (no second copy of the world on the GPU). Frames are read back tonemapped
+  (8-bit sRGB, as Save PNG does).
+- **PNG sequence:** `<folder>/<name>_0001.png` (4 digits, more when needed; numbered from
+  the frame index + 1). 16-bit PNG and EXR are out of scope.
+- **Save PNG…** gains an option to render at the output resolution instead of the viewport
+  size.
+
+### Video encoding (ffmpeg)
+
+- Aktis doesn't bundle or link ffmpeg. It uses the user's own copy: `ffmpeg` on `PATH`, or
+  an executable chosen in Settings (saved in `app.ron`). It runs `ffmpeg -version` to check
+  it. Without ffmpeg, video formats are greyed out with a hint on how to install it, and
+  PNG sequences still work.
+- **Frames first:** video jobs always write PNG frames to `<name>_frames/` next to the
+  output file, then run ffmpeg once over the sequence as a child process
+  (`std::process::Command`, no shell). Afterwards the frames are deleted unless Keep frames
+  is on. This makes jobs resumable and an encode failure cheap: "Encode again" reuses the
+  frames. Cost: ~3–6 MB of temporary disk per 1080p frame.
+
+| Preset | ffmpeg arguments (after `-framerate <fps> -i <name>_frames/<name>_%04d.png`) |
+|---|---|
+| MP4 H.264 | `-c:v libx264 -crf <q> -preset slow -pix_fmt yuv420p -movflags +faststart` |
+| MP4 H.265 | `-c:v libx265 -crf <q> -preset medium -pix_fmt yuv420p -tag:v hvc1 -movflags +faststart` |
+| MOV ProRes 422 HQ | `-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le` |
+
+No audio. ffmpeg's stderr goes to the log, and its last lines show in the job on failure.
+An ffmpeg build without the codec fails with that message.
+
+### Render queue
+
+The Render queue tab lists jobs in order.
+
+- **A job is a snapshot,** taken at "Add to queue": world, selection, packs, texture cap,
+  engine and its settings, base scene, timeline, range and output. Later edits to the
+  project don't change it. The job list shows name, kind, frames, engine, resolution and
+  output path. Jobs can be reordered, removed, duplicated, and opened as a project (which
+  loads the snapshot into the editor).
+- **Kinds:** **Animation** (frames in to out) and **Still** (the frame at the playhead, at
+  the output resolution and the job's spp). "Add to queue" offers both.
+- **Running:** Start runs jobs top to bottom, one at a time. If a job's world, selection,
+  packs or texture cap differ from what's loaded, the queue loads them first (the normal
+  background load). While it runs, the viewport shows the frame being rendered and can't be
+  flown. The panels stay editable for the project, but changes only affect new jobs.
+  Selecting a different engine or loading a world is disabled.
+- **Pause** finishes the current frame, then stops. **Cancel** stops the job now (frames
+  written so far stay). Closing the app while the queue runs asks first.
+- **Resume:** the queue (jobs, status, frames done) is saved in `app.ron`. Resuming a job
+  skips frames whose PNG already exists, then renders the rest and encodes.
+- **Progress:** per job: status (queued, loading, rendering, encoding, done, failed,
+  cancelled), frame n / N bar, elapsed, ETA (mean frame time × frames left), and the last
+  error. One log line per frame (`frame 37/300 · 4.1 s`). No OS notifications or keep-awake
+  in M7.
+- **Headless** (`aktis render <project>`): not in M7 (`Planned`). The job format and project
+  file are designed so it needs no format change.
+
+## Open questions
+
+- Should the timeline also animate animated block textures (`.mcmeta` frames, water and lava
+  flow) in later milestones? (Default: later, as an assets + render task, driven by
+  `FrameClock::time`.)
+- Motion blur and temporal denoising for the path tracer? (Default: after M7. Motion blur
+  as sub-frame camera samples, which `FrameClock` already allows.)
+- Graph editor (value curves) and Bézier handles? (Default: after M7, if `smooth`/`ease`
+  turn out to be too limited.)
+- Pipe frames straight into ffmpeg to skip the temporary PNGs? (Default: no, resume and
+  re-encoding are worth the disk space.)
+- Shader-pack warm-up per job vs per jump: is one warm-up before frame 0 enough for packs
+  with long temporal accumulation? (Default: yes, check with BSL and Complementary in the
+  close-out task.)

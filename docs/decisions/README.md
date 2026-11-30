@@ -24,3 +24,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0015](0015-shader-pack-geometry.md) | Shader packs get a 2D atlas and their own vertex buffers, built from the shared mesh | Accepted |
 | [0016](0016-shader-pack-uniforms.md) | Shader-pack uniforms describe a still image taken from the Aktis scene | Accepted |
 | [0017](0017-shadow-compares.md) | Shadow compares stay manual, with GL's 2×2 filter emulated by a pipeline constant | Accepted |
+| [0018](0018-animation-tracks-and-frame-output.md) | Animation is per-property keyframe tracks evaluated in aktis-scene; frames go to disk and the user's own ffmpeg encodes them | Accepted |

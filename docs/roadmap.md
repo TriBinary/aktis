@@ -12,7 +12,7 @@ finishes.
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Done |
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Done |
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Done |
-| M7 | Animation | Keyframe timeline, frame sequences, video via ffmpeg (to be designed later) | Planned |
+| M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | In progress |
 | M8 | Big worlds | Chunk streaming, lower detail for far terrain, memory limits | Planned |
 
 ## M0: Scaffold (done)
@@ -684,3 +684,82 @@ speed target: timings recorded, shadow map at the pack's default resolution.
 M6 closed on 2026-11-30. Open for later: Windows (DX12/Vulkan) smoke tests (M3 row 18, M4
 rows 18–23, M5 row 24, M6 row 25); `shadowEntities`, shadow culling and per-map compare
 filtering (open questions in `shader-packs.md`).
+
+## M7: Animation (in progress)
+
+Goal: keyframe scene values on a timeline, play them back in the viewport, and render
+animations and stills from a render queue to PNG sequences or video. Design:
+[subsystems/animation.md](subsystems/animation.md), ADR 0018.
+
+Decisions (maintainer, 2026-11-30, five interview rounds, all defaults except per-property
+keys): a project file `*.aktis.toml` (world, packs, engine settings, scene, timeline,
+output) with Open/Save, `app.ron` keeps UI state; every numeric scene field animatable as
+its own track (After Effects style, a stopwatch per property), shader-pack
+`frameTimeCounter` follows the timeline, animated block textures stay on the first frame;
+key modes step/linear/smooth (non-overshooting auto tangents)/ease, no Bézier handles,
+angles take the shorter way round; keys in seconds, project fps 24/25/30/60 (default 30).
+Camera position is one vec3 track on a centripetal Catmull-Rom path with an optional
+constant speed; optional Look at target; new `camera.roll`; the path drawn in the preview
+(no 3D gizmo); one generator, Orbit. Bottom panel with Timeline and Render queue tabs;
+dope sheet only (no graph editor); key select/drag (frame snap)/delete/copy-paste and a
+right-click mode menu; undo/redo for scene and timeline edits; auto-key when a stopwatch
+is on, the fly camera never auto-keys ("Key camera" button); real-time playback with
+loop and in/out, K plays/pauses, path tracer shows the preview while playing. Fixed output
+resolution (default 1920×1080) rendered offscreen, frame guide in the viewport; 8-bit PNG
+sequences; video via the user's own ffmpeg (PATH or Settings, child process, never bundled
+or linked) with MP4 H.264, MP4 H.265 and MOV ProRes 422 HQ presets, no audio; path tracer
+fixed spp and a new seed per frame, OIDN per frame, no temporal denoising or motion blur;
+shader packs warm up once, then one pack frame per output frame with real previous-frame
+matrices. Jobs are snapshots, animations and stills, one at a time; video jobs write PNG
+frames first and encode at the end (resume skips frames on disk, "Encode again" after a
+failure); queue saved in `app.ron`; progress with ETA; no headless render, OS
+notifications or keep-awake.
+
+- [x] 0. **Design** (docs): interview, `animation.md`, ADR 0018, project-file format in
+      `scene.md`, roadmap. *Verify:* docs read correctly and agree with each other.
+- [ ] 1. **Camera roll** (scene, render, pt, sp): `camera.roll` in `Scene`, the shared
+      camera matrices and the shader-pack matrices; roll field in the Camera panel.
+      *Verify:* unit tests (matrix with roll 90°, TOML default 0, old files load); GPU test
+      renders a rolled red cube in preview and path tracer and compares pixels.
+- [ ] 2. **Timeline model** (scene): `Timeline`, `Track`, `Key`, `Interp`, evaluation
+      (`scene_at`), angle unwrapping, centripetal Catmull-Rom position path, constant-speed
+      arc-length tables, Look at → yaw/pitch, TOML. *Verify:* unit tests for each mode
+      (values at keys, midpoints, no overshoot for `smooth`, holds before/after), 350° → 10°
+      wraps, uneven keys make no loops, constant speed gives equal steps, look-at angles,
+      round trip.
+- [ ] 3. **Project file** (app): `*.aktis.toml` Open/Save/Save As, last project in
+      `app.ron`, missing world/instance warnings. *Verify:* round trip of every section;
+      a file with a missing save opens with its timeline; by hand.
+- [ ] 4. **Frame clock** (render, pt, sp): `FrameInput::clock`; per-frame path-tracer seed;
+      shader-pack `frameTimeCounter`, `frameTime` and previous-frame matrices on
+      consecutive frames. *Verify:* GPU tests: two frames with different `frame` give
+      different noise, the same `frame` gives identical images; a handmade pack writes
+      `frameTimeCounter` and a previous-matrix difference into pixels.
+- [ ] 5. **Timeline panel** (app): bottom panel with tabs, dope sheet, stopwatches, value
+      fields, key navigation, selection/drag/delete/copy-paste, mode menu, auto-key,
+      "Key camera", undo/redo. *Verify:* unit tests for the editing logic (snap, paste
+      offsets, auto-key rules, undo steps); by hand.
+- [ ] 6. **Playback and overlays** (app, render): play/pause/loop/in-out, K, scheduler treats
+      playback as movement, path overlay in the preview, frame guide. *Verify:* scheduler
+      unit tests; preview GPU test draws the path line; by hand.
+- [ ] 7. **Orbit helper** (app): dialog and key generation, one undo step. *Verify:* unit
+      tests: positions on the circle, turns and direction, look-at key, keys in range
+      replaced.
+- [ ] 8. **Output resolution** (app, render): output settings, offscreen render at that
+      size, Save PNG… at output resolution. *Verify:* GPU test renders 1920×1080 with a
+      smaller viewport; by hand.
+- [ ] 9. **Render queue** (app): job snapshots (animation, still), run loop with world loads,
+      PNG frames, pause/cancel/resume, saved queue, progress and ETA. *Verify:* unit tests:
+      snapshot isolation, frame naming, resume skips existing frames, ETA; opt-in test
+      renders a 10-frame job on the 26.3 world; by hand.
+- [ ] 10. **Video encoding** (app): ffmpeg discovery and Settings, presets, encode step,
+      Keep frames, Encode again, errors in the job. *Verify:* unit tests for argument lists
+      and discovery; opt-in test encodes a short sequence when ffmpeg is installed (skips
+      otherwise); by hand on macOS and Windows.
+- [ ] 11. **Close M7**: frame times per engine (1080p, path tracer at 256 spp, BSL and
+      Complementary), docs pass, smoke-test rows (timeline, playback, queue, video).
+      *Verify:* smoke test on macOS (and Windows if possible).
+
+Out of scope for M7: animated block textures, motion blur, temporal denoising, graph editor
+and Bézier handles, 16-bit PNG/EXR, audio, headless rendering, animating engine settings,
+the world or packs.

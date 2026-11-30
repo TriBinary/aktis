@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Animation (M7) design: `docs/subsystems/animation.md` (per-property keyframe tracks,
+  camera paths, timeline panel, playback, output, ffmpeg video, render queue), ADR 0018,
+  the planned `*.aktis.toml` project-file format in `scene.md`, and the M7 task list in the
+  roadmap. No code yet.
 - Shader-pack shadow pass: packs with a `shadow` program draw the world into a shadow map
   (`shadowtex0`/`shadowtex1`, `shadowcolor0–7` with their formats and clears,
   `shadowMapResolution`, `shadowDistance`, `shadowIntervalSize`) before the frame, so BSL

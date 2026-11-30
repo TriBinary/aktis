@@ -8,7 +8,8 @@ renderers read and that a future animation system can interpolate.
 ## Status
 
 **Working** for the current fields (defaults, TOML round-trip, missing fields fall back to
-defaults). Height fog (M4): both engines read `[fog]`.
+defaults). Height fog (M4): both engines read `[fog]`. The timeline, `camera.roll` and the
+project file are `Planned` (M7, see [animation.md](animation.md)).
 
 ## Design
 
@@ -18,8 +19,10 @@ defaults). Height fog (M4): both engines read `[fog]`.
   the game: yaw 0 looks south, 90 west, 180 north, 270 east; pitch +90 looks down, −90 up
   (`Camera::forward()`, `Camera::right()`). Sun azimuth is clockwise from north (0 north,
   90 east), altitude above the horizon (`Sun::direction()` points towards the sun).
-- **Animation-ready:** M7 will add a timeline that interpolates these values per frame. Keep
-  new fields interpolatable (numbers/vectors/colours), or document how they should step.
+- **Animation-ready:** M7 adds a `timeline` module (`Planned`) whose `Timeline::scene_at`
+  evaluates per-property keyframe tracks into a plain `Scene` per frame (ADR 0018,
+  [animation.md](animation.md)). Keep new fields interpolatable (numbers/vectors/colours),
+  or document how they should step; angles that wrap must be listed in `animation.md`.
 
 ## File format
 
@@ -32,6 +35,7 @@ yaw = 0.0
 pitch = 20.0
 fov_y = 70.0
 exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
+roll = 0.0          # degrees, clockwise as seen through the camera (Planned, M7)
 
 [sun]
 azimuth = 135.0
@@ -56,7 +60,77 @@ before M4 have only `density` (always 0 then) and load with the other defaults.
 
 Breaking changes to this format need a CHANGELOG entry and a migration note here.
 
+### Project file (Planned, M7)
+
+`<name>.aktis.toml` holds everything a render needs; render-queue jobs store the same
+format (ADR 0018). The scene tables above appear unchanged at the top level. Paths are
+absolute, written with the OS's separators. Every table and field is optional and falls
+back to its default.
+
+```toml
+[project]
+format = 1                       # bumped on breaking changes
+
+[world]
+game_folder = "/Users/me/Library/Application Support/PrismLauncher/instances/26.3/minecraft"
+jar = "/Users/me/Library/Application Support/PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar"
+save = "/Users/me/Library/Application Support/PrismLauncher/instances/26.3/minecraft/saves/Test"
+center = [0, 0]                  # block x, z; omitted = spawn
+radius = 8                       # chunks
+y_range = [-64, 319]
+max_texture_size = 128
+
+[packs]
+enabled = ["/path/to/pbr-pack.zip"]   # highest priority first
+
+[engine]
+kind = "PathTracer"              # Preview | PathTracer | ShaderPack
+spp = 256
+bounces = 5
+pbr = true
+denoise = true
+shader_pack = ""                 # path; used with kind = "ShaderPack"
+
+# [camera], [sun], [sky], [fog] as above: the base scene
+
+[timeline]
+fps = 30                         # 24 | 25 | 30 | 60
+duration = 10.0                  # seconds
+in = 0.0
+out = 10.0
+
+[[timeline.tracks]]
+property = "camera.position"     # see animation.md → "What can be animated"
+enabled = true                   # the stopwatch
+constant_speed = true            # camera.position only
+keys = [
+  { time = 0.0, value = [10.0, 80.0, 10.0], interp = "smooth" },
+  { time = 5.0, value = [40.0, 90.0, -20.0], interp = "smooth" },
+]
+
+[[timeline.tracks]]
+property = "sun.altitude"
+enabled = true
+keys = [
+  { time = 0.0, value = 30.0, interp = "ease" },  # step | linear | smooth | ease
+  { time = 10.0, value = 5.0, interp = "linear" },
+]
+
+[output]
+width = 1920
+height = 1080
+format = "mp4_h264"              # png | mp4_h264 | mp4_h265 | mov_prores
+quality = 18                     # CRF for H.264/H.265
+path = "/Users/me/Movies/flyover.mp4"   # a folder for png
+keep_frames = false
+```
+
+Track values are a number, or `[x, y, z]` for `camera.position`, `camera.look_at` and
+`fog.color`. Keys are kept sorted by `time`; an unknown `property` is skipped with a
+warning, so newer files open in older builds with the known tracks.
+
 ## Open questions
 
-- Will a project file bundle scene + world path + asset stack + engine settings? (Default:
-  yes, `project.aktis.toml`, decided in M1.)
+- None open for the scene data itself; animation questions are in
+  [animation.md](animation.md#open-questions). (The project-file question from M1 is
+  settled: `*.aktis.toml`, M7.)
