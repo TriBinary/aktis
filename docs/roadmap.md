@@ -636,9 +636,16 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       pixels land on fixed points of the ramp. Census unchanged (29/32, 30/33); both packs
       render with softer edges, no validation errors (BSL 4.1–4.5 ms, Complementary 5.1 ms
       per frame).
-- [ ] 5. **BSL with shadows** (sp): bring-up. *Verify:* `pack_real` PNGs at noon, sunset
+- [x] 5. **BSL with shadows** (sp): bring-up. *Verify:* `pack_real` PNGs at noon, sunset
       and night checked by eye (trees cast shadows, no acne), no validation errors; shadow
-      pass timings.
+      pass timings. *Done:* no code changes needed. Test and Test2, overview and ground
+      cameras, noon, sunset (sun west at 3–20°) and night: trees, leaves, sand and snow steps
+      cast shadows away from the light, longer as the sun drops, and the moon casts them at
+      night. No acne, no validation errors, no unset uniforms. Two suspects explained: the
+      beach goes dark below about 10° because the forest shades it; a square next to a plank
+      wall is the wall's shadow (same by day with the sun where the moon was). Shadow pass
+      ≈ 0.9 ms (Test) and 0.7 ms (Test2) per frame. That is BSL with and without its
+      `shadow` program: 3.0 vs 2.0 and 2.7 vs 1.9 ms, 128 frames, 2048² map.
 - [ ] 6. **Custom textures and per-buffer blend** (sp): `texture.<stage>.<buffer>` PNGs,
       `blend.<program>.<buffer>`. *Verify:* handmade-pack GPU test with pixel checks.
 - [ ] 7. **Complementary bring-up** (sp): fix until it renders; re-planned from the first

@@ -284,10 +284,32 @@ HLSL with it off and on.
 
 BSL v10.1.8 and Complementary r5.10 on the Test save (radius 4, 1280×720, M5 Max): both
 draw shadows from trees and blocks with no validation errors; BSL 19 programs, 4.4 ms per
-frame (3.6 without), pack build 0.46 s; Complementary 18 programs, 4.9 ms per frame. BSL's
-shadows are tuned in task 5. With the compare filter (task 4) both packs filter their
+frame (3.6 without), pack build 0.46 s; Complementary 18 programs, 4.9 ms per frame. With the compare filter (task 4) both packs filter their
 compares. BSL: 4.1–4.5 ms per frame, a few hundred pixels change, all at shadow edges.
 Complementary: 5.1 ms per frame. Neither has a validation error.
+
+BSL bring-up (M6 task 5) needed no code changes. Saves Test and Test2, the overview camera
+and a ground camera, with the sun at noon, at sunset (west, 3–20°) and at night (the moon),
+all checked by eye:
+
+- Trees, leaves, sand and snow steps cast shadows that point away from the light.
+- Shadows get longer as the sun gets lower. Below about 10° the forest west of Test's beach
+  shades almost all of the sand, and only gaps between the trees let light through.
+- At night the moon casts the same shadows.
+- No acne, stripes or light leaks, and no validation errors or unset uniforms.
+- A dark square next to a plank wall turned out to be the wall's own shadow: by day, with
+  the sun where the moon was, it is the same.
+
+Shadow pass cost: BSL with and without its `shadow` program (a scratch copy with the files
+removed). 128 frames, noon, radius 4:
+
+| Save | With shadows | Without | Shadow pass |
+|---|---|---|---|
+| Test | 3.0 ms | 2.0 ms | ≈ 0.9 ms |
+| Test2 | 2.7 ms | 1.9 ms | ≈ 0.7 ms |
+
+The map is 2048². These numbers are lower than the 16-frame ones above, which include
+warm-up.
 
 ## Sky (M5 task 8, working)
 
@@ -421,7 +443,7 @@ See "Compiling" below (ADR 0004, ADR 0014).
 
 | Pack | Version | Status | Notes |
 |---|---|---|---|
-| BSL | v10.1.8 | **Renders, with shadows** (M5 target; shadows tuned in M6 task 5) | Shadow sampling (M6 task 4): `shadowHardwareFiltering` on, so its `shadow2D` compares get the emulated 2×2 filter under its own 9-sample blur; softer edges, 4.1–4.5 ms per frame. Shadow pass (M6 task 3): `shadow` for solid, cutout and translucent terrain (19 programs), 2048² map, shadows from trees and blocks, 4.4 ms per frame. Bindings (M6 task 1): at most 8 textures and 4 samplers in one program (`gbuffers_water`); image byte-identical to before sampler sharing. Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. Runner: all 16 default-pipeline programs build and run, no errors; renders the Test and Test2 saves recognizably by day and night (trees, beach, snow, water with sky reflections, clouds, stars, block light); see "Performance". Missing: clouds drawn as geometry, entities beyond paintings/frames/displays |
+| BSL | v10.1.8 | **Renders, with shadows** (M6 target met) | Bring-up (M6 task 5): Test and Test2 checked by eye at noon, sunset and night. Trees and terrain cast shadows, the moon casts them at night, no acne, no validation errors, no unset uniforms. Shadow pass ≈ 0.7–0.9 ms of 2.7–3.0 ms per frame (128 frames, radius 4). Shadow sampling (M6 task 4): `shadowHardwareFiltering` on, so its `shadow2D` compares get the emulated 2×2 filter under its own 9-sample blur; softer edges, 4.1–4.5 ms per frame. Shadow pass (M6 task 3): `shadow` for solid, cutout and translucent terrain (19 programs), 2048² map, shadows from trees and blocks, 4.4 ms per frame. Bindings (M6 task 1): at most 8 textures and 4 samplers in one program (`gbuffers_water`); image byte-identical to before sampler sharing. Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. Runner: all 16 default-pipeline programs build and run, no errors; renders the Test and Test2 saves recognizably by day and night (trees, beach, snow, water with sky reflections, clouds, stars, block light); see "Performance". Missing: clouds drawn as geometry, entities beyond paintings/frames/displays |
 | Complementary Reimagined | r5.10 | **Renders partly** (M6 target): recognizable terrain, trees, beach and ocean by day and night, with shadows; clouds wrong (their shape map is a custom texture, M6 task 6) | M6 task 4: `shadowHardwareFiltering` on, compares filtered 2×2 (5.1 ms per frame). M6 task 3: shadow pass (18 programs), shadows from trees and blocks, 4.9 ms per frame. M6 task 2: 30 of 33 programs compile, every enabled one but Distant Horizons (`modf` helper for `deferred1`, Iris core names declared for `gbuffers_line`, `gl_VertexIndex`); all 15 programs of its pipeline build (at most 14 textures, 4 samplers; 0.32 s pack build), Test renders without validation errors at 3.8–4.0 ms per frame. Clouds draw, but their shape comes from `colortex3`, which `texture.deferred.colortex3` replaces with `cloud-water.png`; until custom textures load the gbuffer's colortex3 is sampled and the clouds copy terrain shapes. M6 task 1: unused textures dropped and samplers shared. Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults; passes deferred1, composite, composite1, composite4–7), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; needs custom textures (`texture.deferred.colortex3`, `texture.gbuffers.gaux4` = `lib/textures/cloud-water.png`), per-buffer blends (`blend.gbuffers_water.colortex4 = off`, …), `alphaTest.*` on most programs, colour buffers up to colortex13. Compiler (census before M6 task 2): 28 of 33 programs; `deferred1` failed naga validation in `GetRoundedCloudCoord` (`modf`), `gbuffers_line` used `projectionMatrix`, `vaPosition`, `vaNormal` undeclared and `gl_VertexID`. Still open: `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`), the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Every program, `shadow` and `final` included, declares the same 24 textures with samplers (most unused; until M6 task 1 that exceeded Metal's 16 samplers per stage and every program was skipped). Uniforms: every uniform of every enabled program gets a value; `gbuffers_terrain` 89 uniforms (1824-byte block), 9 varyings |
 
 ## Spike results (M5 task 1, 2026-11-28)
