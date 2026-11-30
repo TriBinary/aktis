@@ -42,12 +42,13 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
    rasterized Preview, ADR 0006). The path tracer accumulates samples progressively, one pass
    per frame, and the preview stands in while the camera moves.
 6. **Export:** `aktis_render::export::save_png` reads the selected engine's output back and
-   writes an 8-bit PNG at viewport size; the app's "Save PNG…" picks the file (Working).
+   writes an 8-bit PNG at the render size (the output resolution, or the viewport's); the
+   app's "Save PNG…" picks the file (Working).
 
-Animation (M7, `In progress`: roll, the timeline model, project files, the frame clock and
-the timeline panel built): `aktis-scene`'s timeline evaluates keyframe tracks into a `Scene` per frame, and the
-app's render queue loops steps 5–6 at a fixed output resolution, writing PNG frames that
-the user's own ffmpeg can encode into a video. Engines only gain a `FrameClock` (time,
+Animation (M7, `Working`): `aktis-scene`'s timeline evaluates keyframe tracks into a
+`Scene` per frame, and the app's render queue loops steps 5–6 at a fixed output resolution
+through the viewport's own engine instances, writing PNG frames that the user's own ffmpeg
+encodes into a video. Engines only gain a `FrameClock` (time,
 delta, frame index) in `FrameInput`; no other layer changes (ADR 0018,
 [animation.md](../subsystems/animation.md)).
 

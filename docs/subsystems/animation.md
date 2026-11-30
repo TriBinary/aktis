@@ -8,19 +8,19 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 
 ## Status
 
-**In progress.** Design agreed with the maintainer on 2026-11-30 (five interview rounds; all
-defaults except per-property keys, which the maintainer asked for explicitly). Built so far:
-`camera.roll` in the scene and all three engines (task 1); the timeline model and its
-evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (task 3;
-`[output]` is stored but not used yet); the frame clock in all three engines (task 4);
+**Working** (M7 closed). Design agreed with the maintainer on 2026-11-30 (five interview
+rounds; all defaults except per-property keys, which the maintainer asked for explicitly).
+Built: `camera.roll` in the scene and all three engines (task 1); the timeline model and its
+evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (task 3);
+the frame clock in all three engines (task 4);
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
 undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
 helper (task 7); the output resolution and Render size (task 8); render jobs to PNG and the
-render queue (tasks 9a, 9b); video encoding through the user's ffmpeg (task 10). Everything
-else is `Planned`.
+render queue (tasks 9a, 9b); video encoding through the user's ffmpeg (task 10); frame
+times and the warm-up check (task 11, see "Performance"). Headless rendering is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
-the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
+the task list is in [roadmap.md](../roadmap.md#m7-animation-done).
 
 ## Design
 
@@ -380,6 +380,52 @@ with running jobs coming back Interrupted; quitting while it runs asks first. De
 - **Headless** (`aktis render <project>`): not in M7 (`Planned`). The job format and project
   file are designed so it needs no format change.
 
+## Performance
+
+M7 task 11, `job_runner::bench::m7_frame_times` (opt-in, see `testing.md`): render jobs at
+1920×1080 on Test2 (26.3, radius 8, 1.39 M quads), a 30-frame camera flight with a turn,
+release build, Apple M5 Max (Metal). "Per frame" is the job's wall time / frames and
+includes reading back and writing the PNG (the writer overlaps the next frame); "longest UI
+step" is the longest the window waits for one job slice.
+
+| Engine | Per frame | Slowest frame | Longest UI step |
+|---|---|---|---|
+| Preview | 9 ms | 31 ms | 27 ms |
+| Path tracer, 256 spp (5 bounces, PBR) | 6.6 s | 7.1 s | 76 ms |
+| Path tracer, 256 spp + Denoise (OIDN 2.5.1, CPU) | 6.6 s | 7.3 s | 76 ms |
+| Shader pack: BSL v10.1.8 | 17 ms | 146 ms (first: 16 warm-up frames) | 52 ms |
+| Shader pack: Complementary Reimagined r5.10 | 16 ms | 160 ms (first: 16 warm-up frames) | 54 ms |
+
+Denoising adds no wall time: OIDN works on a frame while the next one traces; only the
+last frame waits for it. A 10-second 1080p animation (300 frames) therefore takes about 3 s
+with the preview, 5 s with a shader pack and 33 minutes with the path tracer at 256 spp.
+
+Encoding the 30 preview frames (1080p) with the user's ffmpeg 9.1 (Homebrew):
+
+| Preset | Time | Size |
+|---|---|---|
+| MP4 H.264 (CRF 18, slow) | 0.7 s | 4.4 MB |
+| MP4 H.265 (CRF 22, medium) | 0.8 s | 3.9 MB |
+| MOV ProRes 422 HQ | 0.4 s | 19.5 MB |
+
+**Shader-pack warm-up** (the open question, answered): frame 0 rendered after 16 warm-up
+frames against 16 again (the pack's own frame-to-frame noise: dithering, TAA jitter) and
+against 64 (mean channel difference 0–255, share of pixels differing by more than 8):
+
+| Pack | 16 vs 16 | 16 vs 64 |
+|---|---|---|
+| BSL v10.1.8 | 0.46, 0.88 % | 0.54, 1.19 % |
+| Complementary Reimagined r5.10 | 0.74, 2.07 % | 0.89, 2.67 % |
+
+64 warm-up frames change the image barely more than the noise between two 16-frame runs,
+so one warm-up of 16 frames before a job's first frame (and after a skipped stretch) is
+enough for both packs.
+
+Found while measuring (fixed): `RenderEngine::render` only submits GPU work, so a job slice
+queued a whole path-traced frame (256 passes) ahead of the GPU and the read-back then held
+the UI for ~6.6 s per frame. Each job render now waits for the GPU, which bounds a slice to
+about 50 ms of GPU work (76 ms worst case above) without changing throughput.
+
 ## Open questions
 
 - Should the timeline also animate animated block textures (`.mcmeta` frames, water and lava
@@ -391,6 +437,8 @@ with running jobs coming back Interrupted; quitting while it runs asks first. De
   turn out to be too limited.)
 - Pipe frames straight into ffmpeg to skip the temporary PNGs? (Default: no, resume and
   re-encoding are worth the disk space.)
-- Shader-pack warm-up per job vs per jump: is one warm-up before frame 0 enough for packs
-  with long temporal accumulation? (Default: yes, check with BSL and Complementary in the
-  close-out task.)
+- ~~Shader-pack warm-up per job vs per jump~~: answered in task 11 — 16 warm-up frames are
+  enough for BSL and Complementary (see "Performance").
+- Path-traced animations are slow at high spp (6.6 s per 1080p frame at 256 spp on an M5
+  Max). Adaptive sampling or temporal reuse? (Default: after M7; the denoiser already
+  allows lower spp.)

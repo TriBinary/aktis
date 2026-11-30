@@ -408,7 +408,8 @@ written). The latest failure's message shows under the list.
   stops the job as Interrupted and closes; the queue is saved.
 
 - **Running** (`job_runner::JobRunner`, on the UI thread, at most 50 ms of GPU work per UI
-  frame): per frame the engine is reset, then rendered: the preview once; the path tracer
+  frame; each render waits for the GPU before the next, so a slice never queues work ahead
+  of it): per frame the engine is reset, then rendered: the preview once; the path tracer
   (path view, the job's settings; the panel's are restored afterwards) pass after pass
   until its spp; a shader pack once, after 16 warm-up renders before the job's first frame,
   so consecutive frames get the previous frame's matrices (TAA, motion blur). The image is

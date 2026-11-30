@@ -12,7 +12,7 @@ finishes.
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Done |
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Done |
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Done |
-| M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | In progress |
+| M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
 | M8 | Big worlds | Chunk streaming, lower detail for far terrain, memory limits | Planned |
 
 ## M0: Scaffold (done)
@@ -685,7 +685,7 @@ M6 closed on 2026-11-30. Open for later: Windows (DX12/Vulkan) smoke tests (M3 r
 rows 18–23, M5 row 24, M6 row 25); `shadowEntities`, shadow culling and per-map compare
 filtering (open questions in `shader-packs.md`).
 
-## M7: Animation (in progress)
+## M7: Animation (done)
 
 Goal: keyframe scene values on a timeline, play them back in the viewport, and render
 animations and stills from a render queue to PNG sequences or video. Design:
@@ -894,9 +894,22 @@ notifications or keep-awake.
       `ffmpeg`, 1 `job`, 1 `queue`; the encode test ran with ffmpeg 9.1 (Homebrew) on macOS:
       all three presets decode back to 10 frames. Not checked by hand yet: a video job in
       the app on macOS, anything on Windows (maintainer).
-- [ ] 11. **Close M7**: frame times per engine (1080p, path tracer at 256 spp, BSL and
+- [x] 11. **Close M7**: frame times per engine (1080p, path tracer at 256 spp, BSL and
       Complementary), docs pass, smoke-test rows (timeline, playback, queue, video).
       *Verify:* smoke test on macOS (and Windows if possible).
+      *Done:* opt-in benchmark `m7_frame_times`; numbers in `animation.md` → "Performance"
+      (1080p on Test2 radius 8, M5 Max: preview 9 ms, path tracer 256 spp 6.6 s with or
+      without Denoise, BSL 17 ms, Complementary 16 ms per frame; encodes of 30 frames
+      0.4–0.8 s). The warm-up question is answered: 16 frames are enough for both packs.
+      Found while measuring and fixed: job renders now wait for the GPU, so a path-traced
+      job no longer holds the UI for seconds per frame (longest step 76 ms). Docs pass:
+      `animation.md` Working (it still said `[output]` was unused), `overview.md` (Working,
+      Save PNG at the render size), `crates.md` (scene, render and app status). Smoke-test
+      rows 26–29 added. Answers (maintainer, all defaults).
+
+M7 closed on 2026-11-30 (maintainer: all defaults). Open: smoke-test rows 26–29 on macOS by
+the maintainer (the agent can't drive the window), and Windows (DX12/Vulkan) smoke tests for
+M7 as for M3 row 18, M4 and M5 row 24.
 
 Out of scope for M7: animated block textures, motion blur, temporal denoising, graph editor
 and Bézier handles, 16-bit PNG/EXR, audio, headless rendering, animating engine settings,

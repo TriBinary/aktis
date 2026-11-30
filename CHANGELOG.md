@@ -7,6 +7,9 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Animation performance notes: frame times per engine at 1080p, encode times and the
+  shader-pack warm-up check (`docs/subsystems/animation.md` → "Performance"), from a new
+  opt-in benchmark.
 - Video: animation jobs can write MP4 (H.264 or H.265) or MOV (ProRes 422 HQ) through your
   own ffmpeg, found on PATH or in the usual install folders (or chosen in the Output
   section). Frames render first, then ffmpeg encodes them with BT.709 colour; the frames
