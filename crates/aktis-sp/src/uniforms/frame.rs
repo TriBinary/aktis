@@ -317,12 +317,13 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     let daylight = (angle * std::f32::consts::TAU).sin().clamp(0.0, 1.0);
     let sky = Vec3::new(0.47, 0.65, 1.0) * (0.1 + 0.9 * daylight);
     u.set("skyColor", Value::Vec3(sky));
-    u.set("fogColor", Value::Vec3(sky));
+    let fog = fog_color(angle, input.render_distance, sky);
+    u.set("fogColor", Value::Vec3(fog));
     u.set("fogStart", Value::Float(far * 0.9));
     u.set("fogEnd", Value::Float(far));
     u.set("fogDensity", Value::Float(input.scene.fog.density));
     // Legacy fog state (gl_Fog.*), from the same values.
-    u.set("gl_Fog.color", Value::Vec4(sky.extend(1.0)));
+    u.set("gl_Fog.color", Value::Vec4(fog.extend(1.0)));
     u.set("gl_Fog.density", Value::Float(input.scene.fog.density));
     u.set("gl_Fog.start", Value::Float(far * 0.9));
     u.set("gl_Fog.end", Value::Float(far));
@@ -412,6 +413,20 @@ pub(crate) fn draw_matrices(u: &mut Uniforms, kind: DrawKind) {
     u.set("chunkOffset", Value::Vec3(chunk_offset));
 }
 
+/// The game's fog colour (what Iris passes as `fogColor` and clears colortex0 to): the
+/// plains fog colour (`#C0D8FF`) at the game's day-time brightness, moved towards the sky
+/// colour more at short render distances, as the game's fog renderer does (re-implemented;
+/// the sunset tint towards the sun is left out). `sun_angle`: `sunAngle`; `render_distance`:
+/// blocks; `sky`: `skyColor`.
+pub fn fog_color(sun_angle: f32, render_distance: f32, sky: Vec3) -> Vec3 {
+    let b = ((sun_angle * std::f32::consts::TAU).sin() * 2.0 + 0.5).clamp(0.0, 1.0);
+    let biome = Vec3::new(192.0, 216.0, 255.0) / 255.0;
+    let fog = biome * Vec3::new(b * 0.94 + 0.06, b * 0.94 + 0.06, b * 0.91 + 0.09);
+    let chunks = (render_distance / 16.0).clamp(2.0, 32.0);
+    let towards_sky = 1.0 - (0.25 + 0.75 * chunks / 32.0).powf(0.25);
+    fog + (sky - fog) * towards_sky
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,6 +459,24 @@ mod tests {
             "before dawn"
         );
         assert!((sun_angle(west, -90.0) - 0.75).abs() < 1e-6, "midnight");
+    }
+
+    #[test]
+    fn fog_colour_follows_the_game() {
+        let sky = Vec3::new(0.47, 0.65, 1.0);
+        // Noon, 32 chunks: the plains fog colour itself.
+        let far = fog_color(0.25, 512.0, sky);
+        assert!(
+            (far - Vec3::new(0.753, 0.847, 1.0)).abs().max_element() < 0.005,
+            "{far}"
+        );
+        // 4 chunks: about a quarter of the way to the sky colour.
+        let near = fog_color(0.25, 64.0, sky);
+        let t = (near.x - far.x) / (sky.x - far.x);
+        assert!((t - 0.234).abs() < 0.01, "{near} ({t})");
+        // Midnight: dark, bluish.
+        let night = fog_color(0.75, 512.0, sky * 0.1);
+        assert!(night.max_element() < 0.1 && night.z > night.x, "{night}");
     }
 
     #[test]

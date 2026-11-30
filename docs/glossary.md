@@ -87,6 +87,7 @@
 | **Program fallback** | The program used when one is missing or disabled: `gbuffers_water` → `gbuffers_terrain` → `gbuffers_textured_lit` → `gbuffers_textured` → `gbuffers_basic`. |
 | **Dimension folder** | The folder of a pack holding one dimension's programs (`world0` = overworld), from `dimension.properties`. |
 | **Shader-pack option** | A `#define` or `const` line a pack's settings menu changes (`aktis_sp::options`). |
+| **Border fog** | A shader pack's fog that fades terrain into the sky near the render distance (`far`), so the edge of the loaded world doesn't show (Complementary's `DoBorderFog`). |
 | **Custom texture** | An image a shader pack names in `shaders.properties` (`texture.<stage>.<sampler>=path.png`, `customTexture.<name>`, `texture.noise`) that a sampler reads instead of its usual texture; filtering from the PNG's `.mcmeta`. |
 | **Custom uniform** | A value a pack computes from built-in inputs with an expression in `shaders.properties` (`uniform.float.timeAngle=…`). |
 | **Standard macros** | The `MC_*` / `IRIS_*` macros a pack's shaders and properties see (`aktis_sp::macros`). |

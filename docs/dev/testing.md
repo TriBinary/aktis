@@ -160,6 +160,10 @@ with PNGs written by the test:
 
 `AKTIS_TEST_PNG_DIR` saves `custom_textures.png`.
 
+Fog colour (M6 task 7): `uniforms::frame::tests::fog_colour_follows_the_game`. At noon
+with 32 chunks it is the plains fog colour; at 4 chunks it is about 23 % of the way to the
+sky colour; at midnight it is dark and bluish.
+
 Sky: unit tests of `sky` (star brightness against the game's curve, disc/star/sun/moon
 layout, fitting a close far plane) and `aktis-sp/tests/sky_gpu.rs`: a handmade sky pack,
 day and night; checks the disc colour under renderStage SKY, the clear below the horizon,

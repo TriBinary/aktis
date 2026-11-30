@@ -245,6 +245,10 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- Shader packs get the game's fog colour as `fogColor` (and colortex0's clear): plains fog
+  `#C0D8FF`, moved towards the sky colour at short render distances. It used to be the sky
+  colour, so terrain that Complementary fades out at the render-distance edge stood out
+  against the sky below the horizon. BSL's horizon is paler, as in game.
 - Shader packs: `modf` and `frexp`, Iris's core uniforms and attributes used without a
   declaration, and `gl_VertexID`/`gl_InstanceID` now compile. Every enabled Complementary
   program except the Distant Horizons ones compiles, including its clouds pass.

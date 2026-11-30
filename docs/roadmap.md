@@ -657,8 +657,17 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       kept vs off). Complementary's blocky clouds now render in the sky. BSL's dirt texture
       loads, with byte-identical images. Found for task 7: a white haze in tree and island
       shapes over Complementary's sea, present before this task too.
-- [ ] 7. **Complementary bring-up** (sp): fix until it renders; re-planned from the first
+- [x] 7. **Complementary bring-up** (sp): fix until it renders; re-planned from the first
       render. *Verify:* `pack_real` PNGs by day and night, no validation errors, only DH and
-      off-by-default programs skipped.
+      off-by-default programs skipped. *Done:* the first render (Test and Test2; day,
+      sunset, night; overview, ground and beach cameras) showed one problem, so no re-plan
+      was needed: a white haze over the sea. Radius 2/4/8 renders showed it was
+      Complementary's border fog at the edge of the loaded area, standing out because
+      `fogColor`, which colortex0 clears to and which shows below the horizon, was the deep
+      sky colour. Fix: `uniforms::fog_color`, the game's fog colour (plains `#C0D8FF`,
+      moved towards the sky at short render distances). By day the edge now blends in; a
+      faint edge stays at sunset and night. No validation errors; only `dh_terrain`,
+      `dh_water` and the disabled `shadowcomp` don't build; 4.7–5.1 ms per frame. BSL's
+      horizon is paler with the game's fog colour.
 - [ ] 8. **Close M6**: compatibility table, timings for both packs, docs pass, smoke-test
       row (shadows, Complementary in the app). *Verify:* smoke test on macOS.

@@ -62,6 +62,8 @@ struct Shot {
     view_proj: Mat4,
     camera: Vec3,
     sky: Vec3,
+    /// `fogColor`: what colortex0 clears to.
+    fog: Vec3,
 }
 
 impl Shot {
@@ -118,11 +120,16 @@ fn render(renderer: &mut ShaderPackRenderer, gpu: &GpuContext, scene: &Scene) ->
         Some(Value::Vec3(c)) => *c,
         _ => panic!(),
     };
+    let fog = match u.get("fogColor") {
+        Some(Value::Vec3(c)) => *c,
+        _ => panic!(),
+    };
     Shot {
         pixels,
         view_proj: m4("gbufferProjection") * m4("gbufferModelView"),
         camera: scene.camera.position,
         sky,
+        fog,
     }
 }
 
@@ -190,10 +197,12 @@ fn sky_disc_sun_and_moon() {
         near(up[0], q(half.x)) && near(up[1], q(half.y)) && near(up[2], q(half.z)),
         "disc {up:?} vs {half}"
     );
-    // Below the horizon: the fog-coloured clear (the disc only covers the sky above).
+    // Below the horizon: the clear, `fogColor` (the disc only covers the sky above).
     let below = day.px(day.project(Vec3::new(0.3, -0.2, -1.0).normalize()));
     assert!(
-        near(below[0], q(day.sky.x)) && near(below[2], q(day.sky.z)),
+        near(below[0], q(day.fog.x))
+            && near(below[1], q(day.fog.y))
+            && near(below[2], q(day.fog.z)),
         "below horizon {below:?}"
     );
     // The sun: its texture added to the disc (additive), raw texture values.
