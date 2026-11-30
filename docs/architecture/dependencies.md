@@ -15,7 +15,7 @@ used.
 | `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. |
 | `naga` | 30 | pt (tests), sp | Used | Shader translation/validation. pt: validates `trace.wgsl` in a unit test (`wgsl-in`), so CI without a GPU catches WGSL errors. sp: `spv-in` (SPIR-V from glslang → module, validated, uniform offsets read back); its tests add `msl-out`/`hlsl-out` (census). Same major version as wgpu. |
 | `bytemuck` | 1 | render, pt, sp | Used | Safe casting of GPU buffer structs (sp: `PackVertex`). |
-| `pollster` | 1 | render, pt (tests), sp | Used | Blocking on wgpu futures in tests; sp: reading the error scope after building a pipeline. |
+| `pollster` | 1 | render, pt (tests), sp, app (tests) | Used | Blocking on wgpu futures in tests; sp: reading the error scope after building a pipeline. |
 | `shaderc` | 0.10 | sp | Used | GLSL → SPIR-V via glslang for shader packs (ADR 0004, ADR 0014), and its preprocessor with an include callback. Feature `build-from-source`: always builds glslang (~1.5 min the first time on an M5 Max), never a system or Vulkan SDK library; needs CMake, Python 3 and a C++ toolchain for every build of `aktis-sp` and the app. |
 
 ## Data & formats

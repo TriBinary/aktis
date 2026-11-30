@@ -280,6 +280,18 @@ impl Viewport {
         })
     }
 
+    /// Shows `out`, an engine output drawn outside the scheduler (a render job's frame), and
+    /// returns its egui texture. Call [`Self::invalidate`] when the scheduler takes over
+    /// again.
+    pub fn show_output(
+        &mut self,
+        render_state: &egui_wgpu::RenderState,
+        out: EngineOutput,
+        smooth: bool,
+    ) -> egui::TextureId {
+        self.show(render_state, Source::Active, out, smooth)
+    }
+
     /// Forgets the current images, e.g. after switching engines.
     pub fn invalidate(&mut self) {
         self.scheduler.invalidate();

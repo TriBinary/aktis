@@ -16,8 +16,8 @@ evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
 undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
-helper (task 7); the output resolution and Render size (task 8). Everything else is
-`Planned`.
+helper (task 7); the output resolution and Render size (task 8); single render jobs to PNG
+(task 9a). Everything else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -174,7 +174,7 @@ timeline intact. Built (task 3).
 ### Timeline panel
 
 A collapsible bottom panel with two tabs, **Timeline** and **Render queue** (built in task
-5a; the Render queue tab shows "No jobs yet." until task 9). What it looks like and does
+5a; the Render queue tab holds the render job since task 9a). What it looks like and does
 today is in [app.md → Timeline panel](app.md#timeline-panel).
 
 **Base and shown scene (built, task 5a):** the app keeps the base scene (saved in projects)
@@ -349,6 +349,14 @@ The Render queue tab lists jobs in order.
   cancelled), frame n / N bar, elapsed, ETA (mean frame time × frames left), and the last
   error. One log line per frame (`frame 37/300 · 4.1 s`). No OS notifications or keep-awake
   in M7.
+Built so far (task 9a, maintainer, all defaults): one job at a time started from the Render
+queue tab (Render animation… / Render still…), PNG only, using the world on screen; the
+snapshot, per-frame rendering (path tracer to its spp, shader-pack warm-up before the first
+frame only), a PNG writer thread and per-frame denoising overlapping the next frame,
+Pause/Resume/Cancel, progress, time left and the per-frame log line; the viewport shows the
+job's frame and can't be flown. Details: [app.md → Render jobs](app.md#render-jobs). The
+queue, world loads between jobs, resume from disk and the quit confirmation are task 9b.
+
 - **Headless** (`aktis render <project>`): not in M7 (`Planned`). The job format and project
   file are designed so it needs no format change.
 

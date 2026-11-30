@@ -6,6 +6,8 @@ mod cli;
 mod denoising;
 mod fly;
 mod history;
+mod job;
+mod job_runner;
 mod loader;
 mod orbit;
 mod output;

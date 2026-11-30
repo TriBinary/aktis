@@ -19,6 +19,8 @@ use crate::cli::{Args, LARGE_RADIUS};
 use crate::denoising::{self, DenoiseSettings, Denoising};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::history::History;
+use crate::job::{JobKind, JobSpec, JobStatus, JobTarget, PtJobSettings};
+use crate::job_runner::{JobEngines, JobRunner};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
 use crate::orbit::Orbit;
 use crate::output::{self, OutputSettings, RenderSize};
@@ -274,6 +276,10 @@ pub struct AktisApp {
     last_tick: Option<std::time::Instant>,
     /// The Orbit dialog's values while it is open.
     orbit_dialog: Option<Orbit>,
+    /// The render job (running, paused or finished; the next job replaces it).
+    job: Option<JobRunner>,
+    /// A job waiting for "Replace N existing frames?".
+    job_confirm: Option<JobSpec>,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -349,6 +355,8 @@ impl AktisApp {
             playback: Playback::default(),
             last_tick: None,
             orbit_dialog: None,
+            job: None,
+            job_confirm: None,
         };
         app.playhead = animate::snap(
             &app.timeline,
@@ -694,6 +702,327 @@ impl AktisApp {
         self.orbit_dialog = Some(Orbit::around(centre, &camera, self.playhead));
     }
 
+    /// Whether a render job holds the engines (rendering, pausing or paused).
+    fn job_active(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.status().is_active())
+    }
+
+    /// Runs the job's slice of work for this frame.
+    fn step_job(&mut self, ctx: &egui::Context) {
+        let Some(job) = &mut self.job else { return };
+        if !job.status().is_active() {
+            return;
+        }
+        let mut engines = JobEngines {
+            preview: &mut self.preview,
+            pt: &mut self.path_tracer,
+            sp: &mut self.shader_packs.engine,
+        };
+        job.step(&self.gpu, &mut engines);
+        match job.status() {
+            JobStatus::Rendering | JobStatus::Pausing => ctx.request_repaint(),
+            JobStatus::Paused => {}
+            // Ended this frame: the viewport's scheduler takes the engines back.
+            _ => self.viewport.invalidate(),
+        }
+    }
+
+    /// Why a job of `kind` can't start now, if it can't.
+    fn job_blocker(&self, kind: JobKind) -> Option<&'static str> {
+        if self.job_active() {
+            Some("A render job is running.")
+        } else if self.world.is_none() || self.load.is_some() {
+            Some("Load a world first.")
+        } else if self.engine == EngineChoice::ShaderPack && !self.shader_packs.engine.is_ready() {
+            Some("The shader pack isn't built yet.")
+        } else if kind == JobKind::Animation && self.timeline.frame_range().is_empty() {
+            Some("In and out are the same: there are no frames to render.")
+        } else {
+            None
+        }
+    }
+
+    /// File name for the job's frames: the project's name, else the world's.
+    fn job_name(&self) -> String {
+        let project = self.project_path.as_ref().map(|p| {
+            let name = project_file::display_name(Some(p));
+            let suffix = format!(".{}", project_file::EXTENSION);
+            match name.to_lowercase().strip_suffix(&suffix) {
+                Some(stem) => name[..stem.len()].to_owned(),
+                None => name,
+            }
+        });
+        let world = self.world.as_ref().map(|w| w.name.clone());
+        file_stem(&project.or(world).unwrap_or_else(|| "aktis".to_owned()))
+    }
+
+    /// The job snapshot for the current project.
+    fn job_spec(&self, kind: JobKind, target: JobTarget) -> JobSpec {
+        let max = self.gpu.device.limits().max_texture_dimension_2d;
+        let pt = &self.path_tracer.settings;
+        let frames = match kind {
+            JobKind::Animation => self.timeline.frame_range(),
+            JobKind::Still => {
+                let f = self.timeline.frame_at(self.playhead);
+                f..f + 1
+            }
+        };
+        JobSpec {
+            kind,
+            engine: self.engine,
+            pt: PtJobSettings {
+                spp: pt.target_spp,
+                bounces: pt.max_bounces,
+                pbr: pt.pbr,
+                denoise: self.denoise_settings.enabled,
+            },
+            scene: self.scene.clone(),
+            timeline: self.timeline.clone(),
+            frames,
+            size: self.output.fitted(max),
+            target,
+        }
+    }
+
+    /// "Render animation…": asks for a folder, then starts (asking before replacing frames).
+    fn start_animation_job(&mut self) {
+        let mut dialog = rfd::FileDialog::new().set_title("Folder for the frames");
+        if let Some(dir) = self.output.path.as_ref().filter(|p| p.is_dir()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(dir) = dialog.pick_folder() else {
+            return;
+        };
+        self.output.path = Some(dir.clone());
+        let name = self.job_name();
+        let spec = self.job_spec(JobKind::Animation, JobTarget::Sequence { dir, name });
+        let existing = spec.existing_files().len();
+        if existing > 0 {
+            self.job_confirm = Some(spec);
+        } else {
+            self.run_job(spec);
+        }
+    }
+
+    /// "Render still…": asks for a file, then starts.
+    fn start_still_job(&mut self) {
+        let frame = self.timeline.frame_at(self.playhead);
+        let picked = rfd::FileDialog::new()
+            .set_title("Save still")
+            .add_filter("PNG image", &["png"])
+            .set_file_name(format!("{}_{:04}.png", self.job_name(), frame + 1))
+            .save_file();
+        if let Some(path) = picked {
+            // The save dialog already asked about replacing the file.
+            let spec = self.job_spec(JobKind::Still, JobTarget::File(with_png_extension(path)));
+            self.run_job(spec);
+        }
+    }
+
+    fn run_job(&mut self, spec: JobSpec) {
+        self.playback.pause();
+        let mut engines = JobEngines {
+            preview: &mut self.preview,
+            pt: &mut self.path_tracer,
+            sp: &mut self.shader_packs.engine,
+        };
+        self.job = Some(JobRunner::start(spec, &mut engines));
+        self.viewport.invalidate();
+    }
+
+    /// "Replace N existing frames?" before an animation job.
+    fn job_confirm_ui(&mut self, ctx: &egui::Context) {
+        let Some(spec) = &self.job_confirm else {
+            return;
+        };
+        let count = spec.existing_files().len();
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("replace_frames")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading(format!(
+                "Replace {count} existing frame{}?",
+                if count == 1 { "" } else { "s" }
+            ));
+            ui.label(format!(
+                "{} already has frames named like {}.",
+                match &spec.target {
+                    JobTarget::Sequence { dir, .. } => dir.display().to_string(),
+                    JobTarget::File(p) => p.display().to_string(),
+                },
+                spec.path(spec.frames.start)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Replace").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        match answer {
+            Some(true) => {
+                let spec = self.job_confirm.take().expect("checked");
+                self.run_job(spec);
+            }
+            Some(false) => self.job_confirm = None,
+            None => {}
+        }
+    }
+
+    /// The Render queue tab: start buttons and the job's row.
+    fn queue_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (kind, label, hover) in [
+                (
+                    JobKind::Animation,
+                    "Render animation…",
+                    "Every frame from in to out at the output resolution, as PNG files in a folder.",
+                ),
+                (
+                    JobKind::Still,
+                    "Render still…",
+                    "The frame at the playhead at the output resolution, as one PNG.",
+                ),
+            ] {
+                let blocker = self.job_blocker(kind);
+                let response = ui
+                    .add_enabled(blocker.is_none(), egui::Button::new(label))
+                    .on_hover_text(hover);
+                let response = match blocker {
+                    Some(why) => response.on_disabled_hover_text(why),
+                    None => response,
+                };
+                if response.clicked() {
+                    match kind {
+                        JobKind::Animation => self.start_animation_job(),
+                        JobKind::Still => self.start_still_job(),
+                    }
+                }
+            }
+        });
+        ui.separator();
+        let Some(job) = &self.job else {
+            ui.weak("No jobs yet.");
+            return;
+        };
+        let spec = job.spec();
+        let (done, total) = (job.done(), job.total());
+        let mut pause = false;
+        let mut resume = false;
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            ui.strong(match spec.kind {
+                JobKind::Animation => "Animation",
+                JobKind::Still => "Still",
+            });
+            ui.label(format!(
+                "{:?} · {}×{} · {}",
+                spec.engine,
+                spec.size.0,
+                spec.size.1,
+                job.status().label()
+            ));
+            ui.add(
+                egui::ProgressBar::new(done as f32 / total.max(1) as f32)
+                    .desired_width(220.0)
+                    .text(format!("{done} / {total}")),
+            );
+            ui.label(format!(
+                "{} elapsed",
+                crate::job::format_duration(job.elapsed())
+            ));
+            if job.status().is_active()
+                && let Some(eta) = job.eta()
+            {
+                ui.label(format!("{} left", crate::job::format_duration(eta)));
+            }
+            match job.status() {
+                JobStatus::Rendering => pause = ui.button("Pause").clicked(),
+                JobStatus::Pausing | JobStatus::Paused => resume = ui.button("Resume").clicked(),
+                _ => {}
+            }
+            if job.status().is_active() {
+                cancel = ui.button("Cancel").clicked();
+            }
+        });
+        let target = match &spec.target {
+            JobTarget::Sequence { dir, name } => format!("{}/{name}_####.png", dir.display()),
+            JobTarget::File(p) => p.display().to_string(),
+        };
+        ui.weak(target);
+        if let JobStatus::Failed(e) = job.status() {
+            ui.colored_label(egui::Color32::from_rgb(255, 120, 120), e);
+        }
+        let job = self.job.as_mut().expect("checked");
+        if pause {
+            job.pause();
+        }
+        if resume {
+            job.resume();
+            ui.ctx().request_repaint();
+        }
+        if cancel {
+            let mut engines = JobEngines {
+                preview: &mut self.preview,
+                pt: &mut self.path_tracer,
+                sp: &mut self.shader_packs.engine,
+            };
+            job.cancel(&mut engines);
+            self.viewport.invalidate();
+        }
+    }
+
+    /// The viewport while a job holds the engines: its frame, fitted, and its progress. The
+    /// camera can't be flown.
+    fn job_viewport_ui(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        ui.allocate_rect(rect, egui::Sense::hover());
+        let Some(job) = &self.job else { return };
+        let engines = JobEngines {
+            preview: &mut self.preview,
+            pt: &mut self.path_tracer,
+            sp: &mut self.shader_packs.engine,
+        };
+        if let Some(out) = engines.output(job.spec().engine) {
+            let size = out.size;
+            let (image_rect, smooth) =
+                crate::viewport::display(rect, ui.ctx().pixels_per_point(), size, true);
+            let id = self.viewport.show_output(&self.render_state, out, smooth);
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            ui.painter().image(id, image_rect, uv, egui::Color32::WHITE);
+            paint_frame_guide(ui.painter(), rect, size);
+        }
+        let mut text = format!(
+            "Render job · {} · frame {} / {}",
+            job.status().label(),
+            (job.done() + 1).min(job.total()),
+            job.total()
+        );
+        if let Some(p) = self
+            .path_tracer
+            .progress()
+            .filter(|_| job.spec().engine == EngineChoice::PathTracer)
+        {
+            text.push_str(&format!(" · {} / {} spp", p.samples, p.target));
+        }
+        overlay_text(
+            &ui.painter_at(rect),
+            rect.left_top() + egui::vec2(8.0, 8.0),
+            egui::Align2::LEFT_TOP,
+            &text,
+            egui::Color32::WHITE,
+        );
+    }
+
     /// The Orbit dialog: Create writes the keys (one undo step), Cancel closes it.
     fn orbit_ui(&mut self, ctx: &egui::Context) {
         let Some(orbit) = &mut self.orbit_dialog else {
@@ -804,6 +1133,10 @@ impl AktisApp {
         if !self.timeline_panel.open {
             return;
         }
+        if self.timeline_panel.tab == timeline_panel::Tab::Queue {
+            self.queue_ui(ui);
+            return;
+        }
         let shown = self.shown_scene();
         let response = timeline_panel::ui(
             ui,
@@ -819,7 +1152,7 @@ impl AktisApp {
             self.camera_override = CameraOverride::default();
             self.playback.seek(self.playhead);
         }
-        if response.orbit {
+        if response.orbit && !self.job_active() {
             self.open_orbit_dialog();
         }
     }
@@ -952,7 +1285,7 @@ impl AktisApp {
 
     /// K: Play/Pause (Space is the fly camera's). Not while a text field has the keyboard.
     fn play_shortcut(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() || self.job_active() {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::K)) {
@@ -964,6 +1297,10 @@ impl AktisApp {
     /// Advances playback by the wall-clock time since the last frame; while playing, the
     /// camera follows the timeline and frames keep coming.
     fn tick_playback(&mut self, ctx: &egui::Context) {
+        if self.job_active() {
+            // The engines belong to the job: no playback meanwhile.
+            self.playback.pause();
+        }
         if !self.playback.is_playing() {
             self.last_tick = None;
             return;
@@ -1064,6 +1401,13 @@ impl AktisApp {
 
     /// New/Open: asks about unsaved changes first.
     fn request_replace(&mut self, action: ReplaceProject) {
+        if self.job_active() {
+            self.project_notes = vec![(
+                false,
+                "Finish or cancel the render job before opening another project.".to_owned(),
+            )];
+            return;
+        }
         if self.has_unsaved_changes() {
             self.confirm = Some(action);
         } else {
@@ -1377,6 +1721,69 @@ impl AktisApp {
         // The panels edit the shown scene; changes go to keys or the base (`animate`).
         let shown_before = self.shown_scene();
         let mut edit = shown_before.clone();
+        let job = self.job_active();
+        ui.add_enabled_ui(!job, |ui| self.render_settings_ui(ui, &mut edit));
+        if job {
+            ui.weak("Render and Output are locked while the render job holds the engines.");
+        }
+
+        ui.separator();
+        ui.heading("Camera");
+        let cam = &mut edit.camera;
+        ui.label(format!(
+            "Position {:.1}, {:.1}, {:.1}",
+            cam.position.x, cam.position.y, cam.position.z
+        ));
+        ui.label(format!("Yaw {:.1}°, pitch {:.1}°", cam.yaw, cam.pitch));
+        ui.add(egui::Slider::new(&mut cam.roll, -180.0..=180.0).text("Roll (°)"))
+            .on_hover_text(
+                "Tilts the camera around its view direction; positive turns it clockwise. \
+                 0 = level. The fly camera keeps the roll.",
+            );
+        ui.add(egui::Slider::new(&mut cam.fov_y, 30.0..=110.0).text("FOV"));
+        ui.add(
+            egui::Slider::new(&mut self.fly.speed, 0.5..=500.0)
+                .logarithmic(true)
+                .text("Speed"),
+        );
+
+        ui.separator();
+        ui.heading("Sun");
+        ui.add(egui::Slider::new(&mut edit.sun.altitude, -10.0..=90.0).text("Altitude"));
+        ui.add(egui::Slider::new(&mut edit.sun.azimuth, 0.0..=360.0).text("Azimuth"));
+        ui.add(
+            egui::Slider::new(&mut edit.sun.angular_diameter, 0.0..=10.0)
+                .text("Size (°)"),
+        )
+        .on_hover_text("Apparent sun diameter: 0.53° is the real sun; larger = softer shadows. Path tracer only.");
+        ui.add(egui::Slider::new(&mut edit.sky.turbidity, 1.7..=10.0).text("Haze"))
+            .on_hover_text(
+                "Atmospheric turbidity: 2 very clear, 3 clear, 6 hazy. Path tracer only.",
+            );
+
+        ui.separator();
+        ui.heading("Fog");
+        fog_ui(ui, &mut edit.fog);
+
+        ui.separator();
+        ui.collapsing("Controls", |ui| {
+            ui.label("W A S D: move");
+            ui.label("Space / Shift: up / down");
+            ui.label("Ctrl: move faster");
+            ui.label("Right-drag: look around");
+            ui.label("Scroll: change speed");
+        });
+        animate::route_edit(
+            &mut self.timeline,
+            &mut self.scene,
+            &shown_before,
+            &edit,
+            self.playhead,
+        );
+    }
+
+    /// The Render section (engine, its controls, Save PNG) and the Output section.
+    fn render_settings_ui(&mut self, ui: &mut egui::Ui, edit: &mut Scene) {
         ui.heading("Render");
         let before = self.engine;
         ui.radio_value(&mut self.engine, EngineChoice::Preview, self.preview.name());
@@ -1438,60 +1845,6 @@ impl AktisApp {
 
         ui.separator();
         self.output_ui(ui);
-
-        ui.separator();
-        ui.heading("Camera");
-        let cam = &mut edit.camera;
-        ui.label(format!(
-            "Position {:.1}, {:.1}, {:.1}",
-            cam.position.x, cam.position.y, cam.position.z
-        ));
-        ui.label(format!("Yaw {:.1}°, pitch {:.1}°", cam.yaw, cam.pitch));
-        ui.add(egui::Slider::new(&mut cam.roll, -180.0..=180.0).text("Roll (°)"))
-            .on_hover_text(
-                "Tilts the camera around its view direction; positive turns it clockwise. \
-                 0 = level. The fly camera keeps the roll.",
-            );
-        ui.add(egui::Slider::new(&mut cam.fov_y, 30.0..=110.0).text("FOV"));
-        ui.add(
-            egui::Slider::new(&mut self.fly.speed, 0.5..=500.0)
-                .logarithmic(true)
-                .text("Speed"),
-        );
-
-        ui.separator();
-        ui.heading("Sun");
-        ui.add(egui::Slider::new(&mut edit.sun.altitude, -10.0..=90.0).text("Altitude"));
-        ui.add(egui::Slider::new(&mut edit.sun.azimuth, 0.0..=360.0).text("Azimuth"));
-        ui.add(
-            egui::Slider::new(&mut edit.sun.angular_diameter, 0.0..=10.0)
-                .text("Size (°)"),
-        )
-        .on_hover_text("Apparent sun diameter: 0.53° is the real sun; larger = softer shadows. Path tracer only.");
-        ui.add(egui::Slider::new(&mut edit.sky.turbidity, 1.7..=10.0).text("Haze"))
-            .on_hover_text(
-                "Atmospheric turbidity: 2 very clear, 3 clear, 6 hazy. Path tracer only.",
-            );
-
-        ui.separator();
-        ui.heading("Fog");
-        fog_ui(ui, &mut edit.fog);
-
-        ui.separator();
-        ui.collapsing("Controls", |ui| {
-            ui.label("W A S D: move");
-            ui.label("Space / Shift: up / down");
-            ui.label("Ctrl: move faster");
-            ui.label("Right-drag: look around");
-            ui.label("Scroll: change speed");
-        });
-        animate::route_edit(
-            &mut self.timeline,
-            &mut self.scene,
-            &shown_before,
-            &edit,
-            self.playhead,
-        );
     }
 
     /// "Save PNG…": saves the selected engine's current image at viewport size.
@@ -1651,6 +2004,9 @@ impl AktisApp {
     }
 
     fn viewport_ui(&mut self, ui: &mut egui::Ui) {
+        if self.job_active() {
+            return self.job_viewport_ui(ui);
+        }
         let rect = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let ctx = ui.ctx().clone();
@@ -2078,6 +2434,7 @@ impl eframe::App for AktisApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_load();
         self.sync_shader_pack();
+        self.step_job(ui.ctx());
         self.file_shortcuts(ui.ctx());
         self.edit_shortcuts(ui.ctx());
         self.play_shortcut(ui.ctx());
@@ -2096,9 +2453,13 @@ impl eframe::App for AktisApp {
         }
         self.confirm_ui(ui.ctx());
         self.orbit_ui(ui.ctx());
+        self.job_confirm_ui(ui.ctx());
         self.update_title(ui.ctx());
         egui::Panel::left("project").show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.project_ui(ui));
+            let job = self.job_active();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
+            });
         });
         egui::Panel::right("settings").show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui));

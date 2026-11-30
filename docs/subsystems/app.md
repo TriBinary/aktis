@@ -19,7 +19,8 @@ bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Un
 step through scene and timeline edits (see "Undo and redo"). The timeline plays in real
 time (K), the preview draws the camera path, and a frame guide shows the output's aspect
 (see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper"). The viewport renders at the
-output resolution (see "Output").
+output resolution (see "Output"). The Render queue tab renders an animation or a still to
+PNG files (see "Render jobs").
 
 ## Design
 
@@ -52,6 +53,8 @@ output resolution (see "Output").
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
 | `orbit.rs` | The Orbit helper's values and key generation |
+| `job.rs` | A render job's snapshot (`JobSpec`), frame file names, status, time left |
+| `job_runner.rs` | Runs one job through the viewport's engines, a slice per UI frame, with a PNG writer thread and the denoiser |
 | `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
@@ -206,8 +209,8 @@ A File menu at the top (M7 task 3). The project file format is in
 ### Timeline panel
 
 The bottom panel (M7 task 5a; design in [animation.md](animation.md#timeline-panel)). A tab
-bar with a collapse arrow and the **Timeline** and **Render queue** tabs (the queue tab shows
-"No jobs yet." until task 9). Collapsed, only the tab bar shows.
+bar with a collapse arrow and the **Timeline** and **Render queue** tabs (the queue tab holds
+the render job, see "Render jobs"). Collapsed, only the tab bar shows.
 
 **Base and shown scene.** The app keeps the base scene (`scene`, saved in projects and the
 session) and the timeline. The viewport, Save PNG and the Camera/Sun/Fog panels show
@@ -343,6 +346,45 @@ An Output section in the right panel under Render (M7 task 8):
   (the design's "render at output resolution" option became this setting; decided with the
   maintainer while planning task 8, because rendering a path-traced still inside the click
   would freeze the app).
+
+### Render jobs
+
+M7 task 9a; design in [animation.md](animation.md#render-queue). One job at a time; the
+queue around it comes with task 9b, video with task 10.
+
+| Control (Render queue tab) | Does |
+|---|---|
+| Render animation… | Picks a folder (remembered in `[output] path`), then renders frames in to out as `<name>_0001.png`… (numbered from the frame index + 1, 4 digits or more). `<name>` = the project file's name, else the world's, made file-safe. If frames with those names exist: "Replace N existing frames?" (Replace / Cancel) |
+| Render still… | Save dialog (suggests `<name>_<frame>.png`), then renders the frame at the playhead to that file |
+| Job row | Kind, engine, size, status (Rendering, Pausing…, Paused, Done, Failed, Cancelled), a frame n / N bar, elapsed (pauses excluded), time left (mean time per written frame × frames left), Pause / Resume, Cancel, the target, the error when it failed |
+
+Disabled with the reason on hover while a job runs, without a world or during a load,
+while the shader pack isn't built, or (animation) when in = out. Video formats aren't used
+yet: a job always writes PNG.
+
+- **Snapshot** (`job::JobSpec`): engine, path-tracer spp/bounces/PBR and Denoise, base
+  scene, timeline, frames, output size (fitted to the GPU) and target, copied at start.
+  The fly camera's unkeyed moves aren't in it.
+- **Running** (`job_runner::JobRunner`, on the UI thread, at most 50 ms of GPU work per UI
+  frame): per frame the engine is reset, then rendered: the preview once; the path tracer
+  (path view, the job's settings; the panel's are restored afterwards) pass after pass
+  until its spp; a shader pack once, after 16 warm-up renders before the job's first frame,
+  so consecutive frames get the previous frame's matrices (TAA, motion blur). The image is
+  read back (tonemapped RGBA8) and a writer thread encodes the PNG while the next frame
+  renders; at most 2 frames wait. With Denoise (builds with OIDN) the path tracer's
+  radiance goes to a denoiser worker, one frame at a time (it skips older queued inputs),
+  and the writer tonemaps the result like the path tracer's display.
+- **While it runs** (also while paused): the viewport shows the job's engine output,
+  fitted, with "Render job · status · frame n / N (· spp)"; it can't be flown. Playback, K,
+  Orbit…, the Project panel, New/Open and the Render and Output sections are disabled; the
+  scene panels and the timeline stay editable for the project (the viewport shows those
+  edits once the job ends).
+- **Pause** finishes the frame being rendered (and its writes), then waits; **Resume**
+  continues with the next frame. **Cancel** stops at once; frames already written stay
+  (frames being written still finish).
+- **Log:** one line per written frame (`frame 37/300 · 4.1 s`, the time from the frame's
+  start to its file), plus a line at start and at the end. A render, read-back, denoise or
+  write error fails the job with the message.
 
 ### Orbit helper
 

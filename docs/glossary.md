@@ -113,4 +113,5 @@
 | **Path overlay** | The camera path drawn over the preview (line through every frame, dots at position keys); screen only, never rendered into images. |
 | **Frame guide** | Darkened bars in the viewport outside the output's aspect, showing what a render at the output resolution will frame. |
 | **Output resolution** | The fixed pixel size images are rendered at (`[output]` width × height), independent of the viewport; jobs always use it, the viewport too with Render size = Output. |
+| **Render job** | One animation (frames in to out) or still rendered offscreen at the output resolution to PNG files, from a snapshot of the project taken when it starts. |
 | **Render size** | Whether the viewport's engines render at the output resolution (shown scaled to fit) or at the viewport's own pixel size. |

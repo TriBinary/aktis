@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Render jobs: "Render animation…" and "Render still…" in the Render queue tab render
+  frames in to out (or the playhead's frame) at the output resolution with the selected
+  engine to numbered PNG files, with Pause/Resume, Cancel, progress, time left and a log
+  line per frame. The viewport shows the frame being rendered meanwhile.
 - Output resolution: an Output section with presets (720p to 4K) or a custom size. With
   Render size "Output" (the default) the viewport renders at that resolution, fitted
   inside a frame guide, and Save PNG saves that size; "Viewport" keeps the old behaviour.

@@ -856,10 +856,19 @@ notifications or keep-awake.
       section and a 1920×1080 shader-pack image fitted in a wider viewport. Not checked by
       hand yet: Viewport mode, custom sizes, Save PNG at 4K with the path tracer
       (maintainer).
-- [ ] 9a. **Job runner** (app): one job (animation or still) rendered offscreen to PNG
+- [x] 9a. **Job runner** (app): one job (animation or still) rendered offscreen to PNG
       frames, pause/cancel, the viewport shows the frame and can't be flown, progress, ETA
       and one log line per frame. *Verify:* unit tests for frame naming and ETA; opt-in
       test renders a 10-frame job on the 26.3 world; by hand.
+      *Done:* `job.rs` (snapshot, naming, status, ETA) and `job_runner.rs` (per-frame
+      rendering in 50 ms slices, PNG writer thread, denoiser one frame at a time,
+      pause/resume/cancel, log), Render animation… / Render still… and the job row in the
+      Render queue tab, the job viewport and the locks. Answers (maintainer, all defaults).
+      Found while building (handled): the denoiser worker skips older queued inputs, so
+      only one frame is denoised at a time (the next frame still renders meanwhile).
+      Tests: 5 `job`, 3 GPU `job_runner`, opt-in 10-frame job on the 26.3 world (preview
+      0.03 s, path tracer 4 spp 0.05 s at 320×180, M5 Max release). Not checked by hand
+      yet: the buttons, dialogs, job row and viewport in the app (maintainer).
 - [ ] 9b. **Render queue** (app): job snapshots, Add to queue (animation, still), the
       Render queue tab (reorder, remove, duplicate, open as project), world loads between
       jobs, queue saved in `app.ron`, resume skips frames on disk, quit confirmation.

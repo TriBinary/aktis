@@ -160,10 +160,8 @@ pub fn ui(
 ) -> PanelResponse {
     let mut response = PanelResponse::default();
     match state.tab {
-        Tab::Queue => {
-            ui.add_space(8.0);
-            ui.weak("No jobs yet.");
-        }
+        // The app draws the Render queue tab (it owns the job).
+        Tab::Queue => {}
         Tab::Timeline => {
             let before = *playhead;
             key_shortcuts(ui.ctx(), state, timeline, *playhead);
