@@ -12,7 +12,9 @@ Implemented: `World::open` (reads `level.dat`), dimension folders, region readin
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
 entities (`World::load_entities`). Biomes, block entities
-and other entities (mobs, armor stands) are `Planned`.
+and other entities (mobs, armor stands) are `Planned`. M8 (planned): parallel region
+reading and a far-terrain reader of chunk heightmaps (`lod`), see
+[far-terrain.md](far-terrain.md) and ADR 0019.
 
 ## Design
 
@@ -29,6 +31,7 @@ and other entities (mobs, armor stands) are `Planned`.
 | Block entities | Planned | Signs, chests, banners, heads… for special rendering. |
 | Entities | Working (M4) | See "Entities" below: paintings, item frames, glow item frames, block and item displays. Mobs, armor stands and players: `Planned` (their geometry is in game code). |
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
+| Far terrain (`lod`) | Planned (M8 task 4) | Columns from `Heightmaps` + the top sections; see [far-terrain.md](far-terrain.md#far-terrain-data-aktis_worldlod-task-4). |
 | Version range | Working (26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. Older chunk formats `Planned`. |
 
 ### Loading
@@ -42,7 +45,8 @@ and other entities (mobs, armor stands) are `Planned`.
   (`TooManyStates`).
 - `progress(done, total)` is called after every chunk, for the app's progress bar.
 - Single-threaded for now: a 9×9-chunk area of the 26.3 test world loads in ~21 ms
-  (release), so `rayon` isn't needed yet.
+  (release). At radius 64 (6 820 chunks) reading takes 0.73 s; regions are read in
+  parallel from M8 task 2b (planned).
 
 ### File format (26.3, data version 5023)
 

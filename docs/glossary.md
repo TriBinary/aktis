@@ -46,6 +46,12 @@
 | **Mesh origin** | World block position that vertex position 0,0,0 stands for (the selection's min corner). |
 | **Block grid** | Aktis' loaded selection: sections of interned block-state ids (`aktis_world::BlockGrid`). |
 | **Selection** | Block-coordinate box chosen for rendering. |
+| **Detail area / detail radius** | The part of the selection loaded block by block, in chunks around the centre (M8; the Project panel's former Radius). |
+| **Far terrain / far radius** | Terrain beyond the detail area, loaded only as a column heightfield and drawn coarser with distance, out to the far radius in chunks (M8, ADR 0019). |
+| **LOD (level of detail)** | Drawing far things with less data. Far-terrain levels L0–L4 keep one column per 1, 2, 4, 8 or 16 blocks square. |
+| **Heightmap (chunk)** | Per-column highest-block heights saved in each chunk (`Heightmaps`: `WORLD_SURFACE`, `MOTION_BLOCKING`, `MOTION_BLOCKING_NO_LEAVES`, `OCEAN_FLOOR`); far terrain is read from them. |
+| **Memory budget** | The most memory a load may use (Auto = 50 % of RAM); over it, the detail radius shrinks (M8, ADR 0020). |
+| **Re-centring** | Loading a new detail area around the camera in the background when it flies out of the current one (M8). |
 | **Scene** | Camera, sun, sky and fog settings: plain, serializable, animation-ready data. |
 | **Engine** | A rendering backend implementing `RenderEngine` (Path Tracer, Shader Pack). |
 | **One-shot / progressive engine** | An engine whose `render` produces a finished frame (Preview), or adds one sample pass to an accumulation that refines over many frames (Path Tracer). |

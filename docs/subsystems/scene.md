@@ -80,7 +80,9 @@ game_folder = "/Users/me/Library/Application Support/PrismLauncher/instances/26.
 jar = "/Users/me/Library/Application Support/PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar"
 save = "/Users/me/Library/Application Support/PrismLauncher/instances/26.3/minecraft/saves/Test"
 center = [0, 0]                  # block x, z; omitted = spawn
-radius = 8                       # chunks
+radius = 8                       # chunks: the detail radius
+far_radius = 64                  # chunks of far terrain, 0 = off (planned, M8)
+memory_budget_gb = 0             # 0 = Auto, 50 % of RAM (planned, M8)
 y_range = [-64, 319]
 max_texture_size = 128
 
@@ -152,6 +154,12 @@ for each fix:
 (floats in their shortest round-trip form); `toml`'s own writer would give each key a
 `[[timeline.tracks.keys]]` table, which reads the same. `constant_speed` is written only
 when on.
+
+Planned for M8 ([far-terrain.md](far-terrain.md#settings), ADRs 0019 and 0020):
+`far_radius` (0–512 chunks, missing = 0 so files from before M8 render as they did; new
+projects write 64) and `memory_budget_gb` (missing or 0 = Auto; otherwise at least 1).
+`radius` keeps its meaning as the detail radius. The format number stays 1: both fields
+are optional.
 
 Reading the rest of a project file clamps hand-edited values: radius 0–128, `y_range`
 into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 048 576,

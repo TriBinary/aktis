@@ -20,7 +20,10 @@ v10.1.8 renders with shadows and Complementary Reimagined r5.10 renders. The par
 Not yet: raw and resource-location custom textures, `shadowcomp` and other compute passes,
 images, Distant Horizons programs, clouds/weather/hand/particles/entity programs (Aktis's
 few entities are drawn as terrain), shadow culling and `shadowEntities`, pack options (pack
-defaults only). See "Compatibility table" and "Performance".
+defaults only). See "Compatibility table" and "Performance". Distant Horizons programs
+(`dh_terrain`, `dh_water`) are planned for M8 task 8 to draw far terrain, and pack
+geometry will be built only while the engine is in use ([far-terrain.md](far-terrain.md),
+ADRs 0019 and 0020).
 
 ## Loading (M5 task 2, working)
 

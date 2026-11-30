@@ -16,7 +16,9 @@ blocks, glowing emissive surfaces. PNG export (`aktis_render::export`) and the a
 path-tracer controls work too. M4 so far: the **denoiser features** (first-hit albedo and
 normal, see "Denoiser features") and **denoising** with OIDN in the engine (see
 "Denoiser"), with Denoise controls in the app (`docs/subsystems/app.md`). Performance: see
-"Performance" below.
+"Performance" below. M8 (planned): far terrain traced as a heightfield beyond the quad
+grid, and the engine's data uploaded only while it is in use (ADRs 0019, 0020,
+[far-terrain.md](far-terrain.md)).
 
 ## Design
 

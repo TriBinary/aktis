@@ -93,7 +93,7 @@ reopens the last world loaded from the panel.
 | Rescan | Re-reads install folders and saves |
 | World | Saves of the chosen instance; shows the in-game name and version from `level.dat` |
 | Centre | Spawn (default) or custom block X/Z; "Use camera position" copies the camera's column |
-| Radius | 0–128 chunks (default 8); shows the chunk count and warns above 32 |
+| Radius | 0–128 chunks (default 8); shows the chunk count and warns above 32. M8 (planned): becomes Detail radius, joined by Far radius, a size estimate and the memory budget ([far-terrain.md](far-terrain.md#settings)) |
 | Y | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
 | Resource packs | See "Resource packs" below |
 | Load / Cancel | Starts a background load with the instance's enabled packs; Cancel stops it at the next stage (a chunk read finishes first) |

@@ -9,7 +9,8 @@ reading images back.
 
 **In progress.** Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
 trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
-preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`) and PNG export (`export`).
+preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`) and PNG export (`export`). M8 (planned): far-terrain colours
+(`LodPalette`) and the preview's far-terrain meshes, see [far-terrain.md](far-terrain.md).
 
 ## Design
 
@@ -238,7 +239,7 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   read. (Default: later, when needed.)
 
 - Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
-  cave walls. The selection's min Y (project panel, default −64) cuts them when needed; hiding
+  cave walls (M8 keeps them; see [far-terrain.md](far-terrain.md#open-questions)). The selection's min Y (project panel, default −64) cuts them when needed; hiding
   unlit caves is a later option. (Default: keep full height.)
 - In the preview, water surfaces are invisible from below (back-face culled) and use the
   still texture everywhere (no flow direction); sloped surfaces came with M4. (Default:

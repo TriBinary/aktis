@@ -13,7 +13,7 @@ finishes.
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Done |
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Done |
 | M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
-| M8 | Big worlds | Chunk streaming, lower detail for far terrain, memory limits | Planned |
+| M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | In progress |
 
 ## M0: Scaffold (done)
 
@@ -914,3 +914,76 @@ M7 as for M3 row 18, M4 and M5 row 24.
 Out of scope for M7: animated block textures, motion blur, temporal denoising, graph editor
 and Bézier handles, 16-bit PNG/EXR, audio, headless rendering, animating engine settings,
 the world or packs.
+
+## M8: Big worlds (in progress)
+
+Goal: open a large map without running out of memory, with far terrain still visible.
+Design: [subsystems/far-terrain.md](subsystems/far-terrain.md), ADRs 0019 and 0020.
+
+Baseline (2026-11-30, `Test` save, M5 Max 64 GB, release, BSL selected): radius 32 = 4 217
+chunks, 16.2 M quads, ready in 2.2 s, footprint 10 GB steady / 17 GB peak; radius 64 = 6 820
+chunks (spawn is near the save's edge), 26.3 M quads, ready in 3.6 s + 4.3 s BSL geometry,
+14 GB / 20 GB. About 2 MB per chunk steady; the geometry is held four times (CPU mesh,
+preview, path tracer, shader pack) whichever engine is active.
+
+Decisions (maintainer, 2026-11-30, all defaults): test world `Test` (task 1 adds a centre
+setting to cover the whole save); re-centring the detail area, no chunk-by-chunk streaming;
+far terrain is a column heightfield in LOD rings, read from chunk `Heightmaps` plus the top
+section (ADR 0019); far terrain in preview, path tracer and shader packs (`dh_*` programs
+when the pack has them); a memory budget (Auto = 50 % of system RAM, `sysinfo`) that
+shrinks the detail radius, keeping the far terrain (ADR 0020); no CPU mesh copy, engine
+geometry uploaded only for the engine in use; unseen cave faces stay (open question); Detail
+radius 8 (max 128), Far radius 64 (max 512); disk cache for far tiles only if task 4 takes
+more than ~5 s on the whole save; jobs never re-centre; `far_radius` and the budget as
+optional project-file fields.
+
+- [x] 0. **Design** (docs): `far-terrain.md`, ADRs 0019 and 0020, project-file fields in
+      `scene.md`, roadmap. *Verify:* docs read correctly and agree with each other.
+      *Done:* M7 audit at the start of M8 (2026-11-30): every item ticked, docs match the
+      code; fmt, clippy and 530 tests clean; open from M7: smoke rows 26–29 by hand and the
+      Windows smoke tests. Baseline measured (above, and in `far-terrain.md` →
+      "Measurements"). `Heightmaps` checked in the `Test` save: all four maps, 37 longs of
+      9-bit values. Pointers to M8 added in `world.md`, `render-core.md`,
+      `path-tracer.md`, `shader-packs.md`, `app.md` and `overview.md`; glossary, docs
+      index, ADR index and CHANGELOG updated; every relative link and anchor checked.
+      Choice made while writing (flagged): project files without `far_radius` load with
+      far terrain off, so M7 projects and queued jobs render as before.
+- [ ] 1. **Measure** (world, render, pt, sp, app): opt-in `m8_big_world` benchmark: time per
+      load stage, bytes per structure (block grid, CPU mesh, quad grid, each engine's GPU
+      data), `AKTIS_TEST_CENTER` to cover the whole save; baseline table in
+      `far-terrain.md`. *Verify:* two runs agree within ±10 %; the gap between peak and
+      steady footprint is explained.
+- [ ] 2a. **One copy per engine** (app, render): upload path-tracer and shader-pack
+      geometry only for the engine in use; keep the `BlockGrid`, not the CPU mesh, and
+      re-mesh when a shader pack builds. *Verify:* footprint at radius 64 before/after;
+      tests for switching engines and rebuilding packs.
+- [ ] 2b. **Parallel chunk reading** (world): regions read in parallel (`rayon`).
+      *Verify:* the grid equals the single-threaded one (test); chunk time at radius 64.
+- [ ] 3. **Memory budget** (app, world): load-size estimate from task 1's per-chunk costs,
+      a Memory budget setting (Auto), the detail radius shrinks over budget and the app says
+      so; GPU out-of-memory errors caught. *Verify:* unit tests for the estimate; radius 128
+      on `Test` stays under budget.
+- [ ] 4. **Far-terrain data** (world): `aktis_world::lod`: per-column top height, top block
+      and water from `Heightmaps` + the top section, LOD levels 2/4/8/16 blocks per column,
+      read in parallel. *Verify:* handmade chunk NBT tests; on the real save the columns
+      match the top block of the full `BlockGrid`; time and memory for the whole save.
+- [ ] 5. **Far-terrain colours** (render): mean top-face colour per block state, tinted.
+      *Verify:* handmade texture tests.
+- [ ] 6. **Far terrain in the preview** (render, app): LOD rings meshed as block columns
+      beyond the detail radius, no overlap or gap at the edge; Project panel Detail radius
+      + Far radius, `--far-radius`. *Verify:* GPU test on a generated world (no gap at the
+      edge); screenshot of `Test` at far radius 128.
+- [ ] 7. **Far terrain in the path tracer** (pt): heightfield traced beyond the near grid
+      (min/max mip walk), sun shadows. *Verify:* GPU test: albedo matches the preview;
+      ms per pass.
+- [ ] 8. **Far terrain in shader packs** (sp): `dh_terrain`/`dh_water` with the `dh*`
+      uniforms when the pack has them, else `gbuffers_terrain`. *Verify:* handmade pack
+      test; BSL and Complementary screenshots.
+- [ ] 9. **Re-centring** (app): when the camera leaves the detail area, load the new one in
+      the background and swap it in; far terrain stays. *Verify:* unit tests for the
+      trigger; flying across the save by hand.
+- [ ] 10. **Close M8**: numbers, docs pass, smoke-test rows. *Verify:* smoke test on macOS
+      (and Windows if possible).
+
+Out of scope for M8: chunk-by-chunk streaming, hiding unseen cave faces, a disk cache for
+far tiles (unless task 4 needs it), overhangs and caves in far terrain, far entities.

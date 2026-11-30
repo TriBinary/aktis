@@ -7,6 +7,11 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Big worlds (M8) design: `docs/subsystems/far-terrain.md` (detail area plus a far-terrain
+  heightfield in LOD rings for every engine, a memory budget, one geometry copy per engine
+  in use, re-centring), ADRs 0019 and 0020, the planned `far_radius` and
+  `memory_budget_gb` project-file fields in `scene.md`, baseline load times and memory on
+  the 26.3 test save, and the M8 task list in the roadmap. No code yet.
 - Animation performance notes: frame times per engine at 1080p, encode times and the
   shader-pack warm-up check (`docs/subsystems/animation.md` → "Performance"), from a new
   opt-in benchmark.
