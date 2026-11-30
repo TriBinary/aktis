@@ -594,11 +594,19 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       day and night, worst program 8 textures / 4 samplers. Complementary: every pipeline
       program but `deferred1` builds (at most 14 textures / 4 samplers) and it already draws
       a recognizable image of the Test save (no clouds, no shadows).
-- [ ] 2. **Complementary compile fixes** (sp): `deferred1` (naga "Special type is not
+- [x] 2. **Complementary compile fixes** (sp): `deferred1` (naga "Special type is not
       registered", probably a `modf`/`frexp` result) through a patch rule; Iris core
       uniforms used without a declaration (`projectionMatrix`, `modelViewMatrix`, …)
       declared by the patcher; Distant Horizons programs stay skipped. *Verify:* a rule test
-      per fix; the census compiles every enabled non-DH program.
+      per fix; the census compiles every enabled non-DH program. *Done:* patcher rules 13–15:
+      `modf`/`frexp` → helpers (naga can't type glslang's `ModfStruct`/`FrexpStruct`; both
+      confirmed failing), Iris core uniforms and attributes declared when used undeclared
+      (attributes in a legacy input's slot alias it), `gl_VertexID`/`gl_InstanceID` →
+      Vulkan names (found on the way). Tests: three rule tests, a GPU test of the helpers'
+      values. Census: Complementary 30 of 33 (only DH and the disabled `shadowcomp` left),
+      all 15 pipeline programs build; BSL unchanged (29 of 32) with byte-identical images.
+      Found: Complementary's clouds take their shape from a custom texture
+      (`texture.deferred.colortex3`), so they look wrong until task 6.
 - [ ] 3. **Shadow pass** (sp): `shadowtex0/1`, `shadowcolor0/1` (formats, clears,
       `shadowMapResolution`); `shadow_solid`/`_cutout`/`_water` (→ `shadow`); solid and
       cutout → copy to `shadowtex1`, water → `shadowtex0`; `shadowModelView` from Aktis's

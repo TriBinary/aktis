@@ -404,3 +404,54 @@ fn a_pass_with_more_textures_than_samplers_runs() {
     assert!((f32::from(p[1]) - 127.5).abs() <= 1.0, "{p:?}");
     assert_eq!(p[2], 0, "{p:?}");
 }
+
+/// M6 task 2: the patcher's `modf` and `frexp` helpers give GLSL's results.
+#[test]
+fn modf_and_frexp_helpers_compute_glsl_results() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    // modf(-2.25) = -0.25, integer part -2; frexp(6.0) = 0.75 × 2^3; frexp(-0.3) =
+    // -0.6 × 2^-1; modf(vec2(3.5, 0.75)).
+    let final_fsh = "#version 120\nvarying vec2 texcoord;\nvoid main() {\n\
+        float i; float f = modf(-2.25, i);\n\
+        int e; float m = frexp(6.0, e);\n\
+        int e2; float m2 = frexp(-0.3, e2);\n\
+        vec2 i2; vec2 f2 = modf(vec2(3.5, 0.75), i2);\n\
+        gl_FragColor = vec4(-f + (i + 2.0), m + float(e) * 0.01 - 0.03 + f2.x - 0.5,\n\
+            -m2 * 0.5 + float(e2 + 1), (i2.x + f2.y) / 4.0);\n\
+    }\n";
+    let files: BTreeMap<String, Vec<u8>> = [("final.vsh", FULL_VSH), ("final.fsh", final_fsh)]
+        .iter()
+        .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
+        .collect();
+    let pack = ShaderPack::from_files("modf".into(), files, &Environment::default());
+    let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
+    let scene = Scene::default();
+    renderer
+        .render(
+            &gpu,
+            &FrameInputs {
+                scene: &scene,
+                resolution: (W, H),
+                frame_counter: 0,
+                frame_time_counter: 0.0,
+                render_distance: 64.0,
+                eye_light: Light::FALLBACK,
+                eye_in_water: false,
+                atlas_size: renderer.atlas_size(),
+                shadow_distance: renderer.shadow_distance(),
+            },
+        )
+        .unwrap();
+    let pixels = aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap();
+    let i = ((H / 2 * W + W / 2) * 4) as usize;
+    let p = &pixels[i..i + 4];
+    // R 0.25; G 0.75 + 0.03 − 0.03 + 0.5 − 0.5 = 0.75; B 0.3 + 0 = 0.3; A (3 + 0.75) / 4.
+    let expect = [0.25, 0.75, 0.3, 0.9375].map(|v: f32| v * 255.0);
+    for (got, want) in p.iter().zip(expect) {
+        assert!((f32::from(*got) - want).abs() <= 1.0, "{p:?} vs {expect:?}");
+    }
+}

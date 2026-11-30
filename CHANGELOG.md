@@ -231,6 +231,9 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- Shader packs: `modf` and `frexp`, Iris's core uniforms and attributes used without a
+  declaration, and `gl_VertexID`/`gl_InstanceID` now compile. Every enabled Complementary
+  program except the Distant Horizons ones compiles, including its clouds pass.
 - Shader packs: textures a program never uses are dropped, and textures sampled the same
   way share one sampler, so packs that declare many textures fit Metal's 16 samplers per
   stage. Complementary Reimagined now builds and draws terrain (no clouds or shadows yet);

@@ -146,6 +146,11 @@ pub struct StageInfo {
     pub draw_buffers: Option<Vec<u32>>,
     /// `const` declarations (code and directive comments), in order: (name, value text).
     pub consts: Vec<(String, String)>,
+    /// Every name declared at global scope (any qualifier).
+    pub globals: BTreeSet<String>,
+    /// Iris core attributes the stage uses without declaring them (declared by the
+    /// prelude, as Iris does).
+    pub implicit_inputs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +260,29 @@ const KNOWN_ATTRIBUTES: &[(&str, u32)] = &[
     ("at_velocity", 10),
 ];
 
+/// Iris's core-profile uniforms, declared by the patcher when a stage uses one without
+/// declaring it (Iris declares them for packs; Complementary's `gbuffers_line` relies on
+/// it): (name, type).
+const IRIS_CORE_UNIFORMS: &[(&str, &str)] = &[
+    ("modelViewMatrix", "mat4"),
+    ("modelViewMatrixInverse", "mat4"),
+    ("projectionMatrix", "mat4"),
+    ("projectionMatrixInverse", "mat4"),
+    ("normalMatrix", "mat3"),
+    ("textureMatrix", "mat4"),
+    ("chunkOffset", "vec3"),
+];
+
+/// Iris's core-profile vertex attributes, declared the same way: (name, type).
+const IRIS_CORE_ATTRIBUTES: &[(&str, &str)] = &[
+    ("vaPosition", "vec3"),
+    ("vaColor", "vec4"),
+    ("vaUV0", "vec2"),
+    ("vaUV1", "ivec2"),
+    ("vaUV2", "ivec2"),
+    ("vaNormal", "vec3"),
+];
+
 /// First location for attributes Aktis doesn't know (wgpu allows locations 0–15).
 const FIRST_FREE_ATTRIBUTE: u32 = 11;
 
@@ -283,6 +311,17 @@ const TEXTURE_RENAMES: &[(&str, &str)] = &[
     ("shadow2DLod", "aktis_shadow2DLod"),
 ];
 
+/// Built-in functions replaced by helpers (naga's SPIR-V reader can't type the struct
+/// results glslang emits for `modf` and `frexp` with an `out` parameter).
+const FUNCTION_RENAMES: &[(&str, &str)] = &[("modf", "aktis_modf"), ("frexp", "aktis_frexp")];
+
+/// GL built-in variables with another name in Vulkan GLSL (Aktis draws without a base
+/// vertex or instance, so the values agree).
+const VULKAN_RENAMES: &[(&str, &str)] = &[
+    ("gl_VertexID", "gl_VertexIndex"),
+    ("gl_InstanceID", "gl_InstanceIndex"),
+];
+
 /// GLSL functions that take a combined sampler (the pair is rebuilt as their argument).
 const TEXTURE_FUNCTIONS: &[&str] = &[
     "texture",
@@ -304,9 +343,29 @@ const TEXTURE_FUNCTIONS: &[&str] = &[
     "textureQueryLevels",
 ];
 
-/// Shadow comparisons done by hand (naga rejects depth compares on `texture2D`; ADR 0014):
-/// (name, source). `aktis_shadow2D` keeps the legacy `vec4` result.
+/// Helper functions, added to a stage that calls them: (name, source). Shadow comparisons
+/// are done by hand (naga rejects depth compares on `texture2D`; ADR 0014;
+/// `aktis_shadow2D` keeps the legacy `vec4` result); `modf` and `frexp` are rebuilt from
+/// simpler functions (see [`FUNCTION_RENAMES`]).
 const HELPERS: &[(&str, &str)] = &[
+    (
+        "aktis_modf",
+        "float aktis_modf(float x, out float i) { i = trunc(x); return x - i; } \
+         vec2 aktis_modf(vec2 x, out vec2 i) { i = trunc(x); return x - i; } \
+         vec3 aktis_modf(vec3 x, out vec3 i) { i = trunc(x); return x - i; } \
+         vec4 aktis_modf(vec4 x, out vec4 i) { i = trunc(x); return x - i; }",
+    ),
+    (
+        "aktis_frexp",
+        "float aktis_frexp(float x, out int e) { \
+             if (x == 0.0 || isinf(x) || isnan(x)) { e = 0; return x; } \
+             e = int(floor(log2(abs(x)))) + 1; float m = x * exp2(float(-e)); \
+             if (abs(m) >= 1.0) { m *= 0.5; e += 1; } else if (abs(m) < 0.5) { m *= 2.0; e -= 1; } \
+             return m; } \
+         vec2 aktis_frexp(vec2 x, out ivec2 e) { int a, b; vec2 m = vec2(aktis_frexp(x.x, a), aktis_frexp(x.y, b)); e = ivec2(a, b); return m; } \
+         vec3 aktis_frexp(vec3 x, out ivec3 e) { int a, b, c; vec3 m = vec3(aktis_frexp(x.x, a), aktis_frexp(x.y, b), aktis_frexp(x.z, c)); e = ivec3(a, b, c); return m; } \
+         vec4 aktis_frexp(vec4 x, out ivec4 e) { int a, b, c, d; vec4 m = vec4(aktis_frexp(x.x, a), aktis_frexp(x.y, b), aktis_frexp(x.z, c), aktis_frexp(x.w, d)); e = ivec4(a, b, c, d); return m; }",
+    ),
     (
         "aktis_shadow2D",
         "vec4 aktis_shadow2D(texture2D t, sampler s, vec3 c) { return vec4(float(c.z <= texture(sampler2D(t, s), c.xy).r)); }",
@@ -501,7 +560,12 @@ pub fn prepare(pre: &str, stage: Stage) -> Result<(String, StageInfo), String> {
                         "aktis_FrontColor"
                     }
                     _ => {
-                        if let Some((_, to)) = TEXTURE_RENAMES.iter().find(|(f, _)| *f == name) {
+                        if let Some((_, to)) = TEXTURE_RENAMES
+                            .iter()
+                            .chain(FUNCTION_RENAMES)
+                            .chain(VULKAN_RENAMES)
+                            .find(|(f, _)| *f == name)
+                        {
                             to
                         } else if let Some((gl, to, _)) =
                             BUILTINS.iter().find(|(gl, _, _)| *gl == name)
@@ -521,7 +585,53 @@ pub fn prepare(pre: &str, stage: Stage) -> Result<(String, StageInfo), String> {
     }
 
     analyse(&out, stage, &mut info)?;
+    declare_iris_core_names(&out, stage, &mut info);
     Ok((out, info))
+}
+
+/// Iris core uniforms and attributes used but not declared get a declaration.
+fn declare_iris_core_names(src: &str, stage: Stage, info: &mut StageInfo) {
+    let toks = tokenize(src);
+    let mut used = BTreeSet::new();
+    let mut prev: Option<Tok<'_>> = None;
+    for t in toks {
+        if let Tok::Ident(name) = t
+            && !matches!(prev, Some(Tok::Punct(".")))
+        {
+            used.insert(name);
+        }
+        if !t.is_space() {
+            prev = Some(t);
+        }
+    }
+    let wanted = |name: &str| used.contains(name) && !info.globals.contains(name);
+    for (name, ty) in IRIS_CORE_UNIFORMS {
+        if wanted(name) {
+            info.uniforms.push(UniformSlot {
+                name: (*name).into(),
+                member: (*name).into(),
+                ty: (*ty).into(),
+                array: None,
+                is_bool: false,
+                default: None,
+                offset: 0,
+                size: 0,
+            });
+        }
+    }
+    if stage == Stage::Vertex {
+        for (name, ty) in IRIS_CORE_ATTRIBUTES {
+            if wanted(name) {
+                info.inputs.push(InterfaceVar {
+                    name: (*name).into(),
+                    ty: (*ty).into(),
+                    array: None,
+                    location: None,
+                });
+                info.implicit_inputs.push((*name).into());
+            }
+        }
+    }
 }
 
 /// `[ k ]` with a literal k after `i`: (k, index after `]`).
@@ -811,6 +921,8 @@ fn analyse(src: &str, stage: Stage, info: &mut StageInfo) -> Result<(), String> 
         let Some(decl) = parse_decl(body) else {
             continue;
         };
+        info.globals
+            .extend(decl.vars.iter().map(|(name, _, _)| name.clone()));
         if decl.has("uniform") {
             for (name, array, init) in &decl.vars {
                 if is_opaque(&decl.ty) {
@@ -1005,6 +1117,11 @@ pub fn build_layout(stages: &[(Stage, &StageInfo)]) -> Result<ProgramLayout, Str
             if let Some((other, _)) = used.get(&loc)
                 && *other != a.name
             {
+                // An undeclared core attribute in a legacy input's slot reads that input
+                // (`emit` aliases it).
+                if vs.implicit_inputs.contains(&a.name) && other.starts_with("gl_") {
+                    continue;
+                }
                 return Err(format!(
                     "vertex inputs {} and {} share location {loc}",
                     a.name, other
@@ -1227,6 +1344,33 @@ pub fn emit(
                     "layout(location = {}) in {} {member};\n",
                     v.location, v.ty
                 ));
+            } else if info.implicit_inputs.contains(&v.name) {
+                p.push_str(&format!(
+                    "layout(location = {}) in {} {};\n",
+                    v.location, v.ty, v.name
+                ));
+            }
+        }
+        // Undeclared core attributes sharing a legacy input's slot alias that input.
+        for name in &info.implicit_inputs {
+            if layout.vertex_inputs.iter().any(|v| &v.name == name) {
+                continue;
+            }
+            let alias = KNOWN_ATTRIBUTES
+                .iter()
+                .find(|(n, _)| n == name)
+                .and_then(|(_, loc)| layout.vertex_inputs.iter().find(|v| v.location == *loc))
+                .and_then(|v| BUILTINS.iter().find(|(gl, _, _)| *gl == v.name))
+                .zip(IRIS_CORE_ATTRIBUTES.iter().find(|(n, _)| n == name));
+            if let Some(((_, member, Builtin::Input(_, from)), (_, to))) = alias {
+                let value = match (*from, *to) {
+                    (f, t) if f == t => (*member).to_string(),
+                    ("vec4", "vec3") => format!("{member}.xyz"),
+                    ("vec4", "vec2") => format!("{member}.xy"),
+                    ("vec4", "ivec2") => format!("ivec2({member}.xy)"),
+                    (_, t) => format!("{t}({member})"),
+                };
+                p.push_str(&format!("#define {name} ({value})\n"));
             }
         }
     }

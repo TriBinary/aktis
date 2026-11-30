@@ -112,7 +112,8 @@ pixel values, that the image is upright, the cutout alpha test, no texels from
 neighbouring atlas tiles, and the history over three frames. `AKTIS_TEST_PNG_DIR` saves
 `runner_handmade.png`. A second test (M6 task 1) has a `final` pass sample 19 textures
 (more than Metal's 16 samplers per stage): it must build with 3 shared samplers and read
-the right values from each kind (buffers, depth). `pack_census.rs` →
+the right values from each kind (buffers, depth). A third checks the `modf`/`frexp`
+helpers' values on the GPU (negative numbers, vectors, exponents). `pack_census.rs` →
 `runner_builds_the_pack` builds a real pack's pipeline, prints textures and samplers per
 built program, and renders two empty frames under a wgpu validation error scope.
 
@@ -131,7 +132,8 @@ style outputs and `RENDERTARGETS`, `bool` uniforms, `gl_Fog`, `gl_TexCoord`, inc
 inactive directives, error file and line, layout conflicts, Iris core attributes, compute
 with images, a 24-texture header with 3 used (unused textures and samplers leave the layout
 and the modules), samplers shared by kind across stages, still translating to MSL and
-HLSL) compiled through glslang and naga
+HLSL; `modf`/`frexp` with out parameters; Iris core uniforms and attributes used
+undeclared, aliasing legacy inputs, `gl_VertexID`) compiled through glslang and naga
 with their layouts checked.
 
 Shader packs (M5): `aktis-sp/tests/pack_census.rs` never fails on shader errors; it prints

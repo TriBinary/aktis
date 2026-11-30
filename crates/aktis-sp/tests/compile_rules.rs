@@ -677,3 +677,136 @@ fn samplers_are_shared_by_kind() {
         1
     );
 }
+
+#[test]
+fn modf_and_frexp_with_out_parameters() {
+    // glslang emits ModfStruct / FrexpStruct, whose result types naga's SPIR-V reader
+    // doesn't register (Complementary's cloud coordinates use modf).
+    let fsh = "\
+#version 120
+varying vec2 uv;
+void main() {
+    vec2 i, f = modf(uv * 4.0 + 0.5, i);
+    float k;
+    float g = modf(uv.x, k);
+    vec3 i3;
+    vec3 f3 = modf(vec3(uv, 1.5), i3);
+    int e;
+    float m = frexp(uv.y * 8.0, e);
+    ivec2 e2;
+    vec2 m2 = frexp(uv, e2);
+    gl_FragData[0] = vec4(f + i, g + k + f3.x + i3.z, m * float(e) + m2.x + float(e2.y));
+}
+";
+    let p = compile(
+        &[
+            ("world0/composite.vsh", PASS_VSH),
+            ("world0/composite.fsh", fsh),
+        ],
+        "composite",
+    );
+    let p = p.unwrap_or_else(|e| panic!("{e}"));
+    assert!(glsl(&p, Stage::Fragment).contains("aktis_modf("));
+}
+
+#[test]
+fn iris_core_names_used_without_a_declaration() {
+    // Like Complementary's gbuffers_line: core uniforms and attributes used undeclared.
+    let vsh = "\
+#version 150
+out vec4 color;
+uniform mat4 gbufferModelView;
+void main() {
+    vec4 a = projectionMatrix * modelViewMatrix * vec4(vaPosition, 1.0);
+    vec4 b = projectionMatrix * modelViewMatrix * vec4(vaPosition + vaNormal, 1.0);
+    color = vaColor;
+    gl_Position = mix(a, b, 0.5);
+}
+";
+    let fsh = "\
+#version 150
+in vec4 color;
+struct S { mat3 normalMatrix; };
+void main() {
+    S s;
+    s.normalMatrix = mat3(1.0);
+    float normalMatrix = 2.0; // a local of the same name hides the uniform
+    gl_FragData[0] = color * normalMatrix * s.normalMatrix[0].x;
+}
+";
+    let p = compile(
+        &[
+            ("world0/gbuffers_line.vsh", vsh),
+            ("world0/gbuffers_line.fsh", fsh),
+        ],
+        "gbuffers_line",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let uniforms: Vec<&str> = p.layout.uniforms.iter().map(|u| u.name.as_str()).collect();
+    assert!(uniforms.contains(&"projectionMatrix"), "{uniforms:?}");
+    assert!(uniforms.contains(&"modelViewMatrix"), "{uniforms:?}");
+    assert!(uniforms.contains(&"gbufferModelView"), "{uniforms:?}");
+    // `s.normalMatrix` (a field) isn't a use, but the local's name is: the uniform gets
+    // declared too and the local hides it, which is harmless.
+    assert!(uniforms.contains(&"normalMatrix"), "{uniforms:?}");
+    let inputs: Vec<(&str, u32)> = p
+        .layout
+        .vertex_inputs
+        .iter()
+        .map(|v| (v.name.as_str(), v.location))
+        .collect();
+    assert_eq!(inputs, [("vaPosition", 0), ("vaColor", 1), ("vaNormal", 4)]);
+    assert_eq!(
+        location_of(glsl(&p, Stage::Vertex), "vaPosition"),
+        Some(0),
+        "{}",
+        glsl(&p, Stage::Vertex)
+    );
+}
+
+#[test]
+fn undeclared_core_attributes_alias_legacy_inputs() {
+    // gbuffers_line in Complementary uses gl_Normal (lighting include) and vaNormal.
+    let vsh = "\
+#version 150
+out vec3 n;
+out vec2 uv;
+void main() {
+    n = gl_Normal + vaNormal;
+    uv = gl_MultiTexCoord0.xy + vaUV0;
+    gl_Position = ftransform() + vec4(vaPosition, 0.0);
+    if (gl_VertexID % 2 == 0) gl_Position.x += float(gl_InstanceID);
+}
+";
+    let fsh =
+        "#version 150\nin vec3 n;\nin vec2 uv;\nvoid main() { gl_FragData[0] = vec4(n, uv.x); }\n";
+    let p = compile(
+        &[
+            ("world0/gbuffers_line.vsh", vsh),
+            ("world0/gbuffers_line.fsh", fsh),
+        ],
+        "gbuffers_line",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let inputs: Vec<(&str, u32)> = p
+        .layout
+        .vertex_inputs
+        .iter()
+        .map(|v| (v.name.as_str(), v.location))
+        .collect();
+    // One input per slot, under the legacy names.
+    assert_eq!(
+        inputs,
+        [("gl_Vertex", 0), ("gl_MultiTexCoord0", 2), ("gl_Normal", 4)]
+    );
+    let vs = glsl(&p, Stage::Vertex);
+    assert!(vs.contains("#define vaNormal (aktis_Normal)"), "{vs}");
+    assert!(
+        vs.contains("#define vaUV0 (aktis_MultiTexCoord0.xy)"),
+        "{vs}"
+    );
+    assert!(vs.contains("#define vaPosition (aktis_Vertex.xyz)"), "{vs}");
+    // Vulkan names for the vertex and instance index.
+    assert!(vs.contains("gl_VertexIndex % 2"), "{vs}");
+    assert!(vs.contains("gl_InstanceIndex"), "{vs}");
+}
