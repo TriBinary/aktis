@@ -11,7 +11,7 @@ finishes.
 | M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Done |
 | M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Done |
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Done |
-| M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | In progress |
+| M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Done |
 | M7 | Animation | Keyframe timeline, frame sequences, video via ffmpeg (to be designed later) | Planned |
 | M8 | Big worlds | Chunk streaming, lower detail for far terrain, memory limits | Planned |
 
@@ -554,7 +554,7 @@ bindings" task is folded into the patcher, so the list is one shorter).
       16. Smoke test on macOS (rows 1–24 of `testing.md`, shader-pack row 24 included):
       passed (maintainer, 2026-11-29, Apple M5 Max, Metal). Not run on Windows.
 
-## M6: Shader-pack compatibility (in progress)
+## M6: Shader-pack compatibility (done)
 
 Goal: Complementary renders; BSL renders with shadows. Tested with BSL v10.1.8 and
 Complementary Reimagined r5.10, both placed by the maintainer in the 26.3 Prism instance's
@@ -669,9 +669,8 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       faint edge stays at sunset and night. No validation errors; only `dh_terrain`,
       `dh_water` and the disabled `shadowcomp` don't build; 4.7–5.1 ms per frame. BSL's
       horizon is paler with the game's fog colour.
-- [ ] 8. **Close M6**: compatibility table, timings for both packs, docs pass, smoke-test
-      row (shadows, Complementary in the app). *Verify:* smoke test on macOS. *Done so
-      far:* timings (1280×720, M5 Max, 128 frames, with shadows; table in
+- [x] 8. **Close M6**: compatibility table, timings for both packs, docs pass, smoke-test
+      row (shadows, Complementary in the app). *Verify:* smoke test on macOS. *Done:* timings (1280×720, M5 Max, 128 frames, with shadows; table in
       `shader-packs.md` → Performance): BSL 2.6–2.9 ms per frame at radius 4 and 4.6–4.7 ms
       at radius 8; Complementary 3.1–3.6 and 5.3–5.7 ms. Warm pack builds take 0.2–0.3 s
       (BSL) and 0.36–0.49 s (Complementary). The compatibility table is rewritten as
@@ -679,5 +678,9 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       shader-packs status, performance and open questions (fog sunset tint, dark lower
       plane), README status and features, `aktis-sp` crate status. Two app hover texts
       still said "no shadows yet" and are fixed. Smoke-test row 25 added (shadows in BSL,
-      Complementary in the app). *Open:* the smoke test on macOS (rows 1–25,
-      maintainer); Windows as in M5.
+      Complementary in the app). Smoke test on macOS (rows 1–25 of `testing.md`): passed
+      (maintainer, 2026-11-30, Metal). Not run on Windows.
+
+M6 closed on 2026-11-30. Open for later: Windows (DX12/Vulkan) smoke tests (M3 row 18, M4
+rows 18–23, M5 row 24, M6 row 25); `shadowEntities`, shadow culling and per-map compare
+filtering (open questions in `shader-packs.md`).

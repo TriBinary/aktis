@@ -10,12 +10,11 @@ two engines:
 
 Runs on **macOS (Apple Silicon)** and **Windows**.
 
-> **Status: early development.** Milestones M1–M5 are done: Aktis loads 26.3 worlds with
+> **Status: early development.** Milestones M1–M6 are done: Aktis loads 26.3 worlds with
 > resource packs, shows a fly-through preview and path-traces it with LabPBR materials,
 > glowing blocks as lights, water, height fog, paintings, item frames and display entities,
 > and denoises the result. Its shader-pack engine renders worlds with BSL and Complementary
-> Reimagined, shadows included (M6, waiting for its smoke test); see the
-> [roadmap](docs/roadmap.md).
+> Reimagined, shadows included; see the [roadmap](docs/roadmap.md).
 
 ## Features
 
