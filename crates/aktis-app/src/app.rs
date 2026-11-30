@@ -14,6 +14,7 @@ use eframe::egui_wgpu;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+use crate::animate::{self, CameraOverride};
 use crate::cli::{Args, LARGE_RADIUS};
 use crate::denoising::{self, DenoiseSettings, Denoising};
 use crate::fly::{FlyCamera, MoveKeys};
@@ -25,6 +26,7 @@ use crate::project_file::{
 };
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
 use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
+use crate::timeline_panel::{self, PanelState};
 use crate::viewport::{Engines, Source, Viewport, pixel_size};
 
 /// eframe storage key for [`Saved`].
@@ -68,6 +70,10 @@ struct Saved {
     project_path: Option<PathBuf>,
     /// The open project's world when it couldn't be loaded (see `AktisApp::world_override`).
     world_override: Option<(WorldSection, PacksSection)>,
+    /// Playhead time in seconds.
+    playhead: f64,
+    /// Bottom panel: open, tab, collapsed groups, zoom.
+    timeline_panel: PanelState,
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -239,6 +245,12 @@ pub struct AktisApp {
     confirm: Option<ReplaceProject>,
     /// The window title last sent.
     title: String,
+    /// Playhead time in seconds (on a frame); the scene shown is the timeline here.
+    playhead: f64,
+    /// The fly camera's moves of animated camera values ("Camera not keyed").
+    camera_override: CameraOverride,
+    /// Bottom panel state.
+    timeline_panel: PanelState,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -305,7 +317,14 @@ impl AktisApp {
             project_notes: Vec::new(),
             confirm: None,
             title: String::new(),
+            playhead: saved.playhead,
+            camera_override: CameraOverride::default(),
+            timeline_panel: saved.timeline_panel,
         };
+        app.playhead = animate::snap(
+            &app.timeline,
+            app.playhead.clamp(0.0, app.timeline.duration),
+        );
         // Compare the restored session with the file on disk (the session may hold unsaved
         // changes from the last run).
         if let Some(path) = &app.project_path {
@@ -505,7 +524,9 @@ impl AktisApp {
                 .fold(egui::Vec2::ZERO, |a, d| a + d);
             (motion, i.pointer.secondary_down())
         });
-        self.fly.look(&mut self.scene.camera, motion);
+        if motion != egui::Vec2::ZERO {
+            self.fly_camera(|fly, camera| fly.look(camera, motion));
+        }
         if !still_down {
             self.look_anchor = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(egui::CursorGrab::None));
@@ -584,6 +605,53 @@ impl AktisApp {
         );
         if action.reload {
             self.shader_packs.reload();
+        }
+    }
+
+    /// The scene shown: the timeline at the playhead, then the fly camera's override.
+    fn shown_scene(&self) -> Scene {
+        animate::shown_scene(
+            &self.timeline,
+            &self.scene,
+            self.playhead,
+            &self.camera_override,
+        )
+    }
+
+    /// Moves the shown camera with the fly camera; animated values go to the override, the
+    /// rest to the base (`animate::apply_fly`).
+    fn fly_camera(&mut self, f: impl FnOnce(&FlyCamera, &mut Camera)) {
+        let evaluated = self.timeline.scene_at(&self.scene, self.playhead).camera;
+        let mut camera = evaluated.clone();
+        self.camera_override.apply(&mut camera);
+        f(&self.fly, &mut camera);
+        animate::apply_fly(
+            &self.timeline,
+            &mut self.scene,
+            &mut self.camera_override,
+            &evaluated,
+            &camera,
+        );
+    }
+
+    /// The bottom panel: tab bar, and the Timeline or Render queue tab when open.
+    fn bottom_panel_ui(&mut self, ui: &mut egui::Ui) {
+        timeline_panel::tab_bar(ui, &mut self.timeline_panel);
+        if !self.timeline_panel.open {
+            return;
+        }
+        let shown = self.shown_scene();
+        let response = timeline_panel::ui(
+            ui,
+            &mut self.timeline_panel,
+            &mut self.timeline,
+            &mut self.scene,
+            &mut self.playhead,
+            &shown,
+        );
+        if response.playhead_moved {
+            // Moving the playhead puts the camera back on the timeline.
+            self.camera_override = CameraOverride::default();
         }
     }
 
@@ -783,6 +851,8 @@ impl AktisApp {
                 self.output = OutputSettings::default();
                 self.world_override = None;
                 self.project_notes.clear();
+                self.camera_override = CameraOverride::default();
+                self.playhead = 0.0;
                 log::info!("new project");
             }
             ReplaceProject::Open => {
@@ -809,6 +879,8 @@ impl AktisApp {
         let mut notes = Vec::new();
         self.scene = file.scene.clone();
         self.timeline = file.timeline.clone();
+        self.camera_override = CameraOverride::default();
+        self.playhead = animate::snap(&self.timeline, self.timeline.in_point);
         self.output = file.output.clone();
         self.engine = file.engine.kind;
         self.shader_pack_override = None;
@@ -951,6 +1023,7 @@ impl AktisApp {
 
     fn project_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Project");
+        let shown_camera_position = self.shown_scene().camera.position;
         let loading = self.load.is_some();
         let shown = self
             .world
@@ -960,10 +1033,7 @@ impl AktisApp {
             request,
             texture_layers: *layers,
         });
-        match self
-            .project
-            .ui(ui, loading, self.scene.camera.position, shown)
-        {
+        match self.project.ui(ui, loading, shown_camera_position, shown) {
             Some(PanelAction::Load(request)) => {
                 self.world_override = None;
                 self.start_load(request, true, None, None);
@@ -1037,6 +1107,9 @@ impl AktisApp {
         }
     }
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        // The panels edit the shown scene; changes go to keys or the base (`animate`).
+        let shown_before = self.shown_scene();
+        let mut edit = shown_before.clone();
         ui.heading("Render");
         let before = self.engine;
         ui.radio_value(&mut self.engine, EngineChoice::Preview, self.preview.name());
@@ -1065,7 +1138,7 @@ impl AktisApp {
                 ui,
                 &mut self.path_tracer.settings,
                 has_maps,
-                &mut self.scene.camera.exposure,
+                &mut edit.camera.exposure,
                 &mut self.pt_paused,
                 progress,
                 &self.pt_clock,
@@ -1098,7 +1171,7 @@ impl AktisApp {
 
         ui.separator();
         ui.heading("Camera");
-        let cam = &mut self.scene.camera;
+        let cam = &mut edit.camera;
         ui.label(format!(
             "Position {:.1}, {:.1}, {:.1}",
             cam.position.x, cam.position.y, cam.position.z
@@ -1118,21 +1191,21 @@ impl AktisApp {
 
         ui.separator();
         ui.heading("Sun");
-        ui.add(egui::Slider::new(&mut self.scene.sun.altitude, -10.0..=90.0).text("Altitude"));
-        ui.add(egui::Slider::new(&mut self.scene.sun.azimuth, 0.0..=360.0).text("Azimuth"));
+        ui.add(egui::Slider::new(&mut edit.sun.altitude, -10.0..=90.0).text("Altitude"));
+        ui.add(egui::Slider::new(&mut edit.sun.azimuth, 0.0..=360.0).text("Azimuth"));
         ui.add(
-            egui::Slider::new(&mut self.scene.sun.angular_diameter, 0.0..=10.0)
+            egui::Slider::new(&mut edit.sun.angular_diameter, 0.0..=10.0)
                 .text("Size (°)"),
         )
         .on_hover_text("Apparent sun diameter: 0.53° is the real sun; larger = softer shadows. Path tracer only.");
-        ui.add(egui::Slider::new(&mut self.scene.sky.turbidity, 1.7..=10.0).text("Haze"))
+        ui.add(egui::Slider::new(&mut edit.sky.turbidity, 1.7..=10.0).text("Haze"))
             .on_hover_text(
                 "Atmospheric turbidity: 2 very clear, 3 clear, 6 hazy. Path tracer only.",
             );
 
         ui.separator();
         ui.heading("Fog");
-        fog_ui(ui, &mut self.scene.fog);
+        fog_ui(ui, &mut edit.fog);
 
         ui.separator();
         ui.collapsing("Controls", |ui| {
@@ -1142,6 +1215,13 @@ impl AktisApp {
             ui.label("Right-drag: look around");
             ui.label("Scroll: change speed");
         });
+        animate::route_edit(
+            &mut self.timeline,
+            &mut self.scene,
+            &shown_before,
+            &edit,
+            self.playhead,
+        );
     }
 
     /// "Save PNG…": saves the selected engine's current image at viewport size.
@@ -1171,12 +1251,13 @@ impl AktisApp {
             .clicked();
         if clicked && let Some(out) = output {
             // Save PNG saves what is shown: with "Denoised" selected, denoise first if needed.
+            let exposure = self.shown_scene().camera.exposure;
             let denoised = self.engine == EngineChoice::PathTracer
                 && self.denoising.prepare_export(
                     &self.gpu,
                     &mut self.path_tracer,
                     &self.denoise_settings,
-                    self.scene.camera.exposure,
+                    exposure,
                 );
             let world = self.world.as_ref().map_or("aktis", |w| w.name.as_str());
             let name = match (self.engine, self.shader_packs.built_name()) {
@@ -1236,7 +1317,7 @@ impl AktisApp {
         }
         let moving = keys.any();
         if moving {
-            self.fly.step(&mut self.scene.camera, keys, dt);
+            self.fly_camera(|fly, camera| fly.step(camera, keys, dt));
         }
         let active = moving || looking;
         self.frame_rate.update(active, dt);
@@ -1247,6 +1328,8 @@ impl AktisApp {
         // Render and show.
         let max_dim = self.gpu.device.limits().max_texture_dimension_2d;
         let size = pixel_size(rect, ctx.pixels_per_point(), max_dim);
+        let shown_scene = self.shown_scene();
+        let exposure = shown_scene.camera.exposure;
         let engines = Engines {
             preview: &mut self.preview,
             active: match self.engine {
@@ -1263,7 +1346,7 @@ impl AktisApp {
         let mut shown_source = Source::Preview;
         let mut shown_progress = None;
         let mut shown_warm_up = None;
-        let key = (self.scene.clone(), size, self.world_version);
+        let key = (shown_scene, size, self.world_version);
         match self
             .viewport
             .render(&self.render_state, &self.gpu, engines, key, active)
@@ -1289,7 +1372,7 @@ impl AktisApp {
                     &self.gpu,
                     &mut self.path_tracer,
                     &self.denoise_settings,
-                    self.scene.camera.exposure,
+                    exposure,
                     denoise_active,
                 ) {
                     ctx.request_repaint_after(std::time::Duration::from_millis(30));
@@ -1388,6 +1471,49 @@ impl AktisApp {
                 egui::Align2::CENTER_CENTER,
                 &text,
                 color,
+            );
+        }
+        self.key_camera_ui(ui, rect);
+    }
+
+    /// "Camera not keyed" with a Key camera button, while the fly camera has moved values
+    /// the timeline animates.
+    fn key_camera_ui(&mut self, ui: &mut egui::Ui, viewport: egui::Rect) {
+        if self.camera_override.is_empty() {
+            return;
+        }
+        let area = egui::Rect::from_center_size(
+            viewport.center_top() + egui::vec2(0.0, 52.0),
+            egui::vec2(300.0, 34.0),
+        );
+        let mut clicked = false;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::top_down(egui::Align::Center)),
+            |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Camera not keyed");
+                        clicked = ui
+                            .button("Key camera")
+                            .on_hover_text(
+                                "Sets keys for the camera's position, yaw and pitch at the \
+                                 playhead (position only with Look at). Moving the playhead \
+                                 puts the camera back on the timeline instead.",
+                            )
+                            .clicked();
+                    });
+                });
+            },
+        );
+        if clicked {
+            let camera = self.shown_scene().camera;
+            animate::key_camera(
+                &mut self.timeline,
+                &mut self.camera_override,
+                &camera,
+                self.playhead,
             );
         }
     }
@@ -1535,6 +1661,8 @@ impl eframe::App for AktisApp {
             output: self.output.clone(),
             project_path: self.project_path.clone(),
             world_override: self.world_override.clone(),
+            playhead: self.playhead,
+            timeline_panel: self.timeline_panel.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -1544,6 +1672,17 @@ impl eframe::App for AktisApp {
         self.sync_shader_pack();
         self.file_shortcuts(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| self.menu_ui(ui));
+        if self.timeline_panel.open {
+            egui::Panel::bottom("timeline")
+                .resizable(true)
+                .default_size(280.0)
+                .min_size(120.0)
+                .show(ui, |ui| self.bottom_panel_ui(ui));
+        } else {
+            egui::Panel::bottom("timeline_bar")
+                .resizable(false)
+                .show(ui, |ui| self.bottom_panel_ui(ui));
+        }
         self.confirm_ui(ui.ctx());
         self.update_title(ui.ctx());
         egui::Panel::left("project").show(ui, |ui| {

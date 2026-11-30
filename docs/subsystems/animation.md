@@ -12,8 +12,9 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 defaults except per-property keys, which the maintainer asked for explicitly). Built so far:
 `camera.roll` in the scene and all three engines (task 1); the timeline model and its
 evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (task 3;
-`[output]` is stored but not used yet); the frame clock in all three engines (task 4).
-Everything else is `Planned`.
+`[output]` is stored but not used yet); the frame clock in all three engines (task 4);
+the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
+(task 5a). Everything else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -156,11 +157,17 @@ timeline intact. Built (task 3).
 
 ### Timeline panel
 
-A collapsible bottom panel with two tabs, **Timeline** and **Render queue** (the bottom
-panel `app.md` planned).
+A collapsible bottom panel with two tabs, **Timeline** and **Render queue** (built in task
+5a; the Render queue tab shows "No jobs yet." until task 9). What it looks like and does
+today is in [app.md → Timeline panel](app.md#timeline-panel).
+
+**Base and shown scene (built, task 5a):** the app keeps the base scene (saved in projects)
+and the timeline; the image and the panels show `scene_at(base, playhead)` with the fly
+camera's override on top. Code: `aktis-app/src/animate.rs`.
 
 **Header:** Play/Pause, Loop, current time (`mm:ss.ff` and frame number), fps, duration, in/out
-fields, Orbit…, and Add to queue.
+fields, Orbit…, and Add to queue. Built so far: time, frame, fps, duration, in/out (Play and
+Loop come with task 6, Orbit… with 7, Add to queue with 9).
 
 **Dope sheet (After Effects style):**
 
@@ -168,7 +175,7 @@ fields, Orbit…, and Add to queue.
 |---|---|
 | Groups Camera / Sun / Sky / Fog, collapsible | Time ruler with frame ticks, in/out shading, the playhead |
 | Per property: **stopwatch** (turns the track on; turning it off asks before it deletes the keys), the value at the playhead (drag or type), ◀ ◆ ▶ (previous key, add/remove key here, next key) | A diamond per key; its shape shows the mode (step ■, linear ◆, smooth ●, ease ⧗) |
-| Group rows show a combined key row (keys of any child) | Scroll = pan, Cmd/Ctrl + scroll = zoom |
+| Group rows show a combined key row (keys of any child) | Horizontal scroll = pan, Cmd/Ctrl + scroll = zoom (vertical scroll scrolls the property list, which doesn't fit the panel; decided while building task 5a) |
 
 **Editing:**
 
@@ -188,7 +195,13 @@ edits the base scene. The **fly camera never auto-keys.** When the camera differ
 the timeline's values at the playhead, the viewport shows "Camera not keyed" with a
 **Key camera** button. It keys `position`, `yaw` and `pitch`, turning on their stopwatches
 if needed (it keys `position` only when Look at is on). Moving the playhead or starting
-playback puts the camera back on the timeline.
+playback puts the camera back on the timeline. Built (task 5a), with these details
+(maintainer, all defaults): flying moves only the animated camera values into a temporary
+override; values that aren't animated go to the base as before. A stopwatch turned on
+keys the value at the playhead unless the track has keys; Look at's first key is 16
+blocks ahead of the camera. Turning it off asks "Delete N keys of Group › Name?" and keeps
+the value at the playhead as the base. ◆ is disabled while the stopwatch is off; a key
+within half a frame of the playhead counts as "here".
 
 **Undo/redo** (Cmd/Ctrl-Z, Shift-Cmd/Ctrl-Z): snapshots of (base scene, timeline), up to 100.
 One step per committed edit (end of a drag, a key press, Orbit…). Covers timeline and scene

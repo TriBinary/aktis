@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Timeline panel: a bottom panel with Timeline and Render queue tabs. The dope sheet lists
+  Camera, Sun, Sky and Fog values with a stopwatch, value fields and ◀ ◆ ▶ each, a time
+  ruler with the playhead, and key diamonds shaped by mode. With a stopwatch on, changes
+  set a key at the playhead; the fly camera never does and offers "Key camera" instead.
 - Frame clock for animation (`FrameInput::clock`): each path-traced animation frame gets
   its own noise (still images are unchanged), and shader packs get `frameTimeCounter`,
   `frameTime` and real previous-frame matrices on consecutive frames, so their waves,

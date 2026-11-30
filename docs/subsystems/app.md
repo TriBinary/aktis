@@ -14,7 +14,8 @@ command line can load a world directly. The viewport can show the progressive pa
 (preview while moving) with its controls, denoise it (builds with the `denoise` feature), and
 "Save PNG…" saves the current image. The Shader Pack engine renders the world with an
 OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
-Project files (`*.aktis.toml`) open and save from the File menu (see "Project files").
+Project files (`*.aktis.toml`) open and save from the File menu (see "Project files"). A
+bottom panel holds the timeline's dope sheet (see "Timeline panel").
 
 ## Design
 
@@ -24,8 +25,7 @@ Project files (`*.aktis.toml`) open and save from the File menu (see "Project fi
   resource packs, selection); centre =
   viewport (overlay: frame rate, engine, samples); right = engine, path-tracer controls with
   progress, Save PNG, camera (position and yaw/pitch readout, Roll −180…180°, FOV, fly
-  speed), sun. A bottom panel with the Timeline and Render queue tabs
-  is `Planned` (M7, [animation.md](animation.md)).
+  speed), sun; bottom = Timeline and Render queue tabs (see "Timeline panel").
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
   "Advanced" sections.
 - **Persistence:** window state and the app's choices (the whole session, including the
@@ -45,6 +45,8 @@ Project files (`*.aktis.toml`) open and save from the File menu (see "Project fi
 | `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state; File menu, project snapshots, unsaved-changes dialog |
 | `project_file.rs` | `ProjectFile`: the `*.aktis.toml` format (sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
 | `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`; stored only until M7 tasks 8–10) |
+| `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
+| `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
 | `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (what a build needs of the loaded world), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
@@ -144,6 +146,8 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `output` | Output settings (`[output]` form) |
 | `project_path` | The open project file; missing = untitled |
 | `world_override` | The open project's `[world]` and `[packs]` when its world couldn't be loaded |
+| `playhead` | Playhead time in seconds (snapped to a frame on start) |
+| `timeline_panel` | Bottom panel open/collapsed, tab, collapsed groups, zoom (`view`) |
 
 On start without arguments, if `reopen` is set and the instance (with its client jar) and the
 save still exist, the world is loaded again and the saved camera restored. The open project
@@ -191,6 +195,51 @@ A File menu at the top (M7 task 3). The project file format is in
 
   Missing resource packs are reported by the load as before. Read and write errors show
   as red notes. "Dismiss" clears the notes.
+
+### Timeline panel
+
+The bottom panel (M7 task 5a; design in [animation.md](animation.md#timeline-panel)). A tab
+bar with a collapse arrow and the **Timeline** and **Render queue** tabs (the queue tab shows
+"No jobs yet." until task 9). Collapsed, only the tab bar shows.
+
+**Base and shown scene.** The app keeps the base scene (`scene`, saved in projects and the
+session) and the timeline. The viewport, Save PNG and the Camera/Sun/Fog panels show
+`timeline.scene_at(base, playhead)` with the fly camera's override on top. An edit in those
+panels or in a value field sets a key at the playhead when the property's stopwatch is on,
+else changes the base (`animate::route_edit`).
+
+**Header:** time (`mm:ss.ff`), frame (drag to scrub), fps (24/25/30/60; keys stay in
+seconds, the playhead snaps), duration (an out point at the end follows it), in and out (in
+seconds, frame steps).
+
+**Dope sheet:**
+
+| Part | Does |
+|---|---|
+| Ruler | Labelled ticks at least 70 px apart, frame ticks when frames are 6 px apart, in/out shading, the playhead (blue). Click or drag to move the playhead (snapped to frames) |
+| Group rows | Camera, Sun, Sky, Fog with a disclosure arrow (Sun, Sky, Fog start collapsed) and every child's keys as small grey marks |
+| Property rows | Stopwatch (filled = animated), name, value fields at the playhead (three for position, Look at and fog colour, which also has a colour button), then ◀ ◆ ▶ |
+| Keys | Painted per mode: step ■, linear ◆, smooth ●, ease ⧗; yellow on an enabled track, dark grey on a disabled one |
+| Scrolling | Vertical: the property list. Horizontal: pans time. Cmd/Ctrl + scroll: zooms around the pointer |
+
+| Control | Does |
+|---|---|
+| Stopwatch on | Animates the value; adds a key at the playhead with the shown value unless the track has keys (Look at: 16 blocks ahead of the camera) |
+| Stopwatch off | No keys: stops at once. With keys: "Delete N keys of Group › Name?" (Delete keys / Cancel); the value at the playhead becomes the base |
+| ◆ | Removes the key within half a frame of the playhead, or adds one; disabled while the stopwatch is off |
+| ◀ ▶ | Playhead to the previous/next key (more than half a frame away); disabled when there is none |
+| Value fields | Drag or type; yaw and pitch are greyed out while Look at has keys |
+
+**Fly camera.** Flying changes the shown camera. Camera values the timeline animates
+(position when its stopwatch is on; yaw and pitch when theirs is on or Look at has keys)
+go to a temporary override; the rest go to the base, so without camera tracks flying works
+as before. While the override differs from the timeline, the viewport shows "Camera not
+keyed" with **Key camera**, which keys position, yaw and pitch at the playhead (position
+only with Look at), turning their stopwatches on. Moving the playhead, New and Open drop
+the override. Opening a project puts the playhead at its in point; New at 0.
+
+Icons (arrows, stopwatch, ◀ ◆ ▶) are painted, not font glyphs, because the default fonts
+lack some of them.
 
 ### GPU device
 

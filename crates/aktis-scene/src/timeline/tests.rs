@@ -596,3 +596,27 @@ fn bad_settings_fall_back() {
     let tl = toml::from_str::<File>("[timeline]\n").unwrap().timeline;
     assert_eq!(tl, Timeline::default());
 }
+
+#[test]
+fn value_at_matches_evaluation() {
+    let l = Interp::Linear;
+    let mut tl = timeline(vec![
+        scalar_track(Property::CameraYaw, &[(0.0, 350.0, l), (1.0, 10.0, l)]),
+        path_track(
+            &[(0.0, Vec3::ZERO, l), (2.0, Vec3::new(4.0, 0.0, 0.0), l)],
+            false,
+        ),
+    ]);
+    tl.track_mut(Property::CameraLookAt).set_key(Key {
+        time: 0.0,
+        value: Value::Vec3(Vec3::new(1.0, 2.0, 3.0)),
+        interp: l,
+    });
+    let yaw = tl.track(Property::CameraYaw).unwrap().value_at(0.5);
+    assert_eq!(yaw, Some(Value::Scalar(0.0)));
+    let pos = tl.track(Property::CameraPosition).unwrap().value_at(1.0);
+    assert_eq!(pos, Some(Value::Vec3(Vec3::new(2.0, 0.0, 0.0))));
+    let target = tl.track(Property::CameraLookAt).unwrap().value_at(5.0);
+    assert_eq!(target, Some(Value::Vec3(Vec3::new(1.0, 2.0, 3.0))));
+    assert_eq!(Track::new(Property::SunAltitude).value_at(0.0), None);
+}

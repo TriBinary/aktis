@@ -1,5 +1,6 @@
 //! Aktis desktop application entry point.
 
+mod animate;
 mod app;
 mod cli;
 mod denoising;
@@ -11,6 +12,7 @@ mod project;
 mod project_file;
 mod pt_panel;
 mod shader_pack;
+mod timeline_panel;
 mod viewport;
 
 use std::sync::Arc;

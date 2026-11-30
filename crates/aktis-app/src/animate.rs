@@ -1,0 +1,322 @@
+//! Editing rules between the base scene, the timeline and what's shown (M7 task 5a; see
+//! `docs/subsystems/animation.md` → "Timeline panel").
+//!
+//! The app keeps the **base scene** (saved in projects) and the timeline. What's shown is
+//! `timeline.scene_at(base, playhead)` with the fly camera's [`CameraOverride`] on top. An
+//! edit of the shown scene goes to a key at the playhead when the property's stopwatch is
+//! on (auto-key), else to the base. The fly camera never sets keys: its moves of animated
+//! camera values stay in the override until "Key camera" or a playhead move.
+
+use aktis_scene::timeline::{Interp, Key, Property, Timeline, Value};
+use aktis_scene::{Camera, Scene};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+/// Distance of the first Look at key in front of the camera, in blocks.
+pub const LOOK_AT_START_DISTANCE: f32 = 16.0;
+
+/// The fly camera's moves of camera values the timeline animates; `None` = follows the
+/// timeline.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct CameraOverride {
+    /// Position, when the position track is on.
+    pub position: Option<Vec3>,
+    /// Yaw, when the yaw track or Look at is on.
+    pub yaw: Option<f32>,
+    /// Pitch, when the pitch track or Look at is on.
+    pub pitch: Option<f32>,
+}
+
+impl CameraOverride {
+    /// Whether the camera follows the timeline (nothing overridden).
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Puts the overridden values on `camera`.
+    pub fn apply(&self, camera: &mut Camera) {
+        if let Some(p) = self.position {
+            camera.position = p;
+        }
+        if let Some(y) = self.yaw {
+            camera.yaw = y;
+        }
+        if let Some(p) = self.pitch {
+            camera.pitch = p;
+        }
+    }
+}
+
+/// Which camera values the timeline animates: `(position, yaw, pitch)`. A track counts once
+/// its stopwatch is on (even without keys, so the next move can be keyed); Look at counts for
+/// yaw and pitch once it has keys.
+pub fn camera_animated(timeline: &Timeline) -> (bool, bool, bool) {
+    let on = |p| timeline.track(p).is_some_and(|t| t.enabled);
+    let look_at = timeline
+        .track(Property::CameraLookAt)
+        .is_some_and(|t| t.is_active());
+    (
+        on(Property::CameraPosition),
+        on(Property::CameraYaw) || look_at,
+        on(Property::CameraPitch) || look_at,
+    )
+}
+
+/// Whether Look at sets yaw and pitch.
+pub fn look_at_active(timeline: &Timeline) -> bool {
+    timeline
+        .track(Property::CameraLookAt)
+        .is_some_and(|t| t.is_active())
+}
+
+/// The scene shown at `t`: the timeline applied to `base`, then the fly camera's override.
+pub fn shown_scene(
+    timeline: &Timeline,
+    base: &Scene,
+    t: f64,
+    camera_override: &CameraOverride,
+) -> Scene {
+    let mut scene = timeline.scene_at(base, t);
+    camera_override.apply(&mut scene.camera);
+    scene
+}
+
+/// `t` moved to the nearest frame.
+pub fn snap(timeline: &Timeline, t: f64) -> f64 {
+    timeline.frame_time(timeline.frame_at(t))
+}
+
+/// Index of the key of `property` within half a frame of `t`.
+pub fn key_here(timeline: &Timeline, property: Property, t: f64) -> Option<usize> {
+    let half = 0.5 / f64::from(timeline.fps.max(1));
+    timeline
+        .track(property)?
+        .keys
+        .iter()
+        .position(|k| (k.time - t).abs() < half)
+}
+
+/// Time of the last key of `property` more than half a frame before `t`.
+pub fn previous_key(timeline: &Timeline, property: Property, t: f64) -> Option<f64> {
+    let half = 0.5 / f64::from(timeline.fps.max(1));
+    timeline
+        .track(property)?
+        .keys
+        .iter()
+        .rev()
+        .map(|k| k.time)
+        .find(|&time| time < t - half)
+}
+
+/// Time of the first key of `property` more than half a frame after `t`.
+pub fn next_key(timeline: &Timeline, property: Property, t: f64) -> Option<f64> {
+    let half = 0.5 / f64::from(timeline.fps.max(1));
+    timeline
+        .track(property)?
+        .keys
+        .iter()
+        .map(|k| k.time)
+        .find(|&time| time > t + half)
+}
+
+/// Sets the key of `property` at `t` (snapped to a frame) to `value`, keeping the mode of a
+/// key already there (new keys are `smooth`). Turns the stopwatch on.
+pub fn set_key(timeline: &mut Timeline, property: Property, t: f64, value: Value) {
+    let time = snap(timeline, t);
+    let half = 0.5 / f64::from(timeline.fps.max(1));
+    let interp = key_here(timeline, property, time)
+        .and_then(|i| timeline.track(property).map(|tr| tr.keys[i].interp))
+        .unwrap_or(Interp::Smooth);
+    let track = timeline.track_mut(property);
+    track.enabled = true;
+    // Replaces a key within half a frame (also one left off-frame by an fps change).
+    track.keys.retain(|k| (k.time - time).abs() >= half);
+    track.set_key(Key {
+        time,
+        value,
+        interp,
+    });
+}
+
+/// The value of `property` to key or keep, as shown; Look at has no scene field, so its
+/// value is the point [`LOOK_AT_START_DISTANCE`] blocks ahead of the camera.
+pub fn shown_value(property: Property, shown: &Scene) -> Value {
+    property.get(shown).unwrap_or_else(|| {
+        Value::Vec3(shown.camera.position + shown.camera.forward() * LOOK_AT_START_DISTANCE)
+    })
+}
+
+/// Applies an edit of the shown scene (`before` → `after`, from the panels or the value
+/// fields): each changed property gets a key at `t` when its stopwatch is on, else its base
+/// value changes. Returns whether the timeline changed.
+pub fn route_edit(
+    timeline: &mut Timeline,
+    base: &mut Scene,
+    before: &Scene,
+    after: &Scene,
+    t: f64,
+) -> bool {
+    let mut keyed = false;
+    for p in Property::ALL {
+        let (Some(old), Some(new)) = (p.get(before), p.get(after)) else {
+            continue;
+        };
+        if old == new {
+            continue;
+        }
+        if timeline.track(p).is_some_and(|tr| tr.enabled) {
+            set_key(timeline, p, t, new);
+            keyed = true;
+        } else {
+            p.set(base, new);
+        }
+    }
+    keyed
+}
+
+/// Applies a fly-camera move (`shown` camera before the move → `flown`): values the
+/// timeline animates go to the override (cleared again where they match the timeline);
+/// the rest go to the base, as without a timeline. `evaluated` is the timeline's camera at
+/// the playhead (without the override).
+pub fn apply_fly(
+    timeline: &Timeline,
+    base: &mut Scene,
+    camera_override: &mut CameraOverride,
+    evaluated: &Camera,
+    flown: &Camera,
+) {
+    let (pos, yaw, pitch) = camera_animated(timeline);
+    if pos {
+        camera_override.position = (flown.position != evaluated.position).then_some(flown.position);
+    } else {
+        base.camera.position = flown.position;
+        camera_override.position = None;
+    }
+    if yaw {
+        camera_override.yaw = (flown.yaw != evaluated.yaw).then_some(flown.yaw);
+    } else {
+        base.camera.yaw = flown.yaw;
+        camera_override.yaw = None;
+    }
+    if pitch {
+        camera_override.pitch = (flown.pitch != evaluated.pitch).then_some(flown.pitch);
+    } else {
+        base.camera.pitch = flown.pitch;
+        camera_override.pitch = None;
+    }
+}
+
+/// "Key camera": keys the shown camera's position, yaw and pitch at `t` (position only
+/// while Look at sets the angles), turning their stopwatches on, and clears the override.
+pub fn key_camera(
+    timeline: &mut Timeline,
+    camera_override: &mut CameraOverride,
+    shown: &Camera,
+    t: f64,
+) {
+    set_key(
+        timeline,
+        Property::CameraPosition,
+        t,
+        Value::Vec3(shown.position),
+    );
+    if !look_at_active(timeline) {
+        set_key(timeline, Property::CameraYaw, t, Value::Scalar(shown.yaw));
+        set_key(
+            timeline,
+            Property::CameraPitch,
+            t,
+            Value::Scalar(shown.pitch),
+        );
+    }
+    *camera_override = CameraOverride::default();
+}
+
+/// Stopwatch on: enables the track and, when it has no keys, keys the shown value at `t`.
+pub fn stopwatch_on(timeline: &mut Timeline, property: Property, shown: &Scene, t: f64) {
+    let empty = timeline.track(property).is_none_or(|tr| tr.keys.is_empty());
+    timeline.track_mut(property).enabled = true;
+    if empty {
+        set_key(timeline, property, t, shown_value(property, shown));
+    }
+}
+
+/// Stopwatch off (after the user agreed to lose the keys): removes the track; the shown
+/// value becomes the base value.
+pub fn stopwatch_off(timeline: &mut Timeline, base: &mut Scene, property: Property, shown: &Scene) {
+    if let Some(value) = property.get(shown) {
+        property.set(base, value);
+    }
+    timeline.tracks.retain(|tr| tr.property != property);
+}
+
+/// ◆: removes the key at `t`, or adds one with the shown value.
+pub fn toggle_key_here(timeline: &mut Timeline, property: Property, shown: &Scene, t: f64) {
+    match key_here(timeline, property, t) {
+        Some(i) => {
+            timeline.track_mut(property).keys.remove(i);
+        }
+        None => set_key(timeline, property, t, shown_value(property, shown)),
+    }
+}
+
+/// Group and name shown for a property.
+pub fn label(property: Property) -> (&'static str, &'static str) {
+    match property {
+        Property::CameraPosition => ("Camera", "Position"),
+        Property::CameraYaw => ("Camera", "Yaw"),
+        Property::CameraPitch => ("Camera", "Pitch"),
+        Property::CameraRoll => ("Camera", "Roll"),
+        Property::CameraFovY => ("Camera", "FOV"),
+        Property::CameraExposure => ("Camera", "Exposure"),
+        Property::CameraLookAt => ("Camera", "Look at"),
+        Property::SunAzimuth => ("Sun", "Azimuth"),
+        Property::SunAltitude => ("Sun", "Altitude"),
+        Property::SunIntensity => ("Sun", "Intensity"),
+        Property::SunAngularDiameter => ("Sun", "Size"),
+        Property::SkyIntensity => ("Sky", "Intensity"),
+        Property::SkyTurbidity => ("Sky", "Haze"),
+        Property::FogDensity => ("Fog", "Density"),
+        Property::FogHeightFalloff => ("Fog", "Height falloff"),
+        Property::FogBaseHeight => ("Fog", "Base height"),
+        Property::FogColor => ("Fog", "Colour"),
+        Property::FogAnisotropy => ("Fog", "Forward scattering"),
+    }
+}
+
+/// Drag speed and allowed range of a property's value field.
+pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
+    let any = f64::MIN..=f64::MAX;
+    match property {
+        Property::CameraPosition | Property::CameraLookAt | Property::FogBaseHeight => (0.1, any),
+        Property::CameraYaw | Property::SunAzimuth => (0.5, any),
+        Property::CameraRoll => (0.5, -180.0..=180.0),
+        Property::CameraPitch => (0.5, -90.0..=90.0),
+        Property::SunAltitude => (0.5, -90.0..=90.0),
+        Property::CameraFovY => (0.5, 1.0..=170.0),
+        Property::CameraExposure => (0.05, -20.0..=20.0),
+        Property::SunAngularDiameter => (0.05, 0.0..=90.0),
+        Property::SunIntensity | Property::SkyIntensity => (0.01, 0.0..=f64::MAX),
+        Property::SkyTurbidity => (0.05, 1.7..=10.0),
+        Property::FogDensity => (0.001, 0.0..=f64::MAX),
+        Property::FogHeightFalloff => (0.005, 0.01..=f64::MAX),
+        Property::FogColor => (0.005, 0.0..=1.0),
+        Property::FogAnisotropy => (0.01, -0.95..=0.95),
+    }
+}
+
+/// `mm:ss.ff` (`ff` = frame within the second).
+pub fn format_time(t: f64, fps: u32) -> String {
+    let fps = fps.max(1);
+    let frame = (t * f64::from(fps)).round().max(0.0) as u64;
+    let seconds = frame / u64::from(fps);
+    format!(
+        "{:02}:{:02}.{:02}",
+        seconds / 60,
+        seconds % 60,
+        frame % u64::from(fps)
+    )
+}
+
+#[cfg(test)]
+mod tests;

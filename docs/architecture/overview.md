@@ -44,8 +44,8 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
 6. **Export:** `aktis_render::export::save_png` reads the selected engine's output back and
    writes an 8-bit PNG at viewport size; the app's "Save PNG…" picks the file (Working).
 
-Animation (M7, `In progress`: roll, the timeline model, project files and the frame clock
-built): `aktis-scene`'s timeline evaluates keyframe tracks into a `Scene` per frame, and the
+Animation (M7, `In progress`: roll, the timeline model, project files, the frame clock and
+the timeline panel built): `aktis-scene`'s timeline evaluates keyframe tracks into a `Scene` per frame, and the
 app's render queue loops steps 5–6 at a fixed output resolution, writing PNG frames that
 the user's own ffmpeg can encode into a video. Engines only gain a `FrameClock` (time,
 delta, frame index) in `FrameInput`; no other layer changes (ADR 0018,

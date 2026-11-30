@@ -779,10 +779,23 @@ notifications or keep-awake.
       uniform test, GPU tests (`pt_gpu.rs`: frames 1/2 differ in ~60 % of pixels, the same
       frame identical, frame 0 = still, same mean; `engine_gpu.rs`: clock and previous
       camera written into pixels by a handmade pack).
-- [ ] 5a. **Timeline panel: basics** (app): bottom panel with Timeline and Render queue
+- [x] 5a. **Timeline panel: basics** (app): bottom panel with Timeline and Render queue
       tabs, dope sheet (groups, ruler, playhead, key diamonds), stopwatches, value fields,
       ◀ ◆ ▶ key navigation, auto-key, "Camera not keyed" and "Key camera". *Verify:* unit
       tests for the auto-key and Key camera rules; by hand.
+      *Done:* `animate.rs` (base/shown scene, `route_edit`, `apply_fly` with a
+      `CameraOverride`, `key_camera`, stopwatches, ◆ and ◀ ▶) and `timeline_panel.rs` (tab
+      bar, header, ruler, groups, rows, painted keys and icons, stopwatch-off dialog);
+      `Track::value_at` in `aktis-scene` for the Look at field. Decisions (maintainer, all
+      defaults): override for animated camera values only; stopwatch on keys the shown value
+      (Look at 16 blocks ahead), off asks and keeps the value; ◆ off without the stopwatch;
+      header without Play/Orbit/queue yet; "No jobs yet."; playhead and panel state in the
+      session. Changed while building: vertical scroll scrolls the property list, so
+      horizontal scroll pans (zoom is Cmd/Ctrl + scroll as designed). Tests: 9 `animate`
+      tests and a `value_at` test. Checked by screenshot on macOS: panel, rows and icons
+      render (font glyphs for the arrows didn't, so icons are painted). Not checked by hand
+      yet: clicking stopwatches and ◆, the ruler, zoom, the dialog and Key camera
+      (maintainer).
 - [ ] 5b. **Timeline panel: key editing** (app): click/Shift/box selection, drag with frame
       snap (Alt: free), delete, copy-paste at the playhead, right-click mode and Constant
       speed menu. *Verify:* unit tests for snapping and paste offsets; by hand.

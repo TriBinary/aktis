@@ -319,6 +319,20 @@ impl Track {
         self.enabled && !self.keys.is_empty()
     }
 
+    /// The track's value at `t` as evaluation uses it (angles normalised, the camera path
+    /// for `camera.position`); `None` without keys. Ignores `enabled`.
+    pub fn value_at(&self, t: f64) -> Option<Value> {
+        match self.property {
+            Property::CameraPosition => PositionPath::new(self).map(|p| Value::Vec3(p.sample(t))),
+            p => match p.kind() {
+                ValueKind::Vec3 => self.sample_vec3(t).map(Value::Vec3),
+                ValueKind::Scalar => self
+                    .sample_scalar(t)
+                    .map(|y| Value::Scalar(normalise_angle(p, y) as f32)),
+            },
+        }
+    }
+
     /// Scalar value at `t`, angles unwrapped but not normalised. `None` for vector tracks or
     /// without keys.
     fn sample_scalar(&self, t: f64) -> Option<f64> {
