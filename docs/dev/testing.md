@@ -117,6 +117,17 @@ helpers' values on the GPU (negative numbers, vectors, exponents). `pack_census.
 `runner_builds_the_pack` builds a real pack's pipeline, prints textures and samplers per
 built program, and renders two empty frames under a wgpu validation error scope.
 
+Shadow pass (M6 task 3): unit tests of `runner::shadow` (settings from consts, option
+defaults and Iris's defaults, clamping, shadowcolor names), sampler sources and
+`uniforms::frame` (the snapped shadow centre, shadow draw matrices: the centre projects to
+the middle of the map, `shadowDistance` to its edge, nearer the light = smaller depth), and
+`aktis-sp/tests/shadow_gpu.rs` (skipped without an adapter): a handmade pack and world
+(stone floor; floating stone, water and glass; 60° sun) whose terrain program writes what
+`shadowtex0`, `shadowtex1` and `shadowcolor0` hold at each pixel's shadow position; checks
+the open floor (lit), the stone's shadow (both maps, stone colour), the water's (only
+`shadowtex0`, blended water colour) and holes in the glass's (cutout alpha test).
+`AKTIS_TEST_PNG_DIR` saves `shadow_handmade.png`.
+
 Sky: unit tests of `sky` (star brightness against the game's curve, disc/star/sun/moon
 layout, fitting a close far plane) and `aktis-sp/tests/sky_gpu.rs`: a handmade sky pack,
 day and night; checks the disc colour under renderStage SKY, the clear below the horizon,

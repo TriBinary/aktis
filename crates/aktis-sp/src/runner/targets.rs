@@ -134,7 +134,7 @@ pub fn buffer_settings<'a>(
 }
 
 /// `vec4(a, b, c, d)` or `vec4(a)` → four numbers.
-fn parse_vec4(s: &str) -> Option<[f64; 4]> {
+pub(super) fn parse_vec4(s: &str) -> Option<[f64; 4]> {
     let inner = s
         .trim()
         .strip_prefix("vec4")?

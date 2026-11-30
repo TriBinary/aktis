@@ -402,6 +402,7 @@ fn uniforms_cover_the_pack() {
         eye_in_water: false,
         atlas_size: (1024, 1024),
         shadow_distance: 160.0,
+        shadow_interval: 2.0,
     });
     let (custom, parse_errors) = CustomUniforms::parse(&pack.properties().custom_uniforms);
     let eval_errors = custom.evaluate(&mut u);
@@ -523,6 +524,7 @@ fn runner_builds_the_pack() {
                     eye_in_water: false,
                     atlas_size: renderer.atlas_size(),
                     shadow_distance: renderer.shadow_distance(),
+                    shadow_interval: renderer.shadow_interval(),
                 },
             )
             .expect("frame");

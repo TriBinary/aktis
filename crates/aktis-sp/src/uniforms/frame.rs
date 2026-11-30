@@ -102,6 +102,9 @@ pub struct FrameInputs<'a> {
     pub atlas_size: (u32, u32),
     /// The pack's `shadowDistance` (half the shadow box), blocks.
     pub shadow_distance: f32,
+    /// The pack's `shadowIntervalSize`: the shadow camera's centre moves in steps of this
+    /// many blocks (Iris default 2; 0 = follows the camera exactly).
+    pub shadow_interval: f32,
 }
 
 /// What a draw call renders, for the `gl_*` / Iris core matrices.
@@ -117,6 +120,24 @@ pub enum DrawKind {
     /// A full-screen pass: a quad from (0, 0) to (1, 1) (`ftransform()` maps it to the
     /// screen), texture coordinates 0..1.
     FullScreen,
+    /// Terrain drawn into the shadow map: like [`DrawKind::Terrain`], seen through
+    /// `shadowModelView` / `shadowProjection`.
+    Shadow {
+        /// The mesh origin (world block position).
+        mesh_origin: IVec3,
+    },
+}
+
+/// The shadow camera's centre relative to the camera: the middle of the
+/// `interval`-sized grid cell holding the camera (computed in f64; zero for interval 0).
+pub fn shadow_centre(camera: Vec3, interval: f32) -> Vec3 {
+    if interval <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let c = camera.as_dvec3();
+    let i = f64::from(interval);
+    let cell = (c / i).floor() * i + glam::DVec3::splat(i / 2.0);
+    (cell - c).as_vec3()
 }
 
 /// `sunAngle` from the sun's altitude and side of the sky, on the game's daily arc:
@@ -205,14 +226,18 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     u.set("worldDay", Value::Int(0));
     u.set("moonPhase", Value::Int(0));
 
-    // Shadow camera: 100 blocks towards the light from the player, an ortho box of
-    // ±shadowDistance (no shadow pass in M5; packs still use the matrices).
+    // Shadow camera (as Iris, re-implemented): 100 blocks towards the light from a centre
+    // near the player, looking back along the light, an ortho box of ±shadowDistance. The
+    // centre is snapped to a grid of `shadowIntervalSize` blocks so the shadow map's texels
+    // stay put while the camera moves within a cell. Positions are camera-relative.
     let up = if light_dir.cross(Vec3::Z).length_squared() > 1e-6 {
         Vec3::Z
     } else {
         Vec3::X
     };
-    let shadow_view = glam::camera::rh::view::look_to_mat4(light_dir * 100.0, -light_dir, up);
+    let centre = shadow_centre(pos, input.shadow_interval);
+    let shadow_view =
+        glam::camera::rh::view::look_to_mat4(centre + light_dir * 100.0, -light_dir, up);
     let d = input.shadow_distance.max(1.0);
     let shadow_proj = glam::camera::rh::proj::opengl::orthographic(-d, d, -d, d, 0.05, 256.0);
     u.set("shadowModelView", mat(shadow_view));
@@ -343,6 +368,10 @@ pub(crate) fn draw_matrices(u: &mut Uniforms, kind: DrawKind) {
             let offset = (mesh_origin.as_dvec3() - camera.as_dvec3()).as_vec3();
             (view, proj, offset)
         }
+        DrawKind::Shadow { mesh_origin } => {
+            let offset = (mesh_origin.as_dvec3() - camera.as_dvec3()).as_vec3();
+            (get("shadowModelView"), get("shadowProjection"), offset)
+        }
         DrawKind::Sky => (view, proj, Vec3::ZERO),
         DrawKind::FullScreen => (
             Mat4::IDENTITY,
@@ -417,6 +446,58 @@ mod tests {
         assert!((sun_angle(west, -90.0) - 0.75).abs() < 1e-6, "midnight");
     }
 
+    #[test]
+    fn shadow_centre_steps_with_the_interval() {
+        // Camera at x 10.3 in 2-block cells: cell 10..12, centre 11 → +0.7.
+        let c = shadow_centre(Vec3::new(10.3, -3.5, 0.0), 2.0);
+        assert!(close(c, Vec3::new(0.7, 0.5, 1.0)), "{c}");
+        // Moving within the cell keeps the world-space centre.
+        let a = Vec3::new(10.3, 64.2, -5.9);
+        let b = Vec3::new(11.9, 65.9, -4.1);
+        assert!(close(a + shadow_centre(a, 2.0), b + shadow_centre(b, 2.0)));
+        assert_eq!(shadow_centre(a, 0.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn shadow_draws_look_along_the_light() {
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(100.3, 70.0, -20.6);
+        scene.sun.altitude = 50.0;
+        scene.sun.azimuth = 30.0;
+        let mut input = inputs(&scene);
+        input.shadow_distance = 64.0;
+        input.shadow_interval = 2.0;
+        let u = frame(&input);
+        let origin = IVec3::new(96, 64, -32);
+        let t = u.with_draw(DrawKind::Shadow {
+            mesh_origin: origin,
+        });
+        let mvp = match t.get("gl_ModelViewProjectionMatrix") {
+            Some(Value::Mat4(m)) => *m,
+            _ => panic!(),
+        };
+        let offset = match t.get("chunkOffset") {
+            Some(Value::Vec3(v)) => *v,
+            _ => panic!(),
+        };
+        // A world point at the snapped centre lands in the middle of the shadow map.
+        let world_centre = scene.camera.position + shadow_centre(scene.camera.position, 2.0);
+        let vertex = world_centre - origin.as_vec3(); // mesh-relative
+        let clip = mvp * Vec4::from((vertex + offset, 1.0));
+        assert!(clip.xy().length() < 1e-3, "{clip}");
+        // Points further towards the light are nearer (smaller GL depth); 64 blocks to the
+        // side is the edge of the map.
+        let light = scene.sun.direction();
+        let towards = mvp * Vec4::from((vertex + offset + light * 10.0, 1.0));
+        assert!(towards.z < clip.z);
+        let side = light.cross(Vec3::Y).normalize();
+        let edge = mvp * Vec4::from((vertex + offset + side * 64.0, 1.0));
+        assert!((edge.xy().length() - 1.0).abs() < 1e-3, "{edge}");
+        // The same matrices as the uniforms packs read.
+        assert_eq!(t.get("gl_ModelViewMatrix"), u.get("shadowModelView"));
+        assert_eq!(t.get("gl_ProjectionMatrix"), u.get("shadowProjection"));
+    }
+
     fn inputs(scene: &Scene) -> FrameInputs<'_> {
         FrameInputs {
             scene,
@@ -428,6 +509,7 @@ mod tests {
             eye_in_water: false,
             atlas_size: (896, 832),
             shadow_distance: 160.0,
+            shadow_interval: 2.0,
         }
     }
 

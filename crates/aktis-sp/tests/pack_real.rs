@@ -143,6 +143,7 @@ fn shader_pack_renders_a_real_world() {
                     eye_in_water,
                     atlas_size: renderer.atlas_size(),
                     shadow_distance: renderer.shadow_distance(),
+                    shadow_interval: renderer.shadow_interval(),
                 },
             )
             .unwrap();

@@ -6,7 +6,8 @@
 //!   .upload_world(gpu, &pack_mesh, &atlas)    vertex buffers, atlas textures
 //!   .render(gpu, &frame_inputs)               one frame → output() (top-down Rgba8Unorm)
 //!
-//! frame: clear → prepare* → sky (disc, stars, sun, moon) → terrain solid → terrain cutout (alpha test) → depth copies
+//! frame: shadow pass (solid, cutout → shadowtex1, translucent → shadowtex0)
+//!        → clear → prepare* → sky (disc, stars, sun, moon) → terrain solid → terrain cutout (alpha test) → depth copies
 //!        → deferred* → water (blended) → depth copies → composite* → final → flip to output
 //!        → copy flipped history buffers (not cleared) alt → main
 //! ```
@@ -17,6 +18,7 @@
 //! → "Pipeline runner".
 
 mod resources;
+pub mod shadow;
 mod targets;
 
 pub use resources::{Resources, lightmap_texels, noise_texels};
@@ -28,6 +30,7 @@ pub use targets::{
 use aktis_render::mesh::quad_indices;
 use aktis_render::{GpuContext, RenderError};
 
+use self::shadow::{SHADOW_COLORS, ShadowSettings, ShadowTargets, shadow_color_index};
 use crate::atlas::Atlas;
 use crate::compile::{CompiledProgram, ProgramLayout, ProgramOptions, TextureSlot};
 use crate::geometry::{PackMesh, PackVertex};
@@ -49,8 +52,11 @@ enum Source {
     Noise,
     Buffer(usize),
     Depth(usize),
-    ShadowDepth,
-    ShadowColor,
+    /// `shadowtex0` (everything) or `shadowtex1` (before translucents); the stand-in
+    /// (depth 1) without a shadow pass or inside it.
+    ShadowTex(usize),
+    /// `shadowcolorN`; white without a shadow pass, inside it, or if not created.
+    ShadowColor(usize),
     Black,
     /// The sun or moon texture (sky programs), white for the disc and stars.
     SkyTexture,
@@ -65,6 +71,8 @@ enum Phase {
     Sky,
     /// A full-screen pass (prepare, deferred, composite, final).
     FullScreen,
+    /// World geometry into the shadow map (`shadow*` programs).
+    Shadow,
 }
 
 /// How a texture is sampled; textures of one kind share a sampler (ADR 0014 addendum).
@@ -90,8 +98,8 @@ impl SamplerKind {
             Source::Buffer(_) if filterable => Self::LinearClamp,
             Source::Buffer(_)
             | Source::Depth(_)
-            | Source::ShadowDepth
-            | Source::ShadowColor
+            | Source::ShadowTex(_)
+            | Source::ShadowColor(_)
             | Source::Black
             | Source::SkyTexture => Self::NearestClamp,
         }
@@ -109,6 +117,14 @@ impl SamplerKind {
 struct Slot {
     texture_binding: u32,
     source: Source,
+}
+
+/// wgpu formats of the targets programs write and sample: (format, filterable, has
+/// alpha) per colour buffer and per shadowcolor buffer.
+#[derive(Debug, Clone, Copy)]
+struct Formats {
+    buffers: [(wgpu::TextureFormat, bool, bool); BUFFERS],
+    shadow_colors: [(wgpu::TextureFormat, bool, bool); SHADOW_COLORS],
 }
 
 /// What a built program binds ([`ShaderPackRenderer::program_bindings`]).
@@ -152,6 +168,9 @@ struct GpuWorld {
 /// Renders a shader pack.
 #[derive(Debug)]
 pub struct ShaderPackRenderer {
+    shadow_solid: Option<Program>,
+    shadow_cutout: Option<Program>,
+    shadow_water: Option<Program>,
     sky_basic: Option<Program>,
     stars: Option<Program>,
     sun: Option<Program>,
@@ -167,7 +186,9 @@ pub struct ShaderPackRenderer {
     settings: [BufferSettings; BUFFERS],
     used: [bool; BUFFERS],
     custom: CustomUniforms,
-    shadow_distance: f32,
+    shadow_settings: ShadowSettings,
+    /// The shadow map, when the pack has shadow programs that built.
+    shadow: Option<ShadowTargets>,
     resources: Resources,
     targets: Option<Targets>,
     world: GpuWorld,
@@ -202,6 +223,22 @@ impl ShaderPackRenderer {
                     Err(e) => errors.push(e.to_string()),
                 }
             };
+        // Shadow pass: one program per terrain pass (all fall back to `shadow`); cutout
+        // geometry gets the same alpha test as in the gbuffers.
+        for (role, name, default) in [
+            ("shadow_solid", "shadow_solid", None),
+            ("shadow_cutout", "shadow_cutout", Some(0.1)),
+            ("shadow_water", "shadow_water", None),
+        ] {
+            let source = set.resolve(name);
+            compile(
+                role,
+                source,
+                ProgramOptions {
+                    alpha_test: source.and_then(|p| alpha(&p.name, default)),
+                },
+            );
+        }
         let skybasic = set.resolve("gbuffers_skybasic");
         let skytextured = set.resolve("gbuffers_skytextured");
         for (role, source) in [
@@ -266,30 +303,58 @@ impl ShaderPackRenderer {
                 || p.layout.unused_textures.iter().any(|t| t == "gdepth")
         });
         let settings = buffer_settings(compiled.iter().flat_map(|(_, p)| p.consts.iter()), gdepth);
+        // `watershadow` declared anywhere: `shadow` then means shadowtex1.
+        let watershadow = compiled.iter().any(|(_, p)| {
+            p.layout.textures.iter().any(|t| t.name == "watershadow")
+                || p.layout.unused_textures.iter().any(|t| t == "watershadow")
+        });
+        let options: std::collections::BTreeMap<String, String> = pack
+            .options()
+            .values
+            .iter()
+            .map(|(k, v)| (k.clone(), v.default.clone()))
+            .collect();
+        let shadow_settings = ShadowSettings::from_consts(
+            compiled.iter().flat_map(|(_, p)| p.consts.iter()),
+            &options,
+            gpu.device.limits().max_texture_dimension_2d,
+        );
         let mut used = [false; BUFFERS];
+        let mut used_shadow = [false; SHADOW_COLORS];
         for (role, p) in &compiled {
             let phase = phase_of(role);
             for t in &p.layout.textures {
-                if let Source::Buffer(i) = source_for(&t.name, phase) {
-                    used[i] = true;
+                match source_for(&t.name, phase, watershadow) {
+                    Source::Buffer(i) => used[i] = true,
+                    Source::ShadowColor(i) if phase != Phase::Shadow => used_shadow[i] = true,
+                    _ => {}
                 }
             }
+            let (outputs, count) = if phase == Phase::Shadow {
+                (&mut used_shadow[..], SHADOW_COLORS)
+            } else {
+                (&mut used[..], BUFFERS)
+            };
             for (_, b) in output_buffers(p) {
-                if b < BUFFERS {
-                    used[b] = true;
+                if b < count {
+                    outputs[b] = true;
                 }
             }
         }
         used[0] = true; // the default output when there's no final pass
 
         let features = gpu.device.features();
-        let formats: [(wgpu::TextureFormat, bool, bool); BUFFERS] = std::array::from_fn(|i| {
-            let (f, filterable) = pack_format(&settings[i].format, features);
-            (f, filterable, has_alpha(&settings[i].format))
-        });
+        let format_of = |s: &BufferSettings| {
+            let (f, filterable) = pack_format(&s.format, features);
+            (f, filterable, has_alpha(&s.format))
+        };
+        let formats = Formats {
+            buffers: std::array::from_fn(|i| format_of(&settings[i])),
+            shadow_colors: std::array::from_fn(|i| format_of(&shadow_settings.colors[i])),
+        };
         let mut programs: Vec<(&'static str, Program)> = Vec::new();
         for (role, p) in compiled {
-            match build_program(gpu, props, role, p, &formats) {
+            match build_program(gpu, props, role, p, &formats, watershadow) {
                 Ok(prog) => programs.push((role, prog)),
                 Err(e) => errors.push(e),
             }
@@ -300,6 +365,11 @@ impl ShaderPackRenderer {
             hit.into_iter().map(|(_, p)| p).collect()
         };
         let one = |v: Vec<Program>| v.into_iter().next();
+        let shadow_solid = one(take(&mut programs, "shadow_solid"));
+        let shadow_cutout = one(take(&mut programs, "shadow_cutout"));
+        let shadow_water = one(take(&mut programs, "shadow_water"));
+        let shadow = (shadow_solid.is_some() || shadow_cutout.is_some() || shadow_water.is_some())
+            .then(|| ShadowTargets::new(gpu, &shadow_settings, &used_shadow));
         let sky_basic = one(take(&mut programs, "sky"));
         let stars = one(take(&mut programs, "stars"));
         let sun = one(take(&mut programs, "sun"));
@@ -314,12 +384,6 @@ impl ShaderPackRenderer {
 
         let (custom, custom_errors) = CustomUniforms::parse(&props.custom_uniforms);
         errors.extend(custom_errors.into_iter().map(|e| e.to_string()));
-        let shadow_distance = pack
-            .options()
-            .values
-            .get("shadowDistance")
-            .and_then(|v| v.default.parse().ok())
-            .unwrap_or(160.0);
         let noise = props.get("texture.noise").and_then(|path| {
             let bytes = pack.file(path.trim_start_matches('/'))?;
             match image::load_from_memory(bytes) {
@@ -367,6 +431,9 @@ impl ShaderPackRenderer {
                 })
         };
         Ok(Self {
+            shadow_solid,
+            shadow_cutout,
+            shadow_water,
             sky_basic,
             stars,
             sun,
@@ -382,7 +449,8 @@ impl ShaderPackRenderer {
             settings,
             used,
             custom,
-            shadow_distance,
+            shadow_settings,
+            shadow,
             resources: Resources::new(gpu, noise),
             targets: None,
             world: GpuWorld::default(),
@@ -425,8 +493,11 @@ impl ShaderPackRenderer {
     }
 
     fn programs(&self) -> impl Iterator<Item = &Program> {
-        self.prepare
+        self.shadow_solid
             .iter()
+            .chain(self.shadow_cutout.iter())
+            .chain(self.shadow_water.iter())
+            .chain(self.prepare.iter())
             .chain(self.sky_basic.iter())
             .chain(self.stars.iter())
             .chain(self.sun.iter())
@@ -458,7 +529,22 @@ impl ShaderPackRenderer {
 
     /// The pack's `shadowDistance` for [`FrameInputs::shadow_distance`].
     pub fn shadow_distance(&self) -> f32 {
-        self.shadow_distance
+        self.shadow_settings.distance
+    }
+
+    /// The pack's `shadowIntervalSize` for [`FrameInputs::shadow_interval`].
+    pub fn shadow_interval(&self) -> f32 {
+        self.shadow_settings.interval
+    }
+
+    /// The shadow map's settings (resolution, distance, interval, shadowcolor formats).
+    pub fn shadow_settings(&self) -> &ShadowSettings {
+        &self.shadow_settings
+    }
+
+    /// Whether the pack's shadow pass runs (it has shadow programs that built).
+    pub fn has_shadow_pass(&self) -> bool {
+        self.shadow.is_some()
     }
 
     /// The last frame's image (top-down `Rgba8Unorm`), once a frame has been rendered.
@@ -540,6 +626,12 @@ impl ShaderPackRenderer {
         let mut flipped = [false; BUFFERS];
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
 
+        // 0. Shadow pass: solid and cutout terrain, depth → shadowtex1, translucent terrain,
+        //    depth → shadowtex0 (as Iris; both sides of every face, no culling).
+        if let Some(shadow) = &self.shadow {
+            self.shadow_pass(gpu, &mut encoder, shadow, &base);
+        }
+
         // 1. Clears (both sides of every buffer that clears) and the depth buffer.
         let fog = match base.get("fogColor") {
             Some(Value::Vec3(c)) => [f64::from(c.x), f64::from(c.y), f64::from(c.z), 1.0],
@@ -581,6 +673,7 @@ impl ShaderPackRenderer {
         let ctx = PassContext {
             gpu,
             targets,
+            shadow: self.shadow.as_ref(),
             res,
             base: &base,
             quad: &self.quad,
@@ -668,6 +761,77 @@ impl ShaderPackRenderer {
         gpu.queue.submit([encoder.finish()]);
         Ok(())
     }
+
+    /// The shadow pass (frame step 0).
+    fn shadow_pass(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        shadow: &ShadowTargets,
+        base: &Uniforms,
+    ) {
+        for (i, c) in shadow.colors.iter().enumerate() {
+            let (Some(c), settings) = (c, &self.shadow_settings.colors[i]) else {
+                continue;
+            };
+            if settings.clear {
+                let mut color = settings.clear_color.unwrap_or([1.0; 4]);
+                if !has_alpha(&settings.format) {
+                    color[3] = 1.0;
+                }
+                clear_pass(encoder, &c.view, color);
+            }
+        }
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear shadow depth"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &shadow.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let targets = self.targets.as_ref().expect("targets");
+        let ctx = PassContext {
+            gpu,
+            targets,
+            shadow: Some(shadow),
+            res: &self.resources,
+            base,
+            quad: &self.quad,
+            quad_index: &self.quad_index,
+            world: &self.world,
+        };
+        if let Some(p) = &self.shadow_solid {
+            ctx.shadow_world_pass(encoder, p, 0);
+        }
+        if let Some(p) = &self.shadow_cutout {
+            ctx.shadow_world_pass(encoder, p, 1);
+        }
+        helper_draw(
+            encoder,
+            gpu,
+            &self.depth_copy,
+            &shadow.depth,
+            &shadow.copies[1].1,
+        );
+        if let Some(p) = &self.shadow_water {
+            ctx.shadow_world_pass(encoder, p, 2);
+        }
+        helper_draw(
+            encoder,
+            gpu,
+            &self.depth_copy,
+            &shadow.depth,
+            &shadow.copies[0].1,
+        );
+    }
 }
 
 /// `GREATER 0.1` → 0.1; `off` → none.
@@ -751,15 +915,21 @@ const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
 fn phase_of(role: &str) -> Phase {
     match role {
         "solid" | "cutout" | "water" => Phase::Gbuffers,
+        "shadow_solid" | "shadow_cutout" | "shadow_water" => Phase::Shadow,
         "sky" | "stars" | "sun" | "moon" => Phase::Sky,
         _ => Phase::FullScreen,
     }
 }
 
-/// The texture a pack sampler binds to.
-fn source_for(name: &str, phase: Phase) -> Source {
-    // Sky programs follow the gbuffers rules, except that their texture is the sun or moon.
+/// The texture a pack sampler binds to. `watershadow`: some program declares a
+/// `watershadow` sampler (then `shadow` means shadowtex1, as in OptiFine and Iris).
+fn source_for(name: &str, phase: Phase, watershadow: bool) -> Source {
+    // Sky and shadow programs follow the gbuffers rules (sky: its texture is the sun or
+    // moon; shadow: no colour or depth buffers to read).
     let gbuffers = phase != Phase::FullScreen;
+    if phase == Phase::Shadow && (buffer_index(name).is_some() || name.starts_with("depthtex")) {
+        return Source::Black;
+    }
     match name {
         "gtexture" | "tex" | "texture" if phase == Phase::Sky => Source::SkyTexture,
         "gtexture" | "tex" | "texture" if gbuffers => Source::Atlas,
@@ -771,8 +941,12 @@ fn source_for(name: &str, phase: Phase) -> Source {
         "depthtex0" => Source::Depth(0),
         "depthtex1" => Source::Depth(1),
         "depthtex2" => Source::Depth(2),
-        "shadowtex0" | "shadowtex1" | "shadow" | "watershadow" => Source::ShadowDepth,
-        "shadowcolor" | "shadowcolor0" | "shadowcolor1" => Source::ShadowColor,
+        "shadowtex0" | "watershadow" => Source::ShadowTex(0),
+        "shadowtex1" => Source::ShadowTex(1),
+        "shadow" => Source::ShadowTex(usize::from(watershadow)),
+        other if shadow_color_index(other).is_some() => {
+            Source::ShadowColor(shadow_color_index(other).unwrap_or_default())
+        }
         other => match buffer_index(other) {
             // Iris lets gbuffers programs sample colortex4 and up only.
             Some(i) if gbuffers && i < 4 => Source::Black,
@@ -805,15 +979,18 @@ fn build_program(
     props: &crate::properties::ShaderProperties,
     role: &'static str,
     mut p: CompiledProgram,
-    formats: &[(wgpu::TextureFormat, bool, bool); BUFFERS],
+    formats: &Formats,
+    watershadow: bool,
 ) -> Result<Program, String> {
     let device = &gpu.device;
     let phase = phase_of(role);
     let name = p.name.clone();
     let err = |m: String| format!("{name}: {m}");
     let filterable = |s: Source| match s {
-        Source::Buffer(i) => formats[i].1,
-        Source::Depth(_) | Source::ShadowDepth => device
+        Source::Buffer(i) => formats.buffers[i].1,
+        // Inside the shadow pass shadowcolor is the (filterable) stand-in.
+        Source::ShadowColor(i) if phase != Phase::Shadow => formats.shadow_colors[i].1,
+        Source::Depth(_) | Source::ShadowTex(_) => device
             .features()
             .contains(wgpu::Features::FLOAT32_FILTERABLE),
         _ => true,
@@ -828,7 +1005,7 @@ fn build_program(
         }
     }
     let kind_of = |t: &TextureSlot| {
-        let source = source_for(&t.name, phase);
+        let source = source_for(&t.name, phase, watershadow);
         SamplerKind::of(source, filterable(source))
     };
     p.share_samplers(kind_of).map_err(|e| e.to_string())?;
@@ -851,7 +1028,7 @@ fn build_program(
     let mut slots = Vec::new();
     let mut samplers: Vec<(u32, SamplerKind)> = Vec::new();
     for t in &p.layout.textures {
-        let source = source_for(&t.name, phase);
+        let source = source_for(&t.name, phase, watershadow);
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: t.texture_binding,
             visibility: vis,
@@ -926,11 +1103,24 @@ fn build_program(
         attributes.push(a);
     }
 
-    // Colour targets per output location.
+    // Colour targets per output location: colour buffers, or shadowcolor buffers for
+    // shadow programs.
+    let target_format = |b: usize| {
+        if phase == Phase::Shadow {
+            formats.shadow_colors[b]
+        } else {
+            formats.buffers[b]
+        }
+    };
+    let count = if phase == Phase::Shadow {
+        SHADOW_COLORS
+    } else {
+        BUFFERS
+    };
     let outputs: Vec<(u32, usize)> = output_buffers(&p)
         .into_iter()
         .filter(|(_, b)| {
-            let ok = *b < BUFFERS;
+            let ok = *b < count;
             if !ok {
                 log::warn!("{name}: draw buffer {b} doesn't exist");
             }
@@ -950,18 +1140,20 @@ fn build_program(
     }
     let blend = match props.get(&format!("blend.{name}")) {
         Some(v) => parse_blend(v).map_err(err)?,
-        None if role == "water" => Some(TRANSLUCENT_BLEND),
+        // Translucent geometry blends as in the game, in the shadow pass too.
+        None if matches!(role, "water" | "shadow_water") => Some(TRANSLUCENT_BLEND),
         // The game draws stars, sun and moon additively.
         None if matches!(role, "stars" | "sun" | "moon") => Some(ADDITIVE_BLEND),
         None => None,
     };
     let mut targets_state: Vec<Option<wgpu::ColorTargetState>> = vec![None; max_loc];
     for (loc, b) in &outputs {
+        let (format, _, alpha) = target_format(*b);
         targets_state[*loc as usize] = Some(wgpu::ColorTargetState {
-            format: formats[*b].0,
+            format,
             blend,
             // Formats without alpha keep it at 1 (GL reads them so).
-            write_mask: if formats[*b].2 {
+            write_mask: if alpha {
                 wgpu::ColorWrites::ALL
             } else {
                 wgpu::ColorWrites::COLOR
@@ -1008,13 +1200,15 @@ fn build_program(
             // The patch flips y (ADR 0014), so the game's counter-clockwise fronts arrive
             // clockwise.
             front_face: wgpu::FrontFace::Cw,
+            // The shadow pass draws both sides, as the game does (thin and one-sided
+            // geometry still casts shadows).
             cull_mode: (phase == Phase::Gbuffers).then_some(wgpu::Face::Back),
             ..Default::default()
         },
         // The sky doesn't touch depth (it stays 1 where only sky is seen, as packs expect).
         depth_stencil: gbuffers.then_some(wgpu::DepthStencilState {
             format: targets::DEPTH_FORMAT,
-            depth_write_enabled: Some(phase == Phase::Gbuffers),
+            depth_write_enabled: Some(matches!(phase, Phase::Gbuffers | Phase::Shadow)),
             depth_compare: Some(if phase == Phase::Sky {
                 wgpu::CompareFunction::Always
             } else {
@@ -1045,9 +1239,9 @@ fn build_program(
         })
     });
     let render_stage = match role {
-        "solid" => 8,
-        "cutout" => 10,
-        "water" => 17,
+        "solid" | "shadow_solid" => 8,
+        "cutout" | "shadow_cutout" => 10,
+        "water" | "shadow_water" => 17,
         "sky" => 1,
         "sun" => 4,
         "moon" => 5,
@@ -1220,6 +1414,7 @@ fn flip_into(
 struct PassContext<'a> {
     gpu: &'a GpuContext,
     targets: &'a Targets,
+    shadow: Option<&'a ShadowTargets>,
     res: &'a Resources,
     base: &'a Uniforms,
     quad: &'a wgpu::Buffer,
@@ -1268,8 +1463,15 @@ impl PassContext<'_> {
                 Source::AtlasSpecular => &r.atlas_specular.view,
                 Source::Lightmap => &r.lightmap.view,
                 Source::Noise => &r.noise.view,
-                Source::ShadowDepth => &r.shadow_depth.view,
-                Source::ShadowColor => &r.shadow_color.view,
+                // Inside the shadow pass the shadow map is being drawn: stand-ins.
+                Source::ShadowTex(i) => match self.shadow {
+                    Some(s) if phase_of(p.role) != Phase::Shadow => &s.copies[i].1,
+                    _ => &r.shadow_depth.view,
+                },
+                Source::ShadowColor(i) => match self.shadow.and_then(|s| s.colors[i].as_ref()) {
+                    Some(c) if phase_of(p.role) != Phase::Shadow => &c.view,
+                    _ => &r.shadow_color.view,
+                },
                 Source::Black => &r.black.view,
                 Source::Depth(i) => &self.targets.depth_copies[i].1,
                 Source::Buffer(i) => match &self.targets.buffers[i] {
@@ -1436,6 +1638,66 @@ impl PassContext<'_> {
         }
     }
 
+    /// Draws one terrain pass into the shadow map with a shadow program.
+    fn shadow_world_pass(&self, encoder: &mut wgpu::CommandEncoder, p: &Program, pass: usize) {
+        let Some(shadow) = self.shadow else { return };
+        let (Some(index), batches) = (&self.world.index, &self.world.passes[pass]) else {
+            return;
+        };
+        if batches.is_empty() {
+            return;
+        }
+        self.upload_uniforms(
+            p,
+            DrawKind::Shadow {
+                mesh_origin: self.world.origin,
+            },
+        );
+        let bind = self.bind_group(p, &[false; BUFFERS], &[None; BUFFERS]);
+        let max = p
+            .outputs
+            .iter()
+            .map(|(l, _)| *l as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let mut attachments = vec![None; max];
+        for &(loc, b) in &p.outputs {
+            if let Some(c) = &shadow.colors[b] {
+                attachments[loc as usize] = Some(wgpu::RenderPassColorAttachment {
+                    view: &c.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                });
+            }
+        }
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(&p.name),
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &shadow.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&p.pipeline);
+        rp.set_bind_group(0, &bind, &[]);
+        rp.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+        for (buffer, quads) in batches {
+            rp.set_vertex_buffer(0, buffer.slice(..));
+            rp.draw_indexed(0..quads * 6, 0, 0..1);
+        }
+    }
+
     /// A full-screen pass: reads the current side, writes the other, flips what it wrote.
     /// `screen` is the attachment for a program with no colour buffer outputs (final).
     fn full_screen(
@@ -1509,15 +1771,32 @@ mod tests {
 
     #[test]
     fn sampler_sources() {
-        assert_eq!(source_for("gtexture", Phase::Gbuffers), Source::Atlas);
-        assert_eq!(source_for("gtexture", Phase::FullScreen), Source::Buffer(0));
-        assert_eq!(source_for("colortex2", Phase::Gbuffers), Source::Black);
-        assert_eq!(source_for("gaux1", Phase::Gbuffers), Source::Buffer(4));
-        assert_eq!(source_for("depthtex1", Phase::FullScreen), Source::Depth(1));
+        let src = |n: &str, p: Phase| source_for(n, p, false);
+        assert_eq!(src("gtexture", Phase::Gbuffers), Source::Atlas);
+        assert_eq!(src("gtexture", Phase::FullScreen), Source::Buffer(0));
+        assert_eq!(src("colortex2", Phase::Gbuffers), Source::Black);
+        assert_eq!(src("gaux1", Phase::Gbuffers), Source::Buffer(4));
+        assert_eq!(src("depthtex1", Phase::FullScreen), Source::Depth(1));
+        assert_eq!(src("mystery", Phase::FullScreen), Source::Black);
+        // Shadow textures.
+        assert_eq!(src("shadowtex0", Phase::FullScreen), Source::ShadowTex(0));
+        assert_eq!(src("shadowtex1", Phase::Gbuffers), Source::ShadowTex(1));
+        assert_eq!(src("shadow", Phase::FullScreen), Source::ShadowTex(0));
         assert_eq!(
-            source_for("shadowtex0", Phase::FullScreen),
-            Source::ShadowDepth
+            source_for("shadow", Phase::FullScreen, true),
+            Source::ShadowTex(1),
+            "with watershadow declared, shadow excludes translucents"
         );
-        assert_eq!(source_for("mystery", Phase::FullScreen), Source::Black);
+        assert_eq!(src("watershadow", Phase::FullScreen), Source::ShadowTex(0));
+        assert_eq!(
+            src("shadowcolor", Phase::FullScreen),
+            Source::ShadowColor(0)
+        );
+        assert_eq!(src("shadowcolor5", Phase::Gbuffers), Source::ShadowColor(5));
+        // Shadow programs: the atlas, no colour or depth buffers.
+        assert_eq!(src("gtexture", Phase::Shadow), Source::Atlas);
+        assert_eq!(src("colortex4", Phase::Shadow), Source::Black);
+        assert_eq!(src("depthtex0", Phase::Shadow), Source::Black);
+        assert_eq!(src("noisetex", Phase::Shadow), Source::Noise);
     }
 }

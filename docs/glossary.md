@@ -78,6 +78,7 @@
 | **Warm-up** | Frames a real-time engine (Shader Pack) renders for a still view before its image counts as finished, so temporal effects (TAA, accumulated clouds) settle; 16 by default (`RenderEngine::warm_up`). |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |
 | **colortex / depthtex / shadowtex** | Named render targets that shader-pack programs read and write. |
+| **Shadow pass / shadow map** | The first step of a shader-pack frame: the world drawn from the light's view by the `shadow` programs into `shadowtex0/1` (depth) and `shadowcolor*`, which later programs sample to decide what's in shadow. |
 | **SPIR-V** | Intermediate shader format; GLSL is compiled to it, then translated to MSL/HLSL/WGSL. |
 | **ADR** | Architecture Decision Record, in `docs/decisions/`. |
 | **Shader-pack census** | `aktis-sp/tests/pack_census.rs`: runs every stage of a real shader pack through glslang, naga and the backends and reports how far each gets (M5). |

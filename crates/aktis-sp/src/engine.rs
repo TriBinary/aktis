@@ -122,6 +122,7 @@ impl RenderEngine for ShaderPackEngine {
                 eye_in_water,
                 atlas_size: renderer.atlas_size(),
                 shadow_distance: renderer.shadow_distance(),
+                shadow_interval: renderer.shadow_interval(),
             },
         )?;
         if self.size != Some(input.resolution) {

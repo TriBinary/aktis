@@ -205,7 +205,11 @@ fn a_handmade_pack_runs_every_stage() {
     scene.camera.yaw = 0.0; // looking +z
     scene.camera.pitch = 0.0;
     scene.camera.fov_y = 70.0;
-    let (atlas_size, shadow_distance) = (renderer.atlas_size(), renderer.shadow_distance());
+    let (atlas_size, shadow_distance, shadow_interval) = (
+        renderer.atlas_size(),
+        renderer.shadow_distance(),
+        renderer.shadow_interval(),
+    );
     let inputs = |frame_counter| FrameInputs {
         scene: &scene,
         resolution: (W, H),
@@ -216,6 +220,7 @@ fn a_handmade_pack_runs_every_stage() {
         eye_in_water: false,
         atlas_size,
         shadow_distance,
+        shadow_interval,
     };
     let u = frame(&inputs(0));
     let m4 = |n: &str| match u.get(n) {
@@ -393,6 +398,7 @@ fn a_pass_with_more_textures_than_samplers_runs() {
                 eye_in_water: false,
                 atlas_size: renderer.atlas_size(),
                 shadow_distance: renderer.shadow_distance(),
+                shadow_interval: renderer.shadow_interval(),
             },
         )
         .unwrap();
@@ -443,6 +449,7 @@ fn modf_and_frexp_helpers_compute_glsl_results() {
                 eye_in_water: false,
                 atlas_size: renderer.atlas_size(),
                 shadow_distance: renderer.shadow_distance(),
+                shadow_interval: renderer.shadow_interval(),
             },
         )
         .unwrap();

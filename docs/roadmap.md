@@ -607,12 +607,21 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       all 15 pipeline programs build; BSL unchanged (29 of 32) with byte-identical images.
       Found: Complementary's clouds take their shape from a custom texture
       (`texture.deferred.colortex3`), so they look wrong until task 6.
-- [ ] 3. **Shadow pass** (sp): `shadowtex0/1`, `shadowcolor0/1` (formats, clears,
+- [x] 3. **Shadow pass** (sp): `shadowtex0/1`, `shadowcolor0/1` (formats, clears,
       `shadowMapResolution`); `shadow_solid`/`_cutout`/`_water` (→ `shadow`); solid and
       cutout → copy to `shadowtex1`, water → `shadowtex0`; `shadowModelView` from Aktis's
       sun with Iris's interval snapping, the moon at night. *Verify:* handmade-pack GPU test
       with pixel checks (a block's shadow where the maths puts it; translucent blocks in
-      `shadowtex0`, not `shadowtex1`; `shadowcolor` written).
+      `shadowtex0`, not `shadowtex1`; `shadowcolor` written). *Done:* `runner::shadow`
+      (`ShadowSettings` from consts / option defaults / Iris's defaults, `ShadowTargets`:
+      depth, `shadowtex0/1` copies, `shadowcolor0–7` as used); frame step 0 draws solid,
+      cutout (alpha test), copy, translucent (blended), copy, both sides of every face;
+      `DrawKind::Shadow`; `shadowModelView` centred on the camera's interval cell
+      (`FrameInputs::shadow_interval`, `shadow_centre`); `shadow` = shadowtex1 when
+      `watershadow` is declared. Tests: `shadow_gpu.rs` (stone, water, glass shadows and
+      `shadowcolor0`), unit tests. BSL and Complementary draw shadows (4.4 / 4.9 ms per
+      frame). Found: both packs turn `shadowEntities` off, which Aktis doesn't honour yet
+      (open question).
 - [ ] 4. **Shadow sampling** (sp): compare and filtering (`shadowHardwareFiltering`,
       `shadowtexNNearest`, `shadowcolorNNearest`); ADR 0017; closes the shadow-comparison
       open question. *Verify:* unit and GPU tests (lit 1, shadowed 0, edge ≈ 0.5 filtered).

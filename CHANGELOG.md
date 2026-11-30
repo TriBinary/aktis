@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Shader-pack shadow pass: packs with a `shadow` program draw the world into a shadow map
+  (`shadowtex0`/`shadowtex1`, `shadowcolor0–7` with their formats and clears,
+  `shadowMapResolution`, `shadowDistance`, `shadowIntervalSize`) before the frame, so BSL
+  and Complementary render shadows.
 - Cargo workspace with crates `aktis-assets`, `aktis-world`, `aktis-scene`, `aktis-render`,
   `aktis-pt`, `aktis-sp` and `aktis-app`.
 - `RenderEngine` trait with stub Path Tracer and Shader Pack engines.

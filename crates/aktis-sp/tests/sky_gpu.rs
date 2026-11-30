@@ -96,6 +96,7 @@ fn render(renderer: &mut ShaderPackRenderer, gpu: &GpuContext, scene: &Scene) ->
         eye_in_water: false,
         atlas_size: renderer.atlas_size(),
         shadow_distance: renderer.shadow_distance(),
+        shadow_interval: renderer.shadow_interval(),
     };
     renderer.render(gpu, &inputs).unwrap();
     let pixels = aktis_render::readback::read_rgba8(gpu, renderer.output().unwrap()).unwrap();
