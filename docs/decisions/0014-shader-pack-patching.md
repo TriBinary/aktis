@@ -65,7 +65,8 @@ locations. Packs are written for OpenGL: clip-space z from −w to w, a lower-le
   stages.
 - Shadowing of sampler names is tracked per function, not per block.
 - One sampler per texture can exceed Metal's 16 samplers per stage on heavy packs. BSL's
-  worst stage uses 8. Shared samplers come when a pack needs them.
+  worst stage uses 8. Shared samplers come when a pack needs them (they did: see the
+  addendum).
 - Task 7 must use clockwise front faces and flip the final image.
 
 ## Alternatives considered
@@ -86,3 +87,30 @@ locations. Packs are written for OpenGL: clip-space z from −w to w, a lower-le
 - **A fixed uniform block for all programs.** One buffer could serve every program, but the
   layout would have to list every built-in in advance. Per-program blocks with reflected
   offsets let the engine fill by name.
+
+## Addendum (2026-11-30, M6 task 1): unused textures dropped, samplers shared
+
+Complementary r5.10 declares the same 24 textures in every program (one shared header), so
+"one sampler per texture" asked for 24 samplers per stage and Metal allows 16. Two changes,
+both after naga has parsed the stages:
+
+1. **Unused resources are dropped.** Each stage's module is compacted
+   (`naga::compact::compact`, `KeepUnused::No`): what the entry point never reaches goes,
+   including functions nobody calls. A texture no stage still binds leaves
+   `ProgramLayout::textures` (it's listed in `unused_textures`; Iris's `gdepth` format rule
+   still sees it), and a texture only read without a sampler (`texelFetch`, `textureSize`)
+   loses its sampler binding.
+2. **Samplers are shared by kind.** `CompiledProgram::share_samplers(kind)` takes how each
+   texture is sampled (the runner's kinds: atlas, nearest + clamp, linear + clamp, linear +
+   repeat). Textures of one kind get the lowest sampler binding of that kind; in each
+   module the kind's first sampler variable keeps it, expressions using the others are
+   pointed at it, and the module is compacted and validated again.
+
+The patcher is unchanged: it still emits one sampler per texture, since the sampler state
+depends on things only the runner knows (buffer formats, device features). Results: BSL's
+image is byte-identical (day and night), its worst program binds 8 textures with 4
+samplers; every Complementary program fits (at most 14 textures, 4 samplers).
+
+Rejected: deciding sampler kinds in the patcher (would need the runner's format and
+feature decisions at compile time) and giving several sampler variables the same binding
+(backends would declare the same slot twice).

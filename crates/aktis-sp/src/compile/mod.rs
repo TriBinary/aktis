@@ -330,12 +330,12 @@ impl ProgramCompiler {
             {
                 return Err(naga_err("no entry point".into()));
             }
-            let info = naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::default(),
-            )
-            .validate(&module)
-            .map_err(|e| naga_err(e.emit_to_string(&glsl)))?;
+            let mut module = module;
+            validate(&module, &glsl).map_err(naga_err)?;
+            // Drop what the entry point never reaches (packs declare many textures they
+            // don't use in every program), then validate the result for its info.
+            naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+            let info = validate(&module, &glsl).map_err(naga_err)?;
             compiled.push(CompiledStage {
                 stage: *stage,
                 path: path.clone(),
@@ -345,6 +345,7 @@ impl ProgramCompiler {
             });
         }
         fill_offsets(&mut layout, &compiled);
+        prune_textures(&mut layout, &compiled);
 
         let fs_info = prepared
             .iter()
@@ -362,6 +363,124 @@ impl ProgramCompiler {
             draw_buffers,
             consts,
         })
+    }
+}
+
+/// Validates a module; errors are rendered against the patched GLSL.
+fn validate(module: &naga::Module, glsl: &str) -> Result<naga::valid::ModuleInfo, String> {
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::default(),
+    )
+    .validate(module)
+    .map_err(|e| e.emit_to_string(glsl))
+}
+
+/// Bindings (group 0) of the resources a compacted module still has.
+fn bindings(module: &naga::Module) -> impl Iterator<Item = u32> + '_ {
+    module
+        .global_variables
+        .iter()
+        .filter_map(|(_, g)| g.binding.as_ref().map(|b| b.binding))
+}
+
+/// Drops textures no stage uses from the layout (listed in `unused_textures`), and the
+/// sampler of a texture only read without one.
+fn prune_textures(layout: &mut ProgramLayout, stages: &[CompiledStage]) {
+    let used: std::collections::BTreeSet<u32> =
+        stages.iter().flat_map(|s| bindings(&s.module)).collect();
+    let mut unused = Vec::new();
+    layout.textures.retain_mut(|t| {
+        if !used.contains(&t.texture_binding) {
+            unused.push(t.name.clone());
+            return false;
+        }
+        if t.sampler_binding.is_some_and(|b| !used.contains(&b)) {
+            t.sampler_binding = None;
+        }
+        true
+    });
+    layout.unused_textures = unused;
+}
+
+impl CompiledProgram {
+    /// Lets textures of the same `kind` share one sampler, so a program fits the
+    /// device's samplers per stage (Metal: 16). `kind` says how a texture is sampled
+    /// (filter, wrap); textures of one kind end up with the lowest sampler binding of
+    /// that kind, every stage's module is rewritten to use it, and unused sampler
+    /// variables are removed (ADR 0014 addendum).
+    pub fn share_samplers<K: Ord>(
+        &mut self,
+        kind: impl Fn(&TextureSlot) -> K,
+    ) -> Result<(), CompileError> {
+        use std::collections::BTreeMap;
+        // Sampler binding → the kind's shared binding.
+        let mut shared: BTreeMap<K, u32> = BTreeMap::new();
+        let mut kinds = Vec::new();
+        for t in &self.layout.textures {
+            if let Some(b) = t.sampler_binding {
+                let k = kind(t);
+                let e = shared.entry(k).or_insert(b);
+                *e = (*e).min(b);
+                kinds.push((b, kind(t)));
+            }
+        }
+        let remap: BTreeMap<u32, u32> = kinds.into_iter().map(|(b, k)| (b, shared[&k])).collect();
+        if remap.iter().all(|(a, b)| a == b) {
+            return Ok(());
+        }
+        for t in &mut self.layout.textures {
+            if let Some(b) = &mut t.sampler_binding {
+                *b = remap[b];
+            }
+        }
+        for stage in &mut self.stages {
+            let module = &mut stage.module;
+            // Shared binding → the variable that keeps it; others are redirected to it.
+            let mut keep: BTreeMap<u32, naga::Handle<naga::GlobalVariable>> = BTreeMap::new();
+            let mut redirect = BTreeMap::new();
+            for (h, g) in module.global_variables.iter_mut() {
+                let Some(binding) = g.binding.as_mut() else {
+                    continue;
+                };
+                let Some(&to) = remap.get(&binding.binding) else {
+                    continue;
+                };
+                match keep.get(&to) {
+                    Some(&k) => {
+                        redirect.insert(h, k);
+                    }
+                    None => {
+                        binding.binding = to;
+                        keep.insert(to, h);
+                    }
+                }
+            }
+            if redirect.is_empty() {
+                continue;
+            }
+            let functions = module
+                .functions
+                .iter_mut()
+                .map(|(_, f)| f)
+                .chain(module.entry_points.iter_mut().map(|e| &mut e.function));
+            for f in functions {
+                for (_, e) in f.expressions.iter_mut() {
+                    if let naga::Expression::GlobalVariable(h) = e
+                        && let Some(to) = redirect.get(h)
+                    {
+                        *h = *to;
+                    }
+                }
+            }
+            naga::compact::compact(module, naga::compact::KeepUnused::No);
+            stage.info = validate(module, &stage.glsl).map_err(|e| CompileError::Naga {
+                program: self.name.clone(),
+                path: stage.path.clone(),
+                message: format!("after sharing samplers: {e}"),
+            })?;
+        }
+        Ok(())
     }
 }
 

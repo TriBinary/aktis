@@ -29,7 +29,7 @@ use aktis_render::mesh::quad_indices;
 use aktis_render::{GpuContext, RenderError};
 
 use crate::atlas::Atlas;
-use crate::compile::{CompiledProgram, ProgramLayout, ProgramOptions};
+use crate::compile::{CompiledProgram, ProgramLayout, ProgramOptions, TextureSlot};
 use crate::geometry::{PackMesh, PackVertex};
 use crate::pack::ShaderPack;
 use crate::programs::{ProgramSource, Stage};
@@ -67,11 +67,59 @@ enum Phase {
     FullScreen,
 }
 
+/// How a texture is sampled; textures of one kind share a sampler (ADR 0014 addendum).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SamplerKind {
+    /// The block atlas: nearest, linear between mips, repeat.
+    Atlas,
+    /// Nearest, clamped (depth, unfilterable buffers, sun/moon, stand-ins). Also fits
+    /// unfilterable textures.
+    NearestClamp,
+    /// Linear, clamped (filterable buffers, the lightmap).
+    LinearClamp,
+    /// Linear, repeating (noise).
+    LinearRepeat,
+}
+
+impl SamplerKind {
+    fn of(source: Source, filterable: bool) -> Self {
+        match source {
+            Source::Atlas | Source::AtlasNormal | Source::AtlasSpecular => Self::Atlas,
+            Source::Lightmap => Self::LinearClamp,
+            Source::Noise => Self::LinearRepeat,
+            Source::Buffer(_) if filterable => Self::LinearClamp,
+            Source::Buffer(_)
+            | Source::Depth(_)
+            | Source::ShadowDepth
+            | Source::ShadowColor
+            | Source::Black
+            | Source::SkyTexture => Self::NearestClamp,
+        }
+    }
+
+    fn binding_type(self) -> wgpu::SamplerBindingType {
+        match self {
+            Self::NearestClamp => wgpu::SamplerBindingType::NonFiltering,
+            _ => wgpu::SamplerBindingType::Filtering,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Slot {
     texture_binding: u32,
-    sampler_binding: Option<u32>,
     source: Source,
+}
+
+/// What a built program binds ([`ShaderPackRenderer::program_bindings`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramBindings {
+    /// Program name.
+    pub name: String,
+    /// Textures it samples (unused declarations dropped).
+    pub textures: usize,
+    /// Samplers after sharing (one per way of sampling).
+    pub samplers: usize,
 }
 
 /// One built program.
@@ -85,6 +133,8 @@ struct Program {
     bind_group_layout: wgpu::BindGroupLayout,
     uniform_buffer: Option<wgpu::Buffer>,
     slots: Vec<Slot>,
+    /// Shared samplers: (binding, kind).
+    samplers: Vec<(u32, SamplerKind)>,
     /// (fragment output location, colour buffer).
     outputs: Vec<(u32, usize)>,
     warned_missing: std::cell::Cell<bool>,
@@ -210,9 +260,11 @@ impl ShaderPackRenderer {
         errors.extend(skipped);
 
         // Buffer formats and clears from every program's directives.
-        let gdepth = compiled
-            .iter()
-            .any(|(_, p)| p.layout.textures.iter().any(|t| t.name == "gdepth"));
+        // Iris's rule looks at declarations, used or not.
+        let gdepth = compiled.iter().any(|(_, p)| {
+            p.layout.textures.iter().any(|t| t.name == "gdepth")
+                || p.layout.unused_textures.iter().any(|t| t == "gdepth")
+        });
         let settings = buffer_settings(compiled.iter().flat_map(|(_, p)| p.consts.iter()), gdepth);
         let mut used = [false; BUFFERS];
         for (role, p) in &compiled {
@@ -369,6 +421,10 @@ impl ShaderPackRenderer {
 
     /// Names of the built programs in frame order (for reports).
     pub fn program_names(&self) -> Vec<&str> {
+        self.programs().map(|p| p.name.as_str()).collect()
+    }
+
+    fn programs(&self) -> impl Iterator<Item = &Program> {
         self.prepare
             .iter()
             .chain(self.sky_basic.iter())
@@ -381,7 +437,17 @@ impl ShaderPackRenderer {
             .chain(self.water.iter())
             .chain(self.composite.iter())
             .chain(self.final_pass.iter())
-            .map(|p| p.name.as_str())
+    }
+
+    /// Textures and shared samplers each built program binds, in frame order (for
+    /// reports and tests).
+    pub fn program_bindings(&self) -> Vec<ProgramBindings> {
+        self.programs()
+            .map(|p| ProgramBindings {
+                name: p.name.clone(),
+                textures: p.slots.len(),
+                samplers: p.samplers.len(),
+            })
             .collect()
     }
 
@@ -738,7 +804,7 @@ fn build_program(
     gpu: &GpuContext,
     props: &crate::properties::ShaderProperties,
     role: &'static str,
-    p: CompiledProgram,
+    mut p: CompiledProgram,
     formats: &[(wgpu::TextureFormat, bool, bool); BUFFERS],
 ) -> Result<Program, String> {
     let device = &gpu.device;
@@ -753,7 +819,21 @@ fn build_program(
         _ => true,
     };
 
-    // Bind group layout: uniforms at 0, then each texture and its sampler.
+    for t in &p.layout.textures {
+        if t.is_image() {
+            return Err(err(format!("image {} isn't supported yet", t.name)));
+        }
+        if !t.ty.starts_with("sampler2D") {
+            return Err(err(format!("{} {} isn't supported yet", t.ty, t.name)));
+        }
+    }
+    let kind_of = |t: &TextureSlot| {
+        let source = source_for(&t.name, phase);
+        SamplerKind::of(source, filterable(source))
+    };
+    p.share_samplers(kind_of).map_err(|e| e.to_string())?;
+
+    // Bind group layout: uniforms at 0, then each texture, then the shared samplers.
     let mut entries = Vec::new();
     let vis = wgpu::ShaderStages::VERTEX_FRAGMENT;
     if p.layout.uniform_block_size > 0 {
@@ -769,53 +849,52 @@ fn build_program(
         });
     }
     let mut slots = Vec::new();
+    let mut samplers: Vec<(u32, SamplerKind)> = Vec::new();
     for t in &p.layout.textures {
-        let Some(sampler_binding) = t.sampler_binding else {
-            return Err(err(format!("image {} isn't supported yet", t.name)));
-        };
-        if !t.ty.starts_with("sampler2D") {
-            return Err(err(format!("{} {} isn't supported yet", t.ty, t.name)));
-        }
         let source = source_for(&t.name, phase);
-        let f = filterable(source);
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: t.texture_binding,
             visibility: vis,
             ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: f },
+                sample_type: wgpu::TextureSampleType::Float {
+                    filterable: filterable(source),
+                },
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
             count: None,
         });
-        entries.push(wgpu::BindGroupLayoutEntry {
-            binding: sampler_binding,
-            visibility: vis,
-            ty: wgpu::BindingType::Sampler(if f {
-                wgpu::SamplerBindingType::Filtering
-            } else {
-                wgpu::SamplerBindingType::NonFiltering
-            }),
-            count: None,
-        });
+        if let Some(b) = t.sampler_binding
+            && !samplers.iter().any(|(s, _)| *s == b)
+        {
+            samplers.push((b, kind_of(t)));
+        }
         slots.push(Slot {
             texture_binding: t.texture_binding,
-            sampler_binding: Some(sampler_binding),
             source,
+        });
+    }
+    for (binding, kind) in &samplers {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: *binding,
+            visibility: vis,
+            ty: wgpu::BindingType::Sampler(kind.binding_type()),
+            count: None,
         });
     }
     // Over the device's limits wgpu would raise an uncaptured error (a panic by default):
     // skip the program instead. Metal allows 16 samplers per stage.
     let limits = device.limits();
-    let (textures, max_textures, max_samplers) = (
+    let (textures, max_textures) = (
         slots.len() as u32,
         limits.max_sampled_textures_per_shader_stage,
-        limits.max_samplers_per_shader_stage,
     );
-    if textures > max_samplers || textures > max_textures {
+    let (sampler_count, max_samplers) =
+        (samplers.len() as u32, limits.max_samplers_per_shader_stage);
+    if textures > max_textures || sampler_count > max_samplers {
         return Err(err(format!(
-            "uses {textures} textures with samplers; this GPU allows {max_textures} textures \
-             and {max_samplers} samplers per stage (shared samplers are planned)"
+            "uses {textures} textures and {sampler_count} samplers; this GPU allows \
+             {max_textures} textures and {max_samplers} samplers per stage"
         )));
     }
     let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -984,6 +1063,7 @@ fn build_program(
         bind_group_layout,
         uniform_buffer,
         slots,
+        samplers,
         outputs,
         warned_missing: std::cell::Cell::new(false),
     })
@@ -1177,22 +1257,21 @@ impl PassContext<'_> {
             });
         }
         let r = self.res;
-        let mut views: Vec<(&wgpu::TextureView, &wgpu::Sampler)> = Vec::new();
         for s in &p.slots {
-            let pair = match s.source {
-                Source::Atlas => (&r.atlas.view, &r.atlas_sampler),
+            let view = match s.source {
+                Source::Atlas => &r.atlas.view,
                 Source::SkyTexture => match (p.role, &r.sun, &r.moon) {
-                    ("sun", Some(t), _) | ("moon", _, Some(t)) => (&t.view, &r.nearest_clamp),
-                    _ => (&r.white.view, &r.nearest_clamp),
+                    ("sun", Some(t), _) | ("moon", _, Some(t)) => &t.view,
+                    _ => &r.white.view,
                 },
-                Source::AtlasNormal => (&r.atlas_normal.view, &r.atlas_sampler),
-                Source::AtlasSpecular => (&r.atlas_specular.view, &r.atlas_sampler),
-                Source::Lightmap => (&r.lightmap.view, &r.linear_clamp),
-                Source::Noise => (&r.noise.view, &r.linear_repeat),
-                Source::ShadowDepth => (&r.shadow_depth.view, &r.nearest_clamp),
-                Source::ShadowColor => (&r.shadow_color.view, &r.nearest_clamp),
-                Source::Black => (&r.black.view, &r.nearest_clamp),
-                Source::Depth(i) => (&self.targets.depth_copies[i].1, &r.nearest_clamp),
+                Source::AtlasNormal => &r.atlas_normal.view,
+                Source::AtlasSpecular => &r.atlas_specular.view,
+                Source::Lightmap => &r.lightmap.view,
+                Source::Noise => &r.noise.view,
+                Source::ShadowDepth => &r.shadow_depth.view,
+                Source::ShadowColor => &r.shadow_color.view,
+                Source::Black => &r.black.view,
+                Source::Depth(i) => &self.targets.depth_copies[i].1,
                 Source::Buffer(i) => match &self.targets.buffers[i] {
                     Some(b) => {
                         let mut side = usize::from(flipped[i]);
@@ -1201,29 +1280,27 @@ impl PassContext<'_> {
                         if writes[i] == Some(side) {
                             side ^= 1;
                         }
-                        let sampler = if b.filterable {
-                            &r.linear_clamp
-                        } else {
-                            &r.nearest_clamp
-                        };
-                        (&b.views[side], sampler)
+                        &b.views[side]
                     }
-                    None => (&r.black.view, &r.nearest_clamp),
+                    None => &r.black.view,
                 },
             };
-            views.push(pair);
-        }
-        for (s, (view, sampler)) in p.slots.iter().zip(&views) {
             entries.push(wgpu::BindGroupEntry {
                 binding: s.texture_binding,
                 resource: wgpu::BindingResource::TextureView(view),
             });
-            if let Some(sb) = s.sampler_binding {
-                entries.push(wgpu::BindGroupEntry {
-                    binding: sb,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                });
-            }
+        }
+        for (binding, kind) in &p.samplers {
+            let sampler = match kind {
+                SamplerKind::Atlas => &r.atlas_sampler,
+                SamplerKind::NearestClamp => &r.nearest_clamp,
+                SamplerKind::LinearClamp => &r.linear_clamp,
+                SamplerKind::LinearRepeat => &r.linear_repeat,
+            };
+            entries.push(wgpu::BindGroupEntry {
+                binding: *binding,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            });
         }
         self.gpu
             .device

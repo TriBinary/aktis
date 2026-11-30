@@ -20,6 +20,6 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0011](0011-denoising-with-oidn.md) | Denoising with Intel Open Image Denoise, an optional feature bundled in releases | Accepted |
 | [0012](0012-emissive-light-sampling.md) | Glowing quads are sampled as lights from one power-weighted list, with MIS | Accepted |
 | [0013](0013-water-and-media.md) | Water is a refracting surface around an absorbing medium; shadow rays cross it unbent (addendum: height fog) | Accepted |
-| [0014](0014-shader-pack-patching.md) | Pack GLSL is patched by tokens after glslang's preprocessor, into GL-convention core GLSL | Accepted |
+| [0014](0014-shader-pack-patching.md) | Pack GLSL is patched by tokens after glslang's preprocessor, into GL-convention core GLSL | Accepted (addendum 2026-11-30: unused textures dropped, shared samplers) |
 | [0015](0015-shader-pack-geometry.md) | Shader packs get a 2D atlas and their own vertex buffers, built from the shared mesh | Accepted |
 | [0016](0016-shader-pack-uniforms.md) | Shader-pack uniforms describe a still image taken from the Aktis scene | Accepted |

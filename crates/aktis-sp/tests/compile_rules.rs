@@ -469,5 +469,211 @@ void main() {
         .iter()
         .map(|t| (t.name.as_str(), t.texture_binding, t.sampler_binding))
         .collect();
-    assert_eq!(t, [("colorimg0", 1, None), ("colortex0", 2, Some(3))]);
+    // `texelFetch` needs no sampler, so colortex0's is dropped.
+    assert_eq!(t, [("colorimg0", 1, None), ("colortex0", 2, None)]);
+}
+
+/// A shared uniforms header declaring 24 textures, as Complementary does in every program.
+fn many_textures() -> String {
+    let mut s = String::new();
+    for i in 0..16 {
+        s.push_str(&format!("uniform sampler2D colortex{i};\n"));
+    }
+    for name in [
+        "depthtex0",
+        "depthtex1",
+        "depthtex2",
+        "noisetex",
+        "shadowtex0",
+        "shadowtex1",
+        "shadowcolor0",
+        "shadowcolor1",
+    ] {
+        s.push_str(&format!("uniform sampler2D {name};\n"));
+    }
+    s
+}
+
+const PASS_VSH: &str = "\
+#version 120
+varying vec2 uv;
+void main() {
+    gl_Position = ftransform();
+    uv = gl_MultiTexCoord0.xy;
+}
+";
+
+#[test]
+fn unused_textures_leave_the_layout() {
+    let fsh = format!(
+        "#version 120\n{}varying vec2 uv;\n\
+         vec4 helper(sampler2D s) {{ return texture2D(s, uv); }}\n\
+         vec4 never_called() {{ return texture2D(colortex9, uv); }}\n\
+         void main() {{\n\
+             gl_FragData[0] = helper(colortex3) + texture2D(noisetex, uv)\n\
+                 + texelFetch(depthtex0, ivec2(0), 0);\n\
+         }}\n",
+        many_textures()
+    );
+    let p = compile(
+        &[
+            ("world0/composite.vsh", PASS_VSH),
+            ("world0/composite.fsh", fsh.as_str()),
+        ],
+        "composite",
+    )
+    .unwrap();
+    let used: Vec<(&str, bool)> = p
+        .layout
+        .textures
+        .iter()
+        .map(|t| (t.name.as_str(), t.sampler_binding.is_some()))
+        .collect();
+    // Declared order; a texture only passed to a function counts, one only used in a
+    // function nobody calls doesn't; texelFetch needs no sampler.
+    assert_eq!(
+        used,
+        [
+            ("colortex3", true),
+            ("depthtex0", false),
+            ("noisetex", true)
+        ]
+    );
+    assert_eq!(p.layout.unused_textures.len(), 21);
+    assert!(p.layout.unused_textures.contains(&"colortex9".to_string()));
+    // The modules keep only the bindings in the layout (+ the uniform block).
+    let fs = p.stage(Stage::Fragment).unwrap();
+    let mut bound: Vec<u32> = fs
+        .module
+        .global_variables
+        .iter()
+        .filter_map(|(_, g)| g.binding.as_ref().map(|b| b.binding))
+        .collect();
+    bound.sort();
+    let mut expected: Vec<u32> = p
+        .layout
+        .textures
+        .iter()
+        .flat_map(|t| std::iter::once(t.texture_binding).chain(t.sampler_binding))
+        .collect();
+    if bound.first() == Some(&0) {
+        expected.push(0);
+    }
+    expected.sort();
+    assert_eq!(bound, expected);
+}
+
+#[test]
+fn samplers_are_shared_by_kind() {
+    let fsh = format!(
+        "#version 120\n{}varying vec2 uv;\n\
+         vec4 helper(sampler2D s) {{ return texture2D(s, uv); }}\n\
+         void main() {{\n\
+             gl_FragData[0] = texture2D(colortex0, uv) + helper(colortex5)\n\
+                 + texture2D(noisetex, uv) + texture2D(depthtex1, uv);\n\
+         }}\n",
+        many_textures()
+    );
+    let vsh = format!(
+        "#version 120\n{}varying vec2 uv;\n\
+         void main() {{\n\
+             gl_Position = ftransform() + texture2DLod(colortex7, vec2(0.5), 0.0);\n\
+             uv = gl_MultiTexCoord0.xy;\n\
+         }}\n",
+        many_textures()
+    );
+    let mut p = compile(
+        &[
+            ("world0/composite.vsh", vsh.as_str()),
+            ("world0/composite.fsh", fsh.as_str()),
+        ],
+        "composite",
+    )
+    .unwrap();
+    assert_eq!(p.layout.textures.len(), 5);
+    // Buffers share one kind, depth and noise their own.
+    p.share_samplers(|t| match t.name.as_str() {
+        n if n.starts_with("colortex") => 0,
+        "depthtex1" => 1,
+        _ => 2,
+    })
+    .unwrap();
+    let sampler = |name: &str| {
+        p.layout
+            .textures
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap()
+            .sampler_binding
+            .unwrap()
+    };
+    assert_eq!(sampler("colortex0"), sampler("colortex5"));
+    assert_eq!(sampler("colortex0"), sampler("colortex7"));
+    assert_ne!(sampler("colortex0"), sampler("noisetex"));
+    assert_ne!(sampler("colortex0"), sampler("depthtex1"));
+    let shared: std::collections::BTreeSet<u32> = p
+        .layout
+        .textures
+        .iter()
+        .filter_map(|t| t.sampler_binding)
+        .collect();
+    assert_eq!(shared.len(), 3);
+    // Each module declares each shared sampler at most once, and nothing outside the
+    // layout.
+    for stage in &p.stages {
+        let samplers: Vec<u32> = stage
+            .module
+            .global_variables
+            .iter()
+            .filter(|(_, g)| {
+                matches!(
+                    stage.module.types[g.ty].inner,
+                    naga::TypeInner::Sampler { .. }
+                )
+            })
+            .map(|(_, g)| g.binding.as_ref().unwrap().binding)
+            .collect();
+        let unique: std::collections::BTreeSet<u32> = samplers.iter().copied().collect();
+        assert_eq!(samplers.len(), unique.len(), "{}", stage.path);
+        assert!(unique.is_subset(&shared), "{}", stage.path);
+    }
+    // The rewritten modules still translate for Metal and DX12.
+    for stage in &p.stages {
+        let ep = Some((
+            match stage.stage {
+                Stage::Fragment => naga::ShaderStage::Fragment,
+                _ => naga::ShaderStage::Vertex,
+            },
+            "main".to_string(),
+        ));
+        let msl = naga::back::msl::PipelineOptions {
+            entry_point: ep.clone(),
+            ..Default::default()
+        };
+        naga::back::msl::write_string(
+            &stage.module,
+            &stage.info,
+            &naga::back::msl::Options::default(),
+            &msl,
+        )
+        .unwrap_or_else(|e| panic!("MSL {}: {e}", stage.path));
+        let mut hlsl = String::new();
+        naga::back::hlsl::Writer::new(
+            &mut hlsl,
+            &naga::back::hlsl::Options::default(),
+            &naga::back::hlsl::PipelineOptions { entry_point: ep },
+        )
+        .write(&stage.module, &stage.info, None)
+        .unwrap_or_else(|e| panic!("HLSL {}: {e}", stage.path));
+    }
+    // The vertex stage only samples colortex7: one sampler.
+    let vs = p.stage(Stage::Vertex).unwrap();
+    assert_eq!(
+        vs.module
+            .global_variables
+            .iter()
+            .filter(|(_, g)| matches!(vs.module.types[g.ty].inner, naga::TypeInner::Sampler { .. }))
+            .count(),
+        1
+    );
 }

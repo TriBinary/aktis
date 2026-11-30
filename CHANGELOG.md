@@ -231,6 +231,10 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- Shader packs: textures a program never uses are dropped, and textures sampled the same
+  way share one sampler, so packs that declare many textures fit Metal's 16 samplers per
+  stage. Complementary Reimagined now builds and draws terrain (no clouds or shadows yet);
+  BSL's image is unchanged.
 - Roadmap: M6 (shader-pack compatibility) planned and started; the shader-pack
   compatibility table records Complementary r5.10's census in detail.
 - README and docs: M5 status (BSL renders), shader-pack performance and compatibility table.

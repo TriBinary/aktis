@@ -53,8 +53,18 @@ pub struct TextureSlot {
     pub ty: String,
     /// Binding of the texture (group 0).
     pub texture_binding: u32,
-    /// Binding of its sampler (`None` for images).
+    /// Binding of its sampler: `None` for images and for textures no stage samples
+    /// through a sampler (only `texelFetch`/`textureSize`). After
+    /// [`CompiledProgram::share_samplers`](super::CompiledProgram::share_samplers) several
+    /// textures can name the same sampler binding.
     pub sampler_binding: Option<u32>,
+}
+
+impl TextureSlot {
+    /// A storage image (`image2D`, `uimage3D`, …) rather than a sampled texture.
+    pub fn is_image(&self) -> bool {
+        sampler_parts(&self.ty).is_none()
+    }
 }
 
 /// A vertex shader input.
@@ -75,8 +85,11 @@ pub struct ProgramLayout {
     pub uniforms: Vec<UniformSlot>,
     /// Size of the uniform block in bytes (filled after compiling; 0 without uniforms).
     pub uniform_block_size: u32,
-    /// Textures and images, bindings from 1.
+    /// Textures and images some stage uses, bindings from 1 (declared ones no stage uses
+    /// are dropped after compiling and listed in `unused_textures`).
     pub textures: Vec<TextureSlot>,
+    /// Textures and images declared but used by no stage (dropped from `textures`).
+    pub unused_textures: Vec<String>,
     /// Vertex inputs.
     pub vertex_inputs: Vec<VertexInput>,
     /// Varying name → location (vertex outputs = fragment inputs).

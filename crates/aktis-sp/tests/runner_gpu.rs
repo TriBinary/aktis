@@ -331,3 +331,76 @@ fn a_handmade_pack_runs_every_stage() {
         "{history:?}"
     );
 }
+
+/// M6 task 1: a pass sampling 19 textures (more than Metal's 16 samplers per stage) builds,
+/// because textures sampled the same way share a sampler, and reads the right textures.
+#[test]
+fn a_pass_with_more_textures_than_samplers_runs() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut decl = String::new();
+    let mut sum = String::from("0.0");
+    for i in 0..16 {
+        decl.push_str(&format!("uniform sampler2D colortex{i};\n"));
+        sum.push_str(&format!(" + texture2D(colortex{i}, texcoord).r"));
+    }
+    // Plus three more, each sampled differently: depth (nearest), noise (repeat), lightmap.
+    let final_fsh = format!(
+        "#version 120\n{decl}uniform sampler2D depthtex0;\nuniform sampler2D noisetex;\n\
+         uniform sampler2D lightmap;\nvarying vec2 texcoord;\n\
+         void main() {{\n\
+             float n = texture2D(noisetex, texcoord).r + texture2D(lightmap, texcoord).r;\n\
+             gl_FragColor = vec4({sum}, texture2D(depthtex0, texcoord).r * 0.5, n * 0.0, 1.0);\n\
+         }}\n"
+    );
+    // composite writes colortex0–7 = 0.01 × (i + 1); colortex8–15 stay cleared (0).
+    let writes: String = (0..8)
+        .map(|i| format!("gl_FragData[{i}] = vec4(0.01 * {}.0);\n", i + 1))
+        .collect();
+    let composite_fsh = format!(
+        "#version 120\nvarying vec2 texcoord;\nvoid main() {{\n{writes}}}\n/* DRAWBUFFERS:01234567 */\n"
+    );
+    let files: BTreeMap<String, Vec<u8>> = [
+        ("composite.vsh", FULL_VSH),
+        ("composite.fsh", composite_fsh.as_str()),
+        ("final.vsh", FULL_VSH),
+        ("final.fsh", final_fsh.as_str()),
+    ]
+    .iter()
+    .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
+    .collect();
+    let pack = ShaderPack::from_files("many".into(), files, &Environment::default());
+    let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
+    assert_eq!(renderer.program_names(), ["composite", "final"]);
+    let summary = renderer.program_bindings();
+    let fin = summary.iter().find(|b| b.name == "final").unwrap();
+    assert_eq!((fin.textures, fin.samplers), (19, 3), "{summary:?}");
+
+    let scene = Scene::default();
+    renderer
+        .render(
+            &gpu,
+            &FrameInputs {
+                scene: &scene,
+                resolution: (W, H),
+                frame_counter: 0,
+                frame_time_counter: 0.0,
+                render_distance: 64.0,
+                eye_light: Light::FALLBACK,
+                eye_in_water: false,
+                atlas_size: renderer.atlas_size(),
+                shadow_distance: renderer.shadow_distance(),
+            },
+        )
+        .unwrap();
+    let pixels = aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap();
+    let i = ((H / 2 * W + W / 2) * 4) as usize;
+    // R: 0.01 + … + 0.08 = 0.36 (each written as RGBA8, so ±1 per buffer); G: depth 1 × 0.5.
+    let p = &pixels[i..i + 4];
+    assert!((f32::from(p[0]) - 0.36 * 255.0).abs() <= 8.0, "{p:?}");
+    assert!((f32::from(p[1]) - 127.5).abs() <= 1.0, "{p:?}");
+    assert_eq!(p[2], 0, "{p:?}");
+}

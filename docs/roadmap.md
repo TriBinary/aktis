@@ -580,11 +580,20 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       every item ticked, docs match the code except per-buffer blends being silently
       ignored (now listed); Windows smoke tests for M3 row 18, M4 and M5 row 24 still open.
       fmt, clippy and tests clean.
-- [ ] 1. **Sampler budget** (sp): textures a program never uses dropped from its layout;
+- [x] 1. **Sampler budget** (sp): textures a program never uses dropped from its layout;
       samplers shared by filter state (ADR 0014 addendum). *Verify:* fixture test (24
       declared, 3 used → 3 bound); BSL's `pack_real` image identical before and after; the
       census prints textures and samplers per program; every Complementary program fits 16
-      samplers and its pipeline builds.
+      samplers and its pipeline builds. *Done:* each stage's naga module is compacted
+      after validation (unreachable functions and resources go); unused textures leave
+      `ProgramLayout::textures` (`unused_textures`), texel-fetch-only textures lose their
+      sampler; `CompiledProgram::share_samplers` rewrites the modules so textures of one
+      `SamplerKind` (atlas, nearest + clamp, linear + clamp, linear + repeat) use one
+      sampler; `ShaderPackRenderer::program_bindings`. Tests: two rule tests, a GPU test with
+      19 textures in one pass (3 samplers), census columns. BSL: byte-identical images by
+      day and night, worst program 8 textures / 4 samplers. Complementary: every pipeline
+      program but `deferred1` builds (at most 14 textures / 4 samplers) and it already draws
+      a recognizable image of the Test save (no clouds, no shadows).
 - [ ] 2. **Complementary compile fixes** (sp): `deferred1` (naga "Special type is not
       registered", probably a `modf`/`frexp` result) through a patch rule; Iris core
       uniforms used without a declaration (`projectionMatrix`, `modelViewMatrix`, …)

@@ -110,8 +110,11 @@ handmade pack (terrain, deferred depth mask, blended water, two composites flipp
 colortex0, a never-cleared history buffer, final) draws a handmade world; it checks exact
 pixel values, that the image is upright, the cutout alpha test, no texels from
 neighbouring atlas tiles, and the history over three frames. `AKTIS_TEST_PNG_DIR` saves
-`runner_handmade.png`. `pack_census.rs` → `runner_builds_the_pack` builds a real pack's
-pipeline and renders two empty frames under a wgpu validation error scope.
+`runner_handmade.png`. A second test (M6 task 1) has a `final` pass sample 19 textures
+(more than Metal's 16 samplers per stage): it must build with 3 shared samplers and read
+the right values from each kind (buffers, depth). `pack_census.rs` →
+`runner_builds_the_pack` builds a real pack's pipeline, prints textures and samplers per
+built program, and renders two empty frames under a wgpu validation error scope.
 
 Sky: unit tests of `sky` (star brightness against the game's curve, disc/star/sun/moon
 layout, fitting a close far plane) and `aktis-sp/tests/sky_gpu.rs`: a handmade sky pack,
@@ -126,10 +129,13 @@ Shader compiling: unit tests of the tokenizer, directive lifting and patcher
 programs (legacy gbuffers, samplers through functions and prototypes, shadow compares, core
 style outputs and `RENDERTARGETS`, `bool` uniforms, `gl_Fog`, `gl_TexCoord`, includes and
 inactive directives, error file and line, layout conflicts, Iris core attributes, compute
-with images) compiled through glslang and naga with their layouts checked.
+with images, a 24-texture header with 3 used (unused textures and samplers leave the layout
+and the modules), samplers shared by kind across stages, still translating to MSL and
+HLSL) compiled through glslang and naga
+with their layouts checked.
 
 Shader packs (M5): `aktis-sp/tests/pack_census.rs` never fails on shader errors; it prints
-the census (run with `--nocapture`); `pack_listing` in the same file prints what the loader
+the census (run with `--nocapture`; the Textures column is used / declared); `pack_listing` in the same file prints what the loader
 reads (dimensions, programs with fallbacks and enables, options, properties). The GPU test
 in the same file fails if BSL's
 `gbuffers_terrain` stops compiling or can't become a pipeline; it skips without a pack or an
@@ -150,8 +156,9 @@ Shader-pack engine (M5 task 10): unit tests of `engine` (warm-up counting, `Send
 worker build), `pack::find_packs` (zips and pack folders in a temporary folder), and
 `aktis-sp/tests/engine_gpu.rs`: a handmade pack whose `final` writes `frameCounter`, built
 on another thread and driven through `RenderEngine` (output size, warm-up, `frameCounter`
-across a reset, generation on resize; skips without a GPU), and a program needing more
-samplers than the GPU allows per stage is skipped with an error instead of a wgpu panic. App: `viewport` scheduler tests
+across a reset, generation on resize; skips without a GPU), and, on a device with wgpu's
+default limits (16 sampled textures per stage), a pass sampling 19 textures is skipped
+with an error instead of a wgpu panic. App: `viewport` scheduler tests
 for the warm-up kind (live while moving, settles, ignores pause), `shader_pack` (choice
 lists, saved form, image names), `cli` (`--shaderpack`).
 

@@ -95,21 +95,31 @@ fn engine_renders_and_warms_up() {
 }
 
 #[test]
-fn too_many_samplers_skip_the_program_instead_of_panicking() {
-    let Some(gpu) = gpu() else {
+fn too_many_textures_skip_the_program_instead_of_panicking() {
+    // wgpu's default limits: 16 sampled textures per stage (some Windows/Vulkan devices
+    // stop there). Samplers are shared (M6 task 1), so only the texture count can overflow.
+    let gpu = (|| {
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("default-limits test"),
+            required_limits: wgpu::Limits::default(),
+            ..Default::default()
+        }))
+        .ok()?;
+        Some(GpuContext { device, queue })
+    })();
+    let Some(gpu) = gpu else {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let limit = gpu.device.limits().max_samplers_per_shader_stage as usize;
-    // Buffers and depth textures a final pass may read: 19 names, above Metal's 16.
+    let limit = gpu.device.limits().max_sampled_textures_per_shader_stage as usize;
+    // Buffers and depth textures a final pass may read: 19 names, above 16.
     let names: Vec<String> = (0..16)
         .map(|i| format!("colortex{i}"))
         .chain((0..3).map(|i| format!("depthtex{i}")))
         .collect();
-    if names.len() <= limit {
-        eprintln!("this GPU allows {limit} samplers per stage; nothing to test");
-        return;
-    }
+    assert!(names.len() > limit, "default limits allow {limit} textures");
     let decls: String = names
         .iter()
         .map(|n| format!("uniform sampler2D {n};\n"))
@@ -126,14 +136,14 @@ fn too_many_samplers_skip_the_program_instead_of_panicking() {
         ("final.fsh".to_owned(), fsh.into_bytes()),
     ]
     .into();
-    let pack = ShaderPack::from_files("samplers".into(), files, &Environment::default());
+    let pack = ShaderPack::from_files("textures".into(), files, &Environment::default());
     let renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
     assert!(renderer.program_names().is_empty());
     assert!(
         renderer
             .errors()
             .iter()
-            .any(|e| e.contains("samplers per stage")),
+            .any(|e| e.contains("19 textures") && e.contains("per stage")),
         "{:?}",
         renderer.errors()
     );

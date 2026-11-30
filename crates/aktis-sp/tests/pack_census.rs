@@ -75,7 +75,9 @@ fn shader_pack_census() {
     let compiler = ProgramCompiler::new().expect("compiler");
     let set = pack.programs("minecraft:overworld");
     println!("\n# Census: {} ({}/)\n", pack.name(), set.folder);
-    println!("| Program | Enabled | Result | Uniforms | Textures | Varyings | Draw buffers |");
+    println!(
+        "| Program | Enabled | Result | Uniforms | Textures (used / declared) | Varyings | Draw buffers |"
+    );
     println!("|---|---|---|---|---|---|---|");
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut failures: BTreeMap<String, usize> = BTreeMap::new();
@@ -123,7 +125,11 @@ fn shader_pack_census() {
         let (u, t, v, d) = match &result {
             Ok(p) => (
                 p.layout.uniforms.len().to_string(),
-                p.layout.textures.len().to_string(),
+                format!(
+                    "{} / {}",
+                    p.layout.textures.len(),
+                    p.layout.textures.len() + p.layout.unused_textures.len()
+                ),
                 p.layout.varyings.len().to_string(),
                 format!("{:?}", p.draw_buffers.as_deref().unwrap_or_default()),
             ),
@@ -475,6 +481,18 @@ fn runner_builds_the_pack() {
         start.elapsed().as_secs_f64(),
         renderer.program_names()
     );
+    let worst = renderer
+        .program_bindings()
+        .iter()
+        .map(|b| (b.samplers, b.textures))
+        .max();
+    for b in renderer.program_bindings() {
+        println!(
+            "  {}: {} textures, {} samplers",
+            b.name, b.textures, b.samplers
+        );
+    }
+    println!("most samplers / textures in one program: {worst:?}");
     for e in renderer.errors() {
         println!("- {e}");
     }
