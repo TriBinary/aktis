@@ -10,7 +10,8 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 
 **In progress.** Design agreed with the maintainer on 2026-11-30 (five interview rounds; all
 defaults except per-property keys, which the maintainer asked for explicitly). Built so far:
-`camera.roll` in the scene and all three engines (task 1). Everything else is `Planned`.
+`camera.roll` in the scene and all three engines (task 1); the timeline model and its
+evaluation in `aktis_scene::timeline` (task 2). Everything else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -54,13 +55,20 @@ keep their first frame (`assets.md`).
 
 ### Data model
 
+Code: `aktis_scene::timeline` (`Timeline`, `Track`, `Key`, `Value`, `Interp`, `Property`,
+`PositionPath`, `look_angles`). Built (task 2).
+
 - **Timeline:** `fps` (24, 25, 30 or 60; default 30), `duration` (seconds, default 10),
-  `in`/`out` (render range, default 0…duration) and a list of tracks.
+  `in`/`out` (render range, default 0…duration) and a list of tracks, at most one per
+  property. **`out` is excluded:** frames run from `round(in · fps)` to `round(out · fps)`
+  − 1, so 0–10 s at 30 fps is frames 0–299, a clip exactly 10 s long
+  (`Timeline::frame_range`). Frame `n` is at time `n / fps`.
 - **Track:** a property path (`camera.position`, `sun.altitude`…), `enabled` (the
   stopwatch), optional `constant_speed` (position only) and keys sorted by time. A property
   with no enabled track keeps the base scene's value.
-- **Key:** `time` (seconds), `value` (f32 or vec3) and `interp`, which controls the segment
-  from this key to the next one.
+- **Key:** `time` (seconds, `f64`), `value` (f32 or vec3) and `interp`, which controls the
+  segment from this key to the next one. At most one key per time (`Track::set_key`
+  replaces).
 - **Times are seconds,** so changing the fps never moves a key. The UI snaps edits to whole
   frames.
 
@@ -70,30 +78,45 @@ Interpolation modes (`Interp`):
 |---|---|
 | `step` | Holds this key's value until the next key |
 | `linear` | Straight line |
-| `smooth` (default) | Cubic Hermite with automatic tangents (Catmull-Rom slopes, clamped so the curve never overshoots its neighbours: monotone where the keys are) |
+| `smooth` (default) | Cubic Hermite with automatic tangents: Catmull-Rom slopes at inner keys, clamped to 3 × the smaller neighbouring slope (Fritsch–Carlson), so the curve never overshoots and is monotone where the keys are; slope 0 at a local peak or dip and at the first and last key (it starts and ends at rest, so two `smooth` keys move like `ease`) |
 | `ease` | Cubic ease in and out (zero slope at both keys) |
 
 No editable Bézier handles in M7. Before the first key a track holds the first value; after
 the last key it holds the last.
 
 **Angles** (`yaw`, `roll`, `sun.azimuth`) take the shorter way round: before interpolating,
-each key is unwrapped against the previous one (350° → 10° goes through 360°/0°).
-`pitch` and `sun.altitude` are not wrapped (they are clamped ranges).
+each key is unwrapped against the previous one (350° → 10° goes through 360°/0°); a
+difference of exactly 180° goes the positive way. Results are normalised: yaw and azimuth
+to 0–360°, roll to −180…180°. `pitch` and `sun.altitude` are not wrapped (they are clamped
+ranges). Vector tracks other than position (`look_at`, `fog.color`) interpolate each
+component on its own.
 
 ### Camera paths
 
 - **Position** is one vec3 track with a **spatial path**: a centripetal Catmull-Rom curve
   (α = 0.5) through the position keys, so it doesn't loop or cusp when keys are uneven.
-  Key timing gives the speed. `step` and `linear` keys make straight or held segments.
-  `smooth` and `ease` follow the curve: `ease` changes the timing along the curve, not its
-  shape.
+  The ends continue the first and last segment (phantom points `2·P₀ − P₁`). Each segment
+  stores a table of 64 arc-length samples, so positions are looked up by distance.
+- **Timing:** key times fix where the camera is at each key; the distance travelled along
+  the path is interpolated over time with the key's mode:
+
+  | Mode | Shape of the segment | Speed in the segment |
+  |---|---|---|
+  | `step` | Holds the key's position, jumps at the next key | — |
+  | `linear` | Straight line | Steady |
+  | `smooth` | Curve | Distance is a monotone Hermite curve over the keys' distances: speed changes smoothly through keys, never runs backwards, starts and ends at rest |
+  | `ease` | Curve | Slows to a stop at both keys |
+
 - **Constant speed** (track option): the time between the first and last key is spread
-  over the path by arc length (a table of ~64 samples per segment), so the camera doesn't
-  slow down at keys. Times of interior keys are then only where the curve passes; the UI
-  greys out their interpolation menu.
+  over the whole path by arc length, so the camera doesn't slow down at keys. Every segment
+  follows the curve and **every key's mode is ignored**, the first key's included (the UI
+  greys out the menu). Times of interior keys are then only where the curve passes.
+- **`PositionPath`** is built once from the track and sampled many times (the path overlay
+  samples one point per frame without rebuilding the tables).
 - **Look at:** an optional vec3 track. When it has keys and is enabled, evaluation computes
   yaw and pitch from `position` towards the target and ignores the yaw/pitch tracks. Roll
-  still applies. A target closer than 0.01 blocks keeps the previous direction.
+  still applies. A target closer than 0.01 blocks gives no direction; evaluation keeps no
+  memory of earlier frames, so the yaw/pitch tracks (or the base scene) apply then.
 - **Roll:** scene field `camera.roll` (degrees, default 0, positive turns the camera
   clockwise as seen through it, so the horizon tilts counter-clockwise in the image).
   `Camera::basis()` returns the rolled `(forward, right, up)`; the shared `CameraRig` (preview

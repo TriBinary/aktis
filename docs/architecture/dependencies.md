@@ -44,7 +44,7 @@ used.
 |---|---|---|---|---|
 | `thiserror` | 2 | all libs | Used | Error enums in libraries. |
 | `anyhow` | 1 | app | Used | Error handling in the binary only. |
-| `log` | 0.4 | most | Used | Logging facade. |
+| `log` | 0.4 | most (scene since M7: timeline load warnings) | Used | Logging facade. |
 | `env_logger` | 0.11 | app | Used | Log output (`RUST_LOG=aktis=debug`). |
 | `rayon` | 1 | render, pt | Used | Parallel meshing of sections; parallel quad-grid build. Chunk decoding is still single-threaded. |
 | `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |

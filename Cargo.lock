@@ -119,6 +119,7 @@ name = "aktis-scene"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "log",
  "serde",
  "thiserror 2.0.21",
  "toml",

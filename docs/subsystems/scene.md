@@ -9,8 +9,9 @@ renderers read and that a future animation system can interpolate.
 
 **Working** for the current fields (defaults, TOML round-trip, missing fields fall back to
 defaults). Height fog (M4): both engines read `[fog]`. `camera.roll` (M7): all three engines
-apply it; `Camera::basis()` gives the rolled image axes. The timeline and the project file
-are `Planned` (M7, see [animation.md](animation.md)).
+apply it; `Camera::basis()` gives the rolled image axes. The timeline (M7): the `timeline`
+module reads, writes and evaluates `[timeline]` (`Timeline::scene_at`). The project file is
+`Planned` (M7, see [animation.md](animation.md)).
 
 ## Design
 
@@ -129,6 +130,25 @@ keep_frames = false
 Track values are a number, or `[x, y, z]` for `camera.position`, `camera.look_at` and
 `fog.color`. Keys are kept sorted by `time`; an unknown `property` is skipped with a
 warning, so newer files open in older builds with the known tracks.
+
+Reading `[timeline]` (`aktis_scene::timeline`, built) cleans the file up and logs a warning
+for each fix:
+
+| Input | Result |
+|---|---|
+| `fps` not 24/25/30/60 | 30 |
+| `duration` missing, not positive or not finite | 10 |
+| `out` missing | `duration`; `in` and `out` clamped to 0…duration with `in ≤ out` |
+| Unknown `property`, or a second track for one | Track skipped |
+| A key of the wrong kind (number vs `[x, y, z]`) or not finite | Key skipped |
+| Keys out of order, or two at the same time | Sorted; the later one in the file wins |
+| `interp` missing | `smooth` |
+| `enabled` missing | `true` |
+| `constant_speed` on a track other than `camera.position` | Ignored |
+
+The writer (`toml::to_string_pretty`) emits keys as `[[timeline.tracks.keys]]` tables rather
+than the inline arrays above; both forms read the same. `constant_speed` is written only
+when on.
 
 ## Open questions
 

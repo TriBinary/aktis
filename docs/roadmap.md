@@ -735,12 +735,21 @@ notifications or keep-awake.
       → view −X), sp (`gbufferModelView`, inverse, `upPosition` at roll 90°), GPU
       (`pt_gpu.rs`: rolled cube identical in preview and path tracer, and equal to the
       level image turned 90°).
-- [ ] 2. **Timeline model** (scene): `Timeline`, `Track`, `Key`, `Interp`, evaluation
+- [x] 2. **Timeline model** (scene): `Timeline`, `Track`, `Key`, `Interp`, evaluation
       (`scene_at`), angle unwrapping, centripetal Catmull-Rom position path, constant-speed
       arc-length tables, Look at → yaw/pitch, TOML. *Verify:* unit tests for each mode
       (values at keys, midpoints, no overshoot for `smooth`, holds before/after), 350° → 10°
       wraps, uneven keys make no loops, constant speed gives equal steps, look-at angles,
       round trip.
+      *Done:* `aktis_scene::timeline`. Decisions (maintainer, all defaults): `smooth` starts
+      and ends at rest; the camera's distance along the path is interpolated with the key's
+      mode (`smooth` = monotone Hermite over the keys' distances); constant speed ignores
+      every key's mode; a too-close Look at target falls back to the yaw/pitch tracks; `out`
+      is excluded (10 s at 30 fps = 300 frames). Also: `f64` key times, angles normalised,
+      file clean-up with warnings (`log` added to `aktis-scene`), `PositionPath` built once
+      and sampled many times. 19 unit tests; the no-loops test fails with uniform
+      Catmull-Rom. Found for task 3: the TOML writer emits keys as `[[timeline.tracks.keys]]`
+      tables, which makes project files long.
 - [ ] 3. **Project file** (app): `*.aktis.toml` Open/Save/Save As, last project in
       `app.ron`, missing world/instance warnings. *Verify:* round trip of every section;
       a file with a missing save opens with its timeline; by hand.

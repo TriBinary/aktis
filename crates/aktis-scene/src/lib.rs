@@ -4,6 +4,8 @@
 //! they never own it. Every field is a value that a future animation system can
 //! interpolate over time (see `docs/subsystems/scene.md`).
 
+pub mod timeline;
+
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 

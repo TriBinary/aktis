@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Keyframe timeline model (`aktis_scene::timeline`): one track per animatable scene value,
+  key modes step/linear/smooth/ease, angles taking the shorter way round, a centripetal
+  Catmull-Rom camera path with optional constant speed, Look at, and `[timeline]` TOML.
+  Not in the app yet.
 - Camera roll: `[camera] roll` in degrees (default 0; positive turns the camera clockwise),
   a Roll slider in the Camera panel, applied by the preview, the path tracer and shader
   packs. Old scene files load level.
