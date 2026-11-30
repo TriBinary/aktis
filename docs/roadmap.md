@@ -988,8 +988,18 @@ optional project-file fields.
       compile time on reuse (fixed). Tests: 4 loader tests, 1 GPU shader-pack test, mesh
       byte test made exact. Not checked by hand yet: switching engines in the window, a
       queue mixing engines (maintainer).
-- [ ] 2b. **Parallel chunk reading** (world): regions read in parallel (`rayon`).
+- [x] 2b. **Parallel chunk reading** (world): regions read in parallel (`rayon`).
       *Verify:* the grid equals the single-threaded one (test); chunk time at radius 64.
+      *Done:* batches of up to 4 096 chunks: regions read and chunk NBT parsed and checked
+      in parallel, palettes interned in the original order (same ids as before), sections
+      built in parallel without temporary index arrays. The pre-2b loader is kept as a
+      test reference. Grid, stats and progress calls are equal for batches of 1/3/7/4 096
+      on the fixture and a generated four-region world, and on `Test` (radius 8/32/64)
+      and `Test2` (radius 64). Radius 64 on `Test`: 662 → 252 ms (radius 32 368 → 113 ms,
+      radius 8 39 → 16 ms); benchmark chunk stage 0.69 → 0.28 s, Path Tracer steady 5.0 →
+      4.2 GiB (three runs within 1 %), peak unchanged. Found: batches of 1 024 lose most of
+      the gain (radius 64 371 ms); decompression stays sequential per region file (task 4
+      revisits it). Tests: 2 new unit tests, 1 opt-in real-save test.
 - [ ] 2c. **Slimmer shader-pack geometry** (sp, app): a smaller `PackVertex` (half floats
       and normalised integers, ~52 → ~32 bytes) and an upload streamed batch by batch
       (no whole-world `PackMesh` and no per-pass copy at once). *Verify:* shader-pack GPU

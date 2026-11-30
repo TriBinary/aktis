@@ -10,6 +10,7 @@ use std::fs::File;
 use std::path::Path;
 
 use glam::IVec3;
+use rayon::prelude::*;
 use serde::Deserialize;
 
 use crate::{BlockGrid, BlockId, BlockState, Section, Selection, WorldError};
@@ -33,6 +34,17 @@ pub struct LoadStats {
 pub(crate) fn load(
     region_dir: &Path,
     selection: &Selection,
+    progress: impl FnMut(usize, usize),
+) -> Result<(BlockGrid, LoadStats), WorldError> {
+    load_batched(region_dir, selection, BATCH, progress)
+}
+
+/// [`load`] with at most `batch` chunks parsed before they are merged (tests use small
+/// batches).
+fn load_batched(
+    region_dir: &Path,
+    selection: &Selection,
+    batch: usize,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<(BlockGrid, LoadStats), WorldError> {
     // Group chunks by region file so each file is opened once.
@@ -43,66 +55,61 @@ pub(crate) fn load(
             .or_default()
             .push((cx, cz));
     }
-    let total = by_region.values().map(Vec::len).sum();
+    let regions: Vec<_> = by_region.into_iter().collect();
+    let total = regions.iter().map(|(_, c)| c.len()).sum();
     let mut done = 0;
     let mut grid = BlockGrid::new(*selection);
     let mut stats = LoadStats::default();
 
-    for ((rx, rz), chunks) in by_region {
-        let path = region_dir.join(format!("r.{rx}.{rz}.mca"));
-        let mut region = match File::open(&path) {
-            Ok(f) => match fastanvil::Region::from_stream(f) {
-                Ok(r) => Some(r),
-                Err(e) => {
-                    log::warn!("{}: {e}", path.display());
-                    None
-                }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
-        for (cx, cz) in chunks {
-            let local = (cx.rem_euclid(32) as usize, cz.rem_euclid(32) as usize);
-            let data = match region.as_mut().map(|r| r.read_chunk(local.0, local.1)) {
-                None => {
-                    // No region file (or unreadable header): count as missing / failed.
-                    if path.is_file() {
-                        stats.failed += 1;
-                    } else {
-                        stats.missing += 1;
-                    }
-                    None
-                }
-                Some(Ok(None)) => {
-                    stats.missing += 1;
-                    None
-                }
-                Some(Ok(Some(bytes))) => Some(bytes),
-                Some(Err(e)) => {
-                    log::warn!("chunk {cx},{cz} in {}: {e}", path.display());
-                    stats.failed += 1;
-                    None
-                }
-            };
-            if let Some(bytes) = data {
-                match decode_chunk(&bytes, cx, cz, &mut grid) {
-                    Ok(true) => {
-                        stats.loaded += 1;
-                        if !grid.light_data().has_chunk(cx, cz) {
-                            stats.unlit += 1;
+    // Regions are read and their chunks parsed in parallel (decompression and NBT parsing
+    // are most of the time), a batch at a time to bound memory and keep progress moving.
+    // Chunks are then merged into the grid in the same order as a sequential load, so
+    // block-state ids come out the same.
+    let mut start = 0;
+    while start < regions.len() {
+        let mut end = start;
+        let mut chunks = 0;
+        while end < regions.len() && (end == start || chunks + regions[end].1.len() <= batch) {
+            chunks += regions[end].1.len();
+            end += 1;
+        }
+        let read: Vec<Vec<ChunkRead>> = regions[start..end]
+            .par_iter()
+            .map(|(r, chunks)| read_region(region_dir, *r, chunks, selection))
+            .collect::<Result<_, _>>()?;
+        // In order: light, block-state interning and the counts (cheap, per palette entry).
+        let mut builds: Vec<SectionBuild> = Vec::new();
+        for chunk in read.into_iter().flatten() {
+            match chunk {
+                ChunkRead::Missing => stats.missing += 1,
+                ChunkRead::NotFull => stats.not_full += 1,
+                ChunkRead::Failed => stats.failed += 1,
+                ChunkRead::Parsed(c) => {
+                    let (cx, cz) = (c.cx, c.cz);
+                    match merge_chunk(c, &mut grid, &mut builds) {
+                        Ok(()) => {
+                            stats.loaded += 1;
+                            if !grid.light_data().has_chunk(cx, cz) {
+                                stats.unlit += 1;
+                            }
                         }
-                    }
-                    Ok(false) => stats.not_full += 1,
-                    Err(DecodeError::Fatal(e)) => return Err(e),
-                    Err(DecodeError::Chunk(msg)) => {
-                        log::warn!("chunk {cx},{cz}: {msg}");
-                        stats.failed += 1;
+                        Err(DecodeError::Fatal(e)) => return Err(e),
+                        Err(DecodeError::Chunk(msg)) => {
+                            log::warn!("chunk {cx},{cz}: {msg}");
+                            stats.failed += 1;
+                        }
                     }
                 }
             }
             done += 1;
             progress(done, total);
         }
+        // Per block, in parallel: unpack the indices and map them to the grid's ids.
+        let sections: Vec<(IVec3, Section)> = builds.into_par_iter().map(build_section).collect();
+        for (key, section) in sections {
+            grid.insert_section(key, section);
+        }
+        start = end;
     }
     let (block_arrays, sky_arrays) = grid.light_data().array_count();
     log::info!(
@@ -118,6 +125,104 @@ pub(crate) fn load(
     Ok((grid, stats))
 }
 
+/// Most chunks parsed before they are merged into the grid (bounds the parsed data held at
+/// once: palettes and packed indices, a few KiB per chunk).
+const BATCH: usize = 4096;
+
+/// One chunk after reading and parsing, before it joins the grid.
+enum ChunkRead {
+    /// No region file or no entry.
+    Missing,
+    /// Not fully generated.
+    NotFull,
+    /// Unreadable (logged).
+    Failed,
+    /// Parsed; merged into the grid in order.
+    Parsed(ParsedChunk),
+}
+
+/// A fully generated chunk's data, independent of the grid's block-state table.
+struct ParsedChunk {
+    cx: i32,
+    cz: i32,
+    /// Saved light (chunks saved with light only).
+    light: Option<crate::light::ChunkLight>,
+    /// Valid sections inside the selection's height that have block states, in file order.
+    sections: Vec<ParsedSection>,
+    /// The first invalid section's palette and why it's invalid: the chunk counts as failed
+    /// after the sections before it (as the sequential loader did, which interned that
+    /// palette before finding the problem and read no further).
+    failure: Option<(Vec<BlockState>, String)>,
+}
+
+struct ParsedSection {
+    y: i8,
+    palette: Vec<BlockState>,
+    /// Packed indices (checked: right length, every index inside the palette); `None` for a
+    /// one-entry palette.
+    data: Option<Vec<i64>>,
+}
+
+/// A section to build once its palette has grid ids.
+struct SectionBuild {
+    key: IVec3,
+    ids: Vec<BlockId>,
+    data: Option<Vec<i64>>,
+}
+
+/// Reads one region's chunks: the file sequentially (one handle), then the chunks' NBT in
+/// parallel. Only an I/O error other than a missing file stops the load.
+fn read_region(
+    region_dir: &Path,
+    (rx, rz): (i32, i32),
+    chunks: &[(i32, i32)],
+    selection: &Selection,
+) -> Result<Vec<ChunkRead>, WorldError> {
+    let path = region_dir.join(format!("r.{rx}.{rz}.mca"));
+    let mut region = match File::open(&path) {
+        Ok(f) => match fastanvil::Region::from_stream(f) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                log::warn!("{}: {e}", path.display());
+                None
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let raw: Vec<(i32, i32, Result<Vec<u8>, ChunkRead>)> = chunks
+        .iter()
+        .map(|&(cx, cz)| {
+            let local = (cx.rem_euclid(32) as usize, cz.rem_euclid(32) as usize);
+            let data = match region.as_mut().map(|r| r.read_chunk(local.0, local.1)) {
+                // No region file (or unreadable header): count as missing / failed.
+                None if path.is_file() => Err(ChunkRead::Failed),
+                None | Some(Ok(None)) => Err(ChunkRead::Missing),
+                Some(Ok(Some(bytes))) => Ok(bytes),
+                Some(Err(e)) => {
+                    log::warn!("chunk {cx},{cz} in {}: {e}", path.display());
+                    Err(ChunkRead::Failed)
+                }
+            };
+            (cx, cz, data)
+        })
+        .collect();
+    Ok(raw
+        .into_par_iter()
+        .map(|(cx, cz, data)| match data {
+            Err(read) => read,
+            Ok(bytes) => match parse_chunk(&bytes, cx, cz, selection) {
+                Ok(Some(c)) => ChunkRead::Parsed(c),
+                Ok(None) => ChunkRead::NotFull,
+                Err(msg) => {
+                    log::warn!("chunk {cx},{cz}: {msg}");
+                    ChunkRead::Failed
+                }
+            },
+        })
+        .collect())
+}
+
 enum DecodeError {
     /// Stops the whole load (e.g. block-state table full).
     Fatal(WorldError),
@@ -125,16 +230,19 @@ enum DecodeError {
     Chunk(String),
 }
 
-/// Decodes one chunk into `grid`. Returns `Ok(false)` if the chunk isn't fully generated.
-fn decode_chunk(bytes: &[u8], cx: i32, cz: i32, grid: &mut BlockGrid) -> Result<bool, DecodeError> {
-    let chunk: RawChunk =
-        fastnbt::from_bytes(bytes).map_err(|e| DecodeError::Chunk(format!("bad NBT: {e}")))?;
+/// Parses one chunk's NBT. Returns `Ok(None)` if the chunk isn't fully generated.
+fn parse_chunk(
+    bytes: &[u8],
+    cx: i32,
+    cz: i32,
+    sel: &Selection,
+) -> Result<Option<ParsedChunk>, String> {
+    let chunk: RawChunk = fastnbt::from_bytes(bytes).map_err(|e| format!("bad NBT: {e}"))?;
     if chunk.status.as_deref() != Some("minecraft:full") {
-        return Ok(false);
+        return Ok(None);
     }
-    let sel = *grid.selection();
     // Light of every section (a missing sky array looks upwards, past the selection).
-    if chunk.is_light_on.unwrap_or(0) != 0 {
+    let light = (chunk.is_light_on.unwrap_or(0) != 0).then(|| {
         let mut light = crate::light::ChunkLight::default();
         for sec in &chunk.sections {
             let has_blocks = sec.block_states.as_ref().is_some_and(|bs| {
@@ -168,11 +276,12 @@ fn decode_chunk(bytes: &[u8], cx: i32, cz: i32, grid: &mut BlockGrid) -> Result<
                 light.sections.insert(i32::from(sec.y), s);
             }
         }
-        grid.light_data_mut().insert_chunk(cx, cz, light);
-    }
+        light
+    });
+    let mut sections = Vec::new();
+    let mut failure = None;
     for sec in chunk.sections {
-        let key = IVec3::new(cx, i32::from(sec.y), cz);
-        let (lo, hi) = (key.y * 16, key.y * 16 + 15);
+        let (lo, hi) = (i32::from(sec.y) * 16, i32::from(sec.y) * 16 + 15);
         if hi < sel.min.y || lo > sel.max.y {
             continue;
         }
@@ -180,35 +289,122 @@ fn decode_chunk(bytes: &[u8], cx: i32, cz: i32, grid: &mut BlockGrid) -> Result<
         if bs.palette.is_empty() {
             continue;
         }
-        let ids: Vec<BlockId> = bs
+        let palette: Vec<BlockState> = bs
             .palette
             .into_iter()
-            .map(|e| grid.states_mut().intern(e.into_state()))
-            .collect::<Result<_, _>>()
-            .map_err(DecodeError::Fatal)?;
-        let section = if ids.len() == 1 {
-            Section::Uniform(ids[0])
+            .map(PaletteEntry::into_state)
+            .collect();
+        let data = if palette.len() == 1 {
+            None
         } else {
-            let data = bs
-                .data
-                .ok_or_else(|| DecodeError::Chunk(format!("section {} has no data", sec.y)))?;
-            let indices = unpack(&data, ids.len())
-                .ok_or_else(|| DecodeError::Chunk(format!("section {} data malformed", sec.y)))?;
-            let mut out = Box::new([0; 4096]);
-            for (o, &i) in out.iter_mut().zip(indices.iter()) {
-                *o = *ids.get(usize::from(i)).ok_or_else(|| {
-                    DecodeError::Chunk(format!("section {} index {i} out of palette", sec.y))
-                })?;
+            match check_indices(bs.data.map(|d| d.into_inner()), palette.len(), sec.y) {
+                Ok(d) => Some(d),
+                Err(msg) => {
+                    failure = Some((palette, msg));
+                    break;
+                }
             }
-            Section::Dense(out).compact()
         };
-        grid.insert_section(key, section);
+        sections.push(ParsedSection {
+            y: sec.y,
+            palette,
+            data,
+        });
     }
-    Ok(true)
+    Ok(Some(ParsedChunk {
+        cx,
+        cz,
+        light,
+        sections,
+        failure,
+    }))
+}
+
+/// Checks a section's packed indices against its palette (the sequential loader's messages).
+fn check_indices(data: Option<Vec<i64>>, palette_len: usize, y: i8) -> Result<Vec<i64>, String> {
+    let data = data.ok_or_else(|| format!("section {y} has no data"))?;
+    let mut bad = None;
+    let ok = for_each_index(&data, palette_len, |_, i| {
+        if bad.is_none() && usize::from(i) >= palette_len {
+            bad = Some(i);
+        }
+    });
+    if !ok {
+        return Err(format!("section {y} data malformed"));
+    }
+    if let Some(i) = bad {
+        return Err(format!("section {y} index {i} out of palette"));
+    }
+    Ok(data)
+}
+
+/// Puts a parsed chunk's light into `grid` and interns its palettes in file order; its
+/// sections join `builds` (built in parallel afterwards). An invalid section's palette is
+/// interned, then the chunk fails.
+fn merge_chunk(
+    chunk: ParsedChunk,
+    grid: &mut BlockGrid,
+    builds: &mut Vec<SectionBuild>,
+) -> Result<(), DecodeError> {
+    let (cx, cz) = (chunk.cx, chunk.cz);
+    if let Some(light) = chunk.light {
+        grid.light_data_mut().insert_chunk(cx, cz, light);
+    }
+    let mut intern = |palette: Vec<BlockState>| -> Result<Vec<BlockId>, DecodeError> {
+        palette
+            .into_iter()
+            .map(|state| grid.states_mut().intern(state))
+            .collect::<Result<_, _>>()
+            .map_err(DecodeError::Fatal)
+    };
+    for sec in chunk.sections {
+        builds.push(SectionBuild {
+            key: IVec3::new(cx, i32::from(sec.y), cz),
+            ids: intern(sec.palette)?,
+            data: sec.data,
+        });
+    }
+    if let Some((palette, msg)) = chunk.failure {
+        intern(palette)?;
+        return Err(DecodeError::Chunk(msg));
+    }
+    Ok(())
+}
+
+/// Turns checked packed indices into a section of grid ids.
+fn build_section(b: SectionBuild) -> (IVec3, Section) {
+    let section = match b.data {
+        None => Section::Uniform(b.ids[0]),
+        Some(data) => {
+            let mut out = Box::new([0; 4096]);
+            let ok = for_each_index(&data, b.ids.len(), |k, i| out[k] = b.ids[usize::from(i)]);
+            debug_assert!(ok, "checked while parsing");
+            Section::Dense(out).compact()
+        }
+    };
+    (b.key, section)
+}
+
+/// Calls `f(position, index)` for the 4096 packed palette indices (layout as [`unpack`])
+/// without allocating. Returns false (calling nothing) if `data` has the wrong length.
+fn for_each_index(data: &[i64], palette_len: usize, mut f: impl FnMut(usize, u16)) -> bool {
+    let bits = (usize::BITS - (palette_len - 1).leading_zeros()).max(4) as usize;
+    let per_long = 64 / bits;
+    if data.len() != 4096usize.div_ceil(per_long) {
+        return false;
+    }
+    let mask = (1u64 << bits) - 1;
+    for k in 0..4096 {
+        let word = data[k / per_long] as u64;
+        f(k, ((word >> ((k % per_long) * bits)) & mask) as u16);
+    }
+    true
 }
 
 /// Unpacks 4096 palette indices. Bits per entry = max(4, ⌈log2(palette_len)⌉); entries don't
-/// span longs (1.16+ layout). Returns `None` if `data` has the wrong length.
+/// span longs (1.16+ layout). Returns `None` if `data` has the wrong length. Used by the
+/// sequential reference loader and tests; loading uses [`for_each_index`].
+#[cfg(test)]
 fn unpack(data: &[i64], palette_len: usize) -> Option<Box<[u16; 4096]>> {
     let bits = (usize::BITS - (palette_len - 1).leading_zeros()).max(4) as usize;
     let per_long = 64 / bits;
@@ -293,6 +489,9 @@ impl PaletteEntry {
         BlockState { name, properties }
     }
 }
+
+#[cfg(test)]
+mod sequential;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -478,6 +677,178 @@ pub(crate) mod tests {
         );
         write_region(&dir, -1, 0, &[((-1, 0), cm10)]);
         root
+    }
+
+    /// A generated world over four regions: chunks −3..=2 on both axes, each with its own
+    /// palette order (so block-state ids depend on the merge order), some saved with light,
+    /// some not fully generated, one corrupt, one missing, one with a bad section after a good
+    /// one.
+    fn make_wide_world(tag: &str) -> std::path::PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("aktis-world-wide-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("dimensions/minecraft/overworld/region");
+        let names = [
+            "minecraft:stone",
+            "minecraft:dirt",
+            "minecraft:glass",
+            "minecraft:air",
+            "minecraft:oak_planks",
+        ];
+        let extra = [
+            "minecraft:granite",
+            "minecraft:diorite",
+            "minecraft:andesite",
+            "minecraft:tuff",
+            "minecraft:calcite",
+            "minecraft:basalt",
+            "minecraft:sand",
+        ];
+        type Chunks = Vec<((i32, i32), Vec<u8>)>;
+        let mut regions: BTreeMap<(i32, i32), Chunks> = BTreeMap::new();
+        for cx in -3i32..=2 {
+            for cz in -3i32..=2 {
+                let n = (cx * 7 + cz * 3).rem_euclid(5) as usize;
+                let palette: Vec<Value> = (0..5).map(|i| s(names[(i + n) % 5])).collect();
+                let mut idx = [0u16; 4096];
+                for (i, v) in idx.iter_mut().enumerate() {
+                    *v = ((i / 7 + n) % 5) as u16;
+                }
+                let mut sections = vec![
+                    section(0, Value::List(palette), Some(pack(&idx, 5))),
+                    section(
+                        1,
+                        Value::List(vec![s(extra[(cx + 3 + cz + 3) as usize % 7])]),
+                        None,
+                    ),
+                ];
+                if (cx, cz) == (0, -2) {
+                    // A good section, then one without data: the chunk fails after the first.
+                    sections.push(section(
+                        2,
+                        Value::List(vec![s("minecraft:stone"), s("minecraft:snow_block")]),
+                        None,
+                    ));
+                }
+                let status = if (cx + cz).rem_euclid(9) == 4 {
+                    "minecraft:noise"
+                } else {
+                    "minecraft:full"
+                };
+                let bytes = match (cx, cz) {
+                    (2, 2) => continue,
+                    (1, 1) => b"corrupt".to_vec(),
+                    _ if (cx + 2 * cz).rem_euclid(3) == 0 => lit_chunk(
+                        status,
+                        sections
+                            .into_iter()
+                            .map(|sec| with_light(sec, Some(light_bytes(|x, _, _| x as u8)), None))
+                            .collect(),
+                    ),
+                    _ => chunk(status, sections),
+                };
+                regions
+                    .entry((cx.div_euclid(32), cz.div_euclid(32)))
+                    .or_default()
+                    .push(((cx, cz), bytes));
+            }
+        }
+        for ((rx, rz), chunks) in &regions {
+            write_region(&dir, *rx, *rz, chunks);
+        }
+        root
+    }
+
+    #[test]
+    fn parallel_load_matches_the_sequential_loader() {
+        let fixture = make_world("par");
+        let wide = make_wide_world("par");
+        let cases = [
+            (
+                fixture.join("dimensions/minecraft/overworld/region"),
+                Selection::new(IVec3::new(-16, -16, 0), IVec3::new(47, 31, 31)),
+            ),
+            (
+                wide.join("dimensions/minecraft/overworld/region"),
+                Selection::new(IVec3::new(-48, -16, -48), IVec3::new(47, 40, 47)),
+            ),
+            (
+                wide.join("dimensions/minecraft/overworld/region"),
+                Selection::new(IVec3::new(-40, 4, -40), IVec3::new(20, 20, 30)),
+            ),
+        ];
+        for (dir, sel) in &cases {
+            let mut seq_calls = Vec::new();
+            let (seq_grid, seq_stats) =
+                sequential::load(dir, sel, |d, t| seq_calls.push((d, t))).unwrap();
+            for batch in [1, 3, 7, BATCH] {
+                let mut calls = Vec::new();
+                let (grid, stats) =
+                    load_batched(dir, sel, batch, |d, t| calls.push((d, t))).unwrap();
+                assert_eq!(stats, seq_stats, "batch {batch}");
+                assert!(grid == seq_grid, "batch {batch}: grids differ");
+                assert_eq!(calls, seq_calls, "batch {batch}: progress");
+            }
+        }
+        let (_, wide_stats) = load(&cases[1].0, &cases[1].1, |_, _| {}).unwrap();
+        // 36 chunks: 1 missing (2,2), 1 corrupt (1,1) + 1 with a bad section (0,-2) failed,
+        // 2 not full ((-3,-2) and (-2,-3)).
+        assert_eq!(
+            (
+                wide_stats.loaded,
+                wide_stats.missing,
+                wide_stats.failed,
+                wide_stats.not_full
+            ),
+            (31, 1, 2, 2)
+        );
+        let _ = std::fs::remove_dir_all(fixture);
+        let _ = std::fs::remove_dir_all(wide);
+    }
+
+    /// Opt-in: the parallel and the sequential loader on a real save (`AKTIS_TEST_WORLD`,
+    /// radius `AKTIS_TEST_RADIUS`, default 8) give the same grid; prints both times. Run with
+    /// `--release` for meaningful times.
+    #[test]
+    fn real_world_parallel_matches_sequential() {
+        let Ok(path) = std::env::var("AKTIS_TEST_WORLD") else {
+            eprintln!("AKTIS_TEST_WORLD not set; skipping");
+            return;
+        };
+        let radius = std::env::var("AKTIS_TEST_RADIUS")
+            .ok()
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(8);
+        let world = World::open(Path::new(&path)).unwrap();
+        let dir = world.region_dir(Dimension::Overworld).unwrap();
+        let sel = Selection::around(world.info().spawn.unwrap_or_default(), radius, -64, 319);
+        let t = std::time::Instant::now();
+        let (seq_grid, seq_stats) = sequential::load(&dir, &sel, |_, _| {}).unwrap();
+        let seq = t.elapsed();
+        let t = std::time::Instant::now();
+        let (grid, stats) = load(&dir, &sel, |_, _| {}).unwrap();
+        let par = t.elapsed();
+        eprintln!(
+            "radius {radius}: {} chunks, sequential {seq:?}, parallel {par:?} ({} threads)",
+            stats.loaded,
+            rayon::current_num_threads()
+        );
+        assert_eq!(stats, seq_stats);
+        assert!(grid == seq_grid, "grids differ");
+    }
+
+    #[test]
+    fn for_each_index_matches_unpack() {
+        let mut idx = [0u16; 4096];
+        for (i, v) in idx.iter_mut().enumerate() {
+            *v = (i % 37) as u16;
+        }
+        let data = pack(&idx, 37);
+        let unpacked = unpack(&data, 37).unwrap();
+        let mut seen = vec![0u16; 4096];
+        assert!(for_each_index(&data, 37, |k, i| seen[k] = i));
+        assert_eq!(&seen[..], &unpacked[..]);
+        assert!(!for_each_index(&data[1..], 37, |_, _| panic!("called")));
     }
 
     #[test]

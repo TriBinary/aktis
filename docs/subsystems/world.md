@@ -12,9 +12,9 @@ Implemented: `World::open` (reads `level.dat`), dimension folders, region readin
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
 entities (`World::load_entities`). Biomes, block entities
-and other entities (mobs, armor stands) are `Planned`. `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1). M8
-(planned): parallel region
-reading and a far-terrain reader of chunk heightmaps (`lod`), see
+and other entities (mobs, armor stands) are `Planned`. `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1).
+Parallel chunk reading (M8 task 2b, see "Loading"); `BlockGrid`, `BlockStates` and
+`LightData` compare with `==`. M8 (planned): and a far-terrain reader of chunk heightmaps (`lod`), see
 [far-terrain.md](far-terrain.md) and ADR 0019.
 
 ## Design
@@ -44,10 +44,29 @@ reading and a far-terrain reader of chunk heightmaps (`lod`), see
   `unlit` (also loaded). Missing chunks count as `missing`; unreadable chunks are logged and count as
   `failed`. None of these stop the load; only a full block-state table does
   (`TooManyStates`).
-- `progress(done, total)` is called after every chunk, for the app's progress bar.
-- Single-threaded for now: a 9×9-chunk area of the 26.3 test world loads in ~21 ms
-  (release). At radius 64 (6 820 chunks) reading takes 0.73 s; regions are read in
-  parallel from M8 task 2b (planned).
+- `progress(done, total)` is called after every chunk, for the app's progress bar (in
+  bursts: once per batch, see below).
+- **Parallel** (M8 task 2b, `rayon`), in batches of up to 4 096 chunks (whole regions):
+  1. In parallel per region: the region file is read with one handle (fastanvil
+     decompresses each chunk), then the chunks' NBT is parsed in parallel. Parsing also
+     checks every section's packed indices (length, inside the palette) without unpacking
+     them into memory.
+  2. In order (region, then chunk, as before): light is stored, palettes are interned and
+     the counts kept. This is the only sequential part and touches only palette entries.
+  3. In parallel: sections are built (indices unpacked straight into grid ids), then
+     inserted.
+
+  Merging in the original order gives the same block-state ids as a sequential load: the
+  pre-2b loader is kept as a test reference (`load/sequential.rs`). Tests compare every
+  field of the grid, the stats and the progress calls for several batch sizes, plus an
+  opt-in run on a real save. A section with bad data still fails its chunk after the
+  sections before it, and its palette is still interned, as before.
+- Times (release, M5 Max, 18 threads, `Test` save around spawn): radius 8 39 → 16 ms,
+  radius 32 368 → 113 ms, radius 64 (6 820 chunks) 662 → 252 ms. `Test2` radius 64 (1 804
+  chunks): 206 → 87 ms. The load holds ~40 MiB more while it runs (parsed chunks of one
+  batch). Decompression stays sequential within a region file. That matters for few, big
+  regions (radius 8 spans ~2 regions); task 4 revisits it when far terrain reads many
+  chunks.
 
 ### File format (26.3, data version 5023)
 

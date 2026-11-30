@@ -13,7 +13,7 @@ pub type BlockId = u16;
 pub const AIR: BlockId = 0;
 
 /// Interned block states: each distinct state gets one small id.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockStates {
     states: Vec<BlockState>,
     ids: HashMap<BlockState, BlockId>,
@@ -101,7 +101,7 @@ impl Section {
 
 /// The blocks inside a [`Selection`], stored per section. Everything outside the selection,
 /// and every section not stored, is air.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockGrid {
     selection: Selection,
     states: BlockStates,

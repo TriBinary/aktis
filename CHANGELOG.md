@@ -314,6 +314,8 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- Worlds load faster: chunks are parsed in parallel (radius 64 on the test save: 0.66 s →
+  0.25 s), with the same result as before.
 - Only the engine in use keeps world geometry on the GPU (ADR 0020): a load builds the
   mesh and quad grid only for the Preview / Path Tracer engines, the CPU mesh isn't kept
   (shader-pack builds mesh on their own thread), and switching engine frees the old

@@ -46,7 +46,7 @@ used.
 | `anyhow` | 1 | app | Used | Error handling in the binary only. |
 | `log` | 0.4 | most (scene since M7: timeline load warnings) | Used | Logging facade. |
 | `env_logger` | 0.11 | app | Used | Log output (`RUST_LOG=aktis=debug`). |
-| `rayon` | 1 | render, pt | Used | Parallel meshing of sections; parallel quad-grid build. Chunk decoding is still single-threaded. |
+| `rayon` | 1 | world, render, pt | Used | Parallel chunk parsing and section building (world, M8 task 2b); parallel meshing of sections; parallel quad-grid build. |
 | `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |
 | `rfd` | 0.18 | app | Used | Native folder dialog ("Add folder…" in the project panel). |
 

@@ -99,7 +99,7 @@ pub struct ChunkLight {
 }
 
 /// The light of the loaded chunks that were saved with light.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LightData {
     chunks: HashMap<(i32, i32), ChunkLight>,
 }

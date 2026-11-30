@@ -18,7 +18,8 @@ holds). Tasks: [roadmap.md → M8](../roadmap.md#m8-big-worlds-in-progress).
 
 **In progress.** M8 design agreed with the maintainer on 2026-11-30 (all defaults). Built:
 the `m8_big_world` benchmark and byte counts per structure (task 1, see "Measurements");
-one geometry copy per engine in use (task 2a, see "Memory budget and residency").
+one geometry copy per engine in use (task 2a, see "Memory budget and residency");
+parallel chunk reading (task 2b, [world.md → Loading](world.md#loading)).
 The rest is `Planned`; each part names the M8 task that builds it.
 
 ## Design
