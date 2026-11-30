@@ -11,12 +11,12 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
 use aktis_render::GpuContext;
-use aktis_render::mesh::{MeshAssets, WorldMesh};
+use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
 use aktis_sp::atlas::Atlas;
 use aktis_sp::runner::ShaderPackRenderer;
 use aktis_sp::sky::CelestialTextures;
 use aktis_sp::{Environment, ShaderPack, ShaderPackEngine, geometry};
-use aktis_world::BlockGrid;
+use aktis_world::{BlockGrid, Entity};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
@@ -63,12 +63,14 @@ impl ShaderPackChoice {
 /// is chosen).
 pub type SavedShaderPacks = BTreeMap<PathBuf, ShaderPackChoice>;
 
-/// What the shader-pack engine needs of the loaded world, kept after a load.
+/// What is kept of a loaded world on the CPU (ADR 0020): the blocks, drawable entities and
+/// block assets. Every engine's geometry is meshed from it when that engine needs it; the
+/// meshes themselves aren't kept.
 pub struct PackWorld {
-    /// The meshed selection.
-    pub mesh: WorldMesh,
     /// The selection's blocks (light and block ids).
     pub grid: Arc<BlockGrid>,
+    /// The selection's drawable entities (paintings, item frames, displays).
+    pub entities: Arc<Vec<Entity>>,
     /// Block assets (the texture array the atlas is built from).
     pub assets: MeshAssets,
     /// Sun and moon textures from the world's jar and resource packs.
@@ -204,6 +206,7 @@ fn build(
     };
     let path = &key.0;
     let t = Instant::now();
+    let reused = reuse.is_some();
     let (pack, mut renderer) = match reuse {
         Some(r) => r,
         None => {
@@ -223,7 +226,11 @@ fn build(
             (pack, renderer)
         }
     };
-    let compile_seconds = t.elapsed().as_secs_f32();
+    let compile_seconds = if reused {
+        0.0
+    } else {
+        t.elapsed().as_secs_f32()
+    };
     let t = Instant::now();
     if let Some(w) = world {
         check()?;
@@ -233,7 +240,13 @@ fn build(
             gpu.device.limits().max_texture_dimension_2d,
         )
         .context("building the block atlas")?;
-        let mesh = geometry::build(&w.mesh, &w.grid, &atlas, &pack.block_ids());
+        // The world mesh isn't kept after a load (ADR 0020): mesh it here, turn it into pack
+        // vertices and drop it before uploading.
+        let mut world_mesh = mesh_world(&w.grid, &w.assets);
+        mesh_entities(&w.entities, &w.assets, &mut world_mesh);
+        check()?;
+        let mesh = geometry::build(&world_mesh, &w.grid, &atlas, &pack.block_ids());
+        drop(world_mesh);
         check()?;
         stage(BuildStage::Uploading);
         renderer.upload_world(gpu, &mesh, &atlas);
@@ -398,6 +411,26 @@ impl ShaderPacks {
             Err(e) => self.failed = Some((key, format!("{e:#}"))),
         }
         true
+    }
+
+    /// Frees the world's pack geometry while another engine is in use (ADR 0020): a running
+    /// build is cancelled and the built renderer drops its vertex buffers but keeps its
+    /// compiled programs, so the next [`Self::sync`] only rebuilds the geometry.
+    pub fn release_world(&mut self) {
+        self.task = None;
+        let Some(built) = &mut self.built else {
+            return;
+        };
+        if built.0.1.is_none() {
+            return;
+        }
+        built.0.1 = None;
+        if let Some(mut renderer) = self.engine.take_renderer() {
+            renderer.clear_world();
+            self.engine.set_renderer(Some(renderer));
+        }
+        self.engine.set_world(None, 128.0);
+        log::info!("shader pack: world geometry freed while another engine is in use");
     }
 
     /// Compiles the chosen pack again on the next [`Self::sync`] (after editing its files).
@@ -658,6 +691,70 @@ mod tests {
         );
         assert_eq!(image_name("a/b", "My Pack"), "a_b My Pack.png");
         assert_eq!(image_name(" ", "x.ZIP"), "aktis x.png");
+    }
+
+    /// Polls until the running build finishes.
+    fn finish(s: &mut ShaderPacks, world: Option<(u64, &Arc<PackWorld>)>) {
+        for _ in 0..5000 {
+            if s.poll(world) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("build didn't finish");
+    }
+
+    #[test]
+    fn released_geometry_is_rebuilt_without_compiling_again() {
+        use eframe::egui_wgpu::wgpu;
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let gpu = GpuContext { device, queue };
+        let t = crate::loader::tests::Temp::new("sp-release");
+        // A pack with only `final` still gets the world's vertex buffers.
+        t.write(
+            "pack/shaders/final.vsh",
+            "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+        );
+        t.write(
+            "pack/shaders/final.fsh",
+            "#version 120\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+        );
+        let pack = t.0.join("pack");
+        let world = crate::loader::tests::pack_world(&t);
+        let mut s = ShaderPacks::default();
+        s.sync(&gpu, Some(&pack), Some((1, &world)), || {});
+        finish(&mut s, Some((1, &world)));
+        assert_eq!(s.ready_for(&pack, 1), Some(Ok(())));
+        let bytes = s.engine.renderer().unwrap().world_gpu_bytes();
+        assert!(bytes > 0, "the world's vertices are on the GPU");
+
+        // Another engine in use: geometry freed, compiled programs kept.
+        s.release_world();
+        assert_eq!(s.engine.renderer().unwrap().world_gpu_bytes(), 0);
+        assert_eq!(s.ready_for(&pack, 1), None);
+        assert!(matches!(s.status(), Status::Ready { .. }));
+        s.release_world(); // twice is harmless
+
+        // Back to the Shader Pack engine: only the geometry is built again.
+        s.sync(&gpu, Some(&pack), Some((1, &world)), || {});
+        finish(&mut s, Some((1, &world)));
+        assert_eq!(s.ready_for(&pack, 1), Some(Ok(())));
+        assert_eq!(s.engine.renderer().unwrap().world_gpu_bytes(), bytes);
+        match s.status() {
+            Status::Ready {
+                compile_seconds, ..
+            } => assert_eq!(compile_seconds, 0.0, "the compiled pack was reused"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

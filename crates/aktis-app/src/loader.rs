@@ -4,6 +4,11 @@
 //! A load can reuse the block grid of the world on screen ([`Reuse`]): then reading chunks is
 //! skipped and only assets, meshes and the quad grid are rebuilt (Apply in the Resource Packs
 //! section).
+//!
+//! Only the geometry the engines in use need is built ([`Residency`], ADR 0020): the mesh for
+//! the preview and the path tracer, the quad grid for the path tracer. The shader-pack engine
+//! meshes on its own build thread. When another engine is chosen later, [`MeshTask`] builds
+//! its geometry from the kept blocks without reading the save again.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -60,6 +65,70 @@ impl LoadRequest {
     }
 }
 
+/// Which engines' world geometry is on the GPU (or wanted there), ADR 0020. The shader-pack
+/// engine's geometry is managed by [`crate::shader_pack::ShaderPacks`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Residency {
+    /// The preview's vertex buffers (Preview and Path Tracer engines: the path tracer shows
+    /// the preview while the camera moves).
+    pub preview: bool,
+    /// The path tracer's quads and quad grid.
+    pub path_tracer: bool,
+}
+
+impl Residency {
+    /// What `engine` needs.
+    pub fn for_engine(engine: crate::project_file::EngineChoice) -> Self {
+        use crate::project_file::EngineChoice;
+        Self {
+            preview: matches!(engine, EngineChoice::Preview | EngineChoice::PathTracer),
+            path_tracer: engine == EngineChoice::PathTracer,
+        }
+    }
+
+    /// Both sets together.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            preview: self.preview || other.preview,
+            path_tracer: self.path_tracer || other.path_tracer,
+        }
+    }
+
+    /// What `self` wants that `held` doesn't have.
+    pub fn missing_from(self, held: Self) -> Self {
+        Self {
+            preview: self.preview && !held.preview,
+            path_tracer: self.path_tracer && !held.path_tracer,
+        }
+    }
+
+    /// Whether nothing is wanted.
+    pub fn is_empty(self) -> bool {
+        !self.preview && !self.path_tracer
+    }
+
+    /// Whether a mesh has to be built for this.
+    pub fn needs_mesh(self) -> bool {
+        !self.is_empty()
+    }
+}
+
+/// What to change on the GPU: `(free, build)` — the geometry held but no longer `wanted`,
+/// and the geometry `wanted` but not held. Path-tracer data that failed to upload for this
+/// world (`pt_failed`) isn't built again.
+pub fn residency_plan(
+    wanted: Residency,
+    held: Residency,
+    pt_failed: bool,
+) -> (Residency, Residency) {
+    let free = held.missing_from(wanted);
+    let have = Residency {
+        path_tracer: held.path_tracer || pt_failed,
+        ..held
+    };
+    (free, wanted.missing_from(have))
+}
+
 /// The blocks of a loaded world, kept so a later load with other packs can skip reading
 /// chunks.
 #[derive(Clone)]
@@ -86,10 +155,10 @@ pub struct LoadedWorld {
     pub entities: Arc<Vec<Entity>>,
     /// The blocks came from a [`Reuse`] instead of the save.
     pub reused: bool,
-    /// The meshed selection.
-    pub mesh: WorldMesh,
-    /// The mesh's quads sorted for the path tracer.
-    pub quad_grid: QuadGrid,
+    /// The meshed selection, if the [`Residency`] asked for any (dropped after the uploads).
+    pub mesh: Option<WorldMesh>,
+    /// The mesh's quads sorted for the path tracer, if it was asked for.
+    pub quad_grid: Option<QuadGrid>,
     /// Block assets (owns the texture array to upload).
     pub assets: MeshAssets,
     /// Sun and moon textures for shader packs (from the jar and resource packs).
@@ -149,6 +218,7 @@ impl LoadTask {
     pub fn spawn(
         request: LoadRequest,
         reuse: Option<Reuse>,
+        wanted: Residency,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let (tx, rx) = channel();
@@ -162,7 +232,7 @@ impl LoadTask {
                     let _ = tx.send(m);
                     wake();
                 };
-                let result = load(&request, reuse, &cancelled, |stage| {
+                let result = load(&request, reuse, wanted, &cancelled, |stage| {
                     send(Message::Stage(stage))
                 })
                 .map(Box::new);
@@ -206,6 +276,7 @@ impl LoadTask {
 fn load(
     req: &LoadRequest,
     reuse: Option<Reuse>,
+    wanted: Residency,
     cancel: &AtomicBool,
     mut stage: impl FnMut(LoadStage),
 ) -> anyhow::Result<LoadedWorld> {
@@ -250,18 +321,27 @@ fn load(
     let celestial = CelestialTextures::load(&stack);
     let assets_ms = t.elapsed().as_secs_f64() * 1e3;
 
-    check()?;
-    stage(LoadStage::Meshing);
-    let t = Instant::now();
-    let mut mesh = mesh_world(&grid, &assets);
-    mesh_entities(&entities, &assets, &mut mesh);
-    let mesh_ms = t.elapsed().as_secs_f64() * 1e3;
-
-    check()?;
-    stage(LoadStage::Grid);
-    let t = Instant::now();
-    let quad_grid = QuadGrid::build(&mesh);
-    let grid_ms = t.elapsed().as_secs_f64() * 1e3;
+    let (mut mesh_ms, mut grid_ms) = (0.0, 0.0);
+    let (mesh, quad_grid) = if wanted.needs_mesh() {
+        check()?;
+        stage(LoadStage::Meshing);
+        let t = Instant::now();
+        let mesh = build_mesh(&grid, &entities, &assets);
+        mesh_ms = t.elapsed().as_secs_f64() * 1e3;
+        let quad_grid = if wanted.path_tracer {
+            check()?;
+            stage(LoadStage::Grid);
+            let t = Instant::now();
+            let q = QuadGrid::build(&mesh);
+            grid_ms = t.elapsed().as_secs_f64() * 1e3;
+            Some(q)
+        } else {
+            None
+        };
+        (Some(mesh), quad_grid)
+    } else {
+        (None, None)
+    };
     log::info!(
         "load stages: {} {chunks_ms:.0} ms, assets {assets_ms:.0} ms, meshing {mesh_ms:.0} ms, \
          quad grid {grid_ms:.0} ms",
@@ -281,6 +361,91 @@ fn load(
         pack_warnings: warnings.iter().map(ToString::to_string).collect(),
         seconds: start.elapsed().as_secs_f32(),
     })
+}
+
+/// Meshes blocks and entities (the same for every engine).
+pub fn build_mesh(grid: &BlockGrid, entities: &[Entity], assets: &MeshAssets) -> WorldMesh {
+    let mut mesh = mesh_world(grid, assets);
+    mesh_entities(entities, assets, &mut mesh);
+    mesh
+}
+
+/// Geometry built by a [`MeshTask`] for engines chosen after the load.
+pub struct EngineGeometry {
+    /// What it was built for.
+    pub wanted: Residency,
+    /// The meshed selection.
+    pub mesh: WorldMesh,
+    /// The quad grid, if the path tracer is wanted.
+    pub quad_grid: Option<QuadGrid>,
+}
+
+/// Builds engine geometry from a kept world on a worker thread (ADR 0020), e.g. when the
+/// Path Tracer is chosen after the world was loaded for a shader pack. Dropping it cancels
+/// (the result is discarded; a mesh being built still finishes).
+pub struct MeshTask {
+    rx: Receiver<EngineGeometry>,
+    /// The world version it builds for.
+    pub world_version: u64,
+    /// What it builds.
+    pub wanted: Residency,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for MeshTask {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl MeshTask {
+    /// Starts building `wanted` for `world` (version `world_version`).
+    pub fn spawn(
+        world: Arc<crate::shader_pack::PackWorld>,
+        world_version: u64,
+        wanted: Residency,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&cancel);
+        std::thread::Builder::new()
+            .name("aktis-mesher".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let mesh = build_mesh(&world.grid, &world.entities, &world.assets);
+                drop(world);
+                if cancelled.load(Ordering::Relaxed) {
+                    return;
+                }
+                let quad_grid = wanted.path_tracer.then(|| QuadGrid::build(&mesh));
+                if cancelled.load(Ordering::Relaxed) {
+                    return;
+                }
+                log::info!(
+                    "engine geometry ({wanted:?}) built in {:.2} s",
+                    t.elapsed().as_secs_f32()
+                );
+                let _ = tx.send(EngineGeometry {
+                    wanted,
+                    mesh,
+                    quad_grid,
+                });
+                wake();
+            })
+            .expect("spawn mesher thread");
+        Self {
+            rx,
+            world_version,
+            wanted,
+            cancel,
+        }
+    }
+
+    /// The finished geometry, once.
+    pub fn poll(&mut self) -> Option<EngineGeometry> {
+        self.rx.try_recv().ok()
+    }
 }
 
 /// Opens the save and reads the request's selection.
@@ -339,16 +504,17 @@ fn read_blocks(req: &LoadRequest, stage: &mut impl FnMut(LoadStage)) -> anyhow::
 mod bench;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use aktis_world::BlockState;
     use std::path::Path;
 
     /// Unique, self-cleaning temp folder.
-    struct Temp(PathBuf);
+    /// A temporary folder, removed on drop.
+    pub(crate) struct Temp(pub(crate) PathBuf);
 
     impl Temp {
-        fn new(tag: &str) -> Self {
+        pub(crate) fn new(tag: &str) -> Self {
             use std::sync::atomic::AtomicU32;
             static N: AtomicU32 = AtomicU32::new(0);
             let n = N.fetch_add(1, Ordering::Relaxed);
@@ -359,7 +525,7 @@ mod tests {
             Self(p)
         }
 
-        fn write(&self, rel: &str, data: &str) {
+        pub(crate) fn write(&self, rel: &str, data: &str) {
             let p = self.0.join(rel);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, data).unwrap();
@@ -374,7 +540,7 @@ mod tests {
 
     /// A folder standing in for the client jar: `stone` is a full cube. Textures are missing
     /// on purpose (they map to the missing-texture layer); geometry is what's compared.
-    fn jar(t: &Temp) -> PathBuf {
+    pub(crate) fn jar(t: &Temp) -> PathBuf {
         t.write(
             "jar/assets/minecraft/blockstates/stone.json",
             r#"{"variants": {"": {"model": "block/stone"}}}"#,
@@ -404,7 +570,7 @@ mod tests {
     }
 
     /// Two stacked stone blocks.
-    fn blocks() -> Reuse {
+    pub(crate) fn blocks() -> Reuse {
         let mut grid = BlockGrid::new(Selection::new(IVec3::splat(-8), IVec3::splat(23)));
         let stone = grid
             .states_mut()
@@ -434,8 +600,13 @@ mod tests {
         }
     }
 
+    const ALL: Residency = Residency {
+        preview: true,
+        path_tracer: true,
+    };
+
     fn run(req: LoadRequest, reuse: Option<Reuse>) -> anyhow::Result<Box<LoadedWorld>> {
-        let mut task = LoadTask::spawn(req, reuse, || {});
+        let mut task = LoadTask::spawn(req, reuse, ALL, || {});
         loop {
             if let LoadPoll::Finished(r) = task.poll() {
                 return r;
@@ -446,6 +617,130 @@ mod tests {
 
     fn same_mesh(a: &WorldMesh, b: &WorldMesh) -> bool {
         a.origin == b.origin && a.sections == b.sections && a.stats.quads == b.stats.quads
+    }
+
+    /// The kept world of [`blocks`] with the handmade [`jar`]'s assets.
+    pub(crate) fn pack_world(t: &Temp) -> Arc<crate::shader_pack::PackWorld> {
+        let b = blocks();
+        let (stack, _) = AssetStack::open(&jar(t), &[]).unwrap();
+        let assets = MeshAssets::build_with_entities(
+            &stack,
+            b.grid.states(),
+            &b.entities,
+            aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
+        );
+        Arc::new(crate::shader_pack::PackWorld {
+            grid: b.grid,
+            entities: b.entities,
+            assets,
+            celestial: CelestialTextures::load(&stack),
+            render_distance: 24.0,
+        })
+    }
+
+    fn run_wanting(
+        req: LoadRequest,
+        reuse: Option<Reuse>,
+        wanted: Residency,
+    ) -> anyhow::Result<Box<LoadedWorld>> {
+        let mut task = LoadTask::spawn(req, reuse, wanted, || {});
+        loop {
+            if let LoadPoll::Finished(r) = task.poll() {
+                return r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn residency_follows_the_engine() {
+        use crate::project_file::EngineChoice;
+        let preview = Residency::for_engine(EngineChoice::Preview);
+        let pt = Residency::for_engine(EngineChoice::PathTracer);
+        let sp = Residency::for_engine(EngineChoice::ShaderPack);
+        assert_eq!(
+            preview,
+            Residency {
+                preview: true,
+                path_tracer: false
+            }
+        );
+        // The path tracer shows the preview while the camera moves.
+        assert_eq!(pt, ALL);
+        assert!(sp.is_empty() && !sp.needs_mesh());
+        assert_eq!(sp.union(pt), ALL);
+        assert_eq!(
+            pt.missing_from(preview),
+            Residency {
+                preview: false,
+                path_tracer: true
+            }
+        );
+        assert!(preview.missing_from(pt).is_empty());
+    }
+
+    #[test]
+    fn residency_plan_frees_unused_and_builds_missing_geometry() {
+        let none = Residency::default();
+        let preview = Residency {
+            preview: true,
+            path_tracer: false,
+        };
+        let pt_only = Residency {
+            preview: false,
+            path_tracer: true,
+        };
+        // Preview → Path Tracer: build only the path tracer's data.
+        assert_eq!(residency_plan(ALL, preview, false), (none, pt_only));
+        // Path Tracer → Shader Pack: free both, build nothing.
+        assert_eq!(residency_plan(none, ALL, false), (ALL, none));
+        // Path Tracer → Preview: free the path tracer only.
+        assert_eq!(residency_plan(preview, ALL, false), (pt_only, none));
+        // Shader Pack → Path Tracer: build both.
+        assert_eq!(residency_plan(ALL, none, false), (none, ALL));
+        // A path tracer that couldn't hold the world isn't retried.
+        assert_eq!(residency_plan(ALL, preview, true), (none, none));
+        assert_eq!(residency_plan(ALL, none, true), (none, preview));
+    }
+
+    #[test]
+    fn a_load_builds_only_the_wanted_geometry() {
+        let t = Temp::new("wanted");
+        let jar = jar(&t);
+        let sp = run_wanting(request(&jar, vec![]), Some(blocks()), Residency::default()).unwrap();
+        assert!(sp.mesh.is_none() && sp.quad_grid.is_none());
+        let preview = Residency {
+            preview: true,
+            path_tracer: false,
+        };
+        let p = run_wanting(request(&jar, vec![]), Some(blocks()), preview).unwrap();
+        assert_eq!(p.mesh.as_ref().unwrap().stats.quads, 10);
+        assert!(p.quad_grid.is_none());
+    }
+
+    #[test]
+    fn mesh_task_builds_what_a_load_builds() {
+        let t = Temp::new("meshtask");
+        let full = run(request(&jar(&t), vec![]), Some(blocks())).unwrap();
+        for wanted in [
+            ALL,
+            Residency {
+                preview: true,
+                path_tracer: false,
+            },
+        ] {
+            let mut task = MeshTask::spawn(pack_world(&t), 7, wanted, || {});
+            assert_eq!((task.world_version, task.wanted), (7, wanted));
+            let g = loop {
+                if let Some(g) = task.poll() {
+                    break g;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            };
+            assert_eq!(g.wanted, wanted);
+            assert!(same_mesh(&g.mesh, full.mesh.as_ref().unwrap()));
+            assert_eq!(g.quad_grid.is_some(), wanted.path_tracer);
+        }
     }
 
     #[test]
@@ -475,7 +770,7 @@ mod tests {
         assert_eq!(vanilla.name, "Handmade");
         assert!(Arc::ptr_eq(&vanilla.grid, &blocks.grid));
         // Two cubes: 10 faces (the shared ones are culled).
-        assert_eq!(vanilla.mesh.stats.quads, 10);
+        assert_eq!(vanilla.mesh.as_ref().unwrap().stats.quads, 10);
 
         // Apply a pack on the reused blocks: matches meshing those blocks with the pack
         // from scratch (no state from the first build leaks in).
@@ -483,17 +778,23 @@ mod tests {
         let (stack, _) = AssetStack::open(&jar, &[slab]).unwrap();
         let direct_assets = MeshAssets::build(&stack, blocks.grid.states());
         let direct = mesh_world(&blocks.grid, &direct_assets);
-        assert!(same_mesh(&packed.mesh, &direct));
+        assert!(same_mesh(packed.mesh.as_ref().unwrap(), &direct));
         assert_eq!(packed.packs_used, 1);
         // Two slabs with a top and a bottom face each: a slab's top isn't a full face, so it
         // doesn't hide the bottom of the slab above.
-        assert_eq!(packed.mesh.stats.quads, 4);
-        assert!(!same_mesh(&packed.mesh, &vanilla.mesh));
-        assert_eq!(packed.quad_grid.stats().quads, 4);
+        assert_eq!(packed.mesh.as_ref().unwrap().stats.quads, 4);
+        assert!(!same_mesh(
+            packed.mesh.as_ref().unwrap(),
+            vanilla.mesh.as_ref().unwrap()
+        ));
+        assert_eq!(packed.quad_grid.as_ref().unwrap().stats().quads, 4);
 
         // Back to vanilla: identical to the first build.
         let again = run(request(&jar, vec![]), Some(blocks)).unwrap();
-        assert!(same_mesh(&again.mesh, &vanilla.mesh));
+        assert!(same_mesh(
+            again.mesh.as_ref().unwrap(),
+            vanilla.mesh.as_ref().unwrap()
+        ));
     }
 
     #[test]
@@ -551,14 +852,17 @@ mod tests {
             "radius {radius}: full load {:.2} s ({} quads), reuse with {} packs {:.2} s ({} quads, \
              warnings {:?})",
             full.seconds,
-            full.mesh.stats.quads,
+            full.mesh.as_ref().unwrap().stats.quads,
             packs.len(),
             rebuilt.seconds,
-            rebuilt.mesh.stats.quads,
+            rebuilt.mesh.as_ref().unwrap().stats.quads,
             rebuilt.pack_warnings
         );
         if packs.is_empty() {
-            assert!(same_mesh(&full.mesh, &rebuilt.mesh));
+            assert!(same_mesh(
+                full.mesh.as_ref().unwrap(),
+                rebuilt.mesh.as_ref().unwrap()
+            ));
         }
     }
 }

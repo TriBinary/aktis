@@ -314,6 +314,15 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- Only the engine in use keeps world geometry on the GPU (ADR 0020): a load builds the
+  mesh and quad grid only for the Preview / Path Tracer engines, the CPU mesh isn't kept
+  (shader-pack builds mesh on their own thread), and switching engine frees the old
+  engine's geometry and builds the new one's in the background ("Building the world's
+  geometry for this engine…"). Radius 64 on the test save: 6.2 GiB instead of 14 GiB
+  with BSL. The Loaded box shows Preview, Path tracer and Shader pack memory separately.
+- Meshing drops the vertex lists' spare capacity (the CPU mesh is ~30 % smaller).
+- "Preparing <pack>…" no longer claims the preview is shown meanwhile (the Shader Pack
+  engine keeps no preview geometry).
 - The Render panel's shader-pack hover texts no longer say packs have no shadows.
 - Shader packs get the game's fog colour as `fogColor` (and colortex0's clear): plains fog
   `#C0D8FF`, moved towards the sky colour at short render distances. It used to be the sky
@@ -342,6 +351,8 @@ uses [Semantic Versioning](https://semver.org/).
   memory).
 
 ### Fixed
+- The shader-pack status reports 0 s compiling when the compiled pack is reused (it showed
+  the few nanoseconds the reuse took), as documented.
 - A shader pack whose programs need more samplers per stage than the GPU allows (16 on
   Metal; Complementary needs 24) crashed in wgpu; those programs are now skipped and listed
   as problems.

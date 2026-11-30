@@ -22,7 +22,10 @@ use crate::fly::{FlyCamera, MoveKeys};
 use crate::history::History;
 use crate::job::{JobKind, JobStatus, JobTarget};
 use crate::job_runner::{JobEngines, JobRunner};
-use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
+use crate::loader::{
+    LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, MeshTask, Residency, Reuse,
+    residency_plan,
+};
 use crate::orbit::Orbit;
 use crate::output::{self, OutputFormat, OutputSettings, RenderSize};
 use crate::playback::{self, Playback};
@@ -114,11 +117,16 @@ struct Saved {
 struct WorldInfo {
     name: String,
     radius: i32,
-    quads: u64,
-    draws: u64,
-    gpu_mib: f64,
-    /// Path-tracer GPU memory; `None` if its upload failed.
+    /// Quads of the meshed world (`None` until a mesh was built for an engine).
+    quads: Option<u64>,
+    /// Preview draws per frame and GPU memory, while its geometry is on the GPU.
+    preview: Option<(u64, f64)>,
+    /// Path-tracer GPU memory, while its data is on the GPU.
     pt_mib: Option<f64>,
+    /// The path tracer couldn't hold this world (not retried until the next load).
+    pt_failed: bool,
+    /// Which engines' geometry is on the GPU.
+    resident: Residency,
     /// Resource packs on top of the jar.
     packs: usize,
     /// Problems with resource packs, shown under the stats.
@@ -245,6 +253,8 @@ pub struct AktisApp {
     world_version: u64,
     world: Option<WorldInfo>,
     load: Option<PendingLoad>,
+    /// Geometry being built for an engine chosen after the load (ADR 0020).
+    mesh_task: Option<MeshTask>,
     /// Last load or render error, shown in the viewport.
     error: Option<String>,
     frame_rate: FrameRate,
@@ -307,6 +317,9 @@ pub struct AktisApp {
     queue_loading: Option<LoadRequest>,
     /// The current job's shader pack (built instead of the editor's while the queue runs).
     queue_pack: Option<PathBuf>,
+    /// The current job's engine: its geometry is kept on the GPU while the queue prepares
+    /// or renders it, whichever engine the viewport shows (ADR 0020).
+    queue_engine: Option<EngineChoice>,
     /// The editor's world when Start was pressed (loaded back when the queue stops).
     editor_world: Option<LoadRequest>,
     /// An animation job waiting for Replace / Keep / Cancel.
@@ -372,6 +385,7 @@ impl AktisApp {
             world_version: 0,
             world: None,
             load: None,
+            mesh_task: None,
             error: None,
             frame_rate: FrameRate::default(),
             look_anchor: None,
@@ -402,6 +416,7 @@ impl AktisApp {
             job: None,
             queue_loading: None,
             queue_pack: None,
+            queue_engine: None,
             editor_world: None,
             queue_add: None,
             quit_confirm: false,
@@ -497,7 +512,9 @@ impl AktisApp {
         self.error = None;
         // Replacing a running load drops (cancels) it.
         self.load = Some(PendingLoad {
-            task: LoadTask::spawn(request.clone(), reuse, move || ctx.request_repaint()),
+            task: LoadTask::spawn(request.clone(), reuse, self.wanted_residency(), move || {
+                ctx.request_repaint()
+            }),
             request,
             from_panel,
             camera,
@@ -518,39 +535,14 @@ impl AktisApp {
     }
 
     fn install_world(&mut self, w: LoadedWorld, pending: &PendingLoad) {
-        if let Err(e) = self
-            .preview
-            .upload_world(&self.gpu, &w.mesh, w.assets.textures())
-        {
-            log::error!("upload failed: {e}");
-            self.error = Some(format!("Can't show this world: {e}"));
-            return;
-        }
-        // The preview works without the path tracer, so a failure here only disables it.
-        let pt_mib = match self.path_tracer.upload_world(
-            &self.gpu,
-            &w.quad_grid,
-            w.mesh.origin,
-            w.assets.textures(),
-        ) {
-            Ok(()) => Some(self.path_tracer.stats().gpu_bytes as f64 / 1048576.0),
-            Err(e) => {
-                log::error!("path tracer upload failed: {e}");
-                self.path_tracer.clear_world();
-                None
-            }
-        };
-        let stats = self.preview.stats();
-        log::info!(
-            "world '{}' ready in {:.1} s: {} quads, {:.1} MiB on the GPU",
-            w.name,
-            w.seconds,
-            stats.quads,
-            stats.gpu_bytes as f64 / 1048576.0
-        );
+        // The previous world's geometry goes first, so both are never on the GPU together.
+        self.mesh_task = None;
+        self.preview.clear_world();
+        self.path_tracer.clear_world();
+        self.shader_packs.release_world();
         let pack_world = Arc::new(PackWorld {
-            mesh: w.mesh,
             grid: Arc::clone(&w.grid),
+            entities: Arc::clone(&w.entities),
             assets: w.assets,
             celestial: w.celestial,
             render_distance: (pending.request.radius as f32 + 0.5) * 16.0,
@@ -560,6 +552,7 @@ impl AktisApp {
         } else {
             self.scene.camera = overview_camera(w.center.as_vec3(), &self.scene.camera);
         }
+        log::info!("world '{}' loaded in {:.1} s", w.name, w.seconds);
         self.world = Some(WorldInfo {
             blocks: Reuse {
                 name: w.name.clone(),
@@ -572,10 +565,11 @@ impl AktisApp {
             pack_world,
             name: w.name,
             radius: pending.request.radius,
-            quads: stats.quads,
-            draws: stats.draws,
-            gpu_mib: stats.gpu_bytes as f64 / 1048576.0,
-            pt_mib,
+            quads: None,
+            preview: None,
+            pt_mib: None,
+            pt_failed: false,
+            resident: Residency::default(),
             packs: w.packs_used,
             pack_warnings: w.pack_warnings,
             load_seconds: w.seconds,
@@ -583,10 +577,168 @@ impl AktisApp {
             request: pending.request.clone(),
         });
         self.world_version += 1;
-        self.error = pt_mib.is_none().then(|| {
-            "The path tracer can't hold this world (see the log); the preview still works."
-                .to_owned()
-        });
+        self.error = None;
+        if let Some(mesh) = w.mesh {
+            let wanted = Residency {
+                preview: true,
+                path_tracer: w.quad_grid.is_some(),
+            };
+            self.upload_geometry(wanted, &mesh, w.quad_grid.as_ref());
+        }
+    }
+
+    /// The geometry the viewport's engine and the queue's current job need (ADR 0020).
+    fn wanted_residency(&self) -> Residency {
+        let job = self
+            .job
+            .as_ref()
+            .map(|j| j.spec().engine)
+            .or(self.queue_engine);
+        let mut wanted = Residency::for_engine(self.engine);
+        if let Some(engine) = job {
+            wanted = wanted.union(Residency::for_engine(engine));
+        }
+        wanted
+    }
+
+    /// Whether `engine`'s geometry for the world on screen is on the GPU (shader packs are
+    /// checked by the queue with `ShaderPacks::ready_for`).
+    fn engine_resident(&self, engine: EngineChoice) -> bool {
+        let need = Residency::for_engine(engine);
+        self.world.as_ref().is_some_and(|w| {
+            // Asking only for `need` frees nothing that matters here; only the build counts.
+            residency_plan(need, w.resident, w.pt_failed).1.is_empty()
+        })
+    }
+
+    /// Uploads freshly built geometry for `wanted` and records what is on the GPU.
+    fn upload_geometry(
+        &mut self,
+        wanted: Residency,
+        mesh: &aktis_render::mesh::WorldMesh,
+        quad_grid: Option<&aktis_pt::accel::QuadGrid>,
+    ) {
+        let Some(w) = &mut self.world else {
+            return;
+        };
+        w.quads = Some(mesh.stats.quads as u64);
+        let textures = w.pack_world.assets.textures();
+        if wanted.preview {
+            match self.preview.upload_world(&self.gpu, mesh, textures) {
+                Ok(()) => {
+                    let stats = self.preview.stats();
+                    w.preview = Some((stats.draws, stats.gpu_bytes as f64 / 1048576.0));
+                    w.resident.preview = true;
+                }
+                Err(e) => {
+                    log::error!("upload failed: {e}");
+                    self.error = Some(format!("Can't show this world: {e}"));
+                }
+            }
+        }
+        if let (true, Some(grid)) = (wanted.path_tracer, quad_grid) {
+            // The preview works without the path tracer, so a failure only disables it.
+            match self
+                .path_tracer
+                .upload_world(&self.gpu, grid, mesh.origin, textures)
+            {
+                Ok(()) => {
+                    w.pt_mib = Some(self.path_tracer.stats().gpu_bytes as f64 / 1048576.0);
+                    w.resident.path_tracer = true;
+                }
+                Err(e) => {
+                    log::error!("path tracer upload failed: {e}");
+                    self.path_tracer.clear_world();
+                    w.pt_failed = true;
+                    self.error = Some(
+                        "The path tracer can't hold this world (see the log); the preview \
+                         still works."
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        log::info!(
+            "world '{}' on the GPU: preview {:?}, path tracer {:?} MiB",
+            w.name,
+            w.preview.map(|p| p.1.round()),
+            w.pt_mib.map(f64::round)
+        );
+        self.viewport.invalidate();
+    }
+
+    /// Keeps on the GPU exactly the geometry the engines in use need (ADR 0020): frees the
+    /// rest and builds what is missing on a worker thread from the kept blocks.
+    fn sync_residency(&mut self) {
+        // A finished build for the world on screen.
+        if let Some(task) = &mut self.mesh_task
+            && let Some(geometry) = task.poll()
+        {
+            let version = task.world_version;
+            self.mesh_task = None;
+            if version == self.world_version {
+                let wanted = geometry
+                    .wanted
+                    .missing_from(self.world.as_ref().map(|w| w.resident).unwrap_or_default());
+                self.upload_geometry(wanted, &geometry.mesh, geometry.quad_grid.as_ref());
+            }
+        }
+        let job_engine = self
+            .job
+            .as_ref()
+            .map(|j| j.spec().engine)
+            .or(self.queue_engine);
+        let pack_wanted = self.engine == EngineChoice::ShaderPack
+            || job_engine == Some(EngineChoice::ShaderPack)
+            || self.queue_pack.is_some();
+        if !pack_wanted {
+            self.shader_packs.release_world();
+        }
+        // A running load brings its own geometry.
+        if self.load.is_some() {
+            return;
+        }
+        let wanted = self.wanted_residency();
+        let Some(w) = &mut self.world else {
+            self.mesh_task = None;
+            return;
+        };
+        let (free, missing) = residency_plan(wanted, w.resident, w.pt_failed);
+        let mut freed = false;
+        if free.preview {
+            self.preview.clear_world();
+            w.resident.preview = false;
+            w.preview = None;
+            freed = true;
+        }
+        if free.path_tracer {
+            self.path_tracer.clear_world();
+            w.resident.path_tracer = false;
+            w.pt_mib = None;
+            freed = true;
+        }
+        if freed {
+            log::info!(
+                "freed engine geometry no longer in use: now {:?}",
+                w.resident
+            );
+            self.viewport.invalidate();
+        }
+        if missing.is_empty() {
+            self.mesh_task = None;
+        } else if self
+            .mesh_task
+            .as_ref()
+            .is_none_or(|t| t.world_version != self.world_version || t.wanted != missing)
+        {
+            let ctx = self.egui_ctx.clone();
+            self.mesh_task = Some(MeshTask::spawn(
+                Arc::clone(&w.pack_world),
+                self.world_version,
+                missing,
+                move || ctx.request_repaint(),
+            ));
+        }
     }
 
     /// Right-drag look: hides and grabs the cursor for the drag and turns the camera by raw
@@ -882,6 +1034,13 @@ impl AktisApp {
             return;
         }
         self.queue_loading = None;
+        // The job's engine geometry (built on demand, ADR 0020).
+        self.queue_engine = Some(project.engine.kind);
+        if project.engine.kind != EngineChoice::ShaderPack
+            && !self.engine_resident(project.engine.kind)
+        {
+            return;
+        }
         // The job's shader pack: built for this world before rendering.
         if project.engine.kind == EngineChoice::ShaderPack {
             let Some(pack) = project.engine.shader_pack.clone() else {
@@ -1055,6 +1214,7 @@ impl AktisApp {
         self.queue_job = None;
         self.queue_loading = None;
         self.queue_pack = None;
+        self.queue_engine = None;
         if let Some(e) = self
             .queue
             .jobs
@@ -2278,19 +2438,40 @@ impl AktisApp {
                 ui.label(format!("{} chunks", w.radius));
                 ui.end_row();
                 ui.label("Quads");
-                ui.label(format!("{:.2} M", w.quads as f64 / 1e6));
+                ui.label(match w.quads {
+                    Some(q) => format!("{:.2} M", q as f64 / 1e6),
+                    None => "—".to_owned(),
+                });
                 ui.end_row();
-                ui.label("Draws");
-                ui.label(w.draws.to_string());
-                ui.end_row();
-                ui.label("GPU memory");
-                ui.label(format!("{:.0} MiB", w.gpu_mib));
+                ui.label("Preview");
+                ui.label(match w.preview {
+                    Some((draws, mib)) => format!("{mib:.0} MiB · {draws} draws"),
+                    None => "not loaded".to_owned(),
+                })
+                .on_hover_text("GPU memory of the preview's geometry; only kept for the Preview and Path Tracer engines");
                 ui.end_row();
                 ui.label("Path tracer");
-                ui.label(match w.pt_mib {
-                    Some(mib) => format!("{mib:.0} MiB"),
-                    None => "unavailable".to_owned(),
-                });
+                ui.label(match (w.pt_mib, w.pt_failed) {
+                    (Some(mib), _) => format!("{mib:.0} MiB"),
+                    (None, true) => "unavailable".to_owned(),
+                    (None, false) => "not loaded".to_owned(),
+                })
+                .on_hover_text("GPU memory of the path tracer's geometry; only kept while it is in use");
+                ui.end_row();
+                ui.label("Shader pack");
+                ui.label(
+                    match self
+                        .shader_packs
+                        .engine
+                        .renderer()
+                        .map(|r| r.world_gpu_bytes())
+                        .filter(|&b| b > 0)
+                    {
+                        Some(b) => format!("{:.0} MiB", b as f64 / 1048576.0),
+                        None => "not loaded".to_owned(),
+                    },
+                )
+                .on_hover_text("GPU memory of the shader pack's geometry; only kept while it is in use");
                 ui.end_row();
                 ui.label("Packs");
                 ui.label(match w.packs {
@@ -2837,6 +3018,11 @@ impl AktisApp {
                 LoadStage::Grid => "Preparing the path tracer…".to_owned(),
             };
             Some((text, egui::Color32::WHITE))
+        } else if self.mesh_task.is_some() {
+            Some((
+                "Building the world's geometry for this engine…".to_owned(),
+                egui::Color32::WHITE,
+            ))
         } else if self.engine == EngineChoice::ShaderPack && !self.shader_packs.engine.is_ready() {
             match self.shader_packs.status() {
                 shader_pack::Status::Working(..) | shader_pack::Status::Ready { .. } => {
@@ -2844,10 +3030,7 @@ impl AktisApp {
                         .chosen_shader_pack()
                         .map(|p| crate::packs::pack_name(&p))
                         .unwrap_or_default();
-                    Some((
-                        format!("Preparing {name}… (the preview is shown meanwhile)"),
-                        egui::Color32::WHITE,
-                    ))
+                    Some((format!("Preparing {name}…"), egui::Color32::WHITE))
                 }
                 shader_pack::Status::NoPack => Some((
                     "Choose a shader pack in the Render panel.".to_owned(),
@@ -3111,6 +3294,7 @@ impl eframe::App for AktisApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_load();
+        self.sync_residency();
         self.sync_shader_pack();
         self.quit_ui(ui.ctx());
         self.step_queue(ui.ctx());

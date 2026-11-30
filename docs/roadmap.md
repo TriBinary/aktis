@@ -966,16 +966,42 @@ optional project-file fields.
       chunks, all within radius 64 of spawn; the CPU mesh carries ~30 % `Vec` slack; wgpu
       frees dropped buffers only after a later submission completes. Tests: 2 unit tests
       for the byte counts.
-- [ ] 2a. **One copy per engine** (app, render): upload path-tracer and shader-pack
+- [x] 2a. **One copy per engine** (app, render): upload path-tracer and shader-pack
       geometry only for the engine in use; keep the `BlockGrid`, not the CPU mesh, and
-      re-mesh when a shader pack builds. *Verify:* footprint at radius 64 before/after;
-      tests for switching engines and rebuilding packs.
+      re-mesh when a shader pack builds; trim the mesh's `Vec` slack (~30 %) when meshing
+      ends. *Verify:* footprint at radius 64 before/after; tests for switching engines and
+      rebuilding packs.
+      *Done:* `loader::Residency` / `residency_plan` / `MeshTask`, loads build only the
+      wanted geometry, `PackWorld` keeps blocks, entities and assets (no mesh), the
+      shader-pack build meshes on its worker, `ShaderPacks::release_world` and
+      `ShaderPackRenderer::clear_world` free pack geometry while keeping the compiled
+      pack, `App::sync_residency` frees and builds each frame (the queue's current job's
+      engine counts as in use and the queue waits for its geometry), Loaded box rows
+      Preview / Path tracer / Shader pack, meshing trims `Vec` slack (100 → 70 bytes per
+      quad). Radius 64 on `Test` (M5 Max): the app with BSL 6.2 GiB steady / 14.9 GiB peak
+      (before 14 / 20), with the Path Tracer 7.0 / 10.9 GiB; benchmark Path Tracer 5.0 /
+      11.3 GiB. Opening radius 64 for BSL: 0.7 s load + 6.1 s pack geometry. Switching
+      engine costs a re-mesh (Path Tracer ~3 s, shader pack ~6 s). Found (reported): in
+      the benchmark, switching from the Path Tracer to BSL leaves ~7.6 GiB of the build's
+      freed temporaries held by malloc (a fresh app doesn't show it; task 2c removes the
+      temporaries); `Status::Ready` reported a few nanoseconds instead of its documented 0 s
+      compile time on reuse (fixed). Tests: 4 loader tests, 1 GPU shader-pack test, mesh
+      byte test made exact. Not checked by hand yet: switching engines in the window, a
+      queue mixing engines (maintainer).
 - [ ] 2b. **Parallel chunk reading** (world): regions read in parallel (`rayon`).
       *Verify:* the grid equals the single-threaded one (test); chunk time at radius 64.
+- [ ] 2c. **Slimmer shader-pack geometry** (sp, app): a smaller `PackVertex` (half floats
+      and normalised integers, ~52 → ~32 bytes) and an upload streamed batch by batch
+      (no whole-world `PackMesh` and no per-pass copy at once). *Verify:* shader-pack GPU
+      tests and the handmade-pack tests unchanged (pixels equal or within a stated
+      tolerance); BSL and Complementary screenshots; `m8_big_world` steady and peak at
+      radius 64 before/after. Added after task 1 (maintainer, 2026-11-30): the pack
+      geometry is the largest per-chunk cost (785 KiB) and causes the load peak.
 - [ ] 3. **Memory budget** (app, world): load-size estimate from task 1's per-chunk costs,
       a Memory budget setting (Auto), the detail radius shrinks over budget and the app says
-      so; GPU out-of-memory errors caught. *Verify:* unit tests for the estimate; radius 128
-      on `Test` stays under budget.
+      so; GPU out-of-memory errors caught. *Verify:* unit tests for the estimate; a low
+      budget (e.g. 4 GB) on `Test` shrinks radius 64 (the save has only 6 820 full chunks,
+      so radius 128 can't exceed the default budget there).
 - [ ] 4. **Far-terrain data** (world): `aktis_world::lod`: per-column top height, top block
       and water from `Heightmaps` + the top section, LOD levels 2/4/8/16 blocks per column,
       read in parallel. *Verify:* handmade chunk NBT tests; on the real save the columns

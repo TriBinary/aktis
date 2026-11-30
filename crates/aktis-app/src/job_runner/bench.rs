@@ -164,28 +164,35 @@ fn m7_frame_times() {
         min_y: -64,
         max_y: 319,
     };
-    let mut task = crate::loader::LoadTask::spawn(request, None, || {});
-    let w = loop {
+    let all = crate::loader::Residency {
+        preview: true,
+        path_tracer: true,
+    };
+    let mut task = crate::loader::LoadTask::spawn(request, None, all, || {});
+    let mut w = loop {
         match task.poll() {
             crate::loader::LoadPoll::Running => std::thread::sleep(Duration::from_millis(20)),
             crate::loader::LoadPoll::Finished(r) => break r.unwrap(),
         }
     };
+    let mesh = w.mesh.take().expect("mesh asked for");
+    let quad_grid = w.quad_grid.take().expect("quad grid asked for");
     eprintln!(
         "world {} radius {radius}: {} quads, loaded in {:.1} s",
-        w.name, w.mesh.stats.quads, w.seconds
+        w.name, mesh.stats.quads, w.seconds
     );
     let mut preview = aktis_render::preview::PreviewRenderer::new(&gpu);
     preview
-        .upload_world(&gpu, &w.mesh, w.assets.textures())
+        .upload_world(&gpu, &mesh, w.assets.textures())
         .unwrap();
     let mut pt = PathTracer::new(&gpu);
-    pt.upload_world(&gpu, &w.quad_grid, w.mesh.origin, w.assets.textures())
+    pt.upload_world(&gpu, &quad_grid, mesh.origin, w.assets.textures())
         .unwrap();
     let eye = w.center.as_vec3() + Vec3::new(0.5, 24.0, 0.5);
+    drop((mesh, quad_grid));
     let pack_world = Arc::new(PackWorld {
-        mesh: w.mesh,
         grid: Arc::clone(&w.grid),
+        entities: Arc::clone(&w.entities),
         assets: w.assets,
         celestial: w.celestial,
         render_distance: (radius as f32 + 0.5) * 16.0,

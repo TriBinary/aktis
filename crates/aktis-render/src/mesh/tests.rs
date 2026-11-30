@@ -197,11 +197,12 @@ fn single_cube_has_six_faces() {
 }
 
 #[test]
-fn heap_bytes_cover_vertices_and_origins() {
+fn heap_bytes_count_exactly_the_quads_after_meshing() {
     let pack = Pack::new("bytes");
     let (m, _, _) = mesh(&pack, &[(IVec3::new(1, 2, 3), b("stone"))]);
     let used = 6 * (4 * std::mem::size_of::<Vertex>() + std::mem::size_of::<QuadOrigin>());
-    assert!(m.sections[0].heap_bytes() >= used as u64);
+    // Meshing drops the lists' growth slack.
+    assert_eq!(m.sections[0].heap_bytes(), used as u64);
     assert!(m.heap_bytes() >= m.sections[0].heap_bytes());
     assert_eq!(MeshData::default().heap_bytes(), 0);
 }

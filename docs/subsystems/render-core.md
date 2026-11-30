@@ -10,7 +10,8 @@ reading images back.
 **In progress.** Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
 trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`) and PNG export (`export`). `WorldMesh::heap_bytes()` / `SectionMesh::heap_bytes()` / `MeshData::heap_bytes()` count
-the mesh's memory (M8 task 1). M8 (planned): far-terrain colours
+the mesh's memory (M8 task 1); meshing trims each section's lists to their length
+(`shrink_to_fit`, M8 task 2a: 100 → 70 bytes per quad, no slack). M8 (planned): far-terrain colours
 (`LodPalette`) and the preview's far-terrain meshes, see [far-terrain.md](far-terrain.md).
 
 ## Design

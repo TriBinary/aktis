@@ -23,10 +23,12 @@ few entities are drawn as terrain), shadow culling and `shadowEntities`, pack op
 defaults only). See "Compatibility table" and "Performance". `PackMesh::heap_bytes()` and
 `ShaderPackRenderer::world_gpu_bytes()` count the pack geometry's memory (M8 task 1:
 209 bytes per quad, the largest per-chunk cost; see far-terrain.md → "Measurements").
-Distant Horizons programs
-(`dh_terrain`, `dh_water`) are planned for M8 task 8 to draw far terrain, and pack
-geometry will be built only while the engine is in use ([far-terrain.md](far-terrain.md),
-ADRs 0019 and 0020).
+Pack geometry is kept only while the engine
+is in use (M8 task 2a, ADR 0020): `ShaderPackRenderer::clear_world()` frees the vertex and
+index buffers and keeps programs, targets and atlas; the app's build meshes the world itself
+(see [app.md → Shader packs](app.md#shader-packs)). Distant Horizons programs
+(`dh_terrain`, `dh_water`) are planned for M8 task 8 to draw far terrain
+([far-terrain.md](far-terrain.md), ADR 0019).
 
 ## Loading (M5 task 2, working)
 

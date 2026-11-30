@@ -564,6 +564,13 @@ impl ShaderPackRenderer {
         self.resources.set_celestial(gpu, textures);
     }
 
+    /// Frees the world's vertex and index buffers (the compiled programs, targets and atlas
+    /// stay), e.g. while another engine is in use. Draws nothing until the next
+    /// [`Self::upload_world`].
+    pub fn clear_world(&mut self) {
+        self.world = GpuWorld::default();
+    }
+
     /// Bytes of the world's vertex and index buffers on the GPU (not the atlas).
     pub fn world_gpu_bytes(&self) -> u64 {
         self.world

@@ -37,10 +37,11 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
    `aktis-assets` directly for baked models and the texture array): section meshes + one
    block texture array for the preview (Working) and the shader-pack engine. The path tracer
    sorts the same quads into a brick grid (`aktis-pt`, ADR 0007; Working). Steps 1–4 up to meshing run on a background thread in the app;
-   only the GPU upload happens on the UI thread. M8 (planned): a far-terrain heightfield
-   around the detail area for every engine, a memory budget, and engine geometry held
-   only for the engine in use ([far-terrain.md](../subsystems/far-terrain.md), ADRs 0019
-   and 0020).
+   only the GPU upload happens on the UI thread. Since M8 task 2a only the engines in use
+   get geometry: the CPU keeps the blocks, entities and assets, and meshes again when
+   another engine is chosen (ADR 0020). M8 (planned): a far-terrain heightfield around the
+   detail area for every engine and a memory budget
+   ([far-terrain.md](../subsystems/far-terrain.md), ADRs 0019 and 0020).
 5. **Render:** the active engine renders into a texture shown in the egui viewport (today the
    rasterized Preview, ADR 0006). The path tracer accumulates samples progressively, one pass
    per frame, and the preview stands in while the camera moves.

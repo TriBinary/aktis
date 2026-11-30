@@ -1,7 +1,8 @@
 //! M8 benchmark (opt-in): time and memory of each stage of loading a big world, as the app
-//! does it (read chunks, assets, mesh, quad grid, preview and path-tracer uploads, a shader
-//! pack's geometry), then of freeing it again. Prints a table; asserts only that the load
-//! works.
+//! does it (read chunks, assets, mesh, quad grid, preview and path-tracer uploads, dropping
+//! the CPU mesh; then switching to a shader pack, which frees the other engines' data and
+//! meshes again for its own geometry), then of freeing it again. Prints a table; asserts only
+//! that the load works.
 //!
 //! ```sh
 //! AKTIS_BENCH=1 AKTIS_TEST_CLIENT_JAR=… AKTIS_TEST_WORLD=… AKTIS_TEST_RADIUS=64 \
@@ -270,13 +271,17 @@ fn m8_big_world() {
     let pt_bytes = pt.stats().gpu_bytes;
     t.row(&gpu, "Path-tracer upload (GPU)", Some(pt_bytes));
 
+    // What the app keeps with the Path Tracer engine (ADR 0020): grid, assets, preview and
+    // path-tracer data; the CPU mesh and quad grid go.
     t.start();
     drop(quad_grid);
-    t.row(&gpu, "Drop CPU quad grid (as the app)", None);
+    drop(mesh);
+    t.row(&gpu, "Drop CPU mesh and quad grid (as the app)", None);
+    t.row(&gpu, "Steady: Path Tracer engine", None);
 
     let pack_world = Arc::new(PackWorld {
-        mesh,
         grid: Arc::clone(&grid),
+        entities: Arc::new(entities),
         assets,
         celestial,
         render_distance: (radius as f32 + 0.5) * 16.0,
@@ -284,27 +289,32 @@ fn m8_big_world() {
     let mut sp = ShaderPackEngine::default();
     let mut sp_bytes = None;
     if let Some(pack) = &shaderpack {
+        // Switching to the Shader Pack engine: the other engines' data goes first.
+        t.start();
+        pt.clear_world();
+        preview.clear_world();
+        t.row(
+            &gpu,
+            "Switch to Shader Pack: free preview and path tracer",
+            None,
+        );
         t.start();
         crate::shader_pack::build_now(&gpu, &mut sp, pack, Arc::clone(&pack_world)).unwrap();
         sp_bytes = sp.renderer().map(|r| r.world_gpu_bytes());
-        t.row(&gpu, "Shader-pack geometry (GPU)", sp_bytes);
+        t.row(&gpu, "Shader-pack build (meshes, then geometry)", sp_bytes);
+        t.row(&gpu, "Steady: Shader Pack engine", None);
     }
-    t.row(&gpu, "Steady (as the app after a load)", None);
 
     // Freeing, to see what the process keeps.
     t.start();
     drop(sp);
-    t.row(&gpu, "Free shader pack", None);
-    t.start();
     pt.clear_world();
     preview.clear_world();
-    t.row(&gpu, "Free preview and path tracer", None);
+    t.row(&gpu, "Free all engine data", None);
     t.start();
     drop(pack_world);
-    t.row(&gpu, "Free CPU mesh and assets", None);
-    t.start();
     drop(grid);
-    t.row(&gpu, "Free block grid", None);
+    t.row(&gpu, "Free assets and block grid", None);
 
     t.print();
     let per_chunk = |b: u64| b as f64 / chunks.max(1) as f64 / 1024.0;

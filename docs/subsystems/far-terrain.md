@@ -17,7 +17,8 @@ holds). Tasks: [roadmap.md → M8](../roadmap.md#m8-big-worlds-in-progress).
 ## Status
 
 **In progress.** M8 design agreed with the maintainer on 2026-11-30 (all defaults). Built:
-the `m8_big_world` benchmark and byte counts per structure (task 1, see "Measurements").
+the `m8_big_world` benchmark and byte counts per structure (task 1, see "Measurements");
+one geometry copy per engine in use (task 2a, see "Memory budget and residency").
 The rest is `Planned`; each part names the M8 task that builds it.
 
 ## Design
@@ -116,19 +117,21 @@ blocks. Fog and the packs' border fog then fade at the far edge instead of the d
 
 ### Memory budget and residency (ADR 0020; tasks 1, 2a, 3)
 
-What each part holds after a load:
+What each part holds after a load (task 2a **Working**, details in
+[app.md → Engine geometry](app.md#engine-geometry-m8-task-2a-adr-0020)):
 
-| Data | Today | M8 |
+| Data | Before M8 | Now |
 |---|---|---|
 | `BlockGrid` (detail) | CPU, kept | CPU, kept (source for re-meshing and Apply) |
-| `WorldMesh` (CPU) | Kept for shader-pack builds | Dropped after the uploads; a shader-pack build re-meshes from the grid on its worker |
-| Preview vertex buffers | Always | When the Preview or Path Tracer engine is in use (the path tracer shows the preview while moving) |
-| Path tracer quads + quad grid | Always | Only while the Path Tracer engine is in use; uploaded when it's first chosen |
-| Shader-pack geometry | When a pack is built | Only while the Shader Pack engine is in use |
-| Far columns | — | CPU (small), plus each engine's far data while that engine is in use |
+| `WorldMesh` (CPU) | Kept for shader-pack builds | Built only for the engines in use and dropped after the uploads; a shader-pack build meshes on its own worker; growth slack trimmed (100 → 70 bytes per quad) |
+| Preview vertex buffers | Always | While the Preview or Path Tracer engine is in use (the path tracer shows the preview while moving) |
+| Path tracer quads + quad grid | Always | Only while the Path Tracer engine is in use |
+| Shader-pack geometry | Kept after the first build | Only while the Shader Pack engine is in use (compiled programs kept) |
+| Far columns | — | Planned: CPU (small), plus each engine's far data while that engine is in use |
 
-Switching engine then costs an upload or a build (at radius 64: preview 0.25 s, path tracer
-~1 s, shader pack ~4 s plus re-meshing ~2 s).
+"In use" includes the render queue's current job's engine. Switching engine costs a
+re-mesh plus an upload or a build, at radius 64: Path Tracer ~3 s (mesh 2.1 s, quad grid
+0.7 s, uploads 0.4 s), shader pack ~6 s (meshing included).
 
 **Budget:** Settings → Memory budget, *Auto* = 50 % of system RAM (`sysinfo`), or a number
 of GB. Before a load the app estimates the detail area's bytes from the chunk count (per-
@@ -222,6 +225,23 @@ at radius 64: steady 9.3 GiB, peak 11.0 GiB.)
   doesn't explain the gap.
 - GPU memory comes back a moment after it's freed (Metal releases buffers asynchronously),
   so a "free" row can show memory that the previous step released.
+
+**After task 2a** (one copy per engine, mesh slack trimmed; radius 64, BSL, same machine):
+
+| Where | Engine | Steady | Peak | Before |
+|---|---|---|---|---|
+| `m8_big_world` | Path Tracer | 5.0 GiB | 11.3 GiB | 9.3 / 11.0 GiB (no shader pack) |
+| `m8_big_world` | Shader Pack (after switching from the Path Tracer) | 12.8 GiB | 18.0 GiB | 12.4 / 21.6 GiB (everything kept) |
+| The app (`footprint` each second) | Path Tracer | 7.0 GiB | 10.9 GiB | 14 / 20 GiB (BSL selected) |
+| The app | Shader Pack (BSL) | 6.2 GiB | 14.9 GiB | 14 / 20 GiB |
+
+Two benchmark runs agree within 1 %. The app opens radius 64 for BSL in 0.7 s plus 6.1 s of
+pack geometry (before 3.6 s + 4.3 s), since the load no longer meshes for a shader pack. In
+the benchmark the Shader Pack row stays high because malloc keeps ~7.6 GiB of the build's
+freed temporaries (world mesh, `PackMesh`, per-pass copy) dirty: even after everything is
+freed the footprint stays at 7.7 GiB. A fresh app building only for BSL doesn't show this
+(steady 6.2 GiB ≈ grid + assets + 5.1 GiB of pack vertices). Task 2c's streamed upload
+removes those temporaries.
 
 **Consequences for the next tasks:** with one engine's data kept (task 2a), steady memory at
 radius 64 would be ~3.9 GiB with the path tracer (grid + preview + path tracer) and ~5.7 GiB

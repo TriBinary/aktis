@@ -278,21 +278,27 @@ fn real_world_ten_frame_job() {
         min_y: -64,
         max_y: 319,
     };
-    let mut task = crate::loader::LoadTask::spawn(request, None, || {});
-    let w = loop {
+    let all = crate::loader::Residency {
+        preview: true,
+        path_tracer: true,
+    };
+    let mut task = crate::loader::LoadTask::spawn(request, None, all, || {});
+    let mut w = loop {
         match task.poll() {
             crate::loader::LoadPoll::Running => std::thread::sleep(Duration::from_millis(20)),
             crate::loader::LoadPoll::Finished(r) => break r.unwrap(),
         }
     };
+    let mesh = w.mesh.take().expect("mesh asked for");
+    let quad_grid = w.quad_grid.take().expect("quad grid asked for");
     let mut engines = Engines::new(&gpu);
     engines
         .preview
-        .upload_world(&gpu, &w.mesh, w.assets.textures())
+        .upload_world(&gpu, &mesh, w.assets.textures())
         .unwrap();
     engines
         .pt
-        .upload_world(&gpu, &w.quad_grid, w.mesh.origin, w.assets.textures())
+        .upload_world(&gpu, &quad_grid, mesh.origin, w.assets.textures())
         .unwrap();
     let eye = w.center.as_vec3() + glam::Vec3::new(0.5, 30.0, 0.5);
     let mut scene = Scene::default();

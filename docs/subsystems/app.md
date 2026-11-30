@@ -45,7 +45,7 @@ PNG files or a video (your own ffmpeg) through a render queue (see "Render queue
 |---|---|
 | `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `cli.rs` | Hand-parsed command line (no extra dependency) |
-| `loader.rs` | `LoadTask`: opens the world, reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and meshes blocks and entities on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels |
+| `loader.rs` | `LoadTask`: opens the world, reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and, only for the engines in use (`Residency`), meshes blocks and entities and builds the quad grid on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels. `MeshTask` builds an engine's geometry later from the kept world; `residency_plan` decides what to free and build (see "Engine geometry") |
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, Load/Cancel; `ProjectSettings` (saved) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
 | `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state; File menu, project snapshots, unsaved-changes dialog |
@@ -61,7 +61,7 @@ PNG files or a video (your own ffmpeg) through a render queue (see "Render queue
 | `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
-| `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (what a build needs of the loaded world), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
+| `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (the loaded world kept on the CPU: blocks, entities, assets, sun and moon; every engine's geometry is meshed from it), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
 | `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
 
@@ -98,10 +98,12 @@ reopens the last world loaded from the panel.
 | Resource packs | See "Resource packs" below |
 | Load / Cancel | Starts a background load with the instance's enabled packs; Cancel stops it at the next stage (a chunk read finishes first) |
 
-Loading progress shows in the viewport. When it finishes the world replaces the previous one,
-the camera moves to an overview of the centre, and the "Loaded" box lists quads, draws, GPU
-memory, the path tracer's GPU memory ("unavailable" if its upload failed; the preview still
-works and an error explains why), the number of resource packs ("vanilla" for none), the
+Loading progress shows in the viewport. When it finishes the world replaces the previous one
+(the old world's GPU data is freed first), the camera moves to an overview of the centre,
+and the "Loaded" box lists quads ("—" until a mesh was built), Preview ("85 MiB · 4114
+draws" or "not loaded"), Path tracer (its GPU memory, "not loaded", or "unavailable" if its
+upload failed; the preview still works and an error explains why), Shader pack (its
+geometry's GPU memory or "not loaded"), the number of resource packs ("vanilla" for none), the
 texture array ("1250 × 128 px · 104 MiB", plus ", LabPBR: 900 normal, 1100 specular maps"
 when a pack has maps and "(37 scaled down from up to 512 px)" when the cap applied; memory
 includes the maps) and load time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
@@ -489,6 +491,31 @@ M7 task 10 (ADR 0018; presets in [animation.md](animation.md#video-encoding-ffmp
 Cancel or the window's close button discards the values. The window doesn't preview the
 circle; the path overlay shows it after Create.
 
+### Engine geometry (M8 task 2a, ADR 0020)
+
+Only the engines in use keep world geometry on the GPU; the CPU keeps the blocks, entities
+and assets (`PackWorld`), not the mesh.
+
+| Engine in use | Preview geometry | Path-tracer data | Shader-pack geometry |
+|---|---|---|---|
+| Preview | Yes | — | — |
+| Path Tracer | Yes (shown while moving) | Yes | — |
+| Shader Pack | — | — | Yes (built by `ShaderPacks`) |
+
+"In use" = the viewport's engine plus the render queue's current job's engine while it
+prepares or renders (`queue_engine`). Each frame `sync_residency` asks `residency_plan` what
+to free (at once: `clear_world`, `ShaderPacks::release_world`) and what to build; missing
+preview or path-tracer geometry is meshed from the kept world on a worker
+(`MeshTask`, "Building the world's geometry for this engine…" in the viewport) and uploaded
+when done. A load builds only what is wanted when it starts; anything wanted later comes
+from a `MeshTask`. A path tracer that couldn't hold the world isn't retried until the next
+load. The queue waits until its job's engine geometry is on the GPU before starting the job.
+
+Costs at radius 64 on the `Test` save (M5 Max): switching to the Path Tracer re-meshes
+(~2.1 s) and builds the quad grid (~0.7 s); switching to a shader pack meshes and builds its
+geometry (~6 s). Memory in the app with BSL: steady 6.2 GiB, peak 14.9 GiB (before: 14 /
+20 GiB); with the Path Tracer: 7.0 / 10.9 GiB.
+
 ### GPU device
 
 eframe creates the wgpu device. `main.rs` replaces `WgpuSetupCreateNew::device_descriptor` so
@@ -595,16 +622,18 @@ Shown in the Render panel with Shader Pack selected (`shader_pack` module, M5 ta
 **Building** (`ShaderPacks`): while the engine is selected and no world load is running,
 each frame compares (pack, world version) with what was built. On a change a worker thread
 (`aktis-shader-pack`) reads the pack, compiles its programs into a renderer, builds the
-atlas and pack vertices from the kept world (`PackWorld`: mesh, block grid, texture array,
-sun and moon textures, kept after every load) and uploads them. When only the world changed,
-the compiled pack is handed to the worker and reused (geometry only). A new change drops
-the running build (it stops at the next step; compiling, once started, finishes). A failed
-build isn't retried until the pack or world changes or Reload. Leaving the engine keeps
-the built pack, so switching back is instant. Memory: the CPU mesh and texture array of the
-loaded world stay in memory for this (tens of MiB at radius 8).
+atlas, meshes the kept world (`PackWorld`: block grid, entities, texture array, sun and
+moon textures, kept after every load; the mesh itself isn't kept, ADR 0020), turns the mesh
+into pack vertices, drops it and uploads them. When only the world changed, the compiled
+pack is handed to the worker and reused (geometry only; Ready then reports 0 s compiling).
+A new change drops the running build (it stops at the next step; compiling, once started,
+finishes). A failed build isn't retried until the pack or world changes or Reload. Leaving
+the engine frees the pack's world geometry (`ShaderPacks::release_world`: a running build
+is cancelled, the renderer drops its vertex buffers and keeps its compiled programs), so
+switching back rebuilds only the geometry (radius 64: ~6 s, meshing included).
 
-**Viewport:** until the pack is built, the preview is shown with "Preparing <pack>… (the
-preview is shown meanwhile)", "Choose a shader pack in the Render panel." or a build-error
+**Viewport:** until the pack is built, the preview is shown (without world geometry, which
+the Shader Pack engine doesn't keep: sky only, M8) with "Preparing <pack>…", "Choose a shader pack in the Render panel." or a build-error
 hint. Once built, the pack renders every frame while the view changes (no preview stand-in;
 BSL takes ~4 ms per frame) and 16 warm-up frames for a still view, then idles (scheduler
 kind "warm-up"). The overlay shows "Shader Pack · <pack>" and "· warming up n / 16". Save

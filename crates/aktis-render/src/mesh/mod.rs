@@ -168,6 +168,12 @@ impl MeshData {
         self.vertices.len() / 4
     }
 
+    /// Drops the lists' spare capacity (growth slack, ~30 % after meshing).
+    pub fn shrink_to_fit(&mut self) {
+        self.vertices.shrink_to_fit();
+        self.origins.shrink_to_fit();
+    }
+
     /// Heap bytes of the vertex and quad-origin lists (their capacity).
     pub fn heap_bytes(&self) -> u64 {
         (self.vertices.capacity() * std::mem::size_of::<Vertex>()
@@ -203,6 +209,13 @@ impl SectionMesh {
     /// Whether all passes are empty.
     pub fn is_empty(&self) -> bool {
         self.opaque.is_empty() && self.cutout.is_empty() && self.translucent.is_empty()
+    }
+
+    /// Drops the three passes' spare capacity.
+    pub fn shrink_to_fit(&mut self) {
+        self.opaque.shrink_to_fit();
+        self.cutout.shrink_to_fit();
+        self.translucent.shrink_to_fit();
     }
 
     /// Heap bytes of the three passes.
@@ -347,6 +360,8 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
             }
         }
     }
+    // Growing lists leave ~30 % spare capacity; drop it while the section is hot.
+    mesh.shrink_to_fit();
     (mesh, culled)
 }
 
