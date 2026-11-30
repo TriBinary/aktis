@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use aktis_render::{EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError};
+use aktis_scene::Camera;
 use aktis_world::{BlockGrid, Light};
 
 use crate::runner::ShaderPackRenderer;
@@ -37,6 +38,9 @@ pub struct ShaderPackEngine {
     generation: u64,
     /// Size of the last frame.
     size: Option<(u32, u32)>,
+    /// The last animation frame rendered and its camera: the next frame's "previous" when
+    /// it follows directly (`FrameClock::follows`).
+    last_frame: Option<(u32, Camera)>,
 }
 
 impl Default for ShaderPackEngine {
@@ -50,6 +54,7 @@ impl Default for ShaderPackEngine {
             warm_up_frames: WARM_UP_FRAMES,
             generation: 0,
             size: None,
+            last_frame: None,
         }
     }
 }
@@ -61,6 +66,7 @@ impl ShaderPackEngine {
         self.frame_counter = 0;
         self.warm = 0;
         self.size = None;
+        self.last_frame = None;
         self.generation += 1;
     }
 
@@ -110,13 +116,25 @@ impl RenderEngine for ShaderPackEngine {
             Some(g) => (g.light(eye), g.state(eye).name == "minecraft:water"),
             None => (Light::FALLBACK, false),
         };
+        // Consecutive animation frames see the last frame's camera as "previous" (TAA and
+        // motion blur as in the game at that fps); stills and jumps see this frame's.
+        let previous_camera = match &self.last_frame {
+            Some((frame, camera)) if input.clock.follows(Some(*frame)) => Some(camera.clone()),
+            _ => None,
+        };
         renderer.render(
             gpu,
             &FrameInputs {
                 scene: input.scene,
                 resolution: input.resolution,
                 frame_counter: self.frame_counter,
-                frame_time_counter: 0.0,
+                frame_time_counter: input
+                    .clock
+                    .time
+                    .rem_euclid(f64::from(crate::uniforms::FRAME_TIME_WRAP))
+                    as f32,
+                frame_time: input.clock.delta,
+                previous_camera,
                 render_distance: self.render_distance,
                 eye_light,
                 eye_in_water,
@@ -131,6 +149,10 @@ impl RenderEngine for ShaderPackEngine {
         }
         self.frame_counter = self.frame_counter.wrapping_add(1);
         self.warm = self.warm.saturating_add(1);
+        self.last_frame = input
+            .clock
+            .frame
+            .map(|frame| (frame, input.scene.camera.clone()));
         Ok(())
     }
 

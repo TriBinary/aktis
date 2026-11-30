@@ -1,6 +1,6 @@
 //! Built-in uniforms of one frame, and the per-draw matrices.
 
-use aktis_scene::Scene;
+use aktis_scene::{Camera, Scene};
 use aktis_world::Light;
 use glam::{IVec2, IVec3, Mat3, Mat4, Vec3, Vec4};
 
@@ -89,8 +89,16 @@ pub struct FrameInputs<'a> {
     pub resolution: (u32, u32),
     /// Frames rendered so far (`frameCounter`; counts up during warm-up).
     pub frame_counter: u32,
-    /// Seconds of animation (`frameTimeCounter`); fixed for a still image.
+    /// Seconds of animation (`frameTimeCounter`, wrapped at an hour as in the game); 0 for
+    /// a still image.
     pub frame_time_counter: f32,
+    /// Seconds per frame (`frameTime`, `frameTimeSmooth`): 1/60 for a still, 1/fps in an
+    /// animation.
+    pub frame_time: f32,
+    /// The camera of the previous frame when this one directly follows it in an animation
+    /// (`gbufferPrevious*`, `previousCameraPosition*`); `None` = previous is this frame (a
+    /// still, or a jump), so TAA converges and motion blur sees no motion.
+    pub previous_camera: Option<Camera>,
     /// View distance in blocks (`far`); the projection's far plane is 4 × this, as in the
     /// game.
     pub render_distance: f32,
@@ -154,44 +162,56 @@ pub fn sun_angle(direction: Vec3, altitude_deg: f32) -> f32 {
     angle.rem_euclid(1.0)
 }
 
-/// The built-in uniforms of a frame.
-pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
-    let mut u = Uniforms::default();
-    let cam = &input.scene.camera;
-    let (w, h) = (input.resolution.0.max(1), input.resolution.1.max(1));
-    let aspect = w as f32 / h as f32;
-    let (forward, _, up) = cam.basis();
+/// `frameTimeCounter` wraps after this many seconds, as in the game.
+pub const FRAME_TIME_WRAP: f32 = 3600.0;
 
-    // Camera: the model-view is rotation only (positions are camera-relative "player space"),
-    // roll included, as in the preview and the path tracer.
+/// Model-view (rotation only, roll included, as in the preview and the path tracer) and GL
+/// projection of `cam` (far plane 4 × `far`, as in the game).
+fn camera_matrices(cam: &Camera, aspect: f32, far: f32) -> (Mat4, Mat4) {
+    let (forward, _, up) = cam.basis();
     let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, forward, up);
-    let far = input.render_distance.max(16.0);
     let proj = glam::camera::rh::proj::opengl::perspective(
         cam.fov_y.to_radians(),
         aspect,
         NEAR,
         far * 4.0,
     );
+    (view, proj)
+}
+
+/// The built-in uniforms of a frame.
+pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
+    let mut u = Uniforms::default();
+    let cam = &input.scene.camera;
+    let (w, h) = (input.resolution.0.max(1), input.resolution.1.max(1));
+    let aspect = w as f32 / h as f32;
+    let forward = cam.forward();
+    let far = input.render_distance.max(16.0);
+    let (view, proj) = camera_matrices(cam, aspect, far);
+    let prev_cam = input.previous_camera.as_ref().unwrap_or(cam);
+    let (prev_view, prev_proj) = camera_matrices(prev_cam, aspect, far);
     let mat = |m: Mat4| Value::Mat4(m);
     u.set("gbufferModelView", mat(view));
     u.set("gbufferModelViewInverse", mat(view.inverse()));
     u.set("gbufferProjection", mat(proj));
     u.set("gbufferProjectionInverse", mat(proj.inverse()));
-    // A still image: the previous frame is this one (TAA converges, no motion blur).
-    u.set("gbufferPreviousModelView", mat(view));
-    u.set("gbufferPreviousProjection", mat(proj));
+    // The previous frame's camera in an animation; this frame's for a still (TAA converges,
+    // no motion blur).
+    u.set("gbufferPreviousModelView", mat(prev_view));
+    u.set("gbufferPreviousProjection", mat(prev_proj));
     let pos = cam.position;
+    let prev = prev_cam.position;
     u.set("cameraPosition", Value::Vec3(pos));
-    u.set("previousCameraPosition", Value::Vec3(pos));
+    u.set("previousCameraPosition", Value::Vec3(prev));
     u.set("cameraPositionInt", Value::IVec3(pos.floor().as_ivec3()));
     u.set("cameraPositionFract", Value::Vec3(pos - pos.floor()));
     u.set(
         "previousCameraPositionInt",
-        Value::IVec3(pos.floor().as_ivec3()),
+        Value::IVec3(prev.floor().as_ivec3()),
     );
     u.set(
         "previousCameraPositionFract",
-        Value::Vec3(pos - pos.floor()),
+        Value::Vec3(prev - prev.floor()),
     );
     u.set("eyeAltitude", Value::Float(pos.y));
     u.set("relativeEyePosition", Value::Vec3(Vec3::ZERO));
@@ -251,9 +271,12 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
         "frameCounter",
         Value::Int((input.frame_counter % 720_720) as i32),
     );
-    u.set("frameTime", Value::Float(1.0 / 60.0));
-    u.set("frameTimeCounter", Value::Float(input.frame_time_counter));
-    u.set("frameTimeSmooth", Value::Float(1.0 / 60.0));
+    u.set("frameTime", Value::Float(input.frame_time));
+    u.set(
+        "frameTimeCounter",
+        Value::Float(input.frame_time_counter.rem_euclid(FRAME_TIME_WRAP)),
+    );
+    u.set("frameTimeSmooth", Value::Float(input.frame_time));
 
     // Player and world state for a still image.
     let light = input.eye_light;
@@ -538,6 +561,8 @@ mod tests {
             resolution: (1280, 720),
             frame_counter: 3,
             frame_time_counter: 0.0,
+            frame_time: 1.0 / 60.0,
+            previous_camera: None,
             render_distance: 128.0,
             eye_light: Light { block: 2, sky: 15 },
             eye_in_water: false,
@@ -585,6 +610,59 @@ mod tests {
             Some(Value::Vec3(v)) => assert!(close(*v / 100.0, -Vec3::X), "{v}"),
             other => panic!("upPosition: {other:?}"),
         }
+    }
+
+    #[test]
+    fn previous_camera_and_frame_time() {
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(10.5, 70.0, 20.0);
+        let mut input = inputs(&scene);
+        input.frame_time = 1.0 / 24.0;
+        input.frame_time_counter = 3700.0;
+        let u = frame(&input);
+        assert_eq!(u.float("frameTime"), Some(1.0 / 24.0));
+        assert_eq!(u.float("frameTimeSmooth"), Some(1.0 / 24.0));
+        assert_eq!(u.float("frameTimeCounter"), Some(100.0), "wraps at an hour");
+        // No previous camera: previous = current.
+        assert_eq!(
+            m4(&u, "gbufferPreviousModelView"),
+            m4(&u, "gbufferModelView")
+        );
+        assert_eq!(
+            u.get("previousCameraPosition"),
+            Some(&Value::Vec3(scene.camera.position))
+        );
+        // With one: its rotation, projection and position.
+        let mut prev = scene.camera.clone();
+        prev.position = Vec3::new(-3.25, 64.0, 1.0);
+        prev.yaw += 90.0;
+        prev.fov_y = 50.0;
+        input.previous_camera = Some(prev.clone());
+        let u = frame(&input);
+        let pv = m4(&u, "gbufferPreviousModelView");
+        assert!(!pv.abs_diff_eq(m4(&u, "gbufferModelView"), 1e-3));
+        let (f, _, _) = prev.basis();
+        assert!(close((pv * f.extend(0.0)).xyz(), -Vec3::Z), "looks down -z");
+        assert_ne!(
+            m4(&u, "gbufferPreviousProjection"),
+            m4(&u, "gbufferProjection")
+        );
+        assert_eq!(
+            u.get("previousCameraPosition"),
+            Some(&Value::Vec3(prev.position))
+        );
+        assert_eq!(
+            u.get("previousCameraPositionInt"),
+            Some(&Value::IVec3(IVec3::new(-4, 64, 1)))
+        );
+        assert_eq!(
+            u.get("previousCameraPositionFract"),
+            Some(&Value::Vec3(Vec3::new(0.75, 0.0, 0.0)))
+        );
+        assert_eq!(
+            u.get("cameraPosition"),
+            Some(&Value::Vec3(scene.camera.position))
+        );
     }
 
     #[test]

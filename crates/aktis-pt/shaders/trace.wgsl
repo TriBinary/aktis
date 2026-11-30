@@ -46,7 +46,8 @@ struct Frame {
     perez_e: vec4<f32>,
     zenith: vec4<f32>,
     // x = number of lights to sample (0: no light sampling, glowing quads are only hit),
-    // y = water texture layer + 1 (0: no water).
+    // y = water texture layer + 1 (0: no water), z = animation frame index (0 for a still:
+    // the random seed of a still image never changes).
     lights: vec4<u32>,
     // Height fog (aktis_render::fog::FogModel): x = extinction per block at the base height
     // (0 = no fog), y = height falloff per block, z = base height (mesh-relative), w = HG g.
@@ -488,8 +489,11 @@ fn pcg_hash(v: u32) -> u32 {
     return (word >> 22u) ^ word;
 }
 
-fn rng_seed(pixel: u32, sample: u32) {
-    rng_state = pcg_hash(pixel ^ pcg_hash(sample * 0x9e3779b9u + 1u));
+// Seed per pixel, sample and animation frame. Frame 0 leaves the seed as it was before
+// animation existed, so still images are unchanged.
+fn rng_seed(pixel: u32, sample: u32, anim_frame: u32) {
+    let frame_mix = select(0u, pcg_hash(anim_frame ^ 0x68e31da4u), anim_frame != 0u);
+    rng_state = pcg_hash(pixel ^ pcg_hash(sample * 0x9e3779b9u + 1u + frame_mix));
 }
 
 // Uniform in [0, 1).
@@ -1524,7 +1528,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     let index = gid.y * frame.size.x + gid.x;
-    rng_seed(index, frame.size.z);
+    rng_seed(index, frame.size.z, frame.lights.z);
     // Jittered position inside the pixel (anti-aliasing).
     let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
     let feature_view = frame.size.w != VIEW_PATH;

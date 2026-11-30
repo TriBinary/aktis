@@ -70,7 +70,7 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 
 | Step | Detail |
 |---|---|
-| Camera ray | Jittered position inside the pixel (anti-aliasing); PCG random numbers seeded by pixel index and sample index |
+| Camera ray | Jittered position inside the pixel (anti-aliasing); PCG random numbers seeded by pixel index, sample index and the animation frame (`FrameClock::frame`, in `lights.z`; M7). Frame 0 and stills add nothing to the seed, so still images are unchanged; every other frame gets its own noise, and the same frame always renders the same image |
 | Hit | Both faces of every quad are surfaces; geometric normal n_g = `edge_a × edge_b`, flipped towards the ray; shading normal n = n_g, or from the normal map when the world has LabPBR maps (see "Normal mapping" below); colour c = texture (level 0) × tint, linear, alpha a = texture alpha. Cutout texels with a < 0.5 (and fully clear translucent texels) are skipped by the traversal itself, for camera, shadow and bounce rays alike |
 | Fog | In the air, when `fog.density` > 0 (see "Fog"): a free-flight distance per segment; an event before the next surface scatters there (× fog colour) with the HG phase function: sun and light samples, then a phase-sampled bounce |
 | Water | Water surfaces (see "Water") aren't translucent blocks: the ray reflects with the Fresnel probability or refracts, switching the medium; inside water each segment multiplies the throughput by `exp(−σ d)`. Not bounces (counted with pass-throughs, at most 16) |

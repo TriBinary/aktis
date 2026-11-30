@@ -32,6 +32,66 @@ pub struct FrameInput<'a> {
     pub scene: &'a Scene,
     /// Output resolution in pixels (width, height).
     pub resolution: (u32, u32),
+    /// Time of this frame: [`FrameClock::STILL`] for a still image, or an animation frame.
+    pub clock: FrameClock,
+}
+
+impl<'a> FrameInput<'a> {
+    /// A still image of `scene` at `resolution` ([`FrameClock::STILL`]).
+    pub fn still(scene: &'a Scene, resolution: (u32, u32)) -> Self {
+        Self {
+            scene,
+            resolution,
+            clock: FrameClock::STILL,
+        }
+    }
+}
+
+/// When a frame happens (ADR 0018): engines read time from here, never from the timeline.
+///
+/// The path tracer mixes `frame` into its random seed (each animation frame gets its own
+/// noise); shader packs use `time` for `frameTimeCounter`, `delta` for `frameTime`, and keep
+/// the previous frame's matrices when `frame` follows the last one. The preview ignores it.
+/// An engine doesn't reset itself when the clock changes: the caller resets it, as for a
+/// scene change.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameClock {
+    /// Seconds since the start of the animation (0 for a still).
+    pub time: f64,
+    /// Seconds per frame (1/60 for a still, 1/fps in an animation).
+    pub delta: f32,
+    /// Frame index from 0 in an animation; `None` for a still.
+    pub frame: Option<u32>,
+}
+
+impl FrameClock {
+    /// A still image: time 0, 60 fps, no frame index (today's behaviour).
+    pub const STILL: Self = Self {
+        time: 0.0,
+        delta: 1.0 / 60.0,
+        frame: None,
+    };
+
+    /// Frame `frame` of an animation at `fps` frames per second (at least 1).
+    pub fn animation(frame: u32, fps: u32) -> Self {
+        let fps = fps.max(1);
+        Self {
+            time: f64::from(frame) / f64::from(fps),
+            delta: 1.0 / fps as f32,
+            frame: Some(frame),
+        }
+    }
+
+    /// Whether this frame directly follows `previous` (consecutive animation frames).
+    pub fn follows(&self, previous: Option<u32>) -> bool {
+        matches!((previous, self.frame), (Some(p), Some(f)) if p.checked_add(1) == Some(f))
+    }
+}
+
+impl Default for FrameClock {
+    fn default() -> Self {
+        Self::STILL
+    }
 }
 
 /// Errors produced by render engines.
@@ -132,5 +192,23 @@ pub trait RenderEngine {
     /// for other engines.
     fn warm_up(&self) -> Option<Progress> {
         None
+    }
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn frame_clock() {
+        assert_eq!(FrameClock::default(), FrameClock::STILL);
+        let c = FrameClock::animation(45, 30);
+        assert_eq!((c.time, c.frame), (1.5, Some(45)));
+        assert!((c.delta - 1.0 / 30.0).abs() < 1e-9);
+        assert!(c.follows(Some(44)));
+        assert!(!c.follows(Some(45)) && !c.follows(Some(43)) && !c.follows(None));
+        assert!(!FrameClock::STILL.follows(Some(0)));
+        assert!(!FrameClock::animation(0, 30).follows(Some(u32::MAX)));
+        assert_eq!(FrameClock::animation(3, 0).delta, 1.0, "fps clamped to 1");
     }
 }

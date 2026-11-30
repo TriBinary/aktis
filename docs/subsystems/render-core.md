@@ -7,7 +7,7 @@ reading images back.
 
 ## Status
 
-**In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError`, the `RenderEngine`
+**In progress.** Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
 trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
 preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`).
 
@@ -15,6 +15,19 @@ preview engine (`preview`), RGBA8 readback (`readback`) and PNG export (`export`
 
 - **One device.** The app gets the wgpu device from eframe's render state and wraps it in
   `GpuContext`, so engines render into textures the egui viewport can show without copies.
+- **`FrameInput`:** `scene`, `resolution` and `clock: FrameClock` (M7 task 4, ADR 0018).
+  `FrameInput::still(scene, resolution)` builds a still. Engines read time only from the
+  clock, never from the timeline:
+
+  | `FrameClock` field | `FrameClock::STILL` | `FrameClock::animation(n, fps)` |
+  |---|---|---|
+  | `time` (s, `f64`) | 0.0 | n / fps |
+  | `delta` (s) | 1/60 | 1/fps |
+  | `frame` | `None` | `Some(n)` |
+
+  `follows(previous)` tells whether a frame directly follows another. Engines don't reset
+  themselves when the clock changes; the caller resets them as for a scene change. The
+  preview ignores the clock.
 - **`RenderEngine` trait:** `name()`, `render(gpu, input)`, `output()`, `reset()`,
   `progress()` and `warm_up()`. `render` (re)creates the output texture at `input.resolution`; `output()`
   returns an `EngineOutput { view, texture, size, generation }` (`texture` for readback and

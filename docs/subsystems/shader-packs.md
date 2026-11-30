@@ -171,10 +171,10 @@ write_block(&program.layout, &values) → BlockData { bytes, missing, mismatched
 
 | Group | Uniforms and values |
 |---|---|
-| Camera | `gbufferModelView` (rotation only, from `Camera::basis()`, so roll included) and inverse; `gbufferProjection` (GL, near 0.05, far plane 4 × `far`) and inverse; previous = current; `cameraPosition` (+ `Int`/`Fract`, previous), `eyeAltitude`, `relativeEyePosition` 0, `near` 0.05, `far` = render distance, `viewWidth/Height`, `aspectRatio` |
+| Camera | `gbufferModelView` (rotation only, from `Camera::basis()`, so roll included) and inverse; `gbufferProjection` (GL, near 0.05, far plane 4 × `far`) and inverse; previous = the last frame's camera on consecutive animation frames, else current; `cameraPosition` (+ `Int`/`Fract`, previous), `eyeAltitude`, `relativeEyePosition` 0, `near` 0.05, `far` = render distance, `viewWidth/Height`, `aspectRatio` |
 | Sun and time | `sunAngle` from the sun's altitude and side (east = morning, west = afternoon; 0 sunrise, 0.25 noon, 0.5 sunset), `shadowAngle`, `worldTime` = 24000 × `sunAngle`, `worldDay` 0, `moonPhase` 0; `sunPosition`/`moonPosition`/`shadowLightPosition`/`upPosition` = view-space direction × 100 (Aktis's real sun) |
 | Shadow | `shadowModelView`: 100 blocks towards the light from the camera's `shadowIntervalSize` grid cell centre (see "Shadow pass"); `shadowProjection`: ortho ±`shadowDistance`, 0.05–256; inverses |
-| Frame | `frameCounter` (warm-up frames), `frameTime` 1/60, `frameTimeCounter` (caller, fixed for a still). M7 (`Planned`): both from `FrameClock`, plus real previous-frame matrices on consecutive frames ([animation.md](animation.md#engines)) |
+| Frame | `frameCounter` (warm-up frames); `frameTime` and `frameTimeSmooth` = `FrameClock::delta` (1/60 for a still); `frameTimeCounter` = `FrameClock::time`, wrapped at 3600 s as in the game (0 for a still) ([animation.md](animation.md#engines)) |
 | World and player | `eyeBrightness(Smooth)` = saved light at the camera × 16, `isEyeInWater`; weather, night vision, blindness, darkness, player flags 0; held items −1; `screenBrightness` 0.5; `bedrockLevel` −64, `heightLimit` 384, `cloudHeight` 192; `atlasSize`; `biome` = plains, `temperature` 0.8, `rainfall` 0.4; `skyColor` (plains day sky × daylight); `fogColor` and `gl_Fog.color` = the game's fog colour (`uniforms::fog_color`, M6 task 7): plains fog `#C0D8FF` at the game's day-time brightness, moved towards `skyColor` by 1 − (0.25 + 0.75 × chunks / 32)^¼ (about a quarter at 4 chunks), without the sunset tint towards the sun; `gl_Fog.*`, `fogStart/End`; `entityId`/`blockEntityId` −1, `renderStage` 0 (per draw later) |
 | Per draw | `gl_ModelViewMatrix` (terrain/sky: the view; full screen: identity), `gl_ProjectionMatrix` (full screen: ortho 0..1), `gl_ModelViewProjectionMatrix`, `gl_NormalMatrix`, inverses, `gl_TextureMatrix` (1 and 2: lightmap (v + 8) / 256), Iris core `modelViewMatrix`, `projectionMatrix`, `normalMatrix`, `chunkOffset` (terrain: mesh origin − camera) |
 
@@ -494,7 +494,8 @@ distance (`set_world`), and fills the per-frame inputs a pack needs beyond the s
 | Input | Value |
 |---|---|
 | `frameCounter` | Every frame this renderer drew; keeps counting across view changes |
-| `frameTimeCounter` | 0 (still image; M5 decision) |
+| `frameTimeCounter`, `frameTime` | From `FrameInput::clock`: time (wrapped at 3600 s) and seconds per frame; 0 and 1/60 for a still |
+| Previous frame | When the clock's frame directly follows the last frame rendered (`FrameClock::follows`), `gbufferPrevious*` and `previousCameraPosition*` come from that frame's camera; otherwise (a still, a jump, the same frame again as in the warm-up, or a new renderer) previous = current |
 | `eyeBrightness`, `isEyeInWater` | Saved light and block at the camera's block (full sky light, dry without a world) |
 | `far` | The selection's radius + half a chunk, in blocks |
 | `shadowDistance`, `shadowIntervalSize` | The renderer's (`shadow_distance()`, `shadow_interval()`) |

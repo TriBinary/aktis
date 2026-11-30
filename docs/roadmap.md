@@ -764,11 +764,21 @@ notifications or keep-awake.
       file tests, a panel test, a helper test, a compact-writer test. Smoke: the app starts
       and restores an old session. Not checked by hand yet: the menu, dialogs and opening a
       project with a missing save (maintainer).
-- [ ] 4. **Frame clock** (render, pt, sp): `FrameInput::clock`; per-frame path-tracer seed;
+- [x] 4. **Frame clock** (render, pt, sp): `FrameInput::clock`; per-frame path-tracer seed;
       shader-pack `frameTimeCounter`, `frameTime` and previous-frame matrices on
       consecutive frames. *Verify:* GPU tests: two frames with different `frame` give
       different noise, the same `frame` gives identical images; a handmade pack writes
       `frameTimeCounter` and a previous-matrix difference into pixels.
+      *Done:* `aktis_render::FrameClock` (`STILL`, `animation(n, fps)`, `follows`) in
+      `FrameInput::clock`, `FrameInput::still`. Path tracer: the frame index goes into the
+      seed (`lights.z`); frame 0 and stills keep the old seed, so still images are unchanged.
+      Shader packs: `frameTimeCounter` = clock time wrapped at 3600 s (as the game),
+      `frameTime`/`frameTimeSmooth` = delta, previous-frame matrices and camera position from
+      the last frame when the next one follows it (`FrameInputs::previous_camera`). Engines
+      don't reset on a clock change; callers do. Tests: clock unit test, previous-camera
+      uniform test, GPU tests (`pt_gpu.rs`: frames 1/2 differ in ~60 % of pixels, the same
+      frame identical, frame 0 = still, same mean; `engine_gpu.rs`: clock and previous
+      camera written into pixels by a handmade pack).
 - [ ] 5a. **Timeline panel: basics** (app): bottom panel with Timeline and Render queue
       tabs, dope sheet (groups, ruler, playhead, key diamonds), stopwatches, value fields,
       ◀ ◆ ▶ key navigation, auto-key, "Camera not keyed" and "Key camera". *Verify:* unit

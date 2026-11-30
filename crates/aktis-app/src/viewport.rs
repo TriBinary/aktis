@@ -219,6 +219,7 @@ impl Viewport {
         let input = FrameInput {
             scene: &key.0,
             resolution: key.1,
+            clock: aktis_render::FrameClock::STILL,
         };
         let result = (|| {
             if plan.render_preview {

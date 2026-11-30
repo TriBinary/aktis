@@ -1,10 +1,12 @@
 //! `ShaderPackEngine` through the `RenderEngine` trait (M5 task 10): a handmade pack whose
 //! `final` writes `frameCounter`; checks the output, the warm-up count and that
-//! `frameCounter` keeps counting across a reset. Skips without a GPU.
+//! `frameCounter` keeps counting across a reset. M7 task 4: a pack that writes the frame
+//! clock (`frameTimeCounter`, `frameTime`) and the previous-frame camera into pixels.
+//! Skips without a GPU.
 
 use std::collections::BTreeMap;
 
-use aktis_render::{FrameInput, GpuContext, RenderEngine};
+use aktis_render::{FrameClock, FrameInput, GpuContext, RenderEngine};
 use aktis_scene::Scene;
 use aktis_sp::runner::ShaderPackRenderer;
 use aktis_sp::{Environment, ShaderPack, ShaderPackEngine};
@@ -50,6 +52,7 @@ fn engine_renders_and_warms_up() {
     let input = FrameInput {
         scene: &scene,
         resolution: (8, 4),
+        clock: aktis_render::FrameClock::STILL,
     };
     assert!(engine.render(&gpu, &input).is_err(), "no renderer yet");
     // Built on another thread, as the app does.
@@ -86,6 +89,7 @@ fn engine_renders_and_warms_up() {
             &FrameInput {
                 scene: &scene,
                 resolution: (6, 6),
+                clock: aktis_render::FrameClock::STILL,
             },
         )
         .unwrap();
@@ -147,4 +151,99 @@ fn too_many_textures_skip_the_program_instead_of_panicking() {
         "{:?}",
         renderer.errors()
     );
+}
+
+/// Left half: `frameTimeCounter / 4`, `frameTime × 8`, camera movement since the previous
+/// frame / 8. Right half: how far the view direction turned (`gbufferModelView` vs
+/// `gbufferPreviousModelView`).
+const CLOCK_FSH: &str = "#version 120\n\
+uniform float frameTimeCounter;\nuniform float frameTime;\n\
+uniform vec3 cameraPosition;\nuniform vec3 previousCameraPosition;\n\
+uniform mat4 gbufferModelView;\nuniform mat4 gbufferPreviousModelView;\n\
+varying vec2 texcoord;\n\
+void main() {\n\
+  if (texcoord.x < 0.5) {\n\
+    gl_FragColor = vec4(frameTimeCounter / 4.0, frameTime * 8.0,\n\
+                        length(cameraPosition - previousCameraPosition) / 8.0, 1.0);\n\
+  } else {\n\
+    gl_FragColor = vec4(length(gbufferModelView[2].xyz - gbufferPreviousModelView[2].xyz), 0.0, 0.0, 1.0);\n\
+  }\n\
+}\n";
+
+#[test]
+fn frame_clock_drives_time_and_previous_matrices() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let files: BTreeMap<String, Vec<u8>> = [
+        ("final.vsh".to_owned(), PACK[0].1.as_bytes().to_vec()),
+        ("final.fsh".to_owned(), CLOCK_FSH.as_bytes().to_vec()),
+    ]
+    .into();
+    let pack = ShaderPack::from_files("clock".into(), files, &Environment::default());
+    let renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
+    let mut engine = ShaderPackEngine::default();
+    engine.set_renderer(Some(renderer));
+
+    let mut scene = Scene::default();
+    scene.camera.position = glam::Vec3::new(0.0, 80.0, 0.0);
+    scene.camera.yaw = 0.0;
+    let frame = |engine: &mut ShaderPackEngine, scene: &Scene, clock: FrameClock| {
+        engine
+            .render(
+                &gpu,
+                &FrameInput {
+                    scene,
+                    resolution: (8, 2),
+                    clock,
+                },
+            )
+            .unwrap();
+        let px =
+            aktis_render::readback::read_rgba8(&gpu, &engine.output().unwrap().texture).unwrap();
+        // (time, frameTime, moved, turned)
+        (px[0], px[1], px[2], px[4 * 6])
+    };
+    let near = |a: u8, b: u8| (i32::from(a) - i32::from(b)).abs() <= 1;
+
+    // A still: time 0, 1/60 s per frame, previous = this frame.
+    let (t, dt, moved, turned) = frame(&mut engine, &scene, FrameClock::STILL);
+    assert!(
+        t == 0 && near(dt, 34) && moved == 0 && turned == 0,
+        "still: {t} {dt} {moved} {turned}"
+    );
+
+    // Frame 0 of a 30 fps animation: no previous frame yet.
+    let (t, dt, moved, turned) = frame(&mut engine, &scene, FrameClock::animation(0, 30));
+    assert!(
+        t == 0 && near(dt, 68) && moved == 0 && turned == 0,
+        "frame 0: {t} {dt} {moved} {turned}"
+    );
+
+    // Frame 1 moved 2 blocks and turned 30°: the previous camera is frame 0's.
+    scene.camera.position.x += 2.0;
+    scene.camera.yaw = 30.0;
+    let (t, dt, moved, turned) = frame(&mut engine, &scene, FrameClock::animation(1, 30));
+    assert!(near(t, 2), "frameTimeCounter 1/30 s: {t}");
+    assert!(near(dt, 68) && near(moved, 64), "frame 1: {dt} {moved}");
+    // |Δ view z| for a 30° turn = 2 sin 15° ≈ 0.518 → 132.
+    assert!(near(turned, 132), "turned {turned}");
+
+    // A jump (frame 3 after 1): previous = this frame again.
+    scene.camera.position.x += 4.0;
+    let (_, _, moved, turned) = frame(&mut engine, &scene, FrameClock::animation(3, 30));
+    assert!(moved == 0 && turned == 0, "jump: {moved} {turned}");
+    // Rendering frame 3 again (as the warm-up does) doesn't count as moving either.
+    let (_, _, moved, _) = frame(&mut engine, &scene, FrameClock::animation(3, 30));
+    assert_eq!(moved, 0);
+    // Frame 4 follows 3: moved 4 blocks.
+    scene.camera.position.x += 4.0;
+    let (_, _, moved, _) = frame(&mut engine, &scene, FrameClock::animation(4, 30));
+    assert!(near(moved, 128), "frame 4: {moved}");
+
+    // frameTimeCounter wraps after an hour, as in the game: 3601 s reads 1 s.
+    let (t, _, _, _) = frame(&mut engine, &scene, FrameClock::animation(3601 * 30, 30));
+    assert!(near(t, 64), "wrapped: {t}");
 }

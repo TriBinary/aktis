@@ -108,6 +108,6 @@
 | **Stopwatch** | A track's on switch in the timeline; while on, editing that property at the playhead sets a key (auto-key). |
 | **Playhead** | The current time on the timeline; the viewport shows the scene evaluated there. |
 | **Spatial path** | The curve the camera position follows through its keys (centripetal Catmull-Rom); "constant speed" re-times it by arc length. |
-| **Frame clock** | Time, frame duration and frame index passed to engines with each frame (`aktis_render::FrameClock`, Planned, M7). |
+| **Frame clock** | Time, frame duration and frame index passed to engines with each frame (`aktis_render::FrameClock`, M7). |
 | **Render job** | A snapshot of everything one render needs (world, packs, engine settings, scene, timeline, output), waiting in the **render queue**; an animation or a still. |
 | **Output resolution** | The fixed pixel size jobs render at offscreen, independent of the viewport. |

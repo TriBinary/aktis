@@ -121,15 +121,7 @@ fn world(pack: &Pack, base: IVec3, blocks: &[(&str, IVec3)]) -> (WorldMesh, Mesh
 }
 
 fn render(gpu: &GpuContext, engine: &mut dyn RenderEngine, scene: &Scene, size: (u32, u32)) {
-    engine
-        .render(
-            gpu,
-            &FrameInput {
-                scene,
-                resolution: size,
-            },
-        )
-        .unwrap();
+    engine.render(gpu, &FrameInput::still(scene, size)).unwrap();
 }
 
 /// Renders both engines and returns (preview, path tracer) RGBA8 pixels.
@@ -396,6 +388,64 @@ fn passes(gpu: &GpuContext, pt: &mut PathTracer, scene: &Scene, size: (u32, u32)
     for _ in 0..n {
         render(gpu, pt, scene, size);
     }
+}
+
+/// One 1-spp path-traced image of a noisy scene at `clock`, from a reset.
+fn one_pass_at(
+    gpu: &GpuContext,
+    pt: &mut PathTracer,
+    scene: &Scene,
+    clock: aktis_render::FrameClock,
+) -> Vec<u8> {
+    pt.reset();
+    pt.render(
+        gpu,
+        &FrameInput {
+            scene,
+            resolution: (64, 48),
+            clock,
+        },
+    )
+    .unwrap();
+    readback::read_rgba8(gpu, pt.output_texture().unwrap()).unwrap()
+}
+
+#[test]
+fn animation_frames_get_their_own_noise() {
+    use aktis_render::FrameClock;
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(0, 64, 0);
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(0, 1, 0), IVec3::new(2, 1, 1)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 1;
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 6.0, -6.0);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 40.0;
+
+    let still = one_pass_at(&gpu, &mut pt, &scene, FrameClock::STILL);
+    let frame0 = one_pass_at(&gpu, &mut pt, &scene, FrameClock::animation(0, 30));
+    let frame1 = one_pass_at(&gpu, &mut pt, &scene, FrameClock::animation(1, 30));
+    let frame1_again = one_pass_at(&gpu, &mut pt, &scene, FrameClock::animation(1, 30));
+    let frame2 = one_pass_at(&gpu, &mut pt, &scene, FrameClock::animation(2, 30));
+
+    assert_eq!(
+        frame1, frame1_again,
+        "the same frame renders the same image"
+    );
+    assert_eq!(still, frame0, "frame 0 keeps the still image's seed");
+    let d12 = differing(&frame1, &frame2, 2);
+    let d01 = differing(&frame0, &frame1, 2);
+    eprintln!(
+        "frames 1/2: {:.1} % differ, 0/1: {:.1} %",
+        d12 * 100.0,
+        d01 * 100.0
+    );
+    assert!(d12 > 0.2 && d01 > 0.2, "each frame has its own noise");
+    // Same picture underneath: the mean brightness barely moves.
+    let (m1, m2) = (mean_rgb(&frame1), mean_rgb(&frame2));
+    assert!(near3(m1, [m2[0], m2[1], m2[2]], 6), "{m1:?} vs {m2:?}");
 }
 
 /// A camera at `eye` looking straight down (or up).

@@ -213,10 +213,7 @@ fn generate(grid: &mut BlockGrid) {
 }
 
 fn time_passes(gpu: &GpuContext, pt: &mut PathTracer, scene: &Scene, n: u32) -> Duration {
-    let input = FrameInput {
-        scene,
-        resolution: SIZE,
-    };
+    let input = FrameInput::still(scene, SIZE);
     // Warm-up (pipeline compilation, first allocation).
     pt.render(gpu, &input).unwrap();
     gpu.device
@@ -329,6 +326,7 @@ fn bench_generated_world() {
         let input = FrameInput {
             scene: &scene,
             resolution: SIZE,
+            clock: aktis_render::FrameClock::STILL,
         };
         for _ in 0..16 {
             pt.render(&gpu, &input).unwrap();
@@ -382,6 +380,7 @@ fn bench_generated_world() {
         let input = FrameInput {
             scene: &scene,
             resolution: SIZE,
+            clock: aktis_render::FrameClock::STILL,
         };
         for _ in 0..256 {
             pt.render(&gpu, &input).unwrap();

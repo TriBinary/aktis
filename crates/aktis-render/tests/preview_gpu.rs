@@ -113,6 +113,7 @@ fn renders_a_red_cube_against_the_sky() {
             &FrameInput {
                 scene: &scene,
                 resolution: (64, 48),
+                clock: aktis_render::FrameClock::STILL,
             },
         )
         .unwrap();
@@ -136,6 +137,7 @@ fn renders_a_red_cube_against_the_sky() {
             &FrameInput {
                 scene: &scene,
                 resolution: (64, 64),
+                clock: aktis_render::FrameClock::STILL,
             },
         )
         .unwrap();
@@ -216,6 +218,7 @@ fn coplanar_overlay_draws_over_the_base_face() {
             &FrameInput {
                 scene: &scene,
                 resolution: (32, 32),
+                clock: aktis_render::FrameClock::STILL,
             },
         )
         .unwrap();

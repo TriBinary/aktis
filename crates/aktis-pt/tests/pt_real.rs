@@ -123,6 +123,7 @@ fn albedo_view_matches_preview_on_real_world() {
     let input = FrameInput {
         scene: &scene,
         resolution: SIZE,
+        clock: aktis_render::FrameClock::STILL,
     };
 
     let mut preview = PreviewRenderer::new(&gpu);
@@ -190,6 +191,7 @@ fn albedo_view_matches_preview_on_real_world() {
     let input = FrameInput {
         scene: &path_scene,
         resolution: SIZE,
+        clock: aktis_render::FrameClock::STILL,
     };
     pt.settings.view = PtView::Path;
     let has_maps = pt.has_pbr_maps();

@@ -93,6 +93,8 @@ fn render(renderer: &mut ShaderPackRenderer, gpu: &GpuContext, scene: &Scene) ->
         resolution: (W, H),
         frame_counter: 0,
         frame_time_counter: 0.0,
+        frame_time: 1.0 / 60.0,
+        previous_camera: None,
         render_distance: 64.0,
         eye_light: Light::FALLBACK,
         eye_in_water: false,

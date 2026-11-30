@@ -138,6 +138,8 @@ fn shader_pack_renders_a_real_world() {
                     resolution: SIZE,
                     frame_counter: f,
                     frame_time_counter: 0.0,
+                    frame_time: 1.0 / 60.0,
+                    previous_camera: None,
                     render_distance: (radius as f32 + 0.5) * 16.0,
                     eye_light: grid.light(eye_block),
                     eye_in_water,

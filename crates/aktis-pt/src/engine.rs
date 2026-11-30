@@ -939,7 +939,8 @@ impl RenderEngine for PathTracer {
                     0
                 },
                 world.water,
-                0,
+                // Animation frames get their own noise; a still (and frame 0) keeps seed 0.
+                input.clock.frame.unwrap_or(0),
                 0,
             ],
             fog: [

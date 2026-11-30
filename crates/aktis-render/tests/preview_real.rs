@@ -70,6 +70,7 @@ fn renders_real_world() {
             &FrameInput {
                 scene: &scene,
                 resolution: size,
+                clock: aktis_render::FrameClock::STILL,
             },
         )
         .unwrap();
@@ -82,6 +83,7 @@ fn renders_real_world() {
                 &FrameInput {
                     scene: &scene,
                     resolution: size,
+                    clock: aktis_render::FrameClock::STILL,
                 },
             )
             .unwrap();

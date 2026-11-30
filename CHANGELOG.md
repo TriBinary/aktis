@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Frame clock for animation (`FrameInput::clock`): each path-traced animation frame gets
+  its own noise (still images are unchanged), and shader packs get `frameTimeCounter`,
+  `frameTime` and real previous-frame matrices on consecutive frames, so their waves,
+  clouds, TAA and motion blur can follow the timeline. Not driven by the app yet.
 - Project files: a File menu with New, Open…, Save and Save As… (Cmd/Ctrl-N, -O, -S,
   Shift-Cmd/Ctrl-S) reads and writes `*.aktis.toml` (world, packs, engine, scene,
   timeline, output). The title shows the file and `•` for unsaved changes; New and Open

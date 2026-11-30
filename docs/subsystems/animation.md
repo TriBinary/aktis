@@ -12,7 +12,8 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 defaults except per-property keys, which the maintainer asked for explicitly). Built so far:
 `camera.roll` in the scene and all three engines (task 1); the timeline model and its
 evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (task 3;
-`[output]` is stored but not used yet). Everything else is `Planned`.
+`[output]` is stored but not used yet); the frame clock in all three engines (task 4).
+Everything else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -207,7 +208,8 @@ edits only. Fly-camera movement isn't recorded until it's keyed.
 
 ### Engines
 
-`FrameInput` gains `clock: FrameClock`:
+`FrameInput` has `clock: FrameClock` (built, task 4; details in
+[render-core.md](render-core.md#design)):
 
 | Field | Still (today's behaviour) | Animation frame |
 |---|---|---|
@@ -215,7 +217,8 @@ edits only. Fly-camera movement isn't recorded until it's keyed.
 | `delta` | 1/60 | 1/fps |
 | `frame` | `None` | `Some(n)`, frame index from 0 |
 
-- **Path tracer:** the per-pixel seed mixes in `frame` so each frame has its own noise.
+- **Path tracer:** the per-pixel seed mixes in `frame` so each frame has its own noise
+  (built; frame 0 keeps the still seed).
   Each frame accumulates to the job's spp from a reset. With Denoise on, OIDN runs per
   frame on the denoise worker while the next frame traces. No temporal denoising or motion
   blur in M7.
@@ -224,7 +227,9 @@ edits only. Fly-camera movement isn't recorded until it's keyed.
   the previous frame plus one, the engine keeps its previous-frame matrices and camera
   position (`gbufferPreviousModelView`, `previousCameraPosition`…) from the last frame;
   otherwise (a still, or a jump) previous = current, as today. TAA and pack motion blur then
-  behave as in the game at that fps.
+  behave as in the game at that fps. `frameTimeCounter` wraps at 3600 s as in the game.
+  (Clock, time uniforms and previous frame built; the warm-up before frame 0 is the render
+  queue's job, task 9.)
 - **Preview:** ignores the clock.
 
 ### Output
