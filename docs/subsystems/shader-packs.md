@@ -7,13 +7,20 @@ re-creating their pipeline outside Minecraft.
 
 ## Status
 
-**Working** (M5 MVP; M6 compatibility in progress; plans and results in `docs/roadmap.md`).
-BSL renders a recognizable image of a real world in the app: a pack is loaded ("Loading"),
-its programs compiled to naga ("Compiling"), the world turned into pack geometry
-("Geometry"), every uniform filled ("Uniforms"), the pipeline run in Iris's order ("Pipeline
-runner", "Sky", "Shadow pass"), and the engine drives it from the app ("Engine"). Not yet
-(M6): raw and resource-location custom textures, `shadowcomp`, clouds/weather/hand/particles/entities programs, pack
-options. See "Compatibility table" and "Performance".
+**Working** (M5 MVP, M6 compatibility; plans and results in `docs/roadmap.md`). BSL
+v10.1.8 renders with shadows and Complementary Reimagined r5.10 renders. The parts:
+
+- a pack is loaded ("Loading") and its programs compiled to naga ("Compiling");
+- the world is turned into pack geometry ("Geometry") and every uniform is filled
+  ("Uniforms");
+- the pipeline runs in Iris's order ("Pipeline runner", "Sky", "Shadow pass") with the
+  pack's custom textures ("Custom textures");
+- the engine drives it from the app ("Engine").
+
+Not yet: raw and resource-location custom textures, `shadowcomp` and other compute passes,
+images, Distant Horizons programs, clouds/weather/hand/particles/entity programs (Aktis's
+few entities are drawn as terrain), shadow culling and `shadowEntities`, pack options (pack
+defaults only). See "Compatibility table" and "Performance".
 
 ## Loading (M5 task 2, working)
 
@@ -436,7 +443,7 @@ map to RGBA wgpu formats, so passes stored and read back an alpha GL doesn't hav
 targets of those formats now write RGB only (`write_mask`) and clear alpha to 1, so they
 read alpha 1 as in GL (`runner::has_alpha`).
 
-Gaps left (see "Open questions"): no shadows (shadow stand-ins; M6), flat terrain light
+Gaps left at the end of M5 (see "Open questions"): no shadows (added in M6, "Shadow pass"), flat terrain light
 (no smooth lighting or AO), the water surface's light is its own block's (the game takes
 the brighter of it and the block above, so the surface is slightly darker here).
 
@@ -457,6 +464,26 @@ geometry and uploading them. The first build after a change compiles every Metal
 (1.7–1.85 s for BSL, measured in tasks 7 and 10); macOS caches them, so later builds of the
 same pack take a fifth of a second. In the app the warm-up (16 frames) takes about 50 ms.
 Pack vertices are 52 bytes (`geometry.rs`), about 4× the preview's.
+
+**M6 (2026-11-30), with shadows.** Same machine and test, 128 frames, overview camera,
+sun 200°/55°, two runs each; frame times agree within 0.1 ms. Pack build is warm: the first
+build after a change takes 1.7–1.85 s for BSL (M5) and about 1.8 s for Complementary (M6 task 4) while Metal compiles
+the pipelines.
+
+| Pack | Save | Radius | World load + mesh | Pack build | ms per frame |
+|---|---|---|---|---|---|
+| BSL v10.1.8 | Test | 4 | 0.05 s | 0.20 s | 2.9 |
+| BSL v10.1.8 | Test | 8 | 0.13 s | 0.32 s | 4.6–4.7 |
+| BSL v10.1.8 | Test2 | 4 | 0.04 s | 0.19 s | 2.6 |
+| BSL v10.1.8 | Test2 | 8 | 0.13 s | 0.32 s | 4.7 |
+| Complementary r5.10 | Test | 4 | 0.05 s | 0.37 s | 3.6 |
+| Complementary r5.10 | Test | 8 | 0.13 s | 0.49 s | 5.7 |
+| Complementary r5.10 | Test2 | 4 | 0.04 s | 0.36 s | 3.1–3.2 |
+| Complementary r5.10 | Test2 | 8 | 0.13 s | 0.48 s | 5.3–5.4 |
+
+BSL's shadow pass (2048² map) costs about 0.7–0.9 ms of that at radius 4 (task 5). The
+shadow pass draws the whole selection with no culling, which shows at radius 8 (M5 without
+shadows: 3.3–3.4 ms).
 
 ## Engine (M5 task 10, working)
 
@@ -516,8 +543,8 @@ See "Compiling" below (ADR 0004, ADR 0014).
 
 | Pack | Version | Status | Notes |
 |---|---|---|---|
-| BSL | v10.1.8 | **Renders, with shadows** (M6 target met) | Fog colour (M6 task 7): `fogColor` is now the game's fog colour, so BSL's horizon (built from it) is paler, as in game. Custom textures (M6 task 6): `texture.composite.colortex7` loads `tex/dirt.png` (linear, clamped); images byte-identical at defaults (lens dirt off). Bring-up (M6 task 5): Test and Test2 checked by eye at noon, sunset and night. Trees and terrain cast shadows, the moon casts them at night, no acne, no validation errors, no unset uniforms. Shadow pass ≈ 0.7–0.9 ms of 2.7–3.0 ms per frame (128 frames, radius 4). Shadow sampling (M6 task 4): `shadowHardwareFiltering` on, so its `shadow2D` compares get the emulated 2×2 filter under its own 9-sample blur; softer edges, 4.1–4.5 ms per frame. Shadow pass (M6 task 3): `shadow` for solid, cutout and translucent terrain (19 programs), 2048² map, shadows from trees and blocks, 4.4 ms per frame. Bindings (M6 task 1): at most 8 textures and 4 samplers in one program (`gbuffers_water`); image byte-identical to before sampler sharing. Loader: 32 programs in `world0`, 385 options, 17 custom uniforms; composite2/3 and shadowcomp off at defaults. Compiler: 29 of 32 programs to MSL and HLSL, every program of the default pipeline; the 3 others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. `gbuffers_terrain` (41 uniforms, 1184-byte block, 5 textures, 9 varyings) builds a Metal render pipeline. Runner: all 16 default-pipeline programs build and run, no errors; renders the Test and Test2 saves recognizably by day and night (trees, beach, snow, water with sky reflections, clouds, stars, block light); see "Performance". Missing: clouds drawn as geometry, entities beyond paintings/frames/displays |
-| Complementary Reimagined | r5.10 | **Renders** (M6 target met): Test and Test2 by day, sunset and night, with shadows, its blocky clouds and light shafts; no validation errors; only the Distant Horizons programs and the disabled `shadowcomp` don't build | Bring-up (M6 task 7): the only fix needed was `fogColor`. The "white haze" over the sea was Complementary's border fog at the edge of the loaded area (radius 2/4/8 renders move it with the radius). It fades the terrain towards its own horizon colour, while the sky below the horizon is colortex0's clear (`fogColor`, as in game: the sky disc ends just below the horizon and the dark lower plane only draws below sea level). `fogColor` was the deep `skyColor`; with the game's lighter fog colour the edge blends in by day. At night a faint edge stays, because Complementary's night horizon is brighter than the game's night fog. 18 programs, 4.7–5.1 ms per frame (16 frames, radius 4). M6 task 6: custom textures load (`colortex3` in deferred, `gaux4` in gbuffers = `cloud-water.png`, linear and repeating from its `.mcmeta`), so the clouds take their real shape; per-buffer blends honoured; 4.7–5.3 ms per frame. The white haze over the sea was there before this task too. M6 task 4: `shadowHardwareFiltering` on, compares filtered 2×2 (5.1 ms per frame). M6 task 3: shadow pass (18 programs), shadows from trees and blocks, 4.9 ms per frame. M6 task 2: 30 of 33 programs compile, every enabled one but Distant Horizons (`modf` helper for `deferred1`, Iris core names declared for `gbuffers_line`, `gl_VertexIndex`); all 15 programs of its pipeline build (at most 14 textures, 4 samplers; 0.32 s pack build), Test renders without validation errors at 3.8–4.0 ms per frame. Clouds draw, but their shape comes from `colortex3`, which `texture.deferred.colortex3` replaces with `cloud-water.png`; until custom textures load the gbuffer's colortex3 is sampled and the clouds copy terrain shapes. M6 task 1: unused textures dropped and samplers shared. Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults; passes deferred1, composite, composite1, composite4–7), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; needs custom textures (`texture.deferred.colortex3`, `texture.gbuffers.gaux4` = `lib/textures/cloud-water.png`), per-buffer blends (`blend.gbuffers_water.colortex4 = off`, …), `alphaTest.*` on most programs, colour buffers up to colortex13. Compiler (census before M6 task 2): 28 of 33 programs; `deferred1` failed naga validation in `GetRoundedCloudCoord` (`modf`), `gbuffers_line` used `projectionMatrix`, `vaPosition`, `vaNormal` undeclared and `gl_VertexID`. Still open: `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`), the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Every program, `shadow` and `final` included, declares the same 24 textures with samplers (most unused; until M6 task 1 that exceeded Metal's 16 samplers per stage and every program was skipped). Uniforms: every uniform of every enabled program gets a value; `gbuffers_terrain` 89 uniforms (1824-byte block), 9 varyings |
+| BSL | v10.1.8 | **Renders, with shadows** (M5 and M6 targets met) | Test and Test2 by day, sunset and night: trees, beach, snow, water with sky reflections, clouds, stars, block light. Shadows from trees, leaves and terrain, by the moon at night, no acne; 2048² shadow map, `shadowHardwareFiltering` (2×2 filter under BSL's own 9 samples). No validation errors, no unset uniforms. 19 draws (16 default-pipeline programs, `shadow` for solid, cutout and translucent terrain), at most 8 textures and 4 samplers in one program. Census: 29 of 32 programs to MSL and HLSL; the others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. Custom texture `texture.composite.colortex7` (lens dirt, off at defaults). Horizon from the game's `fogColor` (paler since M6 task 7). 2.6–2.9 ms per frame at radius 4 (see "Performance"). Loader: 32 programs in `world0`, 385 options, 17 custom uniforms. Missing: clouds drawn as geometry, entities beyond paintings, frames and displays |
+| Complementary Reimagined | r5.10 | **Renders** (M6 target met) | Test and Test2 by day, sunset and night: terrain, trees, beach, snow, water, shadows (2×2 filtered), light shafts, its blocky clouds (custom textures `texture.deferred.colortex3` and `texture.gbuffers.gaux4` = `cloud-water.png`, linear and repeating), stars. Per-buffer blends (`blend.gbuffers_water.colortex4/8`, `blend.gbuffers_textured.colortex4`) honoured. No validation errors. 18 draws (all 15 programs of its pipeline, `shadow` three times), at most 14 textures and 4 samplers in one program, though every program declares the same 24 (unused ones dropped, M6 task 1). Census: 30 of 33 programs (`modf`/`frexp` helpers, Iris core names, `gl_VertexIndex` from M6 task 2); the others are `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`) and the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Its border fog fades the edge of the loaded area into the sky by day (M6 task 7, `fogColor`); a faint edge stays at sunset and night. 3.1–3.6 ms per frame at radius 4. Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; `gbuffers_terrain` 89 uniforms (1824-byte block). Missing: as BSL, plus its options that need images or compute (off at defaults) |
 
 ## Spike results (M5 task 1, 2026-11-28)
 
@@ -602,8 +629,11 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
   right with it, and the game's arc would part ways with the path tracer.)
 - Water surface light: fluid top faces use their own block's light; the game uses the
   brighter of it and the block above. (Default: fix when it shows in a comparison.)
-- No sunset fan (`renderStage` SUNSET) and no dark disc below the horizon. (Default: add
-  if a pack needs them.)
+- No sunset fan (`renderStage` SUNSET) and no dark disc below the horizon (the game only
+  draws it when the camera is below sea level). (Default: add if a pack needs them.)
+- `fogColor` leaves out the game's sunset tint towards the sun, so Complementary's
+  render-distance edge shows faintly at sunset. (Default: keep; add the tint if it shows in
+  a still worth rendering.)
 - Bind groups are created every frame (a few dozen); cheap so far. (Default: cache per
   flip state if profiling shows it.)
 - A gbuffers program sampling a buffer it writes gets the other side, where Iris reads

@@ -13,8 +13,9 @@ Runs on **macOS (Apple Silicon)** and **Windows**.
 > **Status: early development.** Milestones M1–M5 are done: Aktis loads 26.3 worlds with
 > resource packs, shows a fly-through preview and path-traces it with LabPBR materials,
 > glowing blocks as lights, water, height fog, paintings, item frames and display entities,
-> and denoises the result. Its shader-pack engine renders worlds with BSL (no shadows yet).
-> Wider pack support (shadows, Complementary) is next; see the [roadmap](docs/roadmap.md).
+> and denoises the result. Its shader-pack engine renders worlds with BSL and Complementary
+> Reimagined, shadows included (M6, waiting for its smoke test); see the
+> [roadmap](docs/roadmap.md).
 
 ## Features
 
@@ -24,10 +25,10 @@ Runs on **macOS (Apple Silicon)** and **Windows**.
 - Progressive GPU path tracing with denoising (Open Image Denoise)
 - Glowing blocks that light their surroundings, refracting water, height fog with light shafts
 - Paintings, item frames and block/item display entities
-- OptiFine/Iris shader packs (BSL tested; no shadows yet), compiled for Metal and DX12/Vulkan
+- OptiFine/Iris shader packs with shadows and custom textures (BSL and Complementary
+  Reimagined tested), compiled for Metal and DX12/Vulkan
 - Simple UI with sensible defaults
-- Planned: shader-pack shadows and wider pack support, mobs and block entities, animation and
-  video
+- Planned: shader-pack options, mobs and block entities, animation and video
 
 ## Requirements
 

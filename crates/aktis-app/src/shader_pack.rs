@@ -528,8 +528,8 @@ pub fn ui(
                 s.push_str(&format!(" · world in {world_seconds:.1} s"));
             }
             ui.weak(s).on_hover_text(
-                "The pack's default options. No shadows yet; frames are rendered until \
-                 temporal effects settle.",
+                "The pack's default options; frames are rendered until temporal effects \
+                 settle.",
             );
         }
         Status::Failed(e) => {

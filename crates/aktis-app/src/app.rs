@@ -622,7 +622,9 @@ impl AktisApp {
             EngineChoice::ShaderPack,
             self.shader_packs.engine.name(),
         )
-        .on_hover_text("An OptiFine/Iris shader pack, such as BSL. Defaults only; no shadows yet.");
+        .on_hover_text(
+            "An OptiFine/Iris shader pack, such as BSL or Complementary. Default options only.",
+        );
         let mut changed = self.engine != before;
         if self.engine == EngineChoice::ShaderPack {
             self.shader_pack_ui(ui);

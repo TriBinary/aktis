@@ -233,7 +233,7 @@ Shown in the Render panel with Shader Pack selected (`shader_pack` module, M5 ta
 | Add pack… | Zip file… or Folder… (native dialog); remembered for this instance and selected |
 | Rescan | Lists `shaderpacks/` again |
 | Reload | Reads and compiles the pack again (after editing it) |
-| Status | Spinner "Reading / Compiling / Building geometry for / Uploading <pack>…", then "16 programs · compiled in 1.7 s · world in 0.1 s" (hover: defaults only, no shadows), or the error |
+| Status | Spinner "Reading / Compiling / Building geometry for / Uploading <pack>…", then "16 programs · compiled in 1.7 s · world in 0.1 s" (hover: default options only), or the error |
 | Problems (n) | Programs that failed, unsupported passes, custom uniforms that didn't parse |
 
 **Building** (`ShaderPacks`): while the engine is selected and no world load is running,

@@ -670,4 +670,14 @@ speed target: timings recorded, shadow map at the pack's default resolution.
       `dh_water` and the disabled `shadowcomp` don't build; 4.7–5.1 ms per frame. BSL's
       horizon is paler with the game's fog colour.
 - [ ] 8. **Close M6**: compatibility table, timings for both packs, docs pass, smoke-test
-      row (shadows, Complementary in the app). *Verify:* smoke test on macOS.
+      row (shadows, Complementary in the app). *Verify:* smoke test on macOS. *Done so
+      far:* timings (1280×720, M5 Max, 128 frames, with shadows; table in
+      `shader-packs.md` → Performance): BSL 2.6–2.9 ms per frame at radius 4 and 4.6–4.7 ms
+      at radius 8; Complementary 3.1–3.6 and 5.3–5.7 ms. Warm pack builds take 0.2–0.3 s
+      (BSL) and 0.36–0.49 s (Complementary). The compatibility table is rewritten as
+      current state for both packs (the history stays in this checklist). Docs pass:
+      shader-packs status, performance and open questions (fog sunset tint, dark lower
+      plane), README status and features, `aktis-sp` crate status. Two app hover texts
+      still said "no shadows yet" and are fixed. Smoke-test row 25 added (shadows in BSL,
+      Complementary in the app). *Open:* the smoke test on macOS (rows 1–25,
+      maintainer); Windows as in M5.

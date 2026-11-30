@@ -245,6 +245,7 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- The Render panel's shader-pack hover texts no longer say packs have no shadows.
 - Shader packs get the game's fog colour as `fogColor` (and colortex0's clear): plains fog
   `#C0D8FF`, moved towards the sky colour at short render distances. It used to be the sky
   colour, so terrain that Complementary fades out at the render-distance edge stood out
