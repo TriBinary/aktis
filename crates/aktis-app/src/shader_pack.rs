@@ -253,6 +253,30 @@ fn build(
     })
 }
 
+/// Builds `pack` for `world` on the calling thread and puts it into `engine` (tests and
+/// benchmarks; the app builds on a worker with [`ShaderPacks::sync`]).
+#[cfg(test)]
+pub fn build_now(
+    gpu: &GpuContext,
+    engine: &mut ShaderPackEngine,
+    pack: &Path,
+    world: Arc<PackWorld>,
+) -> anyhow::Result<()> {
+    let grid = Arc::clone(&world.grid);
+    let distance = world.render_distance;
+    let built = build(
+        gpu,
+        (pack.to_path_buf(), Some(0)),
+        Some(world),
+        None,
+        &AtomicBool::new(false),
+        |_| {},
+    )?;
+    engine.set_renderer(Some(built.renderer));
+    engine.set_world(Some(grid), distance);
+    Ok(())
+}
+
 /// What the Render panel shows about the build.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {

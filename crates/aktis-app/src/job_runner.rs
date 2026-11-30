@@ -2,7 +2,8 @@
 //! instances as the viewport (M7 task 9a). Behaviour: `docs/subsystems/app.md` → "Render
 //! jobs".
 //!
-//! Per frame: reset the engine, render (the preview once; the path tracer pass after pass
+//! Each render waits for the GPU before the next, so a slice is 50 ms of GPU work and the
+//! window stays responsive. Per frame: reset the engine, render (the preview once; the path tracer pass after pass
 //! until its spp; a shader pack once, after 16 warm-up frames before the first frame and
 //! after any gap, such as frames a resume skips),
 //! then hand the image off: read back and queue for the PNG writer thread, or with Denoise
@@ -18,6 +19,7 @@ use aktis_pt::{PathTracer, PathTracerSettings, PtView};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{EngineOutput, FrameInput, GpuContext, RenderEngine, readback};
 use aktis_sp::engine::{ShaderPackEngine, WARM_UP_FRAMES};
+use eframe::egui_wgpu::wgpu;
 use glam::Vec3;
 
 use crate::job::{self, JobSpec, JobStatus};
@@ -161,6 +163,8 @@ pub struct JobRunner {
     writer: Option<Sender<WriteTask>>,
     written: Receiver<WriteResult>,
     done: u32,
+    /// Seconds from start to file of each written frame, in order written.
+    frame_seconds: Vec<f64>,
     /// Rendering time before the current stretch (pauses don't count).
     elapsed: Duration,
     active_since: Option<Instant>,
@@ -217,6 +221,7 @@ impl JobRunner {
             writer: Some(writer),
             written,
             done: 0,
+            frame_seconds: Vec::new(),
             elapsed: Duration::ZERO,
             active_since: Some(Instant::now()),
             saved_pt,
@@ -246,6 +251,12 @@ impl JobRunner {
     /// Rendering time so far (pauses excluded).
     pub fn elapsed(&self) -> Duration {
         self.elapsed + self.active_since.map_or(Duration::ZERO, |t| t.elapsed())
+    }
+
+    /// Seconds from start to file of each frame written so far.
+    #[cfg(test)]
+    pub fn frame_seconds(&self) -> &[f64] {
+        &self.frame_seconds
     }
 
     /// Time left ([`job::eta`]).
@@ -309,6 +320,12 @@ impl JobRunner {
                     if let Err(e) = engine.render(gpu, &input) {
                         return self.fail(format!("render failed: {e}"), engines);
                     }
+                    // Wait for the GPU: `render` only submits, so without this the slice
+                    // would queue a whole frame of passes ahead of the GPU and the read-back
+                    // would then block the UI for seconds (and risk a GPU timeout on Windows).
+                    if let Err(e) = gpu.device.poll(wgpu::PollType::wait_indefinitely()) {
+                        return self.fail(format!("waiting for the GPU failed: {e}"), engines);
+                    }
                     cur.renders_left = cur.renders_left.saturating_sub(1);
                     cur.finished = match engine.progress() {
                         Some(p) => p.is_done(),
@@ -331,10 +348,12 @@ impl JobRunner {
         }
         if self.current.is_none() && self.in_flight.is_empty() {
             if self.next >= self.todo.len() {
+                let t = &self.frame_seconds;
                 log::info!(
-                    "job done: {} frame(s) in {}",
+                    "job done: {} frame(s) in {} ({:.2} s per frame)",
                     self.done,
-                    job::format_duration(self.elapsed())
+                    job::format_duration(self.elapsed()),
+                    t.iter().sum::<f64>() / t.len().max(1) as f64
                 );
                 self.status = JobStatus::Done;
                 self.end(engines);
@@ -434,6 +453,7 @@ impl JobRunner {
                 .map(|i| self.in_flight.remove(i).1);
             self.done += 1;
             let seconds = started.map_or(0.0, |t| t.elapsed().as_secs_f64());
+            self.frame_seconds.push(seconds);
             log::info!("{}", job::frame_log_line(self.done, self.total(), seconds));
         }
         Ok(())
@@ -466,5 +486,7 @@ impl JobRunner {
     }
 }
 
+#[cfg(test)]
+mod bench;
 #[cfg(test)]
 mod tests;
