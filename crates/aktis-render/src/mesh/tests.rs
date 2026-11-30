@@ -197,6 +197,16 @@ fn single_cube_has_six_faces() {
 }
 
 #[test]
+fn heap_bytes_cover_vertices_and_origins() {
+    let pack = Pack::new("bytes");
+    let (m, _, _) = mesh(&pack, &[(IVec3::new(1, 2, 3), b("stone"))]);
+    let used = 6 * (4 * std::mem::size_of::<Vertex>() + std::mem::size_of::<QuadOrigin>());
+    assert!(m.sections[0].heap_bytes() >= used as u64);
+    assert!(m.heap_bytes() >= m.sections[0].heap_bytes());
+    assert_eq!(MeshData::default().heap_bytes(), 0);
+}
+
+#[test]
 fn touching_cubes_hide_shared_faces() {
     let pack = Pack::new("two");
     let (m, _, _) = mesh(

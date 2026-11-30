@@ -564,6 +564,17 @@ impl ShaderPackRenderer {
         self.resources.set_celestial(gpu, textures);
     }
 
+    /// Bytes of the world's vertex and index buffers on the GPU (not the atlas).
+    pub fn world_gpu_bytes(&self) -> u64 {
+        self.world
+            .passes
+            .iter()
+            .flatten()
+            .map(|(b, _)| b.size())
+            .chain(self.world.index.as_ref().map(wgpu::Buffer::size))
+            .sum()
+    }
+
     /// Uploads the world's pack vertices and its atlas.
     pub fn upload_world(&mut self, gpu: &GpuContext, mesh: &PackMesh, atlas: &Atlas) {
         use wgpu::util::DeviceExt;

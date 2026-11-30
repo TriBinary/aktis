@@ -16,8 +16,9 @@ holds). Tasks: [roadmap.md → M8](../roadmap.md#m8-big-worlds-in-progress).
 
 ## Status
 
-**Planned.** M8 design agreed with the maintainer on 2026-11-30 (all defaults). Nothing
-below is built yet; each part names the M8 task that builds it.
+**In progress.** M8 design agreed with the maintainer on 2026-11-30 (all defaults). Built:
+the `m8_big_world` benchmark and byte counts per structure (task 1, see "Measurements").
+The rest is `Planned`; each part names the M8 task that builds it.
 
 ## Design
 
@@ -160,22 +161,83 @@ terrain.
 
 ### Measurements
 
-Baseline before M8 (2026-11-30, `Test` save around spawn, Apple M5 Max 64 GB, release, the
-real app with BSL selected, `footprint` sampled each second; the first two rows from the
-opt-in tests under `/usr/bin/time -l`):
+Benchmark `m8_big_world` (task 1; `aktis-app/src/loader/bench.rs`, how to run it is in
+[testing.md](../dev/testing.md)) runs the app's load stage by stage and samples the
+process footprint (macOS `footprint`: `phys_footprint`, split into malloc and GPU, plus
+its peak) after each step. `Test` save, Apple M5 Max 64 GB, release, BSL, 2026-11-30.
+Two runs each agreed within 1 % on steady and peak footprint and within 8 % on stage
+times.
 
-| Radius | Chunks | Quads | Ready | BSL geometry | Preview GPU | Path tracer GPU | Footprint steady / peak |
-|---|---|---|---|---|---|---|---|
-| 8 | 289 | 1.4 M | 0.1 s | — | 85 MiB | 91 MiB | 0.36 GB (test) |
-| 16 | 1 089 | 4.4 M | 0.4 s | — | 272 MiB | 286 MiB | 2.2 GB (test) |
-| 32 | 4 217 | 16.2 M | 2.2 s | 1.9 s | 996 MiB | 1 066 MiB | 10 GB / 17 GB |
-| 64 | 6 820 | 26.3 M | 3.6 s | 4.3 s | 1 613 MiB | 1 723 MiB | 14 GB / 20 GB |
+**The `Test` save holds 6 820 fully generated chunks.** Radius 64 around spawn already
+reads all of them: centring on the middle of its regions (`AKTIS_TEST_CENTER=-512,512`)
+loads the same 6 820. Radius 128 can't load more here.
 
-Radius 64 stages: chunks 0.73 s, assets 0.03 s, meshing 2.17 s, quad grid 0.72 s. Spawn is
-near the save's edge, so radius 64 finds 6 820 of 16 641 chunks (5 546 missing, 4 275 not
-fully generated). About 2 MB per chunk steady and 3 MB at peak: radius 128 on a fully
-generated map (66 k chunks) would need ~140 GB. 35 % of quads lie below y 0 and 85 % below
-y 64. Task 1 replaces this table with the benchmark's breakdown.
+Cost per loaded chunk (the same at radius 8, 32 and 64):
+
+| Structure | KiB per chunk | Bytes per quad | Kept after a load (today) |
+|---|---|---|---|
+| Block grid + light | 78 | 21 | Yes (CPU) |
+| Mesh | 376 | 100 (70 used; the rest is `Vec` growth slack) | Yes (CPU, for shader-pack builds) |
+| Quad grid | 257 | 68 | No (freed after the path-tracer upload) |
+| Preview | 242 | 64 | Yes (GPU) |
+| Path tracer | 259 | 69 | Yes (GPU) |
+| Shader pack (vertices, 52 bytes each) | 785 | 209 | Yes (GPU) |
+
+Radius 64 (6 820 chunks, 26.3 M quads), run 2:
+
+| Step | Time | Made | Footprint | Malloc | GPU | Peak |
+|---|---|---|---|---|---|---|
+| Start (GPU device open) | | | 0.1 GiB | 0.0 | 0.1 | 0.1 |
+| Chunks → block grid | 0.69 s | 0.5 GiB | 0.5 | 0.5 | 0.0 | 0.6 |
+| Assets | 0.03 s | 8 MiB | 0.6 | 0.6 | 0.0 | 0.6 |
+| Mesh | 2.12 s | 2.4 GiB | 2.8 | 2.8 | 0.0 | 2.8 |
+| Quad grid | 0.67 s | 1.7 GiB | 5.6 | 5.6 | 0.0 | 5.6 |
+| Preview upload | 0.20 s | 1.6 GiB | 7.7 | 5.9 | 1.7 | 9.2 |
+| Path-tracer upload | 0.20 s | 1.7 GiB | 9.4 | 5.9 | 3.4 | 11.0 |
+| Shader-pack geometry | 3.88 s | 5.1 GiB | 13.3 | 3.9 | 9.4 | **21.6** |
+| **Steady** (as the app) | | | **12.4** | 3.9 | 8.5 | 21.6 |
+| Free shader pack, preview, path tracer | | | 4.0 | 3.9 | 0.2 | |
+| Free mesh, assets, grid | | | 0.2 | 0.1 | 0.0 | |
+
+(The table is in GiB. Radius 32: steady 9.5–9.6 GiB, peak 15.4 GiB. Without a shader pack
+at radius 64: steady 9.3 GiB, peak 11.0 GiB.)
+
+**Where the memory goes**
+
+- **Steady 12.4 GiB** = CPU 3.9 GiB (grid 0.5 + mesh 2.4 + ~1 of malloc-held free space)
+  + GPU 8.5 GiB (shader pack 5.1 + path tracer 1.7 + preview 1.6 + device and textures).
+  The shader pack's 52-byte vertices are the largest item, 3.2× the preview's.
+- **Peak − steady (~9 GiB) is the shader-pack build:**
+  - the CPU `PackMesh` (5.1 GiB);
+  - `upload_world` collecting each pass into one more `Vec` (up to the solid pass, ~3.5 GiB);
+  - the new GPU buffers (5.1 GiB) and the driver's transient upload copies, all alive at
+    once.
+
+  The same pattern, smaller, happens earlier: GPU use briefly reaches about twice the
+  uploaded size during the preview and path-tracer uploads, and the quad-grid build adds
+  ~1.2 GiB of temporaries on top of its 1.7 GiB.
+- **The allocator keeps freed memory only briefly.** After freeing the quad grid, malloc's
+  footprint stays put until the next large allocation reuses it. After freeing everything,
+  the footprint returns to 0.2 GiB at radius 64 (0.6–0.7 GiB at radius 32). So retention
+  doesn't explain the gap.
+- GPU memory comes back a moment after it's freed (Metal releases buffers asynchronously),
+  so a "free" row can show memory that the previous step released.
+
+**Consequences for the next tasks:** with one engine's data kept (task 2a), steady memory at
+radius 64 would be ~3.9 GiB with the path tracer (grid + preview + path tracer) and ~5.7 GiB
+with a shader pack (grid + its vertices). The shader-pack build peak stays unless its
+`PackMesh` and per-pass copy are streamed into the GPU buffers batch by batch. The
+per-chunk costs above are the estimate's input for task 3.
+
+Baseline before the benchmark (the real app, `footprint` sampled each second, same day):
+
+| Radius | Chunks | Quads | Ready | BSL geometry | Footprint steady / peak |
+|---|---|---|---|---|---|
+| 32 | 4 217 | 16.2 M | 2.2 s | 1.9 s | 10 GB / 17 GB |
+| 64 | 6 820 | 26.3 M | 3.6 s | 4.3 s | 14 GB / 20 GB |
+
+35 % of quads lie below y 0 and 85 % below y 64. At ~1.8 MB per chunk steady (all
+engines), radius 128 on a fully generated map (66 k chunks) would need ~120 GB.
 
 ## Open questions
 
@@ -186,5 +248,8 @@ y 64. Task 1 replaces this table with the benchmark's breakdown.
   needed.)
 - Far columns have no overhangs, caves, entities or biome tints. (Default: accept.)
 - Ring widths and the "highest column" rule are a first guess. (Default: tune in task 6.)
+- The shader pack's 52-byte vertex is the largest per-chunk cost (785 KiB). A slimmer
+  vertex (half floats and normalised integers) and a streamed upload would cut both
+  steady and peak memory. (Default: not planned in M8; raised after task 1.)
 - Old project files without `far_radius` load with far terrain off, so M7 renders and queued
   jobs look as before; new projects write 64. (Default: off when missing.)

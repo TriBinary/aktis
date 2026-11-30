@@ -12,7 +12,8 @@ Implemented: `World::open` (reads `level.dat`), dimension folders, region readin
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
 entities (`World::load_entities`). Biomes, block entities
-and other entities (mobs, armor stands) are `Planned`. M8 (planned): parallel region
+and other entities (mobs, armor stands) are `Planned`. `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1). M8
+(planned): parallel region
 reading and a far-terrain reader of chunk heightmaps (`lod`), see
 [far-terrain.md](far-terrain.md) and ADR 0019.
 

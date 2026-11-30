@@ -7,6 +7,12 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Opt-in benchmark `m8_big_world`: time and memory of each load stage (chunks, assets,
+  mesh, quad grid, preview, path-tracer and shader-pack uploads) and of freeing them, with
+  the macOS process footprint split into malloc and GPU; byte counts
+  `BlockGrid::heap_bytes`, `WorldMesh::heap_bytes`, `PackMesh::heap_bytes` and
+  `ShaderPackRenderer::world_gpu_bytes`. Results in `docs/subsystems/far-terrain.md` →
+  "Measurements".
 - Big worlds (M8) design: `docs/subsystems/far-terrain.md` (detail area plus a far-terrain
   heightfield in LOD rings for every engine, a memory budget, one geometry copy per engine
   in use, re-centring), ADRs 0019 and 0020, the planned `far_radius` and

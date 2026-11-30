@@ -948,11 +948,24 @@ optional project-file fields.
       index, ADR index and CHANGELOG updated; every relative link and anchor checked.
       Choice made while writing (flagged): project files without `far_radius` load with
       far terrain off, so M7 projects and queued jobs render as before.
-- [ ] 1. **Measure** (world, render, pt, sp, app): opt-in `m8_big_world` benchmark: time per
+- [x] 1. **Measure** (world, render, pt, sp, app): opt-in `m8_big_world` benchmark: time per
       load stage, bytes per structure (block grid, CPU mesh, quad grid, each engine's GPU
       data), `AKTIS_TEST_CENTER` to cover the whole save; baseline table in
       `far-terrain.md`. *Verify:* two runs agree within ±10 %; the gap between peak and
       steady footprint is explained.
+      *Done:* `loader::bench::m8_big_world` (opt-in) with byte counts
+      `BlockGrid::heap_bytes`, `WorldMesh::heap_bytes`, `PackMesh::heap_bytes` and
+      `ShaderPackRenderer::world_gpu_bytes`; macOS footprint per step (malloc, GPU, peak)
+      from the system `footprint` tool. Results in `far-terrain.md` → "Measurements": two
+      runs at radius 32 and 64 agree within 1 % (steady, peak) and 8 % (times). Radius 64
+      with BSL: steady 12.4 GiB (GPU 8.5, the shader pack's 52-byte vertices 5.1 of it),
+      peak 21.6 GiB. The peak comes from the shader-pack build (CPU `PackMesh` + a per-pass
+      copy + new GPU buffers at once), not from allocator retention (freeing everything
+      returns to 0.2 GiB). Per chunk: grid 78 KiB, mesh 376, quad grid 257 (freed), preview
+      242, path tracer 259, shader pack 785. Found: the `Test` save has only 6 820 full
+      chunks, all within radius 64 of spawn; the CPU mesh carries ~30 % `Vec` slack; wgpu
+      frees dropped buffers only after a later submission completes. Tests: 2 unit tests
+      for the byte counts.
 - [ ] 2a. **One copy per engine** (app, render): upload path-tracer and shader-pack
       geometry only for the engine in use; keep the `BlockGrid`, not the CPU mesh, and
       re-mesh when a shader pack builds. *Verify:* footprint at radius 64 before/after;

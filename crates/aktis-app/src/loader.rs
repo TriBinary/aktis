@@ -336,6 +336,9 @@ fn read_blocks(req: &LoadRequest, stage: &mut impl FnMut(LoadStage)) -> anyhow::
 }
 
 #[cfg(test)]
+mod bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use aktis_world::BlockState;

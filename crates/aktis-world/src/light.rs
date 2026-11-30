@@ -105,6 +105,27 @@ pub struct LightData {
 }
 
 impl LightData {
+    /// Approximate heap bytes: table slots, tree entries and dense arrays (tree node overhead
+    /// isn't counted).
+    pub fn heap_bytes(&self) -> u64 {
+        let slot = std::mem::size_of::<((i32, i32), ChunkLight)>() as u64 + 1;
+        let entry = std::mem::size_of::<(i32, SectionLight)>() as u64;
+        let dense = |n: &Option<Nibbles>| u64::from(matches!(n, Some(Nibbles::Dense(_)))) * 2048;
+        self.chunks.capacity() as u64 * slot
+            + self
+                .chunks
+                .values()
+                .map(|c| {
+                    c.sections.len() as u64 * entry
+                        + c.non_air.len() as u64 * 4
+                        + c.sections
+                            .values()
+                            .map(|s| dense(&s.block) + dense(&s.sky))
+                            .sum::<u64>()
+                })
+                .sum::<u64>()
+    }
+
     /// Records a chunk saved with light.
     pub fn insert_chunk(&mut self, cx: i32, cz: i32, chunk: ChunkLight) {
         self.chunks.insert((cx, cz), chunk);

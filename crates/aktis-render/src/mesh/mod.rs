@@ -168,6 +168,12 @@ impl MeshData {
         self.vertices.len() / 4
     }
 
+    /// Heap bytes of the vertex and quad-origin lists (their capacity).
+    pub fn heap_bytes(&self) -> u64 {
+        (self.vertices.capacity() * std::mem::size_of::<Vertex>()
+            + self.origins.capacity() * std::mem::size_of::<QuadOrigin>()) as u64
+    }
+
     fn push_quad(&mut self, corners: [Vertex; 4], origin: QuadOrigin) {
         self.vertices.extend_from_slice(&corners);
         self.origins.push(origin);
@@ -198,6 +204,11 @@ impl SectionMesh {
     pub fn is_empty(&self) -> bool {
         self.opaque.is_empty() && self.cutout.is_empty() && self.translucent.is_empty()
     }
+
+    /// Heap bytes of the three passes.
+    pub fn heap_bytes(&self) -> u64 {
+        self.opaque.heap_bytes() + self.cutout.heap_bytes() + self.translucent.heap_bytes()
+    }
 }
 
 /// Counters from one meshing run.
@@ -221,6 +232,18 @@ pub struct WorldMesh {
     pub sections: Vec<SectionMesh>,
     /// Counters.
     pub stats: MeshStats,
+}
+
+impl WorldMesh {
+    /// Heap bytes of every section's vertices and quad origins, plus the section list.
+    pub fn heap_bytes(&self) -> u64 {
+        (self.sections.capacity() * std::mem::size_of::<SectionMesh>()) as u64
+            + self
+                .sections
+                .iter()
+                .map(SectionMesh::heap_bytes)
+                .sum::<u64>()
+    }
 }
 
 /// Meshes every stored section of `grid` in parallel.

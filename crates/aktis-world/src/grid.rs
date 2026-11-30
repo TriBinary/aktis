@@ -232,6 +232,20 @@ impl BlockGrid {
     pub fn section_count(&self) -> usize {
         self.sections.len()
     }
+
+    /// Approximate heap bytes of the blocks and saved light: table slots and boxed arrays.
+    /// The block-state table and allocator overhead aren't counted (benchmarks, budgets).
+    pub fn heap_bytes(&self) -> u64 {
+        let slot = std::mem::size_of::<(IVec3, Section)>() as u64 + 1;
+        let dense = self
+            .sections
+            .values()
+            .filter(|s| matches!(s, Section::Dense(_)))
+            .count() as u64;
+        self.sections.capacity() as u64 * slot
+            + dense * std::mem::size_of::<[BlockId; 4096]>() as u64
+            + self.light.heap_bytes()
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +303,19 @@ mod tests {
         assert_eq!(grid.get(IVec3::new(-1, 2, 3)), stone);
         assert_eq!(grid.get(IVec3::new(-2, 2, 3)), AIR);
         assert_eq!(grid.section_count(), 1);
+    }
+
+    #[test]
+    fn heap_bytes_count_dense_sections() {
+        let sel = Selection::new(IVec3::splat(0), IVec3::splat(31));
+        let mut grid = BlockGrid::new(sel);
+        let empty = grid.heap_bytes();
+        grid.insert_section(IVec3::ZERO, Section::Uniform(1));
+        let uniform = grid.heap_bytes();
+        assert!(uniform < empty + 1024, "{empty} → {uniform}");
+        assert!(grid.set(IVec3::new(16, 0, 0), 2));
+        let dense = grid.heap_bytes();
+        assert!(dense >= uniform + 8192, "{uniform} → {dense}");
     }
 
     #[test]

@@ -104,6 +104,16 @@ pub struct PackMesh {
 }
 
 impl PackMesh {
+    /// Heap bytes of every section's vertex lists (their capacity).
+    pub fn heap_bytes(&self) -> u64 {
+        let v = std::mem::size_of::<PackVertex>();
+        self.sections
+            .iter()
+            .map(|s| (s.solid.capacity() + s.cutout.capacity() + s.translucent.capacity()) * v)
+            .sum::<usize>() as u64
+            + (self.sections.capacity() * std::mem::size_of::<PackSection>()) as u64
+    }
+
     /// Total vertices.
     pub fn vertex_count(&self) -> usize {
         self.sections
