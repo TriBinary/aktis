@@ -3,7 +3,8 @@
 //! jobs".
 //!
 //! Per frame: reset the engine, render (the preview once; the path tracer pass after pass
-//! until its spp; a shader pack once, after 16 warm-up frames before the job's first frame),
+//! until its spp; a shader pack once, after 16 warm-up frames before the first frame and
+//! after any gap, such as frames a resume skips),
 //! then hand the image off: read back and queue for the PNG writer thread, or with Denoise
 //! read back the path tracer's radiance for the denoiser worker (its result is tonemapped
 //! and written on the writer thread). The next frame renders while earlier ones are written
@@ -108,7 +109,7 @@ fn spawn_writer() -> (Sender<WriteTask>, Receiver<WriteResult>) {
                         (frame, path, image.size, rgba)
                     }
                 };
-                let result = aktis_render::export::write_png(&path, size.0, size.1, &rgba)
+                let result = write_frame(&path, size, &rgba)
                     .map(|()| frame)
                     .map_err(|e| (frame, format!("can't write {}: {e}", path.display())));
                 if results_tx.send(result).is_err() {
@@ -118,6 +119,16 @@ fn spawn_writer() -> (Sender<WriteTask>, Receiver<WriteResult>) {
         })
         .expect("spawning the frame writer thread");
     (tx, results)
+}
+
+/// Writes the PNG under a temporary name, then renames it, so a frame cut off by a crash
+/// never looks finished to a resume.
+fn write_frame(path: &std::path::Path, size: (u32, u32), rgba: &[u8]) -> Result<(), String> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = std::path::PathBuf::from(part);
+    aktis_render::export::write_png(&part, size.0, size.1, rgba).map_err(|e| e.to_string())?;
+    std::fs::rename(&part, path).map_err(|e| e.to_string())
 }
 
 /// The frame being rendered.
@@ -135,8 +146,12 @@ struct Current {
 pub struct JobRunner {
     spec: JobSpec,
     status: JobStatus,
-    /// Next frame to start.
-    next: u32,
+    /// The frames this run renders ([`JobSpec::frames_to_render`]).
+    todo: Vec<u32>,
+    /// Index into `todo` of the next frame to start.
+    next: usize,
+    /// The last frame started (a shader pack warms up again after a gap).
+    last_started: Option<u32>,
     current: Option<Current>,
     /// Frames handed off and not written yet, with their start time.
     in_flight: Vec<(u32, Instant)>,
@@ -178,8 +193,10 @@ impl JobRunner {
         }
         engines.preview.set_overlay(None);
         let (writer, written) = spawn_writer();
+        let todo = spec.frames_to_render();
         log::info!(
-            "job: {} frame(s) {:?} at {}×{} with {:?} → {}",
+            "job: {} of {} frame(s) {:?} at {}×{} with {:?} → {}",
+            todo.len(),
             spec.frame_count(),
             spec.frames,
             spec.size.0,
@@ -188,7 +205,9 @@ impl JobRunner {
             spec.path(spec.frames.start).display()
         );
         Self {
-            next: spec.frames.start,
+            todo,
+            next: 0,
+            last_started: None,
             spec,
             status: JobStatus::Rendering,
             current: None,
@@ -219,9 +238,9 @@ impl JobRunner {
         self.done
     }
 
-    /// Frames in the job.
+    /// Frames this run renders (frames a resume skips don't count).
     pub fn total(&self) -> u32 {
-        self.spec.frame_count()
+        self.todo.len() as u32
     }
 
     /// Rendering time so far (pauses excluded).
@@ -298,7 +317,7 @@ impl JobRunner {
                     self.current = Some(cur);
                 }
                 None => {
-                    let ending = self.next >= self.spec.frames.end;
+                    let ending = self.next >= self.todo.len();
                     let holding = !matches!(self.status, JobStatus::Rendering);
                     if ending || holding || self.in_flight.len() >= MAX_IN_FLIGHT {
                         break;
@@ -311,7 +330,7 @@ impl JobRunner {
             }
         }
         if self.current.is_none() && self.in_flight.is_empty() {
-            if self.next >= self.spec.frames.end {
+            if self.next >= self.todo.len() {
                 log::info!(
                     "job done: {} frame(s) in {}",
                     self.done,
@@ -327,15 +346,16 @@ impl JobRunner {
     }
 
     fn start_frame(&mut self, engines: &mut JobEngines<'_>) {
-        let frame = self.next;
+        let frame = self.todo[self.next];
         self.next += 1;
         engines.get(self.spec.engine).reset();
-        let renders =
-            if self.spec.engine == EngineChoice::ShaderPack && frame == self.spec.frames.start {
-                WARM_UP_FRAMES
-            } else {
-                1
-            };
+        let follows = self.last_started.is_some_and(|f| f + 1 == frame);
+        self.last_started = Some(frame);
+        let renders = if self.spec.engine == EngineChoice::ShaderPack && !follows {
+            WARM_UP_FRAMES
+        } else {
+            1
+        };
         self.current = Some(Current {
             frame,
             started: Instant::now(),

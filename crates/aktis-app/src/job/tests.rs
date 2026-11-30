@@ -15,6 +15,7 @@ fn spec(frames: Range<u32>, target: JobTarget) -> JobSpec {
         frames,
         size: (64, 36),
         target,
+        skip_existing: false,
     }
 }
 
@@ -76,6 +77,13 @@ fn existing_files_are_found() {
     std::fs::write(dir.join("f_0002.png"), b"x").unwrap();
     std::fs::write(dir.join("other_0001.png"), b"x").unwrap();
     assert_eq!(s.existing_files(), [dir.join("f_0002.png")]);
+    // Resuming skips the frame on disk; replacing renders it again.
+    assert_eq!(s.frames_to_render(), [0, 1, 2]);
+    let resume = JobSpec {
+        skip_existing: true,
+        ..s.clone()
+    };
+    assert_eq!(resume.frames_to_render(), [0, 2]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

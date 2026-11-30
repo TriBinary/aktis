@@ -9,6 +9,7 @@ use std::time::Duration;
 use aktis_render::FrameClock;
 use aktis_scene::Scene;
 use aktis_scene::timeline::Timeline;
+use serde::{Deserialize, Serialize};
 
 use crate::project_file::EngineChoice;
 
@@ -16,7 +17,7 @@ use crate::project_file::EngineChoice;
 pub const MIN_DIGITS: usize = 4;
 
 /// Animation or still.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobKind {
     /// Every frame from in to out, as a PNG sequence.
     Animation,
@@ -25,7 +26,7 @@ pub enum JobKind {
 }
 
 /// Where the frames go.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum JobTarget {
     /// `<dir>/<name>_0001.png`… (animations).
     Sequence {
@@ -70,6 +71,9 @@ pub struct JobSpec {
     pub size: (u32, u32),
     /// Where the frames go.
     pub target: JobTarget,
+    /// Leave out frames whose file already exists (resuming); else render every frame and
+    /// replace the files.
+    pub skip_existing: bool,
 }
 
 impl JobSpec {
@@ -98,6 +102,15 @@ impl JobSpec {
                 frame_path(dir, name, frame, last)
             }
         }
+    }
+
+    /// The frames this run renders: all of them, or those without a file when
+    /// [`Self::skip_existing`].
+    pub fn frames_to_render(&self) -> Vec<u32> {
+        self.frames
+            .clone()
+            .filter(|&f| !self.skip_existing || !self.path(f).is_file())
+            .collect()
     }
 
     /// The job's files that already exist.

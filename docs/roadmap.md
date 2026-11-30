@@ -869,11 +869,19 @@ notifications or keep-awake.
       Tests: 5 `job`, 3 GPU `job_runner`, opt-in 10-frame job on the 26.3 world (preview
       0.03 s, path tracer 4 spp 0.05 s at 320×180, M5 Max release). Not checked by hand
       yet: the buttons, dialogs, job row and viewport in the app (maintainer).
-- [ ] 9b. **Render queue** (app): job snapshots, Add to queue (animation, still), the
+- [x] 9b. **Render queue** (app): job snapshots, Add to queue (animation, still), the
       Render queue tab (reorder, remove, duplicate, open as project), world loads between
       jobs, queue saved in `app.ron`, resume skips frames on disk, quit confirmation.
       *Verify:* unit tests: snapshot isolation, resume skips existing frames, saved queue
       round trip; by hand.
+      *Done:* `queue.rs` (`RenderQueue`, `QueuedJob` with the project as TOML, `spec_from`,
+      `needs_load`), the queue driver in `app.rs` (world loads, `ShaderPacks::ready_for`,
+      restoring the editor's world and pack), the job grid with its actions, Replace /
+      Keep, Open as project (untitled), the quit dialog; the runner renders a frame list
+      (resume), re-warms shader packs after gaps and writes `.part` files. Answers
+      (maintainer, all defaults). Tests: 6 `queue`, 1 more `job`, 1 more GPU `job_runner`.
+      Not checked by hand yet: the tab, a queue across two worlds and a shader-pack job,
+      quitting mid-job and resuming (maintainer).
 - [ ] 10. **Video encoding** (app): ffmpeg discovery and Settings, presets, encode step,
       Keep frames, Encode again, errors in the job. *Verify:* unit tests for argument lists
       and discovery; opt-in test encodes a short sequence when ffmpeg is installed (skips

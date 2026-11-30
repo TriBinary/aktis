@@ -16,8 +16,8 @@ evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
 undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
-helper (task 7); the output resolution and Render size (task 8); single render jobs to PNG
-(task 9a). Everything else is `Planned`.
+helper (task 7); the output resolution and Render size (task 8); render jobs to PNG and the
+render queue (tasks 9a, 9b). Everything else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -175,7 +175,8 @@ timeline intact. Built (task 3).
 
 A collapsible bottom panel with two tabs, **Timeline** and **Render queue** (built in task
 5a; the Render queue tab holds the render job since task 9a). What it looks like and does
-today is in [app.md → Timeline panel](app.md#timeline-panel).
+today is in [app.md → Timeline panel](app.md#timeline-panel) and
+[app.md → Render queue](app.md#render-queue).
 
 **Base and shown scene (built, task 5a):** the app keeps the base scene (saved in projects)
 and the timeline; the image and the panels show `scene_at(base, playhead)` with the fly
@@ -354,8 +355,14 @@ queue tab (Render animation… / Render still…), PNG only, using the world on 
 snapshot, per-frame rendering (path tracer to its spp, shader-pack warm-up before the first
 frame only), a PNG writer thread and per-frame denoising overlapping the next frame,
 Pause/Resume/Cancel, progress, time left and the per-frame log line; the viewport shows the
-job's frame and can't be flown. Details: [app.md → Render jobs](app.md#render-jobs). The
-queue, world loads between jobs, resume from disk and the quit confirmation are task 9b.
+job's frame and can't be flown. Then task 9b (maintainer, all defaults): the queue itself —
+Add animation… / Add still… snapshot the project as `*.aktis.toml` text; Start runs jobs top
+to bottom, loading each job's world and building its shader pack, and gives the editor its
+world and pack back afterwards; a failed job doesn't stop the queue, Cancel does; Replace /
+Keep when frames exist; runs skip frames on disk (PNGs written to `.part` then renamed);
+reorder, duplicate, run again, remove, open as project, clear finished; saved in `app.ron`
+with running jobs coming back Interrupted; quitting while it runs asks first. Details:
+[app.md → Render queue](app.md#render-queue).
 
 - **Headless** (`aktis render <project>`): not in M7 (`Planned`). The job format and project
   file are designed so it needs no format change.

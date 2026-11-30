@@ -7,10 +7,13 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
-- Render jobs: "Render animation…" and "Render still…" in the Render queue tab render
-  frames in to out (or the playhead's frame) at the output resolution with the selected
-  engine to numbered PNG files, with Pause/Resume, Cancel, progress, time left and a log
-  line per frame. The viewport shows the frame being rendered meanwhile.
+- Render queue: "Add animation…" and "Add still…" in the Render queue tab queue a snapshot
+  of the project; Start renders the jobs one after another at the output resolution to
+  numbered PNG files, loading each job's world and shader pack as needed, with
+  Pause/Resume, Cancel, progress, time left and a log line per frame. Jobs can be
+  reordered, duplicated, run again, removed or opened as a project. The queue is saved
+  with the app; an interrupted job resumes, skipping frames already on disk, and quitting
+  while it runs asks first. The viewport shows the frame being rendered meanwhile.
 - Output resolution: an Output section with presets (720p to 4K) or a custom size. With
   Render size "Output" (the default) the viewport renders at that resolution, fitted
   inside a frame guide, and Save PNG saves that size; "Viewport" keeps the old behaviour.

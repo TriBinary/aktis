@@ -108,6 +108,7 @@ fn spec(
             dir: dir.to_path_buf(),
             name: "test".into(),
         },
+        skip_existing: false,
     }
 }
 
@@ -161,6 +162,38 @@ fn renders_every_frame_to_numbered_pngs() {
     }
     // The path tracer's settings are back as they were.
     assert_eq!(engines.pt.settings, PathTracerSettings::default());
+}
+
+#[test]
+fn a_resume_renders_only_missing_frames() {
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("resume");
+    let mut engines = Engines::new(&gpu);
+    let timeline = moving_timeline(glam::Vec3::new(0.0, 80.0, 0.0), 4);
+    std::fs::write(t.0.join("test_0002.png"), b"kept").unwrap();
+    let s = JobSpec {
+        skip_existing: true,
+        ..spec(
+            EngineChoice::Preview,
+            Scene::default(),
+            timeline,
+            (24, 16),
+            &t.0,
+        )
+    };
+    let mut job = JobRunner::start(s, &mut engines.borrow());
+    assert_eq!(job.total(), 3);
+    run(&mut job, &gpu, &mut engines, 500);
+    assert_eq!(*job.status(), JobStatus::Done);
+    assert_eq!(job.done(), 3);
+    assert_eq!(std::fs::read(t.0.join("test_0002.png")).unwrap(), b"kept");
+    assert_eq!(png_size(&t.0.join("test_0004.png")), (24, 16));
+    // No temporary files left behind.
+    let names: Vec<String> = std::fs::read_dir(&t.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| n.ends_with(".png")), "{names:?}");
 }
 
 #[test]

@@ -19,7 +19,7 @@ use crate::cli::{Args, LARGE_RADIUS};
 use crate::denoising::{self, DenoiseSettings, Denoising};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::history::History;
-use crate::job::{JobKind, JobSpec, JobStatus, JobTarget, PtJobSettings};
+use crate::job::{JobKind, JobStatus, JobTarget};
 use crate::job_runner::{JobEngines, JobRunner};
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
 use crate::orbit::Orbit;
@@ -30,6 +30,7 @@ use crate::project_file::{
     self, EngineChoice, EngineSection, PacksSection, ProjectFile, WorldSection,
 };
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
+use crate::queue::{self, QueueStatus, RenderQueue};
 use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
 use crate::timeline_panel::{self, PanelState};
 use crate::viewport::{Engines, FrameKey, Source, Viewport, frame_guide, pixel_size};
@@ -62,6 +63,18 @@ const SHORTCUT_REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 enum ReplaceProject {
     New,
     Open,
+    /// Open a queued job's snapshot as an untitled project.
+    Job(u64),
+}
+
+/// An animation job waiting for "frames already there: Replace / Keep / Cancel".
+struct PendingAdd {
+    project: ProjectFile,
+    name: String,
+    kind: JobKind,
+    frame: u32,
+    target: JobTarget,
+    existing: usize,
 }
 
 /// State kept between runs (eframe storage).
@@ -89,6 +102,8 @@ struct Saved {
     timeline_panel: PanelState,
     /// What size the viewport renders at.
     render_size: RenderSize,
+    /// The render queue.
+    queue: RenderQueue,
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -276,10 +291,26 @@ pub struct AktisApp {
     last_tick: Option<std::time::Instant>,
     /// The Orbit dialog's values while it is open.
     orbit_dialog: Option<Orbit>,
-    /// The render job (running, paused or finished; the next job replaces it).
+    /// The render queue (saved with the app).
+    queue: RenderQueue,
+    /// Start was pressed and the queue hasn't stopped.
+    queue_running: bool,
+    /// The queue's current job (preparing or rendering).
+    queue_job: Option<u64>,
+    /// The runner of the current job once it renders.
     job: Option<JobRunner>,
-    /// A job waiting for "Replace N existing frames?".
-    job_confirm: Option<JobSpec>,
+    /// The world load the queue started for its job.
+    queue_loading: Option<LoadRequest>,
+    /// The current job's shader pack (built instead of the editor's while the queue runs).
+    queue_pack: Option<PathBuf>,
+    /// The editor's world when Start was pressed (loaded back when the queue stops).
+    editor_world: Option<LoadRequest>,
+    /// An animation job waiting for Replace / Keep / Cancel.
+    queue_add: Option<PendingAdd>,
+    /// "Stop rendering and quit?" is open.
+    quit_confirm: bool,
+    /// Quit was confirmed: let the window close.
+    allow_close: bool,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -355,8 +386,16 @@ impl AktisApp {
             playback: Playback::default(),
             last_tick: None,
             orbit_dialog: None,
+            queue: saved.queue.restored(),
+            queue_running: false,
+            queue_job: None,
             job: None,
-            job_confirm: None,
+            queue_loading: None,
+            queue_pack: None,
+            editor_world: None,
+            queue_add: None,
+            quit_confirm: false,
+            allow_close: false,
         };
         app.playhead = animate::snap(
             &app.timeline,
@@ -581,6 +620,9 @@ impl AktisApp {
 
     /// The shader pack to render with: `--shaderpack`, else the instance's choice.
     fn chosen_shader_pack(&self) -> Option<PathBuf> {
+        if let Some(pack) = &self.queue_pack {
+            return Some(pack.clone());
+        }
         match &self.shader_pack_override {
             Some((p, _)) => Some(p.clone()),
             None => self
@@ -601,7 +643,8 @@ impl AktisApp {
             self.viewport.invalidate();
         }
         // Wait for a running load: its world would make the build start over.
-        if self.engine == EngineChoice::ShaderPack && self.load.is_none() {
+        let wanted = self.engine == EngineChoice::ShaderPack || self.queue_pack.is_some();
+        if wanted && self.load.is_none() {
             let pack = self.chosen_shader_pack();
             let ctx = self.egui_ctx.clone();
             let world = self
@@ -702,47 +745,213 @@ impl AktisApp {
         self.orbit_dialog = Some(Orbit::around(centre, &camera, self.playhead));
     }
 
-    /// Whether a render job holds the engines (rendering, pausing or paused).
+    /// Whether the render queue runs (the engines, world and shader pack belong to it;
+    /// Render, Output, the Project panel, playback and New/Open are locked).
     fn job_active(&self) -> bool {
+        self.queue_running || self.engines_busy()
+    }
+
+    /// Whether a job's runner holds the engines (the viewport shows its frame).
+    fn engines_busy(&self) -> bool {
         self.job.as_ref().is_some_and(|j| j.status().is_active())
     }
 
-    /// Runs the job's slice of work for this frame.
-    fn step_job(&mut self, ctx: &egui::Context) {
-        let Some(job) = &mut self.job else { return };
-        if !job.status().is_active() {
+    /// Runs the queue for this frame: the job's slice of work, its status in the list, and
+    /// between jobs the next one's world load and shader-pack build.
+    fn step_queue(&mut self, ctx: &egui::Context) {
+        if let Some(job) = &mut self.job {
+            let mut engines = JobEngines {
+                preview: &mut self.preview,
+                pt: &mut self.path_tracer,
+                sp: &mut self.shader_packs.engine,
+            };
+            job.step(&self.gpu, &mut engines);
+            let status = job.status().clone();
+            let done = job.done();
+            if let Some(entry) = self.queue_job.and_then(|id| self.queue.get_mut(id)) {
+                entry.frames_done = done;
+                entry.status = match &status {
+                    JobStatus::Rendering | JobStatus::Pausing => QueueStatus::Rendering,
+                    JobStatus::Paused => QueueStatus::Paused,
+                    JobStatus::Done => QueueStatus::Done,
+                    JobStatus::Failed(e) => QueueStatus::Failed(e.clone()),
+                    JobStatus::Cancelled => QueueStatus::Cancelled,
+                };
+            }
+            match status {
+                JobStatus::Rendering | JobStatus::Pausing => {
+                    ctx.request_repaint();
+                    return;
+                }
+                JobStatus::Paused => return,
+                ended => {
+                    // The viewport's scheduler takes the engines back.
+                    self.job = None;
+                    self.queue_job = None;
+                    self.viewport.invalidate();
+                    if ended == JobStatus::Cancelled {
+                        self.finish_queue();
+                        return;
+                    }
+                }
+            }
+        }
+        if !self.queue_running {
             return;
         }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let id = match self.queue_job.or_else(|| self.queue.next_waiting()) {
+            Some(id) => id,
+            None => return self.finish_queue(),
+        };
+        self.queue_job = Some(id);
+        let Some(entry) = self.queue.get(id).cloned() else {
+            self.queue_job = None;
+            return;
+        };
+        let project = match entry.project() {
+            Ok(p) => p,
+            Err(e) => return self.fail_queued(id, e),
+        };
+        let request = match project.request() {
+            Ok(r) => r,
+            Err(missing) => return self.fail_queued(id, missing.join(" ")),
+        };
+        if let Some(e) = self.queue.get_mut(id) {
+            e.status = QueueStatus::Preparing;
+        }
+        // The job's world: wait for a running load, else load it if it isn't on screen.
+        if self.load.is_some() {
+            return;
+        }
+        let shown = self.world.as_ref().map(|w| &w.request);
+        if queue::needs_load(&request, shown) {
+            if self.queue_loading.as_ref() == Some(&request) {
+                // Loaded and still not on screen: the load failed.
+                let why = self
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "loading the world failed".to_owned());
+                self.queue_loading = None;
+                return self.fail_queued(id, why);
+            }
+            self.start_queue_load(request.clone());
+            self.queue_loading = Some(request);
+            return;
+        }
+        self.queue_loading = None;
+        // The job's shader pack: built for this world before rendering.
+        if project.engine.kind == EngineChoice::ShaderPack {
+            let Some(pack) = project.engine.shader_pack.clone() else {
+                return self.fail_queued(id, "The job names no shader pack.".to_owned());
+            };
+            self.queue_pack = Some(pack.clone());
+            match self.shader_packs.ready_for(&pack, self.world_version) {
+                None => return,
+                Some(Err(e)) => return self.fail_queued(id, format!("shader pack: {e}")),
+                Some(Ok(())) => {}
+            }
+        }
+        let max = self.gpu.device.limits().max_texture_dimension_2d;
+        let spec = match entry.spec(max) {
+            Ok(spec) => spec,
+            Err(e) => return self.fail_queued(id, e),
+        };
+        if let Some(e) = self.queue.get_mut(id) {
+            e.replace = false;
+            e.status = QueueStatus::Rendering;
+            e.frames_done = 0;
+        }
+        self.playback.pause();
         let mut engines = JobEngines {
             preview: &mut self.preview,
             pt: &mut self.path_tracer,
             sp: &mut self.shader_packs.engine,
         };
-        job.step(&self.gpu, &mut engines);
-        match job.status() {
-            JobStatus::Rendering | JobStatus::Pausing => ctx.request_repaint(),
-            JobStatus::Paused => {}
-            // Ended this frame: the viewport's scheduler takes the engines back.
-            _ => self.viewport.invalidate(),
-        }
+        self.job = Some(JobRunner::start(spec, &mut engines));
+        self.viewport.invalidate();
+        ctx.request_repaint();
     }
 
-    /// Why a job of `kind` can't start now, if it can't.
-    fn job_blocker(&self, kind: JobKind) -> Option<&'static str> {
-        if self.job_active() {
-            Some("A render job is running.")
-        } else if self.world.is_none() || self.load.is_some() {
-            Some("Load a world first.")
-        } else if self.engine == EngineChoice::ShaderPack && !self.shader_packs.engine.is_ready() {
-            Some("The shader pack isn't built yet.")
-        } else if kind == JobKind::Animation && self.timeline.frame_range().is_empty() {
-            Some("In and out are the same: there are no frames to render.")
-        } else {
-            None
-        }
+    /// Loads a job's world, keeping the editor's camera.
+    fn start_queue_load(&mut self, request: LoadRequest) {
+        let from_panel = self.world.as_ref().is_none_or(|w| w.from_panel);
+        let reuse = self
+            .world
+            .as_ref()
+            .filter(|w| w.request.same_blocks(&request))
+            .map(|w| w.blocks.clone());
+        let camera = Some(self.scene.camera.clone());
+        self.start_load(request, from_panel, camera, reuse);
     }
 
-    /// File name for the job's frames: the project's name, else the world's.
+    /// Marks job `id` failed; the queue goes on with the next one.
+    fn fail_queued(&mut self, id: u64, message: String) {
+        log::error!("render queue: job failed: {message}");
+        if let Some(e) = self.queue.get_mut(id) {
+            e.status = QueueStatus::Failed(message);
+        }
+        self.queue_job = None;
+    }
+
+    /// Start: runs the waiting jobs from the top.
+    fn start_queue(&mut self) {
+        if self.queue_running || self.queue.next_waiting().is_none() {
+            return;
+        }
+        log::info!("render queue: start");
+        self.queue_running = true;
+        self.editor_world = self
+            .load
+            .as_ref()
+            .map(|l| l.request.clone())
+            .or_else(|| self.world.as_ref().map(|w| w.request.clone()));
+    }
+
+    /// The queue stopped (no waiting jobs, or Cancel): the editor's world and shader pack
+    /// come back if a job changed them.
+    fn finish_queue(&mut self) {
+        log::info!("render queue: stopped");
+        self.queue_running = false;
+        self.queue_job = None;
+        self.queue_loading = None;
+        self.queue_pack = None;
+        if let Some(e) = self
+            .queue
+            .jobs
+            .iter_mut()
+            .find(|j| j.status == QueueStatus::Preparing)
+        {
+            e.status = QueueStatus::Queued;
+        }
+        if let Some(request) = self.editor_world.take() {
+            let shown = self.world.as_ref().map(|w| &w.request);
+            let loading = self.load.as_ref().map(|l| &l.request);
+            if loading != Some(&request) && queue::needs_load(&request, shown) {
+                self.start_queue_load(request);
+            }
+        }
+        self.viewport.invalidate();
+    }
+
+    /// Cancel: stops the running (or preparing) job and the queue.
+    fn cancel_queue(&mut self) {
+        if let Some(job) = &mut self.job {
+            let mut engines = JobEngines {
+                preview: &mut self.preview,
+                pt: &mut self.path_tracer,
+                sp: &mut self.shader_packs.engine,
+            };
+            job.cancel(&mut engines);
+        }
+        if let Some(e) = self.queue_job.and_then(|id| self.queue.get_mut(id)) {
+            e.status = QueueStatus::Cancelled;
+        }
+        self.job = None;
+        self.finish_queue();
+    }
+
+    /// File name for a job's frames: the project's name, else the world's.
     fn job_name(&self) -> String {
         let project = self.project_path.as_ref().map(|p| {
             let name = project_file::display_name(Some(p));
@@ -756,107 +965,382 @@ impl AktisApp {
         file_stem(&project.or(world).unwrap_or_else(|| "aktis".to_owned()))
     }
 
-    /// The job snapshot for the current project.
-    fn job_spec(&self, kind: JobKind, target: JobTarget) -> JobSpec {
-        let max = self.gpu.device.limits().max_texture_dimension_2d;
-        let pt = &self.path_tracer.settings;
-        let frames = match kind {
-            JobKind::Animation => self.timeline.frame_range(),
+    /// "Add animation…" / "Add still…": asks where the frames go, then queues a snapshot of
+    /// the project (asking about frames already there).
+    fn add_job(&mut self, kind: JobKind) {
+        let frame = self.timeline.frame_at(self.playhead);
+        let name = self.job_name();
+        let target = match kind {
+            JobKind::Animation => {
+                let mut dialog = rfd::FileDialog::new().set_title("Folder for the frames");
+                if let Some(dir) = self.output.path.as_ref().filter(|p| p.is_dir()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                let Some(dir) = dialog.pick_folder() else {
+                    return;
+                };
+                self.output.path = Some(dir.clone());
+                JobTarget::Sequence {
+                    dir,
+                    name: name.clone(),
+                }
+            }
             JobKind::Still => {
-                let f = self.timeline.frame_at(self.playhead);
-                f..f + 1
+                let picked = rfd::FileDialog::new()
+                    .set_title("Save still")
+                    .add_filter("PNG image", &["png"])
+                    .set_file_name(format!("{name}_{:04}.png", frame + 1))
+                    .save_file();
+                let Some(path) = picked else { return };
+                JobTarget::File(with_png_extension(path))
             }
         };
-        JobSpec {
+        let project = self.project_snapshot();
+        let existing = queue::spec_from(&project, kind, frame, target.clone(), false, u32::MAX)
+            .existing_files()
+            .len();
+        let add = PendingAdd {
+            project,
+            name,
             kind,
-            engine: self.engine,
-            pt: PtJobSettings {
-                spp: pt.target_spp,
-                bounces: pt.max_bounces,
-                pbr: pt.pbr,
-                denoise: self.denoise_settings.enabled,
-            },
-            scene: self.scene.clone(),
-            timeline: self.timeline.clone(),
-            frames,
-            size: self.output.fitted(max),
+            frame,
             target,
-        }
-    }
-
-    /// "Render animation…": asks for a folder, then starts (asking before replacing frames).
-    fn start_animation_job(&mut self) {
-        let mut dialog = rfd::FileDialog::new().set_title("Folder for the frames");
-        if let Some(dir) = self.output.path.as_ref().filter(|p| p.is_dir()) {
-            dialog = dialog.set_directory(dir);
-        }
-        let Some(dir) = dialog.pick_folder() else {
-            return;
+            existing,
         };
-        self.output.path = Some(dir.clone());
-        let name = self.job_name();
-        let spec = self.job_spec(JobKind::Animation, JobTarget::Sequence { dir, name });
-        let existing = spec.existing_files().len();
-        if existing > 0 {
-            self.job_confirm = Some(spec);
-        } else {
-            self.run_job(spec);
-        }
-    }
-
-    /// "Render still…": asks for a file, then starts.
-    fn start_still_job(&mut self) {
-        let frame = self.timeline.frame_at(self.playhead);
-        let picked = rfd::FileDialog::new()
-            .set_title("Save still")
-            .add_filter("PNG image", &["png"])
-            .set_file_name(format!("{}_{:04}.png", self.job_name(), frame + 1))
-            .save_file();
-        if let Some(path) = picked {
+        match kind {
             // The save dialog already asked about replacing the file.
-            let spec = self.job_spec(JobKind::Still, JobTarget::File(with_png_extension(path)));
-            self.run_job(spec);
+            JobKind::Still => self.push_job(add, true),
+            JobKind::Animation if existing > 0 => self.queue_add = Some(add),
+            JobKind::Animation => self.push_job(add, false),
         }
     }
 
-    fn run_job(&mut self, spec: JobSpec) {
-        self.playback.pause();
-        let mut engines = JobEngines {
-            preview: &mut self.preview,
-            pt: &mut self.path_tracer,
-            sp: &mut self.shader_packs.engine,
-        };
-        self.job = Some(JobRunner::start(spec, &mut engines));
-        self.viewport.invalidate();
+    fn push_job(&mut self, add: PendingAdd, replace: bool) {
+        match self.queue.add(
+            &add.project,
+            add.name,
+            add.kind,
+            add.frame,
+            add.target,
+            replace,
+        ) {
+            Ok(_) => log::info!("render queue: job added"),
+            Err(e) => self.project_notes = vec![(true, e)],
+        }
     }
 
-    /// "Replace N existing frames?" before an animation job.
-    fn job_confirm_ui(&mut self, ctx: &egui::Context) {
-        let Some(spec) = &self.job_confirm else {
-            return;
-        };
-        let count = spec.existing_files().len();
+    /// "N frames are already there" when adding an animation: Replace, Keep or Cancel.
+    fn queue_add_ui(&mut self, ctx: &egui::Context) {
+        let Some(add) = &self.queue_add else { return };
+        let count = add.existing;
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("replace_frames")).show(ctx, |ui| {
-            ui.set_max_width(380.0);
+            ui.set_max_width(400.0);
             ui.heading(format!(
-                "Replace {count} existing frame{}?",
-                if count == 1 { "" } else { "s" }
+                "{count} frame{} already there",
+                if count == 1 { " is" } else { "s are" }
             ));
-            ui.label(format!(
-                "{} already has frames named like {}.",
-                match &spec.target {
-                    JobTarget::Sequence { dir, .. } => dir.display().to_string(),
-                    JobTarget::File(p) => p.display().to_string(),
-                },
-                spec.path(spec.frames.start)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            ));
+            if let JobTarget::Sequence { dir, name } = &add.target {
+                ui.label(format!(
+                    "{} has files named {name}_####.png.",
+                    dir.display()
+                ));
+            }
+            ui.label("Replace renders every frame again; Keep renders only the missing ones.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.button("Replace").clicked() {
+                    answer = Some(Some(true));
+                }
+                if ui.button("Keep").clicked() {
+                    answer = Some(Some(false));
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(None);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(None);
+        }
+        if let Some(choice) = answer {
+            let add = self.queue_add.take().expect("checked");
+            if let Some(replace) = choice {
+                self.push_job(add, replace);
+            }
+        }
+    }
+
+    /// The Render queue tab: Add, Start, the job list.
+    fn queue_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let empty_range = self.timeline.frame_range().is_empty();
+            if ui
+                .add_enabled(!empty_range, egui::Button::new("Add animation…"))
+                .on_hover_text(
+                    "Queues a snapshot of the project: frames in to out as PNG files in a folder.",
+                )
+                .on_disabled_hover_text("In and out are the same: there are no frames to render.")
+                .clicked()
+            {
+                self.add_job(JobKind::Animation);
+            }
+            if ui
+                .button("Add still…")
+                .on_hover_text(
+                    "Queues a snapshot of the project: the frame at the playhead as one PNG.",
+                )
+                .clicked()
+            {
+                self.add_job(JobKind::Still);
+            }
+            ui.separator();
+            if self.queue_running {
+                if ui
+                    .button("Cancel")
+                    .on_hover_text("Stops the running job and the queue; frames written stay.")
+                    .clicked()
+                {
+                    self.cancel_queue();
+                }
+            } else {
+                let can_start = self.queue.next_waiting().is_some() && self.load.is_none();
+                if ui
+                    .add_enabled(can_start, egui::Button::new("Start"))
+                    .on_hover_text(
+                        "Renders the queued jobs from the top, loading their worlds as needed.",
+                    )
+                    .on_disabled_hover_text(if self.load.is_some() {
+                        "Wait for the load to finish."
+                    } else {
+                        "No queued jobs."
+                    })
+                    .clicked()
+                {
+                    self.start_queue();
+                }
+            }
+            if self
+                .queue
+                .jobs
+                .iter()
+                .any(|j| j.status == QueueStatus::Done)
+                && ui.button("Clear finished").clicked()
+            {
+                self.queue.clear_finished();
+            }
+        });
+        ui.separator();
+        if self.queue.jobs.is_empty() {
+            ui.weak("No jobs yet. Add the project as an animation or a still, then press Start.");
+            return;
+        }
+        enum Action {
+            Up(u64),
+            Down(u64),
+            Duplicate(u64),
+            Remove(u64),
+            Again(u64),
+            Open(u64),
+            Pause,
+            Resume,
+        }
+        let mut action = None;
+        let busy = self.job_active();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("render_queue")
+                .num_columns(8)
+                .striped(true)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    for h in [
+                        "Name", "Kind", "Frames", "Engine", "Size", "Output", "Status", "",
+                    ] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    let last = self.queue.jobs.len().saturating_sub(1);
+                    for (i, job) in self.queue.jobs.iter().enumerate() {
+                        ui.label(&job.name);
+                        ui.label(match job.kind {
+                            JobKind::Animation => "Animation",
+                            JobKind::Still => "Still",
+                        });
+                        ui.label(match job.kind {
+                            JobKind::Animation if !job.frames.is_empty() => format!(
+                                "{}–{} ({})",
+                                job.frames.start + 1,
+                                job.frames.end,
+                                job.frames.len()
+                            ),
+                            JobKind::Animation => "none".to_owned(),
+                            JobKind::Still => format!("frame {}", job.still_frame + 1),
+                        });
+                        ui.label(queue::engine_label(job.engine));
+                        ui.label(format!("{} × {}", job.size.0, job.size.1));
+                        let target = match &job.target {
+                            JobTarget::Sequence { dir, name } => {
+                                format!("{}/{name}_####.png", dir.display())
+                            }
+                            JobTarget::File(p) => p.display().to_string(),
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(&target).weak()).truncate())
+                            .on_hover_text(&target);
+                        // Status: a bar for the running job.
+                        let running = self.queue_job == Some(job.id);
+                        match (&self.job, running) {
+                            (Some(runner), true) if job.status != QueueStatus::Preparing => {
+                                let (done, total) = (runner.done(), runner.total());
+                                let mut text = format!("{} · {done} / {total}", job.status.label());
+                                if let Some(eta) = runner.eta() {
+                                    text.push_str(&format!(
+                                        " · {} left",
+                                        crate::job::format_duration(eta)
+                                    ));
+                                }
+                                ui.add(
+                                    egui::ProgressBar::new(done as f32 / total.max(1) as f32)
+                                        .desired_width(240.0)
+                                        .text(text),
+                                )
+                                .on_hover_text(format!(
+                                    "{} elapsed",
+                                    crate::job::format_duration(runner.elapsed())
+                                ));
+                            }
+                            _ => {
+                                let label = match &job.status {
+                                    QueueStatus::Done
+                                    | QueueStatus::Cancelled
+                                    | QueueStatus::Interrupted
+                                        if job.frames_done > 0 =>
+                                    {
+                                        format!(
+                                            "{} · {} written",
+                                            job.status.label(),
+                                            job.frames_done
+                                        )
+                                    }
+                                    s => s.label().to_owned(),
+                                };
+                                let r = ui.label(label);
+                                if let QueueStatus::Failed(e) = &job.status {
+                                    r.on_hover_text(e);
+                                }
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            let id = job.id;
+                            let fixed = job.status.is_running();
+                            if running && job.status == QueueStatus::Rendering {
+                                if ui.small_button("Pause").clicked() {
+                                    action = Some(Action::Pause);
+                                }
+                            } else if running
+                                && job.status == QueueStatus::Paused
+                                && ui.small_button("Resume").clicked()
+                            {
+                                action = Some(Action::Resume);
+                            }
+                            if ui
+                                .add_enabled(i > 0 && !fixed, egui::Button::new("▲").small())
+                                .on_hover_text("Move up")
+                                .clicked()
+                            {
+                                action = Some(Action::Up(id));
+                            }
+                            if ui
+                                .add_enabled(i < last && !fixed, egui::Button::new("▼").small())
+                                .on_hover_text("Move down")
+                                .clicked()
+                            {
+                                action = Some(Action::Down(id));
+                            }
+                            if ui.small_button("Duplicate").clicked() {
+                                action = Some(Action::Duplicate(id));
+                            }
+                            if job.status.is_finished()
+                                && ui
+                                    .small_button("Run again")
+                                    .on_hover_text(
+                                        "Queues it again; frames already on disk are skipped.",
+                                    )
+                                    .clicked()
+                            {
+                                action = Some(Action::Again(id));
+                            }
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Open as project").small())
+                                .on_hover_text(
+                                    "Loads this snapshot into the editor as an untitled project.",
+                                )
+                                .clicked()
+                            {
+                                action = Some(Action::Open(id));
+                            }
+                            if ui
+                                .add_enabled(!fixed, egui::Button::new("Remove").small())
+                                .clicked()
+                            {
+                                action = Some(Action::Remove(id));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+        // The latest failure's message (each failed row shows its own on hover).
+        if let Some((name, e)) = self.queue.jobs.iter().rev().find_map(|j| match &j.status {
+            QueueStatus::Failed(e) => Some((&j.name, e)),
+            _ => None,
+        }) {
+            ui.colored_label(
+                egui::Color32::from_rgb(255, 120, 120),
+                format!("{name}: {e}"),
+            );
+        }
+        match action {
+            Some(Action::Up(id)) => self.queue.shift(id, -1),
+            Some(Action::Down(id)) => self.queue.shift(id, 1),
+            Some(Action::Duplicate(id)) => self.queue.duplicate(id),
+            Some(Action::Remove(id)) => self.queue.remove(id),
+            Some(Action::Again(id)) => self.queue.run_again(id),
+            Some(Action::Open(id)) => self.request_replace(ReplaceProject::Job(id)),
+            Some(Action::Pause) => {
+                if let Some(job) = &mut self.job {
+                    job.pause();
+                }
+            }
+            Some(Action::Resume) => {
+                if let Some(job) = &mut self.job {
+                    job.resume();
+                }
+                ui.ctx().request_repaint();
+            }
+            None => {}
+        }
+    }
+
+    /// Closing the window while the queue runs asks first; quitting interrupts the job
+    /// (it resumes on the next Start).
+    fn quit_ui(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.queue_running && !self.allow_close
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_confirm = true;
+        }
+        if !self.quit_confirm {
+            return;
+        }
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("quit_while_rendering")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading("Stop rendering and quit?");
+            ui.label("The render queue is running. Its job resumes on the next Start, skipping the frames already written.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Quit").clicked() {
                     answer = Some(true);
                 }
                 if ui.button("Cancel").clicked() {
@@ -869,115 +1353,25 @@ impl AktisApp {
         }
         match answer {
             Some(true) => {
-                let spec = self.job_confirm.take().expect("checked");
-                self.run_job(spec);
-            }
-            Some(false) => self.job_confirm = None,
-            None => {}
-        }
-    }
-
-    /// The Render queue tab: start buttons and the job's row.
-    fn queue_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            for (kind, label, hover) in [
-                (
-                    JobKind::Animation,
-                    "Render animation…",
-                    "Every frame from in to out at the output resolution, as PNG files in a folder.",
-                ),
-                (
-                    JobKind::Still,
-                    "Render still…",
-                    "The frame at the playhead at the output resolution, as one PNG.",
-                ),
-            ] {
-                let blocker = self.job_blocker(kind);
-                let response = ui
-                    .add_enabled(blocker.is_none(), egui::Button::new(label))
-                    .on_hover_text(hover);
-                let response = match blocker {
-                    Some(why) => response.on_disabled_hover_text(why),
-                    None => response,
-                };
-                if response.clicked() {
-                    match kind {
-                        JobKind::Animation => self.start_animation_job(),
-                        JobKind::Still => self.start_still_job(),
-                    }
+                if let Some(job) = &mut self.job {
+                    let mut engines = JobEngines {
+                        preview: &mut self.preview,
+                        pt: &mut self.path_tracer,
+                        sp: &mut self.shader_packs.engine,
+                    };
+                    job.cancel(&mut engines);
                 }
+                self.job = None;
+                if let Some(e) = self.queue_job.and_then(|id| self.queue.get_mut(id)) {
+                    e.status = QueueStatus::Interrupted;
+                }
+                self.queue_running = false;
+                self.quit_confirm = false;
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-        });
-        ui.separator();
-        let Some(job) = &self.job else {
-            ui.weak("No jobs yet.");
-            return;
-        };
-        let spec = job.spec();
-        let (done, total) = (job.done(), job.total());
-        let mut pause = false;
-        let mut resume = false;
-        let mut cancel = false;
-        ui.horizontal(|ui| {
-            ui.strong(match spec.kind {
-                JobKind::Animation => "Animation",
-                JobKind::Still => "Still",
-            });
-            ui.label(format!(
-                "{:?} · {}×{} · {}",
-                spec.engine,
-                spec.size.0,
-                spec.size.1,
-                job.status().label()
-            ));
-            ui.add(
-                egui::ProgressBar::new(done as f32 / total.max(1) as f32)
-                    .desired_width(220.0)
-                    .text(format!("{done} / {total}")),
-            );
-            ui.label(format!(
-                "{} elapsed",
-                crate::job::format_duration(job.elapsed())
-            ));
-            if job.status().is_active()
-                && let Some(eta) = job.eta()
-            {
-                ui.label(format!("{} left", crate::job::format_duration(eta)));
-            }
-            match job.status() {
-                JobStatus::Rendering => pause = ui.button("Pause").clicked(),
-                JobStatus::Pausing | JobStatus::Paused => resume = ui.button("Resume").clicked(),
-                _ => {}
-            }
-            if job.status().is_active() {
-                cancel = ui.button("Cancel").clicked();
-            }
-        });
-        let target = match &spec.target {
-            JobTarget::Sequence { dir, name } => format!("{}/{name}_####.png", dir.display()),
-            JobTarget::File(p) => p.display().to_string(),
-        };
-        ui.weak(target);
-        if let JobStatus::Failed(e) = job.status() {
-            ui.colored_label(egui::Color32::from_rgb(255, 120, 120), e);
-        }
-        let job = self.job.as_mut().expect("checked");
-        if pause {
-            job.pause();
-        }
-        if resume {
-            job.resume();
-            ui.ctx().request_repaint();
-        }
-        if cancel {
-            let mut engines = JobEngines {
-                preview: &mut self.preview,
-                pt: &mut self.path_tracer,
-                sp: &mut self.shader_packs.engine,
-            };
-            job.cancel(&mut engines);
-            self.viewport.invalidate();
+            Some(false) => self.quit_confirm = false,
+            None => {}
         }
     }
 
@@ -1471,20 +1865,29 @@ impl AktisApp {
                     .pick_file();
                 let Some(path) = picked else { return };
                 match ProjectFile::read(&path) {
-                    Ok(file) => self.apply_project(file, path),
+                    Ok(file) => self.apply_project(file, Some(path)),
                     Err(e) => {
                         log::error!("open failed: {e:#}");
                         self.project_notes = vec![(true, format!("{e:#}"))];
                     }
                 }
             }
+            ReplaceProject::Job(id) => match self.queue.get(id).map(|j| j.project()) {
+                Some(Ok(file)) => self.apply_project(file, None),
+                Some(Err(e)) => self.project_notes = vec![(true, e)],
+                None => {}
+            },
         }
     }
 
     /// Takes an opened project: scene, timeline, output and engine settings, the Project
     /// panel's choices, and loads its world when the jar and save exist (warnings otherwise).
-    fn apply_project(&mut self, file: ProjectFile, path: PathBuf) {
-        log::info!("opening project {}", path.display());
+    /// `path` is `None` for a queued job's snapshot (it opens untitled).
+    fn apply_project(&mut self, file: ProjectFile, path: Option<PathBuf>) {
+        match &path {
+            Some(p) => log::info!("opening project {}", p.display()),
+            None => log::info!("opening a queued job as an untitled project"),
+        }
         let mut notes = Vec::new();
         self.scene = file.scene.clone();
         self.timeline = file.timeline.clone();
@@ -1564,8 +1967,8 @@ impl AktisApp {
             log::warn!("{note}");
         }
         self.project_notes = notes.into_iter().map(|n| (false, n)).collect();
-        self.project_path = Some(path);
-        self.project_baseline = Some(self.project_snapshot());
+        self.project_baseline = path.is_some().then(|| self.project_snapshot());
+        self.project_path = path;
     }
 
     /// Save: writes the open project, or asks where (Save As) when untitled. Returns whether
@@ -2004,7 +2407,7 @@ impl AktisApp {
     }
 
     fn viewport_ui(&mut self, ui: &mut egui::Ui) {
-        if self.job_active() {
+        if self.engines_busy() {
             return self.job_viewport_ui(ui);
         }
         let rect = ui.available_rect_before_wrap();
@@ -2427,6 +2830,7 @@ impl eframe::App for AktisApp {
             playhead: self.playhead,
             timeline_panel: self.timeline_panel.clone(),
             render_size: self.render_size,
+            queue: self.queue.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
@@ -2434,7 +2838,8 @@ impl eframe::App for AktisApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_load();
         self.sync_shader_pack();
-        self.step_job(ui.ctx());
+        self.quit_ui(ui.ctx());
+        self.step_queue(ui.ctx());
         self.file_shortcuts(ui.ctx());
         self.edit_shortcuts(ui.ctx());
         self.play_shortcut(ui.ctx());
@@ -2453,7 +2858,7 @@ impl eframe::App for AktisApp {
         }
         self.confirm_ui(ui.ctx());
         self.orbit_ui(ui.ctx());
-        self.job_confirm_ui(ui.ctx());
+        self.queue_add_ui(ui.ctx());
         self.update_title(ui.ctx());
         egui::Panel::left("project").show(ui, |ui| {
             let job = self.job_active();

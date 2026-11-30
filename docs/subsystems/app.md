@@ -20,7 +20,7 @@ step through scene and timeline edits (see "Undo and redo"). The timeline plays 
 time (K), the preview draws the camera path, and a frame guide shows the output's aspect
 (see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper"). The viewport renders at the
 output resolution (see "Output"). The Render queue tab renders an animation or a still to
-PNG files (see "Render jobs").
+PNG files through a render queue (see "Render queue").
 
 ## Design
 
@@ -53,7 +53,8 @@ PNG files (see "Render jobs").
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
 | `orbit.rs` | The Orbit helper's values and key generation |
-| `job.rs` | A render job's snapshot (`JobSpec`), frame file names, status, time left |
+| `job.rs` | What a job run renders (`JobSpec`), frame file names, frames to render, status, time left |
+| `queue.rs` | The render queue: jobs as project snapshots, order, status, saved form |
 | `job_runner.rs` | Runs one job through the viewport's engines, a slice per UI frame, with a PNG writer thread and the denoiser |
 | `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
@@ -157,7 +158,9 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `project_path` | The open project file; missing = untitled |
 | `world_override` | The open project's `[world]` and `[packs]` when its world couldn't be loaded |
 | `playhead` | Playhead time in seconds (snapped to a frame on start) |
-| `timeline_panel` | Bottom panel open/collapsed, tab, collapsed groups, zoom (`view`) |
+| `timeline_panel` | Bottom panel open/collapsed, tab, collapsed groups, zoom (`view`), Loop |
+| `render_size` | `Output` or `Viewport` (see "Output") |
+| `queue` | The render queue: jobs (project snapshot as TOML, kind, target, status…) and the next id (see "Render queue") |
 
 On start without arguments, if `reopen` is set and the instance (with its client jar) and the
 save still exist, the world is loaded again and the saved camera restored. The open project
@@ -210,7 +213,7 @@ A File menu at the top (M7 task 3). The project file format is in
 
 The bottom panel (M7 task 5a; design in [animation.md](animation.md#timeline-panel)). A tab
 bar with a collapse arrow and the **Timeline** and **Render queue** tabs (the queue tab holds
-the render job, see "Render jobs"). Collapsed, only the tab bar shows.
+the render queue, see "Render queue"). Collapsed, only the tab bar shows.
 
 **Base and shown scene.** The app keeps the base scene (`scene`, saved in projects and the
 session) and the timeline. The viewport, Save PNG and the Camera/Sun/Fog panels show
@@ -347,24 +350,59 @@ An Output section in the right panel under Render (M7 task 8):
   maintainer while planning task 8, because rendering a path-traced still inside the click
   would freeze the app).
 
-### Render jobs
+### Render queue
 
-M7 task 9a; design in [animation.md](animation.md#render-queue). One job at a time; the
-queue around it comes with task 9b, video with task 10.
+M7 tasks 9a (one job) and 9b (the queue); design in
+[animation.md](animation.md#render-queue). Video comes with task 10: jobs write PNG.
 
 | Control (Render queue tab) | Does |
 |---|---|
-| Render animation… | Picks a folder (remembered in `[output] path`), then renders frames in to out as `<name>_0001.png`… (numbered from the frame index + 1, 4 digits or more). `<name>` = the project file's name, else the world's, made file-safe. If frames with those names exist: "Replace N existing frames?" (Replace / Cancel) |
-| Render still… | Save dialog (suggests `<name>_<frame>.png`), then renders the frame at the playhead to that file |
-| Job row | Kind, engine, size, status (Rendering, Pausing…, Paused, Done, Failed, Cancelled), a frame n / N bar, elapsed (pauses excluded), time left (mean time per written frame × frames left), Pause / Resume, Cancel, the target, the error when it failed |
+| Add animation… | Picks a folder (remembered in `[output] path`) and queues a snapshot of the project; frames in to out go to `<name>_0001.png`… (numbered from the frame index + 1, 4 digits or more; `<name>` = the project file's name, else the world's, made file-safe). If frames with those names exist: "N frames are already there" with **Replace** (render every frame again), **Keep** (render only the missing ones) or Cancel. Disabled when in = out |
+| Add still… | Save dialog (suggests `<name>_<frame>.png`; it asks about replacing the file), then queues the frame at the playhead |
+| Start | Runs the Queued and Interrupted jobs from the top. Disabled while a load runs or nothing waits |
+| Cancel | (while running) Stops the running or loading job and the queue; frames written stay |
+| Clear finished | Removes the Done jobs |
 
-Disabled with the reason on hover while a job runs, without a world or during a load,
-while the shader pack isn't built, or (animation) when in = out. Video formats aren't used
-yet: a job always writes PNG.
+**Job list** (a grid): name, kind, frames (`31–60 (30)` or `frame 46`), engine, output size,
+output path, status, actions. The running job shows a bar with status, n / N and time left
+(elapsed on hover); others show their status (Queued, Loading, Rendering, Paused, Done,
+Failed with the error on hover, Cancelled, Interrupted; finished ones with the frames
+written). The latest failure's message shows under the list.
 
-- **Snapshot** (`job::JobSpec`): engine, path-tracer spp/bounces/PBR and Denoise, base
-  scene, timeline, frames, output size (fitted to the GPU) and target, copied at start.
-  The fly camera's unkeyed moves aren't in it.
+| Row action | Does |
+|---|---|
+| Pause / Resume | The running job (as in task 9a) |
+| ▲ ▼ | Reorder; the running job and its place stay put |
+| Duplicate | A queued copy right below (it resumes over what's on disk) |
+| Run again | Done, Failed or Cancelled → Queued; its run skips frames on disk |
+| Open as project | Loads the snapshot into the editor as an untitled project (asking about unsaved changes first); disabled while the queue runs |
+| Remove | Not for the running job |
+
+- **Snapshot** (`queue::QueuedJob`): at Add, the whole project in the `*.aktis.toml`
+  format (world, selection, packs, texture cap, engine and its settings, base scene,
+  timeline, output) plus kind, the still's frame, target, Replace, status and frames
+  written. Later edits don't change it. The fly camera's unkeyed moves aren't in it. When it
+  runs, `job::JobSpec` is made from it: engine, path-tracer spp/bounces/PBR and Denoise,
+  scene, timeline, frames, output size fitted to the GPU, target, and whether to skip
+  frames on disk.
+- **Between jobs** (`app.rs`, once per UI frame): if the job's world, selection, packs or
+  texture cap differ from what's on screen (`queue::needs_load`), the queue loads them (the
+  normal background load, keeping the editor's camera; status Loading); a failed load or a
+  missing jar or world fails the job. A shader-pack job then builds its pack for that world
+  and waits (`ShaderPacks::ready_for`); no pack named or a failed build fails the job. A
+  failed job doesn't stop the queue. When the queue stops (no waiting jobs, or Cancel), the
+  editor's world is loaded back if a job changed it and the editor's shader pack is used
+  again. Meanwhile the world on screen is the job's (Save would write it).
+- **Resume:** each run skips frames whose PNG exists, unless the job was added with
+  Replace (only its first run replaces). PNGs are written to `<file>.part` and renamed, so
+  a frame cut off by a crash never counts as written. A shader pack warms up again after a
+  skipped stretch.
+- **Saved** in `app.ron` (`queue`): jobs, status, frames written. Jobs that were loading,
+  rendering or paused when the app closed come back **Interrupted**; nothing starts until
+  Start.
+- **Quitting** while the queue runs asks "Stop rendering and quit?" (Quit / Cancel). Quit
+  stops the job as Interrupted and closes; the queue is saved.
+
 - **Running** (`job_runner::JobRunner`, on the UI thread, at most 50 ms of GPU work per UI
   frame): per frame the engine is reset, then rendered: the preview once; the path tracer
   (path view, the job's settings; the panel's are restored afterwards) pass after pass
@@ -374,11 +412,12 @@ yet: a job always writes PNG.
   renders; at most 2 frames wait. With Denoise (builds with OIDN) the path tracer's
   radiance goes to a denoiser worker, one frame at a time (it skips older queued inputs),
   and the writer tonemaps the result like the path tracer's display.
-- **While it runs** (also while paused): the viewport shows the job's engine output,
-  fitted, with "Render job · status · frame n / N (· spp)"; it can't be flown. Playback, K,
-  Orbit…, the Project panel, New/Open and the Render and Output sections are disabled; the
-  scene panels and the timeline stay editable for the project (the viewport shows those
-  edits once the job ends).
+- **While the queue runs** (also while loading or paused): the viewport shows the job's
+  engine output, fitted, with "Render job · status · frame n / N (· spp)", and can't be
+  flown (while a job's world loads it shows the editor's scene). Playback, K, Orbit…, the
+  Project panel, New/Open and the Render and Output sections are disabled; the scene panels,
+  the timeline and Add stay usable for the project and new jobs (the viewport shows edits
+  once the job ends).
 - **Pause** finishes the frame being rendered (and its writes), then waits; **Resume**
   continues with the next frame. **Cancel** stops at once; frames already written stay
   (frames being written still finish).

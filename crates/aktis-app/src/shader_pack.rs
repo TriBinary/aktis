@@ -405,6 +405,20 @@ impl ShaderPacks {
         self.engine.renderer().map_or(&[], |r| r.errors())
     }
 
+    /// Whether the engine holds `pack` built for world version `world_version`: `Some(Ok)`
+    /// when ready, `Some(Err)` when that build failed, `None` while it isn't there yet (the
+    /// render queue waits on this).
+    pub fn ready_for(&self, pack: &Path, world_version: u64) -> Option<Result<(), String>> {
+        let key: BuildKey = (pack.to_path_buf(), Some(world_version));
+        if self.built.as_ref().is_some_and(|b| b.0 == key) && self.engine.is_ready() {
+            return Some(Ok(()));
+        }
+        match &self.failed {
+            Some((k, e)) if *k == key => Some(Err(e.clone())),
+            _ => None,
+        }
+    }
+
     /// The built pack's name.
     pub fn built_name(&self) -> Option<String> {
         self.built.as_ref().map(|b| pack_name(&b.0.0))

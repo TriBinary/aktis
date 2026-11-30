@@ -16,6 +16,7 @@ mod playback;
 mod project;
 mod project_file;
 mod pt_panel;
+mod queue;
 mod shader_pack;
 mod timeline_panel;
 mod viewport;
