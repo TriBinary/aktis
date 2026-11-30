@@ -7,6 +7,7 @@ mod denoising;
 mod fly;
 mod history;
 mod loader;
+mod orbit;
 mod output;
 mod packs;
 mod playback;

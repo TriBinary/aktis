@@ -7,6 +7,9 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Orbit helper: "Orbit…" in the timeline header writes camera keys around a circle (centre,
+  radius, height, start angle, turns either way, start and duration; starting where the
+  camera is) plus a Look at key on the centre, replacing keys in that range. One undo step.
 - Timeline playback: Play/Pause (header button or K) and Loop play the in/out range in
   real time, dropping frames rather than slowing down. The path tracer shows the preview
   while playing; shader packs follow the playhead's time even when stopped. The preview

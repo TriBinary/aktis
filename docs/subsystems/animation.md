@@ -15,8 +15,8 @@ evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (
 `[output]` is stored but not used yet); the frame clock in all three engines (task 4);
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
-undo/redo (task 5c); playback, the path overlay and the frame guide (task 6). Everything
-else is `Planned`.
+undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
+helper (task 7). Everything else is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -136,8 +136,18 @@ component on its own.
   selected (not when it stands in for the path tracer); Save PNG renders without it.
 - **Orbit helper** (Timeline tab, "Orbit…"): centre (default: the selection's centre at the
   camera's height), radius, height, start angle, turns (±, sign = direction), start time and
-  duration. It writes position keys (4 per turn, `smooth`, `constant_speed` on) and a single
+  duration. It writes position keys (16 per turn, `smooth`, `constant_speed` on) and a single
   Look at key on the centre, replacing existing keys in that time range. One undo step.
+  Built (task 7), with these details (maintainer, all defaults, except the key count, see
+  below): the defaults start the orbit where the camera is (its distance, at least 8
+  blocks, its height and its angle around the centre), one turn of 10 s from the playhead;
+  positive turns go clockwise seen from above; both stopwatches turn on; position and Look
+  at keys from start to end are replaced; the timeline grows to fit. **Keys per turn:** the
+  design said 4, which makes the Catmull-Rom path cut 12 % inside the circle between keys.
+  8 per turn were agreed, but measured they keep the middle within 0.85 % and let the first
+  and last segment cut 4.9 % inside (the curve's ends continue straight); 16 per turn keep
+  the middle within 0.06 % and the ends within 1.2 % (decided while building, reported).
+  Details: [app.md → Orbit helper](app.md#orbit-helper).
 
 ### Project file
 
@@ -171,8 +181,7 @@ and the timeline; the image and the panels show `scene_at(base, playhead)` with 
 camera's override on top. Code: `aktis-app/src/animate.rs`.
 
 **Header:** Play/Pause, Loop, current time (`mm:ss.ff` and frame number), fps, duration, in/out
-fields, Orbit…, and Add to queue. Built so far: Play/Pause, Loop, time, frame, fps,
-duration, in/out (Orbit… comes with task 7, Add to queue with 9).
+fields, Orbit…, and Add to queue. Built so far: everything but Add to queue (task 9).
 
 **Dope sheet (After Effects style):**
 

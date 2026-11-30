@@ -832,9 +832,16 @@ notifications or keep-awake.
       Checked by screenshot on macOS: header, Edit menu and frame guide with the shader
       pack. Not checked by hand yet: playing, Loop, K, the overlay on a keyed path
       (maintainer).
-- [ ] 7. **Orbit helper** (app): dialog and key generation, one undo step. *Verify:* unit
+- [x] 7. **Orbit helper** (app): dialog and key generation, one undo step. *Verify:* unit
       tests: positions on the circle, turns and direction, look-at key, keys in range
       replaced.
+      *Done:* `orbit.rs` (`Orbit::around`, `keys`, `apply`) and the Orbit… window. Answers
+      (maintainer, all defaults): defaults start at the camera, positive turns clockwise
+      from above, both stopwatches on, keys from start to end replaced, the timeline grows,
+      no live preview. Changed while building (reported): 16 keys per turn instead of the
+      agreed 8, because 8 let the path's first and last segment cut 4.9 % inside the
+      circle; 16 keep it within 1.2 % (0.06 % in the middle). Tests: 8 `orbit` tests. Not
+      checked by hand yet: the window and Create (maintainer).
 - [ ] 8. **Output resolution** (app, render): output settings, offscreen render at that
       size, Save PNG… at output resolution. *Verify:* GPU test renders 1920×1080 with a
       smaller viewport; by hand.

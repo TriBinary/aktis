@@ -20,6 +20,7 @@ use crate::denoising::{self, DenoiseSettings, Denoising};
 use crate::fly::{FlyCamera, MoveKeys};
 use crate::history::History;
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
+use crate::orbit::Orbit;
 use crate::output::OutputSettings;
 use crate::playback::{self, Playback};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
@@ -267,6 +268,8 @@ pub struct AktisApp {
     playback: Playback,
     /// When playback last advanced (`None` while paused).
     last_tick: Option<std::time::Instant>,
+    /// The Orbit dialog's values while it is open.
+    orbit_dialog: Option<Orbit>,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -340,6 +343,7 @@ impl AktisApp {
             history,
             playback: Playback::default(),
             last_tick: None,
+            orbit_dialog: None,
         };
         app.playhead = animate::snap(
             &app.timeline,
@@ -667,6 +671,128 @@ impl AktisApp {
         playback::path_overlay(&self.timeline, self.playhead)
     }
 
+    /// Opens the Orbit dialog around the selection's centre at the camera's height (without
+    /// a world: 32 blocks ahead of the camera).
+    fn open_orbit_dialog(&mut self) {
+        let camera = self.shown_scene().camera;
+        let centre = match &self.world {
+            Some(w) => {
+                let c = w.blocks.center.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+                Vec3::new(c.x, camera.position.y, c.z)
+            }
+            None => {
+                let f = camera.forward();
+                let ahead = Vec3::new(f.x, 0.0, f.z).normalize_or(Vec3::Z) * 32.0;
+                camera.position + ahead
+            }
+        };
+        self.orbit_dialog = Some(Orbit::around(centre, &camera, self.playhead));
+    }
+
+    /// The Orbit dialog: Create writes the keys (one undo step), Cancel closes it.
+    fn orbit_ui(&mut self, ctx: &egui::Context) {
+        let Some(orbit) = &mut self.orbit_dialog else {
+            return;
+        };
+        let mut open = true;
+        let mut create = false;
+        let mut cancel = false;
+        let step = 1.0 / f64::from(self.timeline.fps.max(1));
+        egui::Window::new("Orbit")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::Grid::new("orbit_fields")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Centre");
+                        ui.horizontal(|ui| {
+                            for (axis, v) in ["x ", "y ", "z "].into_iter().zip([
+                                &mut orbit.center.x,
+                                &mut orbit.center.y,
+                                &mut orbit.center.z,
+                            ]) {
+                                ui.add(egui::DragValue::new(v).speed(0.1).prefix(axis));
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Radius");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.radius)
+                                .range(0.5..=10_000.0)
+                                .speed(0.1)
+                                .suffix(" blocks"),
+                        );
+                        ui.end_row();
+                        ui.label("Height");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.height)
+                                .speed(0.1)
+                                .suffix(" blocks"),
+                        )
+                        .on_hover_text("Camera height above the centre");
+                        ui.end_row();
+                        ui.label("Start angle");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.start_angle)
+                                .range(0.0..=360.0)
+                                .speed(0.5)
+                                .suffix("°"),
+                        )
+                        .on_hover_text("0° = south of the centre, 90° = west");
+                        ui.end_row();
+                        ui.label("Turns");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.turns)
+                                .range(-100.0..=100.0)
+                                .speed(0.05),
+                        )
+                        .on_hover_text(
+                            "Positive: clockwise seen from above; negative: counter-clockwise",
+                        );
+                        ui.end_row();
+                        ui.label("Start");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.start)
+                                .range(0.0..=crate::orbit::MAX_DURATION)
+                                .speed(step)
+                                .suffix(" s")
+                                .max_decimals(3),
+                        );
+                        ui.end_row();
+                        ui.label("Duration");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.duration)
+                                .range(step..=crate::orbit::MAX_DURATION)
+                                .speed(step)
+                                .suffix(" s")
+                                .max_decimals(3),
+                        );
+                        ui.end_row();
+                    });
+                ui.weak(
+                    "Replaces Position and Look at keys from start to end. The timeline grows \
+                     if the orbit runs past its end.",
+                );
+                ui.horizontal(|ui| {
+                    create = ui
+                        .add_enabled(orbit.is_valid(), egui::Button::new("Create"))
+                        .clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if create {
+            orbit.apply(&mut self.timeline);
+            self.camera_override = CameraOverride::default();
+            log::info!("orbit: {orbit:?}");
+        }
+        if create || cancel || !open {
+            self.orbit_dialog = None;
+        }
+    }
+
     /// The bottom panel: tab bar, and the Timeline or Render queue tab when open.
     fn bottom_panel_ui(&mut self, ui: &mut egui::Ui) {
         timeline_panel::tab_bar(ui, &mut self.timeline_panel);
@@ -687,6 +813,9 @@ impl AktisApp {
             // Moving the playhead puts the camera back on the timeline.
             self.camera_override = CameraOverride::default();
             self.playback.seek(self.playhead);
+        }
+        if response.orbit {
+            self.open_orbit_dialog();
         }
     }
 
@@ -1881,6 +2010,7 @@ impl eframe::App for AktisApp {
                 .show(ui, |ui| self.bottom_panel_ui(ui));
         }
         self.confirm_ui(ui.ctx());
+        self.orbit_ui(ui.ctx());
         self.update_title(ui.ctx());
         egui::Panel::left("project").show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.project_ui(ui));

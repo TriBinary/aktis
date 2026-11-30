@@ -106,6 +106,8 @@ impl Default for PanelState {
 pub struct PanelResponse {
     /// The playhead moved (the camera goes back on the timeline).
     pub playhead_moved: bool,
+    /// "Orbit…" was clicked.
+    pub orbit: bool,
 }
 
 /// Time ↔ x mapping of the key area.
@@ -165,7 +167,7 @@ pub fn ui(
         Tab::Timeline => {
             let before = *playhead;
             key_shortcuts(ui.ctx(), state, timeline, *playhead);
-            header(ui, state, timeline, playhead, playback);
+            response.orbit = header(ui, state, timeline, playhead, playback);
             ui.separator();
             dope_sheet(ui, state, timeline, base, playhead, shown);
             confirm_off(ui.ctx(), state, timeline, base, shown);
@@ -175,14 +177,15 @@ pub fn ui(
     response
 }
 
-/// Play/Pause, Loop, time, frame, fps, duration, in/out.
+/// Play/Pause, Loop, time, frame, fps, duration, in/out, Orbit…. Returns whether Orbit…
+/// was clicked.
 fn header(
     ui: &mut egui::Ui,
     state: &mut PanelState,
     timeline: &mut Timeline,
     playhead: &mut f64,
     playback: &mut Playback,
-) {
+) -> bool {
     ui.horizontal(|ui| {
         let playing = playback.is_playing();
         let can_play = playing || !timeline.frame_range().is_empty();
@@ -255,7 +258,12 @@ fn header(
         timeline.out_point = timeline.out_point.clamp(0.0, timeline.duration);
         timeline.in_point = timeline.in_point.clamp(0.0, timeline.out_point);
         *playhead = playhead.clamp(0.0, timeline.duration);
-    });
+        ui.separator();
+        ui.button("Orbit…")
+            .on_hover_text("Camera keys around a circle, looking at its centre")
+            .clicked()
+    })
+    .inner
 }
 
 fn dope_sheet(

@@ -18,7 +18,7 @@ Project files (`*.aktis.toml`) open and save from the File menu (see "Project fi
 bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Undo/Redo
 step through scene and timeline edits (see "Undo and redo"). The timeline plays in real
 time (K), the preview draws the camera path, and a frame guide shows the output's aspect
-(see "Playback").
+(see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper").
 
 ## Design
 
@@ -50,6 +50,7 @@ time (K), the preview draws the camera path, and a frame guide shows the output'
 | `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`; stored only until M7 tasks 8–10) |
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
+| `orbit.rs` | The Orbit helper's values and key generation |
 | `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
@@ -319,6 +320,36 @@ M7 task 6; design in [animation.md](animation.md#playback).
   differs from the viewport's by more than 0.5 %, the area outside the largest centred
   output-shaped rectangle is darkened and the rectangle outlined (egui paint, never in
   saved images), for every engine.
+
+### Orbit helper
+
+"Orbit…" in the timeline header (M7 task 7; design in
+[animation.md](animation.md#camera-paths)) opens a small window:
+
+| Field | Default |
+|---|---|
+| Centre (x, y, z) | The selection's centre at the camera's height (no world: 32 blocks ahead of the camera) |
+| Radius | The camera's horizontal distance from the centre, at least 8 blocks |
+| Height | The camera's height above the centre (0 with the default centre) |
+| Start angle | The camera's angle around the centre, so the orbit starts where the camera is. 0° = south of the centre, 90° = west |
+| Turns | 1; positive = clockwise seen from above (the way yaw grows), negative = counter-clockwise |
+| Start | The playhead |
+| Duration | 10 s |
+
+**Create** (`orbit::Orbit::apply`, unit tested), one undo step:
+- Removes Position and Look at keys from start to end (both included, half a frame of
+  tolerance); keys outside stay.
+- Writes 16 position keys per turn (fractional turns: `ceil(|turns| × 16)` segments, the
+  last key on the exact end angle), evenly spread in angle and time, mode smooth, with
+  Constant speed on. The curve stays within 0.1 % of the circle, 1.2 % in the first and
+  last segment.
+- Writes one Look at key on the centre at the start; turns both stopwatches on. Yaw and
+  pitch keys are left alone (Look at overrides them while it has keys).
+- Grows the duration to the next frame after the end when the orbit runs past it (out
+  moves with it when it was at the end), up to 3600 s.
+
+Cancel or the window's close button discards the values. The window doesn't preview the
+circle; the path overlay shows it after Create.
 
 ### GPU device
 
