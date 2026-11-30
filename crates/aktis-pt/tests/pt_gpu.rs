@@ -2330,3 +2330,69 @@ fn rotated_block_display_matches_the_placed_block() {
         assert!(control > 0.02);
     }
 }
+
+/// Output resolution (M7 task 8): the engines render at whatever size a frame asks for, so
+/// the viewport can render 1920×1080 while it is smaller, then go back to its own size and
+/// again to 1920×1080 with the same image.
+#[test]
+fn engines_render_at_the_output_size_between_viewport_frames() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(10_000, 64, -20_000);
+    let (mesh, assets) = world(&pack, base, &[("stone", IVec3::ZERO)]);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, -2.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    let mut pt = PathTracer::new(&gpu);
+    pt.settings.view = PtView::Albedo;
+    let grid = QuadGrid::build(&mesh);
+    pt.upload_world(&gpu, &grid, mesh.origin, assets.textures())
+        .unwrap();
+
+    let output = (1920, 1080);
+    let viewport = (320, 180);
+    let frame = |engine: &mut dyn RenderEngine, size: (u32, u32)| -> Vec<u8> {
+        engine.reset();
+        render(&gpu, engine, &scene, size);
+        let out = engine.output().unwrap();
+        assert_eq!(out.size, size, "{} at {size:?}", engine.name());
+        readback::read_rgba8(&gpu, &out.texture).unwrap()
+    };
+    for engine in [
+        &mut preview as &mut dyn RenderEngine,
+        &mut pt as &mut dyn RenderEngine,
+    ] {
+        let first = frame(engine, output);
+        assert_eq!(first.len(), 1920 * 1080 * 4);
+        let small = frame(engine, viewport);
+        assert_eq!(small.len(), 320 * 180 * 4);
+        let again = frame(engine, output);
+        assert_eq!(
+            first,
+            again,
+            "{}: same image at the output size",
+            engine.name()
+        );
+        // The cube's north face fills the centre at both sizes (same framing).
+        let red = |rgba: &[u8], w: u32, h: u32| pixel(rgba, w, w / 2, h / 2)[0] > 150;
+        assert!(red(&first, 1920, 1080) && red(&small, 320, 180));
+        // 16:9 at both sizes: the face spans the same share of the height.
+        let rows = |rgba: &[u8], w: u32, h: u32| {
+            (0..h)
+                .filter(|&y| {
+                    let p = pixel(rgba, w, w / 2, y);
+                    p[0] > 150 && p[1] < 60
+                })
+                .count() as f64
+                / f64::from(h)
+        };
+        let (a, b) = (rows(&first, 1920, 1080), rows(&small, 320, 180));
+        assert!((a - b).abs() < 0.02, "{}: {a} vs {b}", engine.name());
+    }
+}

@@ -21,7 +21,7 @@ use crate::fly::{FlyCamera, MoveKeys};
 use crate::history::History;
 use crate::loader::{LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, Reuse};
 use crate::orbit::Orbit;
-use crate::output::OutputSettings;
+use crate::output::{self, OutputSettings, RenderSize};
 use crate::playback::{self, Playback};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
 use crate::project_file::{
@@ -85,6 +85,8 @@ struct Saved {
     playhead: f64,
     /// Bottom panel: open, tab, collapsed groups, zoom.
     timeline_panel: PanelState,
+    /// What size the viewport renders at.
+    render_size: RenderSize,
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -262,6 +264,8 @@ pub struct AktisApp {
     camera_override: CameraOverride,
     /// Bottom panel state.
     timeline_panel: PanelState,
+    /// What size the viewport renders at (saved with the app).
+    render_size: RenderSize,
     /// Undo/redo of the base scene and the timeline (not saved).
     history: History,
     /// Timeline playback.
@@ -340,6 +344,7 @@ impl AktisApp {
             playhead: saved.playhead,
             camera_override: CameraOverride::default(),
             timeline_panel: saved.timeline_panel,
+            render_size: saved.render_size,
             history,
             playback: Playback::default(),
             last_tick: None,
@@ -1432,6 +1437,9 @@ impl AktisApp {
         self.export_ui(ui);
 
         ui.separator();
+        self.output_ui(ui);
+
+        ui.separator();
         ui.heading("Camera");
         let cam = &mut edit.camera;
         ui.label(format!(
@@ -1487,6 +1495,73 @@ impl AktisApp {
     }
 
     /// "Save PNG…": saves the selected engine's current image at viewport size.
+    /// The Output section: render size and output resolution.
+    fn output_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Output");
+        let before = (self.render_size, self.output.size());
+        ui.horizontal(|ui| {
+            ui.label("Render size");
+            ui.selectable_value(&mut self.render_size, RenderSize::Output, "Output")
+                .on_hover_text(
+                    "The engines render at the output resolution, shown scaled to fit the \
+                     viewport; Save PNG saves that size.",
+                );
+            ui.selectable_value(&mut self.render_size, RenderSize::Viewport, "Viewport")
+                .on_hover_text("The engines render at the viewport's own pixel size.");
+        });
+        let preset = output::PRESETS
+            .iter()
+            .position(|&p| p == self.output.size());
+        let label = |size: (u32, u32)| format!("{} × {}", size.0, size.1);
+        let mut custom = preset.is_none();
+        egui::ComboBox::from_id_salt("output_resolution")
+            .selected_text(match preset {
+                Some(i) => label(output::PRESETS[i]),
+                None => "Custom".to_owned(),
+            })
+            .show_ui(ui, |ui| {
+                for p in output::PRESETS {
+                    if ui
+                        .selectable_label(self.output.size() == p, label(p))
+                        .clicked()
+                    {
+                        (self.output.width, self.output.height) = p;
+                        custom = false;
+                    }
+                }
+                if ui.selectable_label(custom, "Custom").clicked() {
+                    custom = true;
+                }
+            });
+        if custom {
+            ui.horizontal(|ui| {
+                let max = self.gpu.device.limits().max_texture_dimension_2d;
+                let range = output::MIN_SIDE..=max.min(output::MAX_SIDE);
+                ui.add(egui::DragValue::new(&mut self.output.width).range(range.clone()));
+                ui.label("×");
+                ui.add(egui::DragValue::new(&mut self.output.height).range(range));
+            })
+            .response
+            .on_hover_text("Even numbers (video codecs need them); odd values round up.");
+            self.output.width = output::even_side(self.output.width);
+            self.output.height = output::even_side(self.output.height);
+        }
+        let max = self.gpu.device.limits().max_texture_dimension_2d;
+        let fitted = self.output.fitted(max);
+        if fitted != self.output.size() {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!(
+                    "Larger than this GPU allows ({max} px per side): renders at {} × {}.",
+                    fitted.0, fitted.1
+                ),
+            );
+        }
+        if (self.render_size, self.output.size()) != before {
+            self.viewport.invalidate();
+        }
+    }
+
     fn export_ui(&mut self, ui: &mut egui::Ui) {
         let (output, samples) = match self.engine {
             EngineChoice::Preview => (self.preview.output(), None),
@@ -1508,7 +1583,8 @@ impl AktisApp {
             .on_hover_text(
                 "Saves the image shown for the selected engine (path tracer: its current \
                  samples, denoised first when Denoise shows the denoised image; shader \
-                 pack: once its warm-up frames are done) at the viewport's size.",
+                 pack: once its warm-up frames are done) at the render size: the output \
+                 resolution, or the viewport's size (Output section).",
             )
             .clicked();
         if clicked && let Some(out) = output {
@@ -1610,7 +1686,13 @@ impl AktisApp {
 
         // Render and show.
         let max_dim = self.gpu.device.limits().max_texture_dimension_2d;
-        let size = pixel_size(rect, ctx.pixels_per_point(), max_dim);
+        let size = match self.render_size {
+            RenderSize::Output => self.output.fitted(max_dim),
+            RenderSize::Viewport => pixel_size(rect, ctx.pixels_per_point(), max_dim),
+        };
+        let fit = self.render_size == RenderSize::Output;
+        let (image_rect, smooth) =
+            crate::viewport::display(rect, ctx.pixels_per_point(), size, fit);
         let shown_scene = self.shown_scene();
         let exposure = shown_scene.camera.exposure;
         let overlay = self.path_overlay();
@@ -1640,7 +1722,7 @@ impl AktisApp {
         };
         match self
             .viewport
-            .render(&self.render_state, &self.gpu, engines, key, active)
+            .render(&self.render_state, &self.gpu, engines, key, active, smooth)
         {
             Ok(shown) => {
                 shown_source = shown.source;
@@ -1652,8 +1734,10 @@ impl AktisApp {
                 }
                 if let Some(id) = shown.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                    ui.painter().image(id, rect, uv, egui::Color32::WHITE);
-                    paint_frame_guide(ui.painter(), rect, (self.output.width, self.output.height));
+                    ui.painter().image(id, image_rect, uv, egui::Color32::WHITE);
+                    if fit {
+                        paint_frame_guide(ui.painter(), rect, size);
+                    }
                 }
                 if shown.wants_redraw {
                     ctx.request_repaint();
@@ -1986,6 +2070,7 @@ impl eframe::App for AktisApp {
             world_override: self.world_override.clone(),
             playhead: self.playhead,
             timeline_panel: self.timeline_panel.clone(),
+            render_size: self.render_size,
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

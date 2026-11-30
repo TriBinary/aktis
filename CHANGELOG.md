@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Output resolution: an Output section with presets (720p to 4K) or a custom size. With
+  Render size "Output" (the default) the viewport renders at that resolution, fitted
+  inside a frame guide, and Save PNG saves that size; "Viewport" keeps the old behaviour.
+  Custom and hand-edited sizes are rounded to even numbers.
 - Orbit helper: "Orbit…" in the timeline header writes camera keys around a circle (centre,
   radius, height, start angle, turns either way, start and duration; starting where the
   camera is) plus a Look at key on the centre, replacing keys in that range. One undo step.

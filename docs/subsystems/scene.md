@@ -155,7 +155,8 @@ when on.
 
 Reading the rest of a project file clamps hand-edited values: radius 0–128, `y_range`
 into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 048 576,
-`bounces` 0–32, output sides 16–16 384, `quality` 0–51. A `format` newer than this build's
+`bounces` 0–32, output sides 16–16 384 rounded up to even (video codecs need even sides),
+`quality` 0–51. A `format` newer than this build's
 loads with a warning and is written back as this build's format. Output `format` is one of
 `png`, `mp4_h264` (default), `mp4_h265`, `mov_prores`; `quality` defaults to 18.
 

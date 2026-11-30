@@ -842,9 +842,20 @@ notifications or keep-awake.
       agreed 8, because 8 let the path's first and last segment cut 4.9 % inside the
       circle; 16 keep it within 1.2 % (0.06 % in the middle). Tests: 8 `orbit` tests. Not
       checked by hand yet: the window and Create (maintainer).
-- [ ] 8. **Output resolution** (app, render): output settings, offscreen render at that
+- [x] 8. **Output resolution** (app, render): output settings, offscreen render at that
       size, Save PNG… at output resolution. *Verify:* GPU test renders 1920×1080 with a
       smaller viewport; by hand.
+      *Done:* Output section (Render size Output/Viewport, presets, custom even sides, a
+      note past the GPU limit), the viewport renders at the output size and draws it
+      fitted (linear filtering when scaled), Save PNG saves that. Answers (maintainer, all
+      defaults): Render size instead of a Save PNG option (a path-traced still accumulates
+      visibly instead of freezing the click), Output by default, saved in `app.ron`; even
+      sides, also when reading projects; fit to the GPU limit keeping the aspect. No
+      render-crate change was needed: engines already size from `FrameInput::resolution`.
+      Tests: 3 `output`, 1 viewport, 1 GPU. Checked by screenshot on macOS: the Output
+      section and a 1920×1080 shader-pack image fitted in a wider viewport. Not checked by
+      hand yet: Viewport mode, custom sizes, Save PNG at 4K with the path tracer
+      (maintainer).
 - [ ] 9a. **Job runner** (app): one job (animation or still) rendered offscreen to PNG
       frames, pause/cancel, the viewport shows the frame and can't be flown, progress, ETA
       and one log line per frame. *Verify:* unit tests for frame naming and ETA; opt-in

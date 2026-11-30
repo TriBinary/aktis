@@ -112,4 +112,5 @@
 | **Render job** | A snapshot of everything one render needs (world, packs, engine settings, scene, timeline, output), waiting in the **render queue**; an animation or a still. |
 | **Path overlay** | The camera path drawn over the preview (line through every frame, dots at position keys); screen only, never rendered into images. |
 | **Frame guide** | Darkened bars in the viewport outside the output's aspect, showing what a render at the output resolution will frame. |
-| **Output resolution** | The fixed pixel size jobs render at offscreen, independent of the viewport. |
+| **Output resolution** | The fixed pixel size images are rendered at (`[output]` width × height), independent of the viewport; jobs always use it, the viewport too with Render size = Output. |
+| **Render size** | Whether the viewport's engines render at the output resolution (shown scaled to fit) or at the viewport's own pixel size. |

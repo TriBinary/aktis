@@ -16,7 +16,8 @@ evaluation in `aktis_scene::timeline` (task 2); project files with a File menu (
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
 undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
-helper (task 7). Everything else is `Planned`.
+helper (task 7); the output resolution and Render size (task 8). Everything else is
+`Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-in-progress).
 
@@ -251,7 +252,7 @@ or at in when it is outside in/out or on the last frame; without Loop it stops o
 frame before out; Loop is saved with the panel layout (`app.ron`), not in the project; the
 playhead always lands on frames; each playhead move drops the fly camera's override; the
 viewport always passes the playhead's clock to the engines (not only while playing); the
-frame guide is always on for now (task 8 adds viewport-size output). Details:
+frame guide shows with Render size = Output (task 8). Details:
 [app.md → Playback](app.md#playback).
 
 ### Engines
@@ -296,7 +297,12 @@ frame guide is always on for now (task 8 adds viewport-size output). Details:
 - **PNG sequence:** `<folder>/<name>_0001.png` (4 digits, more when needed; numbered from
   the frame index + 1). 16-bit PNG and EXR are out of scope.
 - **Save PNG…** gains an option to render at the output resolution instead of the viewport
-  size.
+  size. Built differently (task 8, agreed with the maintainer): a **Render size** setting
+  (Output, the default, or Viewport) makes the viewport's engines render at the output
+  resolution, shown scaled to fit; Save PNG saves what is shown. A path-traced still then
+  accumulates visibly with its usual controls instead of freezing the app inside the click.
+  Custom sides are rounded up to even; sizes beyond the GPU's limit render at the largest
+  size with the same aspect. Details: [app.md → Output](app.md#output).
 
 ### Video encoding (ffmpeg)
 

@@ -188,6 +188,7 @@ struct Registered {
     id: egui::TextureId,
     source: Source,
     generation: u64,
+    filter: wgpu::FilterMode,
 }
 
 /// Result of [`Viewport::render`].
@@ -216,6 +217,7 @@ impl Viewport {
     /// Renders whatever the [`Scheduler`] decides for `key` (scene, pixel size, world
     /// version; the version must change whenever the engines' world changes) and makes sure
     /// egui shows the chosen output. `interacting` is true while the camera is being moved.
+    /// `smooth`: the image is drawn scaled (see [`display`]), so egui samples it linearly.
     pub fn render(
         &mut self,
         render_state: &egui_wgpu::RenderState,
@@ -223,6 +225,7 @@ impl Viewport {
         engines: Engines<'_>,
         key: FrameKey,
         interacting: bool,
+        smooth: bool,
     ) -> Result<Shown, RenderError> {
         let Engines {
             preview,
@@ -263,7 +266,7 @@ impl Viewport {
             _ => (Source::Preview, preview.output()),
         };
         Ok(Shown {
-            texture: output.map(|out| self.show(render_state, source, out)),
+            texture: output.map(|out| self.show(render_state, source, out, smooth)),
             source,
             progress: match kind {
                 Some(Kind::Progressive(p)) => Some(p),
@@ -287,16 +290,26 @@ impl Viewport {
         rs: &egui_wgpu::RenderState,
         source: Source,
         out: EngineOutput,
+        smooth: bool,
     ) -> egui::TextureId {
-        // The output is drawn at 1:1 pixel size, so nearest filtering is exact.
-        let filter = wgpu::FilterMode::Nearest;
+        // Drawn at 1:1 pixel size nearest filtering is exact; scaled, linear looks right.
+        let filter = if smooth {
+            wgpu::FilterMode::Linear
+        } else {
+            wgpu::FilterMode::Nearest
+        };
         let current = Registered {
             id: egui::TextureId::default(),
             source,
             generation: out.generation,
+            filter,
         };
         match self.registered {
-            Some(r) if r.source == source && r.generation == out.generation => r.id,
+            Some(r)
+                if r.source == source && r.generation == out.generation && r.filter == filter =>
+            {
+                r.id
+            }
             Some(r) => {
                 rs.renderer
                     .write()
@@ -325,6 +338,26 @@ pub fn pixel_size(rect: egui::Rect, pixels_per_point: f32, max_dimension: u32) -
     (px(rect.width()), px(rect.height()))
 }
 
+/// Where an image of `size` pixels is drawn in the viewport `rect`, and whether it is
+/// scaled (then egui should sample it smoothly). `fit`: the image has the output's size and
+/// is fitted inside the viewport keeping its aspect ([`frame_guide`]); otherwise it fills
+/// `rect` (it was rendered at the viewport's pixel size).
+pub fn display(
+    rect: egui::Rect,
+    pixels_per_point: f32,
+    size: (u32, u32),
+    fit: bool,
+) -> (egui::Rect, bool) {
+    let shown = if fit {
+        frame_guide(rect, size).unwrap_or(rect)
+    } else {
+        rect
+    };
+    let px = shown.size() * pixels_per_point;
+    let scaled = (px.x - size.0 as f32).abs() > 0.5 || (px.y - size.1 as f32).abs() > 0.5;
+    (shown, scaled)
+}
+
 /// The output frame inside the viewport `rect`: the largest centred rectangle with the
 /// output's aspect. `None` when the aspects match within half a percent (no guide needed).
 pub fn frame_guide(rect: egui::Rect, output: (u32, u32)) -> Option<egui::Rect> {
@@ -347,6 +380,22 @@ pub fn frame_guide(rect: egui::Rect, output: (u32, u32)) -> Option<egui::Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_fits_output_images_and_flags_scaling() {
+        let r = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        // Output 1920×1080 in a 4:3 viewport at 2×: fitted to 800×450 points = 1600×900 px.
+        let (shown, scaled) = display(r, 2.0, (1920, 1080), true);
+        assert_eq!(shown.size(), egui::vec2(800.0, 450.0));
+        assert!(scaled);
+        // Exactly the viewport's pixels: 1:1.
+        let (shown, scaled) = display(r, 2.0, (1600, 1200), true);
+        assert_eq!(shown, r);
+        assert!(!scaled);
+        // Viewport size: fills the rect at 1:1, but a size clamped by the device is scaled.
+        assert_eq!(display(r, 1.0, (800, 600), false), (r, false));
+        assert!(display(r, 4.0, (2048, 2048), false).1);
+    }
 
     #[test]
     fn frame_guide_fits_the_output_aspect() {

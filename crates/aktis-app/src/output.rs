@@ -6,6 +6,30 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+/// Resolution presets offered in the Output section (anything else is "Custom").
+pub const PRESETS: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
+/// Smallest output side in pixels.
+pub const MIN_SIDE: u32 = 16;
+/// Largest output side accepted from a file (the GPU may allow less; see
+/// [`OutputSettings::fitted`]).
+pub const MAX_SIDE: u32 = 16384;
+
+/// `side` clamped to [`MIN_SIDE`]–[`MAX_SIDE`] and rounded up to even (H.264 and H.265
+/// need even sides).
+pub fn even_side(side: u32) -> u32 {
+    (side.clamp(MIN_SIDE, MAX_SIDE).saturating_add(1) & !1).min(MAX_SIDE)
+}
+
+/// What size the viewport's engines render at (saved with the app, not in projects).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RenderSize {
+    /// The output resolution, shown scaled to fit the viewport (what Save PNG saves).
+    #[default]
+    Output,
+    /// The viewport's own pixel size (no frame guide).
+    Viewport,
+}
+
 /// What a job writes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,13 +88,82 @@ impl Default for OutputSettings {
 }
 
 impl OutputSettings {
-    /// Values clamped into range (hand-edited files): sides 16–16384, CRF 0–51, an empty
-    /// path read as none.
+    /// Values clamped into range (hand-edited files): sides 16–16384 and even, CRF 0–51,
+    /// an empty path read as none.
     pub fn clamped(mut self) -> Self {
-        self.width = self.width.clamp(16, 16384);
-        self.height = self.height.clamp(16, 16384);
+        self.width = even_side(self.width);
+        self.height = even_side(self.height);
         self.quality = self.quality.min(51);
         self.path = self.path.filter(|p| !p.as_os_str().is_empty());
         self
+    }
+
+    /// `(width, height)`.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The size rendered on a device whose textures are at most `max_dimension` per side:
+    /// the output size, or when a side is larger, the largest even size with the same
+    /// aspect that fits.
+    pub fn fitted(&self, max_dimension: u32) -> (u32, u32) {
+        let max = max_dimension.max(MIN_SIDE);
+        let (w, h) = (self.width.max(1), self.height.max(1));
+        if w <= max && h <= max {
+            return (w, h);
+        }
+        let scale = f64::from(max) / f64::from(w.max(h));
+        let side = |v: u32| {
+            let scaled = (f64::from(v) * scale).floor() as u32 & !1;
+            scaled.clamp(MIN_SIDE.min(max), max)
+        };
+        (side(w), side(h))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sides_are_even_and_in_range() {
+        assert_eq!(even_side(1919), 1920);
+        assert_eq!(even_side(1920), 1920);
+        assert_eq!(even_side(3), MIN_SIDE);
+        assert_eq!(even_side(99_999), MAX_SIDE);
+        let s = OutputSettings {
+            width: 1001,
+            height: 17,
+            ..OutputSettings::default()
+        }
+        .clamped();
+        assert_eq!(s.size(), (1002, 18));
+    }
+
+    #[test]
+    fn fitted_keeps_the_aspect_within_the_device_limit() {
+        let s = OutputSettings {
+            width: 16384,
+            height: 9216,
+            ..OutputSettings::default()
+        };
+        assert_eq!(s.fitted(16384), (16384, 9216));
+        assert_eq!(s.fitted(8192), (8192, 4608));
+        let portrait = OutputSettings {
+            width: 4000,
+            height: 10000,
+            ..OutputSettings::default()
+        };
+        let (w, h) = portrait.fitted(8192);
+        assert_eq!(h, 8192);
+        assert_eq!(w, 3276, "4000 × 0.8192 = 3276.8 → even 3276");
+        assert_eq!(OutputSettings::default().fitted(8192), (1920, 1080));
+    }
+
+    #[test]
+    fn presets_are_even() {
+        for (w, h) in PRESETS {
+            assert_eq!((even_side(w), even_side(h)), (w, h));
+        }
     }
 }

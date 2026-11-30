@@ -18,7 +18,8 @@ Project files (`*.aktis.toml`) open and save from the File menu (see "Project fi
 bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Undo/Redo
 step through scene and timeline edits (see "Undo and redo"). The timeline plays in real
 time (K), the preview draws the camera path, and a frame guide shows the output's aspect
-(see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper").
+(see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper"). The viewport renders at the
+output resolution (see "Output").
 
 ## Design
 
@@ -47,7 +48,7 @@ time (K), the preview draws the camera path, and a frame guide shows the output'
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
 | `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state; File menu, project snapshots, unsaved-changes dialog |
 | `project_file.rs` | `ProjectFile`: the `*.aktis.toml` format (sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
-| `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`; stored only until M7 tasks 8–10) |
+| `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`), resolution presets, even sides, fitting to the GPU limit, `RenderSize` |
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
 | `orbit.rs` | The Orbit helper's values and key generation |
@@ -316,10 +317,32 @@ M7 task 6; design in [animation.md](animation.md#playback).
   line, hidden behind blocks), a 7-px dot per position key and the key at the playhead in
   blue (`aktis_render::path_overlay`). Not when the preview stands in for the path tracer.
   Save PNG renders the preview again without it.
-- **Frame guide:** when the output's aspect (`[output]` width × height, default 1920×1080)
-  differs from the viewport's by more than 0.5 %, the area outside the largest centred
-  output-shaped rectangle is darkened and the rectangle outlined (egui paint, never in
-  saved images), for every engine.
+- **Frame guide:** with Render size = Output, when the output's aspect differs from the
+  viewport's by more than 0.5 %, the area outside the fitted image is darkened and the
+  image outlined (egui paint, never in saved images), for every engine. Not shown with
+  Render size = Viewport.
+
+### Output
+
+An Output section in the right panel under Render (M7 task 8):
+
+| Control | Does |
+|---|---|
+| Render size: **Output** (default) / Viewport | Output: the viewport's engines render at the output resolution and the image is drawn scaled to fit the viewport, keeping its aspect (frame guide around it). Viewport: they render at the viewport's pixel size, as before M7. Saved in `app.ron`, not in projects |
+| Resolution | 1280 × 720, 1920 × 1080 (default), 2560 × 1440, 3840 × 2160, Custom |
+| Custom width × height | 16 to the GPU's `max_texture_dimension_2d`; rounded up to even (H.264/H.265 need even sides) |
+
+- **Larger than the GPU allows:** a note says so and the engines render at the largest even
+  size with the same aspect (`OutputSettings::fitted`).
+- **Display** (`viewport::display`): the image is drawn at 1:1 with nearest filtering when
+  its pixels match the screen, else scaled with linear filtering.
+- The path tracer accumulates, and the denoiser runs, at the output size; it is slower than
+  a small viewport at large sizes. The preview's path overlay is drawn into the image, so it
+  scales with it; the text overlays stay on the viewport.
+- **Save PNG…** saves what is shown, so at the output resolution with Render size = Output
+  (the design's "render at output resolution" option became this setting; decided with the
+  maintainer while planning task 8, because rendering a path-traced still inside the click
+  would freeze the app).
 
 ### Orbit helper
 
@@ -366,8 +389,9 @@ with the reason. Builds without the feature skip it.
 
 ### Viewport
 
-- Each frame, the viewport size in physical pixels (`rect × pixels_per_point`, clamped to
-  `max_texture_dimension_2d`) is the render resolution.
+- Each frame the render resolution is the output resolution (Render size = Output, fitted
+  to `max_texture_dimension_2d`) or the viewport size in physical pixels (`rect ×
+  pixels_per_point`, clamped to `max_texture_dimension_2d`); see "Output".
 - **Scheduling** (`viewport::Scheduler`, pure logic, unit tested). The frame key
   (`FrameKey`) is scene, size, world version, the playhead's frame clock and the preview's
   path overlay. Playback counts as the camera moving:
@@ -428,7 +452,8 @@ with the reason. Builds without the feature skip it.
   shown. While a job runs the app repaints every 30 ms to pick up the result. The overlay
   adds "· denoised". Saved as `denoise` (see "Saved state").
 - **Save PNG…** (Render panel): native save dialog (`rfd`); saves the selected engine's
-  current image at the viewport's pixel size (the preview without the path overlay) (the path tracer's image as far as it has
+  current image at the render size: the output resolution, or the viewport's pixel size
+  with Render size = Viewport (the preview without the path overlay) (the path tracer's image as far as it has
   converged, tonemapped). With Denoise on and "Denoised" selected, the path tracer's image is
   denoised first if it isn't yet (the app waits, a fraction of a second), so the file is the
   denoised image; with "Raw", the raw one. Suggested name: the world name made file-safe plus
