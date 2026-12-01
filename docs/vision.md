@@ -11,7 +11,8 @@ either:
   outside the game.
 
 It's inspired by [Chunky](https://chunky-dev.github.io/docs/), but with GPU rendering by
-default, a simpler UI, and an architecture that leaves room for animation later.
+default, a simpler UI, and animation built in. Since 0.1.0 (2026-12-01) Aktis is in beta: all
+planned milestones are done (see [roadmap.md](roadmap.md)).
 
 ## Goals
 
@@ -22,9 +23,10 @@ default, a simpler UI, and an architecture that leaves room for animation later.
    LabPBR materials, stack on top.
 4. **Shader-pack support.** Popular packs render correctly; compatibility grows over time.
 5. **Simple UI.** Sensible defaults; advanced settings tucked away.
-6. **Stills first, animation-ready.** Scene data is plain values that can later be keyframed.
-7. **Small worlds fast; big worlds possible.** Optimise for builds and small areas; stream and
-   use lower detail for large maps later.
+6. **Stills and animation.** Scene data is plain values, keyframed on a timeline and
+   rendered to PNG sequences or video.
+7. **Small worlds fast; big worlds possible.** Optimise for builds and small areas; large maps
+   load a detail area within a memory budget and show the rest as far terrain.
 
 ## Non-goals (for now)
 

@@ -184,7 +184,8 @@ and the timeline; the image and the panels show `scene_at(base, playhead)` with 
 camera's override on top. Code: `aktis-app/src/animate.rs`.
 
 **Header:** Play/Pause, Loop, current time (`mm:ss.ff` and frame number), fps, duration, in/out
-fields, Orbit…, and Add to queue. Built so far: everything but Add to queue (task 9).
+fields and Orbit…. Jobs are added from the Render queue tab (Add animation… / Add still…,
+task 9b), not from the header.
 
 **Dope sheet (After Effects style):**
 

@@ -6,6 +6,42 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
+First release, a **beta**: every planned milestone (M1–M8) is done. Tested by hand on macOS
+(Apple Silicon); Windows is built and tested in CI but not yet smoke-tested by hand.
+
+### Highlights
+
+- **Worlds:** opens Java Edition 26.3 saves from the vanilla launcher or Prism Launcher,
+  with the instance's resource packs stacked on top of your own client jar (no Mojang
+  assets are shipped).
+- **Preview:** a rasterized fly-through of the selected area, with water, lava, paintings,
+  item frames and display entities.
+- **Path Tracer:** progressive GPU path tracing with a Preetham sky and sun, LabPBR
+  normal and specular maps, glowing blocks as lights, refracting water, height fog with
+  light shafts, and Open Image Denoise.
+- **Shader Pack:** OptiFine/Iris packs run outside the game, compiled for Metal and
+  DX12/Vulkan, shadows and custom textures included. BSL and Complementary Reimagined
+  render.
+- **Animation:** a keyframe timeline for the camera, sun, sky and fog, real-time
+  playback with the camera path drawn, project files (`*.aktis.toml`), a render queue,
+  PNG sequences and MP4/MOV video through your own ffmpeg.
+- **Big worlds:** a memory budget that lowers the detail radius to fit, one geometry
+  copy per engine in use, far terrain out to 512 chunks in every engine (through
+  Distant Horizons programs in shader packs), and a detail area that follows the camera.
+
+### Known limitations
+
+- Windows: not smoke-tested by hand. Binaries aren't signed or notarized (on macOS,
+  right-click → Open the first time).
+- Fixed plains biome tint; no block entities (chests, signs, …) or mobs.
+- Shader packs: pack defaults only (no options UI); no compute passes, raw custom textures,
+  clouds/weather/particle/entity programs; far terrain casts no shadow (`dh_shadow` isn't
+  run).
+- Far terrain is a heightfield: no overhangs, caves, entities or biome tints far away.
+- No headless rendering, 16-bit PNG/EXR, motion blur or animated block textures.
+
 ### Added
 - Re-centring: when the camera flies more than half the detail radius from the centre, a new
   detail area (and its far terrain) loads around it in the background and replaces the old

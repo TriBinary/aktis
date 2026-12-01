@@ -15,6 +15,14 @@ finishes.
 | M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
 | M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
 
+## Releases
+
+| Version | Date | Contents | State |
+|---|---|---|---|
+| 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
+
+What's planned next is listed under "After 0.1.0" at the end of this file.
+
 ## M0: Scaffold (done)
 
 - [x] Cargo workspace with seven crates and workspace-level dependency versions
@@ -1150,3 +1158,18 @@ counted on its own.
 
 Out of scope for M8: chunk-by-chunk streaming, hiding unseen cave faces, a disk cache for
 far tiles (unless task 4 needs it), overhangs and caves in far terrain, far entities.
+
+## After 0.1.0 (planned)
+
+No milestones are defined yet. Collected from the milestones' out-of-scope notes and the
+subsystem docs' open questions, roughly by how often they came up:
+
+| Area | Item | From |
+|---|---|---|
+| Platforms | Windows (DX12/Vulkan) smoke tests by hand for M3–M8 | M3–M8 closes |
+| Platforms | Signed and notarized macOS builds, a `.app` bundle | [ci-and-release.md](dev/ci-and-release.md) |
+| World | Biome tints, block entities (chests, signs, …), mobs and armor stands | M1, [world.md](subsystems/world.md), [assets.md](subsystems/assets.md) |
+| Shader packs | Pack options UI, compute passes, raw/resource-location custom textures, `dh_shadow`, cloud/weather/entity programs | [shader-packs.md](subsystems/shader-packs.md) |
+| Path tracer | 16-bit PNG/EXR output, motion blur, temporal denoising | M2, M7 |
+| Animation | Headless rendering, graph editor and Bézier handles, animated block textures, animating engine settings | M7, [animation.md](subsystems/animation.md) |
+| Big worlds | Re-centring that keeps the overlap, centring the first load on a keyed camera, hiding unseen cave faces, chunk streaming, overhangs and caves far away | M8, [far-terrain.md](subsystems/far-terrain.md) |

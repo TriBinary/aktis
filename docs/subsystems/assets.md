@@ -7,7 +7,7 @@ installation and resource packs.
 
 ## Status
 
-**In progress.** Implemented: install discovery (`install` module), `ResourceLocation`
+**Working** (0.1.0). Implemented: install discovery (`install` module), `ResourceLocation`
 (parsing, asset paths) and `AssetStack` (reading files from the client jar and resource packs,
 top of stack first, `AssetStack::open` for a jar plus packs with pack-format checks),
 blockstate parsing/model selection (`BlockStateDef`) and block model resolution + baking

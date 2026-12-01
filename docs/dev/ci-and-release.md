@@ -36,6 +36,10 @@ notarization and a `.app` bundle are planned.
 
 ## How to release
 
+Released so far: none tagged yet; 0.1.0 (beta) is prepared in `CHANGELOG.md` → `## [0.1.0] - 2026-12-01`
+and `Cargo.toml`, waiting for the `v0.1.0` tag.
+
+
 1. On a branch: bump `version` in the root `Cargo.toml` (`[workspace.package]`), move the
    `## [Unreleased]` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`, and merge via PR.
 2. Tag the merge commit on upstream and push the tag:

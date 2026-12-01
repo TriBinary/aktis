@@ -7,7 +7,7 @@ settings panel, rendering and export.
 
 ## Status
 
-**In progress.** Project panel picks an instance and a world, sets the selection and loads it
+**Working** (0.1.0, M1–M8). Project panel picks an instance and a world, sets the selection and loads it
 in the background into a fly-through preview viewport, with resource packs stacked per
 instance; choices persist between runs. The
 command line can load a world directly. The viewport can show the progressive path tracer

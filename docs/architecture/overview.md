@@ -43,8 +43,8 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
    around the detail area is drawn by every engine, a memory budget sizes the detail area,
    and the detail area re-centres on the camera
    ([far-terrain.md](../subsystems/far-terrain.md), ADRs 0019 and 0020).
-5. **Render:** the active engine renders into a texture shown in the egui viewport (today the
-   rasterized Preview, ADR 0006). The path tracer accumulates samples progressively, one pass
+5. **Render:** the active engine renders into a texture shown in the egui viewport: the
+   rasterized Preview (ADR 0006), the Path Tracer or a Shader Pack. The path tracer accumulates samples progressively, one pass
    per frame, and the preview stands in while the camera moves.
 6. **Export:** `aktis_render::export::save_png` reads the selected engine's output back and
    writes an 8-bit PNG at the render size (the output resolution, or the viewport's); the

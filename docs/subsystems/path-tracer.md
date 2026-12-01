@@ -13,7 +13,7 @@ reference traversal; the `PathTracer` engine with GPU upload, the WGSL traversal
 accumulation and tonemapping) and the **albedo view** (matches the preview); selectable in
 the app, with M2 materials: cutout holes on every ray, tinted see-through translucent
 blocks, glowing emissive surfaces. PNG export (`aktis_render::export`) and the app's
-path-tracer controls work too. M4 so far: the **denoiser features** (first-hit albedo and
+path-tracer controls work too. M4: the **denoiser features** (first-hit albedo and
 normal, see "Denoiser features") and **denoising** with OIDN in the engine (see
 "Denoiser"), with Denoise controls in the app (`docs/subsystems/app.md`). Performance: see
 "Performance" below. M8: the engine's data is uploaded only while it is in use (ADR 0020),

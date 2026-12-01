@@ -10,32 +10,44 @@ two engines:
 
 Runs on **macOS (Apple Silicon)** and **Windows**.
 
-> **Status: early development.** Milestones M1–M6 are done: Aktis loads 26.3 worlds with
-> resource packs, shows a fly-through preview and path-traces it with LabPBR materials,
-> glowing blocks as lights, water, height fog, paintings, item frames and display entities,
-> and denoises the result. Its shader-pack engine renders worlds with BSL and Complementary
-> Reimagined, shadows included; see the [roadmap](docs/roadmap.md).
+> **Status: beta (0.1.0).** All planned milestones (M1–M8) are done and tested by hand on
+> macOS. Windows is built and tested in CI but not yet smoke-tested by hand. Expect rough
+> edges; see the [changelog](CHANGELOG.md) for known limitations and the
+> [roadmap](docs/roadmap.md) for what's next.
 
 ## Features
 
-- Open any Java Edition world (26.3) and select an area to render
+- Open any Java Edition world (26.3) from the vanilla launcher or Prism Launcher and select
+  an area to render
 - Vanilla look from your own Minecraft installation, with resource packs stacked on top
-- LabPBR materials (normal and specular maps, metals, emission)
-- Progressive GPU path tracing with denoising (Open Image Denoise)
+- Fly-through preview of the selected area
+- Progressive GPU path tracing with LabPBR materials (normal and specular maps, metals,
+  emission) and denoising (Open Image Denoise)
 - Glowing blocks that light their surroundings, refracting water, height fog with light shafts
 - Paintings, item frames and block/item display entities
 - OptiFine/Iris shader packs with shadows and custom textures (BSL and Complementary
   Reimagined tested), compiled for Metal and DX12/Vulkan
-- Simple UI with sensible defaults
-- Planned: shader-pack options, mobs and block entities, animation and video
+- Animation: keyframe timeline for camera, sun, sky and fog, real-time playback, render
+  queue, PNG sequences and MP4/MOV video through your own ffmpeg
+- Big worlds: a memory budget, and far terrain out to 512 chunks in every engine around a
+  detail area that follows the camera
+- Project files (`*.aktis.toml`) and a simple UI with sensible defaults
+- Not yet: shader-pack options, biome tints, mobs and block entities, headless rendering
 
 ## Requirements
 
 - Minecraft Java Edition installed (Aktis reads vanilla textures from your copy; it never
   ships Mojang assets)
 - A GPU with Metal (macOS) or DirectX 12 / Vulkan (Windows) support
+- Optional: [ffmpeg](https://ffmpeg.org/) for video output
 
-## Building
+## Download
+
+Prebuilt archives for macOS (Apple Silicon and Intel) and Windows x64 are attached to each
+[GitHub release](https://github.com/TriBinary/aktis/releases). They aren't signed yet: on
+macOS, right-click → Open the first time.
+
+## Building from source
 
 ```sh
 git clone https://github.com/TriBinary/aktis.git
