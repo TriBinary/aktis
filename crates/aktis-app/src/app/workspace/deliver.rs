@@ -1,0 +1,147 @@
+//! Video › Deliver (M9 task 7, ADR 0022): output presets and settings, the destination
+//! (default `<project>/exports/`), ffmpeg, what a render covers, the frame at the playhead
+//! and the project's render queue.
+
+use super::*;
+use crate::output::OUTPUT_PRESETS;
+
+impl AktisApp {
+    /// The Deliver page.
+    pub(in crate::app) fn deliver_ui(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("deliver_queue")
+            .resizable(true)
+            .default_size(260.0)
+            .min_size(120.0)
+            .show(ui, |ui| self.queue_ui(ui));
+        egui::Panel::bottom("deliver_transport")
+            .resizable(false)
+            .show(ui, |ui| self.transport_ui(ui));
+        egui::Panel::left("deliver_output")
+            .default_size(300.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    let job = self.job_active();
+                    ui.add_enabled_ui(!job, |ui| self.output_settings_ui(ui));
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| self.viewport_ui(ui));
+    }
+
+    /// Presets, format details and ffmpeg, destination, what a render covers.
+    fn output_settings_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Output");
+        for p in OUTPUT_PRESETS {
+            let enabled = !p.format.is_video() || self.ffmpeg.is_ok();
+            let r = ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::selectable(p.matches(&self.output), p.label),
+                )
+                .on_hover_text(p.hint)
+                .on_disabled_hover_text("Needs ffmpeg (see below)");
+            if r.clicked() {
+                self.output.format = p.format;
+                self.output.quality = p.quality;
+            }
+        }
+        if !OUTPUT_PRESETS.iter().any(|p| p.matches(&self.output)) {
+            ui.add_enabled(false, egui::Button::selectable(true, "Custom"));
+        }
+        ui.add_space(6.0);
+        self.format_ui(ui);
+
+        ui.separator();
+        ui.strong("Destination");
+        let root = self
+            .project_path
+            .as_deref()
+            .and_then(project_dir::root_of)
+            .map(Path::to_owned);
+        let name = self.job_name();
+        let format = self.output.format;
+        match crate::output::destination(
+            self.output.path.as_deref(),
+            root.as_deref(),
+            &name,
+            format,
+        ) {
+            Some(dest) => {
+                ui.label(dest.display().to_string());
+                if self.output.path.is_none() {
+                    ui.weak("The project's exports folder (default)");
+                }
+            }
+            None => {
+                ui.weak("Save the project to render into its exports folder, or choose a place.");
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Choose…").clicked() {
+                self.choose_destination(&name);
+            }
+            if self.output.path.is_some()
+                && root.is_some()
+                && ui
+                    .button("Default")
+                    .on_hover_text("Back to the project's exports folder")
+                    .clicked()
+            {
+                self.output.path = None;
+            }
+        });
+
+        ui.separator();
+        ui.strong("A render covers");
+        let frames = self.timeline.frame_range();
+        let (w, h) = self.canvas.size();
+        ui.label(format!(
+            "Frames {}–{} ({}) at {} fps",
+            frames.start,
+            frames.end.saturating_sub(1),
+            frames.len(),
+            self.timeline.fps
+        ));
+        ui.label(format!("{w} × {h} px"));
+        ui.label(match self.engine {
+            EngineChoice::Preview => "Preview".to_owned(),
+            EngineChoice::PathTracer => format!(
+                "Path tracer, {} spp",
+                self.session.path_tracer.settings.target_spp
+            ),
+            EngineChoice::ShaderPack => "Shader pack".to_owned(),
+        });
+        ui.weak("Add animation… or Add still… below queues a snapshot of the project.");
+    }
+
+    /// Asks where animation jobs write: a video file, or a folder for a PNG sequence.
+    fn choose_destination(&mut self, name: &str) {
+        let format = self.output.format;
+        let start = self
+            .output
+            .path
+            .as_deref()
+            .and_then(|p| if p.is_dir() { Some(p) } else { p.parent() })
+            .map(Path::to_owned)
+            .or_else(|| self.project_dir_parent());
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = start {
+            dialog = dialog.set_directory(dir);
+        }
+        let picked = if format.is_video() {
+            let ext = format.extension();
+            dialog
+                .set_title("Save video")
+                .add_filter(format.label(), &[ext])
+                .set_file_name(format!("{name}.{ext}"))
+                .save_file()
+                .map(|p| with_extension(p, ext))
+        } else {
+            dialog.set_title("Folder for the frames").pick_folder()
+        };
+        if let Some(path) = picked {
+            self.output.path = Some(path);
+        }
+    }
+}

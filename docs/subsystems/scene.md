@@ -193,8 +193,8 @@ Castle.aktis/
   project.aktis.toml   # format 2, below
   thumbnail.png        # longest side 512 px; written on save
   renders/             # Planned (task 8), Image only: NNNN.png + index.toml (the filmstrip)
-  exports/             # Planned (task 7), Video only: default output destination
-  queue.toml           # Planned (task 7), Video only: the render queue
+  exports/             # Video only: default output destination (created when a job is added)
+  queue.toml           # Video only: the render queue (written when it changes)
   .autosave.toml       # Planned (task 9): recovery copy while there are unsaved changes
 ```
 

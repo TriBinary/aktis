@@ -119,6 +119,22 @@ pub fn next_key(timeline: &Timeline, property: Property, t: f64) -> Option<f64> 
         .find(|&time| time > t + half)
 }
 
+/// Time of the last key of any property more than half a frame before `t`.
+pub fn previous_any_key(timeline: &Timeline, t: f64) -> Option<f64> {
+    Property::ALL
+        .iter()
+        .filter_map(|&p| previous_key(timeline, p, t))
+        .max_by(f64::total_cmp)
+}
+
+/// Time of the first key of any property more than half a frame after `t`.
+pub fn next_any_key(timeline: &Timeline, t: f64) -> Option<f64> {
+    Property::ALL
+        .iter()
+        .filter_map(|&p| next_key(timeline, p, t))
+        .min_by(f64::total_cmp)
+}
+
 /// Sets the key of `property` at `t` (snapped to a frame) to `value`, keeping the mode of a
 /// key already there (new keys are `smooth`). Turns the stopwatch on.
 pub fn set_key(timeline: &mut Timeline, property: Property, t: f64, value: Value) {

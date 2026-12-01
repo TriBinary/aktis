@@ -1,25 +1,48 @@
 //! The workspace of the open project: its layout, the fly camera, undo/redo and the menu
-//! bar. Today's single layout is the Video workspace (M9 task 3); the Image workspace comes
-//! in task 8.
+//! bar. Video projects have the Animate and Deliver pages (M9 task 7); Image projects keep
+//! the earlier layout until the Image workspace (task 8).
 
+mod deliver;
 mod file;
 mod header;
+mod inspector;
 mod panels;
 mod video;
 mod viewport;
 
+pub(in crate::app) use inspector::InspectorTab;
+
 use super::*;
 
 impl AktisApp {
-    /// The workspace: menu bar, bottom panel (timeline and render queue), Project panel,
-    /// settings panel and the viewport. One layout for every project until the Image
-    /// workspace (M9 task 8).
+    /// The workspace: menu bar and header, then the page. Video › Animate: timeline, transport
+    /// bar, Project panel with Camera moves, Inspector, viewport. Video › Deliver: see
+    /// `deliver.rs`. Image (until task 8): the timeline and render queue tabs, Project panel,
+    /// Inspector, viewport.
     pub(in crate::app) fn workspace_ui(&mut self, ui: &mut egui::Ui) {
         self.edit_shortcuts(ui.ctx());
         self.play_shortcut(ui.ctx());
         self.tick_playback(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| self.menu_ui(ui));
         egui::Panel::top("header").show(ui, |ui| self.header_ui(ui));
+        let video = self.mode == ProjectMode::Video;
+        if video && self.video_page == VideoPage::Deliver {
+            self.deliver_ui(ui);
+        } else {
+            self.animate_ui(ui, video);
+        }
+        self.orbit_ui(ui.ctx());
+        self.queue_add_ui(ui.ctx());
+        // An edit becomes one undo step once it's finished: no mouse button held, no text
+        // field being typed in.
+        let ctx = ui.ctx();
+        let settled = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
+        self.history
+            .observe(&self.scene, &self.timeline, self.canvas, settled);
+    }
+
+    /// Video › Animate, or an Image project's layout until task 8.
+    fn animate_ui(&mut self, ui: &mut egui::Ui, video: bool) {
         if self.timeline_panel.open {
             egui::Panel::bottom("timeline")
                 .resizable(true)
@@ -31,26 +54,27 @@ impl AktisApp {
                 .resizable(false)
                 .show(ui, |ui| self.bottom_panel_ui(ui));
         }
-        self.orbit_ui(ui.ctx());
-        self.queue_add_ui(ui.ctx());
+        if video {
+            egui::Panel::bottom("transport")
+                .resizable(false)
+                .show(ui, |ui| self.transport_ui(ui));
+        }
         egui::Panel::left("project").show(ui, |ui| {
             let job = self.job_active();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
+                if video {
+                    ui.separator();
+                    self.camera_moves_ui(ui);
+                }
             });
         });
         egui::Panel::right("settings").show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.settings_ui(ui));
+            self.inspector_ui(ui);
         });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.viewport_ui(ui));
-        // An edit becomes one undo step once it's finished: no mouse button held, no text
-        // field being typed in.
-        let ctx = ui.ctx();
-        let settled = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
-        self.history
-            .observe(&self.scene, &self.timeline, self.canvas, settled);
     }
 
     /// Right-drag look: hides and grabs the cursor for the drag and turns the camera by raw

@@ -1,6 +1,6 @@
-//! The workspace header (M9 task 6, ADR 0022): ⌂ Home, the project's name and mode, and the
-//! canvas chip whose popover changes the canvas (presets, custom size, aspect lock, swap).
-//! Engine and Render move here with the per-mode workspaces (tasks 7–8).
+//! The workspace header (M9 tasks 6–7, ADR 0022): ⌂ Home, the project's name and mode, the
+//! canvas chip whose popover changes the canvas (presets, custom size, aspect lock, swap),
+//! the engine, and in Video projects the Animate / Deliver pages and ▶ Render.
 
 use super::*;
 
@@ -43,7 +43,43 @@ impl AktisApp {
                     secs % 60
                 ));
             }
+            ui.separator();
+            ui.add_enabled_ui(!job, |ui| self.engine_choice_ui(ui));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.mode != ProjectMode::Video {
+                    return;
+                }
+                if ui
+                    .button("▶ Render")
+                    .on_hover_text("Deliver: output settings and the render queue")
+                    .clicked()
+                {
+                    self.video_page = VideoPage::Deliver;
+                }
+                ui.separator();
+                for page in [VideoPage::Deliver, VideoPage::Animate] {
+                    ui.selectable_value(&mut self.video_page, page, page.label());
+                }
+            });
         });
+    }
+
+    /// Preview / Path tracer / Shader pack.
+    fn engine_choice_ui(&mut self, ui: &mut egui::Ui) {
+        let before = self.engine;
+        ui.selectable_value(&mut self.engine, EngineChoice::Preview, "Preview")
+            .on_hover_text("A quick rasterized view");
+        ui.selectable_value(&mut self.engine, EngineChoice::PathTracer, "Path tracer")
+            .on_hover_text("Photoreal; the preview is shown while the camera moves");
+        ui.selectable_value(&mut self.engine, EngineChoice::ShaderPack, "Shader pack")
+            .on_hover_text(
+                "An OptiFine/Iris shader pack, such as BSL or Complementary (chosen on the \
+                 Inspector's Render tab)",
+            );
+        if self.engine != before {
+            self.session.viewport.invalidate();
+            self.inspector_tab = InspectorTab::Render;
+        }
     }
 
     /// The canvas popover: the mode's presets, custom width × height with 🔗 and ⟲.

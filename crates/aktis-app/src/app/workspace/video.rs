@@ -382,7 +382,57 @@ impl AktisApp {
         let mut name = self.job_name();
         let mut video = None;
         let format = self.output.format;
+        // A set destination (or the project's exports folder) needs no dialog.
+        let root = self
+            .project_path
+            .as_deref()
+            .and_then(project_dir::root_of)
+            .map(Path::to_owned);
+        let dest = (kind == JobKind::Animation)
+            .then(|| {
+                crate::output::destination(
+                    self.output.path.as_deref(),
+                    root.as_deref(),
+                    &name,
+                    format,
+                )
+            })
+            .flatten();
         let target = match kind {
+            JobKind::Animation if let Some(dest) = dest => {
+                let made = if format.is_video() {
+                    dest.parent().map(std::fs::create_dir_all)
+                } else {
+                    Some(std::fs::create_dir_all(&dest))
+                };
+                if let Some(Err(e)) = made {
+                    self.project_notes =
+                        vec![(true, format!("can't create {}: {e}", dest.display()))];
+                    return;
+                }
+                if format.is_video() {
+                    name = file_stem(
+                        &dest
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                    );
+                    let dir = dest
+                        .parent()
+                        .unwrap_or(Path::new("."))
+                        .join(format!("{name}_frames"));
+                    video = Some(dest);
+                    JobTarget::Sequence {
+                        dir,
+                        name: name.clone(),
+                    }
+                } else {
+                    JobTarget::Sequence {
+                        dir: dest,
+                        name: name.clone(),
+                    }
+                }
+            }
             JobKind::Animation if format.is_video() => {
                 let ext = format.extension();
                 let mut dialog = rfd::FileDialog::new()
@@ -885,7 +935,12 @@ impl AktisApp {
     }
     /// The bottom panel: tab bar, and the Timeline or Render queue tab when open.
     pub(in crate::app) fn bottom_panel_ui(&mut self, ui: &mut egui::Ui) {
-        timeline_panel::tab_bar(ui, &mut self.timeline_panel);
+        // Video projects have the queue on Deliver; the bottom panel is the timeline.
+        let video = self.mode == ProjectMode::Video;
+        if video {
+            self.timeline_panel.tab = timeline_panel::Tab::Timeline;
+        }
+        timeline_panel::tab_bar(ui, &mut self.timeline_panel, !video);
         if !self.timeline_panel.open {
             return;
         }
@@ -902,6 +957,7 @@ impl AktisApp {
             &mut self.playhead,
             &shown,
             &mut self.playback,
+            video,
         );
         if response.playhead_moved {
             // Moving the playhead puts the camera back on the timeline.
@@ -913,6 +969,36 @@ impl AktisApp {
         }
     }
     /// K: Play/Pause (Space is the fly camera's). Not while a text field has the keyboard.
+    /// The transport bar under the viewport (Video › Animate).
+    pub(in crate::app) fn transport_ui(&mut self, ui: &mut egui::Ui) {
+        let job = self.job_active();
+        ui.add_enabled_ui(!job, |ui| {
+            if timeline_panel::transport(
+                ui,
+                &mut self.timeline_panel,
+                &self.timeline,
+                &mut self.playhead,
+                &mut self.playback,
+            ) {
+                self.camera_override = CameraOverride::default();
+                self.playback.seek(self.playhead);
+            }
+        });
+    }
+
+    /// Camera moves at the bottom of the left panel (Video › Animate): helpers that write
+    /// camera keys.
+    pub(in crate::app) fn camera_moves_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Camera moves");
+        if ui
+            .add_enabled(!self.job_active(), egui::Button::new("Orbit…"))
+            .on_hover_text("Camera keys around a circle, looking at its centre")
+            .clicked()
+        {
+            self.open_orbit_dialog();
+        }
+    }
+
     pub(in crate::app) fn play_shortcut(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input() || self.confirm.is_some() || self.job_active() {
             return;

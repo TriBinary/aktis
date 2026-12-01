@@ -1,5 +1,5 @@
 //! The render queue (M7 task 9b): jobs as project snapshots, their order and status, saved
-//! with the app. Running them is the app's job ([`crate::job_runner`] per job, world and
+//! as `queue.toml` in the project folder (M9 task 7; an untitled project's with the app). Running them is the app's job ([`crate::job_runner`] per job, world and
 //! shader-pack switching in `app.rs`). Behaviour: `docs/subsystems/app.md` → "Render queue".
 
 use serde::{Deserialize, Serialize};
@@ -179,7 +179,43 @@ pub struct RenderQueue {
     next_id: u64,
 }
 
+/// The queue file in a project folder.
+pub const FILE_NAME: &str = "queue.toml";
+
 impl RenderQueue {
+    /// Reads `queue.toml` from the project folder `root` (restored: running jobs become
+    /// Interrupted); `Ok(None)` when there is none.
+    pub fn read(root: &std::path::Path) -> anyhow::Result<Option<Self>> {
+        use anyhow::Context;
+        let path = root.join(FILE_NAME);
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("can't read {}", path.display()))?;
+        let queue: Self = toml::from_str(&text)
+            .with_context(|| format!("{} is not a valid queue", path.display()))?;
+        Ok(Some(queue.restored()))
+    }
+
+    /// Writes `queue.toml` into the project folder `root` through a temporary file; an empty
+    /// queue removes the file.
+    pub fn write(&self, root: &std::path::Path) -> anyhow::Result<()> {
+        use anyhow::Context;
+        let path = root.join(FILE_NAME);
+        if self.jobs.is_empty() {
+            if path.exists() {
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("can't remove {}", path.display()))?;
+            }
+            return Ok(());
+        }
+        let text = toml::to_string_pretty(self).context("can't write the queue")?;
+        let tmp = root.join(format!("{FILE_NAME}.tmp"));
+        std::fs::write(&tmp, text).with_context(|| format!("can't write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).with_context(|| format!("can't write {}", path.display()))
+    }
+
     /// After reading the saved queue: jobs that were running are Interrupted.
     pub fn restored(mut self) -> Self {
         for job in &mut self.jobs {

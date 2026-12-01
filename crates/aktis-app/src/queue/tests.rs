@@ -268,3 +268,44 @@ fn a_job_loads_its_world_only_when_it_differs() {
         assert!(needs_load(&request, Some(&other)));
     }
 }
+
+#[test]
+fn the_queue_file_round_trips_in_the_project_folder() {
+    let dir = std::env::temp_dir().join(format!("aktis-queuefile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(RenderQueue::read(&dir).unwrap().is_none(), "no file yet");
+
+    let mut q = queue_of(3);
+    q.jobs[0].status = QueueStatus::Done;
+    q.jobs[1].status = QueueStatus::Rendering;
+    q.jobs[1].frames_done = 12;
+    q.jobs[2].status = QueueStatus::Failed("ffmpeg said \"no\"\nline 2".into());
+    q.write(&dir).unwrap();
+    assert!(!dir.join("queue.toml.tmp").exists());
+    let back = RenderQueue::read(&dir).unwrap().unwrap();
+    assert_eq!(back.jobs.len(), 3);
+    assert_eq!(back.jobs[0].status, QueueStatus::Done);
+    assert_eq!(
+        back.jobs[1].status,
+        QueueStatus::Interrupted,
+        "running → interrupted"
+    );
+    assert_eq!(back.jobs[1].frames_done, 12);
+    assert_eq!(back.jobs[2].status, q.jobs[2].status);
+    assert_eq!(
+        back.jobs[0].project().unwrap(),
+        q.jobs[0].project().unwrap()
+    );
+    assert_eq!(names(&back), names(&q));
+
+    // Emptied: the file goes.
+    RenderQueue::default().write(&dir).unwrap();
+    assert!(!dir.join(FILE_NAME).exists());
+    std::fs::write(dir.join(FILE_NAME), "jobs = 3").unwrap();
+    assert!(
+        RenderQueue::read(&dir).is_err(),
+        "a broken file is an error"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -8,6 +8,17 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Video projects have two pages in the header. **Animate** has a transport bar under the
+  viewport (to in/out, previous/next key, play, loop, frame) and "Camera moves" with
+  Orbit…. **Deliver** has output presets (Web, Small, Archive, Edit, Frames), a destination
+  in the project's `exports/` folder by default, and the project's render queue.
+  ▶ Render opens Deliver.
+- An Inspector replaces the right panel: Camera, Light, Render and Post tabs. In video
+  projects a ◆ beside each animatable value adds or removes a key at the playhead. The
+  engine choice moved to the header; Exposure moved to Post.
+- Each project keeps its own render queue in `queue.toml` in its folder. The single queue
+  from 0.1.0 goes to the project that was open.
+
 - Workspace header: ⌂ Home, the project's name, an IMAGE/VIDEO badge and a canvas chip.
   Click the chip to change the canvas: the mode's presets, a custom size with aspect lock
   and swap. Each change can be undone, and the vertical field of view stays the same.

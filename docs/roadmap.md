@@ -1259,10 +1259,26 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       resize rules moved onto `Canvas` with the New Project tests covering them; 600
       workspace tests pass. Start-up checked; the header and popover not checked by hand:
       smoke rows 46–47 open.
-- [ ] 7. **Video workspace** (app): Animate page (transport bar under the viewport, ◆ key
+- [x] 7. **Video workspace** (app): Animate page (transport bar under the viewport, ◆ key
       toggles in the Inspector, dope sheet, Library with Orbit…), Deliver page (output
       presets, destination, the per-project render queue, ffmpeg). *Verify:* existing
       timeline and queue tests; smoke-test rows for playback and a queued video.
+      *Done:* 2026-12-01. Decisions (maintainer, all defaults): the Inspector with Camera,
+      Light, Render and Post tabs (shared by both modes; ◆ in Video); the engine in the
+      header, ▶ Render opens Deliver; the transport bar under the viewport (the timeline
+      header keeps fps, duration, in/out); Camera moves with Orbit… in the left panel;
+      Deliver presets Web / Small / Archive / Edit / Frames and the `exports/` destination;
+      `queue.toml` written when the queue changes (progress at most every 2 s), an untitled
+      project's queue in `app.ron`, the 0.1.0 queue handed to the open project once; the
+      Video bottom panel is the timeline only; Image projects keep the old bottom tabs
+      until task 8. Choices made while building (flagged): Image projects get the
+      Inspector and the header's engine choice too (shared frame), without ◆; Exposure
+      moved from the path-tracer controls to Post; the transport bar also shows on Deliver
+      (to pick a still's frame); an untitled project with queued jobs counts as unsaved;
+      a failed `queue.toml` write is logged, not shown. Tests: 3 new (queue file round trip
+      and removal, any-property key navigation, output presets and destinations); 603
+      workspace tests pass. Start-up checked; the pages not checked by hand: smoke rows
+      48–50 open.
 - [ ] 8. **Image workspace** (app): Inspector, Views (camera bookmarks), Render Image to a
       target sample count in the background, Renders filmstrip (keep 20, pin), A/B compare
       slider, Export PNG. *Verify:* unit tests for the history (cap, pins, index file);

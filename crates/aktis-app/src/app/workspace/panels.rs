@@ -1,5 +1,7 @@
 //! The side panels: Project (left) and the render, scene and output settings (right).
 
+use aktis_scene::timeline::Property;
+
 use super::*;
 
 impl AktisApp {
@@ -185,95 +187,19 @@ impl AktisApp {
             }
         }
     }
-    pub(in crate::app) fn settings_ui(&mut self, ui: &mut egui::Ui) {
-        // The panels edit the shown scene; changes go to keys or the base (`animate`).
-        let shown_before = self.shown_scene();
-        let mut edit = shown_before.clone();
-        let job = self.job_active();
-        ui.add_enabled_ui(!job, |ui| self.render_settings_ui(ui, &mut edit));
-        if job {
-            ui.weak("Render and Output are locked while the render job holds the engines.");
-        }
 
-        ui.separator();
-        ui.heading("Camera");
-        let cam = &mut edit.camera;
-        ui.label(format!(
-            "Position {:.1}, {:.1}, {:.1}",
-            cam.position.x, cam.position.y, cam.position.z
-        ));
-        ui.label(format!("Yaw {:.1}°, pitch {:.1}°", cam.yaw, cam.pitch));
-        ui.add(egui::Slider::new(&mut cam.roll, -180.0..=180.0).text("Roll (°)"))
-            .on_hover_text(
-                "Tilts the camera around its view direction; positive turns it clockwise. \
-                 0 = level. The fly camera keeps the roll.",
-            );
-        ui.add(egui::Slider::new(&mut cam.fov_y, 30.0..=110.0).text("FOV"));
-        ui.add(
-            egui::Slider::new(&mut self.fly.speed, 0.5..=500.0)
-                .logarithmic(true)
-                .text("Speed"),
-        );
-
-        ui.separator();
-        ui.heading("Sun");
-        ui.add(egui::Slider::new(&mut edit.sun.altitude, -10.0..=90.0).text("Altitude"));
-        ui.add(egui::Slider::new(&mut edit.sun.azimuth, 0.0..=360.0).text("Azimuth"));
-        ui.add(
-            egui::Slider::new(&mut edit.sun.angular_diameter, 0.0..=10.0)
-                .text("Size (°)"),
-        )
-        .on_hover_text("Apparent sun diameter: 0.53° is the real sun; larger = softer shadows. Path tracer only.");
-        ui.add(egui::Slider::new(&mut edit.sky.turbidity, 1.7..=10.0).text("Haze"))
-            .on_hover_text(
-                "Atmospheric turbidity: 2 very clear, 3 clear, 6 hazy. Path tracer only.",
-            );
-
-        ui.separator();
-        ui.heading("Fog");
-        fog_ui(ui, &mut edit.fog);
-
-        ui.separator();
-        ui.collapsing("Controls", |ui| {
-            ui.label("W A S D: move");
-            ui.label("Space / Shift: up / down");
-            ui.label("Ctrl: move faster");
-            ui.label("Right-drag: look around");
-            ui.label("Scroll: change speed");
+    /// The Inspector's Render tab: the engine's controls (the engine is chosen in the header),
+    /// Save PNG, then the Viewport section and (Image projects in the old layout) nothing more.
+    pub(in crate::app) fn render_settings_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading(match self.engine {
+            EngineChoice::Preview => self.session.preview.name(),
+            EngineChoice::PathTracer => self.session.path_tracer.name(),
+            EngineChoice::ShaderPack => self.session.shader_packs.engine.name(),
         });
-        animate::route_edit(
-            &mut self.timeline,
-            &mut self.scene,
-            &shown_before,
-            &edit,
-            self.playhead,
-        );
-    }
-    /// The Render section (engine, its controls, Save PNG), then the Viewport and (Video)
-    /// Output sections.
-    pub(in crate::app) fn render_settings_ui(&mut self, ui: &mut egui::Ui, edit: &mut Scene) {
-        ui.heading("Render");
-        let before = self.engine;
-        ui.radio_value(
-            &mut self.engine,
-            EngineChoice::Preview,
-            self.session.preview.name(),
-        );
-        ui.radio_value(
-            &mut self.engine,
-            EngineChoice::PathTracer,
-            self.session.path_tracer.name(),
-        )
-        .on_hover_text("The preview is shown while the camera moves.");
-        ui.radio_value(
-            &mut self.engine,
-            EngineChoice::ShaderPack,
-            self.session.shader_packs.engine.name(),
-        )
-        .on_hover_text(
-            "An OptiFine/Iris shader pack, such as BSL or Complementary. Default options only.",
-        );
-        let mut changed = self.engine != before;
+        if self.engine == EngineChoice::Preview {
+            ui.weak("A quick rasterized view. Choose Path tracer or Shader pack in the header.");
+        }
+        let mut changed = false;
         if self.engine == EngineChoice::ShaderPack {
             self.shader_pack_ui(ui);
         }
@@ -284,7 +210,6 @@ impl AktisApp {
                 ui,
                 &mut self.session.path_tracer.settings,
                 has_maps,
-                &mut edit.camera.exposure,
                 &mut self.pt_paused,
                 progress,
                 &self.pt_clock,
@@ -320,7 +245,8 @@ impl AktisApp {
         ui.separator();
         self.output_ui(ui);
     }
-    /// The Viewport section: Preview scale and guides; then (Video) the Output section.
+    /// The Viewport section: Preview scale and guides (a Video project's output settings are
+    /// on Deliver).
     pub(in crate::app) fn output_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Viewport");
         let before = self.preview_scale;
@@ -352,11 +278,6 @@ impl AktisApp {
                     .on_hover_text("Action safe (93 %) and title safe (90 %)");
             }
         });
-        if self.mode == ProjectMode::Video {
-            ui.separator();
-            ui.heading("Output");
-            self.format_ui(ui);
-        }
     }
 
     pub(in crate::app) fn export_ui(&mut self, ui: &mut egui::Ui) {
@@ -456,29 +377,45 @@ impl AktisApp {
 
 /// The Fog section: height fog settings (`scene.fog`). Changing them restarts the path
 /// tracer like any scene change.
-pub(in crate::app) fn fog_ui(ui: &mut egui::Ui, fog: &mut aktis_scene::Fog) {
-    ui.add(
-        egui::Slider::new(&mut fog.density, 0.0..=0.5)
-            .logarithmic(true)
-            .smallest_positive(0.001)
-            .text("Density"),
-    )
+/// The Fog controls. `key` draws a property's ◆ in front of its row (Video projects).
+pub(in crate::app) fn fog_ui(
+    ui: &mut egui::Ui,
+    fog: &mut aktis_scene::Fog,
+    key: &mut dyn FnMut(&mut egui::Ui, Property),
+) {
+    ui.horizontal(|ui| {
+        key(ui, Property::FogDensity);
+        ui.add(
+            egui::Slider::new(&mut fog.density, 0.0..=0.5)
+                .logarithmic(true)
+                .smallest_positive(0.001)
+                .text("Density"),
+        )
+    })
+    .inner
     .on_hover_text(
         "How thick the fog is at the base height (extinction per block); 0 = no fog. The \
          path tracer scatters light in it (haze, light shafts); the preview fades to it.",
     );
     ui.add_enabled_ui(fog.density > 0.0, |ui| {
-        ui.add(
-            egui::Slider::new(&mut fog.height_falloff, 0.01..=1.0)
-                .logarithmic(true)
-                .text("Height falloff"),
-        )
-        .on_hover_text("How fast the fog thins out going up: 0.1 = to 1/e every 10 blocks.");
-        ui.add(egui::Slider::new(&mut fog.base_height, -64.0..=320.0).text("Base height"))
-            .on_hover_text(
-                "World height (y) where the density applies; thicker below, thinner above.",
-            );
         ui.horizontal(|ui| {
+            key(ui, Property::FogHeightFalloff);
+            ui.add(
+                egui::Slider::new(&mut fog.height_falloff, 0.01..=1.0)
+                    .logarithmic(true)
+                    .text("Height falloff"),
+            )
+        })
+        .inner
+        .on_hover_text("How fast the fog thins out going up: 0.1 = to 1/e every 10 blocks.");
+        ui.horizontal(|ui| {
+            key(ui, Property::FogBaseHeight);
+            ui.add(egui::Slider::new(&mut fog.base_height, -64.0..=320.0).text("Base height"))
+        })
+        .inner
+        .on_hover_text("World height (y) where the density applies; thicker below, thinner above.");
+        ui.horizontal(|ui| {
+            key(ui, Property::FogColor);
             let mut c = fog.color.to_array();
             if ui.color_edit_button_rgb(&mut c).changed() {
                 fog.color = Vec3::from(c);
@@ -490,10 +427,14 @@ pub(in crate::app) fn fog_ui(ui: &mut egui::Ui, fog: &mut aktis_scene::Fog) {
             "Share of light the fog scatters per colour (the rest it absorbs): white = bright \
              haze, dark = smoke.",
         );
-        ui.add(egui::Slider::new(&mut fog.anisotropy, -0.9..=0.9).text("Forward scattering"))
-            .on_hover_text(
-                "Henyey–Greenstein g: above 0 the fog glows around the sun and shows shafts \
+        ui.horizontal(|ui| {
+            key(ui, Property::FogAnisotropy);
+            ui.add(egui::Slider::new(&mut fog.anisotropy, -0.9..=0.9).text("Forward scattering"))
+        })
+        .inner
+        .on_hover_text(
+            "Henyey–Greenstein g: above 0 the fog glows around the sun and shows shafts \
                  towards it; 0 scatters evenly. Path tracer only.",
-            );
+        );
     });
 }

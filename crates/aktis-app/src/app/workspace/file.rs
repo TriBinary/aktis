@@ -91,7 +91,7 @@ impl AktisApp {
         match &self.project_baseline {
             Some(file) => self.project_snapshot() != *file,
             None if self.project_path.is_some() => true,
-            None => timeline_has_keys(&self.timeline),
+            None => timeline_has_keys(&self.timeline) || !self.queue.jobs.is_empty(),
         }
     }
     pub(in crate::app) fn file_shortcuts(&mut self, ctx: &egui::Context) {
@@ -183,6 +183,57 @@ impl AktisApp {
                 self.project_notes = vec![(true, format!("{e:#}"))];
             }
         }
+    }
+
+    /// The opened project's render queue: its folder's `queue.toml`, else empty (a format-1
+    /// file has none).
+    fn load_queue(&mut self, file: &Path) {
+        let Some(root) = project_dir::root_of(file) else {
+            self.queue = RenderQueue::default();
+            self.queue_written = None;
+            return;
+        };
+        self.queue = match RenderQueue::read(root) {
+            Ok(queue) => queue.unwrap_or_default(),
+            Err(e) => {
+                log::warn!("{e:#}");
+                self.project_notes
+                    .push((true, format!("The render queue couldn't be read: {e:#}")));
+                RenderQueue::default()
+            }
+        };
+        self.queue_written = Some((root.to_owned(), self.queue.clone()));
+    }
+
+    /// Writes the queue to the open project folder's `queue.toml` when it changed: at once
+    /// when jobs or their status changed, at most every 2 s for progress alone.
+    pub(in crate::app) fn sync_queue_file(&mut self) {
+        let Some(root) = self.project_path.as_deref().and_then(project_dir::root_of) else {
+            return;
+        };
+        let (same_root, last) = match &self.queue_written {
+            Some((r, q)) => (r == root, Some(q)),
+            None => (false, None),
+        };
+        if same_root && last == Some(&self.queue) {
+            return;
+        }
+        let shape = |q: &RenderQueue| -> Vec<(u64, QueueStatus)> {
+            q.jobs.iter().map(|j| (j.id, j.status.clone())).collect()
+        };
+        let urgent = !same_root || last.is_none_or(|q| shape(q) != shape(&self.queue));
+        let due = self
+            .queue_written_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(2));
+        if !urgent && !due {
+            return;
+        }
+        let root = root.to_owned();
+        if let Err(e) = self.queue.write(&root) {
+            log::warn!("{e:#}");
+        }
+        self.queue_written = Some((root, self.queue.clone()));
+        self.queue_written_at = Some(std::time::Instant::now());
     }
 
     pub(in crate::app) fn replace_project(&mut self, action: ReplaceProject) {
@@ -324,6 +375,9 @@ impl AktisApp {
         }
         self.project_notes = notes.into_iter().map(|n| (false, n)).collect();
         self.project_baseline = path.is_some().then(|| self.project_snapshot());
+        if let Some(p) = &path {
+            self.load_queue(p);
+        }
         if let Some(p) = &path {
             self.recent
                 .touch(RecentProject::new(p, &file, recent::now()));

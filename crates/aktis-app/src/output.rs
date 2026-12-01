@@ -2,7 +2,7 @@
 //! format, quality, destination; M7), plus the viewport's Preview scale. See
 //! `docs/subsystems/app.md` → "Canvas" and `docs/subsystems/animation.md` → "Output".
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -261,6 +261,91 @@ impl Default for OutputSettings {
     }
 }
 
+/// A named format and quality on the Deliver page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutputPreset {
+    /// Shown name.
+    pub label: &'static str,
+    /// What it writes.
+    pub format: OutputFormat,
+    /// CRF (ignored by ProRes and PNG).
+    pub quality: u32,
+    /// What it's for.
+    pub hint: &'static str,
+}
+
+/// The Deliver page's presets (anything else is Custom).
+pub const OUTPUT_PRESETS: [OutputPreset; 5] = [
+    OutputPreset {
+        label: "Web",
+        format: OutputFormat::Mp4H264,
+        quality: 18,
+        hint: "H.264, CRF 18: looks lossless, plays everywhere",
+    },
+    OutputPreset {
+        label: "Small",
+        format: OutputFormat::Mp4H264,
+        quality: 28,
+        hint: "H.264, CRF 28: small files for sharing",
+    },
+    OutputPreset {
+        label: "Archive",
+        format: OutputFormat::Mp4H265,
+        quality: 22,
+        hint: "H.265, CRF 22: high quality at about half the size of H.264",
+    },
+    OutputPreset {
+        label: "Edit",
+        format: OutputFormat::MovProres,
+        quality: 18,
+        hint: "ProRes 422 HQ: for editing software",
+    },
+    OutputPreset {
+        label: "Frames",
+        format: OutputFormat::Png,
+        quality: 18,
+        hint: "A numbered PNG sequence",
+    },
+];
+
+impl OutputPreset {
+    /// Whether `output` uses this preset's format and (where it has one) quality.
+    pub fn matches(&self, output: &OutputSettings) -> bool {
+        output.format == self.format
+            && (!self.format.has_quality() || output.quality == self.quality)
+    }
+}
+
+/// Where an animation job writes: the chosen path adapted to `format` (a video file, or for a
+/// PNG sequence a folder), else `<root>/exports/<name>.<ext>` (or `<root>/exports/<name>/`)
+/// in the project folder `root`; `None` for an untitled project without a chosen path.
+pub fn destination(
+    chosen: Option<&Path>,
+    root: Option<&Path>,
+    name: &str,
+    format: OutputFormat,
+) -> Option<PathBuf> {
+    let video_ext = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| ["mp4", "mov"].contains(&e.to_lowercase().as_str()))
+    };
+    if let Some(path) = chosen {
+        return Some(match (format.is_video(), video_ext(path)) {
+            (true, true) => path.with_extension(format.extension()),
+            (true, false) => path.join(format!("{name}.{}", format.extension())),
+            (false, true) => path.with_extension(""),
+            (false, false) => path.to_owned(),
+        });
+    }
+    let exports = root?.join("exports");
+    Some(if format.is_video() {
+        exports.join(format!("{name}.{}", format.extension()))
+    } else {
+        exports.join(name)
+    })
+}
+
 impl OutputSettings {
     /// Values clamped into range (hand-edited files): CRF 0–51, an empty path read as none.
     pub fn clamped(mut self) -> Self {
@@ -289,6 +374,53 @@ mod tests {
         }
         .clamped();
         assert_eq!((s.quality, s.path), (51, None));
+    }
+
+    #[test]
+    fn presets_and_destinations() {
+        let web = OutputSettings::default();
+        assert!(OUTPUT_PRESETS[0].matches(&web), "the default is Web");
+        let prores = OutputSettings {
+            format: OutputFormat::MovProres,
+            quality: 3,
+            ..OutputSettings::default()
+        };
+        assert!(OUTPUT_PRESETS[3].matches(&prores), "ProRes ignores quality");
+        let custom = OutputSettings {
+            quality: 20,
+            ..OutputSettings::default()
+        };
+        assert!(OUTPUT_PRESETS.iter().all(|p| !p.matches(&custom)));
+
+        let root = Path::new("/p/Castle.aktis");
+        let d = |chosen: Option<&str>, root: Option<&Path>, f| {
+            destination(chosen.map(Path::new), root, "Castle", f)
+        };
+        assert_eq!(
+            d(None, Some(root), OutputFormat::Mp4H264),
+            Some(PathBuf::from("/p/Castle.aktis/exports/Castle.mp4"))
+        );
+        assert_eq!(
+            d(None, Some(root), OutputFormat::Png),
+            Some(PathBuf::from("/p/Castle.aktis/exports/Castle"))
+        );
+        assert_eq!(d(None, None, OutputFormat::Mp4H264), None, "untitled");
+        assert_eq!(
+            d(Some("/m/fly.mp4"), None, OutputFormat::MovProres),
+            Some(PathBuf::from("/m/fly.mov"))
+        );
+        assert_eq!(
+            d(Some("/m/fly.mp4"), Some(root), OutputFormat::Png),
+            Some(PathBuf::from("/m/fly"))
+        );
+        assert_eq!(
+            d(Some("/m/frames"), None, OutputFormat::Mp4H265),
+            Some(PathBuf::from("/m/frames/Castle.mp4"))
+        );
+        assert_eq!(
+            d(Some("/m/frames"), None, OutputFormat::Png),
+            Some(PathBuf::from("/m/frames"))
+        );
     }
 
     #[test]

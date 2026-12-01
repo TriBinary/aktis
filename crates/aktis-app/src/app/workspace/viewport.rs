@@ -238,11 +238,11 @@ impl AktisApp {
                     Some((format!("Preparing {name}…"), egui::Color32::WHITE))
                 }
                 shader_pack::Status::NoPack => Some((
-                    "Choose a shader pack in the Render panel.".to_owned(),
+                    "Choose a shader pack on the Inspector's Render tab.".to_owned(),
                     egui::Color32::WHITE,
                 )),
                 shader_pack::Status::Failed(_) => Some((
-                    "The shader pack couldn't be built; see the Render panel.".to_owned(),
+                    "The shader pack couldn't be built; see the Inspector's Render tab.".to_owned(),
                     egui::Color32::from_rgb(255, 120, 120),
                 )),
             }

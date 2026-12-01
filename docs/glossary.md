@@ -136,4 +136,8 @@
 | **Preview scale** | The fraction of the canvas (25 / 50 / 100 %) the viewport's engines render at (M9 task 6); replaces Render size. |
 | **View** | A saved camera position in an Image project, shown in the left panel (M9, Planned). |
 | **Render history** | An Image project's last renders (20, plus pinned ones), shown as a filmstrip with A/B compare (M9, Planned). |
-| **Deliver page** | The Video workspace's page for output settings and the render queue (M9, Planned). |
+| **Deliver page** | The Video workspace's page for output presets, destination and the render queue (M9 task 7). |
+| **Animate page** | The Video workspace's page for the viewport, transport bar and timeline (M9 task 7). |
+| **Inspector** | The right panel's Camera, Light, Render and Post tabs; in Video projects ◆ beside a field keys it at the playhead (M9 task 7). |
+| **Transport bar** | Play controls and key navigation under a Video project's viewport (M9 task 7). |
+| **Output preset** | A named format and quality on the Deliver page: Web, Small, Archive, Edit, Frames. |

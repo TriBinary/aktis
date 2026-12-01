@@ -1,4 +1,4 @@
-//! The path tracer's settings in the Render panel: view, exposure, samples, bounces, PBR
+//! The path tracer's settings in the Render panel: view, samples, bounces, PBR
 //! materials, progress and Pause / Continue / Restart, plus the saved form of the settings and a clock that
 //! measures render time.
 
@@ -164,7 +164,6 @@ pub fn ui(
     ui: &mut egui::Ui,
     settings: &mut PathTracerSettings,
     has_maps: bool,
-    exposure: &mut f32,
     paused: &mut bool,
     progress: Option<Progress>,
     clock: &ProgressClock,
@@ -193,11 +192,6 @@ pub fn ui(
              without maps show the defaults. Albedo AOV and Normal AOV show what the \
              denoiser gets: the first surface's colour and its normal (x, y, z as RGB).",
         );
-    ui.add(
-        egui::Slider::new(exposure, -6.0..=6.0)
-            .step_by(0.1)
-            .text("Exposure (EV)"),
-    );
     let path = settings.view == PtView::Path;
     ui.add_enabled(
         settings.view.is_progressive(),

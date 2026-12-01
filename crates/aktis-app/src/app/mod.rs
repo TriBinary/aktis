@@ -60,6 +60,25 @@ enum Screen {
     Workspace,
 }
 
+/// A Video project's page (ADR 0022).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum VideoPage {
+    /// Viewport, transport bar, timeline.
+    #[default]
+    Animate,
+    /// Output settings and the render queue.
+    Deliver,
+}
+
+impl VideoPage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Animate => "Animate",
+            Self::Deliver => "Deliver",
+        }
+    }
+}
+
 /// eframe storage key for [`Saved`].
 const STORAGE_KEY: &str = "aktis";
 
@@ -402,6 +421,10 @@ pub struct AktisApp {
     guides: Guides,
     /// The canvas popover's aspect lock (not saved).
     canvas_lock: bool,
+    /// The Inspector's tab (not saved).
+    inspector_tab: workspace::InspectorTab,
+    /// A Video project's page (not saved).
+    video_page: VideoPage,
     /// Undo/redo of the base scene, the timeline and the canvas (not saved).
     history: History,
     /// Timeline playback.
@@ -410,7 +433,12 @@ pub struct AktisApp {
     last_tick: Option<std::time::Instant>,
     /// The Orbit dialog's values while it is open.
     orbit_dialog: Option<Orbit>,
-    /// The render queue (saved with the app).
+    /// What `queue.toml` last got: the project folder and the queue written there.
+    queue_written: Option<(PathBuf, RenderQueue)>,
+    /// When `queue.toml` was last written (progress is written at most every 2 s).
+    queue_written_at: Option<std::time::Instant>,
+    /// The render queue: the open project's (`queue.toml`), or an untitled one's (saved with
+    /// the app).
     queue: RenderQueue,
     /// Start was pressed and the queue hasn't stopped.
     queue_running: bool,
@@ -529,11 +557,15 @@ impl AktisApp {
             preview_scale: saved.preview_scale,
             guides: saved.guides,
             canvas_lock: false,
+            inspector_tab: workspace::InspectorTab::default(),
+            video_page: VideoPage::default(),
             history,
             playback: Playback::default(),
             last_tick: None,
             orbit_dialog: None,
             queue: saved.queue.restored(),
+            queue_written: None,
+            queue_written_at: None,
             queue_running: false,
             recentre_failed: None,
             queue_job: None,
@@ -566,6 +598,15 @@ impl AktisApp {
                         app.history.reset(&app.scene, &app.timeline, app.canvas);
                     }
                     app.project_baseline = Some(file);
+                    // The project folder's queue wins; without one, the queue saved with
+                    // the app (0.1.0 kept one queue for everything) becomes this project's.
+                    if let Some(root) = project_dir::root_of(path) {
+                        match RenderQueue::read(root) {
+                            Ok(Some(queue)) => app.queue = queue,
+                            Ok(None) => {}
+                            Err(e) => log::warn!("{e:#}"),
+                        }
+                    }
                 }
                 Err(e) => {
                     log::warn!("last project: {e:#}");
@@ -741,6 +782,9 @@ fn overview_camera(target: Vec3, base: &Camera) -> Camera {
 
 impl eframe::App for AktisApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // Progress waits up to 2 s for `queue.toml`; write it now (also on quit).
+        self.queue_written_at = None;
+        self.sync_queue_file();
         let mut project = self.project.settings.clone();
         project.reopen = self.session.world.as_ref().is_some_and(|w| w.from_panel);
         let saved = Saved {
@@ -792,6 +836,7 @@ impl eframe::App for AktisApp {
         self.confirm_ui(ui.ctx());
         self.update_title(ui.ctx());
         self.file_shortcuts(ui.ctx());
+        self.sync_queue_file();
         match self.screen {
             Screen::Home => self.home_ui(ui),
             Screen::Workspace => self.workspace_ui(ui),
