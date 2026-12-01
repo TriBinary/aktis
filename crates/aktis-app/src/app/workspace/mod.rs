@@ -14,7 +14,6 @@ impl AktisApp {
     /// settings panel and the viewport. One layout for every project until the Image
     /// workspace (M9 task 8).
     pub(in crate::app) fn workspace_ui(&mut self, ui: &mut egui::Ui) {
-        self.file_shortcuts(ui.ctx());
         self.edit_shortcuts(ui.ctx());
         self.play_shortcut(ui.ctx());
         self.tick_playback(ui.ctx());
@@ -176,7 +175,7 @@ impl AktisApp {
                 }
                 ui.separator();
                 if item(ui, "New", &SHORTCUT_NEW) {
-                    self.request_replace(ReplaceProject::New);
+                    self.request_replace(ReplaceProject::New(self.mode));
                 }
                 if item(ui, "Open…", &SHORTCUT_OPEN) {
                     self.request_replace(ReplaceProject::Open);

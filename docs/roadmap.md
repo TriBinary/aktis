@@ -1213,11 +1213,22 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       app still starts in the workspace). Methods only moved; no behaviour change besides
       File › Home. fmt, clippy, `cargo doc` and 591 tests clean. Smoke row 39 added; not
       run by hand.
-- [ ] 4. **Home screen** (app): New Image / New Video / Open…, recents grid and list with
+- [x] 4. **Home screen** (app): New Image / New Video / Open…, recents grid and list with
       thumbnail, mode badge, canvas, world and date; search, mode filter, sort; card menu
       (Open, Reveal, Duplicate, Rename, Remove from recents, Move to Trash); missing
       projects greyed with Locate…; drag and drop; the Minecraft library settings.
       *Verify:* unit tests for the recents list (order, cap, missing); smoke-test rows.
+      *Done:* 2026-12-01. `app/home/mod.rs` and `app/home/library.rs`; the app starts on
+      Home (a world on the command line skips it), with the last session as the Continue
+      card. Decisions (maintainer, all defaults): `trash` crate for Move to Trash; `image`
+      added to the app for thumbnails; New Image / New Video open an untitled project of
+      that mode at 1920 × 1080 until task 5; Rename keeps the open project open, Move to
+      Trash is greyed for it, Duplicate names "<name> copy" (then "copy 2" …); sort by Last
+      opened or Name only; the library page lists install folders and added packs, and the
+      Project panel keeps its controls for now. Tests: 5 new (recents remove/replace,
+      filter and sort, dates, duplicate and rename, and `HomePrefs` in the saved-state
+      round trip); 595 workspace tests pass. Start-up checked with an empty home folder
+      (Metal, no errors); the screen itself not checked by hand: smoke rows 40–43 open.
 - [ ] 5. **New Project dialog** (app): mode tabs, per-mode presets, width × height with
       aspect lock and orientation swap, fps and duration (Video), name and location,
       optional instance and world, "Start from" another project. *Verify:* unit tests for

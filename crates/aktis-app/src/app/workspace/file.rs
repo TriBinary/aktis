@@ -107,7 +107,7 @@ impl AktisApp {
             return;
         }
         if new {
-            self.request_replace(ReplaceProject::New);
+            self.request_replace(ReplaceProject::New(self.mode));
         } else if open {
             self.request_replace(ReplaceProject::Open);
         } else if save_as {
@@ -186,11 +186,11 @@ impl AktisApp {
 
     pub(in crate::app) fn replace_project(&mut self, action: ReplaceProject) {
         match action {
-            ReplaceProject::New => {
-                // Keeps the world, packs, engine and scene: a new animation of this view.
+            ReplaceProject::New(mode) => {
+                // Keeps the world, packs, engine and scene: a new project of this view.
                 self.project_path = None;
                 self.project_baseline = None;
-                self.mode = ProjectMode::Video;
+                self.mode = mode;
                 self.views.clear();
                 self.timeline = Timeline::default();
                 self.output = OutputSettings::default();
@@ -200,7 +200,8 @@ impl AktisApp {
                 self.playhead = 0.0;
                 self.playback.pause();
                 self.history.reset(&self.scene, &self.timeline);
-                log::info!("new project");
+                self.screen = Screen::Workspace;
+                log::info!("new {} project", mode.label().to_lowercase());
             }
             ReplaceProject::OpenPath(path) => self.open_path(&path),
             ReplaceProject::Open | ReplaceProject::OpenFile => {

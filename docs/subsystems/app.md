@@ -26,10 +26,11 @@ PNG files or a video (your own ffmpeg) through a render queue (see "Render queue
 a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
 
 **M9 (ADR 0022), in progress:** project folders, the mode and canvas in the file, the
-recent-projects list and the Minecraft library in `app.ron` are built (task 2), and the app
-is split into a shared session, a simple Home list (File › Home) and the workspace (task 3);
-the full Home screen and separate Image and Video workspaces that replace the single window
-described below are Planned. See "Projects and workspaces".
+recent-projects list and the Minecraft library in `app.ron` (task 2); a shared session and
+the workspace split into modules (task 3); the app starts on a Home screen of recent projects
+with a Minecraft library page (task 4, see "Home screen"). Separate Image and Video
+workspaces that replace the single workspace window described below are Planned. See
+"Projects and workspaces".
 
 ## Design
 
@@ -59,7 +60,8 @@ described below are Planned. See "Projects and workspaces".
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
 | `app/mod.rs` | `AktisApp` (since M9 task 3): the `Session`, the `Screen` shown (Home or Workspace), the open project's state; start-up, saved state (`Saved`), the quit dialog, the per-frame order (loads, residency, shader packs, queue, then the screen) |
 | `app/session.rs` | `Session` methods: starting and polling loads, re-centring, uploading and freeing engine geometry, shader-pack builds, reading back the shown image |
-| `app/home.rs` | The Home screen: recent projects with Open (missing ones greyed), Back to the open project (task 4 replaces it with the full screen) |
+| `app/home/mod.rs` | The Home screen (see "Home screen"): navigation, the bar (New Image / New Video / Open… / Open File…, search, sort, grid or list), the Continue card, recents as cards or rows with thumbnails (decoded with `image`, a few per frame, reloaded when `thumbnail.png` changes), each project's menu and its actions (Rename and Move to Trash dialogs, Locate…), dropping a project on the window; `HomePrefs` (saved) |
+| `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), each instance with its client jar and the resource and shader packs added to it (Forget) |
 | `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: menu bar, bottom panel, Project panel, settings panel, viewport), the menu bar and project notes, fly camera, undo/redo |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
@@ -176,6 +178,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `library` | The Minecraft library (M9): `extra_dirs` (install folders added with "Add folder…"), `packs` (per game folder: `enabled`, highest priority first, and `added` resource packs), `shader_packs` (per game folder: `selected` pack and `added` packs). Saved state from before M9 has none; it's filled once from the old `project.extra_dirs`, `project.packs` and `shader_packs`, which are read but no longer written |
 | `recent` | Recent projects (M9), most recent first, up to 50: path (project folder or older file), name, mode, canvas, fps and duration (Video), world folder name, last opened or saved (Unix seconds) |
 | `mode`, `views` | The open project's mode and an Image project's views |
+| `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
 | `project.instance` / `world` | Chosen game folder and save folder |
 | `project.selection` | Centre, radius, min/max Y |
 | `project.reopen` | A world from the panel was shown at exit |
@@ -213,8 +216,8 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
 
 | Item | Shortcut | Does |
 |---|---|---|
-| Home | — | Shows the Home screen (M9 task 3: recent projects with Open, and Back to the open project, which stays open with its world; opening one asks to save as New/Open do). The app still starts in the workspace |
-| New | Cmd/Ctrl-N | Forgets the file and resets the timeline and output; keeps the loaded world, packs, engine and scene (a new animation of this view); a Video project |
+| Home | — | Shows the Home screen (see "Home screen"); the project stays open, with its world, and Continue returns to it |
+| New | Cmd/Ctrl-N | Forgets the file and resets the timeline and output; keeps the loaded world, packs, engine and scene (a new project of this view) in the open project's mode. Home's New Image / New Video do the same for that mode |
 | Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder") |
 | Open Project File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
 | Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
@@ -226,8 +229,9 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
   engines or nothing is rendered, keeping the old one). `renders/`, `exports/`, `queue.toml`
   and `.autosave.toml` are Planned (tasks 7–9). Each open and save puts the project first in
   the recent-projects list (see "Saved state").
-- **Mode:** New and Save As keep the open project's mode; new projects are Video projects
-  until the New Project dialog (task 5). Until the Image workspace (task 8), an Image
+- **Mode:** New and Save As keep the open project's mode; Home's New Image and New Video
+  make an untitled project of that mode at 1920 × 1080 until the New Project dialog (task 5).
+  File shortcuts (Cmd/Ctrl-N, -O, -S, Shift-Cmd/Ctrl-S) work on Home too. Until the Image workspace (task 8), an Image
   project opens in this layout with a note: "Image project: its timeline and Output format
   aren't saved (Image projects keep only stills)." Its timeline and output settings other
   than the size never count as unsaved changes. Its views are kept and saved.
@@ -616,6 +620,11 @@ shares eframe's device and queue with the engines through `GpuContext`.
 
 ### Start-up
 
+The app opens on Home (M9 task 4). A world on the command line (`--jar` and `--world`)
+skips Home and opens the workspace on it. Otherwise the last session's project is restored
+as the open project (its unsaved changes too, until autosave in task 9), its world reloads
+in the background as before when `reopen` is set, and Home shows it as the Continue card.
+
 With the `denoise` feature, `main` probes Open Image Denoise on a worker thread
 (`aktis_pt::denoise::probe`) and logs `denoiser: Open Image Denoise 2.5.1 (CPU)` or a warning
 with the reason. Builds without the feature skip it.
@@ -754,29 +763,39 @@ shown again, so long drags never leave it at the edge.
 Keys are ignored while a text field has keyboard focus. The app redraws continuously only
 while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 
+### Home screen (M9 task 4)
+
+The start screen (ADR 0022). Left: navigation (All projects, Image, Video, Minecraft). Top:
+New Image, New Video, Open… (a project folder, Cmd/Ctrl-O), Open File… (a `.toml`), and on
+the right search, sort and grid/list.
+
+| Part | Does |
+|---|---|
+| Continue | Card for the open project (name, mode, canvas, world or "loading…", "unsaved changes"), shown when it has a file, a world or a load; Continue shows its workspace |
+| Recents | `recent` from `app.ron`, filtered by the mode in the navigation and the search (name or world, ignoring case), sorted by Last opened (default) or Name. Grid: cards with a 16:9 thumbnail (or the mode's name), name, "(open)", mode and canvas (Video adds `30 fps · 0:10`), world and date ("3 h ago", "Yesterday", then the date). List: one row each with a small thumbnail. Click opens (asking to save first, as Open does) |
+| Project menu | ⋯ on the card or row, or right-click: Open, Reveal (Finder `open -R`, Explorer `/select,`, Linux opens the folder), Duplicate ("<name> copy", "<name> copy 2" …; a folder is copied whole except `.autosave.toml`, and the copy goes first in Recents), Rename… (a dialog; refuses a taken name; the open project keeps working under its new path), Remove from Recents, Move to Trash… / Move to Recycle Bin… (confirmed; greyed for the open project; `trash` crate) |
+| Missing project | Greyed, "Missing" with Locate…: a folder (or a `.toml` for an older file) is picked and the entry points there, keeping its place and date |
+| Drop | Dropping a project folder or `.aktis.toml` file anywhere on the window opens it (asking to save first); a hint covers the window while files hover |
+| Minecraft | Installs found and folders added (Add folder…, Rescan, Remove), and per instance its game folder, client jar (or "launch this version once") and the resource and shader packs added from outside its own folders, each with Forget. Choosing worlds and enabling packs stays in the workspace's Project panel for now |
+| Notes | Errors (a failed rename, trash, open or locate) show at the top, with Dismiss |
+
+Saved: `home` in `app.ron` (grid or list, sort). The page, search and filter aren't saved.
+
 ### Projects and workspaces (M9, Planned)
 
 Design for M9 ([roadmap](../roadmap.md#m9-projects--workspaces-in-progress), ADR 0022).
 Built so far: project folders, mode, canvas and views in the file, the recent-projects list
 and the library in `app.ron` (task 2; see "Project files" and "Saved state"); the app shell
 (task 3): `Screen` (Home / Workspace), the shared `Session`, `app/` split into modules (see
-"Modules"), a simple Home list under File › Home.
+"Modules"); the Home screen (task 4, see "Home screen"). Until the header (task 6), File ›
+Home leaves the workspace.
 The rest is Planned; the sections above describe the app as it is.
 
 **Screens.** The app starts on **Home**; opening or creating a project enters its
 **workspace**; ⌂ Home leaves it (asking to save). One project is open at a time. The command
 line's `--world` keeps working: it opens an untitled Video project on that world.
 
-**Home**
-
-| Part | Does |
-|---|---|
-| New Image / New Video | Open the New Project dialog on that mode |
-| Open… / drop a file | Open a project folder, or a format-1 `.aktis.toml` |
-| Sidebar | Recent, All, Image, Video filters; Minecraft library (install folders, Rescan, per-instance resource and shader packs: today's Project-panel lists); Settings |
-| Recents | Grid or list of cards: `thumbnail.png`, mode badge, canvas (`3840×2160`; Video adds `1080p · 60 · 0:45`), world name, last opened. Search by name or world, sort by last opened / name / created |
-| Card menu | Open, Reveal in Finder/Explorer, Duplicate, Rename, Remove from recents, Move to Trash (confirmed) |
-| Missing project | Greyed, with Locate… and Remove |
+**Home:** built in task 4; see "Home screen" above.
 
 **New Project dialog**
 
@@ -834,8 +853,7 @@ path, panel state. Scene, timeline, output, queue and selection move into the pr
 saved state is read once: its lists seed the library, its session is dropped (the open
 project file, if any, joins the recents).
 
-**Modules still planned:** `app/home.rs` grows into the full screen and the New Project
-dialog (tasks 4–5); `app/workspace/` gains the header and canvas chip (task 6),
+**Modules still planned:** `app/home/` gains the New Project dialog (task 5); `app/workspace/` gains the header and canvas chip (task 6),
 `image.rs` and the Image filmstrip (task 8), and `video.rs` the Deliver page (task 7);
 `project_dir.rs` gains autosave (task 9). Until task 8 an Image project uses the Video
 layout.

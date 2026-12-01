@@ -35,6 +35,14 @@ pub enum ProjectMode {
 }
 
 impl ProjectMode {
+    /// "Image" or "Video".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Image => "Image",
+            Self::Video => "Video",
+        }
+    }
+
     /// Reads a `mode` value; `None` for anything else.
     pub fn parse(s: &str) -> Option<Self> {
         match s {

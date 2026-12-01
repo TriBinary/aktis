@@ -123,7 +123,8 @@
 | **Render size** | Whether the viewport's engines render at the output resolution (shown scaled to fit) or at the viewport's own pixel size. |
 | **App bundle** | macOS app folder `Aktis.app` (`Contents/Info.plist`, `MacOS/`, `Resources/`) that Finder shows as one app; releases ship it in a `.dmg` (ADR 0021). |
 | **Ad-hoc signature** | A code signature with no certificate (`codesign --sign -`). Apple Silicon needs one to run code, but Gatekeeper still warns because it names no developer (ADR 0021). |
-| **Home screen** | The screen the app opens on (M9, Planned): recent projects, New Image, New Video, Open…, the Minecraft library (ADR 0022). |
+| **Home screen** | The screen the app opens on (M9 task 4): recent projects, New Image, New Video, Open…, the Minecraft library (ADR 0022). |
+| **Continue card** | The open project at the top of Home, with Continue to return to its workspace. |
 | **Image project / Video project** | A project's mode (`[project] mode`, M9), fixed at creation: an Image project makes stills (render history, Views); a Video project makes animations (timeline, Deliver page). |
 | **Project folder** | `<Name>.aktis/`: a project's file (`project.aktis.toml`) and thumbnail (M9), plus its renders, exports, queue and autosave (Planned). |
 | **Minecraft library** | The install folders and per-instance resource and shader pack lists shared by every project (`recent::Library` in `app.ron`, M9). |

@@ -53,10 +53,10 @@ mod workspace;
 /// Which screen fills the window (ADR 0022).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Screen {
-    /// Recent projects (M9 task 4 makes it the start screen).
+    /// Recent projects and the Minecraft library: the start screen.
+    #[default]
     Home,
     /// The open project's workspace.
-    #[default]
     Workspace,
 }
 
@@ -86,7 +86,8 @@ const SHORTCUT_REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 /// A File menu action that replaces the project, so it asks about unsaved changes first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ReplaceProject {
-    New,
+    /// A new untitled project of this mode, keeping the world, packs, engine and scene.
+    New(ProjectMode),
     /// Open a project folder.
     Open,
     /// Open a project file: a format-1 file or a folder's `project.aktis.toml`.
@@ -118,6 +119,8 @@ struct Saved {
     library: Option<Library>,
     /// Recent projects, most recent first.
     recent: Recents,
+    /// Home's grid/list choice and sort order.
+    home: home::HomePrefs,
     /// The open project's mode.
     mode: ProjectMode,
     /// The open Image project's views.
@@ -319,8 +322,10 @@ struct Session {
 pub struct AktisApp {
     /// The GPU, the engines and the world they draw (shared by every screen).
     session: Session,
-    /// The screen shown (not saved: the app starts in the workspace until task 4).
+    /// The screen shown (not saved: the app starts on Home).
     screen: Screen,
+    /// The Home screen's state (filters, thumbnails, open dialogs).
+    home: home::HomeState,
     scene: Scene,
     fly: FlyCamera,
     project: ProjectPanel,
@@ -449,6 +454,7 @@ impl AktisApp {
         path_tracer.settings = saved.path_tracer.to_settings();
         let mut app = Self {
             screen: Screen::default(),
+            home: home::HomeState::new(saved.home),
             session: Session {
                 render_state,
                 gpu,
@@ -544,6 +550,8 @@ impl AktisApp {
         }
         let sel = app.project.settings.selection.normalized();
         if let (Some(jar), Some(world)) = (args.jar, args.world) {
+            // A world on the command line skips Home.
+            app.screen = Screen::Workspace;
             let request = LoadRequest {
                 jar,
                 packs: args.packs,
@@ -709,6 +717,7 @@ impl eframe::App for AktisApp {
                 shader_packs: self.shader_pack_choices.clone(),
             }),
             recent: self.recent.clone(),
+            home: self.home.prefs(),
             mode: self.mode,
             views: self.views.clone(),
             scene: self.scene.clone(),
@@ -744,10 +753,12 @@ impl eframe::App for AktisApp {
         self.step_queue(ui.ctx());
         self.confirm_ui(ui.ctx());
         self.update_title(ui.ctx());
+        self.file_shortcuts(ui.ctx());
         match self.screen {
             Screen::Home => self.home_ui(ui),
             Screen::Workspace => self.workspace_ui(ui),
         }
+        self.drop_ui(ui.ctx());
     }
 }
 

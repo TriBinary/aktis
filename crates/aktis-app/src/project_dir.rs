@@ -230,6 +230,131 @@ pub fn write_thumbnail(root: &Path, width: u32, height: u32, rgba: &[u8]) -> any
     std::fs::rename(&tmp, &path).with_context(|| format!("can't write {}", path.display()))
 }
 
+/// A free path for `stem` in `parent`: `make(stem)`, else `make("<stem> 2")`, 3 …
+fn free_path(parent: &Path, stem: &str, make: impl Fn(&Path, &str) -> PathBuf) -> PathBuf {
+    let first = make(parent, stem);
+    if !first.exists() {
+        return first;
+    }
+    (2..)
+        .map(|n| make(parent, &format!("{stem} {n}")))
+        .find(|p| !p.exists())
+        .expect("some number is free")
+}
+
+/// `<name>.aktis.toml` in `parent` (a format-1 file's name).
+fn legacy_path(parent: &Path, name: &str) -> PathBuf {
+    parent.join(format!("{}.{}", safe_name(name), project_file::EXTENSION))
+}
+
+/// The name a recent-projects path is shown and renamed by: a folder's name without
+/// `.aktis`, a format-1 file's without `.aktis.toml`.
+pub fn stem(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if path.is_dir()
+        || name
+            .to_lowercase()
+            .ends_with(&format!(".{FOLDER_EXTENSION}"))
+    {
+        let suffix = format!(".{FOLDER_EXTENSION}");
+        match name.to_lowercase().strip_suffix(&suffix) {
+            Some(s) if !s.is_empty() => name[..s.len()].to_owned(),
+            _ => name,
+        }
+    } else {
+        strip_toml(&name)
+    }
+}
+
+/// Copies the project at `path` (a project folder or a format-1 file) beside it as
+/// "<name> copy" (then "<name> copy 2" …). A folder is copied whole, except its autosave.
+/// Returns the copy's path.
+pub fn duplicate(path: &Path) -> anyhow::Result<PathBuf> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let name = format!("{} copy", stem(path));
+    if path.is_dir() {
+        let to = free_path(parent, &name, folder_path);
+        copy_dir(path, &to).with_context(|| format!("can't copy to {}", to.display()))?;
+        Ok(to)
+    } else {
+        let to = free_path(parent, &name, legacy_path);
+        std::fs::copy(path, &to).with_context(|| format!("can't copy to {}", to.display()))?;
+        Ok(to)
+    }
+}
+
+/// The autosave file, skipped by Duplicate (Planned for task 9).
+const AUTOSAVE: &str = ".autosave.toml";
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_name() == AUTOSAVE {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Renames the project at `path` to `name` in the same folder: `<name>.aktis` for a project
+/// folder, `<name>.aktis.toml` for a format-1 file. Refuses a name that's taken. Returns the
+/// new path.
+pub fn rename(path: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let to = if path.is_dir() {
+        folder_path(parent, name)
+    } else {
+        legacy_path(parent, name)
+    };
+    if to == path {
+        return Ok(to);
+    }
+    // A case-only rename on a case-insensitive disk "exists" as the same file.
+    let same_file = to.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase();
+    if to.exists() && !same_file {
+        bail!("{} already exists", to.display());
+    }
+    std::fs::rename(path, &to).with_context(|| format!("can't rename to {}", to.display()))?;
+    Ok(to)
+}
+
+/// Moves `path` to the Trash (macOS) or Recycle Bin (Windows).
+pub fn move_to_trash(path: &Path) -> anyhow::Result<()> {
+    trash::delete(path).with_context(|| format!("can't move {} to the Trash", path.display()))
+}
+
+/// Shows `path` selected in Finder or Explorer (Linux: opens its folder).
+pub fn reveal(path: &Path) -> anyhow::Result<()> {
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg("-R").arg(path);
+        c
+    } else if cfg!(windows) {
+        let mut c = std::process::Command::new("explorer");
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path);
+        c.arg(arg);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(path.parent().unwrap_or(path));
+        c
+    };
+    cmd.spawn()
+        .map(drop)
+        .with_context(|| format!("can't show {}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,6 +445,43 @@ mod tests {
             folder_for_legacy(&dir.join("Castle.aktis.toml")),
             root,
             "an existing project folder is reused"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn duplicate_and_rename() {
+        let dir = temp("dup");
+        let root = dir.join("Castle.aktis");
+        save(&root, &ProjectFile::default()).unwrap();
+        std::fs::write(root.join(AUTOSAVE), "x").unwrap();
+        std::fs::create_dir_all(root.join("renders")).unwrap();
+        std::fs::write(root.join("renders/0001.png"), "png").unwrap();
+        assert_eq!(stem(&root), "Castle");
+
+        let copy = duplicate(&root).unwrap();
+        assert_eq!(copy, dir.join("Castle copy.aktis"));
+        assert!(is_project_folder(&copy));
+        assert!(copy.join("renders/0001.png").is_file(), "copied whole");
+        assert!(!copy.join(AUTOSAVE).exists(), "not the autosave");
+        assert_eq!(duplicate(&root).unwrap(), dir.join("Castle copy 2.aktis"));
+
+        let legacy = dir.join("flyover.aktis.toml");
+        std::fs::write(&legacy, "[project]\nformat = 1\n").unwrap();
+        assert_eq!(stem(&legacy), "flyover");
+        assert_eq!(
+            duplicate(&legacy).unwrap(),
+            dir.join("flyover copy.aktis.toml")
+        );
+
+        let renamed = rename(&copy, "Keep").unwrap();
+        assert_eq!(renamed, dir.join("Keep.aktis"));
+        assert!(is_project_folder(&renamed) && !copy.exists());
+        assert!(rename(&renamed, "Castle").is_err(), "taken");
+        assert_eq!(rename(&renamed, "Keep").unwrap(), renamed, "same name");
+        assert_eq!(
+            rename(&legacy, "old shot").unwrap(),
+            dir.join("old shot.aktis.toml")
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

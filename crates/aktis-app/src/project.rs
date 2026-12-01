@@ -335,7 +335,30 @@ impl ProjectPanel {
         self.instances.iter().find(|i| &i.game_dir == dir)
     }
 
-    fn add_folder(&mut self, dir: PathBuf) {
+    /// The message from the last "Add folder…" (no instances found, or why it failed).
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// Forgets an install folder added by hand and rescans.
+    pub fn remove_folder(&mut self, dir: &Path) {
+        self.settings.extra_dirs.retain(|d| d != dir);
+        self.rescan();
+    }
+
+    /// Forgets a resource pack added from outside an instance's `resourcepacks/` (it's
+    /// disabled too).
+    pub fn forget_pack(&mut self, game: &Path, pack: &Path) {
+        if let Some(choice) = self.settings.packs.get_mut(game) {
+            choice.added.retain(|p| p != pack);
+            choice.enabled.retain(|p| p != pack);
+        }
+        self.packs.clear();
+    }
+
+    /// Adds an install folder (a vanilla root, a Prism data folder or one Prism instance)
+    /// and rescans; a folder without instances leaves a [`Self::message`].
+    pub fn add_folder(&mut self, dir: PathBuf) {
         match install::scan_dir(&dir) {
             Ok(found) if !found.is_empty() => {
                 self.message = None;
@@ -710,7 +733,8 @@ fn texture_size_ui(ui: &mut egui::Ui, size: &mut u32, layers: Option<u32>) -> u3
     *size
 }
 
-fn instance_label(i: &GameInstance) -> String {
+/// "26.3 (Minecraft)" or "Fabric · 1.21.4 (Prism)".
+pub fn instance_label(i: &GameInstance) -> String {
     let launcher = match i.launcher {
         LauncherKind::Vanilla => "Minecraft",
         LauncherKind::Prism => "Prism",

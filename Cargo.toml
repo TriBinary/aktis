@@ -53,6 +53,8 @@ env_logger = "0.11"
 rayon = "1"
 directories = "6"
 rfd = "0.18"
+# Move project folders to the Trash / Recycle Bin from the Home screen (M9 task 4).
+trash = "5"
 # Total system RAM for the memory budget's Auto setting (ADR 0020); only the memory part.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 

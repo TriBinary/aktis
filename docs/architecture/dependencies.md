@@ -28,7 +28,7 @@ used.
 | `toml` | 1 | scene, app | Used | Scene files and the timeline (scene); project files (app). |
 | `ron` | 0.12 | scene, app (tests only) | Used | Tests decode the saved state the way eframe's `persistence` does; keep on eframe's version. |
 | `zip` | 9 | assets, sp | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`). |
-| `image` | 0.25 | assets, render, sp (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export; sp: a pack's custom textures (`texture.noise`, `texture.<stage>.<name>`, `customTexture.<name>`), and its tests write handmade textures. |
+| `image` | 0.25 | assets, render, sp, app (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export; app: decoding project thumbnails on the Home screen (M9 task 4); sp: a pack's custom textures (`texture.noise`, `texture.<stage>.<name>`, `customTexture.<name>`), and its tests write handmade textures. |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
 | `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |
@@ -50,6 +50,7 @@ used.
 | `rayon` | 1 | world, render, pt | Used | Parallel chunk parsing and section building (world, M8 task 2b); parallel meshing of sections; parallel quad-grid build. |
 | `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |
 | `rfd` | 0.18 | app | Used | Native folder dialog ("Add folder…" in the project panel). |
+| `trash` | 5 | app | Used | Move to Trash / Recycle Bin for projects on the Home screen (M9 task 4). MIT. macOS asks Finder through `osascript` (the default; keeps "Put Back"), Windows uses the shell's `IFileOperation`; default features. |
 | `sysinfo` | 0.40 | app | Used | Total system RAM for the memory budget's Auto setting (M8 task 3, ADR 0020). `default-features = false`, feature `system` only; read once. MIT. Pure Rust (on macOS through `objc2-core-foundation` / `objc2-io-kit` and `libc`; no C build). |
 
 ## Adding a dependency
