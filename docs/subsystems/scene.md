@@ -181,7 +181,7 @@ loads with a warning and is written back as this build's format. Output `format`
 
 ### Project format 2 (M9)
 
-M9 task 2 (ADR 0022, [app.md → Projects and workspaces](app.md#projects-and-workspaces-m9-planned)).
+M9 task 2 (ADR 0022, [app.md → Projects and workspaces](app.md#projects-and-workspaces-m9-design)).
 The app writes format 2; it reads format 1 too (table below). Render-queue snapshots are
 format-2 text since then, always with `mode = "video"`; format-1 snapshots in `app.ron`
 read as Video projects whether or not they have keys, so their output settings stay.

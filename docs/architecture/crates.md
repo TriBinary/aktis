@@ -8,7 +8,7 @@
 | `aktis-render` | lib | wgpu context, `RenderEngine` trait, frame clock, camera math, CPU meshing, preview engine with the camera-path overlay, far-terrain colours and mesh, readback, PNG export | scene, world, assets | Working (trait, frame clock, camera, meshing incl. fluids and entities, fog math, preview with far terrain, path overlay, readback, export) |
 | `aktis-pt` | lib | Path-tracing engine | render, scene, world, assets (+ `oidn` with feature `denoise`) | Working (quad grid, GPU traversal, path + debug views, Preetham sky, LabPBR materials, glowing blocks as lights, water, fog, denoising, far terrain) |
 | `aktis-sp` | lib | Shader-pack engine | render, scene, world, assets (+ `shaderc`, `naga`) | Working (BSL with shadows and Complementary render; shadow pass, custom textures, far terrain through Distant Horizons programs; pack options planned) |
-| `aktis-app` | bin `aktis` | egui desktop app | all | Working (project panel, background loading, preview, path tracer, shader packs, project files, timeline and playback, render queue, video through ffmpeg, memory budget, re-centring) |
+| `aktis-app` | bin `aktis` | egui desktop app | all | Working (project panel, background loading, preview, path tracer, shader packs, project files, timeline and playback, render queue, video through ffmpeg, memory budget, re-centring; M9: Home screen, Image and Video projects with their own workspaces, project folders, autosave) |
 
 ## Rules
 

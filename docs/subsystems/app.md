@@ -7,7 +7,7 @@ settings panel, rendering and export.
 
 ## Status
 
-**Working** (0.1.0, M1–M8). Project panel picks an instance and a world, sets the selection and loads it
+**Working** (M1–M9; 0.1.0 released M1–M8). Project panel picks an instance and a world, sets the selection and loads it
 in the background into a fly-through preview viewport, with resource packs stacked per
 instance; choices persist between runs. The
 command line can load a world directly. The viewport can show the progressive path tracer
@@ -26,7 +26,7 @@ PNG files or a video (your own ffmpeg) through a render queue (see "Render queue
 "Video encoding"). Only the engine in use keeps world geometry (see "Engine geometry"), and
 a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
 
-**M9 (ADR 0022), in progress:** project folders, the mode and canvas in the file, the
+**M9 (ADR 0022), done:** project folders, the mode and canvas in the file, the
 recent-projects list and the Minecraft library in `app.ron` (task 2); a shared session and
 the workspace split into modules (task 3); the app starts on a Home screen of recent projects
 with a Minecraft library page (task 4, see "Home screen"); the New Project dialog (task 5);
@@ -952,9 +952,11 @@ another world loads with the camera placed as for any new world. Without a world
 
 Saved: `new_project_location` in `app.ron`.
 
-### Projects and workspaces (M9, Planned)
+### Projects and workspaces (M9, design)
 
-Design for M9 ([roadmap](../roadmap.md#m9-projects--workspaces-in-progress), ADR 0022).
+Design for M9 ([roadmap](../roadmap.md#m9-projects--workspaces-done), ADR 0022), kept as
+the record of the plan; every part is built (M9 closed 2026-12-02), and the sections above
+describe what the app does where they differ from this plan.
 Built so far: project folders, mode, canvas and views in the file, the recent-projects list
 and the library in `app.ron` (task 2; see "Project files" and "Saved state"); the app shell
 (task 3): `Screen` (Home / Workspace), the shared `Session`, `app/` split into modules (see
@@ -964,7 +966,6 @@ the Home screen (task 4, see "Home screen"); the New Project dialog (task 5, see
 workspace (task 8, see "Image workspace"); the header with Home, name, mode badge and the canvas chip,
 Preview scale, composition guides and safe areas (task 6, see "Canvas"). Home in the header (or File › Home)
 leaves the workspace.
-The rest is Planned; the sections above describe the app as it is.
 
 **Screens.** The app starts on **Home**; opening or creating a project enters its
 **workspace**; Home leaves it (the project stays open behind Continue; changed from the
@@ -1010,7 +1011,7 @@ path, panel state. Scene, timeline, output, queue and selection move into the pr
 saved state is read once: its lists seed the library, its session is dropped (the open
 project file, if any, joins the recents).
 
-**Modules still planned:** `project_dir.rs` gains autosave (task 9).
+**Modules:** as planned, with autosave in its own `autosave.rs` and `app/recovery.rs` (see "Modules").
 
 ## Open questions
 

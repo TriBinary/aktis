@@ -14,7 +14,7 @@ finishes.
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Done |
 | M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
 | M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
-| M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | In progress |
+| M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | Done |
 
 ## Releases
 
@@ -22,7 +22,7 @@ finishes.
 |---|---|---|---|
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-M9 is in progress; other planned work is listed under "After 0.1.0" at the end of this file.
+What's planned next is listed under "After 0.1.0" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -1160,12 +1160,12 @@ counted on its own.
 Out of scope for M8: chunk-by-chunk streaming, hiding unseen cave faces, a disk cache for
 far tiles (unless task 4 needs it), overhangs and caves in far terrain, far entities.
 
-## M9: Projects & workspaces (in progress)
+## M9: Projects & workspaces (done)
 
 Goal: the app opens on a Home screen of recent projects; a project is created as an Image or
 a Video project, each with its own workspace layout and features, and a canvas size chosen
 at creation and changeable in the workspace. Design: ADR 0022 and
-[app.md → Projects and workspaces](subsystems/app.md#projects-and-workspaces-m9-planned);
+[app.md → Projects and workspaces](subsystems/app.md#projects-and-workspaces-m9-design);
 format in [scene.md → Project format 2](subsystems/scene.md#project-format-2-m9).
 
 Decisions (maintainer, 2026-12-01, all defaults): a project is a folder `<Name>.aktis/`;
@@ -1316,7 +1316,11 @@ on, so the 0.1.0 controls' symbols (pack list ⏶ ⏷ ✕ ⚠, shader-pack ✕) 
 queue's ▲ ▼, which no bundled font has, became ⏶ ⏷.
 
 M9 tasks 1–9 are built (2026-12-02). Smoke-test rows 36–56 passed on macOS (maintainer,
-2026-12-02). Open: the same rows on Windows (DX12/Vulkan).
+2026-12-02).
+
+M9 closed on 2026-12-02 (maintainer). Open: the Windows (DX12/Vulkan) smoke tests for
+rows 36–56. Leftovers, moved to "After 0.1.0": a picture per view, undo for view edits, the
+`.aktis` folder as a macOS document package, and the out-of-scope list below.
 
 Out of scope for M9: dockable panels, several open projects, Image variants (one view at
 several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit,
@@ -1329,10 +1333,11 @@ subsystem docs' open questions, roughly by how often they came up:
 
 | Area | Item | From |
 |---|---|---|
-| Platforms | Windows (DX12/Vulkan) smoke tests by hand for M3–M8 | M3–M8 closes |
+| Platforms | Windows (DX12/Vulkan) smoke tests by hand for M3–M9 | M3–M9 closes |
 | Platforms | Signed and notarized macOS builds, Authenticode-signed Windows installer, an app icon | [ci-and-release.md](dev/ci-and-release.md) |
 | World | Biome tints, block entities (chests, signs, …), mobs and armor stands | M1, [world.md](subsystems/world.md), [assets.md](subsystems/assets.md) |
 | Shader packs | Pack options UI, compute passes, raw/resource-location custom textures, `dh_shadow`, cloud/weather/entity programs | [shader-packs.md](subsystems/shader-packs.md) |
-| Path tracer | 16-bit PNG/EXR output, motion blur, temporal denoising | M2, M7 |
+| Path tracer | 16-bit PNG/EXR output (and JPEG export of renders), motion blur, temporal denoising | M2, M7, M9 |
 | Animation | Headless rendering, graph editor and Bézier handles, animated block textures, animating engine settings | M7, [animation.md](subsystems/animation.md) |
+| Projects | Image variants (one view at several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit, project templates, a picture per view, undo for view edits, dockable panels, several open projects, the `.aktis` folder as a macOS document package | M9, [app.md](subsystems/app.md#open-questions) |
 | Big worlds | Re-centring that keeps the overlap, centring the first load on a keyed camera, hiding unseen cave faces, chunk streaming, overhangs and caves far away | M8, [far-terrain.md](subsystems/far-terrain.md) |
