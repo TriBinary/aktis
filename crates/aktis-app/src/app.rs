@@ -31,11 +31,13 @@ use crate::orbit::Orbit;
 use crate::output::{self, OutputFormat, OutputSettings, RenderSize};
 use crate::playback::{self, Playback};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
+use crate::project_dir;
 use crate::project_file::{
-    self, EngineChoice, EngineSection, PacksSection, ProjectFile, WorldSection,
+    EngineChoice, EngineSection, PacksSection, ProjectFile, ProjectMode, View, WorldSection,
 };
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
 use crate::queue::{self, NewJob, QueueStatus, RenderQueue};
+use crate::recent::{self, Library, RecentProject, Recents};
 use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
 use crate::timeline_panel::{self, PanelState};
 use crate::viewport::{Engines, FrameKey, Source, Viewport, frame_guide, pixel_size};
@@ -68,7 +70,10 @@ const SHORTCUT_REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReplaceProject {
     New,
+    /// Open a project folder.
     Open,
+    /// Open a project file: a format-1 file or a folder's `project.aktis.toml`.
+    OpenFile,
     /// Open a queued job's snapshot as an untitled project.
     Job(u64),
 }
@@ -89,17 +94,29 @@ struct PendingAdd {
 #[serde(default)]
 struct Saved {
     project: ProjectSettings,
+    /// Install folders and pack lists shared by every project; `None` in saved state from
+    /// before M9, which is seeded from `project` and `shader_packs`.
+    library: Option<Library>,
+    /// Recent projects, most recent first.
+    recent: Recents,
+    /// The open project's mode.
+    mode: ProjectMode,
+    /// The open Image project's views.
+    views: Vec<View>,
     scene: Scene,
     speed: Option<f32>,
     engine: EngineChoice,
     path_tracer: SavedPtSettings,
     denoise: DenoiseSettings,
+    /// Shader-pack lists from before M9 (now in `library`); read, never written.
+    #[serde(skip_serializing)]
     shader_packs: SavedShaderPacks,
     /// The timeline being edited (also in the project file).
     timeline: Timeline,
     /// Output settings (also in the project file).
     output: OutputSettings,
-    /// The open project file; `None` = untitled.
+    /// The open project file (a project folder's `project.aktis.toml`, or a format-1
+    /// file); `None` = untitled.
     project_path: Option<PathBuf>,
     /// The open project's world when it couldn't be loaded (see `AktisApp::world_override`).
     world_override: Option<(WorldSection, PacksSection)>,
@@ -113,6 +130,21 @@ struct Saved {
     queue: RenderQueue,
     /// The ffmpeg chosen with "Choose…"; `None` = search automatically.
     ffmpeg_path: Option<PathBuf>,
+}
+
+impl Saved {
+    /// Moves the library into place: from `library`, or for saved state older than M9 from
+    /// the Project panel's and shader packs' lists (read, never written again).
+    fn seed_library(&mut self) {
+        let library = self.library.take().unwrap_or_else(|| Library {
+            extra_dirs: std::mem::take(&mut self.project.extra_dirs),
+            packs: std::mem::take(&mut self.project.packs),
+            shader_packs: std::mem::take(&mut self.shader_packs),
+        });
+        self.project.extra_dirs = library.extra_dirs;
+        self.project.packs = library.packs;
+        self.shader_packs = library.shader_packs;
+    }
 }
 
 /// Summary of the uploaded world, for the project panel.
@@ -285,8 +317,15 @@ pub struct AktisApp {
     timeline: Timeline,
     /// Output resolution, format and destination (M7; used from task 8 on).
     output: OutputSettings,
-    /// The open project file; `None` = untitled.
+    /// The open project file (a project folder's `project.aktis.toml`, or a format-1
+    /// file); `None` = untitled.
     project_path: Option<PathBuf>,
+    /// The open project's mode (fixed per project; ADR 0022).
+    mode: ProjectMode,
+    /// The open Image project's views (kept and saved; edited from M9 task 8).
+    views: Vec<View>,
+    /// Recent projects (saved).
+    recent: Recents,
     /// What the open project file holds (as last opened or saved), to tell whether there
     /// are unsaved changes; `None` for an untitled project.
     project_baseline: Option<ProjectFile>,
@@ -370,10 +409,11 @@ impl AktisApp {
             device: render_state.device.clone(),
             queue: render_state.queue.clone(),
         };
-        let saved: Saved = cc
+        let mut saved: Saved = cc
             .storage
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
+        saved.seed_library();
         let preview = PreviewRenderer::new(&gpu);
         let history = History::new(&saved.scene, &saved.timeline);
         let mut path_tracer = PathTracer::new(&gpu);
@@ -411,6 +451,9 @@ impl AktisApp {
             output: saved.output,
             project_baseline: None,
             project_path: saved.project_path,
+            mode: saved.mode,
+            views: saved.views,
+            recent: saved.recent,
             world_override: saved.world_override,
             project_notes: Vec::new(),
             confirm: None,
@@ -1388,8 +1431,8 @@ impl AktisApp {
     /// File name for a job's frames: the project's name, else the world's.
     fn job_name(&self) -> String {
         let project = self.project_path.as_ref().map(|p| {
-            let name = project_file::display_name(Some(p));
-            let suffix = format!(".{}", project_file::EXTENSION);
+            let name = project_dir::display_name(Some(p));
+            let suffix = format!(".{}", crate::project_file::EXTENSION);
             match name.to_lowercase().strip_suffix(&suffix) {
                 Some(stem) => name[..stem.len()].to_owned(),
                 None => name,
@@ -1462,7 +1505,7 @@ impl AktisApp {
                 JobTarget::File(with_png_extension(path))
             }
         };
-        let project = self.project_snapshot();
+        let project = self.job_snapshot();
         let existing = queue::spec_from(&project, kind, frame, target.clone(), false, u32::MAX)
             .existing_files()
             .len();
@@ -2042,7 +2085,7 @@ impl AktisApp {
 
     /// The current state as a project file: the open project's world when it couldn't be
     /// loaded, else the world being loaded, else the world on screen, else the Project
-    /// panel's choices.
+    /// panel's choices. Normalized for the mode (an Image project has no timeline).
     fn project_snapshot(&self) -> ProjectFile {
         let (world, packs) = self
             .world_override
@@ -2051,6 +2094,7 @@ impl AktisApp {
         let pt = &self.path_tracer.settings;
         ProjectFile {
             header: Default::default(),
+            mode: self.mode,
             world,
             packs,
             engine: EngineSection {
@@ -2064,7 +2108,20 @@ impl AktisApp {
             scene: self.scene.clone(),
             timeline: self.timeline.clone(),
             output: self.output.clone(),
+            views: self.views.clone(),
         }
+        .normalized()
+    }
+
+    /// The current state as a render-queue snapshot: not normalized, so the timeline and
+    /// output settings go with the job whatever the project's mode.
+    fn job_snapshot(&self) -> ProjectFile {
+        ProjectFile {
+            timeline: self.timeline.clone(),
+            output: self.output.clone(),
+            ..self.project_snapshot()
+        }
+        .for_job()
     }
 
     /// `[world]` and `[packs]` for the world being loaded or shown, else the panel's choices.
@@ -2237,6 +2294,16 @@ impl AktisApp {
                 if item(ui, "Open…", &SHORTCUT_OPEN) {
                     self.request_replace(ReplaceProject::Open);
                 }
+                if ui
+                    .button("Open Project File…")
+                    .on_hover_text(
+                        "Opens a project file: an older single-file project (.aktis.toml), \
+                         or the project.aktis.toml inside a project folder.",
+                    )
+                    .clicked()
+                {
+                    self.request_replace(ReplaceProject::OpenFile);
+                }
                 ui.separator();
                 if item(ui, "Save", &SHORTCUT_SAVE) {
                     self.save_project();
@@ -2303,7 +2370,7 @@ impl AktisApp {
     /// The "Save changes?" dialog for a pending New/Open.
     fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(action) = self.confirm else { return };
-        let name = project_file::display_name(self.project_path.as_deref());
+        let name = project_dir::display_name(self.project_path.as_deref());
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
             ui.set_max_width(360.0);
@@ -2339,6 +2406,8 @@ impl AktisApp {
                 // Keeps the world, packs, engine and scene: a new animation of this view.
                 self.project_path = None;
                 self.project_baseline = None;
+                self.mode = ProjectMode::Video;
+                self.views.clear();
                 self.timeline = Timeline::default();
                 self.output = OutputSettings::default();
                 self.world_override = None;
@@ -2349,14 +2418,26 @@ impl AktisApp {
                 self.history.reset(&self.scene, &self.timeline);
                 log::info!("new project");
             }
-            ReplaceProject::Open => {
-                let picked = rfd::FileDialog::new()
-                    .set_title("Open project")
-                    .add_filter("Aktis project", &["toml"])
-                    .pick_file();
+            ReplaceProject::Open | ReplaceProject::OpenFile => {
+                let mut dialog = rfd::FileDialog::new();
+                if let Some(dir) = self.project_dir_parent() {
+                    dialog = dialog.set_directory(dir);
+                }
+                let picked = if action == ReplaceProject::Open {
+                    dialog.set_title("Open project folder").pick_folder()
+                } else {
+                    dialog
+                        .set_title("Open project file")
+                        .add_filter("Aktis project", &["toml"])
+                        .pick_file()
+                };
                 let Some(path) = picked else { return };
-                match ProjectFile::read(&path) {
-                    Ok(file) => self.apply_project(file, Some(path)),
+                let read = project_dir::locate(&path).and_then(|location| {
+                    let file = location.file();
+                    ProjectFile::read(&file).map(|project| (project, file))
+                });
+                match read {
+                    Ok((project, file)) => self.apply_project(project, Some(file)),
                     Err(e) => {
                         log::error!("open failed: {e:#}");
                         self.project_notes = vec![(true, format!("{e:#}"))];
@@ -2380,6 +2461,15 @@ impl AktisApp {
             None => log::info!("opening a queued job as an untitled project"),
         }
         let mut notes = Vec::new();
+        self.mode = file.mode;
+        self.views = file.views.clone();
+        if file.mode == ProjectMode::Image {
+            // Until the Image workspace (M9 task 8), Image projects open in today's layout.
+            notes.push(
+                "Image project: its timeline and Output format aren't saved (Image projects keep only stills)."
+                    .to_owned(),
+            );
+        }
         self.scene = file.scene.clone();
         self.timeline = file.timeline.clone();
         self.camera_override = CameraOverride::default();
@@ -2459,46 +2549,85 @@ impl AktisApp {
         }
         self.project_notes = notes.into_iter().map(|n| (false, n)).collect();
         self.project_baseline = path.is_some().then(|| self.project_snapshot());
+        if let Some(p) = &path {
+            self.recent
+                .touch(RecentProject::new(p, &file, recent::now()));
+        }
         self.project_path = path;
     }
 
-    /// Save: writes the open project, or asks where (Save As) when untitled. Returns whether
+    /// Save: writes the open project, or asks where (Save As) when untitled. A format-1
+    /// file is saved as a project folder beside it, leaving the file alone. Returns whether
     /// it was written.
     fn save_project(&mut self) -> bool {
         match self.project_path.clone() {
-            Some(path) => self.write_project(path),
+            Some(path) => match project_dir::root_of(&path) {
+                Some(root) => self.write_project(root.to_owned()),
+                None => {
+                    let root = project_dir::folder_for_legacy(&path);
+                    let written = self.write_project(root.clone());
+                    if written {
+                        self.project_notes.push((
+                            false,
+                            format!(
+                                "Saved as the project folder {}; the old file {} is unchanged.",
+                                root.display(),
+                                path.display()
+                            ),
+                        ));
+                    }
+                    written
+                }
+            },
             None => self.save_project_as(),
         }
     }
 
-    /// Save As: asks for a file, then writes it. Returns whether it was written.
+    /// The folder holding the open project (its parent folder for a project folder), for
+    /// file dialogs.
+    fn project_dir_parent(&self) -> Option<PathBuf> {
+        let path = self.project_path.as_deref()?;
+        let dir = project_dir::root_of(path).unwrap_or(path).parent()?;
+        Some(dir.to_owned())
+    }
+
+    /// Save As: asks for a name and place, then writes the project folder `<name>.aktis`
+    /// there. Returns whether it was written.
     fn save_project_as(&mut self) -> bool {
         let name = match &self.project_path {
-            Some(p) => project_file::display_name(Some(p)),
+            Some(p) => project_dir::display_name(Some(p)),
             None => {
                 let world = self.world.as_ref().map_or("aktis", |w| w.name.as_str());
-                format!("{}.{}", file_stem(world), project_file::EXTENSION)
+                file_stem(world)
             }
         };
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Save project")
-            .add_filter("Aktis project", &["toml"])
+            .set_title("Save project folder")
             .set_file_name(name);
-        if let Some(dir) = self.project_path.as_ref().and_then(|p| p.parent()) {
+        if let Some(dir) = self.project_dir_parent() {
             dialog = dialog.set_directory(dir);
         }
         match dialog.save_file() {
-            Some(path) => self.write_project(project_file::with_extension(path)),
+            Some(path) => self.write_project(project_dir::folder_for_pick(&path)),
             None => false,
         }
     }
 
-    fn write_project(&mut self, path: PathBuf) -> bool {
+    /// Writes the project folder `root` (the file, then the thumbnail when an image is
+    /// shown) and makes it the open project.
+    fn write_project(&mut self, root: PathBuf) -> bool {
         let file = self.project_snapshot();
-        match file.write(&path) {
-            Ok(()) => {
+        match project_dir::save(&root, &file) {
+            Ok(path) => {
                 log::info!("saved project {}", path.display());
                 self.project_notes.retain(|(error, _)| !error);
+                if let Some((w, h, rgba)) = self.shown_pixels()
+                    && let Err(e) = project_dir::write_thumbnail(&root, w, h, &rgba)
+                {
+                    log::warn!("thumbnail: {e:#}");
+                }
+                self.recent
+                    .touch(RecentProject::new(&path, &file, recent::now()));
                 self.project_path = Some(path);
                 self.project_baseline = Some(file);
                 true
@@ -2511,9 +2640,29 @@ impl AktisApp {
         }
     }
 
+    /// The image the viewport shows for the selected engine, read back from the GPU, or
+    /// `None` (nothing rendered yet, or a job holds the engines).
+    fn shown_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        if self.engines_busy() {
+            return None;
+        }
+        let output = match self.engine {
+            EngineChoice::Preview => self.preview.output(),
+            EngineChoice::PathTracer => self.path_tracer.output(),
+            EngineChoice::ShaderPack => self.shader_packs.engine.output(),
+        }?;
+        match aktis_render::readback::read_rgba8(&self.gpu, &output.texture) {
+            Ok(rgba) => Some((output.texture.width(), output.texture.height(), rgba)),
+            Err(e) => {
+                log::warn!("thumbnail readback: {e}");
+                None
+            }
+        }
+    }
+
     /// "flyover.aktis.toml • — Aktis" (• = unsaved changes).
     fn update_title(&mut self, ctx: &egui::Context) {
-        let name = project_file::display_name(self.project_path.as_deref());
+        let name = project_dir::display_name(self.project_path.as_deref());
         let dot = if self.has_unsaved_changes() {
             " •"
         } else {
@@ -3451,6 +3600,14 @@ impl eframe::App for AktisApp {
         project.reopen = self.world.as_ref().is_some_and(|w| w.from_panel);
         let saved = Saved {
             project,
+            library: Some(Library {
+                extra_dirs: self.project.settings.extra_dirs.clone(),
+                packs: self.project.settings.packs.clone(),
+                shader_packs: self.shader_pack_choices.clone(),
+            }),
+            recent: self.recent.clone(),
+            mode: self.mode,
+            views: self.views.clone(),
             scene: self.scene.clone(),
             speed: Some(self.fly.speed),
             // `--shaderpack` isn't remembered: save the engine chosen before it.
@@ -3574,6 +3731,61 @@ mod tests {
         let default = ron::ser::to_string(&Saved::default()).unwrap();
         let back: Saved = ron::from_str(&default).unwrap_or_else(|e| panic!("{e}\n{default}"));
         assert_eq!(ron::ser::to_string(&back).unwrap(), default);
+    }
+
+    /// Saved state from before M9 keeps its install folders and pack lists under
+    /// `project` and `shader_packs`; they seed the library once, and are then only written
+    /// as `library`.
+    #[test]
+    fn old_saved_state_seeds_the_library() {
+        let mut old = Saved::default();
+        old.project.extra_dirs = vec![PathBuf::from("/games/prism")];
+        let game = PathBuf::from("/games/prism/instances/26.3/minecraft");
+        old.project.packs.insert(
+            game.clone(),
+            crate::packs::PackChoice {
+                enabled: vec![PathBuf::from("/packs/pbr.zip")],
+                ..Default::default()
+            },
+        );
+        old.shader_packs.insert(
+            game.clone(),
+            ShaderPackChoice {
+                selected: Some(PathBuf::from("/packs/BSL.zip")),
+                added: Vec::new(),
+            },
+        );
+        // Written the way a 0.1.0 build wrote it: lists inside `project`, no `library`.
+        let text = ron::ser::to_string(&old).unwrap();
+        assert!(!text.contains("extra_dirs"), "no longer written: {text}");
+        let text = text.replacen(
+            "project:(",
+            "project:(extra_dirs:[\"/games/prism\"],packs:{\"/games/prism/instances/26.3/minecraft\":(enabled:[\"/packs/pbr.zip\"])},",
+            1,
+        );
+        let text = text.replacen(
+            "denoise:",
+            "shader_packs:{\"/games/prism/instances/26.3/minecraft\":(selected:Some(\"/packs/BSL.zip\"))},denoise:",
+            1,
+        );
+        let mut back: Saved = ron::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(back.library, None);
+        back.seed_library();
+        assert_eq!(back.project.extra_dirs, old.project.extra_dirs);
+        assert_eq!(back.project.packs, old.project.packs);
+        assert_eq!(back.shader_packs, old.shader_packs);
+
+        // A saved `library` wins over the old fields.
+        let mut new = Saved {
+            library: Some(Library {
+                extra_dirs: vec![PathBuf::from("/other")],
+                ..Library::default()
+            }),
+            ..Saved::default()
+        };
+        new.project.extra_dirs = vec![PathBuf::from("/ignored")];
+        new.seed_library();
+        assert_eq!(new.project.extra_dirs, [PathBuf::from("/other")]);
     }
 
     #[test]

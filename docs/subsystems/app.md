@@ -14,7 +14,8 @@ command line can load a world directly. The viewport can show the progressive pa
 (preview while moving) with its controls, denoise it (builds with the `denoise` feature), and
 "Save PNG…" saves the current image. The Shader Pack engine renders the world with an
 OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
-Project files (`*.aktis.toml`) open and save from the File menu (see "Project files"). A
+Projects open and save from the File menu as project folders (`<Name>.aktis/`, M9 task 2),
+with an Image or Video mode; older single files still open (see "Project files"). A
 bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Undo/Redo
 step through scene and timeline edits (see "Undo and redo"). The timeline plays in real
 time (K), the preview draws the camera path, and a frame guide shows the output's aspect
@@ -24,8 +25,10 @@ PNG files or a video (your own ffmpeg) through a render queue (see "Render queue
 "Video encoding"). Only the engine in use keeps world geometry (see "Engine geometry"), and
 a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
 
-**Planned (M9, ADR 0022):** a Home screen of recent projects and separate Image and Video
-workspaces replace the single window described below; see "Projects and workspaces".
+**M9 (ADR 0022), in progress:** project folders, the mode and canvas in the file, the
+recent-projects list and the Minecraft library in `app.ron` are built (task 2); the Home
+screen and separate Image and Video workspaces that replace the single window described
+below are Planned. See "Projects and workspaces".
 
 ## Design
 
@@ -40,7 +43,7 @@ workspaces replace the single window described below; see "Projects and workspac
   "Advanced" sections.
 - **Persistence:** window state and the app's choices (the whole session, including the
   timeline) through eframe `persistence` (see "Saved state"); project files
-  (`*.aktis.toml`, `scene.md` → "Project file") through the File menu (see "Project
+  (project folders, `scene.md` → "Project file") through the File menu (see "Project
   files").
 
 ### Modules
@@ -54,7 +57,9 @@ workspaces replace the single window described below; see "Projects and workspac
 | `budget.rs` | Memory budget (M8 task 3, ADR 0020): system RAM (`sysinfo`), budget bytes (Auto = 50 %), per-chunk peak costs per engine, the estimate and the largest radius that fits (`Budget::fit_radius`), `Fitted` (what a load did) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
 | `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state; File menu, project snapshots, unsaved-changes dialog |
-| `project_file.rs` | `ProjectFile`: the `*.aktis.toml` format (sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
+| `project_dir.rs` | Project folders (M9): finding a picked project (`locate`: folder, its file, or a format-1 file), folder names, Save into a folder (refuses unrelated folders), a format-1 file's folder, the shown name, `thumbnail.png` (box-filtered to 512 px) |
+| `recent.rs` | The recent-projects list (`Recents`, up to 50, most recent first) and the Minecraft `Library` (install folders, resource and shader pack lists), both in `app.ron` |
+| `project_file.rs` | `ProjectFile`: the project file format (format 2: mode, canvas, views; reading format 1; sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
 | `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`), resolution presets, even sides, fitting to the GPU limit, `RenderSize` |
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
@@ -160,21 +165,21 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 
 | Field | Content |
 |---|---|
-| `project.extra_dirs` | Install folders added with "Add folder…" |
+| `library` | The Minecraft library (M9): `extra_dirs` (install folders added with "Add folder…"), `packs` (per game folder: `enabled`, highest priority first, and `added` resource packs), `shader_packs` (per game folder: `selected` pack and `added` packs). Saved state from before M9 has none; it's filled once from the old `project.extra_dirs`, `project.packs` and `shader_packs`, which are read but no longer written |
+| `recent` | Recent projects (M9), most recent first, up to 50: path (project folder or older file), name, mode, canvas, fps and duration (Video), world folder name, last opened or saved (Unix seconds) |
+| `mode`, `views` | The open project's mode and an Image project's views |
 | `project.instance` / `world` | Chosen game folder and save folder |
 | `project.selection` | Centre, radius, min/max Y |
 | `project.reopen` | A world from the panel was shown at exit |
-| `project.packs` | Per game folder: `enabled` (highest priority first) and `added` packs |
 | `project.max_texture_size` | Texture layer cap in px (default 128; clamped on use) |
 | `scene` | Camera, sun, sky, fog |
 | `speed` | Fly speed |
 | `engine` | Selected engine (`Preview`, `PathTracer` or `ShaderPack`; not changed by `--shaderpack`) |
-| `shader_packs` | Per game folder (empty path without an instance): `selected` pack and `added` packs |
 | `path_tracer` | View, samples target, bounces (clamped on load: 1–1 048 576 spp, 0–32 bounces), `pbr` (default true when missing) |
 | `denoise` | `enabled`, `auto`, `show_denoised` (all default true when missing) |
 | `timeline` | The timeline being edited (`[timeline]` form) |
 | `output` | Output settings (`[output]` form) |
-| `project_path` | The open project file; missing = untitled |
+| `project_path` | The open project file (a folder's `project.aktis.toml`, or an older single file); missing = untitled |
 | `world_override` | The open project's `[world]` and `[packs]` when its world couldn't be loaded |
 | `playhead` | Playhead time in seconds (snapped to a frame on start) |
 | `timeline_panel` | Bottom panel open/collapsed, tab, collapsed groups, zoom (`view`), Loop |
@@ -194,17 +199,31 @@ everything. `saved_state_round_trips_through_ron` guards this. (Until the fix in
 
 ### Project files
 
-A File menu at the top (M7 task 3). The project file format is in
-[scene.md → Project file](scene.md#project-file).
+A File menu at the top (M7 task 3; project folders since M9 task 2). The format and the
+folder layout are in [scene.md → Project file](scene.md#project-file) and
+[Project format 2](scene.md#project-format-2-m9).
 
 | Item | Shortcut | Does |
 |---|---|---|
-| New | Cmd/Ctrl-N | Forgets the file and resets the timeline and output; keeps the loaded world, packs, engine and scene (a new animation of this view) |
-| Open… | Cmd/Ctrl-O | Reads a project (see below) |
-| Save | Cmd/Ctrl-S | Writes the open file; Save As when untitled |
-| Save As… | Shift-Cmd/Ctrl-S | Asks for a file (`.aktis.toml` added; `name.toml` becomes `name.aktis.toml`), then writes it |
+| New | Cmd/Ctrl-N | Forgets the file and resets the timeline and output; keeps the loaded world, packs, engine and scene (a new animation of this view); a Video project |
+| Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder") |
+| Open Project File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
+| Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
+| Save As… | Shift-Cmd/Ctrl-S | Asks for a name and place, then writes the folder `<name>.aktis` there (a `.toml` or `.aktis.toml` ending is dropped). An existing project folder is overwritten (the dialog asks first); an existing folder that isn't empty and isn't a project folder is refused |
 
-- **Title:** `flyover.aktis.toml • — Aktis`, or `Untitled — Aktis`; `•` = unsaved changes.
+- **Writing a folder:** creates it if needed, writes `project.aktis.toml` (through a
+  `.tmp` file), then `thumbnail.png` from the image the viewport shows for the selected
+  engine (read back from the GPU, longest side 512 px; skipped while a job holds the
+  engines or nothing is rendered, keeping the old one). `renders/`, `exports/`, `queue.toml`
+  and `.autosave.toml` are Planned (tasks 7–9). Each open and save puts the project first in
+  the recent-projects list (see "Saved state").
+- **Mode:** New and Save As keep the open project's mode; new projects are Video projects
+  until the New Project dialog (task 5). Until the Image workspace (task 8), an Image
+  project opens in this layout with a note: "Image project: its timeline and Output format
+  aren't saved (Image projects keep only stills)." Its timeline and output settings other
+  than the size never count as unsaved changes. Its views are kept and saved.
+- **Title:** `Castle • — Aktis` for a project folder, `flyover.aktis.toml • — Aktis` for an
+  older single file, or `Untitled — Aktis`; `•` = unsaved changes.
   A saved project has unsaved changes when the current state written as a project differs
   from what was last opened or saved (moving the camera counts: it is in the file). An
   untitled project has them only when its timeline has keys.
@@ -407,7 +426,10 @@ written). The latest failure's message shows under the list.
 - **Snapshot** (`queue::QueuedJob`): at Add, the whole project in the `*.aktis.toml`
   format (world, selection, packs, texture cap, engine and its settings, base scene,
   timeline, output) plus kind, the still's frame, target, Replace, status and frames
-  written. Later edits don't change it. The fly camera's unkeyed moves aren't in it. When it
+  written. Later edits don't change it. The fly camera's unkeyed moves aren't in it. Since
+  M9 task 2 a snapshot is format-2 text written as a Video project whatever the editor's
+  mode (`ProjectFile::for_job`), so the timeline and output always go with the job;
+  format-1 snapshots from 0.1.0 read as Video projects (`ProjectFile::from_job_toml`). When it
   runs, `job::JobSpec` is made from it: engine, path-tracer spp/bounces/PBR and Denoise,
   scene, timeline, frames, output size fitted to the GPU, target, and whether to skip
   frames on disk.
@@ -726,7 +748,9 @@ while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 ### Projects and workspaces (M9, Planned)
 
 Design for M9 ([roadmap](../roadmap.md#m9-projects--workspaces-in-progress), ADR 0022).
-Nothing here is built yet; the sections above describe the app as it is.
+Built so far (task 2): project folders, mode, canvas and views in the file, the
+recent-projects list and the library in `app.ron` (see "Project files" and "Saved state").
+The rest is Planned; the sections above describe the app as it is.
 
 **Screens.** The app starts on **Home**; opening or creating a project enters its
 **workspace**; ⌂ Home leaves it (asking to save). One project is open at a time. The command
@@ -802,8 +826,7 @@ project file, if any, joins the recents).
 **Modules (planned):** `session.rs` (world, engines, loader, job runner; shared),
 `home/` (screen, recents, new-project dialog), `workspace/common.rs` (header, World panel,
 Inspector, canvas chip), `workspace/image.rs`, `workspace/video.rs` (Animate, Deliver),
-`project_dir.rs` (the folder: create, open, save, thumbnail, autosave), `history_renders.rs`
-(the Image filmstrip).
+`history_renders.rs` (the Image filmstrip); `project_dir.rs` gains autosave (task 9).
 
 ## Open questions
 

@@ -6,6 +6,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::project_file::ProjectMode;
+
 /// Resolution presets offered in the Output section (anything else is "Custom").
 pub const PRESETS: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
 /// Smallest output side in pixels.
@@ -18,6 +20,11 @@ pub const MAX_SIDE: u32 = 16384;
 /// need even sides).
 pub fn even_side(side: u32) -> u32 {
     (side.clamp(MIN_SIDE, MAX_SIDE).saturating_add(1) & !1).min(MAX_SIDE)
+}
+
+/// `side` clamped to [`MIN_SIDE`]–[`MAX_SIDE`]; any parity (Image canvases).
+pub fn image_side(side: u32) -> u32 {
+    side.clamp(MIN_SIDE, MAX_SIDE)
 }
 
 /// What size the viewport's engines render at (saved with the app, not in projects).
@@ -130,6 +137,22 @@ impl OutputSettings {
         self
     }
 
+    /// [`Self::clamped`] for a project of `mode`: an Image canvas keeps odd sides (no
+    /// video codec needs them even), a Video canvas is rounded up to even.
+    pub fn clamped_for(self, mode: ProjectMode) -> Self {
+        match mode {
+            ProjectMode::Video => self.clamped(),
+            ProjectMode::Image => {
+                let (width, height) = (image_side(self.width), image_side(self.height));
+                Self {
+                    width,
+                    height,
+                    ..self.clamped()
+                }
+            }
+        }
+    }
+
     /// `(width, height)`.
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
@@ -190,6 +213,20 @@ mod tests {
         assert_eq!(h, 8192);
         assert_eq!(w, 3276, "4000 × 0.8192 = 3276.8 → even 3276");
         assert_eq!(OutputSettings::default().fitted(8192), (1920, 1080));
+    }
+
+    #[test]
+    fn image_canvases_keep_odd_sides() {
+        let s = OutputSettings {
+            width: 1001,
+            height: 3,
+            ..OutputSettings::default()
+        };
+        assert_eq!(
+            s.clone().clamped_for(ProjectMode::Image).size(),
+            (1001, MIN_SIDE)
+        );
+        assert_eq!(s.clamped_for(ProjectMode::Video).size(), (1002, MIN_SIDE));
     }
 
     #[test]

@@ -6,7 +6,24 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Projects are now saved as project folders, `<Name>.aktis/`, holding
+  `project.aktis.toml` and a `thumbnail.png` of the view. File › Open… picks a project
+  folder; File › Open Project File… opens a `.toml` file. This is the first step towards a
+  Home screen and separate Image and Video workspaces (M9).
+- Each project has a mode, Image or Video, and a canvas size (`[canvas]`) in its file
+  (project format 2). Projects saved so far are Video projects.
+- The app remembers recent projects (for the coming Home screen).
+
 ### Changed
+
+- Saving a project from 0.1.0 (a single `name.aktis.toml` file) writes a `name.aktis/`
+  folder beside it; the old file is left unchanged. Old files with keys open as Video
+  projects. Those without keys open as Image projects, which don't save timeline edits
+  or Output format settings until the Image workspace arrives; a note says so when one opens.
+- Saved app state: added install folders and resource and shader pack lists are kept as a
+  library shared by all projects. Your existing lists carry over.
 
 - Releases: macOS downloads are now a `.dmg` with an `Aktis.app` to drag into
   Applications (Apple Silicon and Intel), instead of a `.tar.gz`. Windows gets an

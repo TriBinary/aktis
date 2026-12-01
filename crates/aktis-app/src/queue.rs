@@ -106,7 +106,7 @@ pub struct QueuedJob {
 impl QueuedJob {
     /// The snapshot as a project.
     pub fn project(&self) -> Result<ProjectFile, String> {
-        ProjectFile::from_toml(&self.project).map_err(|e| format!("broken job snapshot: {e}"))
+        ProjectFile::from_job_toml(&self.project).map_err(|e| format!("broken job snapshot: {e}"))
     }
 
     /// What the next run renders, at most `max_dimension` pixels per side.

@@ -124,9 +124,11 @@
 | **App bundle** | macOS app folder `Aktis.app` (`Contents/Info.plist`, `MacOS/`, `Resources/`) that Finder shows as one app; releases ship it in a `.dmg` (ADR 0021). |
 | **Ad-hoc signature** | A code signature with no certificate (`codesign --sign -`). Apple Silicon needs one to run code, but Gatekeeper still warns because it names no developer (ADR 0021). |
 | **Home screen** | The screen the app opens on (M9, Planned): recent projects, New Image, New Video, Open…, the Minecraft library (ADR 0022). |
-| **Image project / Video project** | A project's mode (`[project] mode`, M9, Planned), fixed at creation: an Image project makes stills (render history, Views); a Video project makes animations (timeline, Deliver page). |
-| **Project folder** | `<Name>.aktis/`: a project's file plus its thumbnail, renders, exports, queue and autosave (M9, Planned). |
-| **Canvas** | A project's image size in pixels (`[canvas]`, M9, Planned); replaces the output resolution. Video canvases have even sides. |
+| **Image project / Video project** | A project's mode (`[project] mode`, M9), fixed at creation: an Image project makes stills (render history, Views); a Video project makes animations (timeline, Deliver page). |
+| **Project folder** | `<Name>.aktis/`: a project's file (`project.aktis.toml`) and thumbnail (M9), plus its renders, exports, queue and autosave (Planned). |
+| **Minecraft library** | The install folders and per-instance resource and shader pack lists shared by every project (`recent::Library` in `app.ron`, M9). |
+| **Recent projects** | The list of recently opened or saved projects in `app.ron` that the Home screen shows (`recent::Recents`, M9). |
+| **Canvas** | A project's image size in pixels (`[canvas]` in the file since M9; its own control is Planned); replaces the output resolution. Video canvases have even sides. |
 | **Workspace** | The layout for the open project, one per mode (M9, Planned). |
 | **Preview scale** | The fraction of the canvas (25 / 50 / 100 %) the viewport's engines render at (M9, Planned); replaces Render size. |
 | **View** | A saved camera position in an Image project, shown in the left panel (M9, Planned). |

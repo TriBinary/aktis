@@ -1166,7 +1166,7 @@ Goal: the app opens on a Home screen of recent projects; a project is created as
 a Video project, each with its own workspace layout and features, and a canvas size chosen
 at creation and changeable in the workspace. Design: ADR 0022 and
 [app.md → Projects and workspaces](subsystems/app.md#projects-and-workspaces-m9-planned);
-format in [scene.md → Project format 2](subsystems/scene.md#project-format-2-m9-planned).
+format in [scene.md → Project format 2](subsystems/scene.md#project-format-2-m9).
 
 Decisions (maintainer, 2026-12-01, all defaults): a project is a folder `<Name>.aktis/`;
 mode is fixed, switching is "Save a copy as …"; the world is optional in the New Project
@@ -1182,11 +1182,23 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       format-1 files open with mode Video when their timeline has keys, else Image; a
       saved format-1 file becomes a folder beside it, the old file left alone; Preview
       scale is app-wide.
-- [ ] 2. **Project format 2** (app, scene): `[project] mode`, `[canvas]`, format 2,
+- [x] 2. **Project format 2** (app, scene): `[project] mode`, `[canvas]`, format 2,
       reading format 1 (migration table in `scene.md`), the project folder (create, open,
       atomic save, `thumbnail.png`), the recent-projects list and the Minecraft library in
       `app.ron`. *Verify:* round-trip and migration unit tests; old saved state seeds the
       library.
+      *Done:* 2026-12-01. `project_file.rs` (format 2, `ProjectMode`, `View`,
+      `normalized`), `project_dir.rs`, `recent.rs` (`Recents`, `Library`); File menu: Open…
+      picks a folder, Open Project File… a `.toml`, Save writes folders (a format-1 file
+      becomes a folder beside it). In memory the canvas is still `OutputSettings`
+      width/height (task 6 renames it). Queue snapshots are always Video projects, so
+      jobs keep their timeline and output. Tests: 10 new (format-2 round trips, Image
+      projects dropping timeline/output, format-1 migration, job snapshots staying Video,
+      folder save/locate/refusal, legacy folder names, thumbnail box filter, recents order
+      and cap, entries, library seeding from 0.1.0 saved state) plus odd Image canvases in
+      `output.rs`; 591 workspace tests pass. Interim, until task 8: Image
+      projects open in today's layout and don't save timeline edits (a note says so).
+      Smoke-test rows 36–38 added; not run by hand yet.
 - [ ] 3. **App shell** (app): `Screen` (Home / Workspace), a shared `Session` (world,
       engines, loader, job runner), `app.rs` split into `home/` and `workspace/{common,
       image,video}`; today's layout becomes the Video workspace. *Verify:* no visible

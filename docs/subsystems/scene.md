@@ -12,8 +12,9 @@ defaults). Height fog (M4): both engines read `[fog]`. `camera.roll` (M7): all t
 apply it; `Camera::basis()` gives the rolled image axes. The timeline (M7): the `timeline`
 module reads, writes and evaluates `[timeline]` (`Timeline::scene_at`). Project files (M7):
 read and written by `aktis-app` (`project_file.rs`); see "Project file".
-Project format 2 (M9, project folders, Image/Video mode, canvas): Planned; see "Project
-format 2".
+Project format 2 (M9 task 2: project folders, Image/Video mode, canvas, views): read and
+written by `aktis-app` (`project_file.rs`, `project_dir.rs`); format-1 files still open. See
+"Project format 2".
 
 ## Design
 
@@ -66,8 +67,10 @@ Breaking changes to this format need a CHANGELOG entry and a migration note here
 
 ### Project file
 
-`<name>.aktis.toml` holds everything a render needs; render-queue jobs will store the same
-format (ADR 0018). Built in M7 task 3 (`aktis-app/src/project_file.rs`; the File menu is in
+`<name>.aktis.toml` holds everything a render needs; render-queue jobs store the same
+format (ADR 0018). This section shows **format 1** (M7–M8); since M9 task 2 the app writes
+format 2 into a project folder (see "Project format 2"), which differs only in
+`[project]`, `[canvas]`, `[output]` and `[[views]]`. Built in M7 task 3 (`aktis-app/src/project_file.rs`; the File menu is in
 [app.md → Project files](app.md#project-files)). The scene tables above appear unchanged at
 the top level. Paths are absolute, written with the OS's separators. Every table and field
 is optional and falls back to its default; an empty path (`""`) means none, and optional
@@ -176,21 +179,23 @@ into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 0
 loads with a warning and is written back as this build's format. Output `format` is one of
 `png`, `mp4_h264` (default), `mp4_h265`, `mov_prores`; `quality` defaults to 18.
 
-### Project format 2 (M9, Planned)
+### Project format 2 (M9)
 
-Planned for M9 (ADR 0022, [app.md → Projects and workspaces](app.md#projects-and-workspaces-m9-planned));
-format 1 above is what the code reads and writes today.
+M9 task 2 (ADR 0022, [app.md → Projects and workspaces](app.md#projects-and-workspaces-m9-planned)).
+The app writes format 2; it reads format 1 too (table below). Render-queue snapshots are
+format-2 text since then, always with `mode = "video"`; format-1 snapshots in `app.ron`
+read as Video projects whether or not they have keys, so their output settings stay.
 
-A project becomes a folder:
+A project is a folder:
 
 ```
 Castle.aktis/
   project.aktis.toml   # format 2, below
   thumbnail.png        # longest side 512 px; written on save
-  renders/             # Image only: NNNN.png + index.toml (the filmstrip)
-  exports/             # Video only: default output destination
-  queue.toml           # Video only: the render queue
-  .autosave.toml       # recovery copy while there are unsaved changes
+  renders/             # Planned (task 8), Image only: NNNN.png + index.toml (the filmstrip)
+  exports/             # Planned (task 7), Video only: default output destination
+  queue.toml           # Planned (task 7), Video only: the render queue
+  .autosave.toml       # Planned (task 9): recovery copy while there are unsaved changes
 ```
 
 Changes to `project.aktis.toml` from format 1:
@@ -226,12 +231,18 @@ Reading format 1 (migration):
 
 | Format 1 | Format 2 |
 |---|---|
+| No `[project] format` (or `format = 1`) | Format 1 |
 | No `mode` | `video` when `[timeline]` has a key, else `image` |
 | `[output] width/height` | `[canvas]` (Image keeps the values as they are) |
 | `[output]` other fields | Kept for Video, dropped for Image |
 | Single file `name.aktis.toml` | Opens as is; Save writes `name.aktis/` beside it and leaves the file alone |
 
-A missing or unknown `mode` in a format-2 file reads as `video` with a warning.
+A missing or unknown `mode` in a format-2 file reads as `video` with a warning; a missing
+`[canvas]` falls back to `[output]`'s `width`/`height`. Canvas sides are clamped to
+16–16 384; Video canvases are then rounded up to even, Image canvases keep odd sides.
+`[[views]]` fields missing in a view take the default camera's values. Sections are written
+in this order: `[project]`, `[canvas]`, `[world]`, `[packs]`, `[engine]`, the scene tables,
+then `[timeline]` and `[output]` (Video) or `[[views]]` (Image, only when there are any).
 
 ## Open questions
 

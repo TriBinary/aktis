@@ -89,7 +89,9 @@ impl SelectionSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectSettings {
-    /// Install folders the user added (scanned with `install::scan_dir`).
+    /// Install folders the user added (scanned with `install::scan_dir`). Saved in the
+    /// app's [`crate::recent::Library`]; read here only from saved state older than M9.
+    #[serde(skip_serializing)]
     pub extra_dirs: Vec<PathBuf>,
     /// Chosen instance, identified by its game folder.
     pub instance: Option<PathBuf>,
@@ -99,7 +101,9 @@ pub struct ProjectSettings {
     pub selection: SelectionSettings,
     /// Whether a world from the panel was shown when the app closed (reload it on start).
     pub reopen: bool,
-    /// Resource packs per instance, keyed by game folder.
+    /// Resource packs per instance, keyed by game folder. Saved in the app's
+    /// [`crate::recent::Library`]; read here only from saved state older than M9.
+    #[serde(skip_serializing)]
     pub packs: BTreeMap<PathBuf, PackChoice>,
     /// Largest texture layer size in pixels (clamped on use).
     pub max_texture_size: u32,
