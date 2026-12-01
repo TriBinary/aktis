@@ -32,8 +32,8 @@ the workspace split into modules (task 3); the app starts on a Home screen of re
 with a Minecraft library page (task 4, see "Home screen"); the New Project dialog (task 5);
 the canvas chip, Preview scale and guides (task 6, see "Canvas"); the Video workspace with
 the Inspector, the Animate and Deliver pages and a per-project render queue (task 7, see
-"Video workspace"). The Image workspace is Planned (task 8): until then Image projects keep
-the layout described in "Layout" below. See "Projects and workspaces".
+"Video workspace"); the Image workspace with Views, Render Image, the Renders strip and
+A/B compare (task 8, see "Image workspace"). See "Projects and workspaces".
 
 ## Design
 
@@ -43,8 +43,9 @@ the layout described in "Layout" below. See "Projects and workspaces".
   name, mode, canvas chip, engine; see "Video workspace"); left = Project panel (instance,
   world, resource packs, selection); centre = viewport (overlay: frame rate, engine,
   samples); right = the Inspector (Camera, Light, Render, Post tabs); bottom = the Timeline
-  and Render queue tabs. Video projects replace the bottom with the Animate and Deliver
-  pages (see "Video workspace"); Image projects keep this layout until task 8.
+  and Render queue tabs before M9. Video projects have the Animate and Deliver pages (see
+  "Video workspace"), Image projects Views, the Renders strip and Render Image (see "Image
+  workspace").
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
   "Advanced" sections.
 - **Persistence:** window state and the app's choices (the whole session, including the
@@ -73,6 +74,8 @@ the layout described in "Layout" below. See "Projects and workspaces".
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
 | `app/workspace/header.rs` | The header under the menu bar: ⌂ Home, name and `•`, mode badge, the canvas chip and its popover, Video's fps and length, the engine choice, and in Video projects Animate / Deliver and ▶ Render |
 | `app/workspace/inspector.rs` | The Inspector (right panel): Camera, Light, Render, Post tabs; ◆ key toggles in Video projects |
+| `app/workspace/image.rs` | The Image workspace: Views, ▶ Render Image (a hidden still job into `renders/`, Stop and Cancel), the Renders strip, showing a render, A/B compare, Export… |
+| `render_history.rs` | An Image project's renders: `renders/NNNN.png` and `renders/index.toml` (engine, spp, size, time, view, pinned, stopped), keep 20 unpinned, numbering, delete dropped files |
 | `app/workspace/deliver.rs` | Video › Deliver: output presets, format details, ffmpeg, destination, what a render covers, the frame at the playhead and the render queue |
 | `app/workspace/viewport.rs` | The viewport: engines at the canvas times the Preview scale, overlays, frame guide, composition guides and safe areas, Key camera, the job's view |
 | `app/workspace/video.rs` | Video parts: playback, the transport bar, Camera moves, the Orbit helper, the bottom panel, the render queue (adding jobs to the destination), jobs and encoding |
@@ -241,10 +244,9 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
   engines or nothing is rendered, keeping the old one). `renders/`, `exports/`, `queue.toml`
   and `.autosave.toml` are Planned (tasks 7–9). Each open and save puts the project first in
   the recent-projects list (see "Saved state").
-- **Mode:** chosen in the New Project dialog; Save As keeps it. File shortcuts (Cmd/Ctrl-N, -O, -S, Shift-Cmd/Ctrl-S) work on Home too. Until the Image workspace (task 8), an Image
-  project opens in this layout with a note: "Image project: its timeline and Output format
-  aren't saved (Image projects keep only stills)." Its timeline and output settings other
-  than the size never count as unsaved changes. Its views are kept and saved.
+- **Mode:** chosen in the New Project dialog; Save As keeps it. File shortcuts (Cmd/Ctrl-N, -O, -S, Shift-Cmd/Ctrl-S) work on Home too. An Image project has no
+  timeline or output settings (they're dropped when an older file opens as Image); its
+  views are saved.
 - **Title:** `Castle • — Aktis` for a project folder, `flyover.aktis.toml • — Aktis` for an
   older single file, or `Untitled — Aktis`; `•` = unsaved changes.
   A saved project has unsaved changes when the current state written as a project differs
@@ -840,6 +842,48 @@ animated yet it turns its stopwatch on with a key at the playhead
 | Centre | The frame at the playhead, with the transport bar under it |
 | Bottom | The render queue (see "Render queue"): Add animation… (no dialog when there is a destination), Add still…, Start, Cancel, Clear finished, the job list |
 
+### Image workspace (M9 task 8)
+
+An Image project's workspace (ADR 0022). The header holds ⌂ Home, the name, the IMAGE badge,
+the canvas chip, the engine and on the right **▶ Render Image**. There is no timeline,
+playback, render queue or Output section; the Inspector has no ◆.
+
+| Area | Content |
+|---|---|
+| Left | Project panel, then **Views** |
+| Centre | The live viewport, a finished render, or two renders compared |
+| Right | The Inspector (see "Video workspace": Camera, Light, Render, Post) |
+| Bottom | The **Renders** strip |
+
+**Views:** saved cameras (position, yaw, pitch, roll, FOV) as `[[views]]` in the project.
+**Save view** adds "View 1", "View 2" … from the current camera; clicking a name moves the
+camera there (and shows the live view); **Rename** edits the name in place (Enter or a click
+elsewhere ends it); **✕** deletes. The view the camera is exactly on is highlighted and its
+name goes into renders made from it. Views are part of the project's unsaved changes (not of
+undo). Planned: a small picture per view.
+
+**▶ Render Image** renders the canvas with the header's engine: the path tracer to the
+Render tab's samples (with denoise as set there), the preview and shader packs one frame.
+It runs as a still job through the render queue machinery (hidden in Image projects:
+loading the project's world and building its pack as needed), into `renders/NNNN.png` in the
+project folder; an untitled project is saved first. While it runs the header shows
+"Rendering 120 / 256 spp" (or "Preparing…") with **Stop** (path tracer: saves the image as
+far as it got, marked "stopped") and **Cancel** (throws it away), and the viewport shows the
+render as it accumulates. A finished render joins the strip and is shown.
+
+**Renders strip** (`render_history.rs`): newest first, with a thumbnail (decoded once,
+192 px), "#4 · 256 spp" and "pinned". Click shows the render fitted in the centre with its
+details ("#4 · Path tracer · 256 spp · 1920 × 1080 · 12 s · Gate"); **Live** or Esc goes
+back to the engine. Right-click: **Compare with the shown render**, **Pin (always keep)** /
+Unpin, **Move to Trash**. **Export…** copies the shown render to a PNG anywhere
+(suggested "<project> 0004.png"). The last 20 unpinned renders are kept; older ones are
+deleted when a new one arrives; pinned ones never drop. `renders/index.toml` lists them;
+an entry whose file was deleted by hand is dropped, and numbers are never reused.
+
+**Compare:** A (the render that was shown) on the left, B on the right, cut at a split you
+drag or click (starts in the middle; the cursor shows ↔); labels "A #3" and "B #4". Both are
+drawn fitted to A's size.
+
 ### Home screen (M9 task 4)
 
 The start screen (ADR 0022). Left: navigation (All projects, Image, Video, Minecraft). Top:
@@ -895,7 +939,8 @@ Built so far: project folders, mode, canvas and views in the file, the recent-pr
 and the library in `app.ron` (task 2; see "Project files" and "Saved state"); the app shell
 (task 3): `Screen` (Home / Workspace), the shared `Session`, `app/` split into modules (see
 "Modules"); the Home screen (task 4, see "Home screen"); the New Project dialog (task 5, see
-"New Project dialog"); the Video workspace (task 7, see "Video workspace"); the header with ⌂ Home, name, mode badge and the canvas chip,
+"New Project dialog"); the Video workspace (task 7, see "Video workspace"); the Image
+workspace (task 8, see "Image workspace"); the header with ⌂ Home, name, mode badge and the canvas chip,
 Preview scale, composition guides and safe areas (task 6, see "Canvas"). ⌂ Home in the header (or File › Home)
 leaves the workspace.
 The rest is Planned; the sections above describe the app as it is.
@@ -923,16 +968,7 @@ more at the sides. **Preview scale** (app-wide, saved in `app.ron`) replaces Ren
 the viewport's engines render at that fraction of the canvas, drawn scaled to fit. Built in
 task 6; see "Canvas".
 
-**Image workspace**
-
-| Part | Does |
-|---|---|
-| Guides | Off / rule of thirds / golden ratio / centre cross over the canvas frame |
-| Views | Left-panel list of saved camera positions (name, thumbnail); click to jump, rename, delete; saved in the project |
-| ▶ Render Image | Renders the canvas to the Render tab's sample count in the background (the job runner), with progress in the header; Cancel keeps the partial image |
-| Renders filmstrip | Bottom strip of finished renders (`renders/NNNN.png` + `renders/index.toml`: engine, spp, time, view, pinned). Keeps the last 20; pinned ones never drop. Click shows it in the viewport, Esc goes back to live |
-| Compare | Pick A and B, drag a split slider |
-| Export… | Save the selected render as PNG anywhere |
+**Image workspace:** built in task 8; see "Image workspace" above.
 
 **Video workspace:** built in task 7; see "Video workspace" above. As designed:
 
@@ -954,9 +990,7 @@ path, panel state. Scene, timeline, output, queue and selection move into the pr
 saved state is read once: its lists seed the library, its session is dropped (the open
 project file, if any, joins the recents).
 
-**Modules still planned:** `app/workspace/` gains `image.rs` and the Image filmstrip (task 8);
-`project_dir.rs` gains autosave (task 9). Until task 8 an Image project uses the Video
-layout.
+**Modules still planned:** `project_dir.rs` gains autosave (task 9).
 
 ## Open questions
 

@@ -283,13 +283,6 @@ impl AktisApp {
         let mut notes = Vec::new();
         self.mode = file.mode;
         self.views = file.views.clone();
-        if file.mode == ProjectMode::Image {
-            // Until the Image workspace (M9 task 8), Image projects open in today's layout.
-            notes.push(
-                "Image project: its timeline and Output format aren't saved (Image projects keep only stills)."
-                    .to_owned(),
-            );
-        }
         self.scene = file.scene.clone();
         self.timeline = file.timeline.clone();
         self.canvas = file.canvas;

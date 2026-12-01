@@ -46,7 +46,8 @@ impl AktisApp {
             ui.separator();
             ui.add_enabled_ui(!job, |ui| self.engine_choice_ui(ui));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.mode != ProjectMode::Video {
+                if self.mode == ProjectMode::Image {
+                    self.render_image_controls(ui);
                     return;
                 }
                 if ui

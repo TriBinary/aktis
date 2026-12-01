@@ -192,7 +192,7 @@ A project is a folder:
 Castle.aktis/
   project.aktis.toml   # format 2, below
   thumbnail.png        # longest side 512 px; written on save
-  renders/             # Planned (task 8), Image only: NNNN.png + index.toml (the filmstrip)
+  renders/             # Image only: NNNN.png + index.toml (the Renders strip)
   exports/             # Video only: default output destination (created when a job is added)
   queue.toml           # Video only: the render queue (written when it changes)
   .autosave.toml       # Planned (task 9): recovery copy while there are unsaved changes

@@ -1279,10 +1279,20 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       and removal, any-property key navigation, output presets and destinations); 603
       workspace tests pass. Start-up checked; the pages not checked by hand: smoke rows
       48–50 open.
-- [ ] 8. **Image workspace** (app): Inspector, Views (camera bookmarks), Render Image to a
+- [x] 8. **Image workspace** (app): Inspector, Views (camera bookmarks), Render Image to a
       target sample count in the background, Renders filmstrip (keep 20, pin), A/B compare
       slider, Export PNG. *Verify:* unit tests for the history (cap, pins, index file);
       smoke-test rows.
+      *Done:* 2026-12-01. `app/workspace/image.rs` and `render_history.rs`; Image projects
+      lose the timeline and render-queue tabs and the interim note. Choices made while
+      building (flagged): Render Image runs as a hidden still job through the render queue
+      (so it loads worlds and builds packs like any job), and an untitled project is
+      saved first; besides Cancel, **Stop** keeps the path tracer's image as far as it got
+      (marked "stopped"); renders deleted from the strip go to the Trash; compare is A =
+      the shown render, B = the one right-clicked, fitted to A's size; views have no
+      picture yet and aren't undo steps. Tests: 2 new (history numbering, cap and pins;
+      index round trip skipping files deleted by hand); 605 workspace tests pass. Start-up
+      checked; the workspace not checked by hand: smoke rows 51–53 open.
 - [ ] 9. **Autosave and recovery** (app): `.autosave.toml` every 30 s while dirty, Save /
       Don't Save / Cancel on Home and quit, recovery offer on open. *Verify:* unit tests
       for dirty tracking and recovery choice; smoke-test rows.

@@ -11,7 +11,7 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 **M9 (ADR 0022):** the timeline, playback, Orbit helper and render queue live in Video
 projects' Animate and Deliver pages since task 7 ([app.md → Video
 workspace](app.md#video-workspace-m9-task-7)), with a per-project `queue.toml` and output
-presets; Image projects lose them in task 8.
+presets; Image projects have none of them since task 8.
 
 **Working** (M7 closed). Design agreed with the maintainer on 2026-11-30 (five interview
 rounds; all defaults except per-property keys, which the maintainer asked for explicitly).

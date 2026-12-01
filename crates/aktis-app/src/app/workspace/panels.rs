@@ -189,7 +189,7 @@ impl AktisApp {
     }
 
     /// The Inspector's Render tab: the engine's controls (the engine is chosen in the header),
-    /// Save PNG, then the Viewport section and (Image projects in the old layout) nothing more.
+    /// Save PNG… (the Viewport section follows it on the tab).
     pub(in crate::app) fn render_settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading(match self.engine {
             EngineChoice::Preview => self.session.preview.name(),

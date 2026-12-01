@@ -8,6 +8,13 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Image projects have their own workspace. **▶ Render Image** renders the canvas in the
+  background (Stop keeps what the path tracer has so far; Cancel discards it). Finished
+  renders go to a **Renders** strip at the bottom: click one to view it, right-click to
+  compare two with a split slider, pin, or move it to the Trash. Export… saves one
+  anywhere. The last 20 are kept (pinned ones too) in the project's `renders/` folder.
+  **Views** save camera positions to come back to.
+
 - Video projects have two pages in the header. **Animate** has a transport bar under the
   viewport (to in/out, previous/next key, play, loop, frame) and "Camera moves" with
   Orbit…. **Deliver** has output presets (Web, Small, Archive, Edit, Frames), a destination

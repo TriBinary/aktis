@@ -425,6 +425,8 @@ pub struct AktisApp {
     inspector_tab: workspace::InspectorTab,
     /// A Video project's page (not saved).
     video_page: VideoPage,
+    /// The Image workspace's state (its render history is in the project folder).
+    image: workspace::ImageState,
     /// Undo/redo of the base scene, the timeline and the canvas (not saved).
     history: History,
     /// Timeline playback.
@@ -559,6 +561,7 @@ impl AktisApp {
             canvas_lock: false,
             inspector_tab: workspace::InspectorTab::default(),
             video_page: VideoPage::default(),
+            image: workspace::ImageState::default(),
             history,
             playback: Playback::default(),
             last_tick: None,

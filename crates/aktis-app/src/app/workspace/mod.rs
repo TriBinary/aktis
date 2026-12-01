@@ -1,15 +1,17 @@
 //! The workspace of the open project: its layout, the fly camera, undo/redo and the menu
-//! bar. Video projects have the Animate and Deliver pages (M9 task 7); Image projects keep
-//! the earlier layout until the Image workspace (task 8).
+//! bar. Video projects have the Animate and Deliver pages (M9 task 7), Image projects the
+//! Image workspace (task 8).
 
 mod deliver;
 mod file;
 mod header;
+mod image;
 mod inspector;
 mod panels;
 mod video;
 mod viewport;
 
+pub(in crate::app) use image::ImageState;
 pub(in crate::app) use inspector::InspectorTab;
 
 use super::*;
@@ -17,19 +19,17 @@ use super::*;
 impl AktisApp {
     /// The workspace: menu bar and header, then the page. Video › Animate: timeline, transport
     /// bar, Project panel with Camera moves, Inspector, viewport. Video › Deliver: see
-    /// `deliver.rs`. Image (until task 8): the timeline and render queue tabs, Project panel,
-    /// Inspector, viewport.
+    /// `deliver.rs`. Image: see `image.rs`.
     pub(in crate::app) fn workspace_ui(&mut self, ui: &mut egui::Ui) {
         self.edit_shortcuts(ui.ctx());
         self.play_shortcut(ui.ctx());
         self.tick_playback(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| self.menu_ui(ui));
         egui::Panel::top("header").show(ui, |ui| self.header_ui(ui));
-        let video = self.mode == ProjectMode::Video;
-        if video && self.video_page == VideoPage::Deliver {
-            self.deliver_ui(ui);
-        } else {
-            self.animate_ui(ui, video);
+        match (self.mode, self.video_page) {
+            (ProjectMode::Image, _) => self.image_ui(ui),
+            (ProjectMode::Video, VideoPage::Deliver) => self.deliver_ui(ui),
+            (ProjectMode::Video, VideoPage::Animate) => self.animate_ui(ui),
         }
         self.orbit_ui(ui.ctx());
         self.queue_add_ui(ui.ctx());
@@ -41,8 +41,8 @@ impl AktisApp {
             .observe(&self.scene, &self.timeline, self.canvas, settled);
     }
 
-    /// Video › Animate, or an Image project's layout until task 8.
-    fn animate_ui(&mut self, ui: &mut egui::Ui, video: bool) {
+    /// Video › Animate.
+    fn animate_ui(&mut self, ui: &mut egui::Ui) {
         if self.timeline_panel.open {
             egui::Panel::bottom("timeline")
                 .resizable(true)
@@ -54,19 +54,15 @@ impl AktisApp {
                 .resizable(false)
                 .show(ui, |ui| self.bottom_panel_ui(ui));
         }
-        if video {
-            egui::Panel::bottom("transport")
-                .resizable(false)
-                .show(ui, |ui| self.transport_ui(ui));
-        }
+        egui::Panel::bottom("transport")
+            .resizable(false)
+            .show(ui, |ui| self.transport_ui(ui));
         egui::Panel::left("project").show(ui, |ui| {
             let job = self.job_active();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
-                if video {
-                    ui.separator();
-                    self.camera_moves_ui(ui);
-                }
+                ui.separator();
+                self.camera_moves_ui(ui);
             });
         });
         egui::Panel::right("settings").show(ui, |ui| {

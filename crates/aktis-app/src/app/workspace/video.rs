@@ -82,6 +82,7 @@ impl AktisApp {
                     self.session.job = None;
                     let id = self.queue_job.take();
                     self.session.viewport.invalidate();
+                    self.image_job_ended(id, &ended);
                     if ended == JobStatus::Cancelled {
                         self.finish_queue();
                         return;

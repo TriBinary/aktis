@@ -22,6 +22,7 @@ mod project_file;
 mod pt_panel;
 mod queue;
 mod recent;
+mod render_history;
 mod shader_pack;
 mod timeline_panel;
 mod viewport;
