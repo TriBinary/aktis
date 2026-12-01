@@ -61,6 +61,8 @@ workspaces that replace the single workspace window described below are Planned.
 | `app/mod.rs` | `AktisApp` (since M9 task 3): the `Session`, the `Screen` shown (Home or Workspace), the open project's state; start-up, saved state (`Saved`), the quit dialog, the per-frame order (loads, residency, shader packs, queue, then the screen) |
 | `app/session.rs` | `Session` methods: starting and polling loads, re-centring, uploading and freeing engine geometry, shader-pack builds, reading back the shown image |
 | `app/home/mod.rs` | The Home screen (see "Home screen"): navigation, the bar (New Image / New Video / Open… / Open File…, search, sort, grid or list), the Continue card, recents as cards or rows with thumbnails (decoded with `image`, a few per frame, reloaded when `thumbnail.png` changes), each project's menu and its actions (Rename and Move to Trash dialogs, Locate…), dropping a project on the window; `HomePrefs` (saved) |
+| `app/home/new_project.rs` | The New Project dialog (see "New Project dialog") and Create; its values and rules are in `new_project.rs` |
+| `new_project.rs` | `NewProject`: per-mode presets, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
 | `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), each instance with its client jar and the resource and shader packs added to it (Forget) |
 | `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: menu bar, bottom panel, Project panel, settings panel, viewport), the menu bar and project notes, fly camera, undo/redo |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
@@ -179,6 +181,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `recent` | Recent projects (M9), most recent first, up to 50: path (project folder or older file), name, mode, canvas, fps and duration (Video), world folder name, last opened or saved (Unix seconds) |
 | `mode`, `views` | The open project's mode and an Image project's views |
 | `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
+| `new_project_location` | Where the New Project dialog last created a project; missing = `~/Aktis Projects` |
 | `project.instance` / `world` | Chosen game folder and save folder |
 | `project.selection` | Centre, radius, min/max Y |
 | `project.reopen` | A world from the panel was shown at exit |
@@ -217,7 +220,7 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
 | Item | Shortcut | Does |
 |---|---|---|
 | Home | — | Shows the Home screen (see "Home screen"); the project stays open, with its world, and Continue returns to it |
-| New | Cmd/Ctrl-N | Forgets the file and resets the timeline and output; keeps the loaded world, packs, engine and scene (a new project of this view) in the open project's mode. Home's New Image / New Video do the same for that mode |
+| New… | Cmd/Ctrl-N | Opens the New Project dialog on the open project's mode (see "New Project dialog"); Home's New Image / New Video open it on that mode |
 | Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder") |
 | Open Project File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
 | Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
@@ -229,9 +232,7 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
   engines or nothing is rendered, keeping the old one). `renders/`, `exports/`, `queue.toml`
   and `.autosave.toml` are Planned (tasks 7–9). Each open and save puts the project first in
   the recent-projects list (see "Saved state").
-- **Mode:** New and Save As keep the open project's mode; Home's New Image and New Video
-  make an untitled project of that mode at 1920 × 1080 until the New Project dialog (task 5).
-  File shortcuts (Cmd/Ctrl-N, -O, -S, Shift-Cmd/Ctrl-S) work on Home too. Until the Image workspace (task 8), an Image
+- **Mode:** chosen in the New Project dialog; Save As keeps it. File shortcuts (Cmd/Ctrl-N, -O, -S, Shift-Cmd/Ctrl-S) work on Home too. Until the Image workspace (task 8), an Image
   project opens in this layout with a note: "Image project: its timeline and Output format
   aren't saved (Image projects keep only stills)." Its timeline and output settings other
   than the size never count as unsaved changes. Its views are kept and saved.
@@ -781,13 +782,44 @@ the right search, sort and grid/list.
 
 Saved: `home` in `app.ron` (grid or list, sort). The page, search and filter aren't saved.
 
+### New Project dialog (M9 task 5)
+
+Opened by Home's New Image / New Video and File › New… (Cmd/Ctrl-N, on the open project's
+mode). A modal with Image / Video tabs, the mode's presets on the left and the fields on the
+right.
+
+| Control | Image | Video |
+|---|---|---|
+| Presets | Wallpaper HD 1920 × 1080 (default), Wallpaper QHD 2560 × 1440, Wallpaper 4K 3840 × 2160, Ultrawide 3440 × 1440, Phone 1170 × 2532, Square 2048 × 2048, Portrait 1080 × 1350, Poster A4 (300 dpi) 2480 × 3508, Thumbnail 1280 × 720; Custom is shown when the size matches none | 720p, 1080p (default), 1440p, 4K, Vertical 1080 × 1920, Square 1080 × 1080; Custom |
+| Size | Width × height, 16–16 384 px, any parity; 🔗 keeps the aspect (the other side follows); ⟲ swaps; "Aspect 16:9" (long ratios as decimals: "2.39:1"); a note when a side is larger than the GPU's `max_texture_dimension_2d` (renders then fit it, as for the output today) | Same, rounded up to even ("Video sizes are rounded up to even") |
+| Frame rate, duration | — | 24 / 25 / 30 / 60 fps (default 30); duration 0.5–3 600 s (default 10); the render range is the whole duration |
+| Name, location | "Untitled" ("Untitled 2" … when taken); the folder `<Name>.aktis` goes in the location (default `~/Aktis Projects`, created when needed; the last one used is remembered) | Same |
+| World (optional) | Instance (only versions with a client jar) and its worlds, starting at the Project panel's choice; "None: choose later" | Same |
+| Start from | Blank, or a recent project: its world, packs, engine settings and lighting (sun, sky, fog), not its camera, timeline or views; picking one fills the world pickers | Same |
+
+Switching tabs keeps the size when it suits the other mode (Video needs even sides), else
+takes that mode's default. Create is greyed with the reason shown when the name is empty or
+the folder already exists; otherwise the line under the fields names the folder it creates.
+
+**Create** asks to save the open project first (as Open does), then writes the project
+folder and opens it in the workspace (it goes first in Recents). With a world: `[world]`
+takes the instance's client jar, the save, and the Project panel's radius, far radius,
+memory budget, Y range and texture cap with the centre at spawn; `[packs]` the instance's
+enabled resource packs. The same world as "Start from" keeps that project's centre and
+radius. On the world already on screen the new project starts from the current camera;
+another world loads with the camera placed as for any new world. Without a world, the note
+"New project without a world: choose one in the Project panel and press Load." shows.
+
+Saved: `new_project_location` in `app.ron`.
+
 ### Projects and workspaces (M9, Planned)
 
 Design for M9 ([roadmap](../roadmap.md#m9-projects--workspaces-in-progress), ADR 0022).
 Built so far: project folders, mode, canvas and views in the file, the recent-projects list
 and the library in `app.ron` (task 2; see "Project files" and "Saved state"); the app shell
 (task 3): `Screen` (Home / Workspace), the shared `Session`, `app/` split into modules (see
-"Modules"); the Home screen (task 4, see "Home screen"). Until the header (task 6), File ›
+"Modules"); the Home screen (task 4, see "Home screen"); the New Project dialog (task 5, see
+"New Project dialog"). Until the header (task 6), File ›
 Home leaves the workspace.
 The rest is Planned; the sections above describe the app as it is.
 
@@ -797,16 +829,7 @@ line's `--world` keeps working: it opens an untitled Video project on that world
 
 **Home:** built in task 4; see "Home screen" above.
 
-**New Project dialog**
-
-| Control | Image | Video |
-|---|---|---|
-| Presets | Wallpaper 1920×1080, 2560×1440, 3840×2160; Ultrawide 3440×1440; Phone 1170×2532; Square 2048×2048; Portrait 1080×1350; Poster A4 2480×3508 (300 dpi); Thumbnail 1280×720; Custom | 720p, 1080p (default), 1440p, 4K; Vertical 1080×1920; Square 1080×1080; Custom |
-| Width × height | 16 to the GPU's `max_texture_dimension_2d`, any parity; aspect lock 🔗, orientation swap | Same, rounded up to even |
-| Frame rate, duration | — | 24 / 25 / 30 / 60 fps (default 30), duration (default 10 s) |
-| Name, location | Folder `<Name>.aktis/` under the location (default `~/Aktis Projects`, remembered) | Same |
-| World (optional) | Instance and world pickers; empty = choose in the workspace | Same |
-| Start from | Blank, or another project's world, packs, engine and lighting | Same |
+**New Project dialog:** built in task 5; see "New Project dialog" above.
 
 **Workspace frame (both modes)**
 
@@ -853,7 +876,7 @@ path, panel state. Scene, timeline, output, queue and selection move into the pr
 saved state is read once: its lists seed the library, its session is dropped (the open
 project file, if any, joins the recents).
 
-**Modules still planned:** `app/home/` gains the New Project dialog (task 5); `app/workspace/` gains the header and canvas chip (task 6),
+**Modules still planned:** `app/workspace/` gains the header and canvas chip (task 6),
 `image.rs` and the Image filmstrip (task 8), and `video.rs` the Deliver page (task 7);
 `project_dir.rs` gains autosave (task 9). Until task 8 an Image project uses the Video
 layout.

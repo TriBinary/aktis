@@ -1,0 +1,487 @@
+//! The New Project dialog's values and rules (M9 task 5, ADR 0022): per-mode canvas presets,
+//! width × height with an aspect lock, frame rate and duration, name and location, an
+//! optional world, and "Start from" another project. The dialog itself is
+//! `app/home/new_project.rs`; see `docs/subsystems/app.md` → "New Project dialog".
+
+use std::path::{Path, PathBuf};
+
+use aktis_scene::Scene;
+use aktis_scene::timeline::{DEFAULT_DURATION, DEFAULT_FPS, FPS_CHOICES, Timeline};
+
+use crate::output::{OutputSettings, even_side, image_side};
+use crate::project::SelectionSettings;
+use crate::project_dir;
+use crate::project_file::{PacksSection, ProjectFile, ProjectMode, WorldSection};
+
+/// A named canvas size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preset {
+    /// Shown name.
+    pub label: &'static str,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+}
+
+const fn preset(label: &'static str, width: u32, height: u32) -> Preset {
+    Preset {
+        label,
+        width,
+        height,
+    }
+}
+
+/// Image canvases offered (anything else is Custom).
+pub const IMAGE_PRESETS: [Preset; 9] = [
+    preset("Wallpaper HD", 1920, 1080),
+    preset("Wallpaper QHD", 2560, 1440),
+    preset("Wallpaper 4K", 3840, 2160),
+    preset("Ultrawide", 3440, 1440),
+    preset("Phone", 1170, 2532),
+    preset("Square", 2048, 2048),
+    preset("Portrait", 1080, 1350),
+    preset("Poster A4 (300 dpi)", 2480, 3508),
+    preset("Thumbnail", 1280, 720),
+];
+
+/// Video canvases offered (anything else is Custom).
+pub const VIDEO_PRESETS: [Preset; 6] = [
+    preset("720p", 1280, 720),
+    preset("1080p", 1920, 1080),
+    preset("1440p", 2560, 1440),
+    preset("4K", 3840, 2160),
+    preset("Vertical", 1080, 1920),
+    preset("Square", 1080, 1080),
+];
+
+/// Shortest and longest duration offered, in seconds.
+pub const DURATION_RANGE: (f64, f64) = (0.5, 3600.0);
+
+/// The presets of `mode`.
+pub fn presets(mode: ProjectMode) -> &'static [Preset] {
+    match mode {
+        ProjectMode::Image => &IMAGE_PRESETS,
+        ProjectMode::Video => &VIDEO_PRESETS,
+    }
+}
+
+/// The default canvas of `mode` (1920 × 1080 for both).
+pub fn default_canvas(mode: ProjectMode) -> (u32, u32) {
+    match mode {
+        ProjectMode::Image => (IMAGE_PRESETS[0].width, IMAGE_PRESETS[0].height),
+        ProjectMode::Video => (VIDEO_PRESETS[1].width, VIDEO_PRESETS[1].height),
+    }
+}
+
+/// A side clamped for `mode`: 16 to 16 384, rounded up to even for Video.
+pub fn side(mode: ProjectMode, v: u32) -> u32 {
+    match mode {
+        ProjectMode::Image => image_side(v),
+        ProjectMode::Video => even_side(v),
+    }
+}
+
+/// What the dialog holds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewProject {
+    /// Image or Video.
+    pub mode: ProjectMode,
+    /// Project name (the folder is `<name>.aktis`).
+    pub name: String,
+    /// Folder the project folder goes into.
+    pub location: PathBuf,
+    /// Canvas width in pixels.
+    pub width: u32,
+    /// Canvas height in pixels.
+    pub height: u32,
+    /// Changing one side changes the other to keep the aspect.
+    pub lock_aspect: bool,
+    /// Video: frames per second (one of [`FPS_CHOICES`]).
+    pub fps: u32,
+    /// Video: length in seconds.
+    pub duration: f64,
+    /// Game folder of the chosen instance; `None` = choose the world later.
+    pub instance: Option<PathBuf>,
+    /// Chosen save folder.
+    pub world: Option<PathBuf>,
+    /// Project to take the world, packs, engine and lighting from; `None` = blank.
+    pub start_from: Option<PathBuf>,
+}
+
+impl NewProject {
+    /// A dialog for `mode` in `location`, named "Untitled" (or "Untitled 2" … when taken).
+    pub fn new(mode: ProjectMode, location: PathBuf) -> Self {
+        let (width, height) = default_canvas(mode);
+        Self {
+            name: free_name(&location, "Untitled"),
+            mode,
+            location,
+            width,
+            height,
+            lock_aspect: false,
+            fps: DEFAULT_FPS,
+            duration: DEFAULT_DURATION,
+            instance: None,
+            world: None,
+            start_from: None,
+        }
+    }
+
+    /// Switches mode: the canvas becomes the mode's default unless it's one of its presets
+    /// or (Video) already even.
+    pub fn set_mode(&mut self, mode: ProjectMode) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        let fits = (side(mode, self.width), side(mode, self.height)) == (self.width, self.height);
+        if !fits {
+            (self.width, self.height) = default_canvas(mode);
+        }
+    }
+
+    /// The preset matching the canvas, if any.
+    pub fn preset(&self) -> Option<Preset> {
+        presets(self.mode)
+            .iter()
+            .copied()
+            .find(|p| (p.width, p.height) == (self.width, self.height))
+    }
+
+    /// Takes a preset's size.
+    pub fn set_preset(&mut self, p: Preset) {
+        self.width = p.width;
+        self.height = p.height;
+    }
+
+    /// Sets the width (clamped for the mode); with the aspect locked the height follows.
+    pub fn set_width(&mut self, width: u32) {
+        let width = side(self.mode, width);
+        if self.lock_aspect && self.width > 0 {
+            let h = (f64::from(self.height) * f64::from(width) / f64::from(self.width)).round();
+            self.height = side(self.mode, h as u32);
+        }
+        self.width = width;
+    }
+
+    /// Sets the height (clamped for the mode); with the aspect locked the width follows.
+    pub fn set_height(&mut self, height: u32) {
+        let height = side(self.mode, height);
+        if self.lock_aspect && self.height > 0 {
+            let w = (f64::from(self.width) * f64::from(height) / f64::from(self.height)).round();
+            self.width = side(self.mode, w as u32);
+        }
+        self.height = height;
+    }
+
+    /// Landscape ↔ portrait.
+    pub fn swap(&mut self) {
+        std::mem::swap(&mut self.width, &mut self.height);
+    }
+
+    /// "16:9", "4:5", or "2.39:1" when the reduced ratio is long.
+    pub fn aspect_label(&self) -> String {
+        let g = gcd(self.width, self.height).max(1);
+        let (w, h) = (self.width / g, self.height / g);
+        if w <= 32 && h <= 32 {
+            format!("{w}:{h}")
+        } else {
+            format!(
+                "{:.2}:1",
+                f64::from(self.width) / f64::from(self.height.max(1))
+            )
+        }
+    }
+
+    /// The project folder Create makes.
+    pub fn target(&self) -> PathBuf {
+        project_dir::folder_path(&self.location, &self.name)
+    }
+
+    /// Why Create can't go ahead yet, if anything stops it.
+    pub fn problem(&self) -> Option<String> {
+        if self.name.trim().is_empty() {
+            return Some("Give the project a name.".to_owned());
+        }
+        if self.location.as_os_str().is_empty() {
+            return Some("Choose where to save it.".to_owned());
+        }
+        let target = self.target();
+        if target.exists() {
+            return Some(format!("{} already exists.", target.display()));
+        }
+        None
+    }
+
+    /// The new project. `base` is the "Start from" project (its world, packs, engine and
+    /// lighting are taken; its camera, timeline and views aren't). `world` and `packs` are
+    /// what the dialog's instance and world give (`None` = no world chosen); with a world
+    /// chosen they win over `base`'s unless it's the same save, whose selection is kept.
+    pub fn build(
+        &self,
+        base: Option<&ProjectFile>,
+        world: Option<(WorldSection, PacksSection)>,
+    ) -> ProjectFile {
+        let mut file = ProjectFile {
+            mode: self.mode,
+            ..ProjectFile::default()
+        };
+        if let Some(base) = base {
+            file.world = base.world.clone();
+            file.packs = base.packs.clone();
+            file.engine = base.engine.clone();
+            file.scene = Scene {
+                camera: Scene::default().camera,
+                ..base.scene.clone()
+            };
+        }
+        match world {
+            Some((w, p)) if base.is_some_and(|b| b.world.save == w.save) => {
+                // Same world as the base: keep its centre and radius, take the panel's packs.
+                file.packs = p;
+            }
+            Some((w, p)) => {
+                file.world = w;
+                file.packs = p;
+            }
+            None if base.is_none() => {}
+            None => {
+                // "None" chosen while starting from a project: no world.
+                file.world = WorldSection::default();
+                file.packs = PacksSection::default();
+            }
+        }
+        file.output = OutputSettings {
+            width: side(self.mode, self.width),
+            height: side(self.mode, self.height),
+            ..OutputSettings::default()
+        };
+        if self.mode == ProjectMode::Video {
+            let duration = self.duration.clamp(DURATION_RANGE.0, DURATION_RANGE.1);
+            file.timeline = Timeline {
+                fps: if FPS_CHOICES.contains(&self.fps) {
+                    self.fps
+                } else {
+                    DEFAULT_FPS
+                },
+                duration,
+                in_point: 0.0,
+                out_point: duration,
+                ..Timeline::default()
+            };
+        }
+        file.normalized()
+    }
+}
+
+/// `[world]` and `[packs]` for a save chosen in the dialog: the instance's jar, the panel's
+/// radius, far radius, budget, Y range and texture cap (centre at spawn), and the instance's
+/// enabled packs (highest priority first).
+pub fn world_sections(
+    game_folder: &Path,
+    jar: &Path,
+    save: &Path,
+    selection: &SelectionSettings,
+    max_texture_size: u32,
+    enabled_packs: &[PathBuf],
+) -> (WorldSection, PacksSection) {
+    let mut world = WorldSection {
+        game_folder: Some(game_folder.to_owned()),
+        jar: Some(jar.to_owned()),
+        save: Some(save.to_owned()),
+        max_texture_size,
+        ..WorldSection::default()
+    };
+    world.set_selection(&SelectionSettings {
+        center: None,
+        ..selection.clone()
+    });
+    let packs = PacksSection {
+        enabled: enabled_packs.to_vec(),
+    };
+    (world, packs)
+}
+
+/// `stem`, or "<stem> 2", "<stem> 3" … whichever has no project folder in `location`.
+pub fn free_name(location: &Path, stem: &str) -> String {
+    if !project_dir::folder_path(location, stem).exists() {
+        return stem.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{stem} {n}"))
+        .find(|n| !project_dir::folder_path(location, n).exists())
+        .expect("some number is free")
+}
+
+/// The default location: `~/Aktis Projects`.
+pub fn default_location() -> PathBuf {
+    std::env::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Aktis Projects")
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::{MAX_SIDE, MIN_SIDE};
+    use aktis_scene::timeline::{Interp, Key, Property, Value};
+
+    /// Every preset's sides are already valid for its mode.
+    fn presets_are_valid() -> bool {
+        [ProjectMode::Image, ProjectMode::Video].iter().all(|&m| {
+            presets(m).iter().all(|p| {
+                (side(m, p.width), side(m, p.height)) == (p.width, p.height)
+                    && (MIN_SIDE..=MAX_SIDE).contains(&p.width)
+            })
+        })
+    }
+
+    #[test]
+    fn presets_fit_their_mode() {
+        assert!(presets_are_valid());
+        assert_eq!(default_canvas(ProjectMode::Image), (1920, 1080));
+        assert_eq!(default_canvas(ProjectMode::Video), (1920, 1080));
+        assert_eq!(side(ProjectMode::Image, 2481), 2481);
+        assert_eq!(side(ProjectMode::Video, 2481), 2482);
+        assert_eq!(side(ProjectMode::Video, 1), MIN_SIDE);
+    }
+
+    #[test]
+    fn canvas_editing() {
+        let mut d = NewProject::new(ProjectMode::Image, PathBuf::from("/nowhere"));
+        assert_eq!(d.preset().map(|p| p.label), Some("Wallpaper HD"));
+        assert_eq!(d.aspect_label(), "16:9");
+        d.set_width(1001);
+        assert_eq!((d.width, d.height), (1001, 1080), "unlocked: height stays");
+        assert_eq!(d.preset(), None);
+        d.lock_aspect = true;
+        d.set_width(2002);
+        assert_eq!(d.height, 2160, "locked: height follows");
+        d.set_height(1080);
+        assert_eq!(d.width, 1001);
+        d.set_preset(IMAGE_PRESETS[7]);
+        assert_eq!(
+            d.aspect_label(),
+            "0.71:1",
+            "A4: 620:877 reads better as a decimal"
+        );
+        d.swap();
+        assert_eq!((d.width, d.height), (3508, 2480));
+        d.set_preset(IMAGE_PRESETS[3]);
+        assert_eq!(
+            d.aspect_label(),
+            "2.39:1",
+            "43:18 reads better as a decimal"
+        );
+        d.width = 2400;
+        d.height = 1003;
+        assert_eq!(d.aspect_label(), "2.39:1", "long ratios as decimals");
+
+        // Video: sides stay even, and an odd Image canvas resets on the switch.
+        d.width = 1001;
+        d.set_mode(ProjectMode::Video);
+        assert_eq!((d.width, d.height), (1920, 1080));
+        d.lock_aspect = false;
+        d.set_width(1279);
+        assert_eq!(d.width, 1280);
+        d.set_mode(ProjectMode::Image);
+        assert_eq!(d.width, 1280, "even sizes fit Image too");
+    }
+
+    #[test]
+    fn names_and_problems() {
+        let dir = std::env::temp_dir().join(format!("aktis-newproject-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Untitled.aktis")).unwrap();
+        std::fs::create_dir_all(dir.join("Untitled 2.aktis")).unwrap();
+        let mut d = NewProject::new(ProjectMode::Video, dir.clone());
+        assert_eq!(d.name, "Untitled 3");
+        assert_eq!(d.target(), dir.join("Untitled 3.aktis"));
+        assert_eq!(d.problem(), None);
+        d.name = "Untitled".to_owned();
+        assert!(d.problem().unwrap().contains("already exists"));
+        d.name = "  ".to_owned();
+        assert_eq!(d.problem().as_deref(), Some("Give the project a name."));
+        d.name = "Shot".to_owned();
+        d.location = PathBuf::new();
+        assert!(d.problem().is_some());
+        assert!(default_location().ends_with("Aktis Projects"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn build_takes_what_the_dialog_says() {
+        let mut d = NewProject::new(ProjectMode::Video, PathBuf::from("/p"));
+        d.fps = 60;
+        d.duration = 4.0;
+        d.width = 1080;
+        d.height = 1920;
+        let blank = d.build(None, None);
+        assert_eq!(blank.mode, ProjectMode::Video);
+        assert_eq!(blank.output.size(), (1080, 1920));
+        assert_eq!(
+            (
+                blank.timeline.fps,
+                blank.timeline.duration,
+                blank.timeline.out_point
+            ),
+            (60, 4.0, 4.0)
+        );
+        assert_eq!(blank.world, WorldSection::default());
+
+        // Start from another project: its world, packs, engine and lighting, not its camera,
+        // timeline or views.
+        let mut base = ProjectFile::default();
+        base.world.save = Some(PathBuf::from("/saves/Test"));
+        base.world.center = Some([100, 200]);
+        base.packs.enabled = vec![PathBuf::from("/packs/a.zip")];
+        base.engine.spp = 4096;
+        base.scene.sun.altitude = 5.0;
+        base.scene.camera.position.x = 999.0;
+        base.timeline.track_mut(Property::SunAltitude).set_key(Key {
+            time: 1.0,
+            value: Value::Scalar(1.0),
+            interp: Interp::Linear,
+        });
+        d.mode = ProjectMode::Image;
+        let from = d.build(Some(&base), None);
+        assert_eq!(from.mode, ProjectMode::Image);
+        assert_eq!(from.world, WorldSection::default(), "None chosen: no world");
+        assert_eq!(from.engine.spp, 4096);
+        assert_eq!(from.scene.sun.altitude, 5.0);
+        assert_eq!(from.scene.camera, Scene::default().camera);
+        assert_eq!(from.timeline, Timeline::default());
+
+        // The same world as the base keeps its centre; another world replaces it.
+        let sel = SelectionSettings::default();
+        let same = world_sections(
+            Path::new("/g"),
+            Path::new("/g/c.jar"),
+            Path::new("/saves/Test"),
+            &sel,
+            64,
+            &[],
+        );
+        let kept = d.build(Some(&base), Some(same));
+        assert_eq!(kept.world.center, Some([100, 200]));
+        assert!(kept.packs.enabled.is_empty(), "the instance's packs");
+        let other = world_sections(
+            Path::new("/g"),
+            Path::new("/g/c.jar"),
+            Path::new("/saves/New"),
+            &sel,
+            64,
+            &[PathBuf::from("/p.zip")],
+        );
+        let replaced = d.build(Some(&base), Some(other));
+        assert_eq!(replaced.world.save, Some(PathBuf::from("/saves/New")));
+        assert_eq!(replaced.world.center, None, "spawn");
+        assert_eq!(replaced.world.max_texture_size, 64);
+        assert_eq!(replaced.packs.enabled, [PathBuf::from("/p.zip")]);
+    }
+}

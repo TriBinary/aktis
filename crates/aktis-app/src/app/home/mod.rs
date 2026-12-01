@@ -4,6 +4,9 @@
 //! a project on the window, and the Minecraft library page (`library.rs`).
 
 mod library;
+mod new_project;
+
+pub(in crate::app) use new_project::NewProjectDialog;
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -170,10 +173,10 @@ impl AktisApp {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui.button("New Image").clicked() {
-                    self.request_replace(ReplaceProject::New(ProjectMode::Image));
+                    self.open_new_project(ProjectMode::Image);
                 }
                 if ui.button("New Video").clicked() {
-                    self.request_replace(ReplaceProject::New(ProjectMode::Video));
+                    self.open_new_project(ProjectMode::Video);
                 }
                 if ui
                     .button("Open…")

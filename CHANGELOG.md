@@ -18,7 +18,10 @@ uses [Semantic Versioning](https://semver.org/).
   thumbnails, mode, canvas size, world and date, and has search, an Image/Video filter and
   sort. Each project has Open, Reveal, Duplicate, Rename, Remove from Recents and Move to
   Trash (Recycle Bin on Windows). Missing projects can be located again. Drop a project on
-  the window to open it. New Image and New Video start a project in that mode. The last
+  the window to open it. New Image and New Video open a New Project dialog: canvas presets per mode, custom
+  size with aspect lock and swap, frame rate and duration for videos, name and location, an
+  optional world, and "Start from" another project's world, packs, engine and lighting.
+  File › New… opens it too. The last
   project waits as a Continue card. A Minecraft page lists your installs and lets you add
   or remove folders and forget added packs. `--world` on the command line still opens
   straight into the workspace.

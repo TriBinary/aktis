@@ -107,7 +107,7 @@ impl AktisApp {
             return;
         }
         if new {
-            self.request_replace(ReplaceProject::New(self.mode));
+            self.open_new_project(self.mode);
         } else if open {
             self.request_replace(ReplaceProject::Open);
         } else if save_as {
@@ -174,7 +174,7 @@ impl AktisApp {
         });
         match read {
             Ok((project, file)) => {
-                self.apply_project(project, Some(file));
+                self.apply_project(project, Some(file), true);
                 self.screen = Screen::Workspace;
             }
             Err(e) => {
@@ -186,23 +186,7 @@ impl AktisApp {
 
     pub(in crate::app) fn replace_project(&mut self, action: ReplaceProject) {
         match action {
-            ReplaceProject::New(mode) => {
-                // Keeps the world, packs, engine and scene: a new project of this view.
-                self.project_path = None;
-                self.project_baseline = None;
-                self.mode = mode;
-                self.views.clear();
-                self.timeline = Timeline::default();
-                self.output = OutputSettings::default();
-                self.world_override = None;
-                self.project_notes.clear();
-                self.camera_override = CameraOverride::default();
-                self.playhead = 0.0;
-                self.playback.pause();
-                self.history.reset(&self.scene, &self.timeline);
-                self.screen = Screen::Workspace;
-                log::info!("new {} project", mode.label().to_lowercase());
-            }
+            ReplaceProject::Create(values) => self.create_project(&values),
             ReplaceProject::OpenPath(path) => self.open_path(&path),
             ReplaceProject::Open | ReplaceProject::OpenFile => {
                 let mut dialog = rfd::FileDialog::new();
@@ -222,16 +206,24 @@ impl AktisApp {
                 }
             }
             ReplaceProject::Job(id) => match self.queue.get(id).map(|j| j.project()) {
-                Some(Ok(file)) => self.apply_project(file, None),
+                Some(Ok(file)) => self.apply_project(file, None, true),
                 Some(Err(e)) => self.project_notes = vec![(true, e)],
                 None => {}
             },
         }
     }
+
     /// Takes an opened project: scene, timeline, output and engine settings, the Project
     /// panel's choices, and loads its world when the jar and save exist (warnings otherwise).
-    /// `path` is `None` for a queued job's snapshot (it opens untitled).
-    pub(in crate::app) fn apply_project(&mut self, file: ProjectFile, path: Option<PathBuf>) {
+    /// `path` is `None` for a queued job's snapshot (it opens untitled). `keep_camera`: the
+    /// load keeps the project's camera; otherwise it places the camera as for a new world
+    /// (a project just created on another world).
+    pub(in crate::app) fn apply_project(
+        &mut self,
+        file: ProjectFile,
+        path: Option<PathBuf>,
+        keep_camera: bool,
+    ) {
         match &path {
             Some(p) => log::info!("opening project {}", p.display()),
             None => log::info!("opening a queued job as an untitled project"),
@@ -312,7 +304,8 @@ impl AktisApp {
                         .as_ref()
                         .is_some_and(|w| w.request == request);
                 if !shown {
-                    self.start_load(request, true, Some(file.scene.camera.clone()), None);
+                    let camera = keep_camera.then(|| file.scene.camera.clone());
+                    self.start_load(request, true, camera, None);
                 }
             }
             Err(missing) => {

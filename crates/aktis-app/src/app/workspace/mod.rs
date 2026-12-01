@@ -174,8 +174,8 @@ impl AktisApp {
                     self.screen = Screen::Home;
                 }
                 ui.separator();
-                if item(ui, "New", &SHORTCUT_NEW) {
-                    self.request_replace(ReplaceProject::New(self.mode));
+                if item(ui, "New…", &SHORTCUT_NEW) {
+                    self.open_new_project(self.mode);
                 }
                 if item(ui, "Open…", &SHORTCUT_OPEN) {
                     self.request_replace(ReplaceProject::Open);

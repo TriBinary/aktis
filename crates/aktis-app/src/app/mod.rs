@@ -84,10 +84,10 @@ const SHORTCUT_REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 );
 
 /// A File menu action that replaces the project, so it asks about unsaved changes first.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum ReplaceProject {
-    /// A new untitled project of this mode, keeping the world, packs, engine and scene.
-    New(ProjectMode),
+    /// Create the project the New Project dialog describes, and open it.
+    Create(Box<crate::new_project::NewProject>),
     /// Open a project folder.
     Open,
     /// Open a project file: a format-1 file or a folder's `project.aktis.toml`.
@@ -121,6 +121,8 @@ struct Saved {
     recent: Recents,
     /// Home's grid/list choice and sort order.
     home: home::HomePrefs,
+    /// Where the New Project dialog last created a project.
+    new_project_location: Option<PathBuf>,
     /// The open project's mode.
     mode: ProjectMode,
     /// The open Image project's views.
@@ -326,6 +328,10 @@ pub struct AktisApp {
     screen: Screen,
     /// The Home screen's state (filters, thumbnails, open dialogs).
     home: home::HomeState,
+    /// The New Project dialog while it's open.
+    new_project: Option<home::NewProjectDialog>,
+    /// Where the last project was created (saved); `None` = `~/Aktis Projects`.
+    new_project_location: Option<PathBuf>,
     scene: Scene,
     fly: FlyCamera,
     project: ProjectPanel,
@@ -455,6 +461,8 @@ impl AktisApp {
         let mut app = Self {
             screen: Screen::default(),
             home: home::HomeState::new(saved.home),
+            new_project: None,
+            new_project_location: saved.new_project_location,
             session: Session {
                 render_state,
                 gpu,
@@ -718,6 +726,7 @@ impl eframe::App for AktisApp {
             }),
             recent: self.recent.clone(),
             home: self.home.prefs(),
+            new_project_location: self.new_project_location.clone(),
             mode: self.mode,
             views: self.views.clone(),
             scene: self.scene.clone(),
@@ -751,6 +760,7 @@ impl eframe::App for AktisApp {
         self.quit_ui(ui.ctx());
         // The queue runs whichever screen is shown: its job belongs to the session.
         self.step_queue(ui.ctx());
+        self.new_project_ui(ui.ctx());
         self.confirm_ui(ui.ctx());
         self.update_title(ui.ctx());
         self.file_shortcuts(ui.ctx());

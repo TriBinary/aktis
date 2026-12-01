@@ -11,6 +11,7 @@ mod history;
 mod job;
 mod job_runner;
 mod loader;
+mod new_project;
 mod orbit;
 mod output;
 mod packs;

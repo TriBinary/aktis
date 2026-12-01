@@ -1229,10 +1229,20 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       filter and sort, dates, duplicate and rename, and `HomePrefs` in the saved-state
       round trip); 595 workspace tests pass. Start-up checked with an empty home folder
       (Metal, no errors); the screen itself not checked by hand: smoke rows 40–43 open.
-- [ ] 5. **New Project dialog** (app): mode tabs, per-mode presets, width × height with
+- [x] 5. **New Project dialog** (app): mode tabs, per-mode presets, width × height with
       aspect lock and orientation swap, fps and duration (Video), name and location,
       optional instance and world, "Start from" another project. *Verify:* unit tests for
       presets, even sides and names; smoke-test rows.
+      *Done:* 2026-12-01. `new_project.rs` (values and rules) and
+      `app/home/new_project.rs` (the dialog, Create). File › New… and Cmd/Ctrl-N open it
+      too; the old New (an untitled copy of the view) is gone. Choices made while building
+      (flagged): Create writes the folder at once and opens it; the world pickers start at
+      the Project panel's instance and world; a new project on the world already shown
+      starts from the current camera, on another world the load places it; long aspect
+      ratios show as decimals ("2.39:1"); duration 0.5–3 600 s. Tests: 4 new (presets per
+      mode, canvas editing with lock and swap, names and what stops Create, `build` with
+      and without Start from); 599 workspace tests pass. Start-up checked; the dialog not
+      checked by hand: smoke rows 44–45 open.
 - [ ] 6. **Canvas** (app): header canvas chip and popover (presets, custom, lock, swap) as an
       undo step, fixed vertical FOV, Preview scale replacing Render size, frame guide and
       composition guides. *Verify:* tests for resize rules and undo; smoke-test rows.
