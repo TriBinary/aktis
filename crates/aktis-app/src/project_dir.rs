@@ -286,8 +286,8 @@ pub fn duplicate(path: &Path) -> anyhow::Result<PathBuf> {
     }
 }
 
-/// The autosave file, skipped by Duplicate (Planned for task 9).
-const AUTOSAVE: &str = ".autosave.toml";
+/// The autosave file in a project folder (`crate::autosave`); Duplicate skips it.
+pub const AUTOSAVE: &str = ".autosave.toml";
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;

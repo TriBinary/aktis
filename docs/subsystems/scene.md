@@ -195,7 +195,7 @@ Castle.aktis/
   renders/             # Image only: NNNN.png + index.toml (the Renders strip)
   exports/             # Video only: default output destination (created when a job is added)
   queue.toml           # Video only: the render queue (written when it changes)
-  .autosave.toml       # Planned (task 9): recovery copy while there are unsaved changes
+  .autosave.toml       # recovery copy while there are unsaved changes (deleted on Save)
 ```
 
 Changes to `project.aktis.toml` from format 1:

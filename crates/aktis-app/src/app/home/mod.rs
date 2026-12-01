@@ -197,9 +197,9 @@ impl AktisApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let home = &mut self.home;
-                    ui.selectable_value(&mut home.view, HomeView::List, "☰")
+                    ui.selectable_value(&mut home.view, HomeView::List, "List")
                         .on_hover_text("List");
-                    ui.selectable_value(&mut home.view, HomeView::Grid, "▦")
+                    ui.selectable_value(&mut home.view, HomeView::Grid, "Grid")
                         .on_hover_text("Grid");
                     egui::ComboBox::from_id_salt("home_sort")
                         .selected_text(match home.filter.sort {
@@ -679,7 +679,7 @@ fn card_ui(
                 ui.weak("(open)");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("⋯", |ui| menu_ui(ui, e, is_open, actions));
+                ui.menu_button("…", |ui| menu_ui(ui, e, is_open, actions));
             });
         });
         ui.weak(summary(e));
@@ -741,6 +741,6 @@ fn row_ui(
     } else if ui.small_button("Locate…").clicked() {
         actions.push(CardAction::Locate(e.path.clone()));
     }
-    ui.menu_button("⋯", |ui| menu_ui(ui, e, is_open, actions));
+    ui.menu_button("…", |ui| menu_ui(ui, e, is_open, actions));
     ui.end_row();
 }

@@ -149,9 +149,9 @@ impl AktisApp {
                     {
                         v.set_height(h);
                     }
-                    ui.toggle_value(&mut v.lock_aspect, "🔗")
+                    ui.toggle_value(&mut v.lock_aspect, "Lock")
                         .on_hover_text("Keep the aspect ratio");
-                    if ui.small_button("⟲").on_hover_text("Swap width and height").clicked() {
+                    if ui.small_button("Swap").on_hover_text("Swap width and height").clicked() {
                         v.swap();
                     }
                 });

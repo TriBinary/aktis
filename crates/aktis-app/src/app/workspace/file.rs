@@ -161,6 +161,9 @@ impl AktisApp {
         }
         if let Some(save) = answer {
             self.confirm = None;
+            if !save {
+                self.discard_autosave();
+            }
             if !save || self.save_project() {
                 self.replace_project(action);
             }
@@ -175,7 +178,8 @@ impl AktisApp {
         });
         match read {
             Ok((project, file)) => {
-                self.apply_project(project, Some(file), true);
+                self.apply_project(project, Some(file.clone()), true);
+                self.offer_recovery(Some(&file));
                 self.screen = Screen::Workspace;
             }
             Err(e) => {
@@ -281,6 +285,7 @@ impl AktisApp {
             None => log::info!("opening a queued job as an untitled project"),
         }
         let mut notes = Vec::new();
+        self.autosaver.reset();
         self.mode = file.mode;
         self.views = file.views.clone();
         self.scene = file.scene.clone();
@@ -442,6 +447,9 @@ impl AktisApp {
         match project_dir::save(&root, &file) {
             Ok(path) => {
                 log::info!("saved project {}", path.display());
+                // Saved: the old autosave (an untitled one too) has nothing left to recover.
+                self.discard_autosave();
+                crate::autosave::remove(&root.join(project_dir::AUTOSAVE));
                 self.project_notes.retain(|(error, _)| !error);
                 if let Some((w, h, rgba)) = self.shown_pixels()
                     && let Err(e) = project_dir::write_thumbnail(&root, w, h, &rgba)

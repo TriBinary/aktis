@@ -8,7 +8,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Image projects have their own workspace. **▶ Render Image** renders the canvas in the
+- Autosave: while a project has unsaved changes, it is saved every 30 s to
+  `.autosave.toml` in its folder. If the app quits without saving (a crash, say), opening
+  the project offers to recover the changes. Quitting with unsaved changes now asks Save /
+  Don't Save / Cancel. The last project reopens from its file at start-up.
+
+- Image projects have their own workspace. **Render Image** renders the canvas in the
   background (Stop keeps what the path tracer has so far; Cancel discards it). Finished
   renders go to a **Renders** strip at the bottom: click one to view it, right-click to
   compare two with a split slider, pin, or move it to the Trash. Export… saves one
@@ -19,14 +24,14 @@ uses [Semantic Versioning](https://semver.org/).
   viewport (to in/out, previous/next key, play, loop, frame) and "Camera moves" with
   Orbit…. **Deliver** has output presets (Web, Small, Archive, Edit, Frames), a destination
   in the project's `exports/` folder by default, and the project's render queue.
-  ▶ Render opens Deliver.
+  Render opens Deliver.
 - An Inspector replaces the right panel: Camera, Light, Render and Post tabs. In video
   projects a ◆ beside each animatable value adds or removes a key at the playhead. The
   engine choice moved to the header; Exposure moved to Post.
 - Each project keeps its own render queue in `queue.toml` in its folder. The single queue
   from 0.1.0 goes to the project that was open.
 
-- Workspace header: ⌂ Home, the project's name, an IMAGE/VIDEO badge and a canvas chip.
+- Workspace header: Home, the project's name, an IMAGE/VIDEO badge and a canvas chip.
   Click the chip to change the canvas: the mode's presets, a custom size with aspect lock
   and swap. Each change can be undone, and the vertical field of view stays the same.
 - Viewport section: Preview scale (25 / 50 / 100 % of the canvas, for a faster viewport)

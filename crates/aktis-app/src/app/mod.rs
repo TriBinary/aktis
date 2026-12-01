@@ -47,6 +47,7 @@ use crate::viewport::{Composition, Engines, FrameKey, Guides, Source, Viewport, 
 use aktis_render::catch_out_of_memory;
 
 mod home;
+mod recovery;
 mod session;
 mod workspace;
 
@@ -142,6 +143,9 @@ struct Saved {
     home: home::HomePrefs,
     /// Where the New Project dialog last created a project.
     new_project_location: Option<PathBuf>,
+    /// Written by builds that autosave (M9 task 9): an untitled session in this state isn't
+    /// restored. Older state restores it once.
+    autosave_era: bool,
     /// The open project's mode.
     mode: ProjectMode,
     /// The open Image project's views.
@@ -427,6 +431,12 @@ pub struct AktisApp {
     video_page: VideoPage,
     /// The Image workspace's state (its render history is in the project folder).
     image: workspace::ImageState,
+    /// When to autosave (M9 task 9).
+    autosaver: crate::autosave::Autosaver,
+    /// An autosave waiting for Recover / Discard.
+    recovery: Option<recovery::Recovery>,
+    /// "Save changes … before quitting?" is open.
+    quit_unsaved: bool,
     /// Undo/redo of the base scene, the timeline and the canvas (not saved).
     history: History,
     /// Timeline playback.
@@ -497,6 +507,7 @@ impl AktisApp {
         saved.seed_library();
         let preview = PreviewRenderer::new(&gpu);
         let saved_canvas = saved.canvas;
+        let saved_autosave_era = saved.autosave_era;
         let history = History::new(
             &saved.scene,
             &saved.timeline,
@@ -562,6 +573,9 @@ impl AktisApp {
             inspector_tab: workspace::InspectorTab::default(),
             video_page: VideoPage::default(),
             image: workspace::ImageState::default(),
+            autosaver: crate::autosave::Autosaver::default(),
+            recovery: None,
+            quit_unsaved: false,
             history,
             playback: Playback::default(),
             last_tick: None,
@@ -590,26 +604,24 @@ impl AktisApp {
             &app.timeline,
             app.playhead.clamp(0.0, app.timeline.duration),
         );
-        // Compare the restored session with the file on disk (the session may hold unsaved
-        // changes from the last run).
-        if let Some(path) = &app.project_path {
-            match ProjectFile::read(path) {
+        // The last project opens from its file (M9 task 9): what's on disk is the truth, and
+        // an autosave newer than the file is offered for recovery. A world on the command
+        // line opens an untitled project instead.
+        let cli_world = args.jar.is_some() && args.world.is_some();
+        let mut reopened = false;
+        if !cli_world && let Some(path) = app.project_path.clone() {
+            match ProjectFile::read(&path) {
                 Ok(file) => {
-                    if saved_canvas.is_none() {
-                        // Saved before the canvas had its own field: the file has it.
-                        app.canvas = file.canvas;
-                        app.history.reset(&app.scene, &app.timeline, app.canvas);
+                    // 0.1.0 kept one queue in app.ron: without a queue.toml it stays.
+                    let saved_queue = app.queue.clone();
+                    app.apply_project(file, Some(path.clone()), true);
+                    let has_file = project_dir::root_of(&path)
+                        .is_some_and(|r| r.join(queue::FILE_NAME).is_file());
+                    if !has_file && app.queue.jobs.is_empty() {
+                        app.queue = saved_queue;
                     }
-                    app.project_baseline = Some(file);
-                    // The project folder's queue wins; without one, the queue saved with
-                    // the app (0.1.0 kept one queue for everything) becomes this project's.
-                    if let Some(root) = project_dir::root_of(path) {
-                        match RenderQueue::read(root) {
-                            Ok(Some(queue)) => app.queue = queue,
-                            Ok(None) => {}
-                            Err(e) => log::warn!("{e:#}"),
-                        }
-                    }
+                    app.offer_recovery(Some(&path));
+                    reopened = true;
                 }
                 Err(e) => {
                     log::warn!("last project: {e:#}");
@@ -621,6 +633,11 @@ impl AktisApp {
                     ));
                 }
             }
+        } else if !cli_world && saved_autosave_era {
+            // An untitled session isn't restored: quitting asked to save it, and a crash
+            // left its autosave, offered here.
+            app.reset_untitled();
+            app.offer_recovery(None);
         }
         if let Some(pack) = args.shaderpack {
             app.shader_pack_override = Some((pack, app.engine));
@@ -645,10 +662,12 @@ impl AktisApp {
                 memory_budget_gb: args.memory_budget_gb.unwrap_or(sel.memory_budget_gb),
             };
             app.start_load(request, false, None, None);
-        } else if app.project.settings.reopen {
+        } else if app.project.settings.reopen && !reopened {
             match app.project.settings.request(app.project.instances()) {
                 Some(request) => {
-                    let camera = Some(app.scene.camera.clone());
+                    // An untitled session starts fresh (the camera is placed); before M9
+                    // task 9 it was restored, camera included.
+                    let camera = (!saved_autosave_era).then(|| app.scene.camera.clone());
                     app.start_load(request, true, camera, None);
                 }
                 None => log::info!("last world is no longer available; not reopening it"),
@@ -705,7 +724,7 @@ impl AktisApp {
                 }
                 self.queue_running = false;
                 self.quit_confirm = false;
-                self.allow_close = true;
+                // Closing again asks about unsaved changes next (`quit_unsaved_ui`).
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Some(false) => self.quit_confirm = false,
@@ -800,6 +819,7 @@ impl eframe::App for AktisApp {
             recent: self.recent.clone(),
             home: self.home.prefs(),
             new_project_location: self.new_project_location.clone(),
+            autosave_era: true,
             mode: self.mode,
             views: self.views.clone(),
             scene: self.scene.clone(),
@@ -833,6 +853,9 @@ impl eframe::App for AktisApp {
         self.sync_residency();
         self.sync_shader_pack();
         self.quit_ui(ui.ctx());
+        self.quit_unsaved_ui(ui.ctx());
+        self.recovery_ui(ui.ctx());
+        self.autosave_tick();
         // The queue runs whichever screen is shown: its job belongs to the session.
         self.step_queue(ui.ctx());
         self.new_project_ui(ui.ctx());

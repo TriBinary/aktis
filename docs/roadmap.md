@@ -1248,7 +1248,7 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       composition guides. *Verify:* tests for resize rules and undo; smoke-test rows.
       *Done:* 2026-12-01. `Canvas` split out of `OutputSettings` (`output.rs`; the
       project file's `canvas` field, queue specs and Recents read it), the header
-      (`app/workspace/header.rs`: ⌂ Home, name, mode badge, canvas chip and popover, Video's
+      (`app/workspace/header.rs`: Home, name, mode badge, canvas chip and popover, Video's
       fps and length), canvas in the undo history, Preview scale (25/50/100 %) instead of
       Render size, composition guides and Video safe areas (`viewport.rs`). Choices made
       while building (flagged): the old Render size = Viewport is gone; Save PNG saves the
@@ -1265,7 +1265,7 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       timeline and queue tests; smoke-test rows for playback and a queued video.
       *Done:* 2026-12-01. Decisions (maintainer, all defaults): the Inspector with Camera,
       Light, Render and Post tabs (shared by both modes; ◆ in Video); the engine in the
-      header, ▶ Render opens Deliver; the transport bar under the viewport (the timeline
+      header, Render opens Deliver; the transport bar under the viewport (the timeline
       header keeps fps, duration, in/out); Camera moves with Orbit… in the left panel;
       Deliver presets Web / Small / Archive / Edit / Frames and the `exports/` destination;
       `queue.toml` written when the queue changes (progress at most every 2 s), an untitled
@@ -1293,9 +1293,26 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       picture yet and aren't undo steps. Tests: 2 new (history numbering, cap and pins;
       index round trip skipping files deleted by hand); 605 workspace tests pass. Start-up
       checked; the workspace not checked by hand: smoke rows 51–53 open.
-- [ ] 9. **Autosave and recovery** (app): `.autosave.toml` every 30 s while dirty, Save /
+- [x] 9. **Autosave and recovery** (app): `.autosave.toml` every 30 s while dirty, Save /
       Don't Save / Cancel on Home and quit, recovery offer on open. *Verify:* unit tests
       for dirty tracking and recovery choice; smoke-test rows.
+      *Done:* 2026-12-02. Decisions (maintainer, all defaults): Home keeps the project
+      open (no question; ADR 0022 addendum); quitting asks Save / Don't Save / Cancel; the
+      last project reopens from its file instead of the `app.ron` session; autosave every
+      30 s while dirty to `.autosave.toml` (untitled: `untitled.autosave.toml` in the
+      settings folder), deleted on Save, Don't Save and Discard; Recover / Discard when the
+      autosave is newer than the file. Choices made while building (flagged): older
+      single files don't autosave until saved as folders; an untitled session from before
+      task 9 is restored once (`autosave_era`); the 0.1.0 queue migration still works when
+      the project reopens from its file; recovery dates read "5 min ago" (no time-zone
+      crate). Also fixed: M9 controls drew empty boxes for ⌂ ▶ ▾ 🔗 ⟲ ✕ ⋯ ▦ ☰ (the build's
+      egui fonts have no emoji fonts); they're words now. Tests: 2 new (autosave timing
+      and the same state not written twice; recovery only for a newer autosave, paths);
+      607 workspace tests pass. Start-up checked (no font warnings on Home); quitting
+      and recovery not checked by hand: smoke rows 54–56 open.
+
+M9 tasks 1–9 are built (2026-12-02). Open before closing M9: smoke rows 36–56 by hand on
+macOS and Windows.
 
 Out of scope for M9: dockable panels, several open projects, Image variants (one view at
 several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit,

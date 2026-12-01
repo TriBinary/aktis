@@ -126,6 +126,7 @@
 | **Ad-hoc signature** | A code signature with no certificate (`codesign --sign -`). Apple Silicon needs one to run code, but Gatekeeper still warns because it names no developer (ADR 0021). |
 | **Home screen** | The screen the app opens on (M9 task 4): recent projects, New Image, New Video, Open…, the Minecraft library (ADR 0022). |
 | **Start from** | In the New Project dialog: a recent project whose world, packs, engine settings and lighting the new project takes (not its camera, timeline or views). |
+| **Autosave** | A copy of a project with unsaved changes, written every 30 s to `.autosave.toml` in its folder (untitled: `untitled.autosave.toml` in the settings folder) and offered for recovery when newer than the file (M9 task 9). |
 | **Continue card** | The open project at the top of Home, with Continue to return to its workspace. |
 | **Image project / Video project** | A project's mode (`[project] mode`, M9), fixed at creation: an Image project makes stills (render history, Views); a Video project makes animations (timeline, Deliver page). |
 | **Project folder** | `<Name>.aktis/`: a project's file (`project.aktis.toml`) and thumbnail (M9), plus its renders, exports, queue and autosave (Planned). |

@@ -23,7 +23,8 @@ workspace tabs).
 
 1. **Screens.** The app has two screens: **Home** (recent projects, New Image, New Video,
    Open…, the Minecraft library) and the **workspace** of the one open project. One project
-   is open at a time; ⌂ Home closes it (asking to save).
+   is open at a time; Home closes it (asking to save). *Changed, see the addendum:* Home
+   keeps the project open behind a Continue card.
 2. **Mode is fixed per project.** `[project] mode = "image" | "video"`. Image projects have
    no timeline, playback, keyframes, render queue or video encoding; Video projects have no
    render history or A/B compare. Switching mode is "Save a copy as Image/Video project":
@@ -80,3 +81,17 @@ workspace tabs).
   state to persist; fixed layouts first, docking can come later.
 - **Several open projects in tabs.** Each would hold its own world and engine geometry,
   multiplying memory that M8's budget assumes is spent once.
+
+## Addendum (2026-12-02, M9 tasks 4 and 9)
+
+Decided with the maintainer while building:
+
+- **Home keeps the project open** (task 4): going Home asks nothing; the project waits as
+  the Continue card with its world loaded. The question comes when another project
+  replaces it (New, Open, a recent project, a drop) and on quit.
+- **The session isn't restored from `app.ron`** (task 9): the last project reopens from its
+  file; unsaved changes live in the autosave and are offered for recovery. An untitled
+  project autosaves to `untitled.autosave.toml` in the app's settings folder.
+- **Symbols:** the M9 controls use words (Home, Render, Lock, Swap, Delete, Grid, List)
+  instead of symbols, because the default egui fonts in this build have no emoji fonts.
+

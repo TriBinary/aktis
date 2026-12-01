@@ -155,7 +155,7 @@ impl AktisApp {
         if self.image.render.is_none() {
             let busy = self.job_active();
             if ui
-                .add_enabled(!busy, egui::Button::new("▶ Render Image"))
+                .add_enabled(!busy, egui::Button::new("Render Image"))
                 .on_hover_text(
                     "Renders the canvas with the selected engine (path tracer: to the Render \
                      tab's samples) in the background; the result joins the Renders strip.",
@@ -366,7 +366,7 @@ impl AktisApp {
                     go = Some(i);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("✕").on_hover_text("Delete").clicked() {
+                    if ui.small_button("Delete").on_hover_text("Delete").clicked() {
                         delete = Some(i);
                     }
                     if ui.small_button("Rename").clicked() {
@@ -454,7 +454,7 @@ impl AktisApp {
             return;
         };
         if self.image.history.renders.is_empty() {
-            ui.weak("▶ Render Image puts finished renders here.");
+            ui.weak("Render Image puts finished renders here.");
             return;
         }
         egui::ScrollArea::horizontal().show(ui, |ui| {

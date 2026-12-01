@@ -9,7 +9,7 @@ impl AktisApp {
     pub(in crate::app) fn header_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui
-                .button("⌂ Home")
+                .button("Home")
                 .on_hover_text("Recent projects; this project stays open")
                 .clicked()
             {
@@ -26,7 +26,7 @@ impl AktisApp {
             mode_badge(ui, self.mode);
             ui.separator();
             let chip = ui
-                .button(format!("{} × {} ▾", self.canvas.width, self.canvas.height))
+                .button(format!("{} × {}", self.canvas.width, self.canvas.height))
                 .on_hover_text("Canvas: the size renders have");
             let job = self.job_active();
             egui::Popup::from_toggle_button_response(&chip)
@@ -51,7 +51,7 @@ impl AktisApp {
                     return;
                 }
                 if ui
-                    .button("▶ Render")
+                    .button("Render")
                     .on_hover_text("Deliver: output settings and the render queue")
                     .clicked()
                 {
@@ -112,10 +112,10 @@ impl AktisApp {
             {
                 self.canvas = self.canvas.with_height(h, self.canvas_lock, self.mode);
             }
-            ui.toggle_value(&mut self.canvas_lock, "🔗")
+            ui.toggle_value(&mut self.canvas_lock, "Lock")
                 .on_hover_text("Keep the aspect ratio");
             if ui
-                .small_button("⟲")
+                .small_button("Swap")
                 .on_hover_text("Swap width and height")
                 .clicked()
             {
