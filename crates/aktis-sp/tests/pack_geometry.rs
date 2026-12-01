@@ -16,8 +16,13 @@ use glam::{IVec3, Vec2, Vec3};
 struct Pack(PathBuf);
 
 impl Pack {
+    /// A fresh folder per call: tests run in parallel, and one test's drop would delete
+    /// another's files.
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("aktis-sp-geometry-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("aktis-sp-geometry-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let pack = Self(root);
         pack.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);

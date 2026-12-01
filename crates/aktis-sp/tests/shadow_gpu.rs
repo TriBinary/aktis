@@ -68,8 +68,12 @@ void main() {
 struct ResourcePack(PathBuf);
 
 impl ResourcePack {
+    /// A fresh folder per call: tests run in parallel, and one test's drop would delete
+    /// another's files.
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("aktis-sp-shadow-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("aktis-sp-shadow-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let p = Self(root);
         p.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);

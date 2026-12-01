@@ -15,8 +15,9 @@ uses [Semantic Versioning](https://semver.org/).
   tests ran for minutes and then crashed the test process. A new compile-only test,
   `shaders_compile_on_any_adapter`, still builds the path tracer and preview pipelines
   there, so FXC shader errors are still caught.
-- Tests: `preview_gpu.rs` tests no longer share a temp pack folder (one test's cleanup
-  could delete another's files: "Invalid argument" on macOS CI).
+- Tests: tests in `preview_gpu.rs`, `pack_geometry.rs` and `shadow_gpu.rs` no longer
+  share a temp pack folder (one test's cleanup could delete another's files: "Invalid
+  argument" on macOS CI, a short mesh on Windows CI).
 
 ## [0.1.0] - 2026-12-01
 

@@ -260,6 +260,10 @@ any adapter, software included, under a validation error scope and renders nothi
 Windows CI still compiles the WGSL with FXC (DX12). New GPU tests copy the skip from an
 existing `gpu()` helper.
 
+Tests run in parallel in one process, so a temp folder named only after the process id is
+shared by every test that makes one. Helpers used by more than one test add a per-call
+counter (or a per-test tag) to the name, as `Pack::new` in `pt_gpu.rs` does.
+
 Current GPU tests: `aktis-render/tests/preview_gpu.rs` (renders a red cube, checks the face
 and sky pixel colours; draws the camera-path overlay; `catch_out_of_memory` passes a
 successful upload through, M8 task 3), `aktis-pt/tests/pt_gpu.rs` also
