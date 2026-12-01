@@ -183,6 +183,26 @@ impl FarTerrain {
         out
     }
 
+    /// This far terrain plus level-0 columns under the detail area, scanned from `grid`
+    /// ([`grid_columns`]; M8 task 8): what shader packs' Distant Horizons programs draw, as
+    /// Distant Horizons covers the game's loaded chunks too. The area's detail radius becomes
+    /// −1; chunks keep their levels.
+    pub fn with_detail_area(&self, grid: &crate::BlockGrid) -> FarTerrain {
+        let area = FarArea {
+            detail_radius: -1,
+            ..self.area
+        };
+        let inner = grid_columns(grid)
+            .into_iter()
+            .filter(|(cx, cz, _)| self.get(*cx, *cz).is_none())
+            .map(|(cx, cz, cols)| (cx, cz, 0u8, cols));
+        let outer = self
+            .chunks
+            .iter()
+            .map(|c| (c.cx, c.cz, c.level, self.columns(c).to_vec()));
+        FarTerrain::from_chunks(area, inner.chain(outer))
+    }
+
     /// The area it covers.
     pub fn area(&self) -> &FarArea {
         &self.area
@@ -234,6 +254,76 @@ pub struct FarStats {
     pub not_full: usize,
     /// Chunks that failed to read or decode (logged).
     pub failed: usize,
+}
+
+/// Level-0 columns of every whole chunk of `grid`'s selection, found by scanning its blocks
+/// downwards (M8 task 8: shader packs' Distant Horizons programs expect far terrain under the
+/// detail area too). `top` is the highest non-air block and, under water, lava or a bubble
+/// column, `floor` the highest block that isn't one; plants count as tops (the heightmap
+/// would skip them). Ids are the grid's.
+pub fn grid_columns(grid: &crate::BlockGrid) -> Vec<(i32, i32, Vec<Column>)> {
+    let sel = grid.selection();
+    let states = grid.states();
+    let air: Vec<bool> = states.iter().map(|(_, s)| is_air(&s.name)).collect();
+    let fluid: Vec<bool> = states.iter().map(|(_, s)| is_fluid(&s.name)).collect();
+    let (y0, y1) = (sel.min.y, sel.max.y);
+    let mut out = Vec::new();
+    for (cx, cz) in sel.chunks() {
+        // Whole chunks only.
+        if cx * 16 < sel.min.x
+            || cx * 16 + 15 > sel.max.x
+            || cz * 16 < sel.min.z
+            || cz * 16 + 15 > sel.max.z
+        {
+            continue;
+        }
+        let mut cols = Vec::with_capacity(256);
+        for i in 0..256 {
+            let (x, z) = (cx * 16 + i % 16, cz * 16 + i / 16);
+            let mut top: Option<(i32, BlockId)> = None;
+            let mut column = Column::EMPTY;
+            for y in (y0..=y1).rev() {
+                let id = grid.get(glam::IVec3::new(x, y, z));
+                if air[usize::from(id)] {
+                    continue;
+                }
+                if fluid[usize::from(id)] {
+                    if top.is_none() {
+                        top = Some((y, id));
+                    }
+                    continue;
+                }
+                column = match top {
+                    None => Column {
+                        top: y as i16,
+                        state: id,
+                        floor: y as i16,
+                        floor_state: AIR,
+                    },
+                    Some((ty, tid)) => Column {
+                        top: ty as i16,
+                        state: tid,
+                        floor: y as i16,
+                        floor_state: id,
+                    },
+                };
+                break;
+            }
+            if column.is_empty()
+                && let Some((ty, tid)) = top
+            {
+                column = Column {
+                    top: ty as i16,
+                    state: tid,
+                    floor: ty as i16,
+                    floor_state: AIR,
+                };
+            }
+            cols.push(column);
+        }
+        out.push((cx, cz, cols));
+    }
+    out
 }
 
 /// One chunk's columns with block states local to the chunk.
@@ -991,6 +1081,63 @@ mod tests {
         assert_eq!(coarse.len(), 1);
         assert_eq!(coarse[0].top, 85);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn grid_columns_scan_the_blocks() {
+        let mut grid = crate::BlockGrid::new(crate::Selection::new(
+            glam::IVec3::new(0, 0, 0),
+            glam::IVec3::new(31, 40, 20),
+        ));
+        let mut st = |n: &str| grid.states_mut().intern(BlockState::new(n)).unwrap();
+        let (stone, water, grass) = (
+            st("minecraft:stone"),
+            st("minecraft:water"),
+            st("minecraft:grass_block"),
+        );
+        grid.set(glam::IVec3::new(1, 10, 2), stone);
+        grid.set(glam::IVec3::new(1, 20, 2), water);
+        grid.set(glam::IVec3::new(3, 5, 3), grass);
+        let cols = grid_columns(&grid);
+        // Chunks (0, 0) and (1, 0) are whole; z 16..20 isn't a whole chunk row.
+        assert_eq!(
+            cols.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+            [(0, 0), (1, 0)]
+        );
+        let c = &cols[0].2;
+        assert_eq!(
+            c[2 * 16 + 1],
+            Column {
+                top: 20,
+                state: water,
+                floor: 10,
+                floor_state: stone
+            }
+        );
+        assert_eq!(
+            c[3 * 16 + 3],
+            Column {
+                top: 5,
+                state: grass,
+                floor: 5,
+                floor_state: AIR
+            }
+        );
+        assert!(c[0].is_empty());
+        // Added under an outer ring that starts beyond these chunks.
+        let outer = FarTerrain::from_chunks(
+            FarArea {
+                center: (0, 0),
+                detail_radius: 1,
+                far_radius: 3,
+            },
+            [(3, 0, 0, vec![Column::EMPTY; 256])],
+        );
+        let both = outer.with_detail_area(&grid);
+        assert_eq!(both.area().detail_radius, -1);
+        assert_eq!(both.chunks().len(), 3);
+        assert_eq!(both.get(0, 0).unwrap().1[2 * 16 + 1].top, 20);
+        assert!(both.get(3, 0).is_some());
     }
 
     #[test]
