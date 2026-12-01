@@ -1138,12 +1138,12 @@ optional project-file fields.
       re-centres and loads twice (both under 1 s); left as an open question. Docs pass:
       `far-terrain.md` Working (task table; the "planned" leftovers and the far-columns
       residency row fixed; shader packs' far columns under the detail area noted),
-      `overview.md` (M8 no longer planned). Smoke-test rows 30–35 added. Not run: the
-      smoke rows in the window (the agent can't drive it) and anything on Windows.
+      `overview.md` (M8 no longer planned). Smoke-test rows 30–35 added; they passed on
+      macOS (maintainer, 2026-12-01). Not run: anything on Windows.
 
-M8 closed on 2026-12-01 (maintainer: all defaults). Open: smoke-test rows 30–35 on macOS by
-the maintainer (the agent can't drive the window), including flying by hand for task 9, and
-Windows (DX12/Vulkan) smoke tests for M8 (far terrain in all three engines, the budget's
+M8 closed on 2026-12-01 (maintainer: all defaults). Smoke-test rows 30–35 passed on macOS
+(maintainer, 2026-12-01), including flying by hand for task 9. Open: Windows (DX12/Vulkan)
+smoke tests for M8 (far terrain in all three engines, the budget's
 RAM query). Open questions in `far-terrain.md`: re-centring reuses no overlap, the first
 load ignores a keyed camera, `dh_shadow` programs aren't run, discrete-GPU memory isn't
 counted on its own.
