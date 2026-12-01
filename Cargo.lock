@@ -60,6 +60,7 @@ dependencies = [
  "log",
  "pollster",
  "rfd",
+ "ron",
  "serde",
  "serde_json",
  "sysinfo",
@@ -123,6 +124,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "log",
+ "ron",
  "serde",
  "thiserror 2.0.21",
  "toml",

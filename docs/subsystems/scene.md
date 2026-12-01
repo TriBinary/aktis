@@ -142,12 +142,17 @@ for each fix:
 |---|---|
 | `fps` not 24/25/30/60 | 30 |
 | `duration` missing, not positive or not finite | 10 |
+| `in` missing | 0 |
 | `out` missing | `duration`; `in` and `out` clamped to 0…duration with `in ≤ out` |
 | Unknown `property`, or a second track for one | Track skipped |
 | A key of the wrong kind (number vs `[x, y, z]`) or not finite | Key skipped |
 | Keys out of order, or two at the same time | Sorted; the later one in the file wins |
 | `interp` missing | `smooth` |
 | `enabled` missing | `true` |
+
+The same reader takes the timeline in the app's RON saved state, where `in`/`out` are plain
+numbers (`in:0.0`), not `Some(0.0)`: a present value counts as given, a missing one as
+missing.
 | `constant_speed` on a track other than `camera.position` | Ignored |
 
 `Timeline::to_toml_section` writes the section compactly, one line per key as above

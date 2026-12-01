@@ -911,11 +911,19 @@ fn curve_segment(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Segment {
 struct RawTimeline {
     fps: u32,
     duration: f64,
-    #[serde(rename = "in")]
+    /// `None` when the key is missing. Written as a plain number (not `Some(…)`), so RON
+    /// (the app's saved state) reads back what [`Timeline`] writes.
+    #[serde(rename = "in", deserialize_with = "plain_option")]
     in_point: Option<f64>,
-    #[serde(rename = "out")]
+    /// Like `in_point`.
+    #[serde(rename = "out", deserialize_with = "plain_option")]
     out_point: Option<f64>,
     tracks: Vec<RawTrack>,
+}
+
+/// Reads a present value as `Some`; a missing key falls back to the struct default (`None`).
+fn plain_option<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    f64::deserialize(deserializer).map(Some)
 }
 
 impl Default for RawTimeline {

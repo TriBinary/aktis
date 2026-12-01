@@ -3457,6 +3457,48 @@ mod tests {
         assert_eq!(cam.fov_y, Camera::default().fov_y);
     }
 
+    /// eframe writes the saved state with `ron::ser::to_string` and reads it with
+    /// `ron::from_str` (`eframe::set_value` / `get_value`); a decode error silently resets
+    /// everything to defaults, so the state must read back exactly as written.
+    #[test]
+    fn saved_state_round_trips_through_ron() {
+        use aktis_scene::timeline::{Interp, Key, Property, Value};
+        let mut timeline = Timeline {
+            in_point: 1.5,
+            out_point: 8.0,
+            ..Timeline::default()
+        };
+        timeline.track_mut(Property::SunAltitude).set_key(Key {
+            time: 2.0,
+            value: Value::Scalar(30.0),
+            interp: Interp::Ease,
+        });
+        let path = timeline.track_mut(Property::CameraPosition);
+        path.constant_speed = true;
+        path.set_key(Key {
+            time: 0.0,
+            value: Value::Vec3(Vec3::new(1.0, 64.0, -3.5)),
+            interp: Interp::Linear,
+        });
+        let saved = Saved {
+            engine: EngineChoice::ShaderPack,
+            speed: Some(12.0),
+            timeline,
+            playhead: 3.25,
+            project_path: Some(PathBuf::from("/tmp/a.aktis.toml")),
+            ..Saved::default()
+        };
+        let text = ron::ser::to_string(&saved).unwrap();
+        let back: Saved = ron::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(back.engine, EngineChoice::ShaderPack);
+        assert_eq!(back.timeline, saved.timeline);
+        assert_eq!(ron::ser::to_string(&back).unwrap(), text);
+
+        let default = ron::ser::to_string(&Saved::default()).unwrap();
+        let back: Saved = ron::from_str(&default).unwrap_or_else(|e| panic!("{e}\n{default}"));
+        assert_eq!(ron::ser::to_string(&back).unwrap(), default);
+    }
+
     #[test]
     fn file_stems_and_timeline_keys() {
         assert_eq!(file_stem(" My: World "), "My_ World");

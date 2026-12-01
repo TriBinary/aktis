@@ -394,6 +394,9 @@ uses [Semantic Versioning](https://semver.org/).
   memory).
 
 ### Fixed
+- The app's saved state (`app.ron`) never restored: the timeline's `in`/`out` failed to
+  decode from RON, so every start fell back to the defaults (engine, shader pack choices,
+  scene, timeline, queue…). Saved states written by earlier builds now restore too.
 - The shader-pack status reports 0 s compiling when the compiled pack is reused (it showed
   the few nanoseconds the reuse took), as documented.
 - A shader pack whose programs need more samplers per stage than the GPU allows (16 on

@@ -183,6 +183,11 @@ save still exist, the world is loaded again and the saved camera restored. The o
 is not read again on start: the session (which may hold unsaved changes) wins; the file is
 only read to tell whether there are unsaved changes.
 
+eframe writes the state with `ron::ser::to_string` and reads it with `ron::from_str`; if it
+doesn't decode, eframe logs that only at debug level and the app starts with defaults for
+everything. `saved_state_round_trips_through_ron` guards this. (Until the fix in
+[Unreleased] the timeline's `in`/`out` never decoded, so no saved state was ever restored.)
+
 ### Project files
 
 A File menu at the top (M7 task 3). The project file format is in

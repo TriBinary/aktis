@@ -32,6 +32,7 @@ env_logger.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+ron.workspace = true
 pollster.workspace = true
 
 [features]

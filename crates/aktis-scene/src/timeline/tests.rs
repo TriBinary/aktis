@@ -620,3 +620,43 @@ fn value_at_matches_evaluation() {
     assert_eq!(target, Some(Value::Vec3(Vec3::new(1.0, 2.0, 3.0))));
     assert_eq!(Track::new(Property::SunAltitude).value_at(0.0), None);
 }
+
+/// The app saves the timeline in eframe's RON storage: `in`/`out` are written as plain
+/// numbers and must read back as such (RON wants `Some(…)` for an `Option`).
+#[test]
+fn timeline_round_trips_through_ron() {
+    let mut tl = timeline(vec![
+        scalar_track(
+            Property::SunAltitude,
+            &[(0.0, 10.0, Interp::Step), (2.0, 40.0, Interp::Ease)],
+        ),
+        path_track(
+            &[
+                (0.0, Vec3::new(0.0, 64.0, 0.0), Interp::Smooth),
+                (3.0, Vec3::new(8.0, 70.0, -4.0), Interp::Linear),
+            ],
+            true,
+        ),
+    ]);
+    tl.in_point = 0.5;
+    tl.out_point = 3.0;
+    let text = ron::ser::to_string(&tl).unwrap();
+    assert!(text.contains("in:0.5,out:3.0"), "{text}");
+    let back: Timeline = ron::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert_eq!(back, tl);
+    let back: Timeline = ron::from_str("(fps:24,duration:6.0)").unwrap();
+    assert_eq!((back.fps, back.in_point, back.out_point), (24, 0.0, 6.0));
+}
+
+/// A project file without `in`/`out` gets the whole length as its range.
+#[test]
+fn toml_without_range_uses_whole_length() {
+    let tl = toml::from_str::<File>("[timeline]\nfps = 60\nduration = 6.0\n")
+        .unwrap()
+        .timeline;
+    assert_eq!((tl.fps, tl.in_point, tl.out_point), (60, 0.0, 6.0));
+    let tl = toml::from_str::<File>("[timeline]\nduration = 6.0\nout = 4.0\n")
+        .unwrap()
+        .timeline;
+    assert_eq!((tl.in_point, tl.out_point), (0.0, 4.0));
+}
