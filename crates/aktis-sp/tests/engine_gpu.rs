@@ -26,6 +26,13 @@ const PACK: &[(&str, &str)] = &[
 fn gpu() -> Option<GpuContext> {
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    // Software adapters (WARP on Windows CI, llvmpipe) count as "no GPU": they are too
+    // slow for these tests and WARP has crashed under them. `shaders_compile_on_any_adapter`
+    // in `aktis-pt/tests/pt_gpu.rs` still compiles the shaders there.
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        eprintln!("software adapter ({}); skipping", adapter.get_info().name);
+        return None;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("engine test"),
         required_limits: adapter.limits(),
@@ -105,6 +112,10 @@ fn too_many_textures_skip_the_program_instead_of_panicking() {
     let gpu = (|| {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+        // Software adapters count as "no GPU", as in `gpu()`.
+        if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return None;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("default-limits test"),
             required_limits: wgpu::Limits::default(),

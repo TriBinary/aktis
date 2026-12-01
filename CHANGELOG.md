@@ -11,6 +11,12 @@ uses [Semantic Versioning](https://semver.org/).
 - Path Tracer: the trace shader failed to compile on Windows (DX12/FXC: "array
   reference cannot be used as an l-value"), so path-traced renders and jobs failed there.
 - Docs: `cargo doc` failed on a link to a private item in `aktis-sp`.
+- Tests: GPU tests skip software adapters (WARP on Windows CI), where the job-runner
+  tests ran for minutes and then crashed the test process. A new compile-only test,
+  `shaders_compile_on_any_adapter`, still builds the path tracer and preview pipelines
+  there, so FXC shader errors are still caught.
+- Tests: `preview_gpu.rs` tests no longer share a temp pack folder (one test's cleanup
+  could delete another's files: "Invalid argument" on macOS CI).
 
 ## [0.1.0] - 2026-12-01
 

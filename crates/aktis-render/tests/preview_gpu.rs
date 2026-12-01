@@ -23,6 +23,13 @@ fn gpu() -> Option<GpuContext> {
             }
         };
     eprintln!("adapter: {:?}", adapter.get_info());
+    // Software adapters (WARP on Windows CI, llvmpipe) count as "no GPU": they are too
+    // slow for these tests and WARP has crashed under them. `shaders_compile_on_any_adapter`
+    // in `aktis-pt/tests/pt_gpu.rs` still compiles the shaders there.
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        eprintln!("software adapter ({}); skipping", adapter.get_info().name);
+        return None;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("aktis test device"),
         required_limits: adapter.limits(),
@@ -36,8 +43,13 @@ fn gpu() -> Option<GpuContext> {
 struct Pack(PathBuf);
 
 impl Pack {
+    /// A fresh folder per pack: tests run in parallel, and one test's drop would delete
+    /// another's files.
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("aktis-preview-gpu-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("aktis-preview-gpu-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let write = |rel: &str, data: &str| {
             let p = root.join(rel);

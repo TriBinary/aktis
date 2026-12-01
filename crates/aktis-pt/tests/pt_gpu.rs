@@ -33,6 +33,13 @@ fn gpu() -> Option<GpuContext> {
             }
         };
     eprintln!("adapter: {:?}", adapter.get_info());
+    // Software adapters (WARP on Windows CI, llvmpipe) count as "no GPU": they are too
+    // slow for these tests and WARP has crashed under them. `shaders_compile_on_any_adapter`
+    // in `aktis-pt/tests/pt_gpu.rs` still compiles the shaders there.
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        eprintln!("software adapter ({}); skipping", adapter.get_info().name);
+        return None;
+    }
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("aktis pt test device"),
         required_limits: adapter.limits(),
@@ -178,6 +185,36 @@ fn red_pack() -> Pack {
         &image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255])),
     );
     pack
+}
+
+/// Builds the path tracer's and the preview's pipelines on whatever adapter there is,
+/// software ones included (WARP on Windows CI, where `gpu()` skips). Nothing is rendered:
+/// this only checks that each backend's shader compiler accepts the WGSL (FXC on DX12
+/// rejects things Metal and naga allow).
+#[test]
+fn shaders_compile_on_any_adapter() {
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+    else {
+        eprintln!("no adapter; skipping");
+        return;
+    };
+    eprintln!("adapter: {:?}", adapter.get_info());
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("aktis shader compile test device"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    })) else {
+        eprintln!("no device; skipping");
+        return;
+    };
+    let gpu = GpuContext { device, queue };
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let _pt = PathTracer::new(&gpu);
+    let _preview = PreviewRenderer::new(&gpu);
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
 }
 
 #[test]

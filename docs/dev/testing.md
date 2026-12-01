@@ -250,6 +250,16 @@ unit tests use OIDN).
 
 ## GPU tests
 
+Every GPU test's `gpu()` helper skips (passes) when there is no adapter **or only a
+software one** (`DeviceType::Cpu`: WARP on Windows CI, llvmpipe): CI has no real GPU, and on
+WARP the job-runner tests took minutes each and then crashed the test process (access
+violation / heap corruption). The macOS runners do have a (paravirtual) GPU, so the
+GPU tests run there. The one exception is `aktis-pt/tests/pt_gpu.rs` →
+`shaders_compile_on_any_adapter`: it builds the path tracer's and the preview's pipelines on
+any adapter, software included, under a validation error scope and renders nothing, so
+Windows CI still compiles the WGSL with FXC (DX12). New GPU tests copy the skip from an
+existing `gpu()` helper.
+
 Current GPU tests: `aktis-render/tests/preview_gpu.rs` (renders a red cube, checks the face
 and sky pixel colours; draws the camera-path overlay; `catch_out_of_memory` passes a
 successful upload through, M8 task 3), `aktis-pt/tests/pt_gpu.rs` also
