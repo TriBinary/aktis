@@ -22,7 +22,7 @@ one geometry copy per engine in use (task 2a, see "Memory budget and residency")
 parallel chunk reading (task 2b, [world.md → Loading](world.md#loading)); 44-byte
 shader-pack vertices and a streamed pack upload (task 2c,
 [shader-packs.md → Geometry](shader-packs.md#geometry-m5-task-5-working)); the memory
-budget (task 3, see "Memory budget and residency"); far-terrain data (task 4,
+budget (task 3, see "Memory budget and residency"); re-centring (task 9, see "Re-centring"); far-terrain data (task 4,
 `aktis_world::lod`, see "Far-terrain data"); far-terrain colours (task 5,
 `aktis_render::lod::LodPalette`, see "Far-terrain colours"); far terrain in the preview,
 with Detail radius and Far radius in the Project panel, `--far-radius` and `far_radius` in
@@ -285,15 +285,24 @@ Counting the rings takes 0.7 ms at radius 64. Saved chunks include ones that are
 generated (`Test` has 11 095 saved, 6 820 full within radius 64), so sparse saves are
 estimated on the safe side.
 
-### Re-centring (task 9)
+### Re-centring (task 9, working)
 
-When the camera's chunk is more than `max(D / 2, 2)` chunks from the detail centre, the app
-loads a new detail area around the camera in the background (same radius and budget) and
-swaps it in when ready; the far terrain is rebuilt around the new centre. The old world stays
-on screen until then. No re-centring while playing back, while a render job runs or with a
-custom Centre in the Project panel (the user chose the area). Render jobs keep their own
-fixed detail and far areas (deterministic): a camera path leaving the detail area sees far
-terrain.
+When the camera's chunk is more than `max(D / 2, 2)` chunks (Chebyshev) from the detail
+centre's chunk (`loader::recentre_target`), the app loads a new detail area around the
+camera in the background: the same request (radius, far radius, budget, packs) with the
+camera's block x, z as its centre, keeping the camera. The old world stays on screen until
+the new one is installed; the far terrain is read and meshed around the new centre. No
+re-centring while a load runs, while playing back, while the render queue or a job runs, or
+with a custom Centre in the Project panel (the user chose the area); worlds loaded with
+the Spawn centre, and worlds already re-centred, follow the camera. A failed re-centring load
+isn't retried until the camera reaches another chunk. The Loaded box shows the actual centre
+("…, … (follows the camera)"). Render jobs keep their own fixed detail and far areas
+(deterministic): a camera path leaving the detail area sees far terrain.
+
+Flight east across `Test` (detail 8, far 128, preview geometry, release, M5 Max,
+2026-12-01; `real_world_recentring_flight`): a re-centre every 80 blocks (5 chunks), each a
+full load in 0.38–0.46 s, then the upload (preview ~20 ms; a shader pack rebuilds its world
+geometry, ~1 s). A smarter re-centre that keeps the overlapping blocks is an open question.
 
 ### Settings
 
@@ -433,5 +442,8 @@ engines), radius 128 on a fully generated map (66 k chunks) would need ~120 GB.
 - Far tops merged along x meet finer or differently merged neighbours at T-junctions, which
   can leave single-pixel cracks; none showed in the screenshots. (Default: split the merged
   tops along level and detail boundaries if they show.)
+- Re-centring reloads the whole detail area and far terrain (~0.45 s at detail 8 / far 128),
+  though most of it overlaps the old one. (Default: accept; reuse the overlap if flights
+  feel slow at large radii.)
 - Old project files without `far_radius` load with far terrain off, so M7 renders and queued
   jobs look as before; new projects write 64. (Default: off when missing.)

@@ -7,6 +7,11 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Re-centring: when the camera flies more than half the detail radius from the centre, a new
+  detail area (and its far terrain) loads around it in the background and replaces the old
+  one, keeping the view (about half a second at detail 8 / far 128 on the test save). Not
+  during playback or render jobs, or when the Project panel's Centre is custom. The Loaded
+  box shows the current centre.
 - Far terrain in shader packs: packs with Distant Horizons programs (BSL, Complementary)
   draw the far terrain with `dh_terrain`/`dh_water`, compiled with `DISTANT_HORIZONS` and
   given the `dh*` uniforms, `dhMaterialId` and DH depth textures, so their fog, water and

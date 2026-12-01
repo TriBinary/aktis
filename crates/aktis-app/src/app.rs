@@ -122,6 +122,8 @@ struct WorldInfo {
     radius: i32,
     /// What the memory budget did on this load.
     fitted: Option<Fitted>,
+    /// The centre came from re-centring (M8 task 9), so it may move again.
+    auto_centre: bool,
     /// Far-terrain quads in the preview, while they're on the GPU.
     far_quads: Option<u64>,
     /// Quads of the meshed world (`None` until a mesh was built for an engine).
@@ -207,6 +209,8 @@ struct PendingLoad {
     task: LoadTask,
     request: LoadRequest,
     from_panel: bool,
+    /// Started by re-centring (M8 task 9): the centre follows the camera, not the user.
+    recentre: bool,
     /// Camera to restore instead of the default placement (reopening the last session).
     camera: Option<Camera>,
 }
@@ -316,6 +320,8 @@ pub struct AktisApp {
     queue: RenderQueue,
     /// Start was pressed and the queue hasn't stopped.
     queue_running: bool,
+    /// The chunk a re-centring load failed at (not retried until the camera moves on).
+    recentre_failed: Option<(i32, i32)>,
     /// The queue's current job (preparing or rendering).
     queue_job: Option<u64>,
     /// The runner of the current job once it renders.
@@ -419,6 +425,7 @@ impl AktisApp {
             orbit_dialog: None,
             queue: saved.queue.restored(),
             queue_running: false,
+            recentre_failed: None,
             queue_job: None,
             job: None,
             queue_loading: None,
@@ -524,8 +531,53 @@ impl AktisApp {
             ),
             request,
             from_panel,
+            recentre: false,
             camera,
         });
+    }
+
+    /// Re-centring (M8 task 9, far-terrain.md → "Re-centring"): when the camera is more than
+    /// half the detail radius (at least 2 chunks) from the detail area's centre, loads a new
+    /// detail area (and far terrain) around it in the background, keeping the camera; the
+    /// old world stays on screen until the new one is in. Not while loading, playing back
+    /// or rendering jobs, and not when the user chose the centre.
+    fn maybe_recentre(&mut self) {
+        let Some(w) = &self.world else { return };
+        let auto_centre = w.request.center.is_none() || w.auto_centre;
+        if !auto_centre
+            || self.load.is_some()
+            || self.queue_running
+            || self.job_active()
+            || self.playback.is_playing()
+        {
+            return;
+        }
+        let camera = self.shown_scene().camera;
+        let Some(target) =
+            crate::loader::recentre_target(camera.position, w.blocks.center, w.radius)
+        else {
+            return;
+        };
+        let chunk = (target.0.div_euclid(16), target.1.div_euclid(16));
+        if self.recentre_failed == Some(chunk) {
+            return;
+        }
+        let request = LoadRequest {
+            center: Some(target),
+            ..w.request.clone()
+        };
+        log::info!(
+            "re-centring the detail area on {}, {} (camera left it)",
+            target.0,
+            target.1
+        );
+        let from_panel = w.from_panel;
+        let error = self.error.take();
+        self.start_load(request, from_panel, Some(camera), None);
+        self.error = error;
+        if let Some(l) = &mut self.load {
+            l.recentre = true;
+        }
     }
 
     fn poll_load(&mut self) {
@@ -535,8 +587,19 @@ impl AktisApp {
         if let LoadPoll::Finished(result) = pending.task.poll() {
             let pending = self.load.take().expect("load is running");
             match result {
-                Ok(w) => self.install_world(*w, &pending),
-                Err(e) => self.error = Some(format!("{e:#}")),
+                Ok(w) => {
+                    self.recentre_failed = None;
+                    self.install_world(*w, &pending);
+                }
+                Err(e) => {
+                    if pending.recentre
+                        && let Some((x, z)) = pending.request.center
+                    {
+                        // Don't retry the same place every frame.
+                        self.recentre_failed = Some((x.div_euclid(16), z.div_euclid(16)));
+                    }
+                    self.error = Some(format!("{e:#}"));
+                }
             }
         }
     }
@@ -577,6 +640,7 @@ impl AktisApp {
             pack_world,
             name: w.name,
             radius: w.radius,
+            auto_centre: pending.recentre,
             far_quads: None,
             quads: None,
             preview: None,
@@ -2508,6 +2572,18 @@ impl AktisApp {
                 ui.label("Name");
                 ui.label(&w.name);
                 ui.end_row();
+                ui.label("Centre");
+                let c = w.blocks.center;
+                if w.request.center.is_none() || w.auto_centre {
+                    ui.label(format!("{}, {} (follows the camera)", c.x, c.z)).on_hover_text(
+                        "When the camera goes more than half the detail radius from the centre, \
+                         a new detail area loads around it (not during playback or render jobs, \
+                         or with a custom Centre)",
+                    );
+                } else {
+                    ui.label(format!("{}, {}", c.x, c.z));
+                }
+                ui.end_row();
                 ui.label("Detail radius");
                 let radius = ui.label(format!("{} chunks", w.radius));
                 if let Some(f) = &w.fitted {
@@ -3400,6 +3476,7 @@ impl eframe::App for AktisApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_load();
+        self.maybe_recentre();
         self.sync_residency();
         self.sync_shader_pack();
         self.quit_ui(ui.ctx());

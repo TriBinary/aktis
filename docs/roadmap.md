@@ -1117,9 +1117,17 @@ optional project-file fields.
       not fixed here): the app's saved state never decodes because the timeline's `in`/`out`
       are read as RON options. Tests: 1 GPU (handmade DH pack), 2 world, macros and budget
       cases, `pack_real.rs` far option.
-- [ ] 9. **Re-centring** (app): when the camera leaves the detail area, load the new one in
+- [x] 9. **Re-centring** (app): when the camera leaves the detail area, load the new one in
       the background and swap it in; far terrain stays. *Verify:* unit tests for the
       trigger; flying across the save by hand.
+      *Done (2026-12-01):* `loader::recentre_target` (camera chunk more than max(D/2, 2)
+      chunks from the centre's) and `App::maybe_recentre`: the same request centred on the
+      camera, camera kept, old world shown until the swap; not while loading, playing back,
+      rendering the queue or a job, or with a custom Centre; a failed re-centre isn't
+      retried in the same chunk; Loaded box Centre row. Flight east across `Test` (D 8,
+      far 128): a re-centre every 80 blocks, 0.38–0.46 s each (opt-in
+      `real_world_recentring_flight`). Not verified: flying by hand in the app (for the
+      smoke test, task 10). Tests: 1 unit, 1 opt-in real-save.
 - [ ] 10. **Close M8**: numbers, docs pass, smoke-test rows. *Verify:* smoke test on macOS
       (and Windows if possible).
 

@@ -418,6 +418,17 @@ fn load(
     })
 }
 
+/// Where to re-centre the detail area (M8 task 9): `Some(block x, z)` of the camera when its
+/// chunk is more than `max(radius / 2, 2)` chunks (Chebyshev) from the chunk of `center`,
+/// the detail area's centre; `None` while it's close enough.
+pub fn recentre_target(camera: glam::Vec3, center: IVec3, radius: i32) -> Option<(i32, i32)> {
+    let (x, z) = (camera.x.floor() as i32, camera.z.floor() as i32);
+    let d = (x.div_euclid(16) - center.x.div_euclid(16))
+        .abs()
+        .max((z.div_euclid(16) - center.z.div_euclid(16)).abs());
+    (d > (radius / 2).max(2)).then_some((x, z))
+}
+
 /// Meshes far terrain for the preview with colours from `assets` (`None` without far
 /// terrain).
 pub fn build_far_mesh(
@@ -858,6 +869,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn recentring_waits_until_the_camera_is_half_a_radius_out() {
+        let c = IVec3::new(8, 64, 8); // chunk (0, 0)
+        let at = |x: f32, z: f32| glam::Vec3::new(x, 80.0, z);
+        // Radius 8: up to 4 chunks away stays.
+        assert_eq!(recentre_target(at(4.0 * 16.0 + 15.9, 0.0), c, 8), None);
+        assert_eq!(recentre_target(at(5.0 * 16.0, -3.0), c, 8), Some((80, -3)));
+        assert_eq!(
+            recentre_target(at(8.5, -5.0 * 16.0 - 0.5), c, 8),
+            Some((8, -81))
+        );
+        // Small radii still allow 2 chunks of slack.
+        assert_eq!(recentre_target(at(2.0 * 16.0 + 1.0, 0.0), c, 1), None);
+        assert_eq!(recentre_target(at(3.0 * 16.0, 0.0), c, 1), Some((48, 0)));
+        // Negative coordinates round towards −∞ (chunk −1 holds x −16..−1).
+        let neg = IVec3::new(-1, 64, -1); // chunk (−1, −1)
+        assert_eq!(recentre_target(at(-4.0 * 16.0 - 1.0, -1.0), neg, 8), None);
+        assert!(recentre_target(at(-5.0 * 16.0 - 17.0, -1.0), neg, 8).is_some());
+    }
+
+    #[test]
     fn residency_follows_the_engine() {
         use crate::project_file::EngineChoice;
         let preview = Residency::for_engine(EngineChoice::Preview);
@@ -1131,5 +1162,79 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(all.chunks, f.chunks);
+    }
+
+    /// Opt-in (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`; `AKTIS_TEST_RADIUS` default 8,
+    /// `AKTIS_TEST_FAR` default 64): flies a camera 640 blocks east of spawn in 8-block steps
+    /// and re-centres as the app does (M8 task 9): each time `recentre_target` fires, a full
+    /// load around the camera (preview geometry and far terrain). Every new detail area must
+    /// contain the camera with half a radius of slack; prints the load times.
+    #[test]
+    fn real_world_recentring_flight() {
+        let (Ok(jar), Ok(world)) = (
+            std::env::var("AKTIS_TEST_CLIENT_JAR"),
+            std::env::var("AKTIS_TEST_WORLD"),
+        ) else {
+            eprintln!("AKTIS_TEST_CLIENT_JAR / AKTIS_TEST_WORLD not set; skipping");
+            return;
+        };
+        let env_i32 = |n: &str, d: i32| {
+            std::env::var(n)
+                .ok()
+                .and_then(|r| r.parse().ok())
+                .unwrap_or(d)
+        };
+        let req = LoadRequest {
+            jar: jar.into(),
+            packs: Vec::new(),
+            max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
+            world: world.into(),
+            radius: env_i32("AKTIS_TEST_RADIUS", 8),
+            far_radius: env_i32("AKTIS_TEST_FAR", 64),
+            center: None,
+            min_y: -64,
+            max_y: 319,
+            memory_budget_gb: 0,
+        };
+        let preview_only = Residency {
+            preview: true,
+            path_tracer: false,
+        };
+        let t = Instant::now();
+        let mut w = run_wanting(req.clone(), None, preview_only).unwrap();
+        eprintln!(
+            "first load {:.2} s around {}",
+            t.elapsed().as_secs_f32(),
+            w.center
+        );
+        let start = w.center.as_vec3();
+        let mut loads = 0;
+        for step in 1..=80 {
+            let camera = start + glam::Vec3::new(step as f32 * 8.0, 40.0, 0.0);
+            let Some(target) = recentre_target(camera, w.center, w.radius) else {
+                continue;
+            };
+            let t = Instant::now();
+            w = run_wanting(
+                LoadRequest {
+                    center: Some(target),
+                    ..req.clone()
+                },
+                None,
+                preview_only,
+            )
+            .unwrap();
+            loads += 1;
+            let far = w.far.as_ref().map_or(0, |f| f.column_count());
+            eprintln!(
+                "camera x {:.0}: re-centred on {target:?} in {:.2} s ({} quads, {far} far columns)",
+                camera.x,
+                t.elapsed().as_secs_f32(),
+                w.mesh.as_ref().map_or(0, |m| m.stats.quads)
+            );
+            assert_eq!((w.center.x, w.center.z), target);
+            assert!(recentre_target(camera, w.center, w.radius).is_none());
+        }
+        assert!(loads >= 2, "the flight should re-centre more than once");
     }
 }

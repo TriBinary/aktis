@@ -107,7 +107,8 @@ reopens the last world loaded from the panel.
 
 Loading progress shows in the viewport. When it finishes the world replaces the previous one
 (the old world's GPU data is freed first), the camera moves to an overview of the centre,
-and the "Loaded" box lists the detail radius actually loaded (hover: saved chunks and the estimated
+and the "Loaded" box lists the centre ("…, … (follows the camera)" when it re-centres, M8
+task 9), the detail radius actually loaded (hover: saved chunks and the estimated
 peak against the budget), quads ("—" until a mesh was built), Preview ("85 MiB · 4114
 draws" or "not loaded"; far terrain included), Far terrain when loaded ("radius 128 · 0.82 M
 columns · 0.84 M quads", the quads while the preview holds them), Path tracer (its GPU memory, "not loaded", or "unavailable" if its
@@ -559,6 +560,18 @@ scope): a preview that can't be uploaded is cleared with "Can't show this world:
 memory…", a path tracer is marked unavailable (the preview still works), and a shader-pack
 build fails with "the GPU can't hold this world's shader-pack geometry" instead of the app
 ending on wgpu's uncaptured-error panic.
+
+### Re-centring (M8 task 9)
+
+`maybe_recentre` runs each frame after `poll_load`: when the shown camera is more than half
+the detail radius (at least 2 chunks) from the loaded centre (`loader::recentre_target`),
+it starts a load of the same request centred on the camera, keeping the camera
+(`PendingLoad::recentre`); the old world stays until the new one is installed. It waits while
+a load runs, during playback, while the render queue or a job runs, and does nothing when
+the Project panel's Centre is custom (worlds loaded with Spawn, or already re-centred
+(`WorldInfo::auto_centre`), follow the camera). A failed re-centring load records its chunk
+(`recentre_failed`) and isn't retried there. Details and timings:
+[far-terrain.md → Re-centring](far-terrain.md#re-centring-task-9-working).
 
 ### GPU device
 
