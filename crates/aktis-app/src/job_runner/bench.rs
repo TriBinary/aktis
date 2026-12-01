@@ -160,6 +160,7 @@ fn m7_frame_times() {
         max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
         world: world.into(),
         radius,
+        far_radius: 0,
         center: None,
         min_y: -64,
         max_y: 319,
@@ -197,6 +198,7 @@ fn m7_frame_times() {
         assets: w.assets,
         celestial: w.celestial,
         render_distance: (radius as f32 + 0.5) * 16.0,
+        far: None,
     });
     let mut sp = ShaderPackEngine::default();
     let (scene, timeline) = flight(eye, frames);

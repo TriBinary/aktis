@@ -96,17 +96,45 @@ impl Budget {
         FIXED_BYTES + chunks * self.per_chunk
     }
 
-    /// The largest radius up to `requested` whose chunks fit, from `per_radius[r]` = saved
-    /// chunks within radius `r` ([`aktis_world::cumulative`]; radii past its end have its
-    /// last count). Never below 0: radius 0 is loaded even if it doesn't fit.
-    pub fn fit_radius(&self, per_radius: &[u64], requested: i32) -> i32 {
-        let last = per_radius.last().copied().unwrap_or(0);
-        let chunks = |r: i32| per_radius.get(r as usize).copied().unwrap_or(last);
+    /// Estimated peak bytes of detail radius `radius` plus far terrain out to `far_radius`,
+    /// from `rings[d]` = saved chunks `d` chunks from the centre
+    /// ([`aktis_world::World::chunk_rings`]; rings past its end have none).
+    pub fn total(&self, rings: &[u64], radius: i32, far_radius: i32) -> u64 {
+        self.estimate(detail_chunks(rings, radius)) + far_bytes(rings, radius, far_radius)
+    }
+
+    /// The largest detail radius up to `requested` whose [`Self::total`] fits, with far
+    /// terrain out to `far_radius` (kept whatever the detail radius). Never below 0: radius
+    /// 0 is loaded even if it doesn't fit.
+    pub fn fit(&self, rings: &[u64], requested: i32, far_radius: i32) -> i32 {
         (0..=requested.max(0))
             .rev()
-            .find(|&r| self.estimate(chunks(r)) <= self.bytes)
+            .find(|&r| self.total(rings, r, far_radius) <= self.bytes)
             .unwrap_or(0)
     }
+}
+
+/// Saved chunks within `radius` (the sum of `rings[0..=radius]`).
+pub fn detail_chunks(rings: &[u64], radius: i32) -> u64 {
+    rings.iter().take(radius.max(-1) as usize + 1).sum()
+}
+
+/// Peak bytes per far column (M8 task 6): the column (8 B), the preview's far mesh on the
+/// CPU before upload and on the GPU (about 1.1 quads of 48 B per column, measured on the
+/// test saves), rounded up.
+pub const FAR_COLUMN_BYTES: u64 = 160;
+
+/// Estimated peak bytes of the far terrain between `detail_radius` and `far_radius`: each
+/// saved chunk's columns at its ring's level × [`FAR_COLUMN_BYTES`].
+pub fn far_bytes(rings: &[u64], detail_radius: i32, far_radius: i32) -> u64 {
+    use aktis_world::lod::{level_for_offset, side};
+    (detail_radius.max(-1) + 1..=far_radius)
+        .map(|d| {
+            let chunks = rings.get(d as usize).copied().unwrap_or(0);
+            let n = side(level_for_offset(d - detail_radius.max(-1))) as u64;
+            chunks * n * n * FAR_COLUMN_BYTES
+        })
+        .sum()
 }
 
 /// "32 GB" for a byte count (decimal gigabytes, as the setting).
@@ -128,8 +156,10 @@ pub struct Fitted {
     pub radius: i32,
     /// Saved chunks within the loaded radius.
     pub chunks: u64,
-    /// Estimated peak bytes of the loaded radius.
+    /// Estimated peak bytes of the loaded radius and the far terrain.
     pub estimate: u64,
+    /// The far terrain's share of `estimate`.
+    pub far_estimate: u64,
     /// The budget.
     pub budget: u64,
 }
@@ -140,11 +170,12 @@ impl Fitted {
         self.radius < self.requested
     }
 
-    /// "Radius lowered to 40 to fit the 32 GB memory budget", or `None` if it wasn't.
+    /// "Detail radius lowered from 64 to 40 to fit the 32 GB memory budget", or `None` if it
+    /// wasn't.
     pub fn message(&self) -> Option<String> {
         self.lowered().then(|| {
             format!(
-                "Radius lowered from {} to {} to fit the {} memory budget.",
+                "Detail radius lowered from {} to {} to fit the {} memory budget.",
                 self.requested,
                 self.radius,
                 gb_label(self.budget)
@@ -185,29 +216,58 @@ mod tests {
     }
 
     #[test]
-    fn fit_radius_picks_the_largest_that_fits() {
+    fn fit_picks_the_largest_radius_that_fits() {
         let b = Budget {
             bytes: FIXED_BYTES + 100,
             per_chunk: 10,
         };
-        // Chunks within radius 0..=4: 1, 5, 9 (a sparse ring), 25, 49.
-        let per_radius = [1, 5, 9, 25, 49];
-        assert_eq!(b.fit_radius(&per_radius, 4), 2, "9 chunks fit, 25 don't");
-        assert_eq!(b.fit_radius(&per_radius, 1), 1, "never above the request");
+        // Saved chunks per ring 0..=4: 1, 4, 4 (a sparse ring), 16, 24 → within radius
+        // 0..=4: 1, 5, 9, 25, 49.
+        let rings = [1, 4, 4, 16, 24];
+        assert_eq!(detail_chunks(&rings, 2), 9);
         assert_eq!(
-            b.fit_radius(&per_radius, 9),
-            2,
-            "rings past the list are ignored"
+            detail_chunks(&rings, 9),
+            49,
+            "rings past the list are empty"
         );
+        assert_eq!(b.fit(&rings, 4, 0), 2, "9 chunks fit, 25 don't");
+        assert_eq!(b.fit(&rings, 1, 0), 1, "never above the request");
+        assert_eq!(b.fit(&rings, 9, 0), 2);
         let tiny = Budget { bytes: 0, ..b };
-        assert_eq!(tiny.fit_radius(&per_radius, 4), 0, "radius 0 at least");
+        assert_eq!(tiny.fit(&rings, 4, 0), 0, "radius 0 at least");
         let roomy = Budget {
             bytes: u64::MAX,
             ..b
         };
-        assert_eq!(roomy.fit_radius(&per_radius, 4), 4);
-        assert_eq!(roomy.fit_radius(&per_radius, 9), 9);
-        assert_eq!(roomy.fit_radius(&[], 3), 3, "no chunks at all fit");
+        assert_eq!(roomy.fit(&rings, 4, 0), 4);
+        assert_eq!(roomy.fit(&[], 3, 0), 3, "no chunks at all fit");
+    }
+
+    #[test]
+    fn far_terrain_counts_its_columns_by_level() {
+        // One saved chunk in every ring out to 300.
+        let rings = vec![1u64; 301];
+        let col = FAR_COLUMN_BYTES;
+        // Detail radius 8: rings 9..=24 are level 0 (256 columns), 25..=56 level 1 (64).
+        assert_eq!(far_bytes(&rings, 8, 24), 16 * 256 * col);
+        assert_eq!(far_bytes(&rings, 8, 56), (16 * 256 + 32 * 64) * col);
+        assert_eq!(far_bytes(&rings, 8, 8), 0, "no far area");
+        assert_eq!(far_bytes(&rings, 8, 4), 0);
+        // Beyond 240 chunks outside: one column per chunk.
+        assert_eq!(
+            far_bytes(&rings, 0, 300) - far_bytes(&rings, 0, 240),
+            60 * col
+        );
+        // A smaller detail radius moves the fine rings inwards: more far bytes.
+        assert!(far_bytes(&rings, 4, 56) > far_bytes(&rings, 8, 56));
+        // The far terrain stays; the detail radius shrinks until both fit (4 detail chunks
+        // within radius 3 at 100 kB each).
+        let b = Budget {
+            bytes: FIXED_BYTES + 4 * 100_000 + far_bytes(&rings, 3, 40),
+            per_chunk: 100_000,
+        };
+        assert_eq!(b.fit(&rings, 10, 40), 3);
+        assert_eq!(b.total(&rings, 3, 40), b.bytes);
     }
 
     #[test]
@@ -217,11 +277,12 @@ mod tests {
             radius: 40,
             chunks: 3000,
             estimate: 3 * GIB,
+            far_estimate: 0,
             budget: 4_000_000_000,
         };
         assert_eq!(
             f.message().unwrap(),
-            "Radius lowered from 64 to 40 to fit the 4.0 GB memory budget."
+            "Detail radius lowered from 64 to 40 to fit the 4.0 GB memory budget."
         );
         assert_eq!(
             Fitted {

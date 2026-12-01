@@ -1062,10 +1062,24 @@ optional project-file fields.
       hidden in game by a snow layer the heightmap skips), so `snowy=true` states use the
       snow colour. Real saves: grass `#526D30`, water `#29509F`, sand `#DBD0A4`, snow
       `#F9FEFE`; only chests stay grey. Tests: 2 unit, 1 opt-in real-save.
-- [ ] 6. **Far terrain in the preview** (render, app): LOD rings meshed as block columns
+- [x] 6. **Far terrain in the preview** (render, app): LOD rings meshed as block columns
       beyond the detail radius, no overlap or gap at the edge; Project panel Detail radius
       + Far radius, `--far-radius`. *Verify:* GPU test on a generated world (no gap at the
       edge); screenshot of `Test` at far radius 128.
+      *Done (2026-12-01):* `aktis_render::lod::mesh_far` (tops merged along rows, walls to
+      the lowest neighbour, non-far neighbours count as y −64, water floor + translucent
+      surface + sides, region tiles with a 12-byte vertex), `PreviewRenderer::upload_far`
+      with two pipelines; `FarTerrain::from_chunks`; the app loads far terrain beyond the
+      (possibly lowered) detail radius into the grid's states, meshes it with the preview
+      geometry, Project panel Detail radius + Far radius (64), `--far-radius`,
+      `far_radius` in project files (missing = 0), Loaded box row, far terrain in the
+      memory estimate (160 B per column). Found in the screenshots: a light seam at the
+      detail edge's water, from boundary water dipping (cells past the selection counted
+      as air; now ignored, for every engine) and far water sitting 1/9 block too high
+      (now at the detail mesh's 910/1024). `Test` D 8 / far 128: 823 k columns in 142 ms,
+      839 k quads in 218 ms, 43 MiB GPU, frame 2.7 → 3.0 ms; app peak 1.4 GB (estimate
+      2.1 GB). Not done: path tracer / shader packs (tasks 7, 8). Tests: 5 mesh, 1 GPU,
+      budget/CLI/project-file cases, `preview_real.rs` far options.
 - [ ] 7. **Far terrain in the path tracer** (pt): heightfield traced beyond the near grid
       (min/max mip walk), sun shadows. *Verify:* GPU test: albedo matches the preview;
       ms per pass.

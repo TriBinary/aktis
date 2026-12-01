@@ -46,7 +46,7 @@ a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget
 |---|---|
 | `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `cli.rs` | Hand-parsed command line (no extra dependency) |
-| `loader.rs` | `LoadTask`: opens the world, with a `Budget` lowers the radius to fit it (`fit`: saved chunks from region headers), reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and, only for the engines in use (`Residency`), meshes blocks and entities and builds the quad grid on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels. `MeshTask` builds an engine's geometry later from the kept world; `residency_plan` decides what to free and build (see "Engine geometry") |
+| `loader.rs` | `LoadTask`: opens the world, with a `Budget` lowers the radius to fit it (`fit`: saved chunks from region headers), reads the far terrain beyond the detail radius into the grid's block-state table and, for the preview, meshes it (`build_far_mesh`; M8 task 6), reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and, only for the engines in use (`Residency`), meshes blocks and entities and builds the quad grid on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels. `MeshTask` builds an engine's geometry later from the kept world; `residency_plan` decides what to free and build (see "Engine geometry") |
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, memory budget and estimate, Load/Cancel; `ProjectSettings` (saved) |
 | `budget.rs` | Memory budget (M8 task 3, ADR 0020): system RAM (`sysinfo`), budget bytes (Auto = 50 %), per-chunk peak costs per engine, the estimate and the largest radius that fits (`Budget::fit_radius`), `Fitted` (what a load did) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
@@ -70,7 +70,7 @@ a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget
 ### Command line
 
 ```sh
-aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chunks>] [--center <x>,<z>] [--memory-budget <GB>] [--shaderpack <path>]
+aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chunks>] [--center <x>,<z>] [--far-radius <chunks>] [--memory-budget <GB>] [--shaderpack <path>]
 ```
 
 | Flag | Default | Meaning |
@@ -78,7 +78,8 @@ aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chu
 | `--jar` | — | Client jar with the vanilla assets (Prism: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`) |
 | `--world` | — | Save folder (contains `level.dat`); must be given with `--jar` |
 | `--pack` | none | Resource pack (zip or folder) on top of the jar; repeatable, **later packs win**; needs `--jar`/`--world` |
-| `--radius` | 8 | Chunk radius around the centre; lowered to fit the memory budget |
+| `--radius` | 8 | Detail radius around the centre; lowered to fit the memory budget |
+| `--far-radius` | the panel's | Far-terrain radius in chunks (0–512, 0 = none) |
 | `--center` | world spawn | Block `x,z` to centre the selection on |
 | `--memory-budget` | the panel's | Memory budget in whole GB for this load (0 = Auto, half of the RAM; up to 4096) |
 | `--shaderpack` | none | Shader pack (zip or folder): selects the Shader Pack engine with this pack for the run; works without `--jar`/`--world`; neither is saved |
@@ -96,25 +97,27 @@ reopens the last world loaded from the panel.
 | Rescan | Re-reads install folders and saves |
 | World | Saves of the chosen instance; shows the in-game name and version from `level.dat` |
 | Centre | Spawn (default) or custom block X/Z; "Use camera position" copies the camera's column |
-| Radius | 0–128 chunks (default 8). M8 (planned, task 6): becomes Detail radius, joined by Far radius ([far-terrain.md](far-terrain.md#settings)) |
+| Detail radius | 0–128 chunks (default 8): every block is loaded within it (the former Radius) |
+| Far radius | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview so far. Saved with the app and in project files (`far_radius`) |
 | Memory budget | Auto (half of the RAM, shown in GB) or Custom whole GB (M8 task 3, ADR 0020); saved with the app and in project files (`memory_budget_gb`) |
-| Estimate | "16641 chunks, 6820 saved · peak ≈ 11.6 GB of 34 GB": chunks in the square, chunks the save has (region headers, cached per world and centre chunk), and the estimated peak for the engines in use. Over budget, a warning names the radius Load will use ("Over the memory budget: Load uses radius 21 (1849 saved chunks, ≈ 3.8 GB)") |
+| Estimate | "289 chunks, 289 saved · peak ≈ 2.1 GB (far terrain 0.2 GB) of 34 GB": chunks in the square, chunks the save has (region headers out to radius 512, cached per world and centre chunk), and the estimated peak for the engines in use, far terrain included. Over budget, a warning names the detail radius Load will use ("Over the memory budget: Load uses detail radius 21 (1849 saved chunks, ≈ 3.8 GB)") |
 | Y | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
 | Resource packs | See "Resource packs" below |
 | Load / Cancel | Starts a background load with the instance's enabled packs; Cancel stops it at the next stage (a chunk read finishes first) |
 
 Loading progress shows in the viewport. When it finishes the world replaces the previous one
 (the old world's GPU data is freed first), the camera moves to an overview of the centre,
-and the "Loaded" box lists the radius actually loaded (hover: saved chunks and the estimated
+and the "Loaded" box lists the detail radius actually loaded (hover: saved chunks and the estimated
 peak against the budget), quads ("—" until a mesh was built), Preview ("85 MiB · 4114
-draws" or "not loaded"), Path tracer (its GPU memory, "not loaded", or "unavailable" if its
+draws" or "not loaded"; far terrain included), Far terrain when loaded ("radius 128 · 0.82 M
+columns · 0.84 M quads", the quads while the preview holds them), Path tracer (its GPU memory, "not loaded", or "unavailable" if its
 upload failed; the preview still works and an error explains why), Shader pack (its
 geometry's GPU memory or "not loaded"), the number of resource packs ("vanilla" for none), the
 texture array ("1250 × 128 px · 104 MiB", plus ", LabPBR: 900 normal, 1100 specular maps"
 when a pack has maps and "(37 scaled down from up to 512 px)" when the cap applied; memory
 includes the maps) and load time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
-version) in the warning colour. When the memory budget lowered the radius, "Radius lowered
-from 64 to 21 to fit the 4.0 GB memory budget." comes first, in the warning colour (also
+version) in the warning colour. When the memory budget lowered the radius, "Detail radius
+lowered from 64 to 21 to fit the 4.0 GB memory budget." comes first, in the warning colour (also
 logged, which is what a queued job shows).
 
 ### Resource packs
@@ -501,8 +504,10 @@ circle; the path overlay shows it after Create.
 
 ### Engine geometry (M8 task 2a, ADR 0020)
 
-Only the engines in use keep world geometry on the GPU; the CPU keeps the blocks, entities
-and assets (`PackWorld`), not the mesh.
+Only the engines in use keep world geometry on the GPU; the CPU keeps the blocks, entities,
+far terrain and assets (`PackWorld`), not the mesh. The far terrain's preview mesh goes with
+the preview geometry (built by the load or a `MeshTask`, uploaded with `upload_far`; a GPU
+out-of-memory failure there drops only the far terrain, with a message).
 
 | Engine in use | Preview geometry | Path-tracer data | Shader-pack geometry |
 |---|---|---|---|
@@ -530,8 +535,9 @@ A load gets a `Budget` from the request's `memory_budget_gb` (Project panel, pro
 or `--memory-budget`) and the costliest engine in use (viewport plus the queue's job). Before
 reading chunks the loader counts the save's chunks per ring from region headers
 (`World::chunk_rings`, under 1 ms at radius 64) and loads the largest radius up to the
-request whose estimate `FIXED_BYTES + saved chunks × peak_per_chunk(engine)` fits; radius 0
-always loads. Reused blocks (Apply) keep their radius. The request keeps the radius asked
+request whose estimate `FIXED_BYTES + saved chunks × peak_per_chunk(engine)` plus the far
+terrain's (`far_bytes`: each far ring's saved chunks × its level's columns × 160 B, M8 task
+6) fits; radius 0 always loads, and the far terrain is kept. Reused blocks (Apply) keep their radius. The request keeps the radius asked
 for (so the panel and queue don't see a change and reload); `WorldInfo.radius` and the
 shader packs' render distance use the radius loaded.
 

@@ -25,6 +25,10 @@ pub const WORLD_MIN_Y: i32 = -64;
 pub const WORLD_MAX_Y: i32 = 319;
 /// Largest radius the panel offers.
 const MAX_RADIUS: i32 = 128;
+/// Largest far radius (chunks).
+pub const MAX_FAR_RADIUS: i32 = 512;
+/// Far radius of new projects and the panel's default (chunks).
+pub const DEFAULT_FAR_RADIUS: i32 = 64;
 
 /// Selection around a centre column.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,8 +36,10 @@ const MAX_RADIUS: i32 = 128;
 pub struct SelectionSettings {
     /// Block `(x, z)` centre; `None` = the world's spawn.
     pub center: Option<(i32, i32)>,
-    /// Chunk radius around the centre.
+    /// Chunk radius around the centre: the detail radius.
     pub radius: i32,
+    /// Far-terrain radius in chunks (0 = none; far terrain only beyond `radius`).
+    pub far_radius: i32,
     /// Lowest block row loaded.
     pub min_y: i32,
     /// Highest block row loaded.
@@ -47,6 +53,7 @@ impl Default for SelectionSettings {
         Self {
             center: None,
             radius: DEFAULT_RADIUS,
+            far_radius: DEFAULT_FAR_RADIUS,
             min_y: WORLD_MIN_Y,
             max_y: WORLD_MAX_Y,
             memory_budget_gb: 0,
@@ -64,6 +71,7 @@ impl SelectionSettings {
         Self {
             center: self.center,
             radius: self.radius.clamp(0, MAX_RADIUS),
+            far_radius: self.far_radius.clamp(0, MAX_FAR_RADIUS),
             min_y: a.min(b),
             max_y: a.max(b),
             memory_budget_gb: self.memory_budget_gb.min(MAX_BUDGET_GB),
@@ -145,6 +153,7 @@ impl ProjectSettings {
             max_texture_size: clamp_texture_size_cap(self.max_texture_size),
             world: world.clone(),
             radius: sel.radius,
+            far_radius: sel.far_radius,
             center: sel.center,
             min_y: sel.min_y,
             max_y: sel.max_y,
@@ -185,8 +194,8 @@ pub struct ProjectPanel {
     world_summary: Option<Result<WorldSummary, String>>,
     message: Option<String>,
     packs: PacksCache,
-    /// Saved chunks within each radius up to the largest offered, for the memory estimate,
-    /// keyed by save folder and centre chunk (region headers are read once per key).
+    /// Saved chunks per ring out to the largest far radius, for the memory estimate, keyed
+    /// by save folder and centre chunk (region headers are read once per key).
     saved_chunks: Option<(SavedChunksKey, Result<Vec<u64>, String>)>,
 }
 
@@ -249,16 +258,16 @@ impl ProjectPanel {
         });
     }
 
-    /// Saved chunks within each radius 0..=128 around the chunk holding `center` (block x,
-    /// z) of the chosen world, from region headers; cached until the world or centre chunk
-    /// changes.
+    /// Saved chunks per ring 0..=512 around the chunk holding `center` (block x, z) of the
+    /// chosen world, from region headers; cached until the world or centre chunk changes.
     fn saved_chunks(&mut self, center: (i32, i32)) -> Option<&Result<Vec<u64>, String>> {
         let path = self.settings.world.clone()?;
         let key = (path, (center.0.div_euclid(16), center.1.div_euclid(16)));
         if self.saved_chunks.as_ref().is_none_or(|(k, _)| *k != key) {
             let counted = World::open(&key.0)
-                .and_then(|w| w.chunk_rings(aktis_world::Dimension::Overworld, key.1, MAX_RADIUS))
-                .map(|rings| aktis_world::cumulative(&rings))
+                .and_then(|w| {
+                    w.chunk_rings(aktis_world::Dimension::Overworld, key.1, MAX_FAR_RADIUS)
+                })
                 .map_err(|e| e.to_string());
             self.saved_chunks = Some((key, counted));
         }
@@ -529,11 +538,25 @@ impl ProjectPanel {
             }
         }
         ui.horizontal(|ui| {
-            ui.label("Radius");
+            ui.label("Detail radius");
             ui.add(
                 egui::DragValue::new(&mut sel.radius)
                     .range(0..=MAX_RADIUS)
                     .suffix(" chunks"),
+            )
+            .on_hover_text("Every block is loaded within this radius");
+        });
+        ui.horizontal(|ui| {
+            ui.label("Far radius");
+            ui.add(
+                egui::DragValue::new(&mut sel.far_radius)
+                    .range(0..=MAX_FAR_RADIUS)
+                    .suffix(" chunks"),
+            )
+            .on_hover_text(
+                "Beyond the detail radius, out to this radius, the terrain is loaded as \
+                 coloured columns that get coarser with distance (0 = none). Drawn by the \
+                 preview so far.",
             );
         });
         ui.horizontal(|ui| {
@@ -549,7 +572,7 @@ impl ProjectPanel {
             .unwrap_or_else(|| spawn.map_or((0, 0), |s| (s.x, s.z)));
         let budget = Budget::new(sel.memory_budget_gb, engines.iter().copied());
         match self.saved_chunks(center) {
-            Some(Ok(per_radius)) => estimate_ui(ui, &sel, per_radius, budget),
+            Some(Ok(rings)) => estimate_ui(ui, &sel, rings, budget),
             Some(Err(e)) => {
                 ui.weak(format!("{} chunks", sel.chunk_count()));
                 ui.colored_label(
@@ -616,27 +639,32 @@ fn budget_ui(ui: &mut egui::Ui, gb: &mut u32) {
 }
 
 /// Chunk counts and the memory estimate for `sel`, and the radius a load would use.
-fn estimate_ui(ui: &mut egui::Ui, sel: &SelectionSettings, per_radius: &[u64], budget: Budget) {
-    let radius = sel.radius.max(0) as usize;
-    let saved = per_radius.get(radius).copied().unwrap_or(0);
+fn estimate_ui(ui: &mut egui::Ui, sel: &SelectionSettings, rings: &[u64], budget: Budget) {
+    let saved = budget::detail_chunks(rings, sel.radius);
+    let far = budget::far_bytes(rings, sel.radius, sel.far_radius);
+    let far_text = if far > 0 {
+        format!(" (far terrain {})", budget::gb_label(far))
+    } else {
+        String::new()
+    };
     ui.weak(format!(
-        "{} chunks, {saved} saved · peak ≈ {} of {}",
+        "{} chunks, {saved} saved · peak ≈ {}{far_text} of {}",
         sel.chunk_count(),
-        budget::gb_label(budget.estimate(saved)),
+        budget::gb_label(budget.total(rings, sel.radius, sel.far_radius)),
         budget::gb_label(budget.bytes)
     ))
     .on_hover_text(
         "Estimated memory at the peak of loading for the engine in use (CPU and GPU), \
          from the chunks the save has. Saved chunks include ones not fully generated.",
     );
-    let fits = budget.fit_radius(per_radius, sel.radius);
+    let fits = budget.fit(rings, sel.radius, sel.far_radius);
     if fits < sel.radius {
-        let chunks = per_radius.get(fits as usize).copied().unwrap_or(0);
+        let chunks = budget::detail_chunks(rings, fits);
         ui.colored_label(
             ui.visuals().warn_fg_color,
             format!(
-                "Over the memory budget: Load uses radius {fits} ({chunks} saved chunks, ≈ {}).",
-                budget::gb_label(budget.estimate(chunks))
+                "Over the memory budget: Load uses detail radius {fits} ({chunks} saved chunks, ≈ {}).",
+                budget::gb_label(budget.total(rings, fits, sel.far_radius))
             ),
         );
     }
@@ -721,6 +749,7 @@ mod tests {
             SelectionSettings {
                 center: Some((5, -7)),
                 radius: 500,
+                far_radius: 9999,
                 min_y: 100,
                 max_y: 0,
                 memory_budget_gb: 99_999,
@@ -736,6 +765,7 @@ mod tests {
             SelectionSettings {
                 center: Some((5, -7)),
                 radius: MAX_RADIUS,
+                far_radius: MAX_FAR_RADIUS,
                 min_y: 0,
                 max_y: 100,
                 memory_budget_gb: MAX_BUDGET_GB,
@@ -767,12 +797,14 @@ mod tests {
         let s = SelectionSettings {
             center: Some((1, 2)),
             radius: 1000,
+            far_radius: -3,
             min_y: 400,
             max_y: -100,
             memory_budget_gb: 16,
         }
         .normalized();
         assert_eq!(s.memory_budget_gb, 16);
+        assert_eq!(s.far_radius, 0);
         assert_eq!(s.radius, MAX_RADIUS);
         assert_eq!((s.min_y, s.max_y), (WORLD_MIN_Y, WORLD_MAX_Y));
         assert_eq!(SelectionSettings::default().chunk_count(), 17 * 17);

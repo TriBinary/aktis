@@ -16,7 +16,11 @@ the mesh's memory (M8 task 1); meshing trims each section's lists to their lengt
 (`shrink_to_fit`, M8 task 2a: 100 → 70 bytes per quad, no slack). Far-terrain colours: `lod::LodPalette` (M8 task 5), one linear colour per block
 state from the meshing assets, see
 [far-terrain.md → Far-terrain colours](far-terrain.md#far-terrain-colours-aktis_renderlod-task-5-working).
-M8 (planned): the preview's far-terrain meshes.
+Far terrain in the preview (M8 task 6): `lod::mesh_far` meshes the columns per region tile
+(12-byte `FarVertex`), `PreviewRenderer::upload_far` / `clear_far` and two more pipelines
+draw them; see [far-terrain.md → Preview far terrain](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working).
+Water corners ignore cells past the selection's sides (they counted as open air and made
+boundary water dip).
 
 ## Design
 

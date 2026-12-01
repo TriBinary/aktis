@@ -77,6 +77,8 @@ pub struct PackWorld {
     pub celestial: CelestialTextures,
     /// View distance in blocks (`far`): the selection's radius plus half a chunk.
     pub render_distance: f32,
+    /// Far terrain around the selection (M8 task 6; drawn by the preview so far).
+    pub far: Option<Arc<aktis_world::lod::FarTerrain>>,
 }
 
 /// What a build is for: the pack and the world version (`None` = no world yet).

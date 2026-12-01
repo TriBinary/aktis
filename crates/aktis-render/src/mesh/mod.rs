@@ -370,6 +370,7 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
 /// A face is skipped when the neighbour holds the same fluid or has a full opaque face
 /// towards it. The top corners are at heights from the fluid around them
 /// ([`fluid::corner_height`]); all 1 when the same fluid is above (then there's no top face).
+/// Cells past the selection's sides don't count (the world goes on there).
 /// Water goes to the translucent pass, lava to the opaque one.
 fn mesh_fluid(
     grid: &BlockGrid,
@@ -386,7 +387,14 @@ fn mesh_fluid(
             .fluid
             .is_some_and(|n| n.kind == f.kind)
     };
+    let sel = grid.selection();
     let cell = |p: IVec3| {
+        // Past the selection's sides the world goes on (far terrain may continue the water
+        // there, M8 task 6): ignore those cells rather than treating them as open air, which
+        // made boundary water dip.
+        if p.x < sel.min.x || p.x > sel.max.x || p.z < sel.min.z || p.z > sel.max.z {
+            return fluid::CornerCell::Solid;
+        }
         let entry = assets.entry(grid.get(p));
         match entry.fluid {
             Some(n) if n.kind == f.kind => fluid::CornerCell::Fluid {

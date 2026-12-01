@@ -81,7 +81,7 @@ jar = "/Users/me/Library/Application Support/PrismLauncher/libraries/com/mojang/
 save = "/Users/me/Library/Application Support/PrismLauncher/instances/26.3/minecraft/saves/Test"
 center = [0, 0]                  # block x, z; omitted = spawn
 radius = 8                       # chunks: the detail radius
-far_radius = 64                  # chunks of far terrain, 0 = off (planned, M8)
+far_radius = 64                  # chunks of far terrain beyond radius, 0 = off
 memory_budget_gb = 0             # GB; 0 = Auto, 50 % of RAM; lowers radius to fit
 y_range = [-64, 319]
 max_texture_size = 128
@@ -156,11 +156,11 @@ for each fix:
 when on.
 
 M8 ([far-terrain.md](far-terrain.md#settings), ADRs 0019 and 0020): `memory_budget_gb`
-(task 3: whole GB, missing or 0 = Auto, clamped to 4096; always written) is read and
-written; a load whose estimate is over it loads a smaller radius. Planned (task 6):
-`far_radius` (0–512 chunks, missing = 0 so files from before M8 render as they did; new
-projects write 64). `radius` keeps its meaning as the detail radius. The format number
-stays 1: both fields are optional.
+(task 3: whole GB, missing or 0 = Auto, clamped to 4096; always written): a load whose
+estimate is over it loads a smaller radius. `far_radius` (task 6: 0–512 chunks, clamped;
+missing = 0 so files from before M8 render as they did; always written, new projects take
+the Project panel's, 64 by default). `radius` keeps its meaning as the detail radius. The
+format number stays 1: both fields are optional.
 
 Reading the rest of a project file clamps hand-edited values: radius 0–128, `y_range`
 into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 048 576,

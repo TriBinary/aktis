@@ -63,6 +63,20 @@ fn far_colours_for_a_real_save() {
         assets.textures().layer_count()
     );
 
+    // The preview's far mesh: quads and bytes per column (the memory estimate's input).
+    let t = Instant::now();
+    let far_mesh = aktis_render::lod::mesh_far(&terrain, &palette);
+    let columns = terrain.column_count().max(1) as f64;
+    eprintln!(
+        "far mesh: {} quads ({:.2} per column), {:.1} MiB ({:.0} B per column), {} tiles, {:.0} ms",
+        far_mesh.quad_count(),
+        far_mesh.quad_count() as f64 / columns,
+        far_mesh.heap_bytes() as f64 / 1048576.0,
+        far_mesh.heap_bytes() as f64 / columns,
+        far_mesh.tiles.len(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+
     let mut counts: HashMap<u16, usize> = HashMap::new();
     for chunk in terrain.chunks() {
         for c in terrain.columns(chunk) {

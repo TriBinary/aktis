@@ -86,6 +86,8 @@ points at; chunks without heightmaps are scanned. States are interned into the t
 in (the detail grid's), in region order. Regions run in parallel; the whole `Test` save
 takes 0.13 s for 4.8 MiB. Format, levels, measurements and the check against the block
 grid: [far-terrain.md → Far-terrain data](far-terrain.md#far-terrain-data-aktis_worldlod-task-4-working).
+`FarTerrain::from_chunks(area, chunks)` builds far terrain from columns in hand (generated
+worlds in tests, M8 task 6).
 
 ### File format (26.3, data version 5023)
 

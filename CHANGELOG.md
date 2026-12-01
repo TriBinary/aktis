@@ -7,6 +7,12 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Far terrain in the preview: beyond the detail radius, out to the new **Far radius**
+  (Project panel, default 64 chunks, up to 512; `--far-radius`; `far_radius` in project
+  files, missing = none), the terrain is drawn as coloured block columns that get coarser
+  with distance, with water over the sea floor. It meets the detail area without a gap and
+  counts towards the memory estimate (radius 128 on the test save: 0.15 s to read, 43 MiB
+  on the GPU). The path tracer and shader packs don't draw it yet.
 - Far-terrain colours (not drawn yet): `aktis_render::lod::LodPalette` gives every block
   state one colour, the mean of its top texture (tinted), with water, waterlogged plants
   and snowy blocks handled.
@@ -328,6 +334,10 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- The Project panel's Radius is now **Detail radius**; the budget message says "Detail
+  radius lowered…".
+- Water at the edge of the selection no longer dips: blocks past the edge count as
+  unknown rather than air when shaping the water surface.
 - The Project panel's warning above radius 32 is replaced by the memory estimate.
 - Shader packs need much less memory on big worlds: pack vertices are 44 bytes instead of
   52 (`mc_Entity` and `at_midBlock` are stored as integers; packs still read the exact

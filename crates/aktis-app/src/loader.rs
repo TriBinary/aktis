@@ -12,6 +12,8 @@
 //!
 //! With a [`Budget`] (M8 task 3, ADR 0020) the load first counts the save's chunks from region
 //! headers and lowers the radius to the largest whose estimated peak fits ([`fit`]).
+//! With a far radius (M8 task 6) it then reads the far terrain beyond the detail radius
+//! into the grid's block-state table and, for the preview, meshes it ([`build_far_mesh`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,8 +23,10 @@ use std::time::Instant;
 
 use aktis_assets::AssetStack;
 use aktis_pt::accel::QuadGrid;
+use aktis_render::lod::{FarMesh, LodPalette, mesh_far};
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
 use aktis_sp::sky::CelestialTextures;
+use aktis_world::lod::{FarArea, FarTerrain};
 use aktis_world::{BlockGrid, Dimension, Entity, Selection, World};
 use anyhow::Context;
 use glam::IVec3;
@@ -40,8 +44,10 @@ pub struct LoadRequest {
     pub max_texture_size: u32,
     /// Save folder.
     pub world: PathBuf,
-    /// Chunk radius around the centre.
+    /// Chunk radius around the centre (the detail radius).
     pub radius: i32,
+    /// Far-terrain radius in chunks (0 = none), beyond the detail radius (M8 task 6).
+    pub far_radius: i32,
     /// Selection centre (block x, z); `None` = world spawn.
     pub center: Option<(i32, i32)>,
     /// Lowest block row to load.
@@ -59,6 +65,7 @@ impl LoadRequest {
         (
             &self.world,
             self.radius,
+            self.far_radius,
             self.center,
             self.min_y,
             self.max_y,
@@ -66,6 +73,7 @@ impl LoadRequest {
         ) == (
             &other.world,
             other.radius,
+            other.far_radius,
             other.center,
             other.min_y,
             other.max_y,
@@ -154,6 +162,8 @@ pub struct Reuse {
     pub radius: i32,
     /// What the memory budget did, if the load checked it.
     pub fitted: Option<Fitted>,
+    /// Far terrain around the selection, if the request had a far radius (M8 task 6).
+    pub far: Option<Arc<FarTerrain>>,
 }
 
 /// A loaded, meshed world ready for upload.
@@ -170,6 +180,10 @@ pub struct LoadedWorld {
     pub radius: i32,
     /// What the memory budget did, if the load checked it.
     pub fitted: Option<Fitted>,
+    /// Far terrain (kept with the blocks).
+    pub far: Option<Arc<FarTerrain>>,
+    /// The far terrain meshed for the preview, if the preview was asked for.
+    pub far_mesh: Option<FarMesh>,
     /// The blocks came from a [`Reuse`] instead of the save.
     pub reused: bool,
     /// The meshed selection, if the [`Residency`] asked for any (dropped after the uploads).
@@ -193,6 +207,8 @@ pub struct LoadedWorld {
 pub enum LoadStage {
     /// Reading chunks: done / total.
     Chunks(usize, usize),
+    /// Reading far terrain: done / total far chunks.
+    FarTerrain(usize, usize),
     /// Loading models and textures.
     Assets,
     /// Building meshes.
@@ -322,7 +338,7 @@ fn load(
     let chunks_ms = start.elapsed().as_secs_f64() * 1e3;
     let grid = blocks.grid;
     let entities = blocks.entities;
-    let (radius, fitted) = (blocks.radius, blocks.fitted);
+    let (radius, fitted, far) = (blocks.radius, blocks.fitted, blocks.far);
 
     check()?;
     stage(LoadStage::Assets);
@@ -363,6 +379,11 @@ fn load(
     } else {
         (None, None)
     };
+    let far_mesh = if wanted.preview {
+        build_far_mesh(far.as_deref(), &grid, &assets)
+    } else {
+        None
+    };
     log::info!(
         "load stages: {} {chunks_ms:.0} ms, assets {assets_ms:.0} ms, meshing {mesh_ms:.0} ms, \
          quad grid {grid_ms:.0} ms",
@@ -375,6 +396,8 @@ fn load(
         entities,
         radius,
         fitted,
+        far,
+        far_mesh,
         reused,
         mesh,
         quad_grid,
@@ -384,6 +407,26 @@ fn load(
         pack_warnings: warnings.iter().map(ToString::to_string).collect(),
         seconds: start.elapsed().as_secs_f32(),
     })
+}
+
+/// Meshes far terrain for the preview with colours from `assets` (`None` without far
+/// terrain).
+pub fn build_far_mesh(
+    far: Option<&FarTerrain>,
+    grid: &BlockGrid,
+    assets: &MeshAssets,
+) -> Option<FarMesh> {
+    let far = far?;
+    let t = Instant::now();
+    let palette = LodPalette::build_for(assets, grid.states());
+    let mesh = mesh_far(far, &palette);
+    log::info!(
+        "far mesh: {} quads, {:.1} MiB in {:.0} ms",
+        mesh.quad_count(),
+        mesh.heap_bytes() as f64 / 1048576.0,
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    Some(mesh)
 }
 
 /// Meshes blocks and entities (the same for every engine).
@@ -401,6 +444,8 @@ pub struct EngineGeometry {
     pub mesh: WorldMesh,
     /// The quad grid, if the path tracer is wanted.
     pub quad_grid: Option<QuadGrid>,
+    /// The far terrain's preview mesh, if the world has far terrain.
+    pub far_mesh: Option<FarMesh>,
 }
 
 /// Builds engine geometry from a kept world on a worker thread (ADR 0020), e.g. when the
@@ -437,6 +482,7 @@ impl MeshTask {
             .spawn(move || {
                 let t = Instant::now();
                 let mesh = build_mesh(&world.grid, &world.entities, &world.assets);
+                let far_mesh = build_far_mesh(world.far.as_deref(), &world.grid, &world.assets);
                 drop(world);
                 if cancelled.load(Ordering::Relaxed) {
                     return;
@@ -453,6 +499,7 @@ impl MeshTask {
                     wanted,
                     mesh,
                     quad_grid,
+                    far_mesh,
                 });
                 wake();
             })
@@ -486,13 +533,14 @@ fn read_blocks(
         None => spawn,
     };
     let fitted = budget
-        .map(|b| fit(&world, center, req.radius, b))
+        .map(|b| fit(&world, center, req.radius, req.far_radius, b))
         .transpose()?;
     if let Some(f) = &fitted {
         log::info!(
-            "memory estimate: {} saved chunks within radius {} need ~{} of the {} budget",
+            "memory estimate: {} saved chunks within radius {} and far terrain (~{}) need ~{} of the {} budget",
             f.chunks,
             f.radius,
+            budget::gb_label(f.far_estimate),
             budget::gb_label(f.estimate),
             budget::gb_label(f.budget)
         );
@@ -518,6 +566,40 @@ fn read_blocks(
         stats.not_full,
         stats.failed
     );
+    let mut grid = grid;
+    let far = if req.far_radius > radius {
+        let area = FarArea {
+            center: (center.x.div_euclid(16), center.z.div_euclid(16)),
+            detail_radius: radius,
+            far_radius: req.far_radius,
+        };
+        let t = Instant::now();
+        let mut last = Instant::now();
+        // Far blocks join the detail grid's state table, so one palette covers both.
+        let (far, _) = world
+            .load_far(
+                Dimension::Overworld,
+                &area,
+                grid.states_mut(),
+                |done, total| {
+                    if done == total || last.elapsed().as_millis() > 50 {
+                        last = Instant::now();
+                        stage(LoadStage::FarTerrain(done, total));
+                    }
+                },
+            )
+            .context("reading far terrain")?;
+        log::info!(
+            "far terrain to radius {}: {} columns, {:.1} MiB in {:.0} ms",
+            req.far_radius,
+            far.column_count(),
+            far.heap_bytes() as f64 / 1048576.0,
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        Some(Arc::new(far))
+    } else {
+        None
+    };
     // Entities are optional: a broken entity folder only loses entities.
     let entities = match world.load_entities(Dimension::Overworld, &selection) {
         Ok((entities, stats)) => {
@@ -542,24 +624,35 @@ fn read_blocks(
         entities: Arc::new(entities),
         radius,
         fitted,
+        far,
     })
 }
 
-/// The radius to load for `budget`: the largest up to `requested` whose saved chunks (from
-/// region headers) fit.
-pub fn fit(world: &World, center: IVec3, requested: i32, budget: Budget) -> anyhow::Result<Fitted> {
+/// The detail radius to load for `budget`: the largest up to `requested` whose saved
+/// chunks (from region headers), plus the far terrain out to `far_radius`, fit.
+pub fn fit(
+    world: &World,
+    center: IVec3,
+    requested: i32,
+    far_radius: i32,
+    budget: Budget,
+) -> anyhow::Result<Fitted> {
     let chunk = (center.x.div_euclid(16), center.z.div_euclid(16));
     let rings = world
-        .chunk_rings(Dimension::Overworld, chunk, requested.max(0))
+        .chunk_rings(
+            Dimension::Overworld,
+            chunk,
+            requested.max(far_radius).max(0),
+        )
         .context("counting the save's chunks")?;
-    let per_radius = aktis_world::cumulative(&rings);
-    let radius = budget.fit_radius(&per_radius, requested);
-    let chunks = per_radius.get(radius as usize).copied().unwrap_or(0);
+    let radius = budget.fit(&rings, requested, far_radius);
+    let chunks = budget::detail_chunks(&rings, radius);
     Ok(Fitted {
         requested,
         radius,
         chunks,
-        estimate: budget.estimate(chunks),
+        estimate: budget.total(&rings, radius, far_radius),
+        far_estimate: budget::far_bytes(&rings, radius, far_radius),
         budget: budget.bytes,
     })
 }
@@ -649,6 +742,7 @@ pub(crate) mod tests {
             entities: Arc::default(),
             radius: 0,
             fitted: None,
+            far: None,
         }
     }
 
@@ -660,6 +754,7 @@ pub(crate) mod tests {
             // Never opened when blocks are reused: loading it would fail.
             world: PathBuf::from("/no/such/save"),
             radius: 0,
+            far_radius: 0,
             center: Some((0, 0)),
             min_y: -8,
             max_y: 23,
@@ -702,6 +797,7 @@ pub(crate) mod tests {
             assets,
             celestial: CelestialTextures::load(&stack),
             render_distance: 24.0,
+            far: None,
         })
     }
 
@@ -896,6 +992,7 @@ pub(crate) mod tests {
             max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
             world: world.into(),
             radius,
+            far_radius: 0,
             center: None,
             min_y: -64,
             max_y: 319,
@@ -909,6 +1006,7 @@ pub(crate) mod tests {
             entities: Arc::clone(&full.entities),
             radius: full.radius,
             fitted: None,
+            far: None,
         };
         let rebuilt = run(
             LoadRequest {
@@ -956,7 +1054,7 @@ pub(crate) mod tests {
             per_chunk: crate::budget::peak_per_chunk(crate::project_file::EngineChoice::PathTracer),
         };
         let t = Instant::now();
-        let f = fit(&world, center, requested, budget).unwrap();
+        let f = fit(&world, center, requested, 0, budget).unwrap();
         eprintln!("{f:?} in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
         assert!(f.radius <= requested && f.estimate <= f.budget);
         if f.lowered() {
@@ -964,6 +1062,7 @@ pub(crate) mod tests {
                 &world,
                 center,
                 f.radius + 1,
+                0,
                 Budget {
                     bytes: u64::MAX,
                     ..budget
@@ -979,6 +1078,7 @@ pub(crate) mod tests {
             &world,
             center,
             f.radius,
+            0,
             Budget {
                 bytes: u64::MAX,
                 ..budget

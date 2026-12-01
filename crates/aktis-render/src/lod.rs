@@ -1,11 +1,18 @@
-//! Far terrain for the renderers (M8, ADR 0019). Task 5: [`LodPalette`], one colour per block
-//! state for far columns, which have no texture.
+//! Far terrain for the renderers (M8, ADR 0019): [`LodPalette`] (task 5), one colour per
+//! block state for far columns, which have no texture; [`mesh_far`] (task 6), the columns as
+//! boxes for the preview.
 
 use aktis_assets::{BakedQuad, MISSING_LAYER, ResourceLocation, TextureArray};
 use aktis_world::{AIR, BlockId, BlockStates};
 
 use crate::mesh::MeshAssets;
 use crate::mesh::assets::Entry;
+
+mod mesh;
+pub use mesh::{
+    FarMesh, FarTile, FarVertex, SURFACE_FLAG, TILE_BLOCKS, TILE_CHUNKS, WALL_BOTTOM, WATER_ALPHA,
+    Y_BIAS, mesh_far,
+};
 
 /// Linear RGB colour of a far column's block.
 pub type LinearRgb = [f32; 3];
@@ -26,6 +33,8 @@ pub type LinearRgb = [f32; 3];
 #[derive(Debug, Clone, PartialEq)]
 pub struct LodPalette {
     colors: Vec<LinearRgb>,
+    /// States holding water (water, waterlogged blocks): drawn as a translucent surface.
+    water: Vec<bool>,
 }
 
 impl LodPalette {
@@ -69,7 +78,20 @@ impl LodPalette {
                 color_of(assets, assets.entry(id), &mut means).unwrap_or(Self::GREY)
             })
             .collect();
-        Self { colors }
+        let water = (0..assets.state_count())
+            .map(|id| {
+                assets
+                    .entry(id as BlockId)
+                    .fluid
+                    .is_some_and(|f| f.kind == crate::mesh::fluid::FluidKind::Water)
+            })
+            .collect();
+        Self { colors, water }
+    }
+
+    /// A palette from colours and water flags per state id (generated worlds, tests).
+    pub fn from_colors(colors: Vec<LinearRgb>, water: Vec<bool>) -> Self {
+        Self { colors, water }
     }
 
     /// The colour of block state `id` ([`Self::GREY`] for ids it doesn't know).
@@ -78,6 +100,11 @@ impl LodPalette {
             .get(usize::from(id))
             .copied()
             .unwrap_or(Self::GREY)
+    }
+
+    /// Whether state `id` holds water (water and waterlogged blocks).
+    pub fn is_water(&self, id: BlockId) -> bool {
+        self.water.get(usize::from(id)).copied().unwrap_or(false)
     }
 
     /// Number of states.
@@ -370,6 +397,9 @@ mod tests {
         let assets = MeshAssets::build(&stack, &states);
         let palette = LodPalette::build_for(&assets, &states);
         assert_eq!(palette.len(), states.len());
+        let id_of = |n: &str| ids[names.iter().position(|x| *x == n).unwrap()];
+        assert!(palette.is_water(id_of("water")) && palette.is_water(id_of("seagrass")));
+        assert!(!palette.is_water(id_of("red_top")) && !palette.is_water(AIR));
         let c = |n: &str| palette.color(ids[names.iter().position(|x| *x == n).unwrap()]);
         let grey = srgb_to_linear(128);
         let water: LinearRgb = crate::mesh::WATER.map(srgb_to_linear);

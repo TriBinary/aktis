@@ -340,3 +340,133 @@ fn out_of_memory_scope_passes_successful_uploads_through() {
     .expect("1 MiB fits");
     assert_eq!(buffer.size(), 1 << 20);
 }
+
+/// M8 task 6: far terrain starts exactly where the detail area ends. A flat detail area
+/// (stone up to y 63, chunks −1..=1) inside a far ring whose columns rise to y 80: seen from
+/// inside, looking south, the ground runs into the far terrain's wall with no sky between,
+/// and the sky starts at the far top's edge (y 81 at the ring's first block, z 32).
+#[test]
+fn far_terrain_meets_the_detail_area_without_a_gap() {
+    use aktis_render::camera::CameraRig;
+    use aktis_render::lod::{LodPalette, mesh_far};
+    use aktis_world::lod::{Column, FarArea, FarTerrain, side};
+
+    let Some(gpu) = gpu() else { return };
+    let pack = Pack::new();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+    let center = IVec3::new(8, 64, 8);
+    let mut grid = BlockGrid::new(Selection::around(center, 1, -64, 319));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    for x in -16..32 {
+        for z in -16..32 {
+            for y in 56..64 {
+                grid.set(IVec3::new(x, y, z), stone);
+            }
+        }
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let area = FarArea {
+        center: (0, 0),
+        detail_radius: 1,
+        far_radius: 6,
+    };
+    let high = Column {
+        top: 80,
+        state: stone,
+        floor: 80,
+        floor_state: aktis_world::AIR,
+    };
+    let mut chunks = Vec::new();
+    for cz in -6..=6 {
+        for cx in -6..=6 {
+            if let Some(level) = area.level(cx, cz) {
+                chunks.push((cx, cz, level, vec![high; side(level) * side(level)]));
+            }
+        }
+    }
+    let far = FarTerrain::from_chunks(area, chunks);
+    // Far stone in green, so it tells apart from the red detail stone.
+    let mut colors = vec![LodPalette::GREY; grid.states().len()];
+    colors[usize::from(stone)] = [0.0, 1.0, 0.0];
+    let palette = LodPalette::from_colors(colors, vec![false; grid.states().len()]);
+    let far_mesh = mesh_far(&far, &palette);
+
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    let mut scene = Scene::default();
+    scene.camera.position = Vec3::new(8.5, 70.0, 8.5);
+    scene.camera.yaw = 0.0; // looking +z (south)
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    let (w, h) = (96u32, 96u32);
+    let render = |preview: &mut PreviewRenderer| {
+        preview
+            .render(
+                &gpu,
+                &FrameInput {
+                    scene: &scene,
+                    resolution: (w, h),
+                    clock: aktis_render::FrameClock::STILL,
+                },
+            )
+            .unwrap();
+        readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap()
+    };
+    let sky = |p: [u8; 4]| near(p, [135, 184, 255], 6);
+    let column = |rgba: &[u8]| (0..h).map(|y| pixel(rgba, w, w / 2, y)).collect::<Vec<_>>();
+
+    // Without far terrain the sky shows down to the detail area's edge.
+    let before = column(&render(&mut preview));
+    let row_of = |p: Vec3| {
+        let rig = CameraRig::new(&scene.camera, mesh.origin, (w, h));
+        let c = rig.view_proj() * (p - mesh.origin.as_vec3()).extend(1.0);
+        ((0.5 - 0.5 * c.y / c.w) * h as f32) as u32
+    };
+    let horizon = h / 2;
+    assert!(
+        sky(before[horizon as usize + 1]),
+        "no far terrain yet: sky below the horizon"
+    );
+
+    preview.upload_far(&gpu, &far_mesh, mesh.origin);
+    let stats = preview.stats();
+    assert!(stats.far_quads > 0 && stats.far_bytes > 0);
+    let rgba = render(&mut preview);
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let path = std::path::Path::new(&dir).join("preview_far_edge.png");
+        aktis_render::export::write_png(&path, w, h, &rgba).unwrap();
+        eprintln!("saved {}", path.display());
+    }
+    let after = column(&rgba);
+    let top_edge = row_of(Vec3::new(8.5, 81.0, 32.0));
+    eprintln!("far top edge at row {top_edge}");
+    assert!(top_edge + 2 < horizon, "the far wall rises above the eye");
+    for (y, p) in after.iter().enumerate() {
+        let y = y as u32;
+        if y + 1 < top_edge {
+            assert!(sky(*p), "row {y} above the far top should be sky: {p:?}");
+        } else if y > top_edge + 1 {
+            assert!(
+                !sky(*p),
+                "row {y} below the far top shows sky (a gap): {p:?}"
+            );
+        }
+    }
+    // The wall right above the horizon is far terrain (green), the ground below detail (red).
+    let wall = after[horizon as usize - 2];
+    assert!(wall[1] > wall[0], "far wall {wall:?}");
+    let ground = after[h as usize - 2];
+    assert!(ground[0] > ground[1], "detail ground {ground:?}");
+
+    preview.clear_far();
+    assert_eq!(preview.stats().far_quads, 0);
+}

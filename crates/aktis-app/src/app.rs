@@ -122,6 +122,8 @@ struct WorldInfo {
     radius: i32,
     /// What the memory budget did on this load.
     fitted: Option<Fitted>,
+    /// Far-terrain quads in the preview, while they're on the GPU.
+    far_quads: Option<u64>,
     /// Quads of the meshed world (`None` until a mesh was built for an engine).
     quads: Option<u64>,
     /// Preview draws per frame and GPU memory, while its geometry is on the GPU.
@@ -468,6 +470,7 @@ impl AktisApp {
                 ),
                 world,
                 radius: args.radius,
+                far_radius: args.far_radius.unwrap_or(sel.far_radius),
                 center: args.center,
                 min_y: sel.min_y,
                 max_y: sel.max_y,
@@ -550,6 +553,7 @@ impl AktisApp {
             assets: w.assets,
             celestial: w.celestial,
             render_distance: (w.radius as f32 + 0.5) * 16.0,
+            far: w.far.clone(),
         });
         if let Some(camera) = &pending.camera {
             self.scene.camera = camera.clone();
@@ -565,6 +569,7 @@ impl AktisApp {
                 entities: w.entities,
                 radius: w.radius,
                 fitted: w.fitted.clone(),
+                far: w.far.clone(),
             },
             reused: w.reused,
             fitted: w.fitted,
@@ -572,6 +577,7 @@ impl AktisApp {
             pack_world,
             name: w.name,
             radius: w.radius,
+            far_quads: None,
             quads: None,
             preview: None,
             pt_mib: None,
@@ -590,7 +596,7 @@ impl AktisApp {
                 preview: true,
                 path_tracer: w.quad_grid.is_some(),
             };
-            self.upload_geometry(wanted, &mesh, w.quad_grid.as_ref());
+            self.upload_geometry(wanted, &mesh, w.quad_grid.as_ref(), w.far_mesh.as_ref());
         }
     }
 
@@ -629,6 +635,7 @@ impl AktisApp {
         wanted: Residency,
         mesh: &aktis_render::mesh::WorldMesh,
         quad_grid: Option<&aktis_pt::accel::QuadGrid>,
+        far_mesh: Option<&aktis_render::lod::FarMesh>,
     ) {
         let Some(w) = &mut self.world else {
             return;
@@ -645,8 +652,20 @@ impl AktisApp {
             .and_then(|r| r)
             {
                 Ok(()) => {
+                    // Far terrain is drawn by the preview (M8 task 6); without GPU memory
+                    // for it the detail area still shows.
+                    if let Some(far) = far_mesh
+                        && let Err(e) = catch_out_of_memory(device, || {
+                            self.preview.upload_far(&self.gpu, far, mesh.origin)
+                        })
+                    {
+                        log::error!("far terrain upload failed: {e}");
+                        self.preview.clear_far();
+                        self.error = Some(format!("Can't show the far terrain: {e}"));
+                    }
                     let stats = self.preview.stats();
                     w.preview = Some((stats.draws, stats.gpu_bytes as f64 / 1048576.0));
+                    w.far_quads = (stats.far_quads > 0).then_some(stats.far_quads);
                     w.resident.preview = true;
                 }
                 Err(e) => {
@@ -702,7 +721,12 @@ impl AktisApp {
                 let wanted = geometry
                     .wanted
                     .missing_from(self.world.as_ref().map(|w| w.resident).unwrap_or_default());
-                self.upload_geometry(wanted, &geometry.mesh, geometry.quad_grid.as_ref());
+                self.upload_geometry(
+                    wanted,
+                    &geometry.mesh,
+                    geometry.quad_grid.as_ref(),
+                    geometry.far_mesh.as_ref(),
+                );
             }
         }
         let job_engine = self
@@ -731,6 +755,7 @@ impl AktisApp {
             self.preview.clear_world();
             w.resident.preview = false;
             w.preview = None;
+            w.far_quads = None;
             freed = true;
         }
         if free.path_tracer {
@@ -1972,6 +1997,7 @@ impl AktisApp {
             world.set_selection(&SelectionSettings {
                 center: r.center,
                 radius: r.radius,
+                far_radius: r.far_radius,
                 min_y: r.min_y,
                 max_y: r.max_y,
                 memory_budget_gb: r.memory_budget_gb,
@@ -2461,7 +2487,7 @@ impl AktisApp {
                 ui.label("Name");
                 ui.label(&w.name);
                 ui.end_row();
-                ui.label("Radius");
+                ui.label("Detail radius");
                 let radius = ui.label(format!("{} chunks", w.radius));
                 if let Some(f) = &w.fitted {
                     radius.on_hover_text(format!(
@@ -2483,8 +2509,26 @@ impl AktisApp {
                     Some((draws, mib)) => format!("{mib:.0} MiB · {draws} draws"),
                     None => "not loaded".to_owned(),
                 })
-                .on_hover_text("GPU memory of the preview's geometry; only kept for the Preview and Path Tracer engines");
+                .on_hover_text("GPU memory of the preview's geometry (far terrain included); only kept for the Preview and Path Tracer engines");
                 ui.end_row();
+                if let Some(far) = &w.pack_world.far {
+                    ui.label("Far terrain");
+                    ui.label(match w.far_quads {
+                        Some(q) => format!(
+                            "radius {} · {:.2} M columns · {:.2} M quads",
+                            far.area().far_radius,
+                            far.column_count() as f64 / 1e6,
+                            q as f64 / 1e6
+                        ),
+                        None => format!(
+                            "radius {} · {:.2} M columns",
+                            far.area().far_radius,
+                            far.column_count() as f64 / 1e6
+                        ),
+                    })
+                    .on_hover_text("Drawn by the preview (and the path tracer while moving); the path tracer and shader packs don't draw it yet");
+                    ui.end_row();
+                }
                 ui.label("Path tracer");
                 ui.label(match (w.pt_mib, w.pt_failed) {
                     (Some(mib), _) => format!("{mib:.0} MiB"),
@@ -3051,6 +3095,9 @@ impl AktisApp {
         } else if let Some(pending) = &self.load {
             let text = match pending.task.stage() {
                 LoadStage::Chunks(done, total) => format!("Loading chunks {done} / {total}…"),
+                LoadStage::FarTerrain(done, total) => {
+                    format!("Loading far terrain {done} / {total}…")
+                }
                 LoadStage::Assets => "Loading block models and textures…".to_owned(),
                 LoadStage::Meshing => "Building meshes…".to_owned(),
                 LoadStage::Grid => "Preparing the path tracer…".to_owned(),

@@ -65,6 +65,10 @@ pub struct WorldSection {
     pub center: Option<[i32; 2]>,
     /// Chunk radius (the detail radius).
     pub radius: i32,
+    /// Far-terrain radius in chunks; missing = 0 (files from before M8 render as they did),
+    /// new projects write the panel's (64 by default).
+    #[serde(default)]
+    pub far_radius: i32,
     /// Memory budget in GB, 0 = Auto (50 % of RAM); lowers the radius when a load wouldn't
     /// fit (ADR 0020).
     pub memory_budget_gb: u32,
@@ -83,6 +87,7 @@ impl Default for WorldSection {
             save: None,
             center: None,
             radius: sel.radius,
+            far_radius: sel.far_radius,
             memory_budget_gb: sel.memory_budget_gb,
             y_range: [sel.min_y, sel.max_y],
             max_texture_size: DEFAULT_MAX_TEXTURE_SIZE,
@@ -96,6 +101,7 @@ impl WorldSection {
         SelectionSettings {
             center: self.center.map(|[x, z]| (x, z)),
             radius: self.radius,
+            far_radius: self.far_radius,
             min_y: self.y_range[0],
             max_y: self.y_range[1],
             memory_budget_gb: self.memory_budget_gb,
@@ -108,6 +114,7 @@ impl WorldSection {
         let sel = sel.normalized();
         self.center = sel.center.map(|(x, z)| [x, z]);
         self.radius = sel.radius;
+        self.far_radius = sel.far_radius;
         self.memory_budget_gb = sel.memory_budget_gb;
         self.y_range = [sel.min_y, sel.max_y];
     }
@@ -310,6 +317,7 @@ impl ProjectFile {
             max_texture_size: clamp_texture_size_cap(self.world.max_texture_size),
             world: self.world.save.clone().expect("checked"),
             radius: sel.radius,
+            far_radius: sel.far_radius,
             center: sel.center,
             min_y: sel.min_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
             max_y: sel.max_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),

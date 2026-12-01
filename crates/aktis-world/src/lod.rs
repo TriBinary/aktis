@@ -150,6 +150,39 @@ pub struct FarTerrain {
 }
 
 impl FarTerrain {
+    /// Far terrain from columns already in hand (`(cx, cz, level, columns)` per chunk, with
+    /// `side(level)²` columns row by row), e.g. generated worlds in tests. Chunks outside
+    /// `area` or with the wrong column count are skipped (logged); the rest are sorted.
+    pub fn from_chunks(
+        area: FarArea,
+        chunks: impl IntoIterator<Item = (i32, i32, u8, Vec<Column>)>,
+    ) -> Self {
+        let mut out = Self {
+            area,
+            chunks: Vec::new(),
+            columns: Vec::new(),
+        };
+        for (cx, cz, level, cols) in chunks {
+            let n = side(level.min(MAX_LEVEL)) * side(level.min(MAX_LEVEL));
+            if level > MAX_LEVEL || cols.len() != n || area.level(cx, cz).is_none() {
+                log::warn!(
+                    "far chunk {cx},{cz}: outside the area or {} columns",
+                    cols.len()
+                );
+                continue;
+            }
+            out.chunks.push(FarChunk {
+                cx,
+                cz,
+                level,
+                start: out.columns.len() as u32,
+            });
+            out.columns.extend(cols);
+        }
+        out.chunks.sort_unstable_by_key(|c| (c.cx, c.cz));
+        out
+    }
+
     /// The area it covers.
     pub fn area(&self) -> &FarArea {
         &self.area
@@ -958,6 +991,34 @@ mod tests {
         assert_eq!(coarse.len(), 1);
         assert_eq!(coarse[0].top, 85);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn far_terrain_from_columns_in_hand() {
+        let area = FarArea {
+            center: (0, 0),
+            detail_radius: 1,
+            far_radius: 3,
+        };
+        let col = Column {
+            top: 70,
+            state: 1,
+            floor: 70,
+            floor_state: AIR,
+        };
+        let far = FarTerrain::from_chunks(
+            area,
+            [
+                (3, 0, 0, vec![col; 256]),
+                (2, 2, 0, vec![col; 256]),
+                (0, 0, 0, vec![col; 256]), // detail area: skipped
+                (2, -2, 1, vec![col; 3]),  // wrong count: skipped
+            ],
+        );
+        assert_eq!(far.chunks().len(), 2);
+        assert_eq!((far.chunks()[0].cx, far.chunks()[0].cz), (2, 2), "sorted");
+        assert_eq!(far.get(3, 0).unwrap().1[255], col);
+        assert!(far.get(0, 0).is_none());
     }
 
     #[test]

@@ -8,12 +8,16 @@
 //!   `draw_indexed` with `base_vertex` = its first vertex and one instance whose attribute is
 //!   the section's offset from the mesh origin.
 //! - Colour target `Rgba8UnormSrgb`, depth `Depth32Float` with reverse-Z (clear 0, `GreaterEqual`).
+//! - Far terrain (M8 task 6, [`crate::lod::FarMesh`]): its own vertex format and two pipelines
+//!   (opaque, translucent water), one instance per region tile. Drawn after the detail
+//!   area's opaque and cutout passes, water before the detail area's translucent pass.
 
 use aktis_assets::TextureArray;
 use wgpu::util::DeviceExt;
 
 use crate::camera::CameraRig;
 use crate::fog::FogModel;
+use crate::lod::{FarMesh, FarVertex};
 use crate::mesh::{MeshData, Vertex, WorldMesh, quad_indices};
 use crate::path_overlay::{OverlayRenderer, PathOverlay};
 use crate::textures;
@@ -37,8 +41,12 @@ pub struct PreviewStats {
     pub quads: u64,
     /// Section draw calls per frame.
     pub draws: u64,
-    /// Bytes of vertex, index, instance and texture data on the GPU.
+    /// Bytes of vertex, index, instance and texture data on the GPU (far terrain included).
     pub gpu_bytes: u64,
+    /// Far-terrain quads uploaded ([`PreviewRenderer::upload_far`]).
+    pub far_quads: u64,
+    /// Far-terrain bytes on the GPU (also in `gpu_bytes`).
+    pub far_bytes: u64,
 }
 
 /// A vertex buffer and the section draws inside it.
@@ -58,6 +66,16 @@ struct GpuWorld {
     stats: PreviewStats,
 }
 
+/// Uploaded far terrain.
+struct GpuFar {
+    /// Batches per pass: opaque, water. Draw = (first vertex, quads, tile instance).
+    passes: [Vec<Batch>; 2],
+    instances: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    quads: u64,
+    bytes: u64,
+}
+
 /// Output colour + depth textures.
 struct Target {
     size: (u32, u32),
@@ -72,6 +90,9 @@ struct Target {
 /// The rasterized preview engine.
 pub struct PreviewRenderer {
     pipelines: [wgpu::RenderPipeline; 3],
+    /// Far terrain: opaque, water.
+    far_pipelines: [wgpu::RenderPipeline; 2],
+    far: Option<GpuFar>,
     bind_group_layout: wgpu::BindGroupLayout,
     bind_group: wgpu::BindGroup,
     frame_buffer: wgpu::Buffer,
@@ -211,6 +232,66 @@ impl PreviewRenderer {
                 cache: None,
             })
         };
+        let far_vertex_attrs = wgpu::vertex_attr_array![0 => Uint16x4, 1 => Unorm8x4];
+        let far_instance_attrs = wgpu::vertex_attr_array![2 => Float32x3];
+        let far_buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<FarVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &far_vertex_attrs,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &far_instance_attrs,
+            }),
+        ];
+        let far_pipeline = |label: &str, blend: Option<wgpu::BlendState>, write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_far"),
+                    compilation_options: Default::default(),
+                    buffers: &far_buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(write),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_far"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: OUTPUT_FORMAT,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let far_pipelines = [
+            far_pipeline("aktis preview far terrain", None, true),
+            far_pipeline(
+                "aktis preview far water",
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                false,
+            ),
+        ];
         let pipelines = [
             pipeline("aktis preview opaque", "fs_opaque", None, true),
             pipeline("aktis preview cutout", "fs_cutout", None, true),
@@ -240,6 +321,8 @@ impl PreviewRenderer {
         );
         Self {
             pipelines,
+            far_pipelines,
+            far: None,
             bind_group_layout,
             bind_group,
             frame_buffer,
@@ -383,14 +466,107 @@ impl PreviewRenderer {
         Ok(())
     }
 
-    /// Drops the uploaded world (only the sky is drawn afterwards).
-    pub fn clear_world(&mut self) {
-        self.world = None;
+    /// Uploads far terrain (M8 task 6), replacing any previous far terrain. `origin` must be
+    /// the detail mesh's origin ([`WorldMesh::origin`]); the far terrain is drawn with the
+    /// world until [`Self::clear_far`] or [`Self::clear_world`].
+    pub fn upload_far(&mut self, gpu: &GpuContext, mesh: &FarMesh, origin: glam::IVec3) {
+        let device = &gpu.device;
+        let cap = MAX_BATCH_BYTES.min(device.limits().max_buffer_size);
+        let offsets: Vec<[f32; 3]> = mesh
+            .tiles
+            .iter()
+            .map(|t| t.offset(origin).to_array())
+            .collect();
+        let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("aktis preview far tiles"),
+            contents: bytemuck::cast_slice(if offsets.is_empty() {
+                &[[0.0f32; 3]][..]
+            } else {
+                &offsets
+            }),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let (mut quads, mut bytes, mut max_quads) = (0u64, 0u64, 0u32);
+        let passes: [Vec<Batch>; 2] = std::array::from_fn(|pass| {
+            let mut batches = Vec::new();
+            let mut verts: Vec<FarVertex> = Vec::new();
+            let mut draws = Vec::new();
+            let mut flush = |verts: &mut Vec<FarVertex>, draws: &mut Vec<(u32, u32, u32)>| {
+                if draws.is_empty() {
+                    return;
+                }
+                batches.push(Batch {
+                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("aktis preview far vertices"),
+                        contents: bytemuck::cast_slice(verts),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+                    draws: std::mem::take(draws),
+                });
+                verts.clear();
+            };
+            for (instance, tile) in mesh.tiles.iter().enumerate() {
+                let data = if pass == 0 { &tile.opaque } else { &tile.water };
+                if data.is_empty() {
+                    continue;
+                }
+                let size = std::mem::size_of_val(data.as_slice()) as u64;
+                if !verts.is_empty() && std::mem::size_of_val(verts.as_slice()) as u64 + size > cap
+                {
+                    flush(&mut verts, &mut draws);
+                }
+                let n = (data.len() / 4) as u32;
+                draws.push((verts.len() as u32, n, instance as u32));
+                verts.extend_from_slice(data);
+                quads += u64::from(n);
+                bytes += size;
+                max_quads = max_quads.max(n);
+            }
+            flush(&mut verts, &mut draws);
+            batches
+        });
+        let index_data = quad_indices(max_quads.max(1));
+        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("aktis preview far indices"),
+            contents: bytemuck::cast_slice(&index_data),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        bytes += std::mem::size_of_val(index_data.as_slice()) as u64
+            + std::mem::size_of_val(offsets.as_slice()) as u64;
+        log::info!(
+            "preview far terrain: {quads} quads in {} tiles, {:.1} MiB on the GPU",
+            mesh.tiles.len(),
+            bytes as f64 / 1048576.0
+        );
+        self.far = Some(GpuFar {
+            passes,
+            instances,
+            indices,
+            quads,
+            bytes,
+        });
     }
 
-    /// Counts for the uploaded world; zero if none.
+    /// Drops the far terrain.
+    pub fn clear_far(&mut self) {
+        self.far = None;
+    }
+
+    /// Drops the uploaded world and its far terrain (only the sky is drawn afterwards).
+    pub fn clear_world(&mut self) {
+        self.world = None;
+        self.far = None;
+    }
+
+    /// Counts for the uploaded world and far terrain; zero if none.
     pub fn stats(&self) -> PreviewStats {
-        self.world.as_ref().map(|w| w.stats).unwrap_or_default()
+        let mut stats = self.world.as_ref().map(|w| w.stats).unwrap_or_default();
+        if let Some(far) = &self.far {
+            stats.far_quads = far.quads;
+            stats.far_bytes = far.bytes;
+            stats.gpu_bytes += far.bytes;
+        }
+        stats
     }
 
     fn ensure_target(&mut self, gpu: &GpuContext, size: (u32, u32)) {
@@ -517,19 +693,40 @@ impl RenderEngine for PreviewRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some(world) = &self.world {
-                pass.set_bind_group(0, &self.bind_group, &[]);
-                pass.set_index_buffer(world.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_vertex_buffer(1, world.instances.slice(..));
-                for (pipeline, batches) in self.pipelines.iter().zip(&world.passes) {
-                    pass.set_pipeline(pipeline);
-                    for batch in batches {
-                        pass.set_vertex_buffer(0, batch.vertices.slice(..));
-                        for &(first, quads, instance) in &batch.draws {
-                            pass.draw_indexed(0..quads * 6, first as i32, instance..instance + 1);
-                        }
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            let draw = |pass: &mut wgpu::RenderPass<'_>,
+                        pipeline: &wgpu::RenderPipeline,
+                        batches: &[Batch]| {
+                pass.set_pipeline(pipeline);
+                for batch in batches {
+                    pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                    for &(first, quads, instance) in &batch.draws {
+                        pass.draw_indexed(0..quads * 6, first as i32, instance..instance + 1);
                     }
                 }
+            };
+            let use_world = |pass: &mut wgpu::RenderPass<'_>, world: &GpuWorld| {
+                pass.set_index_buffer(world.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(1, world.instances.slice(..));
+            };
+            let use_far = |pass: &mut wgpu::RenderPass<'_>, far: &GpuFar| {
+                pass.set_index_buffer(far.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_vertex_buffer(1, far.instances.slice(..));
+            };
+            // Detail opaque and cutout, far terrain, far water, detail translucent.
+            if let Some(world) = &self.world {
+                use_world(&mut pass, world);
+                draw(&mut pass, &self.pipelines[0], &world.passes[0]);
+                draw(&mut pass, &self.pipelines[1], &world.passes[1]);
+            }
+            if let Some(far) = &self.far {
+                use_far(&mut pass, far);
+                draw(&mut pass, &self.far_pipelines[0], &far.passes[0]);
+                draw(&mut pass, &self.far_pipelines[1], &far.passes[1]);
+            }
+            if let Some(world) = &self.world {
+                use_world(&mut pass, world);
+                draw(&mut pass, &self.pipelines[2], &world.passes[2]);
             }
             if overlay {
                 self.overlay.draw(&mut pass);

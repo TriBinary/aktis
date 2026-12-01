@@ -238,6 +238,7 @@ fn a_job_loads_its_world_only_when_it_differs() {
         max_texture_size: 128,
         world: "/mc/saves/A".into(),
         radius: 8,
+        far_radius: 0,
         center: None,
         min_y: -64,
         max_y: 319,
@@ -248,6 +249,7 @@ fn a_job_loads_its_world_only_when_it_differs() {
     for other in [
         crate::loader::LoadRequest {
             radius: 4,
+            far_radius: 0,
             ..request.clone()
         },
         crate::loader::LoadRequest {

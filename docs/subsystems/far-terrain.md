@@ -24,8 +24,11 @@ shader-pack vertices and a streamed pack upload (task 2c,
 [shader-packs.md → Geometry](shader-packs.md#geometry-m5-task-5-working)); the memory
 budget (task 3, see "Memory budget and residency"); far-terrain data (task 4,
 `aktis_world::lod`, see "Far-terrain data"); far-terrain colours (task 5,
-`aktis_render::lod::LodPalette`, see "Far-terrain colours").
-The rest is `Planned`; each part names the M8 task that builds it.
+`aktis_render::lod::LodPalette`, see "Far-terrain colours"); far terrain in the preview,
+with Detail radius and Far radius in the Project panel, `--far-radius` and `far_radius` in
+project files (task 6, see "Preview far terrain").
+The rest is `Planned`; each part names the M8 task that builds it. Until tasks 7 and 8 the
+path tracer and shader packs don't draw far terrain (the path tracer's moving preview does).
 
 ## Design
 
@@ -175,12 +178,45 @@ Only chests stay grey (drawn in code, ~0.0003 % of columns).
 
 | Engine | Far terrain (task) | How |
 |---|---|---|
-| Preview | Task 6 | Columns meshed as boxes: a top face per column and side walls down to each lower neighbour, flat-shaded with the palette colour and the preview's face brightness, sun and fog. Own vertex format (tile-local position, colour, direction), not the 16-byte block vertex, whose positions only reach 16 blocks past a section. Water columns: a translucent top at `top` over the floor's colour |
+| Preview | Task 6 (**working**) | Columns meshed as boxes (see "Preview far terrain"): a top face per column and side walls down to each lower neighbour, flat-shaded with the palette colour and the preview's face brightness, sun and fog. Own 12-byte vertex format (tile-local position, colour, direction), not the 16-byte block vertex, whose positions only reach 16 blocks past a section. Water columns: an opaque top at the floor and a translucent surface at the detail area's water height |
 | Path tracer | Task 7 | The heightfield as GPU textures (heights, colours) with a min/max mip pyramid, walked after a ray leaves the near quad grid (and for shadow rays). Diffuse with the palette colour; water as a flat surface with the water material's Fresnel reflection over the floor colour. No LabPBR maps or block light far away |
 | Shader packs | Task 8 | Packs with `dh_terrain` (and `dh_water`) get the far columns through those programs, as Iris does for Distant Horizons: per-vertex colour, `dhMaterialId` (`DH_BLOCK_*`), and the `dhProjection`, `dhNearPlane`, `dhFarPlane`, `dhRenderDistance` uniforms; `DISTANT_HORIZONS` is defined for them. Other packs get the columns through `gbuffers_terrain` with a white atlas texel and the colour in the vertex colour |
 
 The shader packs' `far` stays the detail distance; `dhRenderDistance` is the far radius in
 blocks. Fog and the packs' border fog then fade at the far edge instead of the detail edge.
+
+### Preview far terrain (`aktis_render::lod::mesh_far`, task 6, working)
+
+```text
+LodPalette::build_for(&assets, grid.states()) → mesh_far(&far, &palette) → FarMesh { tiles }
+preview.upload_far(gpu, &far_mesh, world_mesh.origin)     drawn until clear_far / clear_world
+```
+
+| Piece | Rule |
+|---|---|
+| Tops | One per column at its surface (+1: block top), merged along x within a chunk row when height and block are equal |
+| Walls | On each side, from the column's surface down to the **lowest** neighbour along that edge (a coarse cell next to finer ones looks at each of them); neighbours that aren't far terrain (the detail area, missing or not fully generated chunks, beyond the far radius) count as y −64, so no gap shows. Coloured like the top |
+| Water | Columns whose top block holds water and lies above their floor: an opaque top at the floor, a translucent surface (alpha 190) at the top, and translucent sides down to the floor where the neighbouring far terrain is lower, missing or past the far radius, never towards the detail area (its water continues there). Water vertices carry `SURFACE_FLAG`: the shader lowers them 114/1024 block, to the source height the detail mesh stores (8/9 rounded to 1/1024), so the two water surfaces are one plane |
+| Lava and other wet tops | Drawn opaque at their top |
+| Vertex (12 B) | `Uint16x4` x, z in blocks from the tile corner (0–512), y + 2048, direction (+ 8 = surface flag); `Unorm8x4` sRGB colour and alpha |
+| Tiles | One per region (32 × 32 chunks): positions fit in 16 bits, and the preview draws one instance per tile (14 tiles at far radius 128, ~1 100 at 512) instead of one per chunk |
+| Drawing | `vs_far` / `fs_far` in `preview.wgsl`: the preview's face brightness × (0.6 + 0.4 sun), fog as for blocks. Order: detail opaque, detail cutout, far opaque, far water, detail translucent; reverse-Z with an infinite far plane, so no far-plane clipping |
+| Detail mesh edge | Water corners no longer count cells past the selection's sides as open air (they made boundary water dip to ~0.81 block and left a seam against far water); those cells are ignored now, for every engine |
+
+`Test` around spawn, detail 8, far 128 (release, M5 Max, 2026-12-01): 823 k columns in
+142 ms, 839 k far quads (1.0 per column) meshed in 218 ms, 38 MiB on the CPU until the
+upload, 43 MiB on the GPU; the frame at 1280×720 takes ~3.0 ms instead of ~2.7 ms. The app
+peaked at 1.4 GB with the Preview engine (estimate 2.1 GB).
+
+Memory estimate (task 3's budget): each saved chunk of a far ring adds its level's columns
+× 160 B (the column, the CPU mesh before upload and the GPU mesh; 1.05–1.18 quads of 48 B
+per column measured on `Test` and `Test2`). The detail radius shrinks for the budget; the far
+terrain stays (and grows inwards as the detail radius shrinks).
+
+Screenshots at far radius 128 on `Test` (`preview_real.rs` with `AKTIS_TEST_FAR=128`) were
+checked by eye: forest edges run into the far columns, coasts and ocean floors show under
+the water, and no seam shows at the detail edge after the water fixes above. They aren't
+committed (they show Mojang textures).
 
 ### Memory budget and residency (ADR 0020; tasks 1, 2a, 3)
 
@@ -207,8 +243,9 @@ budget, *Auto* = 50 % of system RAM (`sysinfo`), or a whole number of GB; also
 save's chunks within each radius from region headers (no chunk is decompressed) and
 estimates the load's **peak** for the costliest engine in use: 1.66 GiB fixed plus a cost per
 saved chunk. Over budget, the detail radius shrinks to the largest that fits, and the app
-says so ("Radius lowered from 64 to 21 to fit the 4.0 GB memory budget."; the Project panel
-warns before Load). The far terrain will add its own estimate (task 6). GPU allocation
+says so ("Detail radius lowered from 64 to 21 to fit the 4.0 GB memory budget."; the Project
+panel warns before Load). The far terrain adds its own estimate (task 6, see "Preview far
+terrain") and is kept when the detail radius shrinks. GPU allocation
 failures are caught (wgpu out-of-memory scopes): the engine that failed is disabled with a
 message.
 
@@ -258,10 +295,10 @@ terrain.
 | Where | Setting | Default |
 |---|---|---|
 | Project panel | Detail radius (was Radius) | 8 chunks (0–128) |
-| Project panel | Far radius | 64 chunks (0 = off, up to 512) |
-| Project panel | Estimate | Chunks (in the square and saved) and the peak GB for the detail area (task 3); the far area joins in task 6 |
+| Project panel | Far radius | 64 chunks (0 = off, up to 512); saved with the app |
+| Project panel | Estimate | Chunks (in the square and saved) and the peak GB of the detail area plus the far terrain ("peak ≈ 2.1 GB (far terrain 0.2 GB) of 34 GB") |
 | Project panel | Memory budget | Auto (50 % of RAM) |
-| CLI | `--radius` (detail), `--far-radius` (planned), `--memory-budget` | as above |
+| CLI | `--radius` (detail), `--far-radius` (0–512; default the panel's), `--memory-budget` | as above |
 | Project file | `[world] radius`, `far_radius`, `memory_budget_gb` | see [scene.md → Project file](scene.md#project-file) |
 
 ### Measurements
@@ -385,6 +422,11 @@ engines), radius 128 on a fully generated map (66 k chunks) would need ~120 GB.
   counts CPU and GPU bytes together. (Default: one budget; a separate GPU cap later if
   needed.)
 - Far columns have no overhangs, caves, entities or biome tints. (Default: accept.)
-- Ring widths and the "highest column" rule are a first guess. (Default: tune in task 6.)
+- Ring widths and the "highest column" rule: kept as designed after the task 6 screenshots
+  (no visible step at the level boundaries at far radius 128). (Default: revisit if larger
+  far radii show steps.)
+- Far tops merged along x meet finer or differently merged neighbours at T-junctions, which
+  can leave single-pixel cracks; none showed in the screenshots. (Default: split the merged
+  tops along level and detail boundaries if they show.)
 - Old project files without `far_radius` load with far terrain off, so M7 renders and queued
   jobs look as before; new projects write 64. (Default: off when missing.)

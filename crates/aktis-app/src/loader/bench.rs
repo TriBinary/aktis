@@ -285,6 +285,7 @@ fn m8_big_world() {
         assets,
         celestial,
         render_distance: (radius as f32 + 0.5) * 16.0,
+        far: None,
     });
     let mut sp = ShaderPackEngine::default();
     let mut sp_bytes = None;

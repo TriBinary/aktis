@@ -143,3 +143,48 @@ fn fs_translucent(in: VertexOut) -> @location(0) vec4<f32> {
     let c = sample_block(in);
     return vec4<f32>(apply_fog(c.rgb * in.shade, in.world), c.a);
 }
+
+// ---- Far terrain (M8 task 6, aktis_render::lod::FarVertex) ----
+// Vertex layout (12 bytes):
+//   location 0  Uint16x4  x, z = blocks from the tile corner, y = world y + Y_BIAS,
+//                         w = direction | 8 on water-surface vertices (drawn 114/1024 lower)
+//   location 1  Unorm8x4  rgb = sRGB colour, a = opacity (water)
+// Instance layout (one per region tile):
+//   location 2  Float32x3 tile corner relative to the mesh origin (y = −origin.y − Y_BIAS)
+
+struct FarIn {
+    @location(0) pos: vec4<u32>,
+    @location(1) color: vec4<f32>,
+    @location(2) tile: vec3<f32>,
+}
+
+struct FarOut {
+    @builtin(position) clip: vec4<f32>,
+    // Linear colour × lighting, alpha = opacity.
+    @location(0) color: vec4<f32>,
+    @location(1) world: vec3<f32>,
+}
+
+@vertex
+fn vs_far(in: FarIn) -> FarOut {
+    var world = in.tile + vec3<f32>(in.pos.xyz);
+    let dir = in.pos.w & 7u;
+    if (in.pos.w & 8u) != 0u {
+        // Source water's surface is 8/9 of a block high; the detail mesh stores it rounded to
+        // 1/1024 block (910/1024), so far water uses the same value and the two surfaces are
+        // one plane.
+        world.y -= 114.0 / 1024.0;
+    }
+    let diffuse = max(dot(direction_normal(dir), frame.sun.xyz), 0.0) * frame.sun.w;
+    let light = face_shade(dir) * (0.6 + 0.4 * diffuse);
+    var out: FarOut;
+    out.clip = frame.view_proj * vec4<f32>(world, 1.0);
+    out.color = vec4<f32>(srgb_to_linear(in.color.rgb) * light, in.color.a);
+    out.world = world;
+    return out;
+}
+
+@fragment
+fn fs_far(in: FarOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(apply_fog(in.color.rgb, in.world), in.color.a);
+}

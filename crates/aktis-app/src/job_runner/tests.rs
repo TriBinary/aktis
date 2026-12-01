@@ -274,6 +274,7 @@ fn real_world_ten_frame_job() {
         max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
         world: world.into(),
         radius: 2,
+        far_radius: 0,
         center: None,
         min_y: -64,
         max_y: 319,
