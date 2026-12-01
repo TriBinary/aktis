@@ -16,9 +16,9 @@ blocks, glowing emissive surfaces. PNG export (`aktis_render::export`) and the a
 path-tracer controls work too. M4 so far: the **denoiser features** (first-hit albedo and
 normal, see "Denoiser features") and **denoising** with OIDN in the engine (see
 "Denoiser"), with Denoise controls in the app (`docs/subsystems/app.md`). Performance: see
-"Performance" below. M8 (planned): far terrain traced as a heightfield beyond the quad
-grid, and the engine's data uploaded only while it is in use (ADRs 0019, 0020,
-[far-terrain.md](far-terrain.md)).
+"Performance" below. M8: the engine's data is uploaded only while it is in use (ADR 0020),
+and far terrain is traced as a heightfield beyond the quad grid (task 7, see "Far terrain";
+ADR 0019, [far-terrain.md](far-terrain.md)).
 
 ## Design
 
@@ -59,7 +59,7 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 | Piece | Detail |
 |---|---|
 | Shader | `shaders/trace.wgsl`: `trace()` is a line-by-line port of `QuadGrid::trace` (keep them in step); `BIG = 1e30` replaces infinity. A unit test validates it with naga, so CI (no GPU) catches WGSL errors. |
-| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start, LabPBR flag `config.z`); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit); bindings 10, 11: LabPBR `_n` and `_s` arrays (same layers as the block textures, linear; 1×1 defaults and flag 0 when the world has no maps, so the shader returns `DEFAULT_NORMAL`/`DEFAULT_SPECULAR` without sampling); binding 12: read-write feature buffer (two `vec4<f32>` per pixel, see "Denoiser features"; `DeviceLimit` like the accumulation); binding 13: the light list (alias table, see "Glowing blocks as lights"; one zeroed entry without lights). 7 storage buffers in all, under the 8 per stage every device allows. Frame: `params.y` = total light power, `lights.x` = lights to sample (0 = light sampling off), `lights.y` = water texture layer + 1 (0 = no water); `fog` = (density, falloff, base, g), `fog_color` = albedo |
+| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start, LabPBR flag `config.z`); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit); bindings 10, 11: LabPBR `_n` and `_s` arrays (same layers as the block textures, linear; 1×1 defaults and flag 0 when the world has no maps, so the shader returns `DEFAULT_NORMAL`/`DEFAULT_SPECULAR` without sampling); binding 12: read-write feature buffer (two `vec4<f32>` per pixel, see "Denoiser features"; `DeviceLimit` like the accumulation); binding 13: the light list (alias table, see "Glowing blocks as lights"; one zeroed entry without lights); binding 14: the far terrain (`far::FarField`, one buffer; 4 zero bytes without, see "Far terrain"). 8 storage buffers in all, the 8 per stage every device allows. Frame: `params.y` = total light power, `lights.x` = lights to sample (0 = light sampling off), `lights.y` = water texture layer + 1 (0 = no water); `fog` = (density, falloff, base, g), `fog_color` = albedo; `far_min`, `far_dims`, `far_misc` describe the far terrain (`far_dims.x` = 0: none) |
 | Output | `Rgba8Unorm` storage texture (`STORAGE_BINDING \| TEXTURE_BINDING \| COPY_SRC`) holding sRGB-encoded values, the same convention as the preview's display view; recreated on resize |
 | Limits | `upload_world` fails with `DeviceLimit` if a buffer exceeds `max_storage_buffer_binding_size`/`max_buffer_size`; with no world (or no quads) only the sky is drawn |
 | Bands | A pass is split into bands of rows of at most `MAX_PIXELS_PER_DISPATCH` (2¹⁹ ≈ 524 k) pixels, a multiple of the 8-row workgroup; each band is its own submission, selected by a dynamic offset into a small uniform buffer of `(first_row, end_row)` pairs written once per size. No single submission runs long enough to trip the Windows GPU watchdog (TDR, ~2 s) on slow GPUs or big images. 1280×720 = 2 bands, 3840×2160 = 16 |
@@ -85,6 +85,25 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 | Offset | Secondary rays start 10⁻³ blocks off the surface along the geometric normal |
 | Features | At the first surface the path scatters at: albedo and shading normal (see "Denoiser features"); no random numbers used, so the image is unchanged |
 | Output | NaNs dropped, radiance clamped to 10⁶ (the sun disk is ~4·10⁴ and must pass); added to the accumulation; mean × `2^camera.exposure` → ACES fit → sRGB → output (ADR 0008; CPU mirror `aktis_pt::color`). The features are added to the feature buffer in the same pass |
+
+### Far terrain (`far`, M8 task 7, Working)
+
+`FarField::build(&far_terrain, &lod_palette, mesh_origin, water_tint)` packs the far columns
+into one `u32` buffer; `PathTracer::upload_far` / `clear_far` (cleared with the world too).
+
+| Piece | Rule |
+|---|---|
+| Data | Max top per 8 × 8 chunk group, per chunk (first column, level, max top), per column (surface top and water top, 16 bits each + 2048; the surface block's sRGB colour). 8 B per column plus 8 B per chunk of the far square (8.2 MiB of chunk table at far radius 512) |
+| Boxes | A column is a box from y −64 up to its surface (the preview's boxes); a wet column adds a water plane at its top, 114/1024 below the block top (the detail mesh's source height) |
+| Walk (`trace_far`, CPU reference `FarField::trace`) | Clip to the far square and below the highest top; a 2D walk over groups, then chunks, then cells, skipping any group or chunk whose max top lies below the ray over it (1/1000 block slack); in a cell: the side the walk came in through if the ray is below the top there, the top from above, the water plane from above (or from below with `both`). Checked against brute force on 800 random rays |
+| Scene | `trace_scene` = the quad grid, then the far walk up to the near hit; every ray uses it (camera, bounces, shadow and light rays, the albedo, map and feature views, the under-water test) |
+| Hits | A far hit carries a made-up quad (`Hit.fq`, `quad` = `FAR_QUAD`) with `FLAT_BIT`: no texture, its colour (sRGB rgba8) in `uv_origin`, white tint, the face direction and "shaded" in `color`; LabPBR maps give the defaults (diffuse). Water hits add `FAR_WATER_BIT` and the translucent pass: water material and absorption with the water tint, texel = the palette's water colour ÷ the tint (alpha 190), so the albedo view blends it like the preview |
+| Albedo view | Matches the preview's far terrain: 0.04–0.05 % of pixels differ on a generated ring (`pt_gpu.rs`) |
+
+`Test`, detail 8, far 128, low view towards the horizon at 1280×720 (release, M5 Max,
+2026-12-01): 6.8 MiB on the GPU; path view 0 bounces 2.0 → 3.1 ms/spp, 2 bounces 6.5 →
+12.0 ms, 5 bounces 6.8 → 12.3 ms (rays that used to leave for the sky now hit terrain and
+bounce, and their shadow rays cross the heightfield); albedo pass unchanged.
 
 ### Materials (`brdf`, Working)
 

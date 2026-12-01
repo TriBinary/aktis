@@ -2396,3 +2396,202 @@ fn engines_render_at_the_output_size_between_viewport_frames() {
         assert!((a - b).abs() < 0.02, "{}: {a} vs {b}", engine.name());
     }
 }
+
+// ---- Far terrain (M8 task 7) ----
+
+/// A far ring around the 3 × 3 chunks of `world`'s grid at `base` (a multiple of 16):
+/// detail radius 1, far radius 6. Columns rise and fall with x and z between y 60 and 76
+/// (relative to `base`), those below 66 under water at 66; chunk (2, 0) east of the
+/// centre is missing.
+fn far_ring(
+    base: IVec3,
+    palette_len: usize,
+) -> (aktis_world::lod::FarTerrain, aktis_render::lod::LodPalette) {
+    use aktis_world::lod::{Column, FarArea, FarTerrain, side};
+    const LAND: u16 = 1;
+    let water = palette_len as u16; // a state id past the grid's: the palette's water
+    let center = (base.x.div_euclid(16), base.z.div_euclid(16));
+    let area = FarArea {
+        center,
+        detail_radius: 1,
+        far_radius: 6,
+    };
+    let mut chunks = Vec::new();
+    for cz in center.1 - 6..=center.1 + 6 {
+        for cx in center.0 - 6..=center.0 + 6 {
+            let Some(level) = area.level(cx, cz) else {
+                continue;
+            };
+            if (cx - center.0, cz - center.1) == (2, 0) {
+                continue;
+            }
+            let n = side(level);
+            let s = 16 / n as i32;
+            let cols = (0..n * n)
+                .map(|k| {
+                    let x = cx * 16 + (k % n) as i32 * s;
+                    let z = cz * 16 + (k / n) as i32 * s;
+                    let h = base.y - 4 + ((x * 7 + z * 13).rem_euclid(17)) as i32;
+                    if h < base.y + 2 {
+                        Column {
+                            top: (base.y + 2) as i16,
+                            state: water,
+                            floor: h as i16,
+                            floor_state: LAND,
+                        }
+                    } else {
+                        Column {
+                            top: h as i16,
+                            state: LAND,
+                            floor: h as i16,
+                            floor_state: aktis_world::AIR,
+                        }
+                    }
+                })
+                .collect();
+            chunks.push((cx, cz, level, cols));
+        }
+    }
+    let mut colors = vec![aktis_render::lod::LodPalette::GREY; palette_len + 1];
+    colors[usize::from(LAND)] = [0.2, 0.5, 0.1];
+    colors[usize::from(water)] = [0.05, 0.15, 0.6];
+    let mut wet = vec![false; palette_len + 1];
+    wet[usize::from(water)] = true;
+    (
+        FarTerrain::from_chunks(area, chunks),
+        aktis_render::lod::LodPalette::from_colors(colors, wet),
+    )
+}
+
+#[test]
+fn far_terrain_albedo_matches_the_preview() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(1600, 64, -3200);
+    let blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, -1, z))))
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let (far, palette) = far_ring(base, 2);
+    let far_mesh = aktis_render::lod::mesh_far(&far, &palette);
+    let field =
+        aktis_pt::far::FarField::build(&far, &palette, mesh.origin, aktis_render::mesh::WATER);
+
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    preview.upload_far(&gpu, &far_mesh, mesh.origin);
+    let mut pt = PathTracer::new(&gpu);
+    pt.settings.view = PtView::Albedo;
+    pt.upload_world(
+        &gpu,
+        &QuadGrid::build(&mesh),
+        mesh.origin,
+        assets.textures(),
+    )
+    .unwrap();
+    pt.upload_far(&gpu, &field).unwrap();
+    assert_eq!(pt.stats().far_bytes, field.bytes());
+
+    // From above the detail area, looking out over the ring in two directions.
+    let mut scene = Scene::default();
+    for (yaw, pitch) in [(30.0, 25.0), (200.0, 12.0)] {
+        scene.camera.position = base.as_vec3() + Vec3::new(0.5, 30.0, 0.5);
+        scene.camera.yaw = yaw;
+        scene.camera.pitch = pitch;
+        scene.camera.fov_y = 70.0;
+        let size = (128, 96);
+        render(&gpu, &mut preview, &scene, size);
+        let a = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+        render(&gpu, &mut pt, &scene, size);
+        let b = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+        if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+            for (name, px) in [("preview", &a), ("albedo", &b)] {
+                let path = Path::new(&dir).join(format!("pt_far_{name}_{yaw}.png"));
+                image::RgbaImage::from_raw(size.0, size.1, px.clone())
+                    .unwrap()
+                    .save(&path)
+                    .unwrap();
+            }
+        }
+        let sky = [135u8, 184, 255];
+        let terrain = b
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| !near3(**p, sky, 3))
+            .count() as f64
+            / (b.len() / 4) as f64;
+        let d = differing(&a, &b, 3);
+        eprintln!(
+            "yaw {yaw}: {:.2} % differ, {:.0} % terrain",
+            d * 100.0,
+            terrain * 100.0
+        );
+        assert!(terrain > 0.3, "the far ring fills much of the view");
+        // Edges round differently (raster coverage vs one ray per pixel centre); the
+        // translucent water blends the same way in both.
+        assert!(d < 0.03, "{:.2} % of pixels differ", d * 100.0);
+    }
+}
+
+#[test]
+fn far_terrain_shades_the_detail_area() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-1600, 64, 800);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    // A wall of far columns 60 blocks high all round; the sun low in the east (8°).
+    let area = aktis_world::lod::FarArea {
+        center: (base.x.div_euclid(16), base.z.div_euclid(16)),
+        detail_radius: 1,
+        far_radius: 3,
+    };
+    let wall = aktis_world::lod::Column {
+        top: (base.y + 60) as i16,
+        state: 1,
+        floor: (base.y + 60) as i16,
+        floor_state: aktis_world::AIR,
+    };
+    let mut chunks = Vec::new();
+    for cz in area.center.1 - 3..=area.center.1 + 3 {
+        for cx in area.center.0 - 3..=area.center.0 + 3 {
+            if let Some(level) = area.level(cx, cz) {
+                let n = aktis_world::lod::side(level);
+                chunks.push((cx, cz, level, vec![wall; n * n]));
+            }
+        }
+    }
+    let far = aktis_world::lod::FarTerrain::from_chunks(area, chunks);
+    let palette = aktis_render::lod::LodPalette::from_colors(vec![[0.5; 3]; 2], vec![false; 2]);
+    let field =
+        aktis_pt::far::FarField::build(&far, &palette, mesh.origin, aktis_render::mesh::WATER);
+
+    let mut scene = Scene::default();
+    scene.sun.azimuth = 90.0;
+    scene.sun.altitude = 8.0;
+    scene.sun.intensity = 1.0;
+    scene.sky.intensity = 0.2;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 12.0, 0.5),
+        true,
+        40.0,
+    );
+    let size = (64, 64);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    passes(&gpu, &mut pt, &scene, size, 32);
+    let open = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    pt.upload_far(&gpu, &field).unwrap();
+    passes(&gpu, &mut pt, &scene, size, 32);
+    let walled = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    eprintln!("floor without far terrain {open:?}, inside the far wall {walled:?}");
+    // The wall blocks the sun and most of the sky.
+    assert!(
+        u32::from(walled[0]) * 2 < u32::from(open[0]),
+        "the floor should be much darker inside the wall: {walled:?} vs {open:?}"
+    );
+    pt.clear_far();
+    assert_eq!(pt.stats().far_bytes, 0);
+}

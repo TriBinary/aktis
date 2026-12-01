@@ -11,7 +11,7 @@ use crate::mesh::assets::Entry;
 mod mesh;
 pub use mesh::{
     FarMesh, FarTile, FarVertex, SURFACE_FLAG, TILE_BLOCKS, TILE_CHUNKS, WALL_BOTTOM, WATER_ALPHA,
-    Y_BIAS, mesh_far,
+    Y_BIAS, mesh_far, surface,
 };
 
 /// Linear RGB colour of a far column's block.

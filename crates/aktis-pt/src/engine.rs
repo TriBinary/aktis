@@ -17,6 +17,7 @@ use aktis_assets::{
 };
 use aktis_render::camera::CameraRig;
 use aktis_render::fog::FogModel;
+use aktis_render::mesh::WATER as WATER_TINT;
 use aktis_render::textures::{self, GpuTextures};
 use aktis_render::{
     EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, readback,
@@ -27,6 +28,7 @@ use wgpu::util::DeviceExt;
 use crate::accel::{EMPTY_BRICK, PASS_TRANSLUCENT, Quad, QuadGrid};
 use crate::color::{SKY_SRGB, srgb_to_linear};
 use crate::denoise::{DenoiseInput, DenoisedImage, Stamp};
+use crate::far::FarField;
 use crate::lights::{LightEntry, LightList};
 use crate::sky::SkyModel;
 use crate::{PathTracerSettings, PtView};
@@ -68,8 +70,10 @@ pub fn band_rows(width: u32) -> u32 {
 pub struct PtStats {
     /// Quads uploaded.
     pub quads: u64,
-    /// Bytes of quads, grid, lists and textures on the GPU.
+    /// Bytes of quads, grid, lists and textures on the GPU (far terrain included).
     pub gpu_bytes: u64,
+    /// Bytes of the far terrain's buffer (also in `gpu_bytes`; M8 task 7).
+    pub far_bytes: u64,
 }
 
 /// Denoiser features of the current accumulation: per pixel, rows top to bottom, the mean
@@ -154,6 +158,20 @@ struct FrameUniform {
     lights: [u32; 4],
     fog: [f32; 4],
     fog_color: [f32; 4],
+    far_min: [f32; 4],
+    far_dims: [u32; 4],
+    far_misc: [u32; 4],
+}
+
+/// Uploaded far terrain ([`FarField`], M8 task 7).
+struct GpuFar {
+    buffer: wgpu::Buffer,
+    corner: [f32; 2],
+    height_offset: f32,
+    max_y: f32,
+    dims: [u32; 4],
+    misc: [u32; 4],
+    bytes: u64,
 }
 
 /// The uploaded world.
@@ -212,6 +230,10 @@ pub struct PathTracer {
     world: Option<GpuWorld>,
     /// Bound when no world is loaded (bindings can't be empty).
     empty: GpuWorld,
+    /// Far terrain walked after the quad grid ([`Self::upload_far`]).
+    far: Option<GpuFar>,
+    /// Bound when there's no far terrain.
+    empty_far: wgpu::Buffer,
     target: Option<Target>,
     generations: u64,
     /// Passes accumulated for the current input.
@@ -333,6 +355,7 @@ impl PathTracer {
                 map_entry(11),
                 storage_entry_rw(12, true),
                 storage_entry(13),
+                storage_entry(14),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -392,6 +415,8 @@ impl PathTracer {
             sampler: textures::sampler(device),
             world: None,
             empty,
+            far: None,
+            empty_far: storage(device, "aktis pt far terrain (none)", &[0; 4]),
             target: None,
             generations: 0,
             samples: 0,
@@ -472,6 +497,7 @@ impl PathTracer {
                 + normal_maps.bytes
                 + specular_maps.bytes
                 + light_bytes.len() as u64,
+            far_bytes: 0,
         };
         log::info!(
             "path tracer upload: {} quads, {} lights, {:.1} MiB on the GPU",
@@ -503,10 +529,68 @@ impl PathTracer {
         Ok(())
     }
 
-    /// Drops the uploaded world (only the sky is drawn afterwards).
+    /// Drops the uploaded world and its far terrain (only the sky is drawn afterwards).
     pub fn clear_world(&mut self) {
         self.world = None;
+        self.far = None;
         self.restart();
+    }
+
+    /// Uploads far terrain (M8 task 7), walked after the quad grid by every ray (shadows
+    /// too), replacing any previous far terrain, and restarts the accumulation. `field` must
+    /// be built with the quad grid's mesh origin. Fails with [`RenderError::DeviceLimit`] if
+    /// its buffer exceeds the storage-buffer limit.
+    pub fn upload_far(&mut self, gpu: &GpuContext, field: &FarField) -> Result<(), RenderError> {
+        let device = &gpu.device;
+        let limits = device.limits();
+        let max = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        if field.bytes() > max {
+            return Err(RenderError::DeviceLimit {
+                what: "path-tracer far terrain",
+                needed: field.bytes(),
+                available: max,
+            });
+        }
+        self.far = (!field.is_empty()).then(|| {
+            log::info!(
+                "path tracer far terrain: {:.1} MiB on the GPU",
+                field.bytes() as f64 / 1048576.0
+            );
+            GpuFar {
+                buffer: storage(
+                    device,
+                    "aktis pt far terrain",
+                    bytemuck::cast_slice(&field.data),
+                ),
+                corner: field.corner,
+                height_offset: field.height_offset,
+                max_y: field.max_y,
+                dims: [
+                    field.chunks[0],
+                    field.chunks[1],
+                    field.groups[0],
+                    field.groups[1],
+                ],
+                misc: [
+                    field.chunk_offset,
+                    field.column_offset,
+                    field.water_texel,
+                    u32::from_le_bytes([WATER_TINT[0], WATER_TINT[1], WATER_TINT[2], 0]),
+                ],
+                bytes: field.bytes(),
+            }
+        });
+        self.restart();
+        Ok(())
+    }
+
+    /// Drops the far terrain.
+    pub fn clear_far(&mut self) {
+        if self.far.take().is_some() {
+            self.restart();
+        }
     }
 
     /// Whether the uploaded world has water surfaces (traced as water, ADR 0013).
@@ -524,9 +608,14 @@ impl PathTracer {
         self.world.as_ref().is_some_and(|w| w.has_pbr)
     }
 
-    /// Counts for the uploaded world; zero if none.
+    /// Counts for the uploaded world and far terrain; zero if none.
     pub fn stats(&self) -> PtStats {
-        self.world.as_ref().map(|w| w.stats).unwrap_or_default()
+        let mut stats = self.world.as_ref().map(|w| w.stats).unwrap_or_default();
+        if let Some(far) = &self.far {
+            stats.far_bytes = far.bytes;
+            stats.gpu_bytes += far.bytes;
+        }
+        stats
     }
 
     /// The output colour texture (for readback), if a pass has been rendered.
@@ -950,6 +1039,11 @@ impl RenderEngine for PathTracer {
                 fog.g,
             ],
             fog_color: fog.albedo.extend(0.0).to_array(),
+            far_min: self.far.as_ref().map_or([0.0; 4], |f| {
+                [f.corner[0], f.height_offset, f.corner[1], f.max_y]
+            }),
+            far_dims: self.far.as_ref().map_or([0; 4], |f| f.dims),
+            far_misc: self.far.as_ref().map_or([0; 4], |f| f.misc),
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -1009,6 +1103,14 @@ impl RenderEngine for PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 13,
                     resource: world.lights.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: self
+                        .far
+                        .as_ref()
+                        .map_or(&self.empty_far, |f| &f.buffer)
+                        .as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,

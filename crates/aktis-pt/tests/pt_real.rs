@@ -18,6 +18,9 @@
 //! `denoise` feature, the test also times denoising a 64-spp image at 1280×720 (readback and
 //! OIDN) and, with `AKTIS_TEST_PNG_DIR`, saves `pt_real_64spp.png` and
 //! `pt_real_64spp_denoised.png`.
+//!
+//! `AKTIS_TEST_FAR` (default 0) adds far terrain out to that radius (M8 task 7) to both
+//! engines, so the comparison and the timings include it.
 
 use std::path::Path;
 use std::time::Instant;
@@ -71,8 +74,23 @@ fn albedo_view_matches_preview_on_real_world() {
     let world = World::open(&save).unwrap();
     let spawn = world.info().spawn.unwrap_or_default();
     let sel = Selection::around(spawn, radius, -64, 319);
-    let (grid, _) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
+    let (mut grid, _) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
     let (entities, _) = world.load_entities(Dimension::Overworld, &sel).unwrap();
+    let far_radius: i32 = std::env::var("AKTIS_TEST_FAR")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(0);
+    let far = (far_radius > radius).then(|| {
+        let area = aktis_world::lod::FarArea {
+            center: (spawn.x.div_euclid(16), spawn.z.div_euclid(16)),
+            detail_radius: radius,
+            far_radius,
+        };
+        world
+            .load_far(Dimension::Overworld, &area, grid.states_mut(), |_, _| {})
+            .unwrap()
+            .0
+    });
     let packs: Vec<std::path::PathBuf> = std::env::var_os("AKTIS_TEST_PACKS")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -98,6 +116,13 @@ fn albedo_view_matches_preview_on_real_world() {
     let entity_stats = mesh_entities(&entities, &assets, &mut mesh);
     eprintln!("entities: {entity_stats:?}");
     let quad_grid = QuadGrid::build(&mesh);
+    let far_parts = far.as_ref().map(|far| {
+        let palette = aktis_render::lod::LodPalette::build_for(&assets, grid.states());
+        (
+            aktis_render::lod::mesh_far(far, &palette),
+            aktis_pt::far::FarField::build(far, &palette, mesh.origin, aktis_render::mesh::WATER),
+        )
+    });
 
     // The app's overview camera.
     let target = spawn.as_vec3();
@@ -130,6 +155,9 @@ fn albedo_view_matches_preview_on_real_world() {
     preview
         .upload_world(&gpu, &mesh, assets.textures())
         .unwrap();
+    if let Some((far_mesh, _)) = &far_parts {
+        preview.upload_far(&gpu, far_mesh, mesh.origin);
+    }
     preview.render(&gpu, &input).unwrap();
     let a = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
 
@@ -137,6 +165,13 @@ fn albedo_view_matches_preview_on_real_world() {
     pt.settings.view = PtView::Albedo;
     pt.upload_world(&gpu, &quad_grid, mesh.origin, assets.textures())
         .unwrap();
+    if let Some((_, field)) = &far_parts {
+        pt.upload_far(&gpu, field).unwrap();
+        eprintln!(
+            "far terrain to radius {far_radius}: {:.1} MiB for the path tracer",
+            field.bytes() as f64 / 1048576.0
+        );
+    }
     // Warm-up pass (pipeline compilation), then a timed one.
     pt.render(&gpu, &input).unwrap();
     readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();

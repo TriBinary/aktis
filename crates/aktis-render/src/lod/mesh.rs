@@ -100,8 +100,8 @@ impl FarMesh {
 }
 
 /// The surface a column shows from above: its floor under water (the water is drawn on its
-/// own), else its top. `None` for an empty column.
-fn surface(c: &Column, palette: &LodPalette) -> Option<(i32, u16)> {
+/// own), else its top, with that block's state. `None` for an empty column.
+pub fn surface(c: &Column, palette: &LodPalette) -> Option<(i32, u16)> {
     if c.is_empty() {
         None
     } else if c.is_wet() && palette.is_water(c.state) {
