@@ -1,0 +1,1020 @@
+//! Video-workspace parts: playback, the Orbit helper, the bottom panel (timeline and
+//! render queue), jobs and video encoding.
+
+use super::*;
+
+impl AktisApp {
+    /// The camera-path overlay: only with the Preview engine selected and the Timeline tab
+    /// open.
+    pub(in crate::app) fn path_overlay(&self) -> Option<aktis_render::path_overlay::PathOverlay> {
+        let timeline_shown =
+            self.timeline_panel.open && self.timeline_panel.tab == timeline_panel::Tab::Timeline;
+        if self.engine != EngineChoice::Preview || !timeline_shown {
+            return None;
+        }
+        playback::path_overlay(&self.timeline, self.playhead)
+    }
+    /// Opens the Orbit dialog around the selection's centre at the camera's height (without
+    /// a world: 32 blocks ahead of the camera).
+    pub(in crate::app) fn open_orbit_dialog(&mut self) {
+        let camera = self.shown_scene().camera;
+        let centre = match &self.session.world {
+            Some(w) => {
+                let c = w.blocks.center.as_vec3() + Vec3::new(0.5, 0.0, 0.5);
+                Vec3::new(c.x, camera.position.y, c.z)
+            }
+            None => {
+                let f = camera.forward();
+                let ahead = Vec3::new(f.x, 0.0, f.z).normalize_or(Vec3::Z) * 32.0;
+                camera.position + ahead
+            }
+        };
+        self.orbit_dialog = Some(Orbit::around(centre, &camera, self.playhead));
+    }
+    /// Whether the render queue runs (the engines, world and shader pack belong to it;
+    /// Render, Output, the Project panel, playback and New/Open are locked).
+    pub(in crate::app) fn job_active(&self) -> bool {
+        self.queue_running || self.engines_busy()
+    }
+    /// Runs the queue for this frame: the job's slice of work, its status in the list, and
+    /// between jobs the next one's world load and shader-pack build.
+    pub(in crate::app) fn step_queue(&mut self, ctx: &egui::Context) {
+        if let Some((id, encoder)) = &self.session.encoder {
+            match encoder.try_result() {
+                None => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    return;
+                }
+                Some(result) => {
+                    let id = *id;
+                    self.session.encoder = None;
+                    self.finish_encode(id, result);
+                }
+            }
+        }
+        if let Some(job) = &mut self.session.job {
+            let mut engines = JobEngines {
+                preview: &mut self.session.preview,
+                pt: &mut self.session.path_tracer,
+                sp: &mut self.session.shader_packs.engine,
+            };
+            job.step(&self.session.gpu, &mut engines);
+            let status = job.status().clone();
+            let done = job.done();
+            if let Some(entry) = self.queue_job.and_then(|id| self.queue.get_mut(id)) {
+                entry.frames_done = done;
+                entry.status = match &status {
+                    JobStatus::Rendering | JobStatus::Pausing => QueueStatus::Rendering,
+                    JobStatus::Paused => QueueStatus::Paused,
+                    JobStatus::Done => QueueStatus::Done,
+                    JobStatus::Failed(e) => QueueStatus::Failed(e.clone()),
+                    JobStatus::Cancelled => QueueStatus::Cancelled,
+                };
+            }
+            match status {
+                JobStatus::Rendering | JobStatus::Pausing => {
+                    ctx.request_repaint();
+                    return;
+                }
+                JobStatus::Paused => return,
+                ended => {
+                    // The viewport's scheduler takes the engines back.
+                    self.session.job = None;
+                    let id = self.queue_job.take();
+                    self.session.viewport.invalidate();
+                    if ended == JobStatus::Cancelled {
+                        self.finish_queue();
+                        return;
+                    }
+                    // A video job encodes its frames next.
+                    if let Some(id) = id.filter(|&id| {
+                        ended == JobStatus::Done
+                            && self.queue.get(id).is_some_and(|j| j.video.is_some())
+                    }) {
+                        self.start_encode(id);
+                        return;
+                    }
+                }
+            }
+        }
+        if !self.queue_running {
+            return;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let id = match self.queue_job.or_else(|| self.queue.next_waiting()) {
+            Some(id) => id,
+            None => return self.finish_queue(),
+        };
+        self.queue_job = Some(id);
+        let Some(entry) = self.queue.get(id).cloned() else {
+            self.queue_job = None;
+            return;
+        };
+        let project = match entry.project() {
+            Ok(p) => p,
+            Err(e) => return self.fail_queued(id, e),
+        };
+        let request = match project.request() {
+            Ok(r) => r,
+            Err(missing) => return self.fail_queued(id, missing.join(" ")),
+        };
+        if entry.encode_only {
+            // Encode again: the frames are on disk; no world or engine needed.
+            return self.start_encode(id);
+        }
+        if let Some(e) = self.queue.get_mut(id) {
+            e.status = QueueStatus::Preparing;
+        }
+        // The job's world: wait for a running load, else load it if it isn't on screen.
+        if self.session.load.is_some() {
+            return;
+        }
+        let shown = self.session.world.as_ref().map(|w| &w.request);
+        if queue::needs_load(&request, shown) {
+            if self.queue_loading.as_ref() == Some(&request) {
+                // Loaded and still not on screen: the load failed.
+                let why = self
+                    .error
+                    .clone()
+                    .unwrap_or_else(|| "loading the world failed".to_owned());
+                self.queue_loading = None;
+                return self.fail_queued(id, why);
+            }
+            self.start_queue_load(request.clone());
+            self.queue_loading = Some(request);
+            return;
+        }
+        self.queue_loading = None;
+        // The job's engine geometry (built on demand, ADR 0020).
+        self.queue_engine = Some(project.engine.kind);
+        if project.engine.kind != EngineChoice::ShaderPack
+            && !self.engine_resident(project.engine.kind)
+        {
+            return;
+        }
+        // The job's shader pack: built for this world before rendering.
+        if project.engine.kind == EngineChoice::ShaderPack {
+            let Some(pack) = project.engine.shader_pack.clone() else {
+                return self.fail_queued(id, "The job names no shader pack.".to_owned());
+            };
+            self.queue_pack = Some(pack.clone());
+            match self
+                .session
+                .shader_packs
+                .ready_for(&pack, self.session.world_version)
+            {
+                None => return,
+                Some(Err(e)) => return self.fail_queued(id, format!("shader pack: {e}")),
+                Some(Ok(())) => {}
+            }
+        }
+        let max = self.session.gpu.device.limits().max_texture_dimension_2d;
+        let spec = match entry.spec(max) {
+            Ok(spec) => spec,
+            Err(e) => return self.fail_queued(id, e),
+        };
+        // A video's `<name>_frames/` folder doesn't exist before its first run.
+        if let JobTarget::Sequence { dir, .. } = &spec.target
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            return self.fail_queued(id, format!("can't create {}: {e}", dir.display()));
+        }
+        if let Some(e) = self.queue.get_mut(id) {
+            e.replace = false;
+            e.status = QueueStatus::Rendering;
+            e.frames_done = 0;
+        }
+        self.playback.pause();
+        let mut engines = JobEngines {
+            preview: &mut self.session.preview,
+            pt: &mut self.session.path_tracer,
+            sp: &mut self.session.shader_packs.engine,
+        };
+        self.session.job = Some(JobRunner::start(spec, &mut engines));
+        self.session.viewport.invalidate();
+        ctx.request_repaint();
+    }
+    /// Starts ffmpeg over job `id`'s frames (all must be on disk).
+    pub(in crate::app) fn start_encode(&mut self, id: u64) {
+        let Some(entry) = self.queue.get(id).cloned() else {
+            return;
+        };
+        let (project, spec) = match entry.project().and_then(|p| Ok((p, entry.spec(u32::MAX)?))) {
+            Ok(x) => x,
+            Err(e) => return self.fail_queued(id, e),
+        };
+        let (Some(video), JobTarget::Sequence { dir, name }) = (entry.video.clone(), &spec.target)
+        else {
+            return self.fail_queued(id, "The job has no video to encode.".to_owned());
+        };
+        if !project.output.format.is_video() {
+            return self.fail_queued(id, "The job's format isn't a video.".to_owned());
+        }
+        let ffmpeg = match &self.ffmpeg {
+            Ok(f) => f.path.clone(),
+            Err(e) => {
+                let why = format!("{e}. {}", ffmpeg::install_hint());
+                return self.fail_queued(id, why);
+            }
+        };
+        let missing = spec
+            .frames
+            .clone()
+            .filter(|&f| !spec.path(f).is_file())
+            .count();
+        if missing > 0 {
+            return self.fail_queued(
+                id,
+                format!(
+                    "{missing} frame(s) missing in {}; Run again renders them.",
+                    dir.display()
+                ),
+            );
+        }
+        let input = ffmpeg::EncodeInput {
+            format: project.output.format,
+            quality: project.output.quality,
+            fps: project.timeline.fps,
+            pattern: crate::job::frame_pattern(dir, name, spec.frames.end.saturating_sub(1)),
+            start_number: u64::from(spec.frames.start) + 1,
+            frames: spec.frame_count(),
+            output: video,
+        };
+        match Encoder::spawn(&ffmpeg, &input) {
+            Ok(encoder) => {
+                if let Some(e) = self.queue.get_mut(id) {
+                    e.status = QueueStatus::Encoding;
+                    e.encode_only = false;
+                }
+                self.queue_job = Some(id);
+                self.session.encoder = Some((id, encoder));
+            }
+            Err(e) => self.fail_queued(id, e),
+        }
+    }
+    /// ffmpeg finished for job `id`: Done (frames deleted unless Keep frames) or Failed (the
+    /// frames stay for Encode again).
+    pub(in crate::app) fn finish_encode(&mut self, id: u64, result: Result<(), String>) {
+        self.queue_job = None;
+        let Some(entry) = self.queue.get(id).cloned() else {
+            return;
+        };
+        if let Err(e) = result {
+            return self.fail_queued(id, e);
+        }
+        let keep = entry
+            .project()
+            .map(|p| p.output.keep_frames)
+            .unwrap_or(true);
+        if let (false, Ok(spec)) = (keep, entry.spec(u32::MAX)) {
+            for f in spec.frames.clone() {
+                let _ = std::fs::remove_file(spec.path(f));
+            }
+            if let JobTarget::Sequence { dir, .. } = &spec.target {
+                // Only if nothing else is in it.
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+        log::info!(
+            "render queue: encoded {}",
+            entry.video.as_deref().unwrap_or(Path::new("?")).display()
+        );
+        if let Some(e) = self.queue.get_mut(id) {
+            e.status = QueueStatus::Done;
+        }
+    }
+    /// Loads a job's world, keeping the editor's camera.
+    pub(in crate::app) fn start_queue_load(&mut self, request: LoadRequest) {
+        let from_panel = self.session.world.as_ref().is_none_or(|w| w.from_panel);
+        let reuse = self
+            .session
+            .world
+            .as_ref()
+            .filter(|w| w.request.same_blocks(&request))
+            .map(|w| w.blocks.clone());
+        let camera = Some(self.scene.camera.clone());
+        self.start_load(request, from_panel, camera, reuse);
+    }
+    /// Marks job `id` failed; the queue goes on with the next one.
+    pub(in crate::app) fn fail_queued(&mut self, id: u64, message: String) {
+        log::error!("render queue: job failed: {message}");
+        if let Some(e) = self.queue.get_mut(id) {
+            e.status = QueueStatus::Failed(message);
+        }
+        self.queue_job = None;
+    }
+    /// Start: runs the waiting jobs from the top.
+    pub(in crate::app) fn start_queue(&mut self) {
+        if self.queue_running || self.queue.next_waiting().is_none() {
+            return;
+        }
+        log::info!("render queue: start");
+        self.queue_running = true;
+        self.editor_world = self
+            .session
+            .load
+            .as_ref()
+            .map(|l| l.request.clone())
+            .or_else(|| self.session.world.as_ref().map(|w| w.request.clone()));
+    }
+    /// The queue stopped (no waiting jobs, or Cancel): the editor's world and shader pack
+    /// come back if a job changed them.
+    pub(in crate::app) fn finish_queue(&mut self) {
+        log::info!("render queue: stopped");
+        self.queue_running = false;
+        self.queue_job = None;
+        self.queue_loading = None;
+        self.queue_pack = None;
+        self.queue_engine = None;
+        if let Some(e) = self
+            .queue
+            .jobs
+            .iter_mut()
+            .find(|j| j.status == QueueStatus::Preparing)
+        {
+            e.status = QueueStatus::Queued;
+        }
+        if let Some(request) = self.editor_world.take() {
+            let shown = self.session.world.as_ref().map(|w| &w.request);
+            let loading = self.session.load.as_ref().map(|l| &l.request);
+            if loading != Some(&request) && queue::needs_load(&request, shown) {
+                self.start_queue_load(request);
+            }
+        }
+        self.session.viewport.invalidate();
+    }
+    /// Cancel: stops the running (or preparing) job and the queue.
+    pub(in crate::app) fn cancel_queue(&mut self) {
+        if let Some((_, encoder)) = self.session.encoder.take() {
+            encoder.kill();
+        }
+        if let Some(job) = &mut self.session.job {
+            let mut engines = JobEngines {
+                preview: &mut self.session.preview,
+                pt: &mut self.session.path_tracer,
+                sp: &mut self.session.shader_packs.engine,
+            };
+            job.cancel(&mut engines);
+        }
+        if let Some(e) = self.queue_job.and_then(|id| self.queue.get_mut(id)) {
+            e.status = QueueStatus::Cancelled;
+        }
+        self.session.job = None;
+        self.finish_queue();
+    }
+    /// File name for a job's frames: the project's name, else the world's.
+    pub(in crate::app) fn job_name(&self) -> String {
+        let project = self.project_path.as_ref().map(|p| {
+            let name = project_dir::display_name(Some(p));
+            let suffix = format!(".{}", crate::project_file::EXTENSION);
+            match name.to_lowercase().strip_suffix(&suffix) {
+                Some(stem) => name[..stem.len()].to_owned(),
+                None => name,
+            }
+        });
+        let world = self.session.world.as_ref().map(|w| w.name.clone());
+        file_stem(&project.or(world).unwrap_or_else(|| "aktis".to_owned()))
+    }
+    /// "Add animation…" / "Add still…": asks where the frames go, then queues a snapshot of
+    /// the project (asking about frames already there).
+    pub(in crate::app) fn add_job(&mut self, kind: JobKind) {
+        let frame = self.timeline.frame_at(self.playhead);
+        let mut name = self.job_name();
+        let mut video = None;
+        let format = self.output.format;
+        let target = match kind {
+            JobKind::Animation if format.is_video() => {
+                let ext = format.extension();
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Save video")
+                    .add_filter(format.label(), &[ext])
+                    .set_file_name(format!("{name}.{ext}"));
+                if let Some(dir) = self.output.path.as_ref().and_then(|p| p.parent()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                let Some(path) = dialog.save_file() else {
+                    return;
+                };
+                let path = with_extension(path, ext);
+                self.output.path = Some(path.clone());
+                // Frames go next to the video: `<video>_frames/<video>_0001.png`.
+                name = file_stem(
+                    &path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                );
+                let dir = path
+                    .parent()
+                    .unwrap_or(Path::new("."))
+                    .join(format!("{name}_frames"));
+                video = Some(path);
+                JobTarget::Sequence {
+                    dir,
+                    name: name.clone(),
+                }
+            }
+            JobKind::Animation => {
+                let mut dialog = rfd::FileDialog::new().set_title("Folder for the frames");
+                if let Some(dir) = self.output.path.as_ref().filter(|p| p.is_dir()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                let Some(dir) = dialog.pick_folder() else {
+                    return;
+                };
+                self.output.path = Some(dir.clone());
+                JobTarget::Sequence {
+                    dir,
+                    name: name.clone(),
+                }
+            }
+            JobKind::Still => {
+                let picked = rfd::FileDialog::new()
+                    .set_title("Save still")
+                    .add_filter("PNG image", &["png"])
+                    .set_file_name(format!("{name}_{:04}.png", frame + 1))
+                    .save_file();
+                let Some(path) = picked else { return };
+                JobTarget::File(with_png_extension(path))
+            }
+        };
+        let project = self.job_snapshot();
+        let existing = queue::spec_from(&project, kind, frame, target.clone(), false, u32::MAX)
+            .existing_files()
+            .len();
+        let add = PendingAdd {
+            project,
+            name,
+            kind,
+            frame,
+            target,
+            video,
+            existing,
+        };
+        match kind {
+            // The save dialog already asked about replacing the file.
+            JobKind::Still => self.push_job(add, true),
+            JobKind::Animation if existing > 0 => self.queue_add = Some(add),
+            JobKind::Animation => self.push_job(add, false),
+        }
+    }
+    pub(in crate::app) fn push_job(&mut self, add: PendingAdd, replace: bool) {
+        match self.queue.add(
+            &add.project,
+            NewJob {
+                name: add.name,
+                kind: add.kind,
+                still_frame: add.frame,
+                target: add.target,
+                video: add.video,
+                replace,
+            },
+        ) {
+            Ok(_) => log::info!("render queue: job added"),
+            Err(e) => self.project_notes = vec![(true, e)],
+        }
+    }
+    /// "N frames are already there" when adding an animation: Replace, Keep or Cancel.
+    pub(in crate::app) fn queue_add_ui(&mut self, ctx: &egui::Context) {
+        let Some(add) = &self.queue_add else { return };
+        let count = add.existing;
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("replace_frames")).show(ctx, |ui| {
+            ui.set_max_width(400.0);
+            ui.heading(format!(
+                "{count} frame{} already there",
+                if count == 1 { " is" } else { "s are" }
+            ));
+            if let JobTarget::Sequence { dir, name } = &add.target {
+                ui.label(format!(
+                    "{} has files named {name}_####.png.",
+                    dir.display()
+                ));
+            }
+            ui.label("Replace renders every frame again; Keep renders only the missing ones.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Replace").clicked() {
+                    answer = Some(Some(true));
+                }
+                if ui.button("Keep").clicked() {
+                    answer = Some(Some(false));
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(None);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(None);
+        }
+        if let Some(choice) = answer {
+            let add = self.queue_add.take().expect("checked");
+            if let Some(replace) = choice {
+                self.push_job(add, replace);
+            }
+        }
+    }
+    /// The Render queue tab: Add, Start, the job list.
+    pub(in crate::app) fn queue_ui(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let empty_range = self.timeline.frame_range().is_empty();
+            if ui
+                .add_enabled(!empty_range, egui::Button::new("Add animation…"))
+                .on_hover_text(
+                    "Queues a snapshot of the project: frames in to out as PNG files in a folder.",
+                )
+                .on_disabled_hover_text("In and out are the same: there are no frames to render.")
+                .clicked()
+            {
+                self.add_job(JobKind::Animation);
+            }
+            if ui
+                .button("Add still…")
+                .on_hover_text(
+                    "Queues a snapshot of the project: the frame at the playhead as one PNG.",
+                )
+                .clicked()
+            {
+                self.add_job(JobKind::Still);
+            }
+            ui.separator();
+            if self.queue_running {
+                if ui
+                    .button("Cancel")
+                    .on_hover_text("Stops the running job and the queue; frames written stay.")
+                    .clicked()
+                {
+                    self.cancel_queue();
+                }
+            } else {
+                let can_start = self.queue.next_waiting().is_some() && self.session.load.is_none();
+                if ui
+                    .add_enabled(can_start, egui::Button::new("Start"))
+                    .on_hover_text(
+                        "Renders the queued jobs from the top, loading their worlds as needed.",
+                    )
+                    .on_disabled_hover_text(if self.session.load.is_some() {
+                        "Wait for the load to finish."
+                    } else {
+                        "No queued jobs."
+                    })
+                    .clicked()
+                {
+                    self.start_queue();
+                }
+            }
+            if self
+                .queue
+                .jobs
+                .iter()
+                .any(|j| j.status == QueueStatus::Done)
+                && ui.button("Clear finished").clicked()
+            {
+                self.queue.clear_finished();
+            }
+        });
+        ui.separator();
+        if self.queue.jobs.is_empty() {
+            ui.weak("No jobs yet. Add the project as an animation or a still, then press Start.");
+            return;
+        }
+        enum Action {
+            Up(u64),
+            Down(u64),
+            Duplicate(u64),
+            Remove(u64),
+            Again(u64),
+            Encode(u64),
+            Open(u64),
+            Pause,
+            Resume,
+        }
+        let mut action = None;
+        let busy = self.job_active();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::Grid::new("render_queue")
+                .num_columns(8)
+                .striped(true)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    for h in [
+                        "Name", "Kind", "Frames", "Engine", "Size", "Output", "Status", "",
+                    ] {
+                        ui.strong(h);
+                    }
+                    ui.end_row();
+                    let last = self.queue.jobs.len().saturating_sub(1);
+                    for (i, job) in self.queue.jobs.iter().enumerate() {
+                        ui.label(&job.name);
+                        ui.label(match job.kind {
+                            JobKind::Animation => "Animation",
+                            JobKind::Still => "Still",
+                        });
+                        ui.label(match job.kind {
+                            JobKind::Animation if !job.frames.is_empty() => format!(
+                                "{}–{} ({})",
+                                job.frames.start + 1,
+                                job.frames.end,
+                                job.frames.len()
+                            ),
+                            JobKind::Animation => "none".to_owned(),
+                            JobKind::Still => format!("frame {}", job.still_frame + 1),
+                        });
+                        ui.label(queue::engine_label(job.engine));
+                        ui.label(format!("{} × {}", job.size.0, job.size.1));
+                        let target = match (&job.video, &job.target) {
+                            (Some(video), _) => video.display().to_string(),
+                            (None, JobTarget::Sequence { dir, name }) => {
+                                format!("{}/{name}_####.png", dir.display())
+                            }
+                            (None, JobTarget::File(p)) => p.display().to_string(),
+                        };
+                        ui.add(egui::Label::new(egui::RichText::new(&target).weak()).truncate())
+                            .on_hover_text(&target);
+                        // Status: a bar for the running job.
+                        let running = self.queue_job == Some(job.id);
+                        match (&self.session.job, running) {
+                            (Some(runner), true) if job.status != QueueStatus::Preparing => {
+                                let (done, total) = (runner.done(), runner.total());
+                                let mut text = format!("{} · {done} / {total}", job.status.label());
+                                if let Some(eta) = runner.eta() {
+                                    text.push_str(&format!(
+                                        " · {} left",
+                                        crate::job::format_duration(eta)
+                                    ));
+                                }
+                                ui.add(
+                                    egui::ProgressBar::new(done as f32 / total.max(1) as f32)
+                                        .desired_width(240.0)
+                                        .text(text),
+                                )
+                                .on_hover_text(format!(
+                                    "{} elapsed",
+                                    crate::job::format_duration(runner.elapsed())
+                                ));
+                            }
+                            _ => {
+                                let label = match &job.status {
+                                    QueueStatus::Done
+                                    | QueueStatus::Cancelled
+                                    | QueueStatus::Interrupted
+                                        if job.frames_done > 0 =>
+                                    {
+                                        format!(
+                                            "{} · {} written",
+                                            job.status.label(),
+                                            job.frames_done
+                                        )
+                                    }
+                                    s => s.label().to_owned(),
+                                };
+                                let r = ui.label(label);
+                                if let QueueStatus::Failed(e) = &job.status {
+                                    r.on_hover_text(e);
+                                }
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            let id = job.id;
+                            let fixed = job.status.is_running();
+                            if running && job.status == QueueStatus::Rendering {
+                                if ui.small_button("Pause").clicked() {
+                                    action = Some(Action::Pause);
+                                }
+                            } else if running
+                                && job.status == QueueStatus::Paused
+                                && ui.small_button("Resume").clicked()
+                            {
+                                action = Some(Action::Resume);
+                            }
+                            if ui
+                                .add_enabled(i > 0 && !fixed, egui::Button::new("▲").small())
+                                .on_hover_text("Move up")
+                                .clicked()
+                            {
+                                action = Some(Action::Up(id));
+                            }
+                            if ui
+                                .add_enabled(i < last && !fixed, egui::Button::new("▼").small())
+                                .on_hover_text("Move down")
+                                .clicked()
+                            {
+                                action = Some(Action::Down(id));
+                            }
+                            if ui.small_button("Duplicate").clicked() {
+                                action = Some(Action::Duplicate(id));
+                            }
+                            if job.status.is_finished()
+                                && ui
+                                    .small_button("Run again")
+                                    .on_hover_text(
+                                        "Queues it again; frames already on disk are skipped.",
+                                    )
+                                    .clicked()
+                            {
+                                action = Some(Action::Again(id));
+                            }
+                            if job.video.is_some()
+                                && matches!(
+                                    job.status,
+                                    QueueStatus::Failed(_) | QueueStatus::Cancelled
+                                )
+                                && ui
+                                    .small_button("Encode again")
+                                    .on_hover_text("Runs ffmpeg again over the frames on disk.")
+                                    .clicked()
+                            {
+                                action = Some(Action::Encode(id));
+                            }
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Open as project").small())
+                                .on_hover_text(
+                                    "Loads this snapshot into the editor as an untitled project.",
+                                )
+                                .clicked()
+                            {
+                                action = Some(Action::Open(id));
+                            }
+                            if ui
+                                .add_enabled(!fixed, egui::Button::new("Remove").small())
+                                .clicked()
+                            {
+                                action = Some(Action::Remove(id));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+        // The latest failure's message (each failed row shows its own on hover).
+        if let Some((name, e)) = self.queue.jobs.iter().rev().find_map(|j| match &j.status {
+            QueueStatus::Failed(e) => Some((&j.name, e)),
+            _ => None,
+        }) {
+            ui.colored_label(
+                egui::Color32::from_rgb(255, 120, 120),
+                format!("{name}: {e}"),
+            );
+        }
+        match action {
+            Some(Action::Up(id)) => self.queue.shift(id, -1),
+            Some(Action::Down(id)) => self.queue.shift(id, 1),
+            Some(Action::Duplicate(id)) => self.queue.duplicate(id),
+            Some(Action::Remove(id)) => self.queue.remove(id),
+            Some(Action::Again(id)) => self.queue.run_again(id),
+            Some(Action::Encode(id)) => self.queue.encode_again(id),
+            Some(Action::Open(id)) => self.request_replace(ReplaceProject::Job(id)),
+            Some(Action::Pause) => {
+                if let Some(job) = &mut self.session.job {
+                    job.pause();
+                }
+            }
+            Some(Action::Resume) => {
+                if let Some(job) = &mut self.session.job {
+                    job.resume();
+                }
+                ui.ctx().request_repaint();
+            }
+            None => {}
+        }
+    }
+    /// The Orbit dialog: Create writes the keys (one undo step), Cancel closes it.
+    pub(in crate::app) fn orbit_ui(&mut self, ctx: &egui::Context) {
+        let Some(orbit) = &mut self.orbit_dialog else {
+            return;
+        };
+        let mut open = true;
+        let mut create = false;
+        let mut cancel = false;
+        let step = 1.0 / f64::from(self.timeline.fps.max(1));
+        egui::Window::new("Orbit")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::Grid::new("orbit_fields")
+                    .num_columns(2)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("Centre");
+                        ui.horizontal(|ui| {
+                            for (axis, v) in ["x ", "y ", "z "].into_iter().zip([
+                                &mut orbit.center.x,
+                                &mut orbit.center.y,
+                                &mut orbit.center.z,
+                            ]) {
+                                ui.add(egui::DragValue::new(v).speed(0.1).prefix(axis));
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Radius");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.radius)
+                                .range(0.5..=10_000.0)
+                                .speed(0.1)
+                                .suffix(" blocks"),
+                        );
+                        ui.end_row();
+                        ui.label("Height");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.height)
+                                .speed(0.1)
+                                .suffix(" blocks"),
+                        )
+                        .on_hover_text("Camera height above the centre");
+                        ui.end_row();
+                        ui.label("Start angle");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.start_angle)
+                                .range(0.0..=360.0)
+                                .speed(0.5)
+                                .suffix("°"),
+                        )
+                        .on_hover_text("0° = south of the centre, 90° = west");
+                        ui.end_row();
+                        ui.label("Turns");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.turns)
+                                .range(-100.0..=100.0)
+                                .speed(0.05),
+                        )
+                        .on_hover_text(
+                            "Positive: clockwise seen from above; negative: counter-clockwise",
+                        );
+                        ui.end_row();
+                        ui.label("Start");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.start)
+                                .range(0.0..=crate::orbit::MAX_DURATION)
+                                .speed(step)
+                                .suffix(" s")
+                                .max_decimals(3),
+                        );
+                        ui.end_row();
+                        ui.label("Duration");
+                        ui.add(
+                            egui::DragValue::new(&mut orbit.duration)
+                                .range(step..=crate::orbit::MAX_DURATION)
+                                .speed(step)
+                                .suffix(" s")
+                                .max_decimals(3),
+                        );
+                        ui.end_row();
+                    });
+                ui.weak(
+                    "Replaces Position and Look at keys from start to end. The timeline grows \
+                     if the orbit runs past its end.",
+                );
+                ui.horizontal(|ui| {
+                    create = ui
+                        .add_enabled(orbit.is_valid(), egui::Button::new("Create"))
+                        .clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if create {
+            orbit.apply(&mut self.timeline);
+            self.camera_override = CameraOverride::default();
+            log::info!("orbit: {orbit:?}");
+        }
+        if create || cancel || !open {
+            self.orbit_dialog = None;
+        }
+    }
+    /// The bottom panel: tab bar, and the Timeline or Render queue tab when open.
+    pub(in crate::app) fn bottom_panel_ui(&mut self, ui: &mut egui::Ui) {
+        timeline_panel::tab_bar(ui, &mut self.timeline_panel);
+        if !self.timeline_panel.open {
+            return;
+        }
+        if self.timeline_panel.tab == timeline_panel::Tab::Queue {
+            self.queue_ui(ui);
+            return;
+        }
+        let shown = self.shown_scene();
+        let response = timeline_panel::ui(
+            ui,
+            &mut self.timeline_panel,
+            &mut self.timeline,
+            &mut self.scene,
+            &mut self.playhead,
+            &shown,
+            &mut self.playback,
+        );
+        if response.playhead_moved {
+            // Moving the playhead puts the camera back on the timeline.
+            self.camera_override = CameraOverride::default();
+            self.playback.seek(self.playhead);
+        }
+        if response.orbit && !self.job_active() {
+            self.open_orbit_dialog();
+        }
+    }
+    /// K: Play/Pause (Space is the fly camera's). Not while a text field has the keyboard.
+    pub(in crate::app) fn play_shortcut(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() || self.job_active() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::K)) {
+            self.playhead = self.playback.toggle(&self.timeline, self.playhead);
+            self.camera_override = CameraOverride::default();
+        }
+    }
+    /// Advances playback by the wall-clock time since the last frame; while playing, the
+    /// camera follows the timeline and frames keep coming.
+    pub(in crate::app) fn tick_playback(&mut self, ctx: &egui::Context) {
+        if self.job_active() {
+            // The engines belong to the job: no playback meanwhile.
+            self.playback.pause();
+        }
+        if !self.playback.is_playing() {
+            self.last_tick = None;
+            return;
+        }
+        let now = std::time::Instant::now();
+        let dt = self
+            .last_tick
+            .map_or(0.0, |last| now.duration_since(last).as_secs_f64());
+        self.last_tick = Some(now);
+        if let Some(t) = self
+            .playback
+            .advance(&self.timeline, dt, self.timeline_panel.looping)
+            && t != self.playhead
+        {
+            self.playhead = t;
+            self.camera_override = CameraOverride::default();
+        }
+        ctx.request_repaint();
+    }
+    /// Format, quality and Keep frames for animation jobs, and the ffmpeg in use.
+    pub(in crate::app) fn format_ui(&mut self, ui: &mut egui::Ui) {
+        let have_ffmpeg = self.ffmpeg.is_ok();
+        let before = self.output.format;
+        egui::ComboBox::from_label("Format")
+            .selected_text(self.output.format.label())
+            .show_ui(ui, |ui| {
+                for f in OutputFormat::ALL {
+                    let enabled = !f.is_video() || have_ffmpeg;
+                    ui.add_enabled_ui(enabled, |ui| {
+                        ui.selectable_value(&mut self.output.format, f, f.label())
+                    })
+                    .response
+                    .on_disabled_hover_text("Needs ffmpeg (see below).");
+                }
+            })
+            .response
+            .on_hover_text("What animation jobs write (stills are always PNG).");
+        if self.output.format != before {
+            self.output.quality = self.output.format.default_quality();
+        }
+        if self.output.format.has_quality() {
+            ui.add(egui::Slider::new(&mut self.output.quality, 0..=51).text("Quality (CRF)"))
+                .on_hover_text("Lower is better and larger; 18 looks lossless for H.264.");
+        }
+        if self.output.format.is_video() {
+            ui.checkbox(&mut self.output.keep_frames, "Keep frames")
+                .on_hover_text("Keep the PNG frames next to the video after encoding.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            match &self.ffmpeg {
+                Ok(f) => {
+                    ui.weak(format!("ffmpeg {}", f.version))
+                        .on_hover_text(f.path.display().to_string());
+                }
+                Err(e) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, e)
+                        .on_hover_text(ffmpeg::install_hint());
+                }
+            }
+            let mut changed = false;
+            if ui
+                .small_button("Choose…")
+                .on_hover_text("Pick the ffmpeg executable to use.")
+                .clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose ffmpeg")
+                    .pick_file()
+            {
+                self.ffmpeg_choice = Some(path);
+                changed = true;
+            }
+            if self.ffmpeg_choice.is_some()
+                && ui
+                    .small_button("Automatic")
+                    .on_hover_text("Search PATH and the usual install folders again.")
+                    .clicked()
+            {
+                self.ffmpeg_choice = None;
+                changed = true;
+            }
+            if changed {
+                self.ffmpeg = ffmpeg::find(self.ffmpeg_choice.as_deref());
+            }
+        });
+        if !have_ffmpeg {
+            ui.weak(ffmpeg::install_hint());
+        }
+    }
+}

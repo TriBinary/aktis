@@ -1,0 +1,464 @@
+//! The session: world loads, re-centring, engine geometry and shader-pack builds. Shared
+//! by every screen (ADR 0022).
+
+use super::*;
+
+impl AktisApp {
+    /// Starts a background load. `camera` is kept instead of the default placement; `reuse`
+    /// skips reading chunks (only for a request with the same blocks).
+    pub(in crate::app) fn start_load(
+        &mut self,
+        request: LoadRequest,
+        from_panel: bool,
+        camera: Option<Camera>,
+        reuse: Option<Reuse>,
+    ) {
+        log::info!(
+            "loading {} (radius {}, y {}..{}, {} packs{})",
+            request.world.display(),
+            request.radius,
+            request.min_y,
+            request.max_y,
+            request.packs.len(),
+            if reuse.is_some() {
+                ", reusing blocks"
+            } else {
+                ""
+            }
+        );
+        let ctx = self.egui_ctx.clone();
+        self.error = None;
+        // Replacing a running load drops (cancels) it.
+        self.session.load = Some(PendingLoad {
+            task: LoadTask::spawn(
+                request.clone(),
+                reuse,
+                self.wanted_residency(),
+                Some(Budget::new(request.memory_budget_gb, self.engines_in_use())),
+                move || ctx.request_repaint(),
+            ),
+            request,
+            from_panel,
+            recentre: false,
+            camera,
+        });
+    }
+    /// Re-centring (M8 task 9, far-terrain.md → "Re-centring"): when the camera is more than
+    /// half the detail radius (at least 2 chunks) from the detail area's centre, loads a new
+    /// detail area (and far terrain) around it in the background, keeping the camera; the
+    /// old world stays on screen until the new one is in. Not while loading, playing back
+    /// or rendering jobs, and not when the user chose the centre.
+    pub(in crate::app) fn maybe_recentre(&mut self) {
+        let Some(w) = &self.session.world else { return };
+        let auto_centre = w.request.center.is_none() || w.auto_centre;
+        if !auto_centre
+            || self.session.load.is_some()
+            || self.queue_running
+            || self.job_active()
+            || self.playback.is_playing()
+        {
+            return;
+        }
+        let camera = self.shown_scene().camera;
+        let Some(target) =
+            crate::loader::recentre_target(camera.position, w.blocks.center, w.radius)
+        else {
+            return;
+        };
+        let chunk = (target.0.div_euclid(16), target.1.div_euclid(16));
+        if self.recentre_failed == Some(chunk) {
+            return;
+        }
+        let request = LoadRequest {
+            center: Some(target),
+            ..w.request.clone()
+        };
+        log::info!(
+            "re-centring the detail area on {}, {} (camera left it)",
+            target.0,
+            target.1
+        );
+        let from_panel = w.from_panel;
+        let error = self.error.take();
+        self.start_load(request, from_panel, Some(camera), None);
+        self.error = error;
+        if let Some(l) = &mut self.session.load {
+            l.recentre = true;
+        }
+    }
+    pub(in crate::app) fn poll_load(&mut self) {
+        let Some(pending) = &mut self.session.load else {
+            return;
+        };
+        if let LoadPoll::Finished(result) = pending.task.poll() {
+            let pending = self.session.load.take().expect("load is running");
+            match result {
+                Ok(w) => {
+                    self.recentre_failed = None;
+                    self.install_world(*w, &pending);
+                }
+                Err(e) => {
+                    if pending.recentre
+                        && let Some((x, z)) = pending.request.center
+                    {
+                        // Don't retry the same place every frame.
+                        self.recentre_failed = Some((x.div_euclid(16), z.div_euclid(16)));
+                    }
+                    self.error = Some(format!("{e:#}"));
+                }
+            }
+        }
+    }
+    pub(in crate::app) fn install_world(&mut self, w: LoadedWorld, pending: &PendingLoad) {
+        // The previous world's geometry goes first, so both are never on the GPU together.
+        self.session.mesh_task = None;
+        self.session.preview.clear_world();
+        self.session.path_tracer.clear_world();
+        self.session.shader_packs.release_world();
+        let pack_world = Arc::new(PackWorld {
+            grid: Arc::clone(&w.grid),
+            entities: Arc::clone(&w.entities),
+            assets: w.assets,
+            celestial: w.celestial,
+            render_distance: (w.radius as f32 + 0.5) * 16.0,
+            far: w.far.clone(),
+        });
+        if let Some(camera) = &pending.camera {
+            self.scene.camera = camera.clone();
+        } else {
+            self.scene.camera = overview_camera(w.center.as_vec3(), &self.scene.camera);
+        }
+        log::info!("world '{}' loaded in {:.1} s", w.name, w.seconds);
+        self.session.world = Some(WorldInfo {
+            blocks: Reuse {
+                name: w.name.clone(),
+                center: w.center,
+                grid: w.grid,
+                entities: w.entities,
+                radius: w.radius,
+                fitted: w.fitted.clone(),
+                far: w.far.clone(),
+            },
+            reused: w.reused,
+            fitted: w.fitted,
+            textures: TextureInfo::of(pack_world.assets.textures()),
+            pack_world,
+            name: w.name,
+            radius: w.radius,
+            auto_centre: pending.recentre,
+            far_quads: None,
+            quads: None,
+            preview: None,
+            pt_mib: None,
+            pt_failed: false,
+            resident: Residency::default(),
+            packs: w.packs_used,
+            pack_warnings: w.pack_warnings,
+            load_seconds: w.seconds,
+            from_panel: pending.from_panel,
+            request: pending.request.clone(),
+        });
+        self.session.world_version += 1;
+        self.error = None;
+        if let Some(mesh) = w.mesh {
+            let wanted = Residency {
+                preview: true,
+                path_tracer: w.quad_grid.is_some(),
+            };
+            self.upload_geometry(
+                wanted,
+                &mesh,
+                w.quad_grid.as_ref(),
+                (w.far_mesh.as_ref(), w.far_field.as_ref()),
+            );
+        }
+    }
+    /// The geometry the viewport's engine and the queue's current job need (ADR 0020).
+    pub(in crate::app) fn wanted_residency(&self) -> Residency {
+        self.engines_in_use()
+            .into_iter()
+            .map(Residency::for_engine)
+            .fold(Residency::default(), Residency::union)
+    }
+    /// The engines in use: the viewport's and the queue's current job's (the memory budget
+    /// sizes a load for the costliest).
+    pub(in crate::app) fn engines_in_use(&self) -> Vec<EngineChoice> {
+        let job = self
+            .session
+            .job
+            .as_ref()
+            .map(|j| j.spec().engine)
+            .or(self.queue_engine);
+        std::iter::once(self.engine).chain(job).collect()
+    }
+    /// Whether `engine`'s geometry for the world on screen is on the GPU (shader packs are
+    /// checked by the queue with `ShaderPacks::ready_for`).
+    pub(in crate::app) fn engine_resident(&self, engine: EngineChoice) -> bool {
+        let need = Residency::for_engine(engine);
+        self.session.world.as_ref().is_some_and(|w| {
+            // Asking only for `need` frees nothing that matters here; only the build counts.
+            residency_plan(need, w.resident, w.pt_failed).1.is_empty()
+        })
+    }
+    /// Uploads freshly built geometry for `wanted` and records what is on the GPU.
+    pub(in crate::app) fn upload_geometry(
+        &mut self,
+        wanted: Residency,
+        mesh: &aktis_render::mesh::WorldMesh,
+        quad_grid: Option<&aktis_pt::accel::QuadGrid>,
+        (far_mesh, far_field): (
+            Option<&aktis_render::lod::FarMesh>,
+            Option<&aktis_pt::far::FarField>,
+        ),
+    ) {
+        let Some(w) = &mut self.session.world else {
+            return;
+        };
+        w.quads = Some(mesh.stats.quads as u64);
+        let textures = w.pack_world.assets.textures();
+        // Uploads run in an out-of-memory error scope: a GPU that can't hold the world
+        // disables that engine with a message instead of ending the app (ADR 0020).
+        let device = &self.session.gpu.device;
+        if wanted.preview {
+            match catch_out_of_memory(device, || {
+                self.session
+                    .preview
+                    .upload_world(&self.session.gpu, mesh, textures)
+            })
+            .and_then(|r| r)
+            {
+                Ok(()) => {
+                    // Far terrain is drawn by the preview (M8 task 6); without GPU memory
+                    // for it the detail area still shows.
+                    if let Some(far) = far_mesh
+                        && let Err(e) = catch_out_of_memory(device, || {
+                            self.session
+                                .preview
+                                .upload_far(&self.session.gpu, far, mesh.origin)
+                        })
+                    {
+                        log::error!("far terrain upload failed: {e}");
+                        self.session.preview.clear_far();
+                        self.error = Some(format!("Can't show the far terrain: {e}"));
+                    }
+                    let stats = self.session.preview.stats();
+                    w.preview = Some((stats.draws, stats.gpu_bytes as f64 / 1048576.0));
+                    w.far_quads = (stats.far_quads > 0).then_some(stats.far_quads);
+                    w.resident.preview = true;
+                }
+                Err(e) => {
+                    log::error!("upload failed: {e}");
+                    self.session.preview.clear_world();
+                    self.error = Some(format!("Can't show this world: {e}"));
+                }
+            }
+        }
+        if let (true, Some(grid)) = (wanted.path_tracer, quad_grid) {
+            // The preview works without the path tracer, so a failure only disables it.
+            match catch_out_of_memory(device, || {
+                self.session.path_tracer.upload_world(
+                    &self.session.gpu,
+                    grid,
+                    mesh.origin,
+                    textures,
+                )
+            })
+            .and_then(|r| r)
+            {
+                Ok(()) => {
+                    // Far terrain (M8 task 7); without memory for it the near world still
+                    // renders.
+                    if let Some(field) = far_field
+                        && let Err(e) = catch_out_of_memory(device, || {
+                            self.session
+                                .path_tracer
+                                .upload_far(&self.session.gpu, field)
+                        })
+                        .and_then(|r| r)
+                    {
+                        log::error!("path tracer far terrain upload failed: {e}");
+                        self.session.path_tracer.clear_far();
+                        self.error =
+                            Some(format!("The path tracer can't show the far terrain: {e}"));
+                    }
+                    w.pt_mib = Some(self.session.path_tracer.stats().gpu_bytes as f64 / 1048576.0);
+                    w.resident.path_tracer = true;
+                }
+                Err(e) => {
+                    log::error!("path tracer upload failed: {e}");
+                    self.session.path_tracer.clear_world();
+                    w.pt_failed = true;
+                    self.error = Some(
+                        "The path tracer can't hold this world (see the log); the preview \
+                         still works."
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        log::info!(
+            "world '{}' on the GPU: preview {:?}, path tracer {:?} MiB",
+            w.name,
+            w.preview.map(|p| p.1.round()),
+            w.pt_mib.map(f64::round)
+        );
+        self.session.viewport.invalidate();
+    }
+    /// Keeps on the GPU exactly the geometry the engines in use need (ADR 0020): frees the
+    /// rest and builds what is missing on a worker thread from the kept blocks.
+    pub(in crate::app) fn sync_residency(&mut self) {
+        // A finished build for the world on screen.
+        if let Some(task) = &mut self.session.mesh_task
+            && let Some(geometry) = task.poll()
+        {
+            let version = task.world_version;
+            self.session.mesh_task = None;
+            if version == self.session.world_version {
+                let wanted = geometry.wanted.missing_from(
+                    self.session
+                        .world
+                        .as_ref()
+                        .map(|w| w.resident)
+                        .unwrap_or_default(),
+                );
+                self.upload_geometry(
+                    wanted,
+                    &geometry.mesh,
+                    geometry.quad_grid.as_ref(),
+                    (geometry.far_mesh.as_ref(), geometry.far_field.as_ref()),
+                );
+            }
+        }
+        let job_engine = self
+            .session
+            .job
+            .as_ref()
+            .map(|j| j.spec().engine)
+            .or(self.queue_engine);
+        let pack_wanted = self.engine == EngineChoice::ShaderPack
+            || job_engine == Some(EngineChoice::ShaderPack)
+            || self.queue_pack.is_some();
+        if !pack_wanted {
+            self.session.shader_packs.release_world();
+        }
+        // A running load brings its own geometry.
+        if self.session.load.is_some() {
+            return;
+        }
+        let wanted = self.wanted_residency();
+        let Some(w) = &mut self.session.world else {
+            self.session.mesh_task = None;
+            return;
+        };
+        let (free, missing) = residency_plan(wanted, w.resident, w.pt_failed);
+        let mut freed = false;
+        if free.preview {
+            self.session.preview.clear_world();
+            w.resident.preview = false;
+            w.preview = None;
+            w.far_quads = None;
+            freed = true;
+        }
+        if free.path_tracer {
+            self.session.path_tracer.clear_world();
+            w.resident.path_tracer = false;
+            w.pt_mib = None;
+            freed = true;
+        }
+        if freed {
+            log::info!(
+                "freed engine geometry no longer in use: now {:?}",
+                w.resident
+            );
+            self.session.viewport.invalidate();
+        }
+        if missing.is_empty() {
+            self.session.mesh_task = None;
+        } else if self
+            .session
+            .mesh_task
+            .as_ref()
+            .is_none_or(|t| t.world_version != self.session.world_version || t.wanted != missing)
+        {
+            let ctx = self.egui_ctx.clone();
+            self.session.mesh_task = Some(MeshTask::spawn(
+                Arc::clone(&w.pack_world),
+                self.session.world_version,
+                missing,
+                move || ctx.request_repaint(),
+            ));
+        }
+    }
+    /// Game folder of the chosen instance (the key for shader-pack choices; empty without
+    /// one).
+    pub(in crate::app) fn instance_key(&self) -> PathBuf {
+        self.project.settings.instance.clone().unwrap_or_default()
+    }
+    /// The shader pack to render with: `--shaderpack`, else the instance's choice.
+    pub(in crate::app) fn chosen_shader_pack(&self) -> Option<PathBuf> {
+        if let Some(pack) = &self.queue_pack {
+            return Some(pack.clone());
+        }
+        match &self.shader_pack_override {
+            Some((p, _)) => Some(p.clone()),
+            None => self
+                .shader_pack_choices
+                .get(&self.instance_key())
+                .and_then(|c| c.selected.clone()),
+        }
+    }
+    /// Picks up a finished shader-pack build and, with the Shader Pack engine selected,
+    /// starts one when the pack or the world changed.
+    pub(in crate::app) fn sync_shader_pack(&mut self) {
+        let world = self
+            .session
+            .world
+            .as_ref()
+            .map(|w| (self.session.world_version, &w.pack_world));
+        if self.session.shader_packs.poll(world) {
+            self.session.viewport.invalidate();
+        }
+        // Wait for a running load: its world would make the build start over.
+        let wanted = self.engine == EngineChoice::ShaderPack || self.queue_pack.is_some();
+        if wanted && self.session.load.is_none() {
+            let pack = self.chosen_shader_pack();
+            let ctx = self.egui_ctx.clone();
+            let world = self
+                .session
+                .world
+                .as_ref()
+                .map(|w| (self.session.world_version, &w.pack_world));
+            self.session
+                .shader_packs
+                .sync(&self.session.gpu, pack.as_deref(), world, move || {
+                    ctx.request_repaint()
+                });
+        }
+    }
+    /// Whether a job's runner holds the engines (the viewport shows its frame).
+    pub(in crate::app) fn engines_busy(&self) -> bool {
+        self.session
+            .job
+            .as_ref()
+            .is_some_and(|j| j.status().is_active())
+    }
+    /// The image the viewport shows for the selected engine, read back from the GPU, or
+    /// `None` (nothing rendered yet, or a job holds the engines).
+    pub(in crate::app) fn shown_pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        if self.engines_busy() {
+            return None;
+        }
+        let output = match self.engine {
+            EngineChoice::Preview => self.session.preview.output(),
+            EngineChoice::PathTracer => self.session.path_tracer.output(),
+            EngineChoice::ShaderPack => self.session.shader_packs.engine.output(),
+        }?;
+        match aktis_render::readback::read_rgba8(&self.session.gpu, &output.texture) {
+            Ok(rgba) => Some((output.texture.width(), output.texture.height(), rgba)),
+            Err(e) => {
+                log::warn!("thumbnail readback: {e}");
+                None
+            }
+        }
+    }
+}

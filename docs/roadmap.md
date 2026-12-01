@@ -1199,10 +1199,20 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       `output.rs`; 591 workspace tests pass. Interim, until task 8: Image
       projects open in today's layout and don't save timeline edits (a note says so).
       Smoke-test rows 36–38 added; not run by hand yet.
-- [ ] 3. **App shell** (app): `Screen` (Home / Workspace), a shared `Session` (world,
+- [x] 3. **App shell** (app): `Screen` (Home / Workspace), a shared `Session` (world,
       engines, loader, job runner), `app.rs` split into `home/` and `workspace/{common,
       image,video}`; today's layout becomes the Video workspace. *Verify:* no visible
       change in a Video project; all tests pass.
+      *Done:* 2026-12-01. `app.rs` (3 853 lines) became `app/mod.rs` (struct, `Session`,
+      `Screen`, start-up, saved state), `app/session.rs`, `app/home.rs` and
+      `app/workspace/{mod,file,panels,viewport,video}.rs`; no file over ~1 000 lines. Session
+      fields: GPU and render state, the three engines, viewport, world, loads, mesh task,
+      denoiser, job runner, encoder. Changes from the plan (flagged): "common" became
+      `file`, `panels` and `viewport`; `image.rs` waits for task 8; File › Home shows a
+      simple recent-projects list so the screen switch can be tried before task 4 (the
+      app still starts in the workspace). Methods only moved; no behaviour change besides
+      File › Home. fmt, clippy, `cargo doc` and 591 tests clean. Smoke row 39 added; not
+      run by hand.
 - [ ] 4. **Home screen** (app): New Image / New Video / Open…, recents grid and list with
       thumbnail, mode badge, canvas, world and date; search, mode filter, sort; card menu
       (Open, Reveal, Duplicate, Rename, Remove from recents, Move to Trash); missing

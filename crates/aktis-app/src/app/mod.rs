@@ -1,0 +1,926 @@
+//! Top-level application state: the `Session` (GPU, engines, world), the open project's
+//! state and the `Screen` shown. Submodules hold the rest: `session` (loads, geometry,
+//! shader-pack builds), `home` (the Home screen) and `workspace` (layout, panels, viewport,
+//! project files, and the Video workspace's timeline, queue and encoding). See
+//! `docs/subsystems/app.md` → "Modules".
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aktis_pt::{PathTracer, PtView};
+use aktis_render::preview::PreviewRenderer;
+use aktis_render::{GpuContext, RenderEngine};
+use aktis_scene::timeline::Timeline;
+use aktis_scene::{Camera, Scene};
+use anyhow::Context;
+use eframe::egui_wgpu;
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use crate::animate::{self, CameraOverride};
+use crate::budget::{Budget, Fitted};
+use crate::cli::Args;
+use crate::denoising::{self, DenoiseSettings, Denoising};
+use crate::ffmpeg::{self, Encoder, Ffmpeg};
+use crate::fly::{FlyCamera, MoveKeys};
+use crate::history::History;
+use crate::job::{JobKind, JobStatus, JobTarget};
+use crate::job_runner::{JobEngines, JobRunner};
+use crate::loader::{
+    LoadPoll, LoadRequest, LoadStage, LoadTask, LoadedWorld, MeshTask, Residency, Reuse,
+    residency_plan,
+};
+use crate::orbit::Orbit;
+use crate::output::{self, OutputFormat, OutputSettings, RenderSize};
+use crate::playback::{self, Playback};
+use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
+use crate::project_dir;
+use crate::project_file::{
+    EngineChoice, EngineSection, PacksSection, ProjectFile, ProjectMode, View, WorldSection,
+};
+use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
+use crate::queue::{self, NewJob, QueueStatus, RenderQueue};
+use crate::recent::{self, Library, RecentProject, Recents};
+use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
+use crate::timeline_panel::{self, PanelState};
+use crate::viewport::{Engines, FrameKey, Source, Viewport, frame_guide, pixel_size};
+use aktis_render::catch_out_of_memory;
+
+mod home;
+mod session;
+mod workspace;
+
+/// Which screen fills the window (ADR 0022).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Screen {
+    /// Recent projects (M9 task 4 makes it the start screen).
+    Home,
+    /// The open project's workspace.
+    #[default]
+    Workspace,
+}
+
+/// eframe storage key for [`Saved`].
+const STORAGE_KEY: &str = "aktis";
+
+/// File menu shortcuts.
+const SHORTCUT_NEW: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
+const SHORTCUT_OPEN: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::O);
+const SHORTCUT_SAVE: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::S);
+const SHORTCUT_SAVE_AS: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
+    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+    egui::Key::S,
+);
+
+/// Edit menu shortcuts.
+const SHORTCUT_UNDO: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
+const SHORTCUT_REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
+    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+    egui::Key::Z,
+);
+
+/// A File menu action that replaces the project, so it asks about unsaved changes first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReplaceProject {
+    New,
+    /// Open a project folder.
+    Open,
+    /// Open a project file: a format-1 file or a folder's `project.aktis.toml`.
+    OpenFile,
+    /// Open this project folder or format-1 file (a recent project from Home).
+    OpenPath(PathBuf),
+    /// Open a queued job's snapshot as an untitled project.
+    Job(u64),
+}
+
+/// An animation job waiting for "frames already there: Replace / Keep / Cancel".
+struct PendingAdd {
+    project: ProjectFile,
+    name: String,
+    kind: JobKind,
+    frame: u32,
+    target: JobTarget,
+    video: Option<PathBuf>,
+    existing: usize,
+}
+
+/// State kept between runs (eframe storage).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Saved {
+    project: ProjectSettings,
+    /// Install folders and pack lists shared by every project; `None` in saved state from
+    /// before M9, which is seeded from `project` and `shader_packs`.
+    library: Option<Library>,
+    /// Recent projects, most recent first.
+    recent: Recents,
+    /// The open project's mode.
+    mode: ProjectMode,
+    /// The open Image project's views.
+    views: Vec<View>,
+    scene: Scene,
+    speed: Option<f32>,
+    engine: EngineChoice,
+    path_tracer: SavedPtSettings,
+    denoise: DenoiseSettings,
+    /// Shader-pack lists from before M9 (now in `library`); read, never written.
+    #[serde(skip_serializing)]
+    shader_packs: SavedShaderPacks,
+    /// The timeline being edited (also in the project file).
+    timeline: Timeline,
+    /// Output settings (also in the project file).
+    output: OutputSettings,
+    /// The open project file (a project folder's `project.aktis.toml`, or a format-1
+    /// file); `None` = untitled.
+    project_path: Option<PathBuf>,
+    /// The open project's world when it couldn't be loaded (see `AktisApp::world_override`).
+    world_override: Option<(WorldSection, PacksSection)>,
+    /// Playhead time in seconds.
+    playhead: f64,
+    /// Bottom panel: open, tab, collapsed groups, zoom.
+    timeline_panel: PanelState,
+    /// What size the viewport renders at.
+    render_size: RenderSize,
+    /// The render queue.
+    queue: RenderQueue,
+    /// The ffmpeg chosen with "Choose…"; `None` = search automatically.
+    ffmpeg_path: Option<PathBuf>,
+}
+
+impl Saved {
+    /// Moves the library into place: from `library`, or for saved state older than M9 from
+    /// the Project panel's and shader packs' lists (read, never written again).
+    fn seed_library(&mut self) {
+        let library = self.library.take().unwrap_or_else(|| Library {
+            extra_dirs: std::mem::take(&mut self.project.extra_dirs),
+            packs: std::mem::take(&mut self.project.packs),
+            shader_packs: std::mem::take(&mut self.shader_packs),
+        });
+        self.project.extra_dirs = library.extra_dirs;
+        self.project.packs = library.packs;
+        self.shader_packs = library.shader_packs;
+    }
+}
+
+/// Summary of the uploaded world, for the project panel.
+struct WorldInfo {
+    name: String,
+    /// Radius loaded (lower than the request's when the memory budget lowered it).
+    radius: i32,
+    /// What the memory budget did on this load.
+    fitted: Option<Fitted>,
+    /// The centre came from re-centring (M8 task 9), so it may move again.
+    auto_centre: bool,
+    /// Far-terrain quads in the preview, while they're on the GPU.
+    far_quads: Option<u64>,
+    /// Quads of the meshed world (`None` until a mesh was built for an engine).
+    quads: Option<u64>,
+    /// Preview draws per frame and GPU memory, while its geometry is on the GPU.
+    preview: Option<(u64, f64)>,
+    /// Path-tracer GPU memory, while its data is on the GPU.
+    pt_mib: Option<f64>,
+    /// The path tracer couldn't hold this world (not retried until the next load).
+    pt_failed: bool,
+    /// Which engines' geometry is on the GPU.
+    resident: Residency,
+    /// Resource packs on top of the jar.
+    packs: usize,
+    /// Problems with resource packs, shown under the stats.
+    pack_warnings: Vec<String>,
+    load_seconds: f32,
+    /// Loaded from the project panel (not the command line), so it is reopened next run.
+    from_panel: bool,
+    /// What was loaded (the packs panel compares and reuses it for Apply).
+    request: LoadRequest,
+    /// The world's blocks, kept so Apply skips reading chunks.
+    blocks: Reuse,
+    /// This load reused the previous load's blocks.
+    reused: bool,
+    /// Texture array: layers, layer size, size without the cap, layers scaled down, bytes.
+    textures: TextureInfo,
+    /// What the shader-pack engine builds its geometry from.
+    pack_world: Arc<PackWorld>,
+}
+
+/// Summary of a world's texture array.
+#[derive(Debug, Clone, Copy)]
+struct TextureInfo {
+    layers: u32,
+    size: u32,
+    natural_size: u32,
+    downscaled: u32,
+    bytes: u64,
+    /// Layers with a LabPBR normal / specular map.
+    pbr: (u32, u32),
+}
+
+impl TextureInfo {
+    fn of(t: &aktis_assets::TextureArray) -> Self {
+        Self {
+            layers: t.layer_count(),
+            size: t.size(),
+            natural_size: t.natural_size(),
+            downscaled: t.downscaled(),
+            bytes: t.bytes(),
+            pbr: t.pbr_layer_counts(),
+        }
+    }
+
+    /// "1250 × 128 px · 104 MiB", plus LabPBR map counts and "(37 scaled down from up to
+    /// 512 px)" when they apply. Memory includes the PBR maps.
+    fn label(&self) -> String {
+        let mut s = format!(
+            "{} × {} px · {:.0} MiB",
+            self.layers,
+            self.size,
+            self.bytes as f64 / 1048576.0
+        );
+        if self.pbr != (0, 0) {
+            s.push_str(&format!(
+                ", LabPBR: {} normal, {} specular maps",
+                self.pbr.0, self.pbr.1
+            ));
+        }
+        if self.downscaled > 0 {
+            s.push_str(&format!(
+                " ({} scaled down from up to {} px)",
+                self.downscaled, self.natural_size
+            ));
+        }
+        s
+    }
+}
+
+/// A load in progress and what to do when it finishes.
+struct PendingLoad {
+    task: LoadTask,
+    request: LoadRequest,
+    from_panel: bool,
+    /// Started by re-centring (M8 task 9): the centre follows the camera, not the user.
+    recentre: bool,
+    /// Camera to restore instead of the default placement (reopening the last session).
+    camera: Option<Camera>,
+}
+
+/// Smoothed frame rate, measured only while the viewport redraws continuously.
+#[derive(Default)]
+struct FrameRate {
+    /// Exponential moving average of the frame time in seconds; `None` when idle.
+    avg_dt: Option<f32>,
+}
+
+impl FrameRate {
+    fn update(&mut self, active: bool, dt: f32) {
+        self.avg_dt = match (active, self.avg_dt) {
+            (false, _) => None,
+            (true, None) => Some(dt),
+            (true, Some(avg)) => Some(avg + (dt - avg) * 0.1),
+        };
+    }
+
+    fn label(&self) -> String {
+        match self.avg_dt {
+            Some(dt) if dt > 0.0 => format!("{:.0} FPS ({:.1} ms)", 1.0 / dt, dt * 1000.0),
+            _ => "idle".to_owned(),
+        }
+    }
+}
+
+/// What outlives a screen: the GPU, the three engines, the viewport, the world they draw and
+/// the loads, mesh builds and job that change it. The Home screen and every workspace share
+/// it (ADR 0022).
+struct Session {
+    render_state: egui_wgpu::RenderState,
+    gpu: GpuContext,
+    preview: PreviewRenderer,
+    path_tracer: PathTracer,
+    /// The shader-pack engine and its background build.
+    shader_packs: ShaderPacks,
+    viewport: Viewport,
+    /// Bumped whenever the preview's world changes.
+    world_version: u64,
+    world: Option<WorldInfo>,
+    load: Option<PendingLoad>,
+    /// Geometry being built for an engine chosen after the load (ADR 0020).
+    mesh_task: Option<MeshTask>,
+    /// The denoiser worker and its latest result.
+    denoising: Denoising,
+    /// The runner of the current job once it renders.
+    job: Option<JobRunner>,
+    /// The running encode and its job.
+    encoder: Option<(u64, Encoder)>,
+}
+
+/// Top-level application state.
+pub struct AktisApp {
+    /// The GPU, the engines and the world they draw (shared by every screen).
+    session: Session,
+    /// The screen shown (not saved: the app starts in the workspace until task 4).
+    screen: Screen,
+    scene: Scene,
+    fly: FlyCamera,
+    project: ProjectPanel,
+    egui_ctx: egui::Context,
+    engine: EngineChoice,
+    /// Shader-pack choices per instance (saved).
+    shader_pack_choices: SavedShaderPacks,
+    /// The chosen instance's `shaderpacks/` contents and the game folder they belong to
+    /// (`None` = list it again).
+    shader_packs_found: Option<(PathBuf, Option<Vec<PathBuf>>)>,
+    /// `--shaderpack`: the pack for this run (not saved), and the engine to save instead.
+    shader_pack_override: Option<(PathBuf, EngineChoice)>,
+    /// Last load or render error, shown in the viewport.
+    error: Option<String>,
+    frame_rate: FrameRate,
+    /// Where a right-drag look started (points); the cursor is held there while it lasts.
+    look_anchor: Option<egui::Pos2>,
+    /// Result of the last "Save PNG…": the file written, or an error message.
+    export_status: Option<Result<PathBuf, String>>,
+    /// The path tracer is paused (keeps its image, adds no samples).
+    pt_paused: bool,
+    /// Render time of the path tracer's current image.
+    pt_clock: ProgressClock,
+    /// Denoise settings (shown only in builds with OIDN).
+    denoise_settings: DenoiseSettings,
+    /// The keyframe timeline (M7; edited from task 5 on).
+    timeline: Timeline,
+    /// Output resolution, format and destination (M7; used from task 8 on).
+    output: OutputSettings,
+    /// The open project file (a project folder's `project.aktis.toml`, or a format-1
+    /// file); `None` = untitled.
+    project_path: Option<PathBuf>,
+    /// The open project's mode (fixed per project; ADR 0022).
+    mode: ProjectMode,
+    /// The open Image project's views (kept and saved; edited from M9 task 8).
+    views: Vec<View>,
+    /// Recent projects (saved).
+    recent: Recents,
+    /// What the open project file holds (as last opened or saved), to tell whether there
+    /// are unsaved changes; `None` for an untitled project.
+    project_baseline: Option<ProjectFile>,
+    /// The project's world and packs when they couldn't be loaded: Save writes these
+    /// instead of the world on screen until the user loads a world.
+    world_override: Option<(WorldSection, PacksSection)>,
+    /// Messages about the open project (missing world, read or write errors); `true` =
+    /// error. Shown under the menu bar until dismissed.
+    project_notes: Vec<(bool, String)>,
+    /// New/Open waiting for the "Save changes?" answer.
+    confirm: Option<ReplaceProject>,
+    /// The window title last sent.
+    title: String,
+    /// Playhead time in seconds (on a frame); the scene shown is the timeline here.
+    playhead: f64,
+    /// The fly camera's moves of animated camera values ("Camera not keyed").
+    camera_override: CameraOverride,
+    /// Bottom panel state.
+    timeline_panel: PanelState,
+    /// What size the viewport renders at (saved with the app).
+    render_size: RenderSize,
+    /// Undo/redo of the base scene and the timeline (not saved).
+    history: History,
+    /// Timeline playback.
+    playback: Playback,
+    /// When playback last advanced (`None` while paused).
+    last_tick: Option<std::time::Instant>,
+    /// The Orbit dialog's values while it is open.
+    orbit_dialog: Option<Orbit>,
+    /// The render queue (saved with the app).
+    queue: RenderQueue,
+    /// Start was pressed and the queue hasn't stopped.
+    queue_running: bool,
+    /// The chunk a re-centring load failed at (not retried until the camera moves on).
+    recentre_failed: Option<(i32, i32)>,
+    /// The queue's current job (preparing or rendering).
+    queue_job: Option<u64>,
+    /// The world load the queue started for its job.
+    queue_loading: Option<LoadRequest>,
+    /// The current job's shader pack (built instead of the editor's while the queue runs).
+    queue_pack: Option<PathBuf>,
+    /// The current job's engine: its geometry is kept on the GPU while the queue prepares
+    /// or renders it, whichever engine the viewport shows (ADR 0020).
+    queue_engine: Option<EngineChoice>,
+    /// The editor's world when Start was pressed (loaded back when the queue stops).
+    editor_world: Option<LoadRequest>,
+    /// An animation job waiting for Replace / Keep / Cancel.
+    queue_add: Option<PendingAdd>,
+    /// "Stop rendering and quit?" is open.
+    quit_confirm: bool,
+    /// Quit was confirmed: let the window close.
+    allow_close: bool,
+    /// The ffmpeg chosen with "Choose…" (saved); `None` = search.
+    ffmpeg_choice: Option<PathBuf>,
+    /// The ffmpeg in use, or why there is none.
+    ffmpeg: Result<Ffmpeg, String>,
+}
+
+/// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
+/// (and X11) only support confining it to the window, so there the cursor is put back where
+/// the drag started when it ends.
+const LOOK_GRAB: egui::CursorGrab = if cfg!(target_os = "macos") {
+    egui::CursorGrab::Locked
+} else {
+    egui::CursorGrab::Confined
+};
+
+impl AktisApp {
+    /// Creates the app on eframe's wgpu device, restores saved choices and starts loading:
+    /// the world from `args` if given, else the last session's world.
+    pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> anyhow::Result<Self> {
+        let render_state = cc
+            .wgpu_render_state
+            .clone()
+            .context("Aktis needs eframe's wgpu renderer")?;
+        let gpu = GpuContext {
+            device: render_state.device.clone(),
+            queue: render_state.queue.clone(),
+        };
+        let mut saved: Saved = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, STORAGE_KEY))
+            .unwrap_or_default();
+        saved.seed_library();
+        let preview = PreviewRenderer::new(&gpu);
+        let history = History::new(&saved.scene, &saved.timeline);
+        let mut path_tracer = PathTracer::new(&gpu);
+        path_tracer.settings = saved.path_tracer.to_settings();
+        let mut app = Self {
+            screen: Screen::default(),
+            session: Session {
+                render_state,
+                gpu,
+                preview,
+                path_tracer,
+                shader_packs: ShaderPacks::default(),
+                viewport: Viewport::default(),
+                world_version: 0,
+                world: None,
+                load: None,
+                mesh_task: None,
+                denoising: Denoising::default(),
+                job: None,
+                encoder: None,
+            },
+            scene: saved.scene,
+            fly: FlyCamera {
+                speed: saved.speed.unwrap_or(FlyCamera::default().speed),
+            },
+            project: ProjectPanel::new(saved.project),
+            egui_ctx: cc.egui_ctx.clone(),
+            engine: saved.engine,
+            shader_pack_choices: saved.shader_packs,
+            shader_packs_found: None,
+            shader_pack_override: None,
+            error: None,
+            frame_rate: FrameRate::default(),
+            look_anchor: None,
+            export_status: None,
+            pt_paused: false,
+            pt_clock: ProgressClock::default(),
+            denoise_settings: saved.denoise,
+            timeline: saved.timeline,
+            output: saved.output,
+            project_baseline: None,
+            project_path: saved.project_path,
+            mode: saved.mode,
+            views: saved.views,
+            recent: saved.recent,
+            world_override: saved.world_override,
+            project_notes: Vec::new(),
+            confirm: None,
+            title: String::new(),
+            playhead: saved.playhead,
+            camera_override: CameraOverride::default(),
+            timeline_panel: saved.timeline_panel,
+            render_size: saved.render_size,
+            history,
+            playback: Playback::default(),
+            last_tick: None,
+            orbit_dialog: None,
+            queue: saved.queue.restored(),
+            queue_running: false,
+            recentre_failed: None,
+            queue_job: None,
+            queue_loading: None,
+            queue_pack: None,
+            queue_engine: None,
+            editor_world: None,
+            queue_add: None,
+            quit_confirm: false,
+            allow_close: false,
+            ffmpeg: ffmpeg::find(saved.ffmpeg_path.as_deref()),
+            ffmpeg_choice: saved.ffmpeg_path,
+        };
+        match &app.ffmpeg {
+            Ok(f) => log::info!("ffmpeg {} at {}", f.version, f.path.display()),
+            Err(e) => log::info!("video encoding unavailable: {e}"),
+        }
+        app.playhead = animate::snap(
+            &app.timeline,
+            app.playhead.clamp(0.0, app.timeline.duration),
+        );
+        // Compare the restored session with the file on disk (the session may hold unsaved
+        // changes from the last run).
+        if let Some(path) = &app.project_path {
+            match ProjectFile::read(path) {
+                Ok(file) => app.project_baseline = Some(file),
+                Err(e) => {
+                    log::warn!("last project: {e:#}");
+                    app.project_notes.push((
+                        false,
+                        format!(
+                            "The project file can't be read any more ({e:#}); Save writes it again."
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some(pack) = args.shaderpack {
+            app.shader_pack_override = Some((pack, app.engine));
+            app.engine = EngineChoice::ShaderPack;
+        }
+        let sel = app.project.settings.selection.normalized();
+        if let (Some(jar), Some(world)) = (args.jar, args.world) {
+            let request = LoadRequest {
+                jar,
+                packs: args.packs,
+                max_texture_size: aktis_assets::clamp_texture_size_cap(
+                    app.project.settings.max_texture_size,
+                ),
+                world,
+                radius: args.radius,
+                far_radius: args.far_radius.unwrap_or(sel.far_radius),
+                center: args.center,
+                min_y: sel.min_y,
+                max_y: sel.max_y,
+                memory_budget_gb: args.memory_budget_gb.unwrap_or(sel.memory_budget_gb),
+            };
+            app.start_load(request, false, None, None);
+        } else if app.project.settings.reopen {
+            match app.project.settings.request(app.project.instances()) {
+                Some(request) => {
+                    let camera = Some(app.scene.camera.clone());
+                    app.start_load(request, true, camera, None);
+                }
+                None => log::info!("last world is no longer available; not reopening it"),
+            }
+        }
+        Ok(app)
+    }
+
+    /// Closing the window while the queue runs asks first; quitting interrupts the job
+    /// (it resumes on the next Start).
+    fn quit_ui(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.queue_running && !self.allow_close
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_confirm = true;
+        }
+        if !self.quit_confirm {
+            return;
+        }
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("quit_while_rendering")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading("Stop rendering and quit?");
+            ui.label("The render queue is running. Its job resumes on the next Start, skipping the frames already written.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Quit").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        match answer {
+            Some(true) => {
+                if let Some((_, encoder)) = self.session.encoder.take() {
+                    encoder.kill();
+                }
+                if let Some(job) = &mut self.session.job {
+                    let mut engines = JobEngines {
+                        preview: &mut self.session.preview,
+                        pt: &mut self.session.path_tracer,
+                        sp: &mut self.session.shader_packs.engine,
+                    };
+                    job.cancel(&mut engines);
+                }
+                self.session.job = None;
+                if let Some(e) = self.queue_job.and_then(|id| self.queue.get_mut(id)) {
+                    e.status = QueueStatus::Interrupted;
+                }
+                self.queue_running = false;
+                self.quit_confirm = false;
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(false) => self.quit_confirm = false,
+            None => {}
+        }
+    }
+}
+
+/// Whether any track of `timeline` has keys.
+fn timeline_has_keys(timeline: &Timeline) -> bool {
+    timeline.tracks.iter().any(|t| !t.keys.is_empty())
+}
+
+/// `name` made file-safe (letters, digits, `-`, `_` and spaces), or "aktis" when nothing is
+/// left.
+fn file_stem(name: &str) -> String {
+    let safe: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe.trim().is_empty() {
+        "aktis".to_owned()
+    } else {
+        safe.trim().to_owned()
+    }
+}
+
+/// Suggested file name for a saved image: the world name made file-safe, plus the sample
+/// count for path-traced images (`None` = preview) and whether the image is denoised.
+fn default_image_name(world: &str, samples: Option<u32>, denoised: bool) -> String {
+    let stem = file_stem(world);
+    match samples {
+        Some(n) if denoised => format!("{stem} {n}spp denoised.png"),
+        Some(n) => format!("{stem} {n}spp.png"),
+        None => format!("{stem} preview.png"),
+    }
+}
+
+/// Adds `.png` unless the path already ends in it (any case).
+fn with_png_extension(path: PathBuf) -> PathBuf {
+    with_extension(path, "png")
+}
+
+/// `path` with `.<ext>` unless it already ends in it (any case).
+fn with_extension(path: PathBuf, ext: &str) -> PathBuf {
+    let has = path
+        .extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case(ext));
+    if has {
+        path
+    } else {
+        let mut s = path.into_os_string();
+        s.push(format!(".{ext}"));
+        PathBuf::from(s)
+    }
+}
+
+/// A camera 40 blocks south-east of `target` and 30 up, looking at it (other lens settings
+/// kept from `base`).
+fn overview_camera(target: Vec3, base: &Camera) -> Camera {
+    let eye = target + Vec3::new(40.0, 30.0, 40.0);
+    let dir = (target - eye).normalize();
+    Camera {
+        position: eye,
+        yaw: (-dir.x).atan2(dir.z).to_degrees().rem_euclid(360.0),
+        pitch: (-dir.y).asin().to_degrees(),
+        ..base.clone()
+    }
+}
+
+impl eframe::App for AktisApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let mut project = self.project.settings.clone();
+        project.reopen = self.session.world.as_ref().is_some_and(|w| w.from_panel);
+        let saved = Saved {
+            project,
+            library: Some(Library {
+                extra_dirs: self.project.settings.extra_dirs.clone(),
+                packs: self.project.settings.packs.clone(),
+                shader_packs: self.shader_pack_choices.clone(),
+            }),
+            recent: self.recent.clone(),
+            mode: self.mode,
+            views: self.views.clone(),
+            scene: self.scene.clone(),
+            speed: Some(self.fly.speed),
+            // `--shaderpack` isn't remembered: save the engine chosen before it.
+            engine: match &self.shader_pack_override {
+                Some((_, before)) if self.engine == EngineChoice::ShaderPack => *before,
+                _ => self.engine,
+            },
+            path_tracer: SavedPtSettings::from_settings(&self.session.path_tracer.settings),
+            denoise: self.denoise_settings,
+            shader_packs: self.shader_pack_choices.clone(),
+            timeline: self.timeline.clone(),
+            output: self.output.clone(),
+            project_path: self.project_path.clone(),
+            world_override: self.world_override.clone(),
+            playhead: self.playhead,
+            timeline_panel: self.timeline_panel.clone(),
+            render_size: self.render_size,
+            queue: self.queue.clone(),
+            ffmpeg_path: self.ffmpeg_choice.clone(),
+        };
+        eframe::set_value(storage, STORAGE_KEY, &saved);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.poll_load();
+        self.maybe_recentre();
+        self.sync_residency();
+        self.sync_shader_pack();
+        self.quit_ui(ui.ctx());
+        // The queue runs whichever screen is shown: its job belongs to the session.
+        self.step_queue(ui.ctx());
+        self.confirm_ui(ui.ctx());
+        self.update_title(ui.ctx());
+        match self.screen {
+            Screen::Home => self.home_ui(ui),
+            Screen::Workspace => self.workspace_ui(ui),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_camera_looks_at_target() {
+        let target = Vec3::new(-480.0, 66.0, 320.0);
+        let cam = overview_camera(target, &Camera::default());
+        let to_target = (target - cam.position).normalize();
+        assert!(cam.forward().abs_diff_eq(to_target, 1e-5));
+        assert_eq!(cam.fov_y, Camera::default().fov_y);
+    }
+
+    /// eframe writes the saved state with `ron::ser::to_string` and reads it with
+    /// `ron::from_str` (`eframe::set_value` / `get_value`); a decode error silently resets
+    /// everything to defaults, so the state must read back exactly as written.
+    #[test]
+    fn saved_state_round_trips_through_ron() {
+        use aktis_scene::timeline::{Interp, Key, Property, Value};
+        let mut timeline = Timeline {
+            in_point: 1.5,
+            out_point: 8.0,
+            ..Timeline::default()
+        };
+        timeline.track_mut(Property::SunAltitude).set_key(Key {
+            time: 2.0,
+            value: Value::Scalar(30.0),
+            interp: Interp::Ease,
+        });
+        let path = timeline.track_mut(Property::CameraPosition);
+        path.constant_speed = true;
+        path.set_key(Key {
+            time: 0.0,
+            value: Value::Vec3(Vec3::new(1.0, 64.0, -3.5)),
+            interp: Interp::Linear,
+        });
+        let saved = Saved {
+            engine: EngineChoice::ShaderPack,
+            speed: Some(12.0),
+            timeline,
+            playhead: 3.25,
+            project_path: Some(PathBuf::from("/tmp/a.aktis.toml")),
+            ..Saved::default()
+        };
+        let text = ron::ser::to_string(&saved).unwrap();
+        let back: Saved = ron::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(back.engine, EngineChoice::ShaderPack);
+        assert_eq!(back.timeline, saved.timeline);
+        assert_eq!(ron::ser::to_string(&back).unwrap(), text);
+
+        let default = ron::ser::to_string(&Saved::default()).unwrap();
+        let back: Saved = ron::from_str(&default).unwrap_or_else(|e| panic!("{e}\n{default}"));
+        assert_eq!(ron::ser::to_string(&back).unwrap(), default);
+    }
+
+    /// Saved state from before M9 keeps its install folders and pack lists under
+    /// `project` and `shader_packs`; they seed the library once, and are then only written
+    /// as `library`.
+    #[test]
+    fn old_saved_state_seeds_the_library() {
+        let mut old = Saved::default();
+        old.project.extra_dirs = vec![PathBuf::from("/games/prism")];
+        let game = PathBuf::from("/games/prism/instances/26.3/minecraft");
+        old.project.packs.insert(
+            game.clone(),
+            crate::packs::PackChoice {
+                enabled: vec![PathBuf::from("/packs/pbr.zip")],
+                ..Default::default()
+            },
+        );
+        old.shader_packs.insert(
+            game.clone(),
+            ShaderPackChoice {
+                selected: Some(PathBuf::from("/packs/BSL.zip")),
+                added: Vec::new(),
+            },
+        );
+        // Written the way a 0.1.0 build wrote it: lists inside `project`, no `library`.
+        let text = ron::ser::to_string(&old).unwrap();
+        assert!(!text.contains("extra_dirs"), "no longer written: {text}");
+        let text = text.replacen(
+            "project:(",
+            "project:(extra_dirs:[\"/games/prism\"],packs:{\"/games/prism/instances/26.3/minecraft\":(enabled:[\"/packs/pbr.zip\"])},",
+            1,
+        );
+        let text = text.replacen(
+            "denoise:",
+            "shader_packs:{\"/games/prism/instances/26.3/minecraft\":(selected:Some(\"/packs/BSL.zip\"))},denoise:",
+            1,
+        );
+        let mut back: Saved = ron::from_str(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+        assert_eq!(back.library, None);
+        back.seed_library();
+        assert_eq!(back.project.extra_dirs, old.project.extra_dirs);
+        assert_eq!(back.project.packs, old.project.packs);
+        assert_eq!(back.shader_packs, old.shader_packs);
+
+        // A saved `library` wins over the old fields.
+        let mut new = Saved {
+            library: Some(Library {
+                extra_dirs: vec![PathBuf::from("/other")],
+                ..Library::default()
+            }),
+            ..Saved::default()
+        };
+        new.project.extra_dirs = vec![PathBuf::from("/ignored")];
+        new.seed_library();
+        assert_eq!(new.project.extra_dirs, [PathBuf::from("/other")]);
+    }
+
+    #[test]
+    fn file_stems_and_timeline_keys() {
+        assert_eq!(file_stem(" My: World "), "My_ World");
+        assert_eq!(file_stem("///"), "___");
+        assert_eq!(file_stem("  "), "aktis");
+        let mut timeline = Timeline::default();
+        assert!(!timeline_has_keys(&timeline));
+        timeline.track_mut(aktis_scene::timeline::Property::SunAltitude);
+        assert!(
+            !timeline_has_keys(&timeline),
+            "an empty track isn't work to lose"
+        );
+        timeline
+            .track_mut(aktis_scene::timeline::Property::SunAltitude)
+            .set_key(aktis_scene::timeline::Key {
+                time: 1.0,
+                value: aktis_scene::timeline::Value::Scalar(10.0),
+                interp: aktis_scene::timeline::Interp::Smooth,
+            });
+        assert!(timeline_has_keys(&timeline));
+    }
+
+    #[test]
+    fn image_names_are_file_safe() {
+        assert_eq!(
+            default_image_name("My World", Some(256), false),
+            "My World 256spp.png"
+        );
+        assert_eq!(
+            default_image_name("My World", Some(256), true),
+            "My World 256spp denoised.png"
+        );
+        assert_eq!(
+            default_image_name("a/b:c*", None, false),
+            "a_b_c_ preview.png"
+        );
+        assert_eq!(default_image_name("  ", Some(1), false), "aktis 1spp.png");
+        assert_eq!(default_image_name("Höhle", None, true), "Höhle preview.png");
+    }
+
+    #[test]
+    fn png_extension_is_added_once() {
+        assert_eq!(with_png_extension("a/b".into()), PathBuf::from("a/b.png"));
+        assert_eq!(
+            with_png_extension("a/b.PNG".into()),
+            PathBuf::from("a/b.PNG")
+        );
+        assert_eq!(
+            with_png_extension("a/b.jpg".into()),
+            PathBuf::from("a/b.jpg.png")
+        );
+    }
+
+    #[test]
+    fn frame_rate_is_idle_until_active() {
+        let mut f = FrameRate::default();
+        assert_eq!(f.label(), "idle");
+        f.update(true, 0.01);
+        assert_eq!(f.label(), "100 FPS (10.0 ms)");
+        f.update(false, 1.0);
+        assert_eq!(f.label(), "idle");
+    }
+}

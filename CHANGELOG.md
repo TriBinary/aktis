@@ -14,7 +14,8 @@ uses [Semantic Versioning](https://semver.org/).
   Home screen and separate Image and Video workspaces (M9).
 - Each project has a mode, Image or Video, and a canvas size (`[canvas]`) in its file
   (project format 2). Projects saved so far are Video projects.
-- The app remembers recent projects (for the coming Home screen).
+- The app remembers recent projects. File › Home lists them with their mode, canvas size and
+  world, and opens one with a click. The current project stays open while Home is shown.
 
 ### Changed
 

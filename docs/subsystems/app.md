@@ -26,9 +26,10 @@ PNG files or a video (your own ffmpeg) through a render queue (see "Render queue
 a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
 
 **M9 (ADR 0022), in progress:** project folders, the mode and canvas in the file, the
-recent-projects list and the Minecraft library in `app.ron` are built (task 2); the Home
-screen and separate Image and Video workspaces that replace the single window described
-below are Planned. See "Projects and workspaces".
+recent-projects list and the Minecraft library in `app.ron` are built (task 2), and the app
+is split into a shared session, a simple Home list (File › Home) and the workspace (task 3);
+the full Home screen and separate Image and Video workspaces that replace the single window
+described below are Planned. See "Projects and workspaces".
 
 ## Design
 
@@ -56,7 +57,14 @@ below are Planned. See "Projects and workspaces".
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, memory budget and estimate, Load/Cancel; `ProjectSettings` (saved) |
 | `budget.rs` | Memory budget (M8 task 3, ADR 0020): system RAM (`sysinfo`), budget bytes (Auto = 50 %), per-chunk peak costs per engine, the estimate and the largest radius that fits (`Budget::fit_radius`), `Fitted` (what a load did) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
-| `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state; File menu, project snapshots, unsaved-changes dialog |
+| `app/mod.rs` | `AktisApp` (since M9 task 3): the `Session`, the `Screen` shown (Home or Workspace), the open project's state; start-up, saved state (`Saved`), the quit dialog, the per-frame order (loads, residency, shader packs, queue, then the screen) |
+| `app/session.rs` | `Session` methods: starting and polling loads, re-centring, uploading and freeing engine geometry, shader-pack builds, reading back the shown image |
+| `app/home.rs` | The Home screen: recent projects with Open (missing ones greyed), Back to the open project (task 4 replaces it with the full screen) |
+| `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: menu bar, bottom panel, Project panel, settings panel, viewport), the menu bar and project notes, fly camera, undo/redo |
+| `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
+| `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
+| `app/workspace/viewport.rs` | The viewport: engines at the render size, overlays, frame guide, Key camera, the job's view |
+| `app/workspace/video.rs` | Video parts: playback, the Orbit helper, the bottom panel, the render queue, jobs and encoding |
 | `project_dir.rs` | Project folders (M9): finding a picked project (`locate`: folder, its file, or a format-1 file), folder names, Save into a folder (refuses unrelated folders), a format-1 file's folder, the shown name, `thumbnail.png` (box-filtered to 512 px) |
 | `recent.rs` | The recent-projects list (`Recents`, up to 50, most recent first) and the Minecraft `Library` (install folders, resource and shader pack lists), both in `app.ron` |
 | `project_file.rs` | `ProjectFile`: the project file format (format 2: mode, canvas, views; reading format 1; sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
@@ -205,6 +213,7 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
 
 | Item | Shortcut | Does |
 |---|---|---|
+| Home | — | Shows the Home screen (M9 task 3: recent projects with Open, and Back to the open project, which stays open with its world; opening one asks to save as New/Open do). The app still starts in the workspace |
 | New | Cmd/Ctrl-N | Forgets the file and resets the timeline and output; keeps the loaded world, packs, engine and scene (a new animation of this view); a Video project |
 | Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder") |
 | Open Project File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
@@ -433,7 +442,7 @@ written). The latest failure's message shows under the list.
   runs, `job::JobSpec` is made from it: engine, path-tracer spp/bounces/PBR and Denoise,
   scene, timeline, frames, output size fitted to the GPU, target, and whether to skip
   frames on disk.
-- **Between jobs** (`app.rs`, once per UI frame): if the job's world, selection, packs or
+- **Between jobs** (`app/workspace/video.rs`, once per UI frame, whichever screen is shown): if the job's world, selection, packs or
   texture cap differ from what's on screen (`queue::needs_load`), the queue loads them (the
   normal background load, keeping the editor's camera; status Loading); a failed load or a
   missing jar or world fails the job. A shader-pack job then builds its pack for that world
@@ -748,8 +757,10 @@ while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 ### Projects and workspaces (M9, Planned)
 
 Design for M9 ([roadmap](../roadmap.md#m9-projects--workspaces-in-progress), ADR 0022).
-Built so far (task 2): project folders, mode, canvas and views in the file, the
-recent-projects list and the library in `app.ron` (see "Project files" and "Saved state").
+Built so far: project folders, mode, canvas and views in the file, the recent-projects list
+and the library in `app.ron` (task 2; see "Project files" and "Saved state"); the app shell
+(task 3): `Screen` (Home / Workspace), the shared `Session`, `app/` split into modules (see
+"Modules"), a simple Home list under File › Home.
 The rest is Planned; the sections above describe the app as it is.
 
 **Screens.** The app starts on **Home**; opening or creating a project enters its
@@ -823,10 +834,11 @@ path, panel state. Scene, timeline, output, queue and selection move into the pr
 saved state is read once: its lists seed the library, its session is dropped (the open
 project file, if any, joins the recents).
 
-**Modules (planned):** `session.rs` (world, engines, loader, job runner; shared),
-`home/` (screen, recents, new-project dialog), `workspace/common.rs` (header, World panel,
-Inspector, canvas chip), `workspace/image.rs`, `workspace/video.rs` (Animate, Deliver),
-`history_renders.rs` (the Image filmstrip); `project_dir.rs` gains autosave (task 9).
+**Modules still planned:** `app/home.rs` grows into the full screen and the New Project
+dialog (tasks 4–5); `app/workspace/` gains the header and canvas chip (task 6),
+`image.rs` and the Image filmstrip (task 8), and `video.rs` the Deliver page (task 7);
+`project_dir.rs` gains autosave (task 9). Until task 8 an Image project uses the Video
+layout.
 
 ## Open questions
 

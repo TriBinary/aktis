@@ -60,7 +60,7 @@ workspace tabs).
 - Each mode shows only what it needs; the timeline and queue stop cluttering stills.
 - The project folder gives thumbnails, render history and recovery a home, and makes
   projects easy to move or share as one folder.
-- `app.rs` (3 600 lines) gets split as part of the change: a shared `Session` (world,
+- `app.rs` (3 600+ lines) gets split as part of the change (done in M9 task 3): a shared `Session` (world,
   engines, loader), a Home screen and per-mode workspace modules.
 - The session no longer lives in `app.ron`, so autosave and a quit prompt replace "quitting
   keeps the changes"; old saved state is read once to seed the library.
