@@ -341,9 +341,12 @@ fn dda_step(dda: ptr<function, Dda>, lo: vec3<i32>, hi: vec3<i32>) -> bool {
     } else if tn.y <= tn.z {
         k = 1;
     }
-    (*dda).cell[k] += (*dda).step[k];
+    // Masked updates, not `cell[k] += ...`: FXC (DX12) rejects writes to a vector
+    // component with a runtime index.
+    let m = vec3<i32>(0, 1, 2) == vec3<i32>(k);
+    (*dda).cell = select((*dda).cell, (*dda).cell + (*dda).step, m);
     (*dda).t = tn[k];
-    (*dda).t_next[k] += (*dda).t_delta[k];
+    (*dda).t_next = select(tn, tn + (*dda).t_delta, m);
     let c = (*dda).cell[k];
     return c >= lo[k] && c <= hi[k];
 }
@@ -461,9 +464,12 @@ fn dda2_step(dda: ptr<function, Dda2>, lo: vec2<i32>, hi: vec2<i32>) -> bool {
     if (*dda).t_next.x <= (*dda).t_next.y {
         k = 0;
     }
-    (*dda).cell[k] += (*dda).step[k];
-    (*dda).t = (*dda).t_next[k];
-    (*dda).t_next[k] += (*dda).t_delta[k];
+    // Masked updates for FXC, as in dda_step.
+    let m = vec2<i32>(0, 1) == vec2<i32>(k);
+    let tn = (*dda).t_next;
+    (*dda).cell = select((*dda).cell, (*dda).cell + (*dda).step, m);
+    (*dda).t = tn[k];
+    (*dda).t_next = select(tn, tn + (*dda).t_delta, m);
     (*dda).axis = k;
     let c = (*dda).cell[k];
     return c >= lo[k] && c <= hi[k];

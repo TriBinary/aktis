@@ -186,7 +186,7 @@ struct GpuWorld {
 
 /// A world upload in progress ([`ShaderPackRenderer::begin_world`]): sections are copied
 /// into one staging list per pass, and each list goes to a vertex buffer whenever it holds
-/// a batch ([`MAX_BATCH_BYTES`]). At most one batch per pass is held on the CPU.
+/// a batch (32 MiB). At most one batch per pass is held on the CPU.
 #[derive(Debug)]
 pub struct WorldUpload {
     world: GpuWorld,
@@ -199,7 +199,7 @@ pub struct WorldUpload {
 }
 
 impl WorldUpload {
-    /// Uses batches of `quads` quads instead of [`MAX_BATCH_BYTES`] (tests and tuning).
+    /// Uses batches of `quads` quads instead of the default 32 MiB batches (tests and tuning).
     pub fn with_batch_quads(mut self, quads: usize) -> Self {
         self.batch_vertices = quads.max(1) * 4;
         self

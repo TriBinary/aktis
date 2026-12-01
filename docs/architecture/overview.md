@@ -65,6 +65,7 @@ delta, frame index) in `FrameInput`; no other layer changes (ADR 0018,
 | Check `adapter.features()` / `limits()` before using optional features, and provide a fallback | Metal and DX12 differ (e.g. binding limits, hardware ray queries) |
 | Direct draws use `base_vertex` and a non-zero first instance (preview, ADR 0006) | Supported on Metal, DX12 and Vulkan |
 | No hardware ray-tracing requirement | Voxel traversal works on every GPU; hardware RT may be an optional speed-up later |
+| In WGSL, never write a vector component with a runtime index (`v[k] = …`); use a masked `select` | FXC (DX12) fails with X3500 "array reference cannot be used as an l-value"; Metal accepts it, so only Windows CI catches it |
 | Keep shader-pack translation backend-neutral (GLSL → SPIR-V → naga) | Same pipeline on Metal and DX12 |
 | Paths via `std::path` + `directories`; never hard-code `/` or `\` | Windows and macOS file layouts differ |
 | Native libraries only behind a Cargo feature, with a prebuilt package for each release platform and the build working without them (OIDN: feature `denoise`, ADR 0011) | `cargo build` must work on a fresh checkout on both platforms |

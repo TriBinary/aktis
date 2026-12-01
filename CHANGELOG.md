@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Path Tracer: the trace shader failed to compile on Windows (DX12/FXC: "array
+  reference cannot be used as an l-value"), so path-traced renders and jobs failed there.
+- Docs: `cargo doc` failed on a link to a private item in `aktis-sp`.
+
 ## [0.1.0] - 2026-12-01
 
 First release, a **beta**: every planned milestone (M1–M8) is done. Tested by hand on macOS
