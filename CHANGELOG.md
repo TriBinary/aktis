@@ -6,7 +6,88 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-02
+
+Projects and workspaces (M9): Aktis opens on a Home screen of recent projects, and each
+project is an Image or a Video project with its own workspace. Tested by hand on macOS
+(Apple Silicon); Windows is built and tested in CI but not yet smoke-tested by hand.
+Projects from 0.1.0 still open; saving one writes a project folder beside it.
+
+### Added
+
+- Autosave: while a project has unsaved changes, it is saved every 30 s to
+  `.autosave.toml` in its folder. If the app quits without saving (a crash, say), opening
+  the project offers to recover the changes. Quitting with unsaved changes now asks Save /
+  Don't Save / Cancel. The last project reopens from its file at start-up.
+
+- Image projects have their own workspace. **Render Image** renders the canvas in the
+  background (Stop keeps what the path tracer has so far; Cancel discards it). Finished
+  renders go to a **Renders** strip at the bottom: click one to view it, right-click to
+  compare two with a split slider, pin, or move it to the Trash. Export… saves one
+  anywhere. The last 20 are kept (pinned ones too) in the project's `renders/` folder.
+  **Views** save camera positions to come back to.
+
+- Video projects have two pages in the header. **Animate** has a transport bar under the
+  viewport (to in/out, previous/next key, play, loop, frame) and "Camera moves" with
+  Orbit…. **Deliver** has output presets (Web, Small, Archive, Edit, Frames), a destination
+  in the project's `exports/` folder by default, and the project's render queue.
+  Render opens Deliver.
+- An Inspector replaces the right panel: Camera, Light, Render and Post tabs. In video
+  projects a ◆ beside each animatable value adds or removes a key at the playhead. The
+  engine choice moved to the header; Exposure moved to Post.
+- Each project keeps its own render queue in `queue.toml` in its folder. The single queue
+  from 0.1.0 goes to the project that was open.
+
+- Workspace header: Home, the project's name, an IMAGE/VIDEO badge and a canvas chip.
+  Click the chip to change the canvas: the mode's presets, a custom size with aspect lock
+  and swap. Each change can be undone, and the vertical field of view stays the same.
+- Viewport section: Preview scale (25 / 50 / 100 % of the canvas, for a faster viewport)
+  and composition guides (rule of thirds, golden ratio, centre cross), plus safe areas for
+  videos.
+
+- Projects are now saved as project folders, `<Name>.aktis/`, holding
+  `project.aktis.toml` and a `thumbnail.png` of the view. File › Open… picks a project
+  folder; File › Open Project File… opens a `.toml` file. This is the first step towards a
+  Home screen and separate Image and Video workspaces (M9).
+- Each project has a mode, Image or Video, and a canvas size (`[canvas]`) in its file
+  (project format 2). Projects saved so far are Video projects.
+- A Home screen is now the start screen. It shows recent projects as a grid or list with
+  thumbnails, mode, canvas size, world and date, and has search, an Image/Video filter and
+  sort. Each project has Open, Reveal, Duplicate, Rename, Remove from Recents and Move to
+  Trash (Recycle Bin on Windows). Missing projects can be located again. Drop a project on
+  the window to open it. New Image and New Video open a New Project dialog: canvas presets per mode, custom
+  size with aspect lock and swap, frame rate and duration for videos, name and location, an
+  optional world, and "Start from" another project's world, packs, engine and lighting.
+  File › New… opens it too. The last
+  project waits as a Continue card. A Minecraft page lists your installs and lets you add
+  or remove folders and forget added packs. `--world` on the command line still opens
+  straight into the workspace.
+
+### Changed
+
+- The Output section's resolution became the canvas, set from the header. Render size is
+  replaced by Preview scale; rendering at the viewport's own pixel size is gone. Save PNG
+  saves the canvas at the Preview scale. The Output section (format, quality, ffmpeg) now
+  shows only in Video projects.
+
+- Saving a project from 0.1.0 (a single `name.aktis.toml` file) writes a `name.aktis/`
+  folder beside it; the old file is left unchanged. Old files with keys open as Video
+  projects. Those without keys open as Image projects, which don't save timeline edits
+  or Output format settings until the Image workspace arrives; a note says so when one opens.
+- Saved app state: added install folders and resource and shader pack lists are kept as a
+  library shared by all projects. Your existing lists carry over.
+
+- Releases: macOS downloads are now a `.dmg` with an `Aktis.app` to drag into
+  Applications (Apple Silicon and Intel), instead of a `.tar.gz`. Windows gets an
+  installer, `aktis-<version>-windows-x64-setup.exe`, that installs per user, with no
+  administrator prompt, and adds a Start menu shortcut and an uninstaller. The
+  portable `.zip` stays. Packages are still not signed with a developer certificate.
+
 ### Fixed
+
+- Symbols in the resource-pack and shader-pack lists (move up/down, forget, warning) and
+  the render queue's reorder buttons showed as empty boxes: egui 0.37's default fonts
+  have no emoji fonts, so they're now enabled.
 
 - Path Tracer: the trace shader failed to compile on Windows (DX12/FXC: "array
   reference cannot be used as an l-value"), so path-traced renders and jobs failed there.

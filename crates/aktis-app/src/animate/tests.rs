@@ -361,3 +361,24 @@ fn paste_puts_the_earliest_key_at_the_playhead() {
     assert!(CopiedKeys::from_text("# aktis keys 1\nkeys = []\n").is_none());
     assert!(CopiedKeys::copy(&tl, &[(Property::FogDensity, 1.0)]).is_none());
 }
+
+#[test]
+fn key_navigation_across_every_property() {
+    let mut tl = Timeline::default();
+    for (p, t) in [
+        (Property::SunAltitude, 2.0),
+        (Property::FogDensity, 5.0),
+        (Property::CameraRoll, 3.5),
+    ] {
+        set_key(&mut tl, p, t, shown_value(p, &Scene::default()));
+    }
+    assert_eq!(previous_any_key(&tl, 4.0), Some(3.5));
+    assert_eq!(
+        next_any_key(&tl, 2.0),
+        Some(3.5),
+        "not the key at the playhead"
+    );
+    assert_eq!(previous_any_key(&tl, 2.0), None);
+    assert_eq!(next_any_key(&tl, 5.0), None);
+    assert_eq!(next_any_key(&tl, 0.0), Some(2.0));
+}

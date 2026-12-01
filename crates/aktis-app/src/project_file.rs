@@ -1,6 +1,8 @@
-//! Project files (`<name>.aktis.toml`): everything a render needs (world, packs, engine,
-//! scene, timeline, output) in one TOML file. Format: `docs/subsystems/scene.md` →
-//! "Project file"; behaviour: `docs/subsystems/app.md` → "Project files".
+//! Project files (`project.aktis.toml` in a project folder, or a format-1
+//! `<name>.aktis.toml`): everything a render needs (mode, canvas, world, packs, engine,
+//! scene, and the timeline and output of a Video project or the views of an Image project)
+//! in one TOML file. Format: `docs/subsystems/scene.md` → "Project file" and "Project
+//! format 2"; behaviour: `docs/subsystems/app.md` → "Project files".
 
 use std::path::{Path, PathBuf};
 
@@ -11,15 +13,77 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::loader::LoadRequest;
-use crate::output::OutputSettings;
+use crate::output::{Canvas, OutputSettings};
 use crate::project::{SelectionSettings, WORLD_MAX_Y, WORLD_MIN_Y};
 use crate::pt_panel::{BOUNCE_RANGE, SPP_RANGE};
 use aktis_assets::{DEFAULT_MAX_TEXTURE_SIZE, clamp_texture_size_cap};
 
 /// Current format version (`[project] format`).
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// File extension, without the leading dot.
 pub const EXTENSION: &str = "aktis.toml";
+
+/// What a project makes; fixed when it's created (ADR 0022).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectMode {
+    /// Stills: views and a render history, no timeline.
+    Image,
+    /// Animations: timeline, playback, render queue and video output.
+    #[default]
+    Video,
+}
+
+impl ProjectMode {
+    /// "Image" or "Video".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Image => "Image",
+            Self::Video => "Video",
+        }
+    }
+
+    /// Reads a `mode` value; `None` for anything else.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "image" => Some(Self::Image),
+            "video" => Some(Self::Video),
+            _ => None,
+        }
+    }
+}
+
+/// `[[views]]`: a saved camera position in an Image project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View {
+    /// Name shown in the list.
+    pub name: String,
+    /// Camera position in block coordinates.
+    pub position: glam::Vec3,
+    /// Yaw in degrees.
+    pub yaw: f32,
+    /// Pitch in degrees.
+    pub pitch: f32,
+    /// Roll in degrees.
+    pub roll: f32,
+    /// Vertical field of view in degrees.
+    pub fov_y: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        let camera = aktis_scene::Camera::default();
+        Self {
+            name: String::new(),
+            position: camera.position,
+            yaw: camera.yaw,
+            pitch: camera.pitch,
+            roll: camera.roll,
+            fov_y: camera.fov_y,
+        }
+    }
+}
 
 /// The engine shown in the viewport.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +103,32 @@ pub enum EngineChoice {
 pub struct Header {
     /// Format version; files from newer builds load with a warning.
     pub format: u32,
+}
+
+/// `[project]` as read: a missing `format` is format 1; `mode` is checked by hand so an
+/// unknown value only warns.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawHeader {
+    format: Option<u32>,
+    mode: Option<String>,
+}
+
+/// `[project]` as written.
+#[derive(Serialize)]
+struct HeaderOut {
+    format: u32,
+    mode: ProjectMode,
+}
+
+/// `[output]` as read: format 1 (and a format-2 file without `[canvas]`) has the size here.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawOutput {
+    width: Option<u32>,
+    height: Option<u32>,
+    #[serde(flatten)]
+    settings: OutputSettings,
 }
 
 impl Default for Header {
@@ -166,6 +256,8 @@ impl Default for EngineSection {
 pub struct ProjectFile {
     /// `[project]`.
     pub header: Header,
+    /// `[project] mode`.
+    pub mode: ProjectMode,
     /// `[world]`.
     pub world: WorldSection,
     /// `[packs]`.
@@ -174,22 +266,28 @@ pub struct ProjectFile {
     pub engine: EngineSection,
     /// The base scene: `[camera]`, `[sun]`, `[sky]`, `[fog]` at the top level.
     pub scene: Scene,
-    /// `[timeline]`.
+    /// `[timeline]` (Video projects; default in Image projects).
     pub timeline: Timeline,
-    /// `[output]`.
+    /// `[canvas]`.
+    pub canvas: Canvas,
+    /// `[output]` (Video projects; default in Image projects).
     pub output: OutputSettings,
+    /// `[[views]]` (Image projects; empty in Video projects).
+    pub views: Vec<View>,
 }
 
 /// Reading form: the scene tables sit at the top level.
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawFile {
-    project: Header,
+    project: RawHeader,
+    canvas: Option<Canvas>,
+    views: Vec<View>,
     world: WorldSection,
     packs: PacksSection,
     engine: EngineSection,
     timeline: Timeline,
-    output: OutputSettings,
+    output: RawOutput,
     #[serde(flatten)]
     scene: Scene,
 }
@@ -197,7 +295,8 @@ struct RawFile {
 /// Writing form of everything before `[timeline]`.
 #[derive(Serialize)]
 struct Head<'a> {
-    project: &'a Header,
+    project: HeaderOut,
+    canvas: Canvas,
     world: &'a WorldSection,
     packs: &'a PacksSection,
     engine: &'a EngineSection,
@@ -205,10 +304,21 @@ struct Head<'a> {
     scene: &'a Scene,
 }
 
-/// Writing form of everything after `[timeline]`.
+/// Writing form of a Video project's `[output]`.
 #[derive(Serialize)]
-struct Tail<'a> {
+struct VideoTail<'a> {
     output: &'a OutputSettings,
+}
+
+/// Writing form of an Image project's views.
+#[derive(Serialize)]
+struct ImageTail<'a> {
+    views: &'a [View],
+}
+
+/// Whether any track of `timeline` has a key.
+fn has_keys(timeline: &Timeline) -> bool {
+    timeline.tracks.iter().any(|t| !t.keys.is_empty())
 }
 
 fn non_empty(p: Option<PathBuf>) -> Option<PathBuf> {
@@ -219,13 +329,55 @@ impl ProjectFile {
     /// Parses a project file. Missing tables and fields take their defaults; empty paths
     /// read as none; out-of-range values are clamped.
     pub fn from_toml(text: &str) -> Result<Self, toml::de::Error> {
+        Self::parse(text, None)
+    }
+
+    /// Parses a render-queue job's snapshot: like [`Self::from_toml`], but a format-1
+    /// snapshot is always a Video project, so a job without keys keeps its output
+    /// settings (jobs are written as Video projects, see [`Self::for_job`]).
+    pub fn from_job_toml(text: &str) -> Result<Self, toml::de::Error> {
+        Self::parse(text, Some(ProjectMode::Video))
+    }
+
+    /// This project as a render-queue snapshot: a Video project with everything kept (a
+    /// job renders the timeline and writes the output, whatever the editor's mode).
+    pub fn for_job(mut self) -> Self {
+        self.mode = ProjectMode::Video;
+        self.views.clear();
+        self
+    }
+
+    /// `legacy_mode`: the mode of a format-1 file; `None` = decide by its keys.
+    fn parse(text: &str, legacy_mode: Option<ProjectMode>) -> Result<Self, toml::de::Error> {
         let raw: RawFile = toml::from_str(text)?;
-        if raw.project.format > FORMAT {
+        // A file without `[project] format` is from before format 2 had one to miss.
+        let format = raw.project.format.unwrap_or(1);
+        if format > FORMAT {
             log::warn!(
-                "project format {} is newer than this build's {FORMAT}; unknown parts are skipped",
-                raw.project.format
+                "project format {format} is newer than this build's {FORMAT}; unknown parts are skipped"
             );
         }
+        let mode = if format < 2 {
+            // Format 1 had no mode: an animation if it has keys, else a still.
+            if let Some(mode) = legacy_mode {
+                mode
+            } else if has_keys(&raw.timeline) {
+                ProjectMode::Video
+            } else {
+                ProjectMode::Image
+            }
+        } else {
+            match raw.project.mode.as_deref().map(ProjectMode::parse) {
+                Some(Some(mode)) => mode,
+                _ => {
+                    log::warn!(
+                        "project mode {:?} isn't image or video; opening as video",
+                        raw.project.mode
+                    );
+                    ProjectMode::Video
+                }
+            }
+        };
         let mut world = raw.world;
         world.game_folder = non_empty(world.game_folder);
         world.jar = non_empty(world.jar);
@@ -237,8 +389,22 @@ impl ProjectFile {
         engine.spp = engine.spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
         engine.bounces = engine.bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
         engine.shader_pack = non_empty(engine.shader_pack);
+        let from_output = Canvas {
+            width: raw.output.width.unwrap_or(Canvas::default().width),
+            height: raw.output.height.unwrap_or(Canvas::default().height),
+        };
+        let canvas = match raw.canvas {
+            Some(canvas) if format >= 2 => canvas,
+            _ => from_output,
+        }
+        .clamped_for(mode);
+        let (timeline, output, views) = match mode {
+            ProjectMode::Video => (raw.timeline, raw.output.settings.clamped(), Vec::new()),
+            ProjectMode::Image => (Timeline::default(), OutputSettings::default(), raw.views),
+        };
         Ok(Self {
             header: Header { format: FORMAT },
+            mode,
             world,
             packs: PacksSection {
                 enabled: raw
@@ -250,29 +416,61 @@ impl ProjectFile {
             },
             engine,
             scene: raw.scene,
-            timeline: raw.timeline,
-            output: raw.output.clamped(),
+            timeline,
+            canvas,
+            output,
+            views,
         })
+    }
+
+    /// The file as it would read back: an Image project drops its timeline and output
+    /// settings, a Video project its views; the canvas is clamped for the mode. The app compares projects in
+    /// this form, so what a project's mode doesn't keep never counts as a change.
+    pub fn normalized(mut self) -> Self {
+        match self.mode {
+            ProjectMode::Video => self.views.clear(),
+            ProjectMode::Image => {
+                self.timeline = Timeline::default();
+                self.output = OutputSettings::default();
+            }
+        }
+        self.output = self.output.clamped();
+        self.canvas = self.canvas.clamped_for(self.mode);
+        self
     }
 
     /// Writes the file: sections in the documented order, keys one per line.
     pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
         let head = toml::to_string_pretty(&Head {
-            project: &self.header,
+            project: HeaderOut {
+                format: FORMAT,
+                mode: self.mode,
+            },
+            canvas: self.canvas,
             world: &self.world,
             packs: &self.packs,
             engine: &self.engine,
             scene: &self.scene,
         })?;
-        let tail = toml::to_string_pretty(&Tail {
-            output: &self.output,
-        })?;
-        Ok(format!(
-            "{}\n\n{}\n{}",
-            head.trim_end(),
-            self.timeline.to_toml_section(),
-            tail.trim_end()
-        ) + "\n")
+        let body = match self.mode {
+            ProjectMode::Video => {
+                let tail = toml::to_string_pretty(&VideoTail {
+                    output: &self.output,
+                })?;
+                format!(
+                    "{}\n\n{}\n{}",
+                    head.trim_end(),
+                    self.timeline.to_toml_section(),
+                    tail.trim_end()
+                )
+            }
+            ProjectMode::Image if self.views.is_empty() => head.trim_end().to_owned(),
+            ProjectMode::Image => {
+                let tail = toml::to_string_pretty(&ImageTail { views: &self.views })?;
+                format!("{}\n\n{}", head.trim_end(), tail.trim_end())
+            }
+        };
+        Ok(body + "\n")
     }
 
     /// Reads and parses `path`.
@@ -323,24 +521,6 @@ impl ProjectFile {
             max_y: sel.max_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
             memory_budget_gb: sel.memory_budget_gb,
         })
-    }
-}
-
-/// `path` with `.aktis.toml` added unless it already ends in it (any case).
-pub fn with_extension(path: PathBuf) -> PathBuf {
-    let lower = path.to_string_lossy().to_lowercase();
-    if lower.ends_with(&format!(".{EXTENSION}")) {
-        path
-    } else {
-        let mut s = path.into_os_string();
-        // "flyover.toml" → "flyover.aktis.toml" rather than "flyover.toml.aktis.toml".
-        if lower.ends_with(".toml") {
-            let trimmed = s.to_string_lossy();
-            let stem = trimmed[..trimmed.len() - ".toml".len()].to_owned();
-            s = stem.into();
-        }
-        s.push(format!(".{EXTENSION}"));
-        PathBuf::from(s)
     }
 }
 

@@ -12,7 +12,7 @@ still visible. Three parts work together:
   to fit, and one copy of the geometry per engine in use.
 
 Decisions: ADR 0019 (far-terrain shape), ADR 0020 (memory budget and what each engine
-holds). Tasks: [roadmap.md → M8](../roadmap.md#m8-big-worlds-in-progress).
+holds). Tasks: [roadmap.md → M8](../roadmap.md#m8-big-worlds-done).
 
 ## Status
 

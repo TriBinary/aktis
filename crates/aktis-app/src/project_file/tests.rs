@@ -1,5 +1,5 @@
 use super::*;
-use crate::output::OutputFormat;
+use crate::output::{Canvas, OutputFormat};
 use aktis_scene::timeline::{Interp, Key, Property, Value};
 use glam::Vec3;
 
@@ -38,6 +38,7 @@ fn full() -> ProjectFile {
     });
     ProjectFile {
         header: Header::default(),
+        mode: ProjectMode::Video,
         world: WorldSection {
             game_folder: Some(PathBuf::from("/games/26.3/minecraft")),
             jar: Some(PathBuf::from("/games/libraries/minecraft-26.3-client.jar")),
@@ -65,15 +66,39 @@ fn full() -> ProjectFile {
         },
         scene,
         timeline,
+        canvas: Canvas::new(2560, 1440),
         output: OutputSettings {
-            width: 2560,
-            height: 1440,
             format: OutputFormat::Mp4H265,
             quality: 20,
             path: Some(PathBuf::from("/movies/flyover.mp4")),
             keep_frames: true,
         },
+        views: Vec::new(),
     }
+}
+
+/// An Image project with views and an odd canvas.
+fn image() -> ProjectFile {
+    let mut f = full();
+    f.mode = ProjectMode::Image;
+    f.timeline = Timeline::default();
+    f.canvas = Canvas::new(2481, 3507);
+    f.output = OutputSettings::default();
+    f.views = vec![
+        View {
+            name: "Gate".to_owned(),
+            position: Vec3::new(10.0, 80.0, 10.0),
+            yaw: 45.0,
+            pitch: -10.0,
+            roll: 2.0,
+            fov_y: 50.0,
+        },
+        View {
+            name: "Tower".to_owned(),
+            ..View::default()
+        },
+    ];
+    f
 }
 
 #[test]
@@ -84,6 +109,7 @@ fn every_section_round_trips() {
     // Sections in the documented order, keys one per line.
     let order: Vec<usize> = [
         "[project]",
+        "[canvas]",
         "[world]",
         "[packs]",
         "[engine]",
@@ -102,7 +128,14 @@ fn every_section_round_trips() {
     .collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{text}");
     assert!(text.contains("interp = \"smooth\" },"), "{text}");
-    assert!(text.contains("format = 1"), "{text}");
+    assert!(text.contains("format = 2"), "{text}");
+    assert!(text.contains("mode = \"video\""), "{text}");
+    assert!(
+        text.contains("[canvas]\nwidth = 2560\nheight = 1440"),
+        "{text}"
+    );
+    let output = &text[text.find("[output]").unwrap()..];
+    assert!(!output.contains("width"), "the size is in [canvas]: {text}");
     assert!(text.contains("kind = \"ShaderPack\""), "{text}");
     assert!(text.contains("format = \"mp4_h265\""), "{text}");
     // Defaults round trip too, and leave optional paths out.
@@ -113,6 +146,96 @@ fn every_section_round_trips() {
         !text.contains("jar") && !text.contains("shader_pack"),
         "{text}"
     );
+}
+
+#[test]
+fn image_projects_round_trip_and_keep_only_stills() {
+    let file = image();
+    let text = file.to_toml().unwrap();
+    assert_eq!(ProjectFile::from_toml(&text).unwrap(), file, "{text}");
+    assert!(text.contains("mode = \"image\""), "{text}");
+    assert!(text.contains("width = 2481"), "odd sides stay: {text}");
+    assert!(text.contains("[[views]]"), "{text}");
+    assert!(
+        !text.contains("[timeline]") && !text.contains("[output]"),
+        "{text}"
+    );
+    // What an Image project doesn't keep is dropped by `normalized`, as by a write.
+    let mut busy = image();
+    busy.timeline = full().timeline;
+    busy.output.format = OutputFormat::MovProres;
+    assert_eq!(busy.clone().normalized(), file);
+    assert_eq!(
+        ProjectFile::from_toml(&busy.to_toml().unwrap()).unwrap(),
+        file
+    );
+    // And a Video project drops views.
+    let mut video = full();
+    video.views = image().views;
+    assert_eq!(video.normalized(), full());
+}
+
+#[test]
+fn format_one_files_migrate() {
+    // With keys: a Video project, the canvas from [output].
+    let mut v1 = full().to_toml().unwrap();
+    v1 = v1
+        .replace("format = 2\nmode = \"video\"", "format = 1")
+        .replace("[canvas]\nwidth = 2560\nheight = 1440\n", "")
+        .replace("[output]\n", "[output]\nwidth = 2560\nheight = 1440\n");
+    assert!(!v1.contains("[canvas]") && !v1.contains("mode"), "{v1}");
+    assert_eq!(ProjectFile::from_toml(&v1).unwrap(), full(), "{v1}");
+
+    // Without keys: an Image project keeping the size (even then, as format 1 wrote it).
+    let still = "[project]\nformat = 1\n[timeline]\nfps = 24\n[output]\nwidth = 1280\nheight = 720\nformat = \"png\"\npath = \"/out\"\n";
+    let f = ProjectFile::from_toml(still).unwrap();
+    assert_eq!(f.mode, ProjectMode::Image);
+    assert_eq!(f.canvas.size(), (1280, 720));
+    assert_eq!(f.output.path, None, "Image projects keep only the size");
+    assert_eq!(f.timeline, Timeline::default());
+
+    // No [project] at all reads as format 1.
+    let f = ProjectFile::from_toml("[output]\nwidth = 640\nheight = 480\n").unwrap();
+    assert_eq!((f.mode, f.canvas.size()), (ProjectMode::Image, (640, 480)));
+
+    // Format 2: a missing or unknown mode opens as video; a missing [canvas] falls back
+    // to [output]'s size.
+    for head in [
+        "[project]\nformat = 2\n",
+        "[project]\nformat = 2\nmode = \"film\"\n",
+    ] {
+        let f = ProjectFile::from_toml(&format!("{head}[output]\nwidth = 800\nheight = 600\n"))
+            .unwrap();
+        assert_eq!(
+            (f.mode, f.canvas.size()),
+            (ProjectMode::Video, (800, 600)),
+            "{head}"
+        );
+    }
+    let f = ProjectFile::from_toml(
+        "[project]\nformat = 2\nmode = \"image\"\n[canvas]\nwidth = 3\nheight = 99999\n",
+    )
+    .unwrap();
+    assert_eq!(f.canvas.size(), (16, 16384), "clamped");
+}
+
+#[test]
+fn job_snapshots_stay_video() {
+    // A 0.1.0 queued animation without keys keeps its output settings.
+    let old = "[project]\nformat = 1\n[output]\nwidth = 1280\nheight = 720\nformat = \"png\"\npath = \"/out\"\n";
+    let f = ProjectFile::from_job_toml(old).unwrap();
+    assert_eq!(f.mode, ProjectMode::Video);
+    assert_eq!(
+        (f.output.format, f.output.path),
+        (OutputFormat::Png, Some(PathBuf::from("/out")))
+    );
+    // An Image project's snapshot keeps its timeline for the job.
+    let mut busy = image();
+    busy.timeline = full().timeline;
+    let job = busy.clone().for_job();
+    let back = ProjectFile::from_job_toml(&job.to_toml().unwrap()).unwrap();
+    assert_eq!(back.timeline, busy.timeline);
+    assert!(back.views.is_empty());
 }
 
 #[test]
@@ -212,7 +335,7 @@ fn out_of_range_values_are_clamped() {
         (SPP_RANGE.0, BOUNCE_RANGE.1)
     );
     assert_eq!(
-        (f.output.width, f.output.quality, f.output.path),
+        (f.canvas.width, f.output.quality, f.output.path),
         (16, 51, None)
     );
     assert!(ProjectFile::from_toml("[world\n").is_err());
@@ -277,18 +400,7 @@ fn write_then_read() {
 }
 
 #[test]
-fn extension_and_names() {
-    let p = |s: &str| with_extension(PathBuf::from(s));
-    assert_eq!(p("/a/flyover"), PathBuf::from("/a/flyover.aktis.toml"));
-    assert_eq!(
-        p("/a/flyover.aktis.toml"),
-        PathBuf::from("/a/flyover.aktis.toml")
-    );
-    assert_eq!(
-        p("/a/flyover.AKTIS.TOML"),
-        PathBuf::from("/a/flyover.AKTIS.TOML")
-    );
-    assert_eq!(p("/a/flyover.toml"), PathBuf::from("/a/flyover.aktis.toml"));
+fn display_names() {
     assert_eq!(display_name(None), "Untitled");
     assert_eq!(
         display_name(Some(Path::new("/a/flyover.aktis.toml"))),

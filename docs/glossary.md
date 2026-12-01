@@ -117,7 +117,28 @@
 | **Frame clock** | Time, frame duration and frame index passed to engines with each frame (`aktis_render::FrameClock`, M7). |
 | **Render job** | A snapshot of everything one render needs (world, packs, engine settings, scene, timeline, output), waiting in the **render queue**; an animation or a still. |
 | **Path overlay** | The camera path drawn over the preview (line through every frame, dots at position keys); screen only, never rendered into images. |
-| **Frame guide** | Darkened bars in the viewport outside the output's aspect, showing what a render at the output resolution will frame. |
-| **Output resolution** | The fixed pixel size images are rendered at (`[output]` width × height), independent of the viewport; jobs always use it, the viewport too with Render size = Output. |
+| **Frame guide** | Darkened bars in the viewport outside the canvas's aspect, showing what a render will frame. |
+| **Output resolution** | Before M9 task 6, the pixel size renders had (`[output]` width × height); now the canvas. Formerly: the viewport too with Render size = Output. |
 | **Render job** | One animation (frames in to out) or still rendered offscreen at the output resolution to PNG files, from a snapshot of the project taken when it starts. |
-| **Render size** | Whether the viewport's engines render at the output resolution (shown scaled to fit) or at the viewport's own pixel size. |
+| **Render size** | Before M9 task 6: whether the viewport rendered at the output resolution or at its own pixel size; replaced by the Preview scale. |
+| **Composition guides** | Lines over the canvas frame (rule of thirds, golden ratio, centre cross); Video adds the action-safe (93 %) and title-safe (90 %) areas. Never in saved images. |
+| **App bundle** | macOS app folder `Aktis.app` (`Contents/Info.plist`, `MacOS/`, `Resources/`) that Finder shows as one app; releases ship it in a `.dmg` (ADR 0021). |
+| **Ad-hoc signature** | A code signature with no certificate (`codesign --sign -`). Apple Silicon needs one to run code, but Gatekeeper still warns because it names no developer (ADR 0021). |
+| **Home screen** | The screen the app opens on (M9 task 4): recent projects, New Image, New Video, Open…, the Minecraft library (ADR 0022). |
+| **Start from** | In the New Project dialog: a recent project whose world, packs, engine settings and lighting the new project takes (not its camera, timeline or views). |
+| **Autosave** | A copy of a project with unsaved changes, written every 30 s to `.autosave.toml` in its folder (untitled: `untitled.autosave.toml` in the settings folder) and offered for recovery when newer than the file (M9 task 9). |
+| **Continue card** | The open project at the top of Home, with Continue to return to its workspace. |
+| **Image project / Video project** | A project's mode (`[project] mode`, M9), fixed at creation: an Image project makes stills (render history, Views); a Video project makes animations (timeline, Deliver page). |
+| **Project folder** | `<Name>.aktis/`: a project's file (`project.aktis.toml`) and thumbnail (M9), plus its renders, exports, queue and autosave (Planned). |
+| **Minecraft library** | The install folders and per-instance resource and shader pack lists shared by every project (`recent::Library` in `app.ron`, M9). |
+| **Recent projects** | The list of recently opened or saved projects in `app.ron` that the Home screen shows (`recent::Recents`, M9). |
+| **Canvas** | A project's image size in pixels (`[canvas]`, M9), changed from the header's canvas chip; replaces the output resolution. Video canvases have even sides. |
+| **Workspace** | The layout for the open project, one per mode (M9, Planned). |
+| **Preview scale** | The fraction of the canvas (25 / 50 / 100 %) the viewport's engines render at (M9 task 6); replaces Render size. |
+| **View** | A saved camera position in an Image project, shown in the left panel (M9 task 8). |
+| **Render history** | An Image project's last renders (20, plus pinned ones) in `renders/`, shown as the Renders strip with A/B compare (M9 task 8). |
+| **Deliver page** | The Video workspace's page for output presets, destination and the render queue (M9 task 7). |
+| **Animate page** | The Video workspace's page for the viewport, transport bar and timeline (M9 task 7). |
+| **Inspector** | The right panel's Camera, Light, Render and Post tabs; in Video projects ◆ beside a field keys it at the playhead (M9 task 7). |
+| **Transport bar** | Play controls and key navigation under a Video project's viewport (M9 task 7). |
+| **Output preset** | A named format and quality on the Deliver page: Web, Small, Archive, Edit, Frames. |

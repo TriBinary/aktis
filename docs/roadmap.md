@@ -14,12 +14,14 @@ finishes.
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Done |
 | M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
 | M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
+| M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | Done |
 
 ## Releases
 
 | Version | Date | Contents | State |
 |---|---|---|---|
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
+| 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
 What's planned next is listed under "After 0.1.0" at the end of this file.
 
@@ -1159,6 +1161,172 @@ counted on its own.
 Out of scope for M8: chunk-by-chunk streaming, hiding unseen cave faces, a disk cache for
 far tiles (unless task 4 needs it), overhangs and caves in far terrain, far entities.
 
+## M9: Projects & workspaces (done)
+
+Goal: the app opens on a Home screen of recent projects; a project is created as an Image or
+a Video project, each with its own workspace layout and features, and a canvas size chosen
+at creation and changeable in the workspace. Design: ADR 0022 and
+[app.md → Projects and workspaces](subsystems/app.md#projects-and-workspaces-m9-design);
+format in [scene.md → Project format 2](subsystems/scene.md#project-format-2-m9).
+
+Decisions (maintainer, 2026-12-01, all defaults): a project is a folder `<Name>.aktis/`;
+mode is fixed, switching is "Save a copy as …"; the world is optional in the New Project
+dialog; autosave to a recovery file and ask on quit and on going Home; fixed layouts (no
+`egui_dock`); one project open at a time; the Image render history keeps the last 20 renders
+plus pinned ones; the vertical FOV stays fixed when the canvas changes.
+
+- [x] 1. **Design** (docs): ADR 0022, M9 here, "Projects and workspaces" in `app.md`,
+      "Project format 2" in `scene.md`, glossary. *Verify:* docs read correctly and agree
+      with each other.
+      *Done:* 2026-12-01. Choices made while writing (flagged, open questions in
+      `app.md`): the render queue becomes per project and is saved in the project folder;
+      format-1 files open with mode Video when their timeline has keys, else Image; a
+      saved format-1 file becomes a folder beside it, the old file left alone; Preview
+      scale is app-wide.
+- [x] 2. **Project format 2** (app, scene): `[project] mode`, `[canvas]`, format 2,
+      reading format 1 (migration table in `scene.md`), the project folder (create, open,
+      atomic save, `thumbnail.png`), the recent-projects list and the Minecraft library in
+      `app.ron`. *Verify:* round-trip and migration unit tests; old saved state seeds the
+      library.
+      *Done:* 2026-12-01. `project_file.rs` (format 2, `ProjectMode`, `View`,
+      `normalized`), `project_dir.rs`, `recent.rs` (`Recents`, `Library`); File menu: Open…
+      picks a folder, Open Project File… a `.toml`, Save writes folders (a format-1 file
+      becomes a folder beside it). In memory the canvas is still `OutputSettings`
+      width/height (task 6 renames it). Queue snapshots are always Video projects, so
+      jobs keep their timeline and output. Tests: 10 new (format-2 round trips, Image
+      projects dropping timeline/output, format-1 migration, job snapshots staying Video,
+      folder save/locate/refusal, legacy folder names, thumbnail box filter, recents order
+      and cap, entries, library seeding from 0.1.0 saved state) plus odd Image canvases in
+      `output.rs`; 591 workspace tests pass. Interim, until task 8: Image
+      projects open in today's layout and don't save timeline edits (a note says so).
+      Smoke-test rows 36–38 added; not run by hand yet.
+- [x] 3. **App shell** (app): `Screen` (Home / Workspace), a shared `Session` (world,
+      engines, loader, job runner), `app.rs` split into `home/` and `workspace/{common,
+      image,video}`; today's layout becomes the Video workspace. *Verify:* no visible
+      change in a Video project; all tests pass.
+      *Done:* 2026-12-01. `app.rs` (3 853 lines) became `app/mod.rs` (struct, `Session`,
+      `Screen`, start-up, saved state), `app/session.rs`, `app/home.rs` and
+      `app/workspace/{mod,file,panels,viewport,video}.rs`; no file over ~1 000 lines. Session
+      fields: GPU and render state, the three engines, viewport, world, loads, mesh task,
+      denoiser, job runner, encoder. Changes from the plan (flagged): "common" became
+      `file`, `panels` and `viewport`; `image.rs` waits for task 8; File › Home shows a
+      simple recent-projects list so the screen switch can be tried before task 4 (the
+      app still starts in the workspace). Methods only moved; no behaviour change besides
+      File › Home. fmt, clippy, `cargo doc` and 591 tests clean. Smoke row 39 added; not
+      run by hand.
+- [x] 4. **Home screen** (app): New Image / New Video / Open…, recents grid and list with
+      thumbnail, mode badge, canvas, world and date; search, mode filter, sort; card menu
+      (Open, Reveal, Duplicate, Rename, Remove from recents, Move to Trash); missing
+      projects greyed with Locate…; drag and drop; the Minecraft library settings.
+      *Verify:* unit tests for the recents list (order, cap, missing); smoke-test rows.
+      *Done:* 2026-12-01. `app/home/mod.rs` and `app/home/library.rs`; the app starts on
+      Home (a world on the command line skips it), with the last session as the Continue
+      card. Decisions (maintainer, all defaults): `trash` crate for Move to Trash; `image`
+      added to the app for thumbnails; New Image / New Video open an untitled project of
+      that mode at 1920 × 1080 until task 5; Rename keeps the open project open, Move to
+      Trash is greyed for it, Duplicate names "<name> copy" (then "copy 2" …); sort by Last
+      opened or Name only; the library page lists install folders and added packs, and the
+      Project panel keeps its controls for now. Tests: 5 new (recents remove/replace,
+      filter and sort, dates, duplicate and rename, and `HomePrefs` in the saved-state
+      round trip); 595 workspace tests pass. Start-up checked with an empty home folder
+      (Metal, no errors); the screen itself not checked by hand: smoke rows 40–43 open.
+- [x] 5. **New Project dialog** (app): mode tabs, per-mode presets, width × height with
+      aspect lock and orientation swap, fps and duration (Video), name and location,
+      optional instance and world, "Start from" another project. *Verify:* unit tests for
+      presets, even sides and names; smoke-test rows.
+      *Done:* 2026-12-01. `new_project.rs` (values and rules) and
+      `app/home/new_project.rs` (the dialog, Create). File › New… and Cmd/Ctrl-N open it
+      too; the old New (an untitled copy of the view) is gone. Choices made while building
+      (flagged): Create writes the folder at once and opens it; the world pickers start at
+      the Project panel's instance and world; a new project on the world already shown
+      starts from the current camera, on another world the load places it; long aspect
+      ratios show as decimals ("2.39:1"); duration 0.5–3 600 s. Tests: 4 new (presets per
+      mode, canvas editing with lock and swap, names and what stops Create, `build` with
+      and without Start from); 599 workspace tests pass. Start-up checked; the dialog not
+      checked by hand: smoke rows 44–45 open.
+- [x] 6. **Canvas** (app): header canvas chip and popover (presets, custom, lock, swap) as an
+      undo step, fixed vertical FOV, Preview scale replacing Render size, frame guide and
+      composition guides. *Verify:* tests for resize rules and undo; smoke-test rows.
+      *Done:* 2026-12-01. `Canvas` split out of `OutputSettings` (`output.rs`; the
+      project file's `canvas` field, queue specs and Recents read it), the header
+      (`app/workspace/header.rs`: Home, name, mode badge, canvas chip and popover, Video's
+      fps and length), canvas in the undo history, Preview scale (25/50/100 %) instead of
+      Render size, composition guides and Video safe areas (`viewport.rs`). Choices made
+      while building (flagged): the old Render size = Viewport is gone; Save PNG saves the
+      preview size; the Output section (format, quality, ffmpeg) shows only for Video;
+      safe areas are EBU R 95 (93 % / 90 %); 0.1.0 saved state takes the canvas from the
+      open project file; engine and Render stay in the right panel until tasks 7–8. Tests:
+      3 new (canvas undo keeps the FOV, guide lines and safe rects, preview sizes), the
+      resize rules moved onto `Canvas` with the New Project tests covering them; 600
+      workspace tests pass. Start-up checked; the header and popover not checked by hand:
+      smoke rows 46–47 open.
+- [x] 7. **Video workspace** (app): Animate page (transport bar under the viewport, ◆ key
+      toggles in the Inspector, dope sheet, Library with Orbit…), Deliver page (output
+      presets, destination, the per-project render queue, ffmpeg). *Verify:* existing
+      timeline and queue tests; smoke-test rows for playback and a queued video.
+      *Done:* 2026-12-01. Decisions (maintainer, all defaults): the Inspector with Camera,
+      Light, Render and Post tabs (shared by both modes; ◆ in Video); the engine in the
+      header, Render opens Deliver; the transport bar under the viewport (the timeline
+      header keeps fps, duration, in/out); Camera moves with Orbit… in the left panel;
+      Deliver presets Web / Small / Archive / Edit / Frames and the `exports/` destination;
+      `queue.toml` written when the queue changes (progress at most every 2 s), an untitled
+      project's queue in `app.ron`, the 0.1.0 queue handed to the open project once; the
+      Video bottom panel is the timeline only; Image projects keep the old bottom tabs
+      until task 8. Choices made while building (flagged): Image projects get the
+      Inspector and the header's engine choice too (shared frame), without ◆; Exposure
+      moved from the path-tracer controls to Post; the transport bar also shows on Deliver
+      (to pick a still's frame); an untitled project with queued jobs counts as unsaved;
+      a failed `queue.toml` write is logged, not shown. Tests: 3 new (queue file round trip
+      and removal, any-property key navigation, output presets and destinations); 603
+      workspace tests pass. Start-up checked; the pages not checked by hand: smoke rows
+      48–50 open.
+- [x] 8. **Image workspace** (app): Inspector, Views (camera bookmarks), Render Image to a
+      target sample count in the background, Renders filmstrip (keep 20, pin), A/B compare
+      slider, Export PNG. *Verify:* unit tests for the history (cap, pins, index file);
+      smoke-test rows.
+      *Done:* 2026-12-01. `app/workspace/image.rs` and `render_history.rs`; Image projects
+      lose the timeline and render-queue tabs and the interim note. Choices made while
+      building (flagged): Render Image runs as a hidden still job through the render queue
+      (so it loads worlds and builds packs like any job), and an untitled project is
+      saved first; besides Cancel, **Stop** keeps the path tracer's image as far as it got
+      (marked "stopped"); renders deleted from the strip go to the Trash; compare is A =
+      the shown render, B = the one right-clicked, fitted to A's size; views have no
+      picture yet and aren't undo steps. Tests: 2 new (history numbering, cap and pins;
+      index round trip skipping files deleted by hand); 605 workspace tests pass. Start-up
+      checked; the workspace not checked by hand: smoke rows 51–53 open.
+- [x] 9. **Autosave and recovery** (app): `.autosave.toml` every 30 s while dirty, Save /
+      Don't Save / Cancel on Home and quit, recovery offer on open. *Verify:* unit tests
+      for dirty tracking and recovery choice; smoke-test rows.
+      *Done:* 2026-12-02. Decisions (maintainer, all defaults): Home keeps the project
+      open (no question; ADR 0022 addendum); quitting asks Save / Don't Save / Cancel; the
+      last project reopens from its file instead of the `app.ron` session; autosave every
+      30 s while dirty to `.autosave.toml` (untitled: `untitled.autosave.toml` in the
+      settings folder), deleted on Save, Don't Save and Discard; Recover / Discard when the
+      autosave is newer than the file. Choices made while building (flagged): older
+      single files don't autosave until saved as folders; an untitled session from before
+      task 9 is restored once (`autosave_era`); the 0.1.0 queue migration still works when
+      the project reopens from its file; recovery dates read "5 min ago" (no time-zone
+      crate). Also fixed: M9 controls drew empty boxes for ⌂ ▶ ▾ 🔗 ⟲ ✕ ⋯ ▦ ☰ (the build's
+      egui fonts have no emoji fonts); they're words now. Tests: 2 new (autosave timing
+      and the same state not written twice; recovery only for a newer autosave, paths);
+      607 workspace tests pass. Start-up checked (no font warnings on Home); quitting
+      and recovery not checked by hand: smoke rows 54–56 open.
+
+After task 9 (maintainer, 2026-12-02): `egui`'s `monochrome_emoji_fonts` feature turned
+on, so the 0.1.0 controls' symbols (pack list ⏶ ⏷ ✕ ⚠, shader-pack ✕) draw again; the
+queue's ▲ ▼, which no bundled font has, became ⏶ ⏷.
+
+M9 tasks 1–9 are built (2026-12-02). Smoke-test rows 36–56 passed on macOS (maintainer,
+2026-12-02).
+
+M9 closed on 2026-12-02 (maintainer). Open: the Windows (DX12/Vulkan) smoke tests for
+rows 36–56. Leftovers, moved to "After 0.1.0": a picture per view, undo for view edits, the
+`.aktis` folder as a macOS document package, and the out-of-scope list below.
+
+Out of scope for M9: dockable panels, several open projects, Image variants (one view at
+several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit,
+project templates, JPEG/EXR export.
+
 ## After 0.1.0 (planned)
 
 No milestones are defined yet. Collected from the milestones' out-of-scope notes and the
@@ -1166,10 +1334,11 @@ subsystem docs' open questions, roughly by how often they came up:
 
 | Area | Item | From |
 |---|---|---|
-| Platforms | Windows (DX12/Vulkan) smoke tests by hand for M3–M8 | M3–M8 closes |
-| Platforms | Signed and notarized macOS builds, a `.app` bundle | [ci-and-release.md](dev/ci-and-release.md) |
+| Platforms | Windows (DX12/Vulkan) smoke tests by hand for M3–M9 | M3–M9 closes |
+| Platforms | Signed and notarized macOS builds, Authenticode-signed Windows installer, an app icon | [ci-and-release.md](dev/ci-and-release.md) |
 | World | Biome tints, block entities (chests, signs, …), mobs and armor stands | M1, [world.md](subsystems/world.md), [assets.md](subsystems/assets.md) |
 | Shader packs | Pack options UI, compute passes, raw/resource-location custom textures, `dh_shadow`, cloud/weather/entity programs | [shader-packs.md](subsystems/shader-packs.md) |
-| Path tracer | 16-bit PNG/EXR output, motion blur, temporal denoising | M2, M7 |
+| Path tracer | 16-bit PNG/EXR output (and JPEG export of renders), motion blur, temporal denoising | M2, M7, M9 |
 | Animation | Headless rendering, graph editor and Bézier handles, animated block textures, animating engine settings | M7, [animation.md](subsystems/animation.md) |
+| Projects | Image variants (one view at several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit, project templates, a picture per view, undo for view edits, dockable panels, several open projects, the `.aktis` folder as a macOS document package | M9, [app.md](subsystems/app.md#open-questions) |
 | Big worlds | Re-centring that keeps the overlap, centring the first load on a keyed camera, hiding unseen cave faces, chunk streaming, overhangs and caves far away | M8, [far-terrain.md](subsystems/far-terrain.md) |

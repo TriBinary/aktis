@@ -130,7 +130,7 @@ impl TimeAxis {
 }
 
 /// The tab bar (with the collapse toggle). Shown open or collapsed.
-pub fn tab_bar(ui: &mut egui::Ui, state: &mut PanelState) {
+pub fn tab_bar(ui: &mut egui::Ui, state: &mut PanelState, with_queue: bool) {
     ui.horizontal(|ui| {
         if icon(ui, Icon::Disclosure(state.open), true)
             .on_hover_text(if state.open { "Collapse" } else { "Expand" })
@@ -138,7 +138,12 @@ pub fn tab_bar(ui: &mut egui::Ui, state: &mut PanelState) {
         {
             state.open = !state.open;
         }
-        for (tab, name) in [(Tab::Timeline, "Timeline"), (Tab::Queue, "Render queue")] {
+        let tabs: &[(Tab, &str)] = if with_queue {
+            &[(Tab::Timeline, "Timeline"), (Tab::Queue, "Render queue")]
+        } else {
+            &[(Tab::Timeline, "Timeline")]
+        };
+        for &(tab, name) in tabs {
             if ui.selectable_label(state.tab == tab, name).clicked() {
                 state.tab = tab;
                 state.open = true;
@@ -148,7 +153,10 @@ pub fn tab_bar(ui: &mut egui::Ui, state: &mut PanelState) {
 }
 
 /// The open panel's content below the tab bar. `shown` is the scene at the playhead (with
-/// the fly camera's override); edits go to keys or `base` through [`animate`].
+/// the fly camera's override); edits go to keys or `base` through [`animate`]. With
+/// `transport` the play controls and Orbit… live elsewhere (the Video workspace's transport
+/// bar and Camera moves), so the header leaves them out.
+#[allow(clippy::too_many_arguments)]
 pub fn ui(
     ui: &mut egui::Ui,
     state: &mut PanelState,
@@ -157,6 +165,7 @@ pub fn ui(
     playhead: &mut f64,
     shown: &Scene,
     playback: &mut Playback,
+    transport: bool,
 ) -> PanelResponse {
     let mut response = PanelResponse::default();
     match state.tab {
@@ -165,7 +174,7 @@ pub fn ui(
         Tab::Timeline => {
             let before = *playhead;
             key_shortcuts(ui.ctx(), state, timeline, *playhead);
-            response.orbit = header(ui, state, timeline, playhead, playback);
+            response.orbit = header(ui, state, timeline, playhead, playback, transport);
             ui.separator();
             dope_sheet(ui, state, timeline, base, playhead, shown);
             confirm_off(ui.ctx(), state, timeline, base, shown);
@@ -183,33 +192,13 @@ fn header(
     timeline: &mut Timeline,
     playhead: &mut f64,
     playback: &mut Playback,
+    transport: bool,
 ) -> bool {
     ui.horizontal(|ui| {
-        let playing = playback.is_playing();
-        let can_play = playing || !timeline.frame_range().is_empty();
-        if icon(ui, Icon::Play(playing), can_play)
-            .on_hover_text(if playing { "Pause (K)" } else { "Play (K)" })
-            .clicked()
-        {
-            *playhead = playback.toggle(timeline, *playhead);
+        if !transport {
+            play_controls(ui, state, timeline, playhead, playback);
+            ui.separator();
         }
-        ui.toggle_value(&mut state.looping, "Loop")
-            .on_hover_text("Play from out back to in");
-        ui.separator();
-        ui.monospace(animate::format_time(*playhead, timeline.fps));
-        let last = timeline.frame_at(timeline.duration);
-        let mut frame = timeline.frame_at(*playhead);
-        if ui
-            .add(
-                egui::DragValue::new(&mut frame)
-                    .range(0..=last)
-                    .prefix("frame "),
-            )
-            .changed()
-        {
-            *playhead = timeline.frame_time(frame);
-        }
-        ui.separator();
         let mut fps = timeline.fps;
         egui::ComboBox::from_id_salt("timeline_fps")
             .selected_text(format!("{fps} fps"))
@@ -256,12 +245,127 @@ fn header(
         timeline.out_point = timeline.out_point.clamp(0.0, timeline.duration);
         timeline.in_point = timeline.in_point.clamp(0.0, timeline.out_point);
         *playhead = playhead.clamp(0.0, timeline.duration);
+        if transport {
+            return false;
+        }
         ui.separator();
         ui.button("Orbit…")
             .on_hover_text("Camera keys around a circle, looking at its centre")
             .clicked()
     })
     .inner
+}
+
+/// Play/Pause, Loop, time and frame.
+fn play_controls(
+    ui: &mut egui::Ui,
+    state: &mut PanelState,
+    timeline: &Timeline,
+    playhead: &mut f64,
+    playback: &mut Playback,
+) {
+    play_controls_core(ui, timeline, playhead, playback);
+    ui.toggle_value(&mut state.looping, "Loop")
+        .on_hover_text("Play from out back to in");
+    ui.separator();
+    ui.monospace(animate::format_time(*playhead, timeline.fps));
+    let last = timeline.frame_at(timeline.duration);
+    let mut frame = timeline.frame_at(*playhead);
+    if ui
+        .add(
+            egui::DragValue::new(&mut frame)
+                .range(0..=last)
+                .prefix("frame "),
+        )
+        .changed()
+    {
+        *playhead = timeline.frame_time(frame);
+    }
+}
+
+/// The Video workspace's transport bar under the viewport: to in, previous key (any
+/// property), Play/Pause, next key, to the last frame before out, Loop, time and frame.
+/// Returns whether the playhead moved (not counting playback itself).
+pub fn transport(
+    ui: &mut egui::Ui,
+    state: &mut PanelState,
+    timeline: &Timeline,
+    playhead: &mut f64,
+    playback: &mut Playback,
+) -> bool {
+    let before = *playhead;
+    ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        let start = timeline.in_point;
+        let end = timeline
+            .frame_range()
+            .last()
+            .map_or(timeline.out_point, |f| timeline.frame_time(f));
+        if icon(ui, Icon::ToStart, true)
+            .on_hover_text("To the in point")
+            .clicked()
+        {
+            *playhead = start;
+        }
+        let prev = animate::previous_any_key(timeline, *playhead);
+        if icon(ui, Icon::Previous, prev.is_some())
+            .on_hover_text("Previous key")
+            .clicked()
+            && let Some(t) = prev
+        {
+            *playhead = t.clamp(0.0, timeline.duration);
+        }
+        play_controls_core(ui, timeline, playhead, playback);
+        let next = animate::next_any_key(timeline, *playhead);
+        if icon(ui, Icon::Next, next.is_some())
+            .on_hover_text("Next key")
+            .clicked()
+            && let Some(t) = next
+        {
+            *playhead = t.clamp(0.0, timeline.duration);
+        }
+        if icon(ui, Icon::ToEnd, true)
+            .on_hover_text("To the last frame before out")
+            .clicked()
+        {
+            *playhead = end;
+        }
+        ui.separator();
+        ui.toggle_value(&mut state.looping, "Loop")
+            .on_hover_text("Play from out back to in");
+        ui.separator();
+        ui.monospace(animate::format_time(*playhead, timeline.fps));
+        let last = timeline.frame_at(timeline.duration);
+        let mut frame = timeline.frame_at(*playhead);
+        if ui
+            .add(
+                egui::DragValue::new(&mut frame)
+                    .range(0..=last)
+                    .prefix("frame "),
+            )
+            .changed()
+        {
+            *playhead = timeline.frame_time(frame);
+        }
+    });
+    *playhead != before
+}
+
+/// The Play/Pause button alone.
+fn play_controls_core(
+    ui: &mut egui::Ui,
+    timeline: &Timeline,
+    playhead: &mut f64,
+    playback: &mut Playback,
+) {
+    let playing = playback.is_playing();
+    let can_play = playing || !timeline.frame_range().is_empty();
+    if icon(ui, Icon::Play(playing), can_play)
+        .on_hover_text(if playing { "Pause (K)" } else { "Play (K)" })
+        .clicked()
+    {
+        *playhead = playback.toggle(timeline, *playhead);
+    }
 }
 
 fn dope_sheet(
@@ -909,8 +1013,10 @@ fn stopwatch(ui: &mut egui::Ui, on: bool) -> egui::Response {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Icon {
+pub enum Icon {
+    /// ◀: the previous key.
     Previous,
+    /// ▶: the next key.
     Next,
     /// Filled when a key is at the playhead.
     Key(bool),
@@ -918,10 +1024,14 @@ enum Icon {
     Disclosure(bool),
     /// ‖ while playing, ▶ otherwise.
     Play(bool),
+    /// |◀: to the in point.
+    ToStart,
+    /// ▶|: to the last frame before out.
+    ToEnd,
 }
 
 /// A small painted button (glyph-free, so it looks the same with any font).
-fn icon(ui: &mut egui::Ui, kind: Icon, enabled: bool) -> egui::Response {
+pub fn icon(ui: &mut egui::Ui, kind: Icon, enabled: bool) -> egui::Response {
     let sense = if enabled {
         Sense::click()
     } else {
@@ -988,6 +1098,27 @@ fn icon(ui: &mut egui::Ui, kind: Icon, enabled: bool) -> egui::Response {
             color,
             Stroke::NONE,
         )),
+        Icon::ToStart | Icon::ToEnd => {
+            let s = if matches!(kind, Icon::ToStart) {
+                -1.0
+            } else {
+                1.0
+            };
+            painter.add(egui::Shape::rect_filled(
+                egui::Rect::from_center_size(c + vec2(4.5 * s, 0.0), vec2(2.0, 10.0)),
+                0.0,
+                color,
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    c + vec2(3.0 * s, 0.0),
+                    c + vec2(-4.0 * s, 5.0),
+                    c + vec2(-4.0 * s, -5.0),
+                ],
+                color,
+                Stroke::NONE,
+            ))
+        }
         Icon::Key(filled) => {
             let pts = diamond(c, 5.0);
             if filled {

@@ -8,6 +8,11 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 
 ## Status
 
+**M9 (ADR 0022):** the timeline, playback, Orbit helper and render queue live in Video
+projects' Animate and Deliver pages since task 7 ([app.md → Video
+workspace](app.md#video-workspace-m9-task-7)), with a per-project `queue.toml` and output
+presets; Image projects have none of them since task 8.
+
 **Working** (M7 closed). Design agreed with the maintainer on 2026-11-30 (five interview
 rounds; all defaults except per-property keys, which the maintainer asked for explicitly).
 Built: `camera.roll` in the scene and all three engines (task 1); the timeline model and its
@@ -16,7 +21,7 @@ the frame clock in all three engines (task 4);
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
 undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
-helper (task 7); the output resolution and Render size (task 8); render jobs to PNG and the
+helper (task 7); the output resolution and Render size (task 8; since M9 task 6 the canvas and Preview scale, [app.md → Canvas](app.md#canvas)); render jobs to PNG and the
 render queue (tasks 9a, 9b); video encoding through the user's ffmpeg (task 10); frame
 times and the warm-up check (task 11, see "Performance"). Headless rendering is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
@@ -255,7 +260,7 @@ or at in when it is outside in/out or on the last frame; without Loop it stops o
 frame before out; Loop is saved with the panel layout (`app.ron`), not in the project; the
 playhead always lands on frames; each playhead move drops the fly camera's override; the
 viewport always passes the playhead's clock to the engines (not only while playing); the
-frame guide shows with Render size = Output (task 8). Details:
+frame guide shows around the output (task 8; since M9 task 6 the canvas, always shown). Details:
 [app.md → Playback](app.md#playback).
 
 ### Engines
@@ -305,7 +310,7 @@ frame guide shows with Render size = Output (task 8). Details:
   resolution, shown scaled to fit; Save PNG saves what is shown. A path-traced still then
   accumulates visibly with its usual controls instead of freezing the app inside the click.
   Custom sides are rounded up to even; sizes beyond the GPU's limit render at the largest
-  size with the same aspect. Details: [app.md → Output](app.md#output).
+  size with the same aspect. Details: [app.md → Canvas](app.md#canvas) (the Output section until M9 task 6).
 
 ### Video encoding (ffmpeg)
 

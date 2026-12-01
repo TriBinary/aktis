@@ -89,7 +89,9 @@ impl SelectionSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectSettings {
-    /// Install folders the user added (scanned with `install::scan_dir`).
+    /// Install folders the user added (scanned with `install::scan_dir`). Saved in the
+    /// app's [`crate::recent::Library`]; read here only from saved state older than M9.
+    #[serde(skip_serializing)]
     pub extra_dirs: Vec<PathBuf>,
     /// Chosen instance, identified by its game folder.
     pub instance: Option<PathBuf>,
@@ -99,7 +101,9 @@ pub struct ProjectSettings {
     pub selection: SelectionSettings,
     /// Whether a world from the panel was shown when the app closed (reload it on start).
     pub reopen: bool,
-    /// Resource packs per instance, keyed by game folder.
+    /// Resource packs per instance, keyed by game folder. Saved in the app's
+    /// [`crate::recent::Library`]; read here only from saved state older than M9.
+    #[serde(skip_serializing)]
     pub packs: BTreeMap<PathBuf, PackChoice>,
     /// Largest texture layer size in pixels (clamped on use).
     pub max_texture_size: u32,
@@ -331,7 +335,30 @@ impl ProjectPanel {
         self.instances.iter().find(|i| &i.game_dir == dir)
     }
 
-    fn add_folder(&mut self, dir: PathBuf) {
+    /// The message from the last "Add folder…" (no instances found, or why it failed).
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    /// Forgets an install folder added by hand and rescans.
+    pub fn remove_folder(&mut self, dir: &Path) {
+        self.settings.extra_dirs.retain(|d| d != dir);
+        self.rescan();
+    }
+
+    /// Forgets a resource pack added from outside an instance's `resourcepacks/` (it's
+    /// disabled too).
+    pub fn forget_pack(&mut self, game: &Path, pack: &Path) {
+        if let Some(choice) = self.settings.packs.get_mut(game) {
+            choice.added.retain(|p| p != pack);
+            choice.enabled.retain(|p| p != pack);
+        }
+        self.packs.clear();
+    }
+
+    /// Adds an install folder (a vanilla root, a Prism data folder or one Prism instance)
+    /// and rescans; a folder without instances leaves a [`Self::message`].
+    pub fn add_folder(&mut self, dir: PathBuf) {
         match install::scan_dir(&dir) {
             Ok(found) if !found.is_empty() => {
                 self.message = None;
@@ -706,7 +733,8 @@ fn texture_size_ui(ui: &mut egui::Ui, size: &mut u32, layers: Option<u32>) -> u3
     *size
 }
 
-fn instance_label(i: &GameInstance) -> String {
+/// "26.3 (Minecraft)" or "Fabric · 1.21.4 (Prism)".
+pub fn instance_label(i: &GameInstance) -> String {
     let launcher = match i.launcher {
         LauncherKind::Vanilla => "Minecraft",
         LauncherKind::Prism => "Prism",

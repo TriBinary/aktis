@@ -7,37 +7,50 @@ settings panel, rendering and export.
 
 ## Status
 
-**Working** (0.1.0, M1–M8). Project panel picks an instance and a world, sets the selection and loads it
+**Working** (M1–M9; 0.1.0 released M1–M8). Project panel picks an instance and a world, sets the selection and loads it
 in the background into a fly-through preview viewport, with resource packs stacked per
 instance; choices persist between runs. The
 command line can load a world directly. The viewport can show the progressive path tracer
 (preview while moving) with its controls, denoise it (builds with the `denoise` feature), and
 "Save PNG…" saves the current image. The Shader Pack engine renders the world with an
 OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
-Project files (`*.aktis.toml`) open and save from the File menu (see "Project files"). A
+Projects open and save from the File menu as project folders (`<Name>.aktis/`, M9 task 2),
+with an Image or Video mode; older single files still open (see "Project files"). A
 bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Undo/Redo
 step through scene and timeline edits (see "Undo and redo"). The timeline plays in real
 time (K), the preview draws the camera path, and a frame guide shows the output's aspect
 (see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper"). The viewport renders at the
-output resolution (see "Output"). The Render queue tab renders an animation or a still to
+canvas size times the Preview scale, and the header's canvas chip changes the canvas (see
+"Canvas"). The Render queue tab renders an animation or a still to
 PNG files or a video (your own ffmpeg) through a render queue (see "Render queue" and
 "Video encoding"). Only the engine in use keeps world geometry (see "Engine geometry"), and
 a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
+
+**M9 (ADR 0022), done:** project folders, the mode and canvas in the file, the
+recent-projects list and the Minecraft library in `app.ron` (task 2); a shared session and
+the workspace split into modules (task 3); the app starts on a Home screen of recent projects
+with a Minecraft library page (task 4, see "Home screen"); the New Project dialog (task 5);
+the canvas chip, Preview scale and guides (task 6, see "Canvas"); the Video workspace with
+the Inspector, the Animate and Deliver pages and a per-project render queue (task 7, see
+"Video workspace"); the Image workspace with Views, Render Image, the Renders strip and
+A/B compare (task 8, see "Image workspace"). See "Projects and workspaces".
 
 ## Design
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
   in the central panel.
-- **Layout:** top = menu bar (File) and project notes; left = project (instance, world,
-  resource packs, selection); centre =
-  viewport (overlay: frame rate, engine, samples); right = engine, path-tracer controls with
-  progress, Save PNG, camera (position and yaw/pitch readout, Roll −180…180°, FOV, fly
-  speed), sun; bottom = Timeline and Render queue tabs (see "Timeline panel").
+- **Layout:** top = menu bar (File, Edit) with the project notes, then the header (Home,
+  name, mode, canvas chip, engine; see "Video workspace"); left = Project panel (instance,
+  world, resource packs, selection); centre = viewport (overlay: frame rate, engine,
+  samples); right = the Inspector (Camera, Light, Render, Post tabs); bottom = the Timeline
+  and Render queue tabs before M9. Video projects have the Animate and Deliver pages (see
+  "Video workspace"), Image projects Views, the Renders strip and Render Image (see "Image
+  workspace").
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
   "Advanced" sections.
 - **Persistence:** window state and the app's choices (the whole session, including the
   timeline) through eframe `persistence` (see "Saved state"); project files
-  (`*.aktis.toml`, `scene.md` → "Project file") through the File menu (see "Project
+  (project folders, `scene.md` → "Project file") through the File menu (see "Project
   files").
 
 ### Modules
@@ -50,9 +63,28 @@ a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, memory budget and estimate, Load/Cancel; `ProjectSettings` (saved) |
 | `budget.rs` | Memory budget (M8 task 3, ADR 0020): system RAM (`sysinfo`), budget bytes (Auto = 50 %), per-chunk peak costs per engine, the estimate and the largest radius that fits (`Budget::fit_radius`), `Fitted` (what a load did) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
-| `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state; File menu, project snapshots, unsaved-changes dialog |
-| `project_file.rs` | `ProjectFile`: the `*.aktis.toml` format (sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
-| `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`), resolution presets, even sides, fitting to the GPU limit, `RenderSize` |
+| `app/mod.rs` | `AktisApp` (since M9 task 3): the `Session`, the `Screen` shown (Home or Workspace), the open project's state; start-up, saved state (`Saved`), the quit dialog, the per-frame order (loads, residency, shader packs, queue, then the screen) |
+| `app/session.rs` | `Session` methods: starting and polling loads, re-centring, uploading and freeing engine geometry, shader-pack builds, reading back the shown image |
+| `app/home/mod.rs` | The Home screen (see "Home screen"): navigation, the bar (New Image / New Video / Open… / Open File…, search, sort, grid or list), the Continue card, recents as cards or rows with thumbnails (decoded with `image`, a few per frame, reloaded when `thumbnail.png` changes), each project's menu and its actions (Rename and Move to Trash dialogs, Locate…), dropping a project on the window; `HomePrefs` (saved) |
+| `app/home/new_project.rs` | The New Project dialog (see "New Project dialog") and Create; its values and rules are in `new_project.rs` |
+| `new_project.rs` | `NewProject`: per-mode presets, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
+| `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), each instance with its client jar and the resource and shader packs added to it (Forget) |
+| `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: menu bar, bottom panel, Project panel, settings panel, viewport), the menu bar and project notes, fly camera, undo/redo |
+| `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
+| `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
+| `app/workspace/header.rs` | The header under the menu bar: Home, name and `•`, mode badge, the canvas chip and its popover, Video's fps and length, the engine choice, and in Video projects Animate / Deliver and Render |
+| `app/workspace/inspector.rs` | The Inspector (right panel): Camera, Light, Render, Post tabs; ◆ key toggles in Video projects |
+| `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
+| `app/recovery.rs` | The autosave tick, the quit question (Save / Don't Save / Cancel), the recovery question (Recover / Discard), an untitled reset at start-up |
+| `app/workspace/image.rs` | The Image workspace: Views, Render Image (a hidden still job into `renders/`, Stop and Cancel), the Renders strip, showing a render, A/B compare, Export… |
+| `render_history.rs` | An Image project's renders: `renders/NNNN.png` and `renders/index.toml` (engine, spp, size, time, view, pinned, stopped), keep 20 unpinned, numbering, delete dropped files |
+| `app/workspace/deliver.rs` | Video › Deliver: output presets, format details, ffmpeg, destination, what a render covers, the frame at the playhead and the render queue |
+| `app/workspace/viewport.rs` | The viewport: engines at the canvas times the Preview scale, overlays, frame guide, composition guides and safe areas, Key camera, the job's view |
+| `app/workspace/video.rs` | Video parts: playback, the transport bar, Camera moves, the Orbit helper, the bottom panel, the render queue (adding jobs to the destination), jobs and encoding |
+| `project_dir.rs` | Project folders (M9): finding a picked project (`locate`: folder, its file, or a format-1 file), folder names, Save into a folder (refuses unrelated folders), a format-1 file's folder, the shown name, `thumbnail.png` (box-filtered to 512 px) |
+| `recent.rs` | The recent-projects list (`Recents`, up to 50, most recent first) and the Minecraft `Library` (install folders, resource and shader pack lists), both in `app.ron` |
+| `project_file.rs` | `ProjectFile`: the project file format (format 2: mode, canvas, views; reading format 1; sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
+| `output.rs` | `Canvas` (`[canvas]`: sides clamped per mode, lock-aware resizing, swap, aspect label, fitting to the GPU limit, the preview size), `PreviewScale`, `OutputSettings` / `OutputFormat` (`[output]`) |
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
 | `orbit.rs` | The Orbit helper's values and key generation |
@@ -157,32 +189,38 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 
 | Field | Content |
 |---|---|
-| `project.extra_dirs` | Install folders added with "Add folder…" |
+| `library` | The Minecraft library (M9): `extra_dirs` (install folders added with "Add folder…"), `packs` (per game folder: `enabled`, highest priority first, and `added` resource packs), `shader_packs` (per game folder: `selected` pack and `added` packs). Saved state from before M9 has none; it's filled once from the old `project.extra_dirs`, `project.packs` and `shader_packs`, which are read but no longer written |
+| `recent` | Recent projects (M9), most recent first, up to 50: path (project folder or older file), name, mode, canvas, fps and duration (Video), world folder name, last opened or saved (Unix seconds) |
+| `mode`, `views` | The open project's mode and an Image project's views |
+| `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
+| `autosave_era` | `true` from M9 task 9 on: the session's scene, timeline, canvas and output are no longer restored at start-up (the project file is). Missing in older state, whose untitled session is restored once |
+| `new_project_location` | Where the New Project dialog last created a project; missing = `~/Aktis Projects` |
 | `project.instance` / `world` | Chosen game folder and save folder |
 | `project.selection` | Centre, radius, min/max Y |
 | `project.reopen` | A world from the panel was shown at exit |
-| `project.packs` | Per game folder: `enabled` (highest priority first) and `added` packs |
 | `project.max_texture_size` | Texture layer cap in px (default 128; clamped on use) |
 | `scene` | Camera, sun, sky, fog |
 | `speed` | Fly speed |
 | `engine` | Selected engine (`Preview`, `PathTracer` or `ShaderPack`; not changed by `--shaderpack`) |
-| `shader_packs` | Per game folder (empty path without an instance): `selected` pack and `added` packs |
 | `path_tracer` | View, samples target, bounces (clamped on load: 1–1 048 576 spp, 0–32 bounces), `pbr` (default true when missing) |
 | `denoise` | `enabled`, `auto`, `show_denoised` (all default true when missing) |
 | `timeline` | The timeline being edited (`[timeline]` form) |
 | `output` | Output settings (`[output]` form) |
-| `project_path` | The open project file; missing = untitled |
+| `project_path` | The open project file (a folder's `project.aktis.toml`, or an older single file); missing = untitled |
 | `world_override` | The open project's `[world]` and `[packs]` when its world couldn't be loaded |
 | `playhead` | Playhead time in seconds (snapped to a frame on start) |
 | `timeline_panel` | Bottom panel open/collapsed, tab, collapsed groups, zoom (`view`), Loop |
-| `render_size` | `Output` or `Viewport` (see "Output") |
+| `canvas` | The open project's canvas (M9 task 6; missing in older state, which takes the open project file's) |
+| `preview_scale` | `Quarter`, `Half` or `Full` (see "Canvas"); replaces `render_size`, which is ignored |
+| `guides` | `composition` (`Off`, `Thirds`, `Golden`, `Centre`) and `safe_areas` (see "Canvas") |
 | `ffmpeg_path` | The ffmpeg chosen with "Choose…"; missing = search automatically |
-| `queue` | The render queue: jobs (project snapshot as TOML, kind, target, status…) and the next id (see "Render queue") |
+| `queue` | The render queue as last shown (see "Render queue"): an untitled project's, or the open project's (whose `queue.toml` wins when the app starts) |
 
-On start without arguments, if `reopen` is set and the instance (with its client jar) and the
-save still exist, the world is loaded again and the saved camera restored. The open project
-is not read again on start: the session (which may hold unsaved changes) wins; the file is
-only read to tell whether there are unsaved changes.
+On start without arguments, the open project (`project_path`) is read from its file and
+opened, world included; the session's scene, timeline, canvas and output in `app.ron` are
+ignored since M9 task 9 (unsaved changes come back through the autosave; see "Autosave and
+recovery"). Without a project, if `reopen` is set and the instance (with its client jar) and
+the save still exist, the Project panel's world is loaded again.
 
 eframe writes the state with `ron::ser::to_string` and reads it with `ron::from_str`; if it
 doesn't decode, eframe logs that only at debug level and the app starts with defaults for
@@ -191,23 +229,36 @@ everything. `saved_state_round_trips_through_ron` guards this. (Until the fix in
 
 ### Project files
 
-A File menu at the top (M7 task 3). The project file format is in
-[scene.md → Project file](scene.md#project-file).
+A File menu at the top (M7 task 3; project folders since M9 task 2). The format and the
+folder layout are in [scene.md → Project file](scene.md#project-file) and
+[Project format 2](scene.md#project-format-2-m9).
 
 | Item | Shortcut | Does |
 |---|---|---|
-| New | Cmd/Ctrl-N | Forgets the file and resets the timeline and output; keeps the loaded world, packs, engine and scene (a new animation of this view) |
-| Open… | Cmd/Ctrl-O | Reads a project (see below) |
-| Save | Cmd/Ctrl-S | Writes the open file; Save As when untitled |
-| Save As… | Shift-Cmd/Ctrl-S | Asks for a file (`.aktis.toml` added; `name.toml` becomes `name.aktis.toml`), then writes it |
+| Home | — | Shows the Home screen (see "Home screen"); the project stays open, with its world, and Continue returns to it |
+| New… | Cmd/Ctrl-N | Opens the New Project dialog on the open project's mode (see "New Project dialog"); Home's New Image / New Video open it on that mode |
+| Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder") |
+| Open Project File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
+| Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
+| Save As… | Shift-Cmd/Ctrl-S | Asks for a name and place, then writes the folder `<name>.aktis` there (a `.toml` or `.aktis.toml` ending is dropped). An existing project folder is overwritten (the dialog asks first); an existing folder that isn't empty and isn't a project folder is refused |
 
-- **Title:** `flyover.aktis.toml • — Aktis`, or `Untitled — Aktis`; `•` = unsaved changes.
+- **Writing a folder:** creates it if needed, writes `project.aktis.toml` (through a
+  `.tmp` file), then `thumbnail.png` from the image the viewport shows for the selected
+  engine (read back from the GPU, longest side 512 px; skipped while a job holds the
+  engines or nothing is rendered, keeping the old one). `renders/`, `exports/`, `queue.toml`
+  and `.autosave.toml` are Planned (tasks 7–9). Each open and save puts the project first in
+  the recent-projects list (see "Saved state").
+- **Mode:** chosen in the New Project dialog; Save As keeps it. File shortcuts (Cmd/Ctrl-N, -O, -S, Shift-Cmd/Ctrl-S) work on Home too. An Image project has no
+  timeline or output settings (they're dropped when an older file opens as Image); its
+  views are saved.
+- **Title:** `Castle • — Aktis` for a project folder, `flyover.aktis.toml • — Aktis` for an
+  older single file, or `Untitled — Aktis`; `•` = unsaved changes.
   A saved project has unsaved changes when the current state written as a project differs
   from what was last opened or saved (moving the camera counts: it is in the file). An
   untitled project has them only when its timeline has keys.
 - **New and Open** ask "Save changes to …?" (Save / Don't Save / Cancel) when there are
   unsaved changes; Save on an untitled project asks for a file first and Cancel there
-  cancels New/Open. Quitting doesn't ask: the session keeps the changes.
+  cancels New/Open. Quitting asks too (since M9 task 9; see "Autosave and recovery").
 - **What Save writes** for `[world]` and `[packs]`: the open project's world when it
   couldn't be loaded (until a world is loaded from the panel), else the world being loaded,
   else the world on screen, else the Project panel's choices. `game_folder` is the panel's
@@ -235,7 +286,9 @@ A File menu at the top (M7 task 3). The project file format is in
 
 The bottom panel (M7 task 5a; design in [animation.md](animation.md#timeline-panel)). A tab
 bar with a collapse arrow and the **Timeline** and **Render queue** tabs (the queue tab holds
-the render queue, see "Render queue"). Collapsed, only the tab bar shows.
+the render queue, see "Render queue"). Collapsed, only the tab bar shows. In Video projects
+(M9 task 7) only the Timeline tab is there (the queue is on Deliver), and Play, Loop, time,
+frame and Orbit… are in the transport bar and Camera moves instead of the header.
 
 **Base and shown scene.** The app keeps the base scene (`scene`, saved in projects and the
 session) and the timeline. The viewport, Save PNG and the Camera/Sun/Fog panels show
@@ -303,11 +356,12 @@ An Edit menu next to File (M7 task 5c):
 | Undo | Cmd/Ctrl-Z | Goes back one step; greyed out when there is none |
 | Redo | Shift-Cmd/Ctrl-Z | Goes forward one step; greyed out when there is none |
 
-- **What a step holds:** the base scene and the whole timeline (keys, stopwatches, modes,
-  fps, duration, in/out). Not the playhead (clamped to the duration after a step), the
-  selection (keys that are gone drop out of it), engine, output or world settings.
-- **When a step is made** (`history.rs`): once per frame the app compares the scene and
-  timeline with the last recorded state. A difference becomes one step when it is
+- **What a step holds:** the base scene, the whole timeline (keys, stopwatches, modes,
+  fps, duration, in/out) and the canvas (M9 task 6). Not the playhead (clamped to the
+  duration after a step), the selection (keys that are gone drop out of it), engine, output
+  or world settings.
+- **When a step is made** (`history.rs`): once per frame the app compares the scene,
+  timeline and canvas with the last recorded state. A difference becomes one step when it is
   *settled*: no mouse button held and no text field being typed in. So a key drag, a
   slider pull or a frame scrub is one step, and every edit site is covered without its own
   record call. Undo while an edit isn't recorded yet undoes that edit.
@@ -345,41 +399,55 @@ M7 task 6; design in [animation.md](animation.md#playback).
   line, hidden behind blocks), a 7-px dot per position key and the key at the playhead in
   blue (`aktis_render::path_overlay`). Not when the preview stands in for the path tracer.
   Save PNG renders the preview again without it.
-- **Frame guide:** with Render size = Output, when the output's aspect differs from the
-  viewport's by more than 0.5 %, the area outside the fitted image is darkened and the
-  image outlined (egui paint, never in saved images), for every engine. Not shown with
-  Render size = Viewport.
+- **Frame guide:** when the canvas's aspect differs from the viewport's by more than 0.5 %,
+  the area outside the fitted image is darkened and the image outlined (egui paint, never
+  in saved images), for every engine.
 
-### Output
+### Canvas
 
-An Output section in the right panel under Render (M7 task 8):
+The project's image size (`[canvas]`, M9 task 6; before that the Output section's
+resolution, M7 task 8). Renders and jobs always use the whole canvas; the viewport shows it
+fitted, with the frame guide around it.
+
+**Canvas chip** in the header (`3840 × 2160`): a popover (stays open until a click
+outside; greyed while a job runs):
 
 | Control | Does |
 |---|---|
-| Render size: **Output** (default) / Viewport | Output: the viewport's engines render at the output resolution and the image is drawn scaled to fit the viewport, keeping its aspect (frame guide around it). Viewport: they render at the viewport's pixel size, as before M7. Saved in `app.ron`, not in projects |
-| Resolution | 1280 × 720, 1920 × 1080 (default), 2560 × 1440, 3840 × 2160, Custom |
-| Custom width × height | 16 to the GPU's `max_texture_dimension_2d`; rounded up to even (H.264/H.265 need even sides) |
+| Presets | The mode's presets, as in the New Project dialog |
+| Width × height | 16–16 384 px; Video rounds up to even (H.264/H.265 need even sides), Image keeps odd sides |
+| Lock | Keep the aspect: the other side follows (not saved) |
+| Swap | Swap width and height |
+| Notes | "Aspect 16:9"; past the GPU's `max_texture_dimension_2d`, "renders at …" (the largest even size with the same aspect, `Canvas::fitted`); "The vertical field of view stays: a wider canvas shows more at the sides." |
 
-- **Larger than the GPU allows:** a note says so and the engines render at the largest even
-  size with the same aspect (`OutputSettings::fitted`).
+- **Undo:** a canvas change is one step (a drag or a typed value counts once; see "Undo and
+  redo"). `camera.fov_y` is vertical, so it never changes with the canvas.
+- **Viewport section** in the right panel (replaces the Output section's Render size):
+
+  | Control | Does |
+  |---|---|
+  | Preview scale | 25 % / 50 % / 100 % (default): the viewport's engines render at that fraction of the fitted canvas (`Canvas::preview_size`), shown scaled to fit; smaller is faster. Saved in `app.ron`, not in projects. The old Render size = Viewport (rendering at the panel's own pixel size) is gone |
+  | Guides | Off (default) / Rule of thirds / Golden ratio (0.382, 0.618) / Centre cross: 1-px lines over the canvas frame |
+  | Safe areas | Video only: action safe 93 % and title safe 90 % (EBU R 95), drawn in amber |
+
+  Guides are egui paint, never in saved images; saved as `guides` in `app.ron`.
+- **Output settings** (Video projects only) are on the Deliver page (see "Video workspace"
+  and "Video encoding").
 - **Display** (`viewport::display`): the image is drawn at 1:1 with nearest filtering when
   its pixels match the screen, else scaled with linear filtering.
-- The path tracer accumulates, and the denoiser runs, at the output size; it is slower than
-  a small viewport at large sizes. The preview's path overlay is drawn into the image, so it
-  scales with it; the text overlays stay on the viewport.
-- **Save PNG…** saves what is shown, so at the output resolution with Render size = Output
-  (the design's "render at output resolution" option became this setting; decided with the
-  maintainer while planning task 8, because rendering a path-traced still inside the click
-  would freeze the app).
+- The path tracer accumulates, and the denoiser runs, at the preview size. The preview's
+  path overlay is drawn into the image, so it scales with it; the text overlays stay on the
+  viewport.
+- **Save PNG…** saves what is shown: the canvas at 100 %, smaller at 25 % or 50 %.
 
 ### Render queue
 
 M7 tasks 9a (one job), 9b (the queue) and 10 (video, see "Video encoding"); design in
 [animation.md](animation.md#render-queue).
 
-| Control (Render queue tab) | Does |
+| Control (Render queue tab; Video › Deliver since M9 task 7) | Does |
 |---|---|
-| Add animation… | With a video format: a save dialog for the video (`<name>.mp4` / `.mov`); frames go to `<video name>_frames/` next to it. Else picks a folder (remembered in `[output] path`) and queues a snapshot of the project; frames in to out go to `<name>_0001.png`… (numbered from the frame index + 1, 4 digits or more; `<name>` = the project file's name, else the world's, made file-safe). If frames with those names exist: "N frames are already there" with **Replace** (render every frame again), **Keep** (render only the missing ones) or Cancel. Disabled when in = out |
+| Add animation… | With a destination (Deliver: the chosen place or the project's `exports/` folder) no dialog: the job writes there (see "Video workspace"). Otherwise, with a video format: a save dialog for the video (`<name>.mp4` / `.mov`); frames go to `<video name>_frames/` next to it. Else picks a folder (remembered in `[output] path`) and queues a snapshot of the project; frames in to out go to `<name>_0001.png`… (numbered from the frame index + 1, 4 digits or more; `<name>` = the project file's name, else the world's, made file-safe). If frames with those names exist: "N frames are already there" with **Replace** (render every frame again), **Keep** (render only the missing ones) or Cancel. Disabled when in = out |
 | Add still… | Save dialog (suggests `<name>_<frame>.png`; it asks about replacing the file), then queues the frame at the playhead |
 | Start | Runs the Queued and Interrupted jobs from the top. Disabled while a load runs or nothing waits |
 | Cancel | (while running) Stops the running or loading job and the queue; frames written stay |
@@ -394,7 +462,7 @@ written). The latest failure's message shows under the list.
 | Row action | Does |
 |---|---|
 | Pause / Resume | The running job (as in task 9a) |
-| ▲ ▼ | Reorder; the running job and its place stay put |
+| ⏶ ⏷ | Reorder; the running job and its place stay put |
 | Duplicate | A queued copy right below (it resumes over what's on disk) |
 | Run again | Done, Failed or Cancelled → Queued; its run skips frames on disk (then encodes, for a video) |
 | Encode again | Failed or Cancelled video jobs: runs only ffmpeg over the frames on disk (no world load) |
@@ -404,11 +472,14 @@ written). The latest failure's message shows under the list.
 - **Snapshot** (`queue::QueuedJob`): at Add, the whole project in the `*.aktis.toml`
   format (world, selection, packs, texture cap, engine and its settings, base scene,
   timeline, output) plus kind, the still's frame, target, Replace, status and frames
-  written. Later edits don't change it. The fly camera's unkeyed moves aren't in it. When it
+  written. Later edits don't change it. The fly camera's unkeyed moves aren't in it. Since
+  M9 task 2 a snapshot is format-2 text written as a Video project whatever the editor's
+  mode (`ProjectFile::for_job`), so the timeline and output always go with the job;
+  format-1 snapshots from 0.1.0 read as Video projects (`ProjectFile::from_job_toml`). When it
   runs, `job::JobSpec` is made from it: engine, path-tracer spp/bounces/PBR and Denoise,
   scene, timeline, frames, output size fitted to the GPU, target, and whether to skip
   frames on disk.
-- **Between jobs** (`app.rs`, once per UI frame): if the job's world, selection, packs or
+- **Between jobs** (`app/workspace/video.rs`, once per UI frame, whichever screen is shown): if the job's world, selection, packs or
   texture cap differ from what's on screen (`queue::needs_load`), the queue loads them (the
   normal background load, keeping the editor's camera; status Loading); a failed load or a
   missing jar or world fails the job. A shader-pack job then builds its pack for that world
@@ -420,7 +491,13 @@ written). The latest failure's message shows under the list.
   Replace (only its first run replaces). PNGs are written to `<file>.part` and renamed, so
   a frame cut off by a crash never counts as written. A shader pack warms up again after a
   skipped stretch.
-- **Saved** in `app.ron` (`queue`): jobs, status, frames written. Jobs that were loading,
+- **Saved** per project (M9 task 7) as `queue.toml` in the project folder: jobs, status,
+  frames written. It's written whenever jobs are added, removed, reordered or change status,
+  progress at most every 2 s, and when the app saves its state (every 30 s and on quit);
+  an empty queue removes the file. Opening a project reads its queue (none for an older
+  single file); an untitled project's queue lives in `app.ron` and goes into the folder on
+  its first Save. An untitled project with jobs counts as unsaved. 0.1.0 kept one queue in
+  `app.ron`: the first start hands it to the open project. Jobs that were loading,
   rendering or paused when the app closed come back **Interrupted**; nothing starts until
   Start.
 - **Quitting** while the queue runs asks "Stop rendering and quit?" (Quit / Cancel). Quit
@@ -453,7 +530,8 @@ written). The latest failure's message shows under the list.
 
 M7 task 10 (ADR 0018; presets in [animation.md](animation.md#video-encoding-ffmpeg)).
 
-**Output section** (under the resolution):
+**Output settings** (Video › Deliver since M9 task 7; the Output section under the resolution
+before):
 
 | Control | Does |
 |---|---|
@@ -480,7 +558,8 @@ M7 task 10 (ADR 0018; presets in [animation.md](animation.md#video-encoding-ffmp
 
 ### Orbit helper
 
-"Orbit…" in the timeline header (M7 task 7; design in
+"Orbit…" in the timeline header (in Video projects: Camera moves in the left panel, M9
+task 7) (M7 task 7; design in
 [animation.md](animation.md#camera-paths)) opens a small window:
 
 | Field | Default |
@@ -582,15 +661,20 @@ shares eframe's device and queue with the engines through `GpuContext`.
 
 ### Start-up
 
+The app opens on Home (M9 task 4). A world on the command line (`--jar` and `--world`)
+skips Home and opens the workspace on it. Otherwise the last project opens from its file
+(M9 task 9; its world loads, an autosave newer than the file is offered for recovery) and
+Home shows it as the Continue card; without one, an untitled project starts empty (see
+"Autosave and recovery").
+
 With the `denoise` feature, `main` probes Open Image Denoise on a worker thread
 (`aktis_pt::denoise::probe`) and logs `denoiser: Open Image Denoise 2.5.1 (CPU)` or a warning
 with the reason. Builds without the feature skip it.
 
 ### Viewport
 
-- Each frame the render resolution is the output resolution (Render size = Output, fitted
-  to `max_texture_dimension_2d`) or the viewport size in physical pixels (`rect ×
-  pixels_per_point`, clamped to `max_texture_dimension_2d`); see "Output".
+- Each frame the render resolution is the canvas fitted to `max_texture_dimension_2d`,
+  times the Preview scale; see "Canvas".
 - **Scheduling** (`viewport::Scheduler`, pure logic, unit tested). The frame key
   (`FrameKey`) is scene, size, world version, the playhead's frame clock and the preview's
   path overlay. Playback counts as the camera moving:
@@ -619,14 +703,15 @@ with the reason. Builds without the feature skip it.
   (0.01–1), Base height (y −64…320), Colour (linear RGB picker), Forward scattering
   (anisotropy −0.9…0.9, path tracer only). Part of the scene: saved, and changing it starts
   the path tracer over.
-- Engine selector (Render panel): Preview, Path Tracer or Shader Pack (see "Shader packs").
+- Engine selector (the header since M9 task 7; the Render panel before): Preview, Path
+  Tracer or Shader Pack (see "Shader packs").
   Switching engine forgets the current images so the new one renders at once.
 - Path-tracer controls (shown with the path tracer selected, `pt_panel`):
 
   | Control | Does |
   |---|---|
   | View | Path traced / Albedo (debug) / Normal map (debug) / Specular map (debug) / Albedo AOV (denoiser) / Normal AOV (denoiser); changing it starts over. The map views show the LabPBR texels as stored; the AOV views show the denoiser features and accumulate up to Samples like the path view, with the progress bar (see `path-tracer.md`) |
-  | Exposure | −6…+6 EV (`scene.camera.exposure`); starts over (scene change) |
+  | Exposure | −6…+6 EV (`scene.camera.exposure`); starts over (scene change). On the Inspector's Post tab since M9 task 7 |
   | Samples | Target spp, 1–4096 on the slider (typed values up to 1 048 576); raising it continues the current image, lowering it below the current count finishes it |
   | Bounces | 0–16 on the slider (up to 32 typed); changing it starts over |
   | PBR materials | On by default: the path view uses the packs' LabPBR maps (normal maps, specular, metals, emission). Off renders like a world without maps. Switching starts over, without a reload. Disabled (hover says why) when the loaded packs have no maps; the map debug views show the maps either way |
@@ -651,8 +736,8 @@ with the reason. Builds without the feature skip it.
   shown. While a job runs the app repaints every 30 ms to pick up the result. The overlay
   adds "· denoised". Saved as `denoise` (see "Saved state").
 - **Save PNG…** (Render panel): native save dialog (`rfd`); saves the selected engine's
-  current image at the render size: the output resolution, or the viewport's pixel size
-  with Render size = Viewport (the preview without the path overlay) (the path tracer's image as far as it has
+  current image at the viewport's render size, the canvas times the Preview scale (the
+  preview without the path overlay; the path tracer's image as far as it has
   converged, tonemapped). With Denoise on and "Denoised" selected, the path tracer's image is
   denoised first if it isn't yet (the app waits, a fraction of a second), so the file is the
   denoised image; with "Raw", the raw one. Suggested name: the world name made file-safe plus
@@ -665,7 +750,7 @@ with the reason. Builds without the feature skip it.
 
 ### Shader packs
 
-Shown in the Render panel with Shader Pack selected (`shader_pack` module, M5 task 10).
+Shown on the Inspector's Render tab (the Render panel before M9 task 7) with Shader Pack selected (`shader_pack` module, M5 task 10).
 
 | Control | Does |
 |---|---|
@@ -693,7 +778,7 @@ is cancelled, the renderer drops its vertex buffers and keeps its compiled progr
 switching back rebuilds only the geometry (radius 64: ~6 s, meshing included).
 
 **Viewport:** until the pack is built, the preview is shown (without world geometry, which
-the Shader Pack engine doesn't keep: sky only, M8) with "Preparing <pack>…", "Choose a shader pack in the Render panel." or a build-error
+the Shader Pack engine doesn't keep: sky only, M8) with "Preparing <pack>…", "Choose a shader pack on the Inspector's Render tab." or a build-error
 hint. Once built, the pack renders every frame while the view changes (no preview stand-in;
 BSL takes ~4 ms per frame) and 16 warm-up frames for a still view, then idles (scheduler
 kind "warm-up"). The overlay shows "Shader Pack · <pack>" and "· warming up n / 16". Save
@@ -720,6 +805,214 @@ shown again, so long drags never leave it at the edge.
 Keys are ignored while a text field has keyboard focus. The app redraws continuously only
 while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 
+### Video workspace (M9 task 7)
+
+A Video project's workspace (ADR 0022). The header holds Home, the name, the VIDEO badge,
+the canvas chip, fps and length, the engine (Preview / Path tracer / Shader pack; choosing
+one shows the Inspector's Render tab), and on the right **Animate** / **Deliver** and
+**Render** (opens Deliver). The page isn't saved; projects open on Animate.
+
+**Animate**
+
+| Area | Content |
+|---|---|
+| Left | Project panel, then **Camera moves** with Orbit… (see "Orbit helper") |
+| Centre | Viewport (canvas frame, guides, safe areas, the camera path in the preview) |
+| Transport bar (under the viewport) | \|◀ to the in point, ◀ previous key (any property, more than half a frame away), ▶/‖ Play (K), ▶ next key, ▶\| to the last frame before out, Loop, time, frame (drag to scrub). Greyed while a job runs |
+| Bottom | The Timeline (dope sheet; its header keeps fps, duration, in and out) |
+| Right | The Inspector |
+
+**Inspector** (both modes; `inspector.rs`), one tab at a time (not saved; Camera first):
+
+| Tab | Content |
+|---|---|
+| Camera | Position and yaw/pitch readout, Roll, FOV (vertical; stays when the canvas changes), fly speed, the Controls help |
+| Light | Sun altitude, azimuth and size, Haze (sky turbidity), then Fog (density, height falloff, base height, colour, forward scattering) |
+| Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG…, the Viewport section (see "Canvas"). Locked while a job runs |
+| Post | Exposure (EV, moved here from the path-tracer controls) |
+
+In Video projects a **◆** stands in front of each animatable field (position, yaw, pitch,
+roll, FOV, sun, haze, every fog value, exposure): filled when a key is at the playhead.
+Clicking it removes that key, or adds one with the value shown; on a value that isn't
+animated yet it turns its stopwatch on with a key at the playhead
+(`animate::stopwatch_on`). Image projects have no ◆.
+
+**Deliver** (`deliver.rs`)
+
+| Area | Content |
+|---|---|
+| Left: Output | Presets: **Web** (H.264, CRF 18), **Small** (H.264, CRF 28), **Archive** (H.265, CRF 22), **Edit** (ProRes 422 HQ), **Frames** (PNG sequence); Custom shows when the settings match none. Video presets are greyed without ffmpeg. Below: format, quality, Keep frames, ffmpeg (see "Video encoding") |
+| Left: Destination | The file or folder animation jobs write: by default `<project>/exports/<name>.mp4` (`.mov` for ProRes; a folder `exports/<name>/` for frames), created when a job is added. **Choose…** picks a video file or a frames folder (`[output] path`); **Default** goes back to the exports folder. A chosen file adapts to the format (`fly.mp4` → `fly.mov`, or the folder `fly/` for frames). An untitled project without a chosen place asks when a job is added, as before |
+| Left: A render covers | Frames in to out at the fps, the canvas size, the engine (and spp) |
+| Centre | The frame at the playhead, with the transport bar under it |
+| Bottom | The render queue (see "Render queue"): Add animation… (no dialog when there is a destination), Add still…, Start, Cancel, Clear finished, the job list |
+
+### Autosave and recovery (M9 task 9)
+
+| What | Does |
+|---|---|
+| Autosave | While the project has unsaved changes, every 30 s (from the first change, then from the last autosave; the same state isn't written twice) the project as Save would write it goes to `.autosave.toml` in its folder, or for an untitled project to `untitled.autosave.toml` in the app's settings folder (next to `app.ron`). An older single file has none until it's saved as a folder. Not while a recovery question is open. The render queue and render history save themselves (see "Render queue", "Image workspace") |
+| Save | Deletes the autosave (an untitled one too when it becomes a folder) |
+| Quit | With unsaved changes: "Save changes to … before quitting?" Save (Save As for an untitled project; cancelling it cancels the quit) / Don't Save (deletes the autosave) / Cancel. A running render queue asks "Stop rendering and quit?" first, then this |
+| New, Open, a recent project, a drop | "Save changes to …?" as before; Don't Save deletes the autosave |
+| Home | Doesn't ask: the project stays open behind Continue (task 4) |
+| Start-up | The last project opens from its file (its world loads; Home shows it as Continue), not from `app.ron`. An untitled session starts empty (the Project panel's world still reloads, with the camera placed afresh). State from before task 9 (`autosave_era` missing) restores an untitled session once, as before |
+| Recovery | When a project opens (start-up, Open, Home, a drop) and its autosave is newer than its file, or at start-up when an untitled autosave exists: "Recover unsaved changes?" — "Castle has changes autosaved 5 min ago that were never saved". **Recover** opens the autosaved state with the file as the baseline (so it shows `•`; Save keeps it); **Discard** deletes the autosave. Recover keeps the autosave until the next Save or Don't Save |
+
+`autosave.rs` holds the timing (`Autosaver`), the paths and `recovery`; `app/recovery.rs`
+the tick, the quit and recovery dialogs.
+
+### Image workspace (M9 task 8)
+
+An Image project's workspace (ADR 0022). The header holds Home, the name, the IMAGE badge,
+the canvas chip, the engine and on the right **Render Image**. There is no timeline,
+playback, render queue or Output section; the Inspector has no ◆.
+
+| Area | Content |
+|---|---|
+| Left | Project panel, then **Views** |
+| Centre | The live viewport, a finished render, or two renders compared |
+| Right | The Inspector (see "Video workspace": Camera, Light, Render, Post) |
+| Bottom | The **Renders** strip |
+
+**Views:** saved cameras (position, yaw, pitch, roll, FOV) as `[[views]]` in the project.
+**Save view** adds "View 1", "View 2" … from the current camera; clicking a name moves the
+camera there (and shows the live view); **Rename** edits the name in place (Enter or a click
+elsewhere ends it); **Delete** removes it. The view the camera is exactly on is highlighted and its
+name goes into renders made from it. Views are part of the project's unsaved changes (not of
+undo). Planned: a small picture per view.
+
+**Render Image** renders the canvas with the header's engine: the path tracer to the
+Render tab's samples (with denoise as set there), the preview and shader packs one frame.
+It runs as a still job through the render queue machinery (hidden in Image projects:
+loading the project's world and building its pack as needed), into `renders/NNNN.png` in the
+project folder; an untitled project is saved first. While it runs the header shows
+"Rendering 120 / 256 spp" (or "Preparing…") with **Stop** (path tracer: saves the image as
+far as it got, marked "stopped") and **Cancel** (throws it away), and the viewport shows the
+render as it accumulates. A finished render joins the strip and is shown.
+
+**Renders strip** (`render_history.rs`): newest first, with a thumbnail (decoded once,
+192 px), "#4 · 256 spp" and "pinned". Click shows the render fitted in the centre with its
+details ("#4 · Path tracer · 256 spp · 1920 × 1080 · 12 s · Gate"); **Live** or Esc goes
+back to the engine. Right-click: **Compare with the shown render**, **Pin (always keep)** /
+Unpin, **Move to Trash**. **Export…** copies the shown render to a PNG anywhere
+(suggested "<project> 0004.png"). The last 20 unpinned renders are kept; older ones are
+deleted when a new one arrives; pinned ones never drop. `renders/index.toml` lists them;
+an entry whose file was deleted by hand is dropped, and numbers are never reused.
+
+**Compare:** A (the render that was shown) on the left, B on the right, cut at a split you
+drag or click (starts in the middle; the cursor shows ↔); labels "A #3" and "B #4". Both are
+drawn fitted to A's size.
+
+### Home screen (M9 task 4)
+
+The start screen (ADR 0022). Left: navigation (All projects, Image, Video, Minecraft). Top:
+New Image, New Video, Open… (a project folder, Cmd/Ctrl-O), Open File… (a `.toml`), and on
+the right search, sort and grid/list.
+
+| Part | Does |
+|---|---|
+| Continue | Card for the open project (name, mode, canvas, world or "loading…", "unsaved changes"), shown when it has a file, a world or a load; Continue shows its workspace |
+| Recents | `recent` from `app.ron`, filtered by the mode in the navigation and the search (name or world, ignoring case), sorted by Last opened (default) or Name. Grid: cards with a 16:9 thumbnail (or the mode's name), name, "(open)", mode and canvas (Video adds `30 fps · 0:10`), world and date ("3 h ago", "Yesterday", then the date). List: one row each with a small thumbnail. Click opens (asking to save first, as Open does) |
+| Project menu | … on the card or row, or right-click: Open, Reveal (Finder `open -R`, Explorer `/select,`, Linux opens the folder), Duplicate ("<name> copy", "<name> copy 2" …; a folder is copied whole except `.autosave.toml`, and the copy goes first in Recents), Rename… (a dialog; refuses a taken name; the open project keeps working under its new path), Remove from Recents, Move to Trash… / Move to Recycle Bin… (confirmed; greyed for the open project; `trash` crate) |
+| Missing project | Greyed, "Missing" with Locate…: a folder (or a `.toml` for an older file) is picked and the entry points there, keeping its place and date |
+| Drop | Dropping a project folder or `.aktis.toml` file anywhere on the window opens it (asking to save first); a hint covers the window while files hover |
+| Minecraft | Installs found and folders added (Add folder…, Rescan, Remove), and per instance its game folder, client jar (or "launch this version once") and the resource and shader packs added from outside its own folders, each with Forget. Choosing worlds and enabling packs stays in the workspace's Project panel for now |
+| Notes | Errors (a failed rename, trash, open or locate) show at the top, with Dismiss |
+
+Saved: `home` in `app.ron` (grid or list, sort). The page, search and filter aren't saved.
+
+### New Project dialog (M9 task 5)
+
+Opened by Home's New Image / New Video and File › New… (Cmd/Ctrl-N, on the open project's
+mode). A modal with Image / Video tabs, the mode's presets on the left and the fields on the
+right.
+
+| Control | Image | Video |
+|---|---|---|
+| Presets | Wallpaper HD 1920 × 1080 (default), Wallpaper QHD 2560 × 1440, Wallpaper 4K 3840 × 2160, Ultrawide 3440 × 1440, Phone 1170 × 2532, Square 2048 × 2048, Portrait 1080 × 1350, Poster A4 (300 dpi) 2480 × 3508, Thumbnail 1280 × 720; Custom is shown when the size matches none | 720p, 1080p (default), 1440p, 4K, Vertical 1080 × 1920, Square 1080 × 1080; Custom |
+| Size | Width × height, 16–16 384 px, any parity; Lock keeps the aspect (the other side follows); Swap swaps; "Aspect 16:9" (long ratios as decimals: "2.39:1"); a note when a side is larger than the GPU's `max_texture_dimension_2d` (renders then fit it, as for the output today) | Same, rounded up to even ("Video sizes are rounded up to even") |
+| Frame rate, duration | — | 24 / 25 / 30 / 60 fps (default 30); duration 0.5–3 600 s (default 10); the render range is the whole duration |
+| Name, location | "Untitled" ("Untitled 2" … when taken); the folder `<Name>.aktis` goes in the location (default `~/Aktis Projects`, created when needed; the last one used is remembered) | Same |
+| World (optional) | Instance (only versions with a client jar) and its worlds, starting at the Project panel's choice; "None: choose later" | Same |
+| Start from | Blank, or a recent project: its world, packs, engine settings and lighting (sun, sky, fog), not its camera, timeline or views; picking one fills the world pickers | Same |
+
+Switching tabs keeps the size when it suits the other mode (Video needs even sides), else
+takes that mode's default. Create is greyed with the reason shown when the name is empty or
+the folder already exists; otherwise the line under the fields names the folder it creates.
+
+**Create** asks to save the open project first (as Open does), then writes the project
+folder and opens it in the workspace (it goes first in Recents). With a world: `[world]`
+takes the instance's client jar, the save, and the Project panel's radius, far radius,
+memory budget, Y range and texture cap with the centre at spawn; `[packs]` the instance's
+enabled resource packs. The same world as "Start from" keeps that project's centre and
+radius. On the world already on screen the new project starts from the current camera;
+another world loads with the camera placed as for any new world. Without a world, the note
+"New project without a world: choose one in the Project panel and press Load." shows.
+
+Saved: `new_project_location` in `app.ron`.
+
+### Projects and workspaces (M9, design)
+
+Design for M9 ([roadmap](../roadmap.md#m9-projects--workspaces-done), ADR 0022), kept as
+the record of the plan; every part is built (M9 closed 2026-12-02), and the sections above
+describe what the app does where they differ from this plan.
+Built so far: project folders, mode, canvas and views in the file, the recent-projects list
+and the library in `app.ron` (task 2; see "Project files" and "Saved state"); the app shell
+(task 3): `Screen` (Home / Workspace), the shared `Session`, `app/` split into modules (see
+"Modules"); autosave, the quit question and recovery (task 9, see "Autosave and recovery");
+the Home screen (task 4, see "Home screen"); the New Project dialog (task 5, see
+"New Project dialog"); the Video workspace (task 7, see "Video workspace"); the Image
+workspace (task 8, see "Image workspace"); the header with Home, name, mode badge and the canvas chip,
+Preview scale, composition guides and safe areas (task 6, see "Canvas"). Home in the header (or File › Home)
+leaves the workspace.
+
+**Screens.** The app starts on **Home**; opening or creating a project enters its
+**workspace**; Home leaves it (the project stays open behind Continue; changed from the
+first design, see ADR 0022's addendum). One project is open at a time. The command
+line's `--world` keeps working: it opens an untitled Video project on that world.
+
+**Home:** built in task 4; see "Home screen" above.
+
+**New Project dialog:** built in task 5; see "New Project dialog" above.
+
+**Workspace frame (both modes)**
+
+| Area | Content |
+|---|---|
+| Header | Home · name (`•` unsaved) · mode badge · canvas chip `3840 × 2160` (Video adds `30 fps · 0:10`) · engine (Preview / Path tracer / Shader pack) · Video: Animate / Deliver, Render (built: tasks 6–7) |
+| Left: World | World and selection (today's Project panel minus the install lists), resource packs, shader pack, memory budget |
+| Centre | Viewport showing the canvas frame; Fit / 100 %; Preview scale 25 / 50 / 100 % |
+| Right: Inspector | Tabs Camera (FOV, roll, speed), Light (sun, sky, fog), Render (engine settings, samples, denoise), Post (exposure) (built: task 7, see "Video workspace") |
+
+**Canvas chip:** a popover with the mode's presets, custom width × height, aspect lock and
+orientation swap. A change is one undo step. `camera.fov_y` stays, so a wider canvas shows
+more at the sides. **Preview scale** (app-wide, saved in `app.ron`) replaces Render size:
+the viewport's engines render at that fraction of the canvas, drawn scaled to fit. Built in
+task 6; see "Canvas".
+
+**Image workspace:** built in task 8; see "Image workspace" above.
+
+**Video workspace:** built in task 7; see "Video workspace" above. As designed:
+
+| Page | Content |
+|---|---|
+| Animate | Viewport with safe areas and the camera path; transport bar under it (⏮, ◀◆, ▶, ◆▶, ⏭, Loop, timecode); ◆ key toggles next to animatable Inspector fields (today's stopwatches); the dope sheet below (today's Timeline tab); Library in the left panel with Orbit… |
+| Deliver | Output presets (PNG sequence, H.264, H.265, ProRes; today's `[output]` settings), destination (default `exports/`), ffmpeg, a preview of the frame at the playhead, and the project's render queue |
+
+**Saving and recovery:** built in task 9; see "Autosave and recovery". Home doesn't close
+the project (it waits behind Continue); quitting asks.
+
+**Saved state after M9.** `app.ron` keeps: the Minecraft library (today's `extra_dirs`,
+`packs`, `shader_packs` lists and `max_texture_size`), the recent-projects list (path, mode,
+name, canvas, world name, last opened; cached so Home doesn't read every project; up to
+50), the last location, Preview scale, path-tracer view and denoise view settings, ffmpeg
+path, panel state. Scene, timeline, output, queue and selection move into the project. Old
+saved state is read once: its lists seed the library, its session is dropped (the open
+project file, if any, joins the recents).
+
+**Modules:** as planned, with autosave in its own `autosave.rs` and `app/recovery.rs` (see "Modules").
+
 ## Open questions
 
 - A world load that moves the camera (Load, Open with another world) is an undo step, so
@@ -736,3 +1029,11 @@ while the camera moves or turns; the frame rate readout shows "idle" otherwise.
   feel different on each. (Default: tune with a sensitivity setting if it does.)
 - Translations (English + Chinese)? (Default: English first, keep strings in one module so
   i18n can be added later.)
+- M9: the render queue becomes per project (saved as `queue.toml` in the project folder)
+  and runs only while that project is open. (Default: accept; a global queue across
+  projects can come later if needed.)
+- M9: format-1 files open as Video when their timeline has keys, else Image; Save writes
+  a project folder beside the old file and leaves the file alone. (Default: as written.)
+- M9: Preview scale is app-wide, not per project. (Default: app-wide.)
+- M9: on macOS the `.aktis` folder could be a document package (one icon in Finder),
+  which needs a UTI in the app's `Info.plist`. (Default: plain folder first.)

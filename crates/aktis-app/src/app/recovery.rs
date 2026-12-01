@@ -1,0 +1,174 @@
+//! Autosave, the quit prompt and recovery in the app (M9 task 9, ADR 0022). The timing and
+//! files are `crate::autosave`.
+
+use std::time::{Instant, SystemTime};
+
+use super::*;
+use crate::autosave;
+
+/// An autosave waiting for Recover / Discard.
+pub(super) struct Recovery {
+    /// The autosave file.
+    path: PathBuf,
+    /// What it holds.
+    state: ProjectFile,
+    /// When it was written.
+    saved: SystemTime,
+}
+
+impl AktisApp {
+    /// Once per frame: writes the autosave when it's due (not while a recovery waits for an
+    /// answer, so the autosave being offered isn't overwritten).
+    pub(super) fn autosave_tick(&mut self) {
+        if self.recovery.is_some() {
+            return;
+        }
+        let Some(path) = autosave::path_for(self.project_path.as_deref()) else {
+            return;
+        };
+        let dirty = self.has_unsaved_changes();
+        let mut autosaver = std::mem::take(&mut self.autosaver);
+        let due = autosaver.check(dirty, Instant::now(), || self.project_snapshot());
+        self.autosaver = autosaver;
+        if let Some(state) = due {
+            match autosave::write(&path, &state) {
+                Ok(()) => log::info!("autosaved to {}", path.display()),
+                Err(e) => log::warn!("autosave: {e:#}"),
+            }
+        }
+    }
+
+    /// Deletes the open project's autosave (Save, Don't Save, Discard) and restarts the timer.
+    pub(super) fn discard_autosave(&mut self) {
+        if let Some(path) = autosave::path_for(self.project_path.as_deref()) {
+            autosave::remove(&path);
+        }
+        self.autosaver.reset();
+    }
+
+    /// An untitled project with the defaults (the world on screen stays).
+    pub(super) fn reset_untitled(&mut self) {
+        self.project_path = None;
+        self.project_baseline = None;
+        self.world_override = None;
+        self.mode = ProjectMode::Video;
+        self.views.clear();
+        self.scene = Scene::default();
+        self.timeline = Timeline::default();
+        self.output = OutputSettings::default();
+        self.canvas = Canvas::default();
+        self.playhead = 0.0;
+        self.camera_override = CameraOverride::default();
+        self.history.reset(&self.scene, &self.timeline, self.canvas);
+    }
+
+    /// Offers the autosave of the project whose file is `file` (`None` = untitled) when it's
+    /// newer than the file.
+    pub(super) fn offer_recovery(&mut self, file: Option<&Path>) {
+        self.recovery = autosave::recovery(file).map(|(path, state, saved)| {
+            log::info!("offering to recover {}", path.display());
+            Recovery { path, state, saved }
+        });
+    }
+
+    /// "Recover unsaved changes?" (Recover / Discard).
+    pub(super) fn recovery_ui(&mut self, ctx: &egui::Context) {
+        let Some(recovery) = &self.recovery else {
+            return;
+        };
+        let name = project_dir::display_name(self.project_path.as_deref());
+        let when = autosave::when(recovery.saved);
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("recover_autosave")).show(ctx, |ui| {
+            ui.set_max_width(400.0);
+            ui.heading("Recover unsaved changes?");
+            ui.label(format!(
+                "{name} has changes autosaved {when} that were never saved (the app quit \
+                 without saving them)."
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Recover")
+                    .on_hover_text("Open the autosaved changes; Save keeps them")
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if ui
+                    .button("Discard")
+                    .on_hover_text("Delete the autosave and keep the project as saved")
+                    .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
+        });
+        let Some(recover) = answer else { return };
+        let recovery = self.recovery.take().expect("checked");
+        if recover {
+            log::info!("recovering {}", recovery.path.display());
+            // The file stays the baseline, so the recovered changes show as unsaved.
+            let baseline = self.project_baseline.clone();
+            let path = self.project_path.clone();
+            self.apply_project(recovery.state, path, true);
+            self.project_baseline = baseline;
+        } else {
+            log::info!("discarding {}", recovery.path.display());
+            autosave::remove(&recovery.path);
+        }
+    }
+
+    /// Quitting with unsaved changes: "Save changes to … before quitting?" (Save / Don't
+    /// Save / Cancel). The render queue's own question comes first.
+    pub(super) fn quit_unsaved_ui(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.allow_close
+            && !self.queue_running
+            && !self.quit_confirm
+            && self.has_unsaved_changes()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_unsaved = true;
+        }
+        if !self.quit_unsaved {
+            return;
+        }
+        let name = project_dir::display_name(self.project_path.as_deref());
+        let mut answer = None;
+        let modal = egui::Modal::new(egui::Id::unique("quit_unsaved")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading(format!("Save changes to {name} before quitting?"));
+            ui.label("Your changes are lost if you don't save them.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    answer = Some(Some(true));
+                }
+                if ui.button("Don't Save").clicked() {
+                    answer = Some(Some(false));
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(None);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(None);
+        }
+        let Some(choice) = answer else { return };
+        self.quit_unsaved = false;
+        let quit = match choice {
+            Some(true) => self.save_project(),
+            Some(false) => {
+                self.discard_autosave();
+                true
+            }
+            None => false,
+        };
+        if quit {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+}

@@ -344,10 +344,75 @@ impl Viewport {
     }
 }
 
-/// Pixel size for a viewport `rect`, clamped to what the device can create.
-pub fn pixel_size(rect: egui::Rect, pixels_per_point: f32, max_dimension: u32) -> (u32, u32) {
-    let px = |v: f32| ((v * pixels_per_point).round() as u32).clamp(1, max_dimension);
-    (px(rect.width()), px(rect.height()))
+/// A composition guide drawn over the canvas frame (saved with the app).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Composition {
+    /// No lines.
+    #[default]
+    Off,
+    /// Lines at a third of the width and height.
+    Thirds,
+    /// Lines at the golden section (0.382 and 0.618).
+    Golden,
+    /// A cross through the centre.
+    Centre,
+}
+
+impl Composition {
+    /// Every guide, in menu order.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Thirds, Self::Golden, Self::Centre];
+
+    /// Menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Thirds => "Rule of thirds",
+            Self::Golden => "Golden ratio",
+            Self::Centre => "Centre cross",
+        }
+    }
+
+    /// Fractions of the frame's width (and height) where lines go.
+    pub fn fractions(self) -> &'static [f32] {
+        match self {
+            Self::Off => &[],
+            Self::Thirds => &[1.0 / 3.0, 2.0 / 3.0],
+            Self::Golden => &[0.381_966, 0.618_034],
+            Self::Centre => &[0.5],
+        }
+    }
+}
+
+/// What the viewport draws over the canvas frame (saved with the app).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Guides {
+    /// Composition lines.
+    pub composition: Composition,
+    /// Video only: the action-safe (93 %) and title-safe (90 %) rectangles (EBU R 95).
+    pub safe_areas: bool,
+}
+
+/// Action-safe and title-safe areas as fractions of the frame (EBU R 95).
+pub const SAFE_AREAS: [f32; 2] = [0.93, 0.90];
+
+/// The guide lines for `frame`: vertical then horizontal, each as two end points.
+pub fn guide_lines(frame: egui::Rect, composition: Composition) -> Vec<[egui::Pos2; 2]> {
+    let mut lines = Vec::new();
+    for &f in composition.fractions() {
+        let x = frame.left() + frame.width() * f;
+        lines.push([egui::pos2(x, frame.top()), egui::pos2(x, frame.bottom())]);
+    }
+    for &f in composition.fractions() {
+        let y = frame.top() + frame.height() * f;
+        lines.push([egui::pos2(frame.left(), y), egui::pos2(frame.right(), y)]);
+    }
+    lines
+}
+
+/// `frame` shrunk about its centre to `fraction` of its size (a safe area).
+pub fn safe_rect(frame: egui::Rect, fraction: f32) -> egui::Rect {
+    egui::Rect::from_center_size(frame.center(), frame.size() * fraction)
 }
 
 /// Where an image of `size` pixels is drawn in the viewport `rect`, and whether it is
@@ -392,6 +457,27 @@ pub fn frame_guide(rect: egui::Rect, output: (u32, u32)) -> Option<egui::Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guides_divide_the_frame() {
+        let f = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(300.0, 150.0));
+        assert!(guide_lines(f, Composition::Off).is_empty());
+        let thirds = guide_lines(f, Composition::Thirds);
+        assert_eq!(thirds.len(), 4);
+        assert_eq!(thirds[0][0], egui::pos2(110.0, 20.0));
+        assert_eq!(thirds[1][1], egui::pos2(210.0, 170.0));
+        assert_eq!(thirds[2][0], egui::pos2(10.0, 70.0));
+        let golden = guide_lines(f, Composition::Golden);
+        assert!((golden[0][0].x - (10.0 + 300.0 * 0.381_966)).abs() < 1e-3);
+        assert_eq!(guide_lines(f, Composition::Centre)[0][0].x, 160.0);
+        let action = safe_rect(f, SAFE_AREAS[0]);
+        assert_eq!(action.center(), f.center());
+        assert!((action.width() - 279.0).abs() < 1e-3);
+        assert!(
+            safe_rect(f, SAFE_AREAS[1]).width() < action.width(),
+            "title inside action"
+        );
+    }
 
     #[test]
     fn display_fits_output_images_and_flags_scaling() {
@@ -490,13 +576,6 @@ mod tests {
             samples: frames,
             target: 3,
         }))
-    }
-
-    #[test]
-    fn pixel_size_scales_and_clamps() {
-        let r = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(640.5, 0.0));
-        assert_eq!(pixel_size(r, 2.0, 8192), (1281, 1));
-        assert_eq!(pixel_size(r, 100.0, 8192), (8192, 1));
     }
 
     #[test]

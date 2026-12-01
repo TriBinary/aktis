@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/aktis-app"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -25,7 +25,8 @@ aktis-sp = { path = "crates/aktis-sp" }
 # wgpu must stay on the same major version that eframe uses (egui-wgpu shares the device).
 wgpu = "30"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
-egui = "0.37"
+# monochrome_emoji_fonts: the symbols the UI draws (⏶ ⏷ ✕ ⚠ ▲ ▼); without it they are boxes.
+egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 naga = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
@@ -53,6 +54,8 @@ env_logger = "0.11"
 rayon = "1"
 directories = "6"
 rfd = "0.18"
+# Move project folders to the Trash / Recycle Bin from the Home screen (M9 task 4).
+trash = "5"
 # Total system RAM for the memory budget's Auto setting (ADR 0020); only the memory part.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 

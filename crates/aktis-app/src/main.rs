@@ -2,6 +2,7 @@
 
 mod animate;
 mod app;
+mod autosave;
 mod budget;
 mod cli;
 mod denoising;
@@ -11,14 +12,18 @@ mod history;
 mod job;
 mod job_runner;
 mod loader;
+mod new_project;
 mod orbit;
 mod output;
 mod packs;
 mod playback;
 mod project;
+mod project_dir;
 mod project_file;
 mod pt_panel;
 mod queue;
+mod recent;
+mod render_history;
 mod shader_pack;
 mod timeline_panel;
 mod viewport;

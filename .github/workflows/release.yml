@@ -72,17 +72,14 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             oidn: arm64.macos
-            archive: tar.gz
           - name: macos-x64
             os: macos-latest
             target: x86_64-apple-darwin
             oidn: x86_64.macos
-            archive: tar.gz
           - name: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
             oidn: x64.windows
-            archive: zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -103,23 +100,41 @@ jobs:
           echo "AKTIS_OIDN_RELEASE=1" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release --locked -p aktis-app --features denoise --target ${{ matrix.target }}
-      - name: Package
+      # macOS: Aktis.app in a .dmg (ADR 0021).
+      - name: Package (macOS .dmg)
+        if: runner.os == 'macOS'
+        run: |
+          name="aktis-${{ needs.prepare.outputs.version }}-${{ matrix.name }}"
+          scripts/package-macos.sh "target/${{ matrix.target }}/release/aktis" \
+            "$OIDN_POSIX_DIR" "${{ needs.prepare.outputs.version }}" "dist/$name.dmg"
+      # Windows: a portable folder, zipped, and the same folder as an installer (ADR 0021).
+      - name: Package (Windows folder and .zip)
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           name="aktis-${{ needs.prepare.outputs.version }}-${{ matrix.name }}"
-          mkdir -p "dist/$name"
-          bin="target/${{ matrix.target }}/release/aktis"
-          [ "${{ runner.os }}" = "Windows" ] && bin="$bin.exe"
-          cp "$bin" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
-          scripts/bundle-oidn.sh "$OIDN_POSIX_DIR" "dist/$name"
-          cd dist
-          if [ "${{ matrix.archive }}" = "zip" ]; then
-            7z a "$name.zip" "$name" > /dev/null
-          else
-            tar -czf "$name.tar.gz" "$name"
-          fi
-          rm -rf "$name"
-          ls -l
+          mkdir -p "stage/$name" dist
+          cp target/${{ matrix.target }}/release/aktis.exe README.md CHANGELOG.md \
+            LICENSE-MIT LICENSE-APACHE "stage/$name/"
+          scripts/bundle-oidn.sh "$OIDN_POSIX_DIR" "stage/$name"
+          (cd stage && 7z a "../dist/$name.zip" "$name" > /dev/null)
+          echo "STAGE_DIR=$(cygpath -w "$PWD/stage/$name")" >> "$GITHUB_ENV"
+      - name: Package (Windows installer .exe)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Installs Inno Setup, or upgrades a preinstalled one (the script needs 6.3+).
+          choco upgrade innosetup -y --no-progress
+          $iscc = (Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup *\ISCC.exe", `
+            "$env:ProgramFiles\Inno Setup *\ISCC.exe" -ErrorAction SilentlyContinue |
+            Select-Object -First 1).FullName
+          if (-not $iscc) { throw 'ISCC.exe not found' }
+          & $iscc "/DAppVersion=${{ needs.prepare.outputs.version }}" "/DSourceDir=$env:STAGE_DIR" `
+            "/DOutputDir=$PWD\dist" `
+            "/DOutputBaseFilename=aktis-${{ needs.prepare.outputs.version }}-${{ matrix.name }}-setup" `
+            scripts\aktis.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist
       - uses: actions/upload-artifact@v7
         with:
           name: build-${{ matrix.name }}
@@ -137,7 +152,7 @@ jobs:
       - name: Collect files and checksums
         run: |
           mkdir release
-          find artifacts -type f \( -name '*.tar.gz' -o -name '*.zip' \) -exec cp {} release/ \;
+          find artifacts -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.zip' \) -exec cp {} release/ \;
           cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
         with:
