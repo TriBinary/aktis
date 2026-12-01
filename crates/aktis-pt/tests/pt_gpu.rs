@@ -1,0 +1,2634 @@
+//! GPU tests on handmade blocks. The albedo view against the rasterized preview (same mesh
+//! and camera; the images must match pixel for pixel within rounding), and the path-traced
+//! view against expected radiance from `aktis_pt::sky` (sky, a grey floor, a sun shadow,
+//! exposure, reset, the sun disk), and the denoiser features. Skip
+//! (pass) when no GPU adapter is available, e.g. on CI.
+
+use std::path::{Path, PathBuf};
+
+use aktis_assets::{AssetSource, AssetStack};
+use aktis_pt::accel::QuadGrid;
+use aktis_pt::brdf::{Material, Reflection, fresnel_conductor};
+use aktis_pt::color::{EMISSION_RADIANCE, display, srgb_to_linear};
+use aktis_pt::sky::SkyModel;
+use aktis_pt::{Features, PathTracer, PtView};
+use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
+use aktis_render::preview::PreviewRenderer;
+use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
+use aktis_scene::Scene;
+use aktis_world::{
+    Billboard, BlockDisplay, BlockGrid, BlockState, Display, Entity, EntityKind, Selection,
+};
+use glam::{IVec3, Vec3};
+
+fn gpu() -> Option<GpuContext> {
+    let instance = wgpu::Instance::default();
+    let adapter =
+        match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("no GPU adapter ({e}); skipping");
+                return None;
+            }
+        };
+    eprintln!("adapter: {:?}", adapter.get_info());
+    // Software adapters (WARP on Windows CI, llvmpipe) count as "no GPU": they are too
+    // slow for these tests and WARP has crashed under them. `shaders_compile_on_any_adapter`
+    // in `aktis-pt/tests/pt_gpu.rs` still compiles the shaders there.
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        eprintln!("software adapter ({}); skipping", adapter.get_info().name);
+        return None;
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("aktis pt test device"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .ok()?;
+    Some(GpuContext { device, queue })
+}
+
+/// A temporary resource pack, removed on drop.
+struct Pack(PathBuf);
+
+impl Pack {
+    /// A fresh folder per pack: tests run in parallel and several use the same pack name.
+    fn new(name: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("aktis-pt-{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pack = Self(root);
+        pack.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
+        pack
+    }
+
+    fn write(&self, rel: &str, data: &str) {
+        let p = self.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    fn png(&self, name: &str, img: &image::RgbaImage) {
+        let p = self
+            .0
+            .join(format!("assets/minecraft/textures/block/{name}.png"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        img.save(p).unwrap();
+    }
+
+    /// Block `name` with one element of `faces` JSON, from..to in pixels.
+    fn block(&self, name: &str, textures: &str, elements: &str) {
+        self.write(
+            &format!("assets/minecraft/blockstates/{name}.json"),
+            &format!(r#"{{"variants": {{"": {{"model": "block/{name}"}}}}}}"#),
+        );
+        self.write(
+            &format!("assets/minecraft/models/block/{name}.json"),
+            &format!(r#"{{"textures": {textures}, "elements": {elements}}}"#),
+        );
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Pack {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const CUBE_FACES: &str = r##"{
+    "down":  {"texture": "#all", "cullface": "down"},
+    "up":    {"texture": "#all", "cullface": "up"},
+    "north": {"texture": "#all", "cullface": "north"},
+    "south": {"texture": "#all", "cullface": "south"},
+    "west":  {"texture": "#all", "cullface": "west"},
+    "east":  {"texture": "#all", "cullface": "east"}}"##;
+
+/// Meshes `blocks` (name, position relative to `base`) with `pack`.
+fn world(pack: &Pack, base: IVec3, blocks: &[(&str, IVec3)]) -> (WorldMesh, MeshAssets) {
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.path().to_path_buf()))
+        .unwrap();
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    for &(name, at) in blocks {
+        let id = grid
+            .states_mut()
+            .intern(BlockState::new(format!("minecraft:{name}")))
+            .unwrap();
+        grid.set(base + at, id);
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    (mesh_world(&grid, &assets), assets)
+}
+
+fn render(gpu: &GpuContext, engine: &mut dyn RenderEngine, scene: &Scene, size: (u32, u32)) {
+    engine.render(gpu, &FrameInput::still(scene, size)).unwrap();
+}
+
+/// Renders both engines and returns (preview, path tracer) RGBA8 pixels.
+fn both(
+    gpu: &GpuContext,
+    mesh: &WorldMesh,
+    assets: &MeshAssets,
+    scene: &Scene,
+    size: (u32, u32),
+) -> (Vec<u8>, Vec<u8>) {
+    let mut preview = PreviewRenderer::new(gpu);
+    preview.upload_world(gpu, mesh, assets.textures()).unwrap();
+    render(gpu, &mut preview, scene, size);
+    let a = readback::read_rgba8(gpu, preview.output_texture().unwrap()).unwrap();
+
+    let mut pt = PathTracer::new(gpu);
+    pt.settings.view = PtView::Albedo;
+    let grid = QuadGrid::build(mesh);
+    pt.upload_world(gpu, &grid, mesh.origin, assets.textures())
+        .unwrap();
+    assert_eq!(pt.progress().unwrap().samples, 0);
+    render(gpu, &mut pt, scene, size);
+    assert!(pt.progress().unwrap().is_done(), "albedo view is one pass");
+    let b = readback::read_rgba8(gpu, pt.output_texture().unwrap()).unwrap();
+    (a, b)
+}
+
+/// Share of pixels where any channel differs by more than `tol`.
+fn differing(a: &[u8], b: &[u8], tol: i32) -> f64 {
+    let n = a
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
+        .filter(|(p, q)| (0..3).any(|i| (i32::from(p[i]) - i32::from(q[i])).abs() > tol))
+        .count();
+    n as f64 / (a.len() / 4) as f64
+}
+
+fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * width + x) * 4) as usize;
+    rgba[i..i + 4].try_into().unwrap()
+}
+
+fn red_pack() -> Pack {
+    let pack = Pack::new("red");
+    pack.block(
+        "stone",
+        r#"{"all": "block/red"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.png(
+        "red",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255])),
+    );
+    pack
+}
+
+/// Builds the path tracer's and the preview's pipelines on whatever adapter there is,
+/// software ones included (WARP on Windows CI, where `gpu()` skips). Nothing is rendered:
+/// this only checks that each backend's shader compiler accepts the WGSL (FXC on DX12
+/// rejects things Metal and naga allow).
+#[test]
+fn shaders_compile_on_any_adapter() {
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+    else {
+        eprintln!("no adapter; skipping");
+        return;
+    };
+    eprintln!("adapter: {:?}", adapter.get_info());
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("aktis shader compile test device"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    })) else {
+        eprintln!("no device; skipping");
+        return;
+    };
+    let gpu = GpuContext { device, queue };
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let _pt = PathTracer::new(&gpu);
+    let _preview = PreviewRenderer::new(&gpu);
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+}
+
+#[test]
+fn sky_only_before_a_world_is_uploaded() {
+    let Some(gpu) = gpu() else { return };
+    let mut pt = PathTracer::new(&gpu);
+    pt.settings.view = PtView::Albedo;
+    render(&gpu, &mut pt, &Scene::default(), (16, 8));
+    assert_eq!(pt.output().unwrap().size, (16, 8));
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let p = pixel(&rgba, 16, 3, 3);
+    assert!(
+        (i32::from(p[0]) - 135).abs() <= 2 && (i32::from(p[1]) - 184).abs() <= 2 && p[2] >= 253,
+        "sky {p:?}"
+    );
+}
+
+#[test]
+fn red_cube_matches_the_preview() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    // Origin far from 0 to exercise origin-relative positions.
+    let base = IVec3::new(10_000, 64, -20_000);
+    let (mesh, assets) = world(&pack, base, &[("stone", IVec3::ZERO)]);
+
+    // Straight at the north face, and from a corner showing three faces.
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, -2.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    let (a, b) = both(&gpu, &mesh, &assets, &scene, (64, 64));
+    let d = differing(&a, &b, 2);
+    eprintln!("straight: {:.3} % differ", d * 100.0);
+    assert!(d < 0.002, "{:.3} % of pixels differ", d * 100.0);
+    // Centre: north face, shade 0.8 × 0.6 → ~184 red (same as the preview test).
+    let c = pixel(&b, 64, 32, 32);
+    assert!(
+        (i32::from(c[0]) - 184).abs() <= 3 && c[1] < 3,
+        "centre {c:?}"
+    );
+
+    let eye = base.as_vec3() + Vec3::new(3.0, 2.6, -2.2);
+    let dir = (base.as_vec3() + Vec3::splat(0.5) - eye).normalize();
+    scene.camera.position = eye;
+    scene.camera.yaw = (-dir.x).atan2(dir.z).to_degrees();
+    scene.camera.pitch = (-dir.y).asin().to_degrees();
+    let (a, b) = both(&gpu, &mesh, &assets, &scene, (96, 72));
+    // Edges may round differently (raster coverage vs one ray per pixel centre).
+    let d = differing(&a, &b, 2);
+    eprintln!("corner: {:.3} % differ", d * 100.0);
+    assert!(d < 0.01, "{:.3} % of pixels differ", d * 100.0);
+}
+
+#[test]
+fn rolled_camera_matches_the_preview_and_turns_the_image() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(10_000, 64, -20_000);
+    let (mesh, assets) = world(&pack, base, &[("stone", IVec3::ZERO)]);
+
+    // Facing south with the cube off to the right (west), then rolled 90° clockwise.
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(2.0, 0.5, -3.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    let size = (64, 64);
+    let (_, level) = both(&gpu, &mesh, &assets, &scene, size);
+    scene.camera.roll = 90.0;
+    let (preview, traced) = both(&gpu, &mesh, &assets, &scene, size);
+
+    // Both engines agree on the rolled image (edges may round differently).
+    let d = differing(&preview, &traced, 2);
+    eprintln!("rolled: {:.3} % differ", d * 100.0);
+    assert!(d < 0.01, "{:.3} % of pixels differ", d * 100.0);
+
+    // The cube is right of centre when level and above centre when rolled.
+    let red = |rgba: &[u8], x, y| {
+        let c = pixel(rgba, 64, x, y);
+        c[0] > 150 && c[1] < 40
+    };
+    assert!(red(&level, 49, 32) && !red(&level, 32, 14), "level");
+    assert!(red(&traced, 32, 14) && !red(&traced, 49, 32), "rolled");
+
+    // The rolled image is the level one turned 90° counter-clockwise: pixel (x, y) of the
+    // rolled image is pixel (63 − y, x) of the level one.
+    let mut turned = vec![0u8; level.len()];
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let src = ((x * 64 + (63 - y)) * 4) as usize;
+            let dst = ((y * 64 + x) * 4) as usize;
+            turned[dst..dst + 4].copy_from_slice(&level[src..src + 4]);
+        }
+    }
+    let d = differing(&turned, &traced, 2);
+    eprintln!("turned: {:.3} % differ", d * 100.0);
+    assert!(d < 0.005, "{:.3} % of pixels differ", d * 100.0);
+}
+
+#[test]
+fn overlay_cutout_and_translucent_match_the_preview() {
+    let Some(gpu) = gpu() else { return };
+    let pack = Pack::new("mixed");
+    // Grass-style block: red base with a coplanar green overlay that has holes.
+    pack.block(
+        "grassy",
+        r#"{"base": "block/red", "overlay": "block/holes"}"#,
+        r##"[{"from": [0,0,0], "to": [16,16,16], "faces": {"south": {"texture": "#base"}}},
+             {"from": [0,0,0], "to": [16,16,16], "faces": {"south": {"texture": "#overlay"}}}]"##,
+    );
+    // Translucent blue pane in front of a block, and a cutout block beside it.
+    pack.block(
+        "glass",
+        r#"{"all": "block/blue"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.block(
+        "leaves",
+        r#"{"all": "block/holes"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.png(
+        "red",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255])),
+    );
+    // Checkerboard of 4×4 green squares and holes.
+    let holes = image::RgbaImage::from_fn(16, 16, |x, y| {
+        if (x / 4 + y / 4) % 2 == 0 {
+            image::Rgba([0, 255, 0, 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    });
+    pack.png("holes", &holes);
+    pack.png(
+        "blue",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 255, 128])),
+    );
+
+    let base = IVec3::new(0, 64, 0);
+    let (mesh, assets) = world(
+        &pack,
+        base,
+        &[
+            ("grassy", IVec3::ZERO),
+            ("glass", IVec3::new(1, 0, 1)),
+            ("grassy", IVec3::new(1, 0, -1)),
+            ("leaves", IVec3::new(-1, 0, 1)),
+        ],
+    );
+    assert!(mesh.sections.iter().any(|s| !s.translucent.is_empty()));
+    assert!(mesh.sections.iter().any(|s| !s.cutout.is_empty()));
+
+    // South of everything, looking north.
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, 5.0);
+    scene.camera.yaw = 180.0;
+    scene.camera.pitch = 0.0;
+    let (a, b) = both(&gpu, &mesh, &assets, &scene, (128, 96));
+    let d = differing(&a, &b, 3);
+    eprintln!("mixed: {:.3} % differ", d * 100.0);
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let save = |name: &str, px: &[u8]| {
+            image::RgbaImage::from_raw(128, 96, px.to_vec())
+                .unwrap()
+                .save(Path::new(&dir).join(name))
+                .unwrap();
+        };
+        save("pt_gpu_mixed_preview.png", &a);
+        save("pt_gpu_mixed_pt.png", &b);
+    }
+    assert!(d < 0.02, "{:.3} % of pixels differ", d * 100.0);
+}
+
+// ---- Path-traced view ----
+
+/// A uniform grey block (sRGB 188 ≈ linear 0.5) as `stone`.
+fn grey_pack() -> Pack {
+    let pack = Pack::new("grey");
+    pack.block(
+        "stone",
+        r#"{"all": "block/grey"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.png(
+        "grey",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([188, 188, 188, 255])),
+    );
+    pack
+}
+
+/// A 16×16 floor of `stone` at y = 0 around `base`, plus `extra` blocks.
+fn floor(pack: &Pack, base: IVec3, extra: &[IVec3]) -> (WorldMesh, MeshAssets) {
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    blocks.extend(extra.iter().map(|&p| ("stone", p)));
+    world(pack, base, &blocks)
+}
+
+fn path_tracer(gpu: &GpuContext, mesh: &WorldMesh, assets: &MeshAssets) -> PathTracer {
+    let mut pt = PathTracer::new(gpu);
+    pt.upload_world(gpu, &QuadGrid::build(mesh), mesh.origin, assets.textures())
+        .unwrap();
+    pt
+}
+
+fn passes(gpu: &GpuContext, pt: &mut PathTracer, scene: &Scene, size: (u32, u32), n: u32) {
+    for _ in 0..n {
+        render(gpu, pt, scene, size);
+    }
+}
+
+/// One 1-spp path-traced image of a noisy scene at `clock`, from a reset.
+fn one_pass_at(
+    gpu: &GpuContext,
+    pt: &mut PathTracer,
+    scene: &Scene,
+    clock: aktis_render::FrameClock,
+) -> Vec<u8> {
+    pt.reset();
+    pt.render(
+        gpu,
+        &FrameInput {
+            scene,
+            resolution: (64, 48),
+            clock,
+        },
+    )
+    .unwrap();
+    readback::read_rgba8(gpu, pt.output_texture().unwrap()).unwrap()
+}
+
+#[test]
+fn animation_frames_get_their_own_noise() {
+    use aktis_render::FrameClock;
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(0, 64, 0);
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(0, 1, 0), IVec3::new(2, 1, 1)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 1;
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 6.0, -6.0);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 40.0;
+
+    let still = one_pass_at(&gpu, &mut pt, &scene, FrameClock::STILL);
+    let frame0 = one_pass_at(&gpu, &mut pt, &scene, FrameClock::animation(0, 30));
+    let frame1 = one_pass_at(&gpu, &mut pt, &scene, FrameClock::animation(1, 30));
+    let frame1_again = one_pass_at(&gpu, &mut pt, &scene, FrameClock::animation(1, 30));
+    let frame2 = one_pass_at(&gpu, &mut pt, &scene, FrameClock::animation(2, 30));
+
+    assert_eq!(
+        frame1, frame1_again,
+        "the same frame renders the same image"
+    );
+    assert_eq!(still, frame0, "frame 0 keeps the still image's seed");
+    let d12 = differing(&frame1, &frame2, 2);
+    let d01 = differing(&frame0, &frame1, 2);
+    eprintln!(
+        "frames 1/2: {:.1} % differ, 0/1: {:.1} %",
+        d12 * 100.0,
+        d01 * 100.0
+    );
+    assert!(d12 > 0.2 && d01 > 0.2, "each frame has its own noise");
+    // Same picture underneath: the mean brightness barely moves.
+    let (m1, m2) = (mean_rgb(&frame1), mean_rgb(&frame2));
+    assert!(near3(m1, [m2[0], m2[1], m2[2]], 6), "{m1:?} vs {m2:?}");
+}
+
+/// A camera at `eye` looking straight down (or up).
+fn vertical_camera(scene: &mut Scene, eye: Vec3, down: bool, fov: f32) {
+    scene.camera.position = eye;
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = if down { 90.0 } else { -90.0 };
+    scene.camera.fov_y = fov;
+}
+
+/// Mean of the displayed RGB values over all pixels: per-pixel noise (sky light is strongly
+/// peaked around the sun) averages out across the image.
+fn mean_rgb(rgba: &[u8]) -> [u8; 4] {
+    let mut sum = [0u64; 3];
+    for p in rgba.as_chunks::<4>().0 {
+        for i in 0..3 {
+            sum[i] += u64::from(p[i]);
+        }
+    }
+    let n = (rgba.len() / 4) as u64;
+    [
+        (sum[0] / n) as u8,
+        (sum[1] / n) as u8,
+        (sum[2] / n) as u8,
+        255,
+    ]
+}
+
+fn near3(a: [u8; 4], b: [u8; 3], tol: i32) -> bool {
+    (0..3).all(|i| (i32::from(a[i]) - i32::from(b[i])).abs() <= tol)
+}
+
+#[test]
+fn path_view_sky_floor_and_exposure_match_expected_radiance() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(5_000, 64, 300);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 64;
+
+    // No sun: a flat floor sees only sky above, so it reflects albedo × sky irradiance / π.
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    assert!(pt.progress().unwrap().is_done());
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let sky = SkyModel::new(&scene);
+    let floor = sky.irradiance(Vec3::Y, 64) * albedo / std::f32::consts::PI;
+    let want = display(floor, 0.0);
+    // The whole image is floor; average it (64 samples per pixel of a peaked sky are noisy).
+    let p = mean_rgb(&rgba);
+    assert!(near3(p, want, 2), "floor {p:?}, want {want:?}");
+
+    // One stop more exposure doubles the radiance before the tonemap.
+    scene.camera.exposure = 1.0;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let want = display(floor * 2.0, 0.0);
+    let p = mean_rgb(&rgba);
+    assert!(near3(p, want, 2), "exposed floor {p:?}, want {want:?}");
+
+    // Looking up: the sky itself.
+    scene.camera.exposure = 0.0;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        false,
+        30.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 1);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let want = display(sky.radiance(Vec3::Y), 0.0);
+    let p = pixel(&rgba, 32, 16, 16);
+    assert!(near3(p, want, 1), "sky {p:?}, want {want:?}");
+}
+
+#[test]
+fn sun_shadow_falls_away_from_the_sun() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-700, 64, 900);
+    // A block on the floor; sun in the east at 45°, so its shadow covers the floor cell to
+    // the west.
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(0, 1, 0)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.sun.azimuth = 90.0;
+    scene.sun.altitude = 45.0;
+    scene.sun.intensity = 1.0;
+    scene.sky.intensity = 0.2;
+    let size = (96, 96);
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 14.0, 0.5),
+        true,
+        40.0,
+    );
+    passes(&gpu, &mut pt, &scene, size, 64);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+
+    let rig = aktis_render::camera::CameraRig::new(&scene.camera, mesh.origin, size);
+    let at = |local: Vec3| {
+        let p = rig
+            .project(base.as_vec3() + local - mesh.origin.as_vec3())
+            .unwrap();
+        pixel(&rgba, size.0, p.x as u32, p.y as u32)
+    };
+    let shadow = at(Vec3::new(-0.5, 1.0, 0.5));
+    let east = at(Vec3::new(1.5, 1.0, 0.5));
+    let open = at(Vec3::new(-0.5, 1.0, 3.5));
+    eprintln!("shadow {shadow:?}, east {east:?}, open {open:?}");
+    assert!(
+        u32::from(shadow[0]) * 2 < u32::from(open[0]),
+        "shadow {shadow:?} should be much darker than open floor {open:?}"
+    );
+    assert!(
+        (i32::from(east[0]) - i32::from(open[0])).abs() <= 12,
+        "the sunny side {east:?} should look like open floor {open:?}"
+    );
+    // Open floor: albedo × (sun · cos 45° + about the whole sky) / π.
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let sky = SkyModel::new(&scene);
+    let irradiance = sky.sun_irradiance * sky.sun_dir.y + sky.irradiance(Vec3::Y, 64);
+    let want = display(irradiance * albedo / std::f32::consts::PI, 0.0);
+    assert!(
+        near3(open, want, 8),
+        "open floor {open:?}, want about {want:?}"
+    );
+}
+
+#[test]
+fn reset_discards_the_accumulation() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(0, 64, 0);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 3;
+    let mut scene = Scene::default();
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    passes(&gpu, &mut pt, &scene, (16, 16), 3);
+    assert_eq!(pt.progress().unwrap().samples, 3);
+    assert!(pt.progress().unwrap().is_done());
+
+    // No light at all: after a reset the first pass must replace, not add to, the old sum.
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    pt.reset();
+    assert_eq!(pt.progress().unwrap().samples, 0);
+    passes(&gpu, &mut pt, &scene, (16, 16), 1);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]));
+}
+
+#[test]
+fn camera_sees_the_sun_disk_but_bounces_do_not_double_count_it() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(0, 64, 0);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    // Sun straight up and large enough to cover the centre pixels.
+    let mut scene = Scene::default();
+    scene.sun.altitude = 90.0;
+    scene.sun.angular_diameter = 10.0;
+    let eye = base.as_vec3() + Vec3::new(0.5, 6.0, 0.5);
+    vertical_camera(&mut scene, eye, false, 30.0);
+    passes(&gpu, &mut pt, &scene, (32, 32), 4);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let centre = pixel(&rgba, 32, 16, 16);
+    let edge = pixel(&rgba, 32, 1, 1);
+    assert!(centre[..3].iter().all(|&c| c >= 250), "sun disk {centre:?}");
+    assert!(edge[0] < 200, "sky beside the disk {edge:?}");
+
+    // Looking down at the floor: sun + sky light, the disk counted once (via shadow rays).
+    vertical_camera(&mut scene, eye, true, 30.0);
+    pt.settings.target_spp = 64;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let sky = SkyModel::new(&scene);
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let e = sky.sun_irradiance * sky.sun_dir.y + sky.irradiance(Vec3::Y, 64);
+    let want = display(e * albedo / std::f32::consts::PI, 0.0);
+    let p = mean_rgb(&rgba);
+    assert!(
+        near3(p, want, 3),
+        "floor under a big sun {p:?}, want {want:?}"
+    );
+}
+
+// ---- Materials ----
+
+/// Grey `stone`, translucent blue `glass` (alpha 128), a zero-thickness horizontal `sheet`
+/// at half height with only a downward face and a 4×4-texel checkerboard of holes, and a grey
+/// `glow` cube whose element emits light level 15.
+fn materials_pack() -> Pack {
+    let pack = grey_pack();
+    pack.block(
+        "glass",
+        r#"{"all": "block/blue"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.block(
+        "sheet",
+        r#"{"all": "block/holes"}"#,
+        r##"[{"from": [0,8,0], "to": [16,8,16], "faces": {"down": {"texture": "#all"}}}]"##,
+    );
+    pack.block(
+        "glow",
+        r#"{"all": "block/grey"}"#,
+        &format!(
+            r#"[{{"from": [0,0,0], "to": [16,16,16], "light_emission": 15, "faces": {CUBE_FACES}}}]"#
+        ),
+    );
+    pack.png(
+        "blue",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 255, 128])),
+    );
+    pack.png(
+        "holes",
+        &image::RgbaImage::from_fn(16, 16, |x, y| {
+            if (x / 4 + y / 4) % 2 == 0 {
+                image::Rgba([0, 255, 0, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        }),
+    );
+    pack
+}
+
+/// The floor plus `name` blocks at height `y` over x, z in `-r..=r`.
+fn floor_with_roof(
+    pack: &Pack,
+    base: IVec3,
+    name: &str,
+    y: i32,
+    r: i32,
+) -> (WorldMesh, MeshAssets) {
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -r..=r {
+        for z in -r..=r {
+            blocks.push((name, IVec3::new(x, y, z)));
+        }
+    }
+    world(pack, base, &blocks)
+}
+
+/// Only sunlight, straight down, as a point light.
+fn overhead_sun_only(scene: &mut Scene) {
+    scene.sun.altitude = 90.0;
+    scene.sun.angular_diameter = 0.0;
+    scene.sky.intensity = 0.0;
+}
+
+#[test]
+fn sunlight_through_glass_is_tinted() {
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(100, 64, 100);
+    let (mesh, assets) = floor_with_roof(&pack, base, "glass", 3, 3);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 64;
+    let mut scene = Scene::default();
+    overhead_sun_only(&mut scene);
+
+    // Under the glass roof, looking down at the floor: direct sunlight only first (no
+    // bounces), then with light bouncing between the floor and the glass.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 2.5, 0.5),
+        true,
+        30.0,
+    );
+    pt.settings.max_bounces = 0;
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    let direct = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    pt.settings.max_bounces = 5;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    let under = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+
+    // Open floor beside the roof.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(6.5, 2.5, 6.5),
+        true,
+        30.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 64);
+    let open = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    eprintln!("under glass: direct {direct:?}, with bounces {under:?}; open {open:?}");
+
+    // Two blue faces (top and bottom of the roof), each passing (1 − alpha) × blue.
+    let sky = SkyModel::new(&scene);
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let pass = 1.0 - 128.0 / 255.0;
+    let t = Vec3::new(0.0, 0.0, pass * pass);
+    let want = display(sky.sun_irradiance * t * albedo / std::f32::consts::PI, 0.0);
+    assert!(
+        near3(direct, want, 2),
+        "direct light under glass {direct:?}, want {want:?}"
+    );
+    // Bounces between the blue floor and the glass add more blue, never red or green.
+    assert!(
+        under[0] < 4 && under[1] < 4,
+        "red/green must be filtered out: {under:?}"
+    );
+    assert!(
+        under[2] > direct[2],
+        "bounced light {under:?} vs direct {direct:?}"
+    );
+    // The open floor is lit by white-ish sunlight, far brighter than under the glass.
+    assert!(
+        open[0] > 150 && open[1] > 150 && open[2] > under[2],
+        "open {open:?}"
+    );
+}
+
+#[test]
+fn cutout_holes_let_sunlight_through() {
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(-300, 64, 40);
+    let (mesh, assets) = floor_with_roof(&pack, base, "sheet", 3, 3);
+    assert!(mesh.sections.iter().any(|s| !s.cutout.is_empty()));
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 16;
+    let mut scene = Scene::default();
+    overhead_sun_only(&mut scene);
+    // Under the sheet (at y = 3.5), looking down: a checkerboard of sunlight on the floor.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 3.0, 0.5),
+        true,
+        90.0,
+    );
+    passes(&gpu, &mut pt, &scene, (64, 64), 16);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let px = rgba.as_chunks::<4>().0;
+    let bright = px.iter().filter(|p| p[0] > 120).count() as f64 / px.len() as f64;
+    let dark = px.iter().filter(|p| p[0] < 30).count() as f64 / px.len() as f64;
+    eprintln!(
+        "lit {:.0} %, shadowed {:.0} %",
+        bright * 100.0,
+        dark * 100.0
+    );
+    assert!(
+        bright > 0.3 && dark > 0.3,
+        "lit {bright:.2}, shadowed {dark:.2}"
+    );
+}
+
+#[test]
+fn emissive_blocks_glow_and_light_their_surroundings() {
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(0, 64, -500);
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    blocks.push(("glow", IVec3::new(0, 1, 0)));
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 64;
+    // No sun, no sky: the only light is the glowing block.
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        8.0,
+    );
+    passes(&gpu, &mut pt, &scene, (16, 16), 4);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    // The glow's top face: albedo × level 15 emission; nothing else reaches it.
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let want = display(Vec3::splat(albedo * EMISSION_RADIANCE), 0.0);
+    let p = mean_rgb(&rgba);
+    assert!(near3(p, want, 2), "glowing face {p:?}, want {want:?}");
+
+    // Floor beside it receives its light through bounces.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(1.5, 4.0, 0.5),
+        true,
+        8.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (16, 16), 64);
+    let floor = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    // Far away (7 blocks) it is much darker.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(-6.5, 4.0, -6.5),
+        true,
+        8.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (16, 16), 64);
+    let far = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    eprintln!("floor beside {floor:?}, far {far:?}");
+    assert!(floor[0] > 40, "floor beside the glow {floor:?}");
+    assert!(
+        far[0] < floor[0] / 2,
+        "far floor {far:?} vs beside {floor:?}"
+    );
+}
+
+// ---- Export ----
+
+#[test]
+fn saved_png_matches_the_rendered_image() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(0, 64, 0);
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(0, 1, 0)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 8;
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(4.0, 4.0, -3.0);
+    scene.camera.yaw = 45.0;
+    scene.camera.pitch = 30.0;
+    passes(&gpu, &mut pt, &scene, (40, 30), 8);
+
+    let out = pt.output().unwrap();
+    let path = std::env::temp_dir().join(format!("aktis-pt-export-{}.png", std::process::id()));
+    aktis_render::export::save_png(&gpu, &out.texture, &path).unwrap();
+    let saved = image::open(&path).unwrap().to_rgba8();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(saved.dimensions(), (40, 30));
+    let shown = readback::read_rgba8(&gpu, &out.texture).unwrap();
+    assert_eq!(
+        saved.into_raw(),
+        shown,
+        "the PNG must hold exactly the displayed pixels"
+    );
+}
+
+#[test]
+fn large_images_are_traced_in_bands_covering_every_row() {
+    let Some(gpu) = gpu() else { return };
+    // 1100×1000 pixels: more than one band (aktis_pt's MAX_PIXELS_PER_DISPATCH), with an odd
+    // last band. Sky only: every pixel must be sky-coloured, none left black.
+    let size = (1100, 1000);
+    assert!(size.1 > aktis_pt::band_rows(size.0) * 2);
+    let mut pt = PathTracer::new(&gpu);
+    let scene = Scene::default();
+    render(&gpu, &mut pt, &scene, size);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let black = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .position(|p| p[..3] == [0, 0, 0]);
+    assert_eq!(black, None, "pixel {black:?} was never traced");
+}
+
+/// Renders one pass of `view` and returns the RGBA8 output.
+fn view_pixels(
+    gpu: &GpuContext,
+    mesh: &WorldMesh,
+    assets: &MeshAssets,
+    scene: &Scene,
+    view: PtView,
+    size: (u32, u32),
+) -> Vec<u8> {
+    let mut pt = PathTracer::new(gpu);
+    pt.settings.view = view;
+    let grid = QuadGrid::build(mesh);
+    pt.upload_world(gpu, &grid, mesh.origin, assets.textures())
+        .unwrap();
+    render(gpu, &mut pt, scene, size);
+    assert!(pt.progress().unwrap().is_done(), "{view:?} is one pass");
+    readback::read_rgba8(gpu, pt.output_texture().unwrap()).unwrap()
+}
+
+#[test]
+fn map_views_show_labpbr_texels_exactly() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    // `stone` (block/red) gets maps split down the middle of the texture; `plain` has none.
+    let half = |l: [u8; 4], r: [u8; 4]| {
+        image::RgbaImage::from_fn(16, 16, |x, _| image::Rgba(if x < 8 { l } else { r }))
+    };
+    pack.png("red_n", &half([200, 100, 220, 255], [60, 180, 128, 255]));
+    pack.png("red_s", &half([255, 231, 64, 255], [17, 40, 200, 254]));
+    pack.block(
+        "plain",
+        r#"{"all": "block/white"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.png(
+        "white",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 255, 255, 255])),
+    );
+    let base = IVec3::new(-300, 70, 512);
+    let (mesh, assets) = world(
+        &pack,
+        base,
+        &[("stone", IVec3::ZERO), ("plain", IVec3::new(1, 0, 0))],
+    );
+    assert!(assets.textures().has_pbr());
+
+    // Straight at the north faces (looking south, so +x is on the screen's left).
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, -2.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    let size = (64, 64);
+
+    let n = view_pixels(&gpu, &mesh, &assets, &scene, PtView::NormalMap, size);
+    // The texture's left half shows on the screen's left (u grows to the right).
+    assert_eq!(pixel(&n, 64, 28, 32), [200, 100, 220, 255]);
+    assert_eq!(pixel(&n, 64, 37, 32), [60, 180, 128, 255]);
+    // No map: the default normal texel. Nothing hit: black.
+    assert_eq!(pixel(&n, 64, 12, 32), [128, 128, 255, 255]);
+    assert_eq!(pixel(&n, 64, 32, 2), [0, 0, 0, 255]);
+
+    let s = view_pixels(&gpu, &mesh, &assets, &scene, PtView::SpecularMap, size);
+    assert_eq!(pixel(&s, 64, 28, 32), [255, 231, 64, 255]);
+    assert_eq!(pixel(&s, 64, 37, 32), [17, 40, 200, 255]);
+    assert_eq!(pixel(&s, 64, 12, 32), [0, 0, 0, 255]);
+
+    // A world without any maps binds the defaults.
+    let plain_pack = red_pack();
+    let (mesh, assets) = world(&plain_pack, base, &[("stone", IVec3::ZERO)]);
+    assert!(!assets.textures().has_pbr());
+    let n = view_pixels(&gpu, &mesh, &assets, &scene, PtView::NormalMap, size);
+    assert_eq!(pixel(&n, 64, 32, 32), [128, 128, 255, 255]);
+    let s = view_pixels(&gpu, &mesh, &assets, &scene, PtView::SpecularMap, size);
+    assert_eq!(pixel(&s, 64, 32, 32), [0, 0, 0, 255]);
+}
+
+/// The grey floor pack with a normal map of one texel everywhere.
+fn grey_pack_with_normal(texel: [u8; 4]) -> Pack {
+    let pack = grey_pack();
+    pack.png(
+        "grey_n",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba(texel)),
+    );
+    pack
+}
+
+#[test]
+fn meshed_faces_have_tangent_frames_along_their_texture_axes() {
+    // No GPU needed: the quads the mesher makes, through the CPU mirror of the shader.
+    let pack = grey_pack();
+    let (mesh, _) = world(&pack, IVec3::ZERO, &[("stone", IVec3::ZERO)]);
+    let grid = QuadGrid::build(&mesh);
+    let frame_facing = |n: Vec3| {
+        let q = grid
+            .quads()
+            .iter()
+            .find(|q| q.normal().normalize().dot(n) > 0.99)
+            .expect("face");
+        q.tangent_frame()
+    };
+    let near = |a: Vec3, b: Vec3| (a - b).length() < 1e-3;
+    // Up: default UVs [x1, z1, x2, z2] → u along +x, v along +z.
+    let up = frame_facing(Vec3::Y);
+    assert!(near(up.t, Vec3::X) && near(up.b, Vec3::Z), "{up:?}");
+    // North (−z): u = 16 − x (along −x), v = 16 − y (down the face, −y).
+    let north = frame_facing(-Vec3::Z);
+    assert!(
+        near(north.t, -Vec3::X) && near(north.b, -Vec3::Y),
+        "{north:?}"
+    );
+    // East (+x): u = 16 − z (along −z), v down.
+    let east = frame_facing(Vec3::X);
+    assert!(near(east.t, -Vec3::Z) && near(east.b, -Vec3::Y), "{east:?}");
+}
+
+#[test]
+fn normal_maps_tilt_sunlight_on_the_floor() {
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(-2_000, 64, 900);
+    // Only the sun, as a point, 45° high; no bounces: the floor's radiance is
+    // albedo × E × (n·l) / π exactly, and the image is uniform.
+    let render_floor = |texel: Option<[u8; 4]>, azimuth: f32, exposure: f32| {
+        let pack = match texel {
+            Some(t) => grey_pack_with_normal(t),
+            None => grey_pack(),
+        };
+        let (mesh, assets) = floor(&pack, base, &[]);
+        assert_eq!(assets.textures().has_pbr(), texel.is_some());
+        let mut pt = path_tracer(&gpu, &mesh, &assets);
+        pt.settings.max_bounces = 0;
+        let mut scene = Scene::default();
+        scene.sun.altitude = 45.0;
+        scene.sun.azimuth = azimuth;
+        scene.sun.angular_diameter = 0.0;
+        scene.sky.intensity = 0.0;
+        scene.camera.exposure = exposure;
+        vertical_camera(
+            &mut scene,
+            base.as_vec3() + Vec3::new(0.5, 4.0, 0.5),
+            true,
+            30.0,
+        );
+        passes(&gpu, &mut pt, &scene, (16, 16), 4);
+        mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap())
+    };
+    // 45° tilts (x or y = ±0.7071 → 218 / 37, z = 0.7071).
+    let towards_east = [218, 128, 255, 255];
+    let towards_west = [37, 128, 255, 255];
+    let towards_south = [128, 218, 255, 255]; // +y = +v = +z on a top face
+
+    // Sun in the east (+x): a normal tilted 45° towards it faces it head-on, so the floor
+    // gets 1 / cos 45° = √2 times the flat floor's light: the flat floor at +0.5 EV.
+    let flat_brighter = render_floor(None, 90.0, 0.5);
+    let tilted = render_floor(Some(towards_east), 90.0, 0.0);
+    assert!(
+        near3(
+            tilted,
+            [flat_brighter[0], flat_brighter[1], flat_brighter[2]],
+            2
+        ),
+        "tilted {tilted:?} vs flat +0.5 EV {flat_brighter:?}"
+    );
+    let flat = render_floor(None, 90.0, 0.0);
+    assert!(tilted[0] > flat[0] + 10, "tilted {tilted:?} flat {flat:?}");
+    // Tilted away (perpendicular to the sun): no direct light.
+    let away = render_floor(Some(towards_west), 90.0, 0.0);
+    assert!(near3(away, [0, 0, 0], 1), "away {away:?}");
+    // The map's +y axis (DirectX "down") points along +v = +z (south) on a top face.
+    let south = render_floor(Some(towards_south), 180.0, 0.0);
+    assert!(
+        near3(
+            south,
+            [flat_brighter[0], flat_brighter[1], flat_brighter[2]],
+            2
+        ),
+        "south {south:?} vs flat +0.5 EV {flat_brighter:?}"
+    );
+    // A flat normal map changes nothing.
+    let flat_map = render_floor(Some([128, 128, 255, 255]), 90.0, 0.0);
+    assert!(
+        near3(flat_map, [flat[0], flat[1], flat[2]], 1),
+        "{flat_map:?} vs {flat:?}"
+    );
+}
+
+/// The grey floor pack with a specular map of one texel everywhere.
+fn grey_pack_with_specular(texel: [u8; 4]) -> Pack {
+    let pack = grey_pack();
+    pack.png(
+        "grey_s",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba(texel)),
+    );
+    pack
+}
+
+/// Mean of the displayed RGB over a (2r+1)² square around (x, y).
+fn mean_around(rgba: &[u8], width: u32, x: u32, y: u32, r: u32) -> [u8; 4] {
+    let mut sum = [0u32; 3];
+    let mut n = 0;
+    for yy in y - r..=y + r {
+        for xx in x - r..=x + r {
+            let p = pixel(rgba, width, xx, yy);
+            for i in 0..3 {
+                sum[i] += u32::from(p[i]);
+            }
+            n += 1;
+        }
+    }
+    [
+        (sum[0] / n) as u8,
+        (sum[1] / n) as u8,
+        (sum[2] / n) as u8,
+        255,
+    ]
+}
+
+#[test]
+fn smooth_albedo_metal_mirrors_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    // Smoothness 255, F0 = albedo (green 255): a mirror tinted by the grey albedo.
+    let pack = grey_pack_with_specular([255, 255, 0, 255]);
+    let base = IVec3::new(700, 64, -700);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    passes(&gpu, &mut pt, &scene, (32, 32), 16);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    // Looking straight down, the centre reflects the zenith: F = Schlick(albedo, 1) = albedo.
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let want = display(SkyModel::new(&scene).radiance(Vec3::Y) * albedo, 0.0);
+    let p = mean_around(&rgba, 32, 16, 16, 1);
+    eprintln!("mirror {p:?}, want {want:?}");
+    assert!(near3(p, want, 2), "mirror {p:?}, want {want:?}");
+}
+
+#[test]
+fn smooth_gold_reflects_the_sun_once() {
+    let Some(gpu) = gpu() else { return };
+    // Gold (green 231), smoothness 255: the sun's reflection must have exactly the disk's
+    // radiance × gold's Fresnel × the albedo tint. Counting both light strategies without
+    // MIS would double it; dropping one would lose it.
+    let pack = grey_pack_with_specular([255, 231, 0, 255]);
+    let base = IVec3::new(-900, 64, 40);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 128;
+    let mut scene = Scene::default();
+    scene.sun.altitude = 45.0;
+    scene.sun.azimuth = 90.0; // east, +x
+    scene.sun.angular_diameter = 10.0;
+    scene.sky.intensity = 0.0;
+    // Looking east, 45° down at the floor: the mirror direction is the sun.
+    scene.camera.position = base.as_vec3() + Vec3::new(-3.0, 4.0, 0.5);
+    scene.camera.yaw = -90.0;
+    scene.camera.pitch = 45.0;
+    scene.camera.fov_y = 30.0;
+    let sky = SkyModel::new(&scene);
+    let (n, k) = aktis_assets::Metal::Gold.n_k();
+    let f = aktis_pt::brdf::fresnel_conductor(
+        Vec3::from(n),
+        Vec3::from(k),
+        std::f32::consts::FRAC_1_SQRT_2,
+    );
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let expected = sky.sun_disk_radiance() * f * albedo;
+    // Exposure that puts the brightest channel at 0.5 before the tonemap (mid-range).
+    scene.camera.exposure = (0.5 / expected.max_element()).log2();
+    let want = display(expected, scene.camera.exposure);
+    passes(&gpu, &mut pt, &scene, (32, 32), 128);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let p = mean_around(&rgba, 32, 16, 16, 1);
+    eprintln!("gold highlight {p:?}, want {want:?}");
+    assert!(near3(p, want, 4), "highlight {p:?}, want {want:?}");
+    assert!(p[0] > p[2], "gold is warm: {p:?}");
+    // Far from the reflection, a smooth metal under a black sky stays dark.
+    let edge = pixel(&rgba, 32, 1, 30);
+    assert!(edge[0] < 20, "away from the highlight: {edge:?}");
+}
+
+#[test]
+fn emission_map_glows_only_where_the_map_says() {
+    let Some(gpu) = gpu() else { return };
+    // `_s` alpha 127 (emission 0.5) on one half of the texture (u < 0.5), 255 (none) on the
+    // other; a `glow` block (light level 15) uses the same texture.
+    let pack = grey_pack();
+    pack.png(
+        "grey_s",
+        &image::RgbaImage::from_fn(16, 16, |x, _| {
+            image::Rgba([0, 0, 0, if x < 8 { 127 } else { 255 }])
+        }),
+    );
+    pack.block(
+        "glow",
+        r#"{"all": "block/grey"}"#,
+        &format!(
+            r#"[{{"from": [0,0,0], "to": [16,16,16], "light_emission": 15, "faces": {CUBE_FACES}}}]"#
+        ),
+    );
+    let base = IVec3::new(-900, 64, 900);
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    blocks.push(("glow", IVec3::new(3, 1, 3)));
+    let (mesh, assets) = world(&pack, base, &blocks);
+    assert!(assets.textures().has_pbr());
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    // No sun, no sky: the floor's light is its own emission (bounce rays from a flat floor
+    // only see the black sky).
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    // One floor block (−5, 0, −5), away from the glow block, nearly fills the view.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(-4.5, 6.0, -4.5),
+        true,
+        10.0,
+    );
+    passes(&gpu, &mut pt, &scene, (32, 32), 4);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let half = display(Vec3::splat(albedo * 0.5 * EMISSION_RADIANCE), 0.0);
+    // Columns well inside each half of the texture (the split runs through the image centre).
+    let a = mean_around(&rgba, 32, 8, 16, 2);
+    let b = mean_around(&rgba, 32, 24, 16, 2);
+    eprintln!("emission map halves {a:?} {b:?}, want {half:?} and black");
+    let (glow, dark) = if a[0] > b[0] { (a, b) } else { (b, a) };
+    assert!(near3(glow, half, 2), "glowing half {glow:?}, want {half:?}");
+    assert!(near3(dark, [0, 0, 0], 1), "dark half {dark:?}");
+
+    // The glow block's top: light level 15 beats the map's 0.5 on both halves.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(3.5, 7.0, 3.5),
+        true,
+        10.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (32, 32), 4);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let full = display(Vec3::splat(albedo * EMISSION_RADIANCE), 0.0);
+    for x in [8, 24] {
+        let p = mean_around(&rgba, 32, x, 16, 2);
+        assert!(
+            near3(p, full, 2),
+            "glow block at column {x}: {p:?}, want {full:?}"
+        );
+    }
+}
+
+#[test]
+fn pbr_off_renders_like_a_world_without_maps() {
+    let Some(gpu) = gpu() else { return };
+    // Smooth gold that also glows: PBR changes the image a lot.
+    let mapped = grey_pack_with_specular([255, 231, 0, 200]);
+    let plain = grey_pack();
+    let base = IVec3::new(1_300, 64, 1_300);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 4.0, 4.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 40.0;
+    let size = (32, 32);
+    let image = |pt: &mut PathTracer| {
+        pt.reset();
+        passes(&gpu, pt, &scene, size, 4);
+        readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap()
+    };
+
+    let (mesh, assets) = floor(&plain, base, &[IVec3::new(0, 1, 0)]);
+    let mut reference = path_tracer(&gpu, &mesh, &assets);
+    assert!(!reference.has_pbr_maps());
+    let want = image(&mut reference);
+
+    let (mesh, assets) = floor(&mapped, base, &[IVec3::new(0, 1, 0)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert!(pt.has_pbr_maps() && pt.settings.pbr);
+    let on = image(&mut pt);
+    assert_ne!(on, want, "PBR on must change the image");
+    // Switched off without re-uploading: the same bytes as the world without maps.
+    pt.settings.pbr = false;
+    assert_eq!(image(&mut pt), want, "PBR off differs from no maps");
+    // And back on.
+    pt.settings.pbr = true;
+    assert_eq!(image(&mut pt), on);
+}
+
+/// Renders `n` passes of `view` (after a reset) and reads the denoiser features back.
+fn features_after(
+    gpu: &GpuContext,
+    pt: &mut PathTracer,
+    scene: &Scene,
+    view: PtView,
+    size: (u32, u32),
+    n: u32,
+) -> Features {
+    pt.settings.view = view;
+    pt.settings.target_spp = n;
+    pt.reset();
+    passes(gpu, pt, scene, size, n);
+    pt.read_features(gpu)
+        .unwrap()
+        .expect("features after a pass")
+}
+
+fn assert_all_near(what: &str, values: &[[f32; 3]], want: [f32; 3], tol: f32) {
+    for (i, v) in values.iter().enumerate() {
+        assert!(
+            (0..3).all(|c| (v[c] - want[c]).abs() <= tol),
+            "{what} at pixel {i}: {v:?}, want {want:?}"
+        );
+    }
+}
+
+#[test]
+fn features_hold_the_first_hits_albedo_and_normal() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-300, 64, 300);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    let size = (16, 16);
+    let grey = srgb_to_linear(188.0 / 255.0);
+
+    let f = features_after(&gpu, &mut pt, &scene, PtView::Path, size, 4);
+    assert_eq!(f.size, size);
+    assert_eq!((f.albedo.len(), f.normal.len()), (256, 256));
+    assert_all_near("albedo", &f.albedo, [grey; 3], 2e-3);
+    assert_all_near("normal", &f.normal, [0.0, 1.0, 0.0], 1e-5);
+
+    // The AOV views accumulate the same features; the normal view shows n × 0.5 + 0.5.
+    let aov = features_after(&gpu, &mut pt, &scene, PtView::AlbedoAov, size, 4);
+    assert_eq!(aov, f);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let shown = display_albedo(grey);
+    assert!(
+        rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [shown; 3]),
+        "albedo AOV view {:?}, want {shown}",
+        &rgba[..4]
+    );
+    features_after(&gpu, &mut pt, &scene, PtView::NormalAov, size, 1);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    assert!(
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| p[..3] == [128, 255, 128]),
+        "normal AOV view {:?}",
+        &rgba[..4]
+    );
+
+    // Looking up at the sky: albedo 1, normal 0.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        false,
+        30.0,
+    );
+    let sky = features_after(&gpu, &mut pt, &scene, PtView::Path, size, 1);
+    assert_all_near("sky albedo", &sky.albedo, [1.0; 3], 0.0);
+    assert_all_near("sky normal", &sky.normal, [0.0; 3], 0.0);
+}
+
+/// The 8-bit value the albedo views show for a linear albedo.
+fn display_albedo(linear: f32) -> u8 {
+    let s = if linear <= 0.003_130_8 {
+        linear * 12.92
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round() as u8
+}
+
+#[test]
+fn reset_restarts_the_features() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-400, 64, 400);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert_eq!(
+        pt.read_features(&gpu).unwrap(),
+        None,
+        "nothing rendered yet"
+    );
+    let mut scene = Scene::default();
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    pt.settings.target_spp = 3;
+    passes(&gpu, &mut pt, &scene, (16, 16), 3);
+    assert!(pt.read_features(&gpu).unwrap().is_some());
+    pt.reset();
+    assert_eq!(pt.read_features(&gpu).unwrap(), None, "reset drops them");
+
+    // The first pass after a reset replaces the floor's features with the sky's.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        false,
+        30.0,
+    );
+    passes(&gpu, &mut pt, &scene, (16, 16), 1);
+    let f = pt.read_features(&gpu).unwrap().unwrap();
+    assert_all_near("albedo", &f.albedo, [1.0; 3], 0.0);
+    assert_all_near("normal", &f.normal, [0.0; 3], 0.0);
+}
+
+#[test]
+fn metal_albedo_feature_is_its_reflectance_at_normal_incidence() {
+    let Some(gpu) = gpu() else { return };
+    // Iron (green 230), half smooth.
+    let texel = [128, 230, 0, 255];
+    let pack = grey_pack_with_specular(texel);
+    let base = IVec3::new(-500, 64, 500);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert!(pt.has_pbr_maps());
+    let mut scene = Scene::default();
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        30.0,
+    );
+    let grey = srgb_to_linear(188.0 / 255.0);
+    let Reflection::Conductor { n, k } = Material::from_labpbr(Vec3::splat(grey), texel).reflection
+    else {
+        panic!("iron is a conductor");
+    };
+    let want = (fresnel_conductor(n, k, 1.0) * grey).to_array();
+    let f = features_after(&gpu, &mut pt, &scene, PtView::Path, (16, 16), 2);
+    assert_all_near("iron albedo", &f.albedo, want, 2e-3);
+    // With maps bound, the floor's normal comes from the default `_n` texel (128, 128, 255),
+    // which decodes to x = y = 1/255: a 0.2° tilt.
+    assert_all_near("normal", &f.normal, [0.0, 1.0, 0.0], 5e-3);
+
+    // With PBR off the floor is plain Lambert again: the albedo is the texture colour.
+    pt.settings.pbr = false;
+    let f = features_after(&gpu, &mut pt, &scene, PtView::Path, (16, 16), 2);
+    assert_all_near("albedo, PBR off", &f.albedo, [grey; 3], 2e-3);
+}
+
+#[test]
+fn glass_tints_the_albedo_feature_of_what_lies_behind() {
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(-600, 64, 600);
+    let (mesh, assets) = floor_with_roof(&pack, base, "glass", 3, 3);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    // Above the glass roof, looking down through its two faces at the floor.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.5, 0.5),
+        true,
+        30.0,
+    );
+    let size = (32, 32);
+    let n = 64;
+    let f = features_after(&gpu, &mut pt, &scene, PtView::Path, size, n);
+    // Each blue face (alpha a) is the first surface with probability a (albedo blue);
+    // otherwise the path passes it, tinted blue, down to the grey floor.
+    let a = 128.0 / 255.0;
+    let grey = srgb_to_linear(188.0 / 255.0);
+    let want_blue = a + (1.0 - a) * a + (1.0 - a) * (1.0 - a) * grey;
+    let mean_blue = f.albedo.iter().map(|v| v[2]).sum::<f32>() / f.albedo.len() as f32;
+    eprintln!("glass albedo feature: mean blue {mean_blue}, want {want_blue}");
+    assert!(
+        (mean_blue - want_blue).abs() < 0.02,
+        "{mean_blue} vs {want_blue}"
+    );
+    assert!(f.albedo.iter().all(|v| v[0] == 0.0 && v[1] == 0.0));
+    // Every first surface faces up (glass top, glass bottom seen from above, floor).
+    assert_all_near("normal", &f.normal, [0.0, 1.0, 0.0], 1e-5);
+
+    // The AOV view makes the same random choices as the path view.
+    let aov = features_after(&gpu, &mut pt, &scene, PtView::AlbedoAov, size, n);
+    assert_eq!(aov, f);
+}
+
+/// Exposure of the denoiser test scene: −2 EV puts the sunlit floor in the mid tones, where
+/// noise shows (at 0 EV it sits on the tonemap's shoulder).
+const DENOISE_EV: f32 = -2.0;
+
+/// Displayed value (0–1, before 8-bit rounding) of a linear radiance at [`DENOISE_EV`]: the
+/// error metric for the denoiser test, so bright sky and sun don't dominate it.
+fn shown(c: [f32; 3]) -> Vec3 {
+    aktis_pt::color::linear_to_srgb(aktis_pt::color::aces(Vec3::from(c) * DENOISE_EV.exp2()))
+}
+
+fn display_rmse(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    let sum: f32 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (shown(*x) - shown(*y)).length_squared())
+        .sum();
+    (sum / (a.len() * 3) as f32).sqrt()
+}
+
+/// A floor with a few stone blocks and a blue glass block: sun shadows, sky light, bounces.
+fn denoise_scene(base: IVec3) -> (Pack, WorldMesh, MeshAssets) {
+    let pack = materials_pack();
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    for p in [
+        IVec3::new(0, 1, 0),
+        IVec3::new(0, 2, 0),
+        IVec3::new(2, 1, 1),
+        IVec3::new(-2, 1, -1),
+    ] {
+        blocks.push(("stone", p));
+    }
+    blocks.push(("glass", IVec3::new(1, 1, -2)));
+    let (mesh, assets) = world(&pack, base, &blocks);
+    (pack, mesh, assets)
+}
+
+fn denoise_camera(scene: &mut Scene, base: IVec3) {
+    scene.camera.position = base.as_vec3() + Vec3::new(5.0, 5.0, 5.0);
+    scene.camera.yaw = 135.0;
+    scene.camera.pitch = 35.0;
+    scene.camera.fov_y = 60.0;
+    scene.camera.exposure = DENOISE_EV;
+}
+
+#[test]
+fn denoised_image_is_much_closer_to_the_reference() {
+    let Some(gpu) = gpu() else { return };
+    if !aktis_pt::denoise::AVAILABLE {
+        eprintln!("skipped: built without the `denoise` feature");
+        return;
+    }
+    let base = IVec3::new(800, 64, 800);
+    let (_pack, mesh, assets) = denoise_scene(base);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    denoise_camera(&mut scene, base);
+    let size = (96, 96);
+
+    pt.settings.target_spp = 4096;
+    passes(&gpu, &mut pt, &scene, size, 4096);
+    let reference = pt.denoise_input(&gpu).unwrap().unwrap().color;
+
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, size, 4);
+    let noisy = pt.denoise_input(&gpu).unwrap().unwrap();
+    let denoised = aktis_pt::denoise::denoise(&noisy).unwrap();
+    let before = display_rmse(&noisy.color, &reference);
+    let after = display_rmse(&denoised.color, &reference);
+    eprintln!(
+        "4 spp vs 4096 spp reference: RMSE {before:.4} noisy, {after:.4} denoised ({:?})",
+        denoised.elapsed
+    );
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let save = |name: &str, c: &[[f32; 3]]| {
+            let img = image::RgbaImage::from_fn(size.0, size.1, |x, y| {
+                let v = shown(c[(y * size.0 + x) as usize]) * 255.0;
+                image::Rgba([v.x.round() as u8, v.y.round() as u8, v.z.round() as u8, 255])
+            });
+            img.save(Path::new(&dir).join(name)).unwrap();
+        };
+        save("denoise_reference_4096spp.png", &reference);
+        save("denoise_noisy_4spp.png", &noisy.color);
+        save("denoise_denoised_4spp.png", &denoised.color);
+    }
+    // Measured on Metal: 0.0223 → 0.0071 (3.1×); keep some margin for other GPUs.
+    assert!(after < before / 2.5, "RMSE {before} → {after}");
+    // For scale: the raw error after more samples.
+    for spp in [16, 64, 256] {
+        pt.reset();
+        pt.settings.target_spp = spp;
+        passes(&gpu, &mut pt, &scene, size, spp);
+        let raw = pt.denoise_input(&gpu).unwrap().unwrap().color;
+        eprintln!(
+            "  raw {spp} spp: RMSE {:.4}",
+            display_rmse(&raw, &reference)
+        );
+    }
+}
+
+#[test]
+fn denoised_images_are_shown_only_for_their_own_accumulation() {
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(900, 64, 900);
+    let (_pack, mesh, assets) = denoise_scene(base);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    denoise_camera(&mut scene, base);
+    let size = (32, 24);
+    pt.settings.target_spp = 8;
+    passes(&gpu, &mut pt, &scene, size, 2);
+    let raw = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let input = pt.denoise_input(&gpu).unwrap().unwrap();
+    assert_eq!(input.stamp, pt.stamp());
+    assert_eq!(input.color.len(), 32 * 24);
+
+    // A made-up "denoised" image (no OIDN needed): a horizontal ramp.
+    let ramp: Vec<[f32; 3]> = (0..32 * 24).map(|i| [(i % 32) as f32 / 8.0; 3]).collect();
+    let image = aktis_pt::denoise::DenoisedImage {
+        size,
+        color: ramp.clone(),
+        stamp: input.stamp,
+        elapsed: std::time::Duration::ZERO,
+    };
+    assert!(pt.show_denoised(&gpu, &image, 1.0).unwrap());
+    assert!(pt.showing_denoised());
+    let out = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    for (i, p) in out.as_chunks::<4>().0.iter().enumerate() {
+        let want = display(Vec3::from(ramp[i]), 1.0);
+        assert!(
+            (0..3).all(|c| (i32::from(p[c]) - i32::from(want[c])).abs() <= 1),
+            "pixel {i}: {p:?}, want {want:?}"
+        );
+    }
+
+    // Back to the accumulation: the same image as the last pass drew.
+    pt.show_raw(&gpu, scene.camera.exposure);
+    assert!(!pt.showing_denoised());
+    let again = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    assert!(differing(&raw, &again, 1) == 0.0, "raw view changed");
+
+    // Stale results are refused: another pass, a reset, another size.
+    passes(&gpu, &mut pt, &scene, size, 1);
+    assert!(
+        !pt.show_denoised(&gpu, &image, 0.0).unwrap(),
+        "after a pass"
+    );
+    let mut fresh = image.clone();
+    fresh.stamp = pt.stamp();
+    pt.reset();
+    assert!(
+        !pt.show_denoised(&gpu, &fresh, 0.0).unwrap(),
+        "after a reset"
+    );
+    passes(&gpu, &mut pt, &scene, (16, 16), 1);
+    fresh.stamp = pt.stamp();
+    assert!(!pt.show_denoised(&gpu, &fresh, 0.0).unwrap(), "other size");
+
+    // Only the path view has a colour to denoise.
+    pt.settings.view = PtView::Albedo;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, size, 1);
+    assert_eq!(pt.denoise_input(&gpu).unwrap(), None);
+}
+
+// ---- Glowing blocks as lights ----
+
+/// Mean linear radiance per pixel of the path view after `spp` passes.
+fn linear_image(
+    gpu: &GpuContext,
+    pt: &mut PathTracer,
+    scene: &Scene,
+    size: (u32, u32),
+    spp: u32,
+) -> Vec<[f32; 3]> {
+    pt.settings.target_spp = spp;
+    pt.reset();
+    passes(gpu, pt, scene, size, spp);
+    pt.denoise_input(gpu).unwrap().unwrap().color
+}
+
+fn mean_luma(img: &[[f32; 3]]) -> f32 {
+    img.iter().map(|c| (c[0] + c[1] + c[2]) / 3.0).sum::<f32>() / img.len() as f32
+}
+
+fn linear_rmse(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    let sum: f32 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| (Vec3::from(*x) - Vec3::from(*y)).length_squared())
+        .sum();
+    (sum / (a.len() * 3) as f32).sqrt()
+}
+
+#[test]
+fn light_sampling_matches_hit_only_light_with_far_less_noise() {
+    let Some(gpu) = gpu() else { return };
+    let plain = materials_pack();
+    plain.block(
+        "glow_glass",
+        r#"{"all": "block/blue"}"#,
+        &format!(
+            r#"[{{"from": [0,0,0], "to": [16,16,16], "light_emission": 15, "faces": {CUBE_FACES}}}]"#
+        ),
+    );
+    // The same blocks with a LabPBR specular map (rough dielectric, F0 ≈ 0.16): MIS with GGX.
+    let pbr = materials_pack();
+    pbr.png(
+        "grey_s",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([150, 40, 0, 255])),
+    );
+    let base = IVec3::new(-900, 64, 900);
+    for (name, pack, light) in [
+        ("plain", &plain, "glow"),
+        ("pbr", &pbr, "glow"),
+        ("translucent", &plain, "glow_glass"),
+    ] {
+        let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+            .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+            .collect();
+        blocks.push((light, IVec3::new(0, 1, 0)));
+        let (mesh, assets) = world(pack, base, &blocks);
+        let mut pt = path_tracer(&gpu, &mesh, &assets);
+        // Five faces: the bottom one is culled against the floor.
+        assert_eq!(
+            pt.light_count(),
+            5,
+            "{name}: the glowing cube's faces are lights"
+        );
+        // No sun or sky; looking down at the floor 5 blocks from the light (out of view),
+        // where it covers a small solid angle and bounces rarely find it.
+        let mut scene = Scene::default();
+        scene.sun.intensity = 0.0;
+        scene.sky.intensity = 0.0;
+        vertical_camera(
+            &mut scene,
+            base.as_vec3() + Vec3::new(5.5, 4.0, 0.5),
+            true,
+            30.0,
+        );
+        let size = (32, 32);
+
+        // Light sampling adds direct light at the last vertex too, which hit-only paths only
+        // reach with one bounce more: compare 3 bounces with 4.
+        pt.settings.light_sampling = true;
+        pt.settings.max_bounces = 3;
+        let reference = linear_image(&gpu, &mut pt, &scene, size, 4096);
+        let sampled = linear_image(&gpu, &mut pt, &scene, size, 16);
+        pt.settings.light_sampling = false;
+        pt.settings.max_bounces = 4;
+        // Hit-only is noisy here: more samples so its mean is good to ~1 %.
+        let hit_only = linear_image(&gpu, &mut pt, &scene, size, 16384);
+        let hit_only_16 = linear_image(&gpu, &mut pt, &scene, size, 16);
+
+        let (m_ref, m_hit) = (mean_luma(&reference), mean_luma(&hit_only));
+        let (e_sampled, e_hit) = (
+            linear_rmse(&sampled, &reference),
+            linear_rmse(&hit_only_16, &reference),
+        );
+        eprintln!(
+            "{name}: mean {m_ref:.5} sampled (4096 spp) vs {m_hit:.5} hit-only (16384 spp); \
+             16 spp RMSE {e_sampled:.4} sampled vs {e_hit:.4} hit-only"
+        );
+        assert!(m_ref > 1e-4, "{name}: the floor must be lit ({m_ref})");
+        // Same light on average (unbiased, no double counting) …
+        assert!(
+            (m_ref - m_hit).abs() < 0.03 * m_hit,
+            "{name}: {m_ref} vs {m_hit}"
+        );
+        // … with far less noise.
+        assert!(e_sampled < e_hit / 3.0, "{name}: {e_sampled} vs {e_hit}");
+    }
+}
+
+#[test]
+fn worlds_without_glowing_blocks_have_no_lights() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let (mesh, assets) = floor(&pack, IVec3::new(0, 64, 0), &[]);
+    let pt = path_tracer(&gpu, &mesh, &assets);
+    assert_eq!(pt.light_count(), 0);
+    assert_eq!(PathTracer::new(&gpu).light_count(), 0);
+}
+
+// ---- Fluids ----
+
+/// `grey_pack` plus water: a model without elements (like the game) and a still texture.
+fn water_pack() -> Pack {
+    let pack = grey_pack();
+    pack.write(
+        "assets/minecraft/blockstates/water.json",
+        r#"{"variants": {"": {"model": "block/water"}}}"#,
+    );
+    pack.write(
+        "assets/minecraft/models/block/water.json",
+        r#"{"textures": {"particle": "block/water_still"}}"#,
+    );
+    pack.png(
+        "water_still",
+        &image::RgbaImage::from_fn(16, 16, |x, y| {
+            let v = 150 + ((x + y) % 4) as u8 * 20;
+            image::Rgba([v, v, v, 170])
+        }),
+    );
+    pack
+}
+
+#[test]
+fn sloped_water_matches_the_preview() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_pack();
+    let base = IVec3::new(400, 64, -400);
+    // A stone floor; a source at the corner flowing east and south (levels 1–3), so the
+    // surface slopes and the sides are trapezoids.
+    let mut blocks: Vec<(String, IVec3)> = (-4..6)
+        .flat_map(|x| (-4..6).map(move |z| ("stone".to_owned(), IVec3::new(x, 0, z))))
+        .collect();
+    for (x, z) in [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (0, 2), (3, 0)] {
+        let level = (x + z).min(3);
+        blocks.push((format!("water[level={level}]"), IVec3::new(x, 1, z)));
+    }
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.path().to_path_buf()))
+        .unwrap();
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    for (name, at) in &blocks {
+        let state = match name.split_once("[level=") {
+            Some((n, rest)) => {
+                BlockState::new(format!("minecraft:{n}")).with("level", rest.trim_end_matches(']'))
+            }
+            None => BlockState::new(format!("minecraft:{name}")),
+        };
+        let id = grid.states_mut().intern(state).unwrap();
+        grid.set(base + *at, id);
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let quad_grid = QuadGrid::build(&mesh);
+    assert!(
+        quad_grid.stats().skewed > 0,
+        "the sloped surface must produce non-parallelogram quads"
+    );
+
+    // From the south-east, looking down at the water.
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(4.5, 4.0, 5.0);
+    scene.camera.yaw = 150.0;
+    scene.camera.pitch = 35.0;
+    let (a, b) = both(&gpu, &mesh, &assets, &scene, (128, 96));
+    let d = differing(&a, &b, 3);
+    eprintln!("sloped water: {:.3} % differ", d * 100.0);
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let save = |name: &str, px: &[u8]| {
+            image::RgbaImage::from_raw(128, 96, px.to_vec())
+                .unwrap()
+                .save(Path::new(&dir).join(name))
+                .unwrap();
+        };
+        save("pt_gpu_water_preview.png", &a);
+        save("pt_gpu_water_pt.png", &b);
+    }
+    assert!(d < 0.02, "{:.3} % of pixels differ", d * 100.0);
+}
+
+// ---- Water material ----
+
+/// `materials_pack` (stone, glass, glow…) plus water and a black block `dark`.
+fn water_materials_pack() -> Pack {
+    let pack = materials_pack();
+    pack.write(
+        "assets/minecraft/blockstates/water.json",
+        r#"{"variants": {"": {"model": "block/water"}}}"#,
+    );
+    pack.write(
+        "assets/minecraft/models/block/water.json",
+        r#"{"textures": {"particle": "block/water_still"}}"#,
+    );
+    pack.png(
+        "water_still",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([180, 180, 180, 170])),
+    );
+    pack.block(
+        "dark",
+        r#"{"all": "block/black"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.png(
+        "black",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 0, 255])),
+    );
+    pack
+}
+
+/// Absorption coefficient of the mesher's water tint.
+fn water_sigma() -> Vec3 {
+    let t = aktis_render::mesh::WATER.map(|c| srgb_to_linear(f32::from(c) / 255.0));
+    aktis_pt::water::absorption(Vec3::from(t))
+}
+
+/// Interior surface height of a wide pool of sources (8/9 in the mesh's 1/1024 steps).
+fn pool_surface() -> f32 {
+    (8.0f32 / 9.0 * 1024.0).round() / 1024.0
+}
+
+fn mean_rgb_linear(img: &[[f32; 3]]) -> Vec3 {
+    img.iter().map(|c| Vec3::from(*c)).sum::<Vec3>() / img.len() as f32
+}
+
+#[test]
+fn sunlight_through_flat_water_is_absorbed_both_ways() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(-200, 64, -200);
+    // Grey floor, a pool of water two blocks deep over its middle.
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -5..=5 {
+        for z in -5..=5 {
+            blocks.push(("water", IVec3::new(x, 1, z)));
+            blocks.push(("water", IVec3::new(x, 2, z)));
+        }
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert!(pt.has_water());
+    let mut scene = Scene::default();
+    overhead_sun_only(&mut scene);
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        8.0,
+    );
+    pt.settings.max_bounces = 0;
+    let img = linear_image(&gpu, &mut pt, &scene, (16, 16), 256);
+    let got = mean_rgb_linear(&img);
+
+    // Camera ray: refracts in (1 − F0), crosses depth d to the floor and back up the same
+    // way for the sun's shadow ray: (1 − F0)² · e^(−2σd) · albedo · E / π.
+    let d = 1.0 + pool_surface();
+    let f0 = aktis_pt::water::fresnel_dielectric(1.0, 1.0 / aktis_pt::water::WATER_IOR);
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let sun = SkyModel::new(&scene).sun_irradiance;
+    let want = sun * albedo / std::f32::consts::PI
+        * (1.0 - f0).powi(2)
+        * aktis_pt::water::transmittance(water_sigma(), 2.0 * d);
+    eprintln!("floor under 2 blocks of water: {got} (want {want})");
+    for c in 0..3 {
+        assert!(
+            (got[c] - want[c]).abs() <= 0.02 * want[c].max(1e-3),
+            "channel {c}: {got} vs {want}"
+        );
+    }
+    // Blue survives best, red least.
+    assert!(got.z > got.y && got.y > got.x);
+}
+
+#[test]
+fn water_reflects_a_glowing_wall_by_fresnel_at_a_grazing_angle() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(-200, 64, 300);
+    // Black floor, one layer of water, a glowing wall beyond the pool's far edge.
+    let mut blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (-4..=9).map(move |z| ("dark", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -5..=5 {
+        for z in -3..=7 {
+            blocks.push(("water", IVec3::new(x, 1, z)));
+        }
+    }
+    for x in -6..=6 {
+        for y in 1..=6 {
+            blocks.push(("glow", IVec3::new(x, y, 8)));
+        }
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    // One block above the water, looking south 15° down: 75° from the surface normal.
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 1.0 + pool_surface() + 1.0, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 15.0;
+    scene.camera.fov_y = 2.0;
+    let img = linear_image(&gpu, &mut pt, &scene, (16, 16), 256);
+    let got = mean_rgb_linear(&img);
+
+    // Reflected with probability F into the wall (L = albedo × level 15 emission); refracted
+    // rays end on the black floor. F averaged over the pixel rows (74°–76°).
+    let n = 64;
+    let f = (0..n)
+        .map(|i| {
+            let deg = 74.0 + 2.0 * (i as f32 + 0.5) / n as f32;
+            aktis_pt::water::fresnel_dielectric(
+                deg.to_radians().cos(),
+                1.0 / aktis_pt::water::WATER_IOR,
+            )
+        })
+        .sum::<f32>()
+        / n as f32;
+    let le = srgb_to_linear(188.0 / 255.0) * EMISSION_RADIANCE;
+    let want = f * le;
+    eprintln!("grazing reflection: {got} (want {want}, F = {f})");
+    for c in 0..3 {
+        assert!((got[c] - want).abs() <= 0.04 * want, "{got} vs {want}");
+    }
+}
+
+#[test]
+fn an_underwater_camera_sees_through_absorbing_water() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(300, 64, 300);
+    // A pool three blocks deep over a black floor, a glowing wall at its south end.
+    let mut blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (-4..=7).map(move |z| ("dark", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -5..=5 {
+        for z in -3..=5 {
+            for y in 1..=3 {
+                blocks.push(("water", IVec3::new(x, y, z)));
+            }
+        }
+    }
+    for x in -6..=6 {
+        for y in 1..=5 {
+            blocks.push(("glow", IVec3::new(x, y, 6)));
+        }
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    // In the middle of the water, looking south (horizontally) at the wall 5.5 blocks away.
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 2.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 4.0;
+    pt.settings.max_bounces = 0;
+    let img = linear_image(&gpu, &mut pt, &scene, (16, 16), 16);
+    let got = mean_rgb_linear(&img);
+    let le = srgb_to_linear(188.0 / 255.0) * EMISSION_RADIANCE;
+    let want = le * aktis_pt::water::transmittance(water_sigma(), 5.5);
+    eprintln!("underwater: {got} (want {want})");
+    for c in 0..3 {
+        assert!(
+            (got[c] - want[c]).abs() <= 0.02 * want[c],
+            "channel {c}: {got} vs {want}"
+        );
+    }
+}
+
+// ---- Fog ----
+
+/// A glowing (or `dark`) wall 13 × 6 blocks at z = 6, nothing else; camera at (0.5, 3.5, 0.5)
+/// looking south (horizontally) at it, 5.5 blocks away, with a narrow lens.
+fn fog_wall(base: IVec3, block: &str) -> (Pack, WorldMesh, MeshAssets, Scene) {
+    let pack = water_materials_pack();
+    let blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (1..=6).map(move |y| (block, IVec3::new(x, y, 6))))
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 2.0;
+    // Fog thinning out upwards, `density` at the camera's height.
+    scene.fog.base_height = scene.camera.position.y;
+    (pack, mesh, assets, scene)
+}
+
+#[test]
+fn black_fog_absorbs_like_a_known_slab() {
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(600, 64, -600);
+    let (_pack, mesh, assets, mut scene) = fog_wall(base, "glow");
+    scene.fog.density = 0.1;
+    scene.fog.height_falloff = 0.2;
+    scene.fog.color = Vec3::ZERO;
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let got = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 256));
+    // Level rays through the fog: transmittance e^(−σ · 5.5), σ at the camera height.
+    let fog = aktis_render::fog::FogModel::new(&scene.fog, mesh.origin.y);
+    let y = scene.camera.position.y - mesh.origin.y as f32;
+    let t = fog.transmittance(y, 0.0, 5.5);
+    let want = srgb_to_linear(188.0 / 255.0) * EMISSION_RADIANCE * t;
+    eprintln!("black fog: {got} (want {want}, T = {t})");
+    for c in 0..3 {
+        assert!((got[c] - want).abs() <= 0.02 * want, "{got} vs {want}");
+    }
+    // Without fog, the full emission.
+    scene.fog.density = 0.0;
+    let clear = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 4));
+    assert!((clear.x - want / t).abs() < 1e-3 * want / t, "{clear}");
+}
+
+#[test]
+fn sunlit_fog_scatters_by_the_phase_function_and_is_shadowed_by_the_fog() {
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(700, 64, -600);
+    let (_pack, mesh, assets, mut scene) = fog_wall(base, "dark");
+    scene.fog.density = 0.1;
+    scene.fog.height_falloff = 0.5;
+    scene.fog.color = Vec3::ONE;
+    scene.fog.anisotropy = 0.6;
+    // Sun in the east, 30° up, as a point: shadow rays from the fog run sideways and up,
+    // past the wall; the camera looks south.
+    scene.sun.intensity = 1.0;
+    scene.sun.azimuth = 90.0;
+    scene.sun.altitude = 30.0;
+    scene.sun.angular_diameter = 0.0;
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 0;
+    let got = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 1024));
+
+    // Single scattering along a level ray in front of a black wall:
+    // E · p(cos θ) · T_sun · (1 − e^(−σ D)), T_sun = transmittance up to the sun.
+    let fog = aktis_render::fog::FogModel::new(&scene.fog, mesh.origin.y);
+    let y = scene.camera.position.y - mesh.origin.y as f32;
+    let sun_dir = scene.sun.direction();
+    let view = scene.camera.forward();
+    let phase = aktis_render::fog::hg_phase(view.dot(sun_dir), fog.g);
+    let t_sun = fog.transmittance(y, sun_dir.y, f32::INFINITY);
+    let scattered = 1.0 - fog.transmittance(y, 0.0, 5.5);
+    let want = SkyModel::new(&scene).sun_irradiance * phase * t_sun * scattered;
+    eprintln!("sunlit fog: {got} (want {want}; phase {phase}, T_sun {t_sun})");
+    for c in 0..3 {
+        assert!(
+            (got[c] - want[c]).abs() <= 0.03 * want[c],
+            "channel {c}: {got} vs {want}"
+        );
+    }
+}
+
+#[test]
+fn preview_fades_to_the_fog_colour() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(800, 64, -600);
+    let blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (1..=6).map(move |y| ("stone", IVec3::new(x, y, 6))))
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 2.0;
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    render(&gpu, &mut preview, &scene, (8, 8));
+    let clear = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+
+    scene.fog.density = 0.2;
+    scene.fog.height_falloff = 0.05;
+    scene.fog.base_height = scene.camera.position.y;
+    scene.fog.color = Vec3::new(1.0, 0.5, 0.25);
+    render(&gpu, &mut preview, &scene, (8, 8));
+    let foggy = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+
+    let fog = aktis_render::fog::FogModel::new(&scene.fog, mesh.origin.y);
+    let y = scene.camera.position.y - mesh.origin.y as f32;
+    let t = fog.transmittance(y, 0.0, 5.5);
+    let sky = aktis_pt::color::SKY_SRGB.map(srgb_to_linear);
+    let fog_rgb = fog.albedo * Vec3::from(sky);
+    let p = |px: &[u8]| {
+        let c = pixel(px, 8, 4, 4);
+        Vec3::new(
+            srgb_to_linear(f32::from(c[0]) / 255.0),
+            srgb_to_linear(f32::from(c[1]) / 255.0),
+            srgb_to_linear(f32::from(c[2]) / 255.0),
+        )
+    };
+    let want = fog_rgb.lerp(p(&clear), t);
+    let got = p(&foggy);
+    eprintln!("preview fog: {got} (want {want}, T = {t})");
+    assert!((got - want).abs().max_element() < 0.01, "{got} vs {want}");
+}
+
+/// An asymmetric block (a step: full-width bottom half, back quarter on top) with a gradient
+/// texture, in two blockstate variants: `facing=north` and `facing=east` (y 90).
+fn step_pack() -> Pack {
+    let pack = Pack::new("step");
+    pack.write(
+        "assets/minecraft/blockstates/step.json",
+        r#"{"variants": {"facing=north": {"model": "block/step"},
+            "facing=east": {"model": "block/step", "y": 90}}}"#,
+    );
+    let faces = r##"{"down": {"texture": "#all"}, "up": {"texture": "#all"},
+        "north": {"texture": "#all"}, "south": {"texture": "#all"},
+        "west": {"texture": "#all"}, "east": {"texture": "#all"}}"##;
+    pack.write(
+        "assets/minecraft/models/block/step.json",
+        &format!(
+            r##"{{"textures": {{"all": "block/gradient"}}, "elements": [
+                {{"from": [0,0,0], "to": [16,8,16], "faces": {faces}}},
+                {{"from": [0,8,8], "to": [16,16,16], "faces": {faces}}}]}}"##
+        ),
+    );
+    pack.png(
+        "gradient",
+        &image::RgbaImage::from_fn(16, 16, |x, y| {
+            image::Rgba([(x * 16) as u8, (y * 16) as u8, 200, 255])
+        }),
+    );
+    pack
+}
+
+#[test]
+fn rotated_block_display_matches_the_placed_block() {
+    let Some(gpu) = gpu() else { return };
+    let pack = step_pack();
+    let base = IVec3::new(-3_000, 70, 5_000);
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.path().to_path_buf()))
+        .unwrap();
+    let state = |facing: &str| {
+        let mut s = BlockState::new("minecraft:step");
+        s.properties.insert("facing".into(), facing.into());
+        s
+    };
+    let selection = Selection::new(base - 16, base + 31);
+
+    // By hand: the east-facing variant placed in the grid.
+    let mut grid = BlockGrid::new(selection);
+    let id = grid.states_mut().intern(state("east")).unwrap();
+    grid.set(base, id);
+    let placed_assets = MeshAssets::build(&stack, grid.states());
+    let placed = mesh_world(&grid, &placed_assets);
+
+    // A block display of the north-facing variant, turned 90° clockwise (seen from above)
+    // about the block centre: the same rotation as the blockstate's y 90.
+    let turn = glam::Mat4::from_translation(Vec3::splat(0.5))
+        * glam::Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2)
+        * glam::Mat4::from_translation(Vec3::splat(-0.5));
+    let display = Entity {
+        id: "minecraft:block_display".into(),
+        pos: base.as_dvec3(),
+        rotation: [0.0, 0.0],
+        kind: EntityKind::BlockDisplay(BlockDisplay {
+            state: state("north"),
+            display: Display {
+                transformation: turn,
+                billboard: Billboard::Fixed,
+            },
+        }),
+    };
+    // Control: the north-facing variant placed unrotated must look different.
+    let mut grid = BlockGrid::new(selection);
+    let id = grid.states_mut().intern(state("north")).unwrap();
+    grid.set(base, id);
+    let north_assets = MeshAssets::build(&stack, grid.states());
+    let north = mesh_world(&grid, &north_assets);
+
+    let empty = BlockGrid::new(selection);
+    let entities = [display];
+    let display_assets = MeshAssets::build_with_entities(&stack, empty.states(), &entities, 128);
+    let mut shown = mesh_world(&empty, &display_assets);
+    let stats = mesh_entities(&entities, &display_assets, &mut shown);
+    assert_eq!(stats.quads, placed.stats.quads);
+
+    // Two views showing the step's sides, top and the gradient's orientation.
+    let mut scene = Scene::default();
+    for (eye, size) in [
+        (Vec3::new(2.2, 1.9, -1.3), (96, 72)),
+        (Vec3::new(-1.1, 1.6, 2.0), (80, 80)),
+    ] {
+        let eye = base.as_vec3() + eye;
+        let dir = (base.as_vec3() + Vec3::splat(0.5) - eye).normalize();
+        scene.camera.position = eye;
+        scene.camera.yaw = (-dir.x).atan2(dir.z).to_degrees();
+        scene.camera.pitch = (-dir.y).asin().to_degrees();
+        let (_, a) = both(&gpu, &placed, &placed_assets, &scene, size);
+        let (_, b) = both(&gpu, &shown, &display_assets, &scene, size);
+        let d = differing(&a, &b, 2);
+        eprintln!(
+            "block display vs placed: {:.3} % of pixels differ",
+            d * 100.0
+        );
+        assert!(d < 0.005, "{:.3} % of pixels differ", d * 100.0);
+        // The block fills a good part of the view (not just sky on both): pixels unlike
+        // the sky in the top-left corner.
+        let sky = pixel(&a, size.0, 0, 0);
+        let sky_img: Vec<u8> = std::iter::repeat_n(sky, a.len() / 4).flatten().collect();
+        let block = differing(&a, &sky_img, 10);
+        eprintln!("block covers {:.1} % of the view", block * 100.0);
+        assert!(block > 0.05, "block covers only {:.1} %", block * 100.0);
+        let (_, c) = both(&gpu, &north, &north_assets, &scene, size);
+        let control = differing(&a, &c, 2);
+        eprintln!(
+            "unrotated block differs in {:.1} % of pixels",
+            control * 100.0
+        );
+        assert!(control > 0.02);
+    }
+}
+
+/// Output resolution (M7 task 8): the engines render at whatever size a frame asks for, so
+/// the viewport can render 1920×1080 while it is smaller, then go back to its own size and
+/// again to 1920×1080 with the same image.
+#[test]
+fn engines_render_at_the_output_size_between_viewport_frames() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(10_000, 64, -20_000);
+    let (mesh, assets) = world(&pack, base, &[("stone", IVec3::ZERO)]);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, -2.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    let mut pt = PathTracer::new(&gpu);
+    pt.settings.view = PtView::Albedo;
+    let grid = QuadGrid::build(&mesh);
+    pt.upload_world(&gpu, &grid, mesh.origin, assets.textures())
+        .unwrap();
+
+    let output = (1920, 1080);
+    let viewport = (320, 180);
+    let frame = |engine: &mut dyn RenderEngine, size: (u32, u32)| -> Vec<u8> {
+        engine.reset();
+        render(&gpu, engine, &scene, size);
+        let out = engine.output().unwrap();
+        assert_eq!(out.size, size, "{} at {size:?}", engine.name());
+        readback::read_rgba8(&gpu, &out.texture).unwrap()
+    };
+    for engine in [
+        &mut preview as &mut dyn RenderEngine,
+        &mut pt as &mut dyn RenderEngine,
+    ] {
+        let first = frame(engine, output);
+        assert_eq!(first.len(), 1920 * 1080 * 4);
+        let small = frame(engine, viewport);
+        assert_eq!(small.len(), 320 * 180 * 4);
+        let again = frame(engine, output);
+        assert_eq!(
+            first,
+            again,
+            "{}: same image at the output size",
+            engine.name()
+        );
+        // The cube's north face fills the centre at both sizes (same framing).
+        let red = |rgba: &[u8], w: u32, h: u32| pixel(rgba, w, w / 2, h / 2)[0] > 150;
+        assert!(red(&first, 1920, 1080) && red(&small, 320, 180));
+        // 16:9 at both sizes: the face spans the same share of the height.
+        let rows = |rgba: &[u8], w: u32, h: u32| {
+            (0..h)
+                .filter(|&y| {
+                    let p = pixel(rgba, w, w / 2, y);
+                    p[0] > 150 && p[1] < 60
+                })
+                .count() as f64
+                / f64::from(h)
+        };
+        let (a, b) = (rows(&first, 1920, 1080), rows(&small, 320, 180));
+        assert!((a - b).abs() < 0.02, "{}: {a} vs {b}", engine.name());
+    }
+}
+
+// ---- Far terrain (M8 task 7) ----
+
+/// A far ring around the 3 × 3 chunks of `world`'s grid at `base` (a multiple of 16):
+/// detail radius 1, far radius 6. Columns rise and fall with x and z between y 60 and 76
+/// (relative to `base`), those below 66 under water at 66; chunk (2, 0) east of the
+/// centre is missing.
+fn far_ring(
+    base: IVec3,
+    palette_len: usize,
+) -> (aktis_world::lod::FarTerrain, aktis_render::lod::LodPalette) {
+    use aktis_world::lod::{Column, FarArea, FarTerrain, side};
+    const LAND: u16 = 1;
+    let water = palette_len as u16; // a state id past the grid's: the palette's water
+    let center = (base.x.div_euclid(16), base.z.div_euclid(16));
+    let area = FarArea {
+        center,
+        detail_radius: 1,
+        far_radius: 6,
+    };
+    let mut chunks = Vec::new();
+    for cz in center.1 - 6..=center.1 + 6 {
+        for cx in center.0 - 6..=center.0 + 6 {
+            let Some(level) = area.level(cx, cz) else {
+                continue;
+            };
+            if (cx - center.0, cz - center.1) == (2, 0) {
+                continue;
+            }
+            let n = side(level);
+            let s = 16 / n as i32;
+            let cols = (0..n * n)
+                .map(|k| {
+                    let x = cx * 16 + (k % n) as i32 * s;
+                    let z = cz * 16 + (k / n) as i32 * s;
+                    let h = base.y - 4 + ((x * 7 + z * 13).rem_euclid(17)) as i32;
+                    if h < base.y + 2 {
+                        Column {
+                            top: (base.y + 2) as i16,
+                            state: water,
+                            floor: h as i16,
+                            floor_state: LAND,
+                        }
+                    } else {
+                        Column {
+                            top: h as i16,
+                            state: LAND,
+                            floor: h as i16,
+                            floor_state: aktis_world::AIR,
+                        }
+                    }
+                })
+                .collect();
+            chunks.push((cx, cz, level, cols));
+        }
+    }
+    let mut colors = vec![aktis_render::lod::LodPalette::GREY; palette_len + 1];
+    colors[usize::from(LAND)] = [0.2, 0.5, 0.1];
+    colors[usize::from(water)] = [0.05, 0.15, 0.6];
+    let mut wet = vec![false; palette_len + 1];
+    wet[usize::from(water)] = true;
+    (
+        FarTerrain::from_chunks(area, chunks),
+        aktis_render::lod::LodPalette::from_colors(colors, wet),
+    )
+}
+
+#[test]
+fn far_terrain_albedo_matches_the_preview() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(1600, 64, -3200);
+    let blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, -1, z))))
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let (far, palette) = far_ring(base, 2);
+    let far_mesh = aktis_render::lod::mesh_far(&far, &palette);
+    let field =
+        aktis_pt::far::FarField::build(&far, &palette, mesh.origin, aktis_render::mesh::WATER);
+
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    preview.upload_far(&gpu, &far_mesh, mesh.origin);
+    let mut pt = PathTracer::new(&gpu);
+    pt.settings.view = PtView::Albedo;
+    pt.upload_world(
+        &gpu,
+        &QuadGrid::build(&mesh),
+        mesh.origin,
+        assets.textures(),
+    )
+    .unwrap();
+    pt.upload_far(&gpu, &field).unwrap();
+    assert_eq!(pt.stats().far_bytes, field.bytes());
+
+    // From above the detail area, looking out over the ring in two directions.
+    let mut scene = Scene::default();
+    for (yaw, pitch) in [(30.0, 25.0), (200.0, 12.0)] {
+        scene.camera.position = base.as_vec3() + Vec3::new(0.5, 30.0, 0.5);
+        scene.camera.yaw = yaw;
+        scene.camera.pitch = pitch;
+        scene.camera.fov_y = 70.0;
+        let size = (128, 96);
+        render(&gpu, &mut preview, &scene, size);
+        let a = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+        render(&gpu, &mut pt, &scene, size);
+        let b = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+        if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+            for (name, px) in [("preview", &a), ("albedo", &b)] {
+                let path = Path::new(&dir).join(format!("pt_far_{name}_{yaw}.png"));
+                image::RgbaImage::from_raw(size.0, size.1, px.clone())
+                    .unwrap()
+                    .save(&path)
+                    .unwrap();
+            }
+        }
+        let sky = [135u8, 184, 255];
+        let terrain = b
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| !near3(**p, sky, 3))
+            .count() as f64
+            / (b.len() / 4) as f64;
+        let d = differing(&a, &b, 3);
+        eprintln!(
+            "yaw {yaw}: {:.2} % differ, {:.0} % terrain",
+            d * 100.0,
+            terrain * 100.0
+        );
+        assert!(terrain > 0.3, "the far ring fills much of the view");
+        // Edges round differently (raster coverage vs one ray per pixel centre); the
+        // translucent water blends the same way in both.
+        assert!(d < 0.03, "{:.2} % of pixels differ", d * 100.0);
+    }
+}
+
+#[test]
+fn far_terrain_shades_the_detail_area() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-1600, 64, 800);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    // A wall of far columns 60 blocks high all round; the sun low in the east (8°).
+    let area = aktis_world::lod::FarArea {
+        center: (base.x.div_euclid(16), base.z.div_euclid(16)),
+        detail_radius: 1,
+        far_radius: 3,
+    };
+    let wall = aktis_world::lod::Column {
+        top: (base.y + 60) as i16,
+        state: 1,
+        floor: (base.y + 60) as i16,
+        floor_state: aktis_world::AIR,
+    };
+    let mut chunks = Vec::new();
+    for cz in area.center.1 - 3..=area.center.1 + 3 {
+        for cx in area.center.0 - 3..=area.center.0 + 3 {
+            if let Some(level) = area.level(cx, cz) {
+                let n = aktis_world::lod::side(level);
+                chunks.push((cx, cz, level, vec![wall; n * n]));
+            }
+        }
+    }
+    let far = aktis_world::lod::FarTerrain::from_chunks(area, chunks);
+    let palette = aktis_render::lod::LodPalette::from_colors(vec![[0.5; 3]; 2], vec![false; 2]);
+    let field =
+        aktis_pt::far::FarField::build(&far, &palette, mesh.origin, aktis_render::mesh::WATER);
+
+    let mut scene = Scene::default();
+    scene.sun.azimuth = 90.0;
+    scene.sun.altitude = 8.0;
+    scene.sun.intensity = 1.0;
+    scene.sky.intensity = 0.2;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 12.0, 0.5),
+        true,
+        40.0,
+    );
+    let size = (64, 64);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    passes(&gpu, &mut pt, &scene, size, 32);
+    let open = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    pt.upload_far(&gpu, &field).unwrap();
+    passes(&gpu, &mut pt, &scene, size, 32);
+    let walled = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    eprintln!("floor without far terrain {open:?}, inside the far wall {walled:?}");
+    // The wall blocks the sun and most of the sky.
+    assert!(
+        u32::from(walled[0]) * 2 < u32::from(open[0]),
+        "the floor should be much darker inside the wall: {walled:?} vs {open:?}"
+    );
+    pt.clear_far();
+    assert_eq!(pt.stats().far_bytes, 0);
+}

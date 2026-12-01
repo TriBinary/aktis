@@ -1,0 +1,849 @@
+//! The shader-pack engine in the app (M5 task 10): which pack is chosen per instance, the
+//! background build (reading the pack, compiling its programs, building the world's pack
+//! geometry, uploading), and the Render panel section. See `docs/subsystems/app.md` →
+//! "Shader packs".
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Instant;
+
+use aktis_render::GpuContext;
+use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
+use aktis_sp::atlas::Atlas;
+use aktis_sp::runner::ShaderPackRenderer;
+use aktis_sp::sky::CelestialTextures;
+use aktis_sp::{Environment, ShaderPack, ShaderPackEngine, geometry};
+use aktis_world::{BlockGrid, Entity};
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+
+use crate::packs::pack_name;
+
+/// One instance's shader-pack choice (saved).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShaderPackChoice {
+    /// The chosen pack; `None` = no pack.
+    pub selected: Option<PathBuf>,
+    /// Packs added with "Add pack…" from outside the instance's `shaderpacks/`.
+    pub added: Vec<PathBuf>,
+}
+
+impl ShaderPackChoice {
+    /// Packs to offer: `found` (the instance's `shaderpacks/`) plus added ones, sorted by
+    /// name ignoring case, no duplicates.
+    pub fn available(&self, found: &[PathBuf]) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = found.iter().chain(&self.added).cloned().collect();
+        out.sort_by_key(|p| (pack_name(p).to_lowercase(), p.clone()));
+        out.dedup();
+        out
+    }
+
+    /// Remembers a pack from elsewhere and selects it.
+    pub fn add(&mut self, pack: PathBuf) {
+        if !self.added.contains(&pack) {
+            self.added.push(pack.clone());
+        }
+        self.selected = Some(pack);
+    }
+
+    /// Forgets an added pack (and deselects it).
+    pub fn forget(&mut self, pack: &Path) {
+        self.added.retain(|p| p != pack);
+        if self.selected.as_deref() == Some(pack) {
+            self.selected = None;
+        }
+    }
+}
+
+/// Shader-pack choices per instance, keyed by game folder (an empty path when no instance
+/// is chosen).
+pub type SavedShaderPacks = BTreeMap<PathBuf, ShaderPackChoice>;
+
+/// What is kept of a loaded world on the CPU (ADR 0020): the blocks, drawable entities and
+/// block assets. Every engine's geometry is meshed from it when that engine needs it; the
+/// meshes themselves aren't kept.
+pub struct PackWorld {
+    /// The selection's blocks (light and block ids).
+    pub grid: Arc<BlockGrid>,
+    /// The selection's drawable entities (paintings, item frames, displays).
+    pub entities: Arc<Vec<Entity>>,
+    /// Block assets (the texture array the atlas is built from).
+    pub assets: MeshAssets,
+    /// Sun and moon textures from the world's jar and resource packs.
+    pub celestial: CelestialTextures,
+    /// View distance in blocks (`far`): the selection's radius plus half a chunk.
+    pub render_distance: f32,
+    /// Far terrain around the selection (M8 task 6; drawn by the preview so far).
+    pub far: Option<Arc<aktis_world::lod::FarTerrain>>,
+}
+
+/// What a build is for: the pack and the world version (`None` = no world yet).
+type BuildKey = (PathBuf, Option<u64>);
+
+/// A pack read and compiled, ready to render.
+struct Built {
+    key: BuildKey,
+    pack: ShaderPack,
+    renderer: ShaderPackRenderer,
+    /// Seconds spent compiling (0 when the compiled pack was reused).
+    compile_seconds: f32,
+    /// Seconds spent on geometry and upload.
+    world_seconds: f32,
+}
+
+/// The step a build is at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildStage {
+    /// Reading the pack's files.
+    Reading,
+    /// Compiling programs and building pipelines.
+    Compiling,
+    /// Building the atlas and meshing the world.
+    Geometry,
+    /// Turning the mesh into the pack's vertices and uploading them, section by section.
+    Uploading,
+}
+
+impl BuildStage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reading => "Reading",
+            Self::Compiling => "Compiling",
+            Self::Geometry => "Building geometry for",
+            Self::Uploading => "Uploading",
+        }
+    }
+}
+
+enum Message {
+    Stage(BuildStage),
+    Done(anyhow::Result<Box<Built>>),
+}
+
+/// A build running on a worker thread. Dropping it cancels: the worker stops at the next
+/// step (compiling, once started, finishes first) and its result is discarded.
+struct BuildTask {
+    key: BuildKey,
+    rx: Receiver<Message>,
+    stage: BuildStage,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for BuildTask {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl BuildTask {
+    fn spawn(
+        gpu: GpuContext,
+        key: BuildKey,
+        world: Option<Arc<PackWorld>>,
+        reuse: Option<(ShaderPack, ShaderPackRenderer)>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&cancel);
+        let job_key = key.clone();
+        std::thread::Builder::new()
+            .name("aktis-shader-pack".into())
+            .spawn(move || {
+                let send = |m: Message| {
+                    let _ = tx.send(m);
+                    wake();
+                };
+                let result = build(&gpu, job_key, world, reuse, &cancelled, |s| {
+                    send(Message::Stage(s))
+                })
+                .map(Box::new);
+                match &result {
+                    Err(_) if cancelled.load(Ordering::Relaxed) => {}
+                    Err(e) => log::error!("shader pack: {e:#}"),
+                    Ok(_) => {}
+                }
+                send(Message::Done(result));
+            })
+            .expect("spawn shader-pack thread");
+        Self {
+            key,
+            rx,
+            stage: BuildStage::Reading,
+            cancel,
+        }
+    }
+
+    fn poll(&mut self) -> Option<anyhow::Result<Box<Built>>> {
+        loop {
+            match self.rx.try_recv() {
+                Ok(Message::Stage(s)) => self.stage = s,
+                Ok(Message::Done(r)) => return Some(r),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    return Some(Err(anyhow::anyhow!("shader-pack thread stopped")));
+                }
+            }
+        }
+    }
+}
+
+fn build(
+    gpu: &GpuContext,
+    key: BuildKey,
+    world: Option<Arc<PackWorld>>,
+    reuse: Option<(ShaderPack, ShaderPackRenderer)>,
+    cancel: &AtomicBool,
+    mut stage: impl FnMut(BuildStage),
+) -> anyhow::Result<Built> {
+    let check = || {
+        if cancel.load(Ordering::Relaxed) {
+            anyhow::bail!("cancelled");
+        }
+        Ok(())
+    };
+    let path = &key.0;
+    let t = Instant::now();
+    let reused = reuse.is_some();
+    let (pack, mut renderer) = match reuse {
+        Some(r) => r,
+        None => {
+            stage(BuildStage::Reading);
+            // Far terrain is drawn through the pack's Distant Horizons programs, as Iris does
+            // with Distant Horizons: every program sees `DISTANT_HORIZONS` (M8 task 8).
+            let env = Environment {
+                distant_horizons: world.as_ref().is_some_and(|w| w.far.is_some()),
+                ..Environment::default()
+            };
+            let pack = ShaderPack::open(path, &env)
+                .with_context(|| format!("opening {}", path.display()))?;
+            check()?;
+            stage(BuildStage::Compiling);
+            let renderer = ShaderPackRenderer::new(gpu, &pack).context("starting the compiler")?;
+            log::info!(
+                "shader pack {}: {} programs in {:.2} s, {} problems",
+                pack.name(),
+                renderer.program_names().len(),
+                t.elapsed().as_secs_f32(),
+                renderer.errors().len()
+            );
+            (pack, renderer)
+        }
+    };
+    let compile_seconds = if reused {
+        0.0
+    } else {
+        t.elapsed().as_secs_f32()
+    };
+    let t = Instant::now();
+    if let Some(w) = world {
+        check()?;
+        stage(BuildStage::Geometry);
+        let atlas = Atlas::from_array(
+            w.assets.textures(),
+            gpu.device.limits().max_texture_dimension_2d,
+        )
+        .context("building the block atlas")?;
+        // The world mesh isn't kept after a load (ADR 0020): mesh it here, then stream it
+        // section by section into pack vertices and vertex buffers, freeing each section
+        // mesh as it goes, so the whole world's pack vertices never sit on the CPU.
+        let mut world_mesh = mesh_world(&w.grid, &w.assets);
+        mesh_entities(&w.entities, &w.assets, &mut world_mesh);
+        let origin = world_mesh.origin;
+        check()?;
+        stage(BuildStage::Uploading);
+        let ids = pack.block_ids();
+        let builder = geometry::SectionBuilder::new(&w.grid, &atlas, &ids);
+        // A GPU that can't hold the vertices fails the build with a message instead of
+        // ending the app (ADR 0020).
+        let uploaded = aktis_render::catch_out_of_memory(&gpu.device, || {
+            let mut upload = ShaderPackRenderer::begin_world(gpu, world_mesh.origin);
+            for (i, section) in world_mesh.sections.drain(..).enumerate() {
+                if i % 1024 == 0 {
+                    check()?;
+                }
+                upload.push(gpu, &builder.section(&section, world_mesh.origin));
+            }
+            renderer.finish_world(gpu, upload, &atlas);
+            anyhow::Ok(())
+        });
+        drop(world_mesh);
+        match uploaded {
+            Ok(result) => result?,
+            Err(e) => {
+                renderer.clear_world();
+                anyhow::bail!("the GPU can't hold this world's shader-pack geometry ({e})");
+            }
+        }
+        // Far terrain for the pack's dh_* programs (packs without them show none).
+        if let (Some(far), true) = (&w.far, renderer.has_dh_programs()) {
+            check()?;
+            let t = Instant::now();
+            let palette = aktis_render::lod::LodPalette::build_for(&w.assets, w.grid.states());
+            // Under the detail area too, as Distant Horizons covers the loaded chunks
+            // (packs hide the detail terrain past `far` and the far terrain within it).
+            let far_all = far.with_detail_area(&w.grid);
+            let far_mesh = geometry::FarPackMesh::build(
+                &aktis_render::lod::mesh_far(&far_all, &palette),
+                w.grid.states(),
+                origin,
+            );
+            let distance = far.area().far_radius as f32 * 16.0;
+            if let Err(e) = aktis_render::catch_out_of_memory(&gpu.device, || {
+                renderer.upload_far(gpu, origin, &far_mesh, distance)
+            }) {
+                renderer.clear_far();
+                log::error!("shader pack: the GPU can't hold the far terrain ({e})");
+            }
+            log::info!(
+                "shader pack {}: far terrain, {:.1} MiB on the GPU in {:.2} s",
+                pack.name(),
+                renderer.far_gpu_bytes() as f64 / 1048576.0,
+                t.elapsed().as_secs_f32()
+            );
+        }
+        renderer.set_celestial(gpu, &w.celestial);
+        log::info!(
+            "shader pack {}: world geometry in {:.2} s",
+            pack.name(),
+            t.elapsed().as_secs_f32()
+        );
+    }
+    Ok(Built {
+        key,
+        pack,
+        renderer,
+        compile_seconds,
+        world_seconds: t.elapsed().as_secs_f32(),
+    })
+}
+
+/// Builds `pack` for `world` on the calling thread and puts it into `engine` (tests and
+/// benchmarks; the app builds on a worker with [`ShaderPacks::sync`]).
+#[cfg(test)]
+pub fn build_now(
+    gpu: &GpuContext,
+    engine: &mut ShaderPackEngine,
+    pack: &Path,
+    world: Arc<PackWorld>,
+) -> anyhow::Result<()> {
+    let grid = Arc::clone(&world.grid);
+    let distance = world.render_distance;
+    let built = build(
+        gpu,
+        (pack.to_path_buf(), Some(0)),
+        Some(world),
+        None,
+        &AtomicBool::new(false),
+        |_| {},
+    )?;
+    engine.set_renderer(Some(built.renderer));
+    engine.set_world(Some(grid), distance);
+    Ok(())
+}
+
+/// What the Render panel shows about the build.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Status {
+    /// No pack chosen.
+    NoPack,
+    /// A build is running: its step and the pack's name.
+    Working(BuildStage, String),
+    /// Ready: pack name, programs built, compile and geometry seconds.
+    Ready {
+        /// Pack file or folder name.
+        name: String,
+        /// Programs in the frame.
+        programs: usize,
+        /// Seconds compiling (0 when reused).
+        compile_seconds: f32,
+        /// Seconds building and uploading the world's geometry.
+        world_seconds: f32,
+        /// The world has far terrain: `Some(true)` when the pack draws it, `Some(false)` when
+        /// it has no Distant Horizons programs; `None` without far terrain.
+        far: Option<bool>,
+    },
+    /// The build failed.
+    Failed(String),
+}
+
+/// The shader-pack engine, its build and its status.
+#[derive(Default)]
+pub struct ShaderPacks {
+    /// The engine the viewport renders with once a pack is built.
+    pub engine: ShaderPackEngine,
+    /// What the engine's renderer was built for, and the pack it came from.
+    built: Option<(BuildKey, ShaderPack, f32, f32)>,
+    task: Option<BuildTask>,
+    /// A failed build (not retried until the pack or world changes, or Reload).
+    failed: Option<(BuildKey, String)>,
+    /// The next build compiles again even if the pack was built (Reload).
+    force: bool,
+    /// The world being built for has far terrain (M8 task 8).
+    world_has_far: bool,
+}
+
+impl ShaderPacks {
+    /// Makes the engine match `pack` and `world` (with its version), starting a background
+    /// build when they changed. Call every frame while the Shader Pack engine is selected.
+    /// `wake` requests a repaint when the build moves on.
+    pub fn sync(
+        &mut self,
+        gpu: &GpuContext,
+        pack: Option<&Path>,
+        world: Option<(u64, &Arc<PackWorld>)>,
+        wake: impl Fn() + Send + 'static,
+    ) {
+        let Some(path) = pack else {
+            self.task = None;
+            self.failed = None;
+            if self.built.take().is_some() {
+                self.engine.set_renderer(None);
+            }
+            return;
+        };
+        let key: BuildKey = (path.to_path_buf(), world.map(|(v, _)| v));
+        let up_to_date = !self.force
+            && (self.built.as_ref().is_some_and(|b| b.0 == key)
+                || self.task.as_ref().is_some_and(|t| t.key == key)
+                || self.failed.as_ref().is_some_and(|f| f.0 == key));
+        if up_to_date {
+            return;
+        }
+        // Reuse the compiled pack when only the world changed and it needs no other
+        // `DISTANT_HORIZONS` (defined while the world has far terrain, M8 task 8).
+        let far = world.is_some_and(|(_, w)| w.far.is_some());
+        self.world_has_far = far;
+        let reuse = match self.built.take() {
+            Some((old, pack, ..))
+                if old.0 == key.0
+                    && !self.force
+                    && pack.macros().contains_key("DISTANT_HORIZONS") == far =>
+            {
+                self.engine.take_renderer().map(|r| (pack, r))
+            }
+            Some(_) => {
+                self.engine.set_renderer(None);
+                None
+            }
+            None => None,
+        };
+        self.force = false;
+        self.failed = None;
+        log::info!(
+            "shader pack: building {}{}",
+            pack_name(path),
+            if reuse.is_some() {
+                " (reusing the compiled programs)"
+            } else {
+                ""
+            }
+        );
+        // Replacing a running task drops (cancels) it.
+        self.task = Some(BuildTask::spawn(
+            gpu.clone(),
+            key,
+            world.map(|(_, w)| Arc::clone(w)),
+            reuse,
+            wake,
+        ));
+    }
+
+    /// Picks up a finished build. `world` (with its version) gives the engine its grid and
+    /// view distance. Returns true when the engine changed (the viewport should render
+    /// again).
+    pub fn poll(&mut self, world: Option<(u64, &Arc<PackWorld>)>) -> bool {
+        let Some(task) = &mut self.task else {
+            return false;
+        };
+        let Some(result) = task.poll() else {
+            return false;
+        };
+        let key = task.key.clone();
+        self.task = None;
+        match result {
+            Ok(b) => {
+                self.engine.set_renderer(Some(b.renderer));
+                match world {
+                    Some((version, w)) if b.key.1 == Some(version) => self
+                        .engine
+                        .set_world(Some(Arc::clone(&w.grid)), w.render_distance),
+                    _ => self.engine.set_world(None, 128.0),
+                }
+                self.built = Some((b.key, b.pack, b.compile_seconds, b.world_seconds));
+            }
+            Err(e) => self.failed = Some((key, format!("{e:#}"))),
+        }
+        true
+    }
+
+    /// Frees the world's pack geometry while another engine is in use (ADR 0020): a running
+    /// build is cancelled and the built renderer drops its vertex buffers but keeps its
+    /// compiled programs, so the next [`Self::sync`] only rebuilds the geometry.
+    pub fn release_world(&mut self) {
+        self.task = None;
+        let Some(built) = &mut self.built else {
+            return;
+        };
+        if built.0.1.is_none() {
+            return;
+        }
+        built.0.1 = None;
+        if let Some(mut renderer) = self.engine.take_renderer() {
+            renderer.clear_world();
+            self.engine.set_renderer(Some(renderer));
+        }
+        self.engine.set_world(None, 128.0);
+        log::info!("shader pack: world geometry freed while another engine is in use");
+    }
+
+    /// Compiles the chosen pack again on the next [`Self::sync`] (after editing its files).
+    pub fn reload(&mut self) {
+        self.force = true;
+    }
+
+    /// What to show about the build.
+    pub fn status(&self) -> Status {
+        if let Some(t) = &self.task {
+            return Status::Working(t.stage, pack_name(&t.key.0));
+        }
+        if let Some((_, e)) = &self.failed {
+            return Status::Failed(e.clone());
+        }
+        match (&self.built, self.engine.renderer()) {
+            (Some((key, _, compile, world)), Some(r)) => Status::Ready {
+                name: pack_name(&key.0),
+                programs: r.program_names().len(),
+                compile_seconds: *compile,
+                world_seconds: *world,
+                far: self.world_has_far.then(|| r.has_dh_programs()),
+            },
+            _ => Status::NoPack,
+        }
+    }
+
+    /// Problems the pack reported (failed programs, unsupported passes).
+    pub fn errors(&self) -> &[String] {
+        self.engine.renderer().map_or(&[], |r| r.errors())
+    }
+
+    /// Whether the engine holds `pack` built for world version `world_version`: `Some(Ok)`
+    /// when ready, `Some(Err)` when that build failed, `None` while it isn't there yet (the
+    /// render queue waits on this).
+    pub fn ready_for(&self, pack: &Path, world_version: u64) -> Option<Result<(), String>> {
+        let key: BuildKey = (pack.to_path_buf(), Some(world_version));
+        if self.built.as_ref().is_some_and(|b| b.0 == key) && self.engine.is_ready() {
+            return Some(Ok(()));
+        }
+        match &self.failed {
+            Some((k, e)) if *k == key => Some(Err(e.clone())),
+            _ => None,
+        }
+    }
+
+    /// The built pack's name.
+    pub fn built_name(&self) -> Option<String> {
+        self.built.as_ref().map(|b| pack_name(&b.0.0))
+    }
+}
+
+/// What the Render panel's shader-pack section asks the app to do.
+#[derive(Debug, Default)]
+pub struct PanelAction {
+    /// Compile the pack again.
+    pub reload: bool,
+}
+
+/// Draws the shader-pack section: pack picker, Add pack…, Rescan, Reload, status and errors.
+/// `found` is the instance's `shaderpacks/` contents (`None` without an instance); Rescan
+/// clears it so the caller lists the folder again.
+pub fn ui(
+    ui: &mut egui::Ui,
+    choice: &mut ShaderPackChoice,
+    found: &mut Option<Vec<PathBuf>>,
+    override_pack: Option<&Path>,
+    status: &Status,
+    errors: &[String],
+) -> PanelAction {
+    let mut action = PanelAction::default();
+    if let Some(p) = override_pack {
+        ui.label(format!("Pack: {}", pack_name(p)))
+            .on_hover_text(format!("{}\nFrom the command line", p.display()));
+    } else {
+        let available = choice.available(found.as_deref().unwrap_or_default());
+        let current = choice
+            .selected
+            .as_deref()
+            .map_or_else(|| "None".to_owned(), pack_name);
+        let mut forget = None;
+        egui::ComboBox::from_label("Pack")
+            .selected_text(current)
+            .width(180.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut choice.selected, None, "None");
+                for p in &available {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut choice.selected, Some(p.clone()), pack_name(p))
+                            .on_hover_text(p.display().to_string());
+                        if choice.added.contains(p)
+                            && ui
+                                .small_button("✕")
+                                .on_hover_text("Forget this added pack")
+                                .clicked()
+                        {
+                            forget = Some(p.clone());
+                        }
+                    });
+                }
+            });
+        if let Some(p) = forget {
+            choice.forget(&p);
+        }
+        if available.is_empty() {
+            ui.weak(if found.is_some() {
+                "No packs in shaderpacks/"
+            } else {
+                "Choose an instance, or add a pack"
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.menu_button("Add pack…", |ui| {
+                let picked = if ui.button("Zip file…").clicked() {
+                    rfd::FileDialog::new()
+                        .set_title("Choose a shader pack")
+                        .add_filter("Shader pack", &["zip"])
+                        .pick_file()
+                } else if ui.button("Folder…").clicked() {
+                    rfd::FileDialog::new()
+                        .set_title("Choose an unpacked shader pack folder")
+                        .pick_folder()
+                } else {
+                    None
+                };
+                if let Some(p) = picked {
+                    choice.add(p);
+                    ui.close();
+                }
+            });
+            if ui
+                .button("Rescan")
+                .on_hover_text("Re-read the instance's shaderpacks/ folder")
+                .clicked()
+            {
+                *found = None;
+            }
+        });
+    }
+    let has_pack = override_pack.is_some() || choice.selected.is_some();
+    if ui
+        .add_enabled(has_pack, egui::Button::new("Reload"))
+        .on_hover_text("Read and compile the pack again (after editing its files)")
+        .clicked()
+    {
+        action.reload = true;
+    }
+    match status {
+        Status::NoPack => {}
+        Status::Working(stage, name) => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("{} {name}…", stage.label()));
+            });
+        }
+        Status::Ready {
+            programs,
+            compile_seconds,
+            world_seconds,
+            far,
+            ..
+        } => {
+            let mut s = format!("{programs} programs");
+            if *compile_seconds > 0.0 {
+                s.push_str(&format!(" · compiled in {compile_seconds:.1} s"));
+            }
+            if *world_seconds > 0.0 {
+                s.push_str(&format!(" · world in {world_seconds:.1} s"));
+            }
+            ui.weak(s).on_hover_text(
+                "The pack's default options; frames are rendered until temporal effects \
+                 settle.",
+            );
+            match far {
+                Some(true) => {
+                    ui.weak("Far terrain through the pack's Distant Horizons programs");
+                }
+                Some(false) => {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "No far terrain: this pack has no Distant Horizons programs.",
+                    );
+                }
+                None => {}
+            }
+        }
+        Status::Failed(e) => {
+            ui.colored_label(egui::Color32::from_rgb(255, 120, 120), e);
+        }
+    }
+    if !errors.is_empty() {
+        egui::CollapsingHeader::new(format!("Problems ({})", errors.len()))
+            .id_salt("shader pack problems")
+            .show(ui, |ui| {
+                for e in errors {
+                    ui.label(egui::RichText::new(e).small().monospace());
+                }
+            });
+    }
+    action
+}
+
+/// Suggested file name for a shader-pack image: `<world> <pack>.png` (the pack's file name
+/// without `.zip`), file-safe.
+pub fn image_name(world: &str, pack: &str) -> String {
+    let pack = pack
+        .strip_suffix(".zip")
+        .or_else(|| pack.strip_suffix(".ZIP"))
+        .unwrap_or(pack);
+    let safe = |s: &str| -> String {
+        s.trim()
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    let world = match safe(world) {
+        w if w.trim().is_empty() => "aktis".to_owned(),
+        w => w,
+    };
+    format!("{world} {}.png", safe(pack))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn choice_lists_found_and_added() {
+        let mut c = ShaderPackChoice::default();
+        c.add(p("/x/Zeta.zip"));
+        assert_eq!(c.selected, Some(p("/x/Zeta.zip")));
+        let found = [p("/s/beta"), p("/s/Alpha.zip"), p("/x/Zeta.zip")];
+        assert_eq!(
+            c.available(&found),
+            [p("/s/Alpha.zip"), p("/s/beta"), p("/x/Zeta.zip")]
+        );
+        c.forget(&p("/x/Zeta.zip"));
+        assert_eq!(c.selected, None);
+        assert!(c.added.is_empty());
+    }
+
+    #[test]
+    fn choice_round_trips_and_tolerates_missing_fields() {
+        let mut saved = SavedShaderPacks::new();
+        saved.entry(p("/game")).or_default().add(p("/x/BSL.zip"));
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SavedShaderPacks>(&json).unwrap(),
+            saved
+        );
+        assert_eq!(
+            serde_json::from_str::<ShaderPackChoice>("{}").unwrap(),
+            ShaderPackChoice::default()
+        );
+    }
+
+    #[test]
+    fn image_names_drop_zip_and_stay_file_safe() {
+        assert_eq!(
+            image_name("Test", "BSL_v10.1.8.zip"),
+            "Test BSL_v10.1.8.png"
+        );
+        assert_eq!(image_name("a/b", "My Pack"), "a_b My Pack.png");
+        assert_eq!(image_name(" ", "x.ZIP"), "aktis x.png");
+    }
+
+    /// Polls until the running build finishes.
+    fn finish(s: &mut ShaderPacks, world: Option<(u64, &Arc<PackWorld>)>) {
+        for _ in 0..5000 {
+            if s.poll(world) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("build didn't finish");
+    }
+
+    #[test]
+    fn released_geometry_is_rebuilt_without_compiling_again() {
+        use eframe::egui_wgpu::wgpu;
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .unwrap();
+        let gpu = GpuContext { device, queue };
+        let t = crate::loader::tests::Temp::new("sp-release");
+        // A pack with only `final` still gets the world's vertex buffers.
+        t.write(
+            "pack/shaders/final.vsh",
+            "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+        );
+        t.write(
+            "pack/shaders/final.fsh",
+            "#version 120\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+        );
+        let pack = t.0.join("pack");
+        let world = crate::loader::tests::pack_world(&t);
+        let mut s = ShaderPacks::default();
+        s.sync(&gpu, Some(&pack), Some((1, &world)), || {});
+        finish(&mut s, Some((1, &world)));
+        assert_eq!(s.ready_for(&pack, 1), Some(Ok(())));
+        let bytes = s.engine.renderer().unwrap().world_gpu_bytes();
+        assert!(bytes > 0, "the world's vertices are on the GPU");
+
+        // Another engine in use: geometry freed, compiled programs kept.
+        s.release_world();
+        assert_eq!(s.engine.renderer().unwrap().world_gpu_bytes(), 0);
+        assert_eq!(s.ready_for(&pack, 1), None);
+        assert!(matches!(s.status(), Status::Ready { .. }));
+        s.release_world(); // twice is harmless
+
+        // Back to the Shader Pack engine: only the geometry is built again.
+        s.sync(&gpu, Some(&pack), Some((1, &world)), || {});
+        finish(&mut s, Some((1, &world)));
+        assert_eq!(s.ready_for(&pack, 1), Some(Ok(())));
+        assert_eq!(s.engine.renderer().unwrap().world_gpu_bytes(), bytes);
+        match s.status() {
+            Status::Ready {
+                compile_seconds, ..
+            } => assert_eq!(compile_seconds, 0.0, "the compiled pack was reused"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn without_a_pack_nothing_builds() {
+        let mut s = ShaderPacks::default();
+        assert_eq!(s.status(), Status::NoPack);
+        assert!(!s.poll(None));
+        assert!(s.errors().is_empty() && s.built_name().is_none());
+    }
+}

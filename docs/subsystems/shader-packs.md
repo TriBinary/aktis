@@ -7,15 +7,565 @@ re-creating their pipeline outside Minecraft.
 
 ## Status
 
-**Planned.** `ShaderPackEngine` and `ShaderPackSource` stubs exist. Work starts at M5.
+**Working** (M5 MVP, M6 compatibility; plans and results in `docs/roadmap.md`). BSL
+v10.1.8 renders with shadows and Complementary Reimagined r5.10 renders. The parts:
 
-## Design (planned)
+- a pack is loaded ("Loading") and its programs compiled to naga ("Compiling");
+- the world is turned into pack geometry ("Geometry") and every uniform is filled
+  ("Uniforms");
+- the pipeline runs in Iris's order ("Pipeline runner", "Sky", "Shadow pass") with the
+  pack's custom textures ("Custom textures");
+- the engine drives it from the app ("Engine").
+
+Not yet: raw and resource-location custom textures, `shadowcomp` and other compute passes,
+images, `dh_shadow` (far terrain casts no shadow), clouds/weather/hand/particles/entity programs (Aktis's
+few entities are drawn as terrain), shadow culling and `shadowEntities`, pack options (pack
+defaults only). See "Compatibility table" and "Performance". `PackMesh::heap_bytes()` and
+`ShaderPackRenderer::world_gpu_bytes()` count the pack geometry's memory (M8 task 1:
+209 bytes per quad, the largest per-chunk cost; see far-terrain.md → "Measurements").
+Pack geometry is kept only while the engine
+is in use (M8 task 2a, ADR 0020): `ShaderPackRenderer::clear_world()` frees the vertex and
+index buffers and keeps programs, targets and atlas; the app's build meshes the world itself
+(see [app.md → Shader packs](app.md#shader-packs)). Far terrain is drawn through the pack's
+Distant Horizons programs (`dh_terrain`, `dh_water`) as Iris does with Distant Horizons (M8
+task 8, see "Distant Horizons"; [far-terrain.md](far-terrain.md), ADR 0019).
+
+## Loading (M5 task 2, working)
+
+```text
+ShaderPack::open(path, &Environment)   .zip or folder → files below shaders/ (in memory)
+  ├─ dimensions()        dimension.properties (standard macros only) or world0/-1/1
+  ├─ options()           OptionSet::discover over program files + their #includes
+  ├─ properties()        shaders.properties, preprocessed with macros + option defaults
+  └─ programs(dim)       ProgramSet: programs of the dimension's folder, enables, fallbacks
+```
+
+| Piece | Rule |
+|---|---|
+| Files | `shaders/` at the top of the zip/folder or one folder down (`MyPack/shaders/`); everything below it is kept in memory (BSL: 292 files, opened in 4.5 ms). Unsafe zip paths (`..`) are skipped; more than 20 000 files or 512 MiB is `PackError::TooLarge`; no `shaders/` is `PackError::NoShaders`. Shader text is read as UTF-8 (lossy), properties files as ISO-8859-1 |
+| Includes | `#include "/abs"` from `shaders/`, `"rel"` from the including file's folder, `.`/`..` applied (`ShaderPack::resolve_include`, `includes`) |
+| Dimensions | `dimension.<folder> = <ids…>`, `*` = any; folders that don't exist are ignored. Without the file: `world0` → overworld and `*`, `world-1` → nether, `world1` → end. `dimension_folder(id)`: the id's folder, else `*`'s, else the root `""`. A dimension folder replaces the root programs completely (no merging, as in Iris) |
+| Programs (`programs`) | Stage files `<name>.vsh/.fsh/.gsh/.tcs/.tes/.csh` directly in the folder, grouped by name. Kinds: single programs (`PROGRAMS`, with fallbacks), passes `setup`, `begin`, `shadowcomp`, `prepare`, `deferred`, `composite` with index 0 = bare name and 1–99, and unknown names (ignored, e.g. Colorwheel's `clrwl_*`). Usable = enabled and vertex + fragment (or compute). `resolve(name)` walks the fallback chain; `passes(group)` lists usable passes in index order |
+| Enables | `program.<folder>/<name>.enabled`, else `program.<name>.enabled`: an expression over the options (on = 1, off = 0), e.g. `TAA && !RETRO_FILTER`; no key = enabled |
+| Options (`options`) | OptiFine/Iris line rules (table in `options.rs`): boolean `#define` (on) / `//#define` (off), value `#define NAME v // [a b c]`, `const int/float/bool` for Iris's fixed list of const names. A boolean `#define` needs an `#ifdef`/`#ifndef` reference somewhere; conflicting declarations are dropped as ambiguous. Defaults only for now |
+| Properties (`properties`) | Java properties (`=`/`:` separators, `\` continuations, `#`/`!` comments) after a C-style preprocessor (`#if/#ifdef/#ifndef/#elif/#else/#endif/#define/#undef`, C expressions with `defined`). Every entry is kept in order; typed so far: `program.*.enabled`, `uniform.*` / `variable.*` (custom uniforms, expressions stored as text), `with_prefix("texture.")` etc. Custom textures and blends are read by the runner (`runner::custom`, `buffer_blends`) |
+
+### Programs and fallbacks
+
+| Program | Falls back to |
+|---|---|
+| `shadow_solid`, `shadow_cutout`, `shadow_water`, `shadow_entities`, `shadow_block` | `shadow` |
+| `shadow_lightning` | `shadow_entities` |
+| `gbuffers_line`, `gbuffers_textured`, `gbuffers_skybasic` | `gbuffers_basic` |
+| `gbuffers_textured_lit`, `gbuffers_skytextured`, `gbuffers_clouds`, `gbuffers_beaconbeam`, `gbuffers_armor_glint`, `gbuffers_spidereyes` | `gbuffers_textured` |
+| `gbuffers_terrain`, `gbuffers_item`, `gbuffers_entities`, `gbuffers_particles`, `gbuffers_hand`, `gbuffers_weather` | `gbuffers_textured_lit` |
+| `gbuffers_terrain_solid`, `gbuffers_terrain_cutout`, `gbuffers_damagedblock`, `gbuffers_block`, `gbuffers_water` | `gbuffers_terrain` |
+| `gbuffers_block_translucent` | `gbuffers_block` |
+| `gbuffers_entities_translucent`, `gbuffers_lightning`, `gbuffers_entities_glowing` | `gbuffers_entities` |
+| `gbuffers_particles_translucent` | `gbuffers_particles` |
+| `gbuffers_hand_water` | `gbuffers_hand` |
+| `dh_water`, `dh_generic` | `dh_terrain` |
+| `shadow`, `gbuffers_basic`, `dh_terrain`, `dh_shadow`, `final` | — |
+
+### Standard macros (`macros`)
+
+What Iris 1.11.4 defines, re-implemented (Iris is the behavioural reference, no code copied):
+
+| Macro | Value in Aktis |
+|---|---|
+| `MC_VERSION` | From `Environment::minecraft_version`: `major` + minor and patch padded to 2 digits: 26.3 → `260300`, 1.21.4 → `12104` |
+| `IRIS_VERSION` | `11104` (1.11.4, same format) |
+| `MC_GL_VERSION`, `MC_GLSL_VERSION` | `460` (Aktis isn't OpenGL; Iris reports the driver's) |
+| `MC_OS_MAC` / `MC_OS_WINDOWS` / `MC_OS_LINUX` | By build target |
+| `MC_GL_VENDOR_OTHER`, `MC_GL_RENDERER_OTHER` | Always (no GL driver to ask) |
+| `IS_IRIS`, `IRIS_REQUIRES_SEPARATE_ENTITY_DRAWS`, `MC_NORMAL_MAP`, `MC_SPECULAR_MAP` | Defined |
+| `MAX_COLOR_BUFFERS` 16, `MC_MIPMAP_LEVEL` 4, `MC_RENDER_QUALITY` 1.0, `MC_SHADOW_QUALITY` 1.0, `MC_HAND_DEPTH` 0.125 | As Iris |
+| `DH_BLOCK_UNKNOWN` … `DH_BLOCK_ILLUMINATED` | 0–15 |
+| `MC_RENDER_STAGE_<NAME>` | Index in Iris's order: NONE 0, SKY, SUNSET, CUSTOM_SKY, SUN, MOON, STARS 6, VOID, TERRAIN_SOLID 8, TERRAIN_CUTOUT_MIPPED, TERRAIN_CUTOUT, ENTITIES 11, BLOCK_ENTITIES, DESTROY, OUTLINE, DEBUG, HAND_SOLID 16, TERRAIN_TRANSLUCENT 17, TRIPWIRE, PARTICLES, CLOUDS 20, RAIN_SNOW, WORLD_BORDER, HAND_TRANSLUCENT 23 |
+| `DISTANT_HORIZONS` | Defined while far terrain is drawn (`Environment::distant_horizons`, M8 task 8), for every program |
+| Not defined | `MC_GL_ARB_*` extensions, mod macros (`DISTANT_HORIZONS_TEXTURES`, …), `IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*` (until Aktis does what they promise) |
+
+## Compiling (M5 task 3, working)
+
+`ProgramCompiler::new()` once, then `compile(&pack, &program_source)` →
+`CompiledProgram { stages, layout, draw_buffers, consts }` (ADR 0014):
+
+```text
+raw source ─directives::lift─▶ glslang preprocess (standard macros, includes, #line kept)
+  ─patch::prepare─▶ renames + StageInfo ─build_layout (all stages)─▶ ProgramLayout
+  ─patch::emit─▶ core GLSL 4.50 ─glslang─▶ SPIR-V ─naga (no coordinate flip)─▶ validate
+  ─compact (drop what main never reaches)─▶ validated Module ─▶ unused textures leave the layout
+```
+
+The runner then calls `CompiledProgram::share_samplers(kind)`: textures sampled the same
+way share one sampler (ADR 0014 addendum, M6 task 1).
+
+BSL v10.1.8: all 32 `world0` programs in ~200 ms (preprocess to HLSL); each Metal pipeline
+then compiles in ~0.3 s (task 7 builds them once per pack).
+
+**Program layout** (`compile::ProgramLayout`, shared by vertex and fragment):
+
+| Part | Rule |
+|---|---|
+| `uniforms` | One `std140` block at group 0, binding 0. Used legacy built-ins first (`gl_ModelViewMatrix`, `gl_ProjectionMatrix`(+`Inverse`), `gl_ModelViewProjectionMatrix`, `gl_NormalMatrix` (mat3), `gl_TextureMatrix` (mat4[8]), `gl_Fog.*`), then the pack's loose uniforms in declaration order. `name` is what the engine fills (`viewWidth`, `gl_Fog.color`), `offset` / `size` come from naga; `bool` → `int` member (`is_bool`); initialisers kept in `default` |
+| `textures` | In declaration order from binding 1: a sampler takes two bindings (`texture_binding`, `sampler_binding`), an image one. `ty` is the declared type (`sampler2DShadow`, `usampler3D`, `image2D`). After compiling, textures no stage reaches are dropped (names in `unused_textures`) and a texture only read with `texelFetch`/`textureSize` has no sampler; `share_samplers` then points textures of one kind at one sampler binding |
+| `vertex_inputs` | Fixed locations by meaning: 0 `gl_Vertex`/`vaPosition`, 1 `gl_Color`/`vaColor`, 2 `gl_MultiTexCoord0`/`vaUV0`, 3 `gl_MultiTexCoord1`/`gl_MultiTexCoord2`/`vaUV2` (lightmap), 4 `gl_Normal`/`vaNormal`, 5 `vaUV1`, 6 `mc_Entity`, 7 `mc_midTexCoord`, 8 `at_tangent`, 9 `at_midBlock`, 10 `at_velocity`, other attributes from 11 (all < 16). Two names for one slot is an error |
+| `varyings` | Location by name: vertex outputs in declaration order, then built-in varyings (`gl_FrontColor`/`gl_Color`, `gl_TexCoord[k]`, `gl_FogFragCoord`), then fragment-only inputs; matrices and arrays take several |
+| `fragment_outputs` | `gl_FragData[k]` / `gl_FragColor` → location k; declared `out`s keep their `layout(location)` (one without is location 0) |
+| `draw_buffers` | Last active `DRAWBUFFERS:<digits>` or `RENDERTARGETS: a,b` of the fragment stage: output location i → colour buffer `draw_buffers[i]` |
+| `consts` | `const` declarations in active code and in directive comments (`colortex0Format`, `shadowMapResolution`, …), last one wins in `const_value` |
+
+**Patcher rules** (`compile/patch.rs`; each has a test in `tests/compile_rules.rs` or the
+unit tests):
+
+| # | Rule | Why |
+|---|---|---|
+| 1 | Directive comments → `#pragma aktis_directive x_<hex>` before preprocessing; in place when the comment has its lines to itself, else after the line plus `#line` | The preprocessor drops comments; in-place keeps line numbers exact even in inactive branches |
+| 2 | `#version` → `450 core` before preprocessing; `#version`/`#extension` dropped after it (lines kept); `#line` kept with `GL_GOOGLE_cpp_style_line_directive` | glslang has no legacy path to SPIR-V; errors name pack files |
+| 3 | `varying` → `out`/`in`, `attribute` → `in` | Core profile |
+| 4 | `texture2D`, `texture3D`, `textureCube`, `*Lod`, `*Grad(ARB/EXT)`, `texture2DProj(Lod)`, `texelFetch2D/3D`, `textureSize2D` → core names; a sampler called `texture` → `gtexture` | Core profile (Iris uses the same name) |
+| 5 | Legacy inputs, matrices, `gl_Fog.*`, `ftransform()`, `gl_FrontColor`/`gl_Color`, `gl_TexCoord[k]`, `gl_FogFragCoord`, `gl_FragData[k]`, `gl_FragColor` → declared inputs, block members, varyings and outputs | Core profile |
+| 6 | Loose uniforms → the program block; opaque ones → explicit bindings | Vulkan GLSL has no default uniform block; wgpu needs one layout per pipeline |
+| 7 | Samplers split into texture + sampler, also as function parameters (definitions and prototypes) and arguments; rebuilt only inside texture functions; names hidden by a parameter, a local `float name` or a `.name` field are left alone | naga can't load combined samplers |
+| 8 | `shadow2D(Lod)` and `texture(Lod)` on a shadow sampler → manual compare helpers, all through `aktis_shadow_cmp`: one texel, or GL's 2×2 filter when the `aktis_shadow_filter` specialization constant (id `SHADOW_FILTER_CONSTANT`, a naga override) is on (ADR 0017) | naga rejects depth compares on `texture2D` |
+| 9 | Explicit locations for every input, varying and output (no glslang auto-mapping) | Auto-mapping ignores explicit locations and differs between stages |
+| 10 | Vertex `main` → `aktis_main`, new `main` flips y and maps z to 0..w | GL conventions kept: buffers bottom-up, `gl_FragCoord` and depth as in GL (ADR 0014) |
+| 11 | `gl_Vertex` → `(aktis_Vertex + vec4(chunkOffset, 0.0))` (also inside `ftransform()`); `chunkOffset` becomes a built-in block member | Pack vertices are mesh-relative; Iris's `gl_Vertex` is camera-relative and packs use it as such (ADR 0016) |
+| 12 | Fragment `main` → `aktis_main`, new `main` calls it, then (with `ProgramOptions::alpha_test`) discards when output 0's alpha is below the reference | Iris's alpha test for cutout terrain (0.1) and `alphaTest.<program>` |
+| 13 | `modf(x, i)`, `frexp(x, e)` → helpers `aktis_modf` (`trunc`) and `aktis_frexp` (`log2`/`exp2`, normalised to 0.5 ≤ \|m\| < 1), float and vec2–4 overloads (M6 task 2) | glslang emits `ModfStruct`/`FrexpStruct`, whose result types naga's SPIR-V reader leaves unregistered ("Special type is not registered"); Complementary's cloud coordinates use `modf` |
+| 14 | Iris core uniforms (`modelViewMatrix`, `projectionMatrix`, their inverses, `normalMatrix`, `textureMatrix`, `chunkOffset`) and vertex attributes (`vaPosition`, `vaColor`, `vaUV0/1/2`, `vaNormal`) used without a global declaration get one; an attribute whose slot a legacy input already has (`vaNormal` with `gl_Normal`) becomes `#define vaNormal (aktis_Normal)` (M6 task 2) | Iris declares them for packs; Complementary's `gbuffers_line` relies on it. A local of the same name only hides the extra uniform |
+| 15 | `gl_VertexID` → `gl_VertexIndex`, `gl_InstanceID` → `gl_InstanceIndex` (M6 task 2) | Vulkan GLSL names; Aktis draws without base vertex or instance, so the values agree |
+
+Rejected with an error: sampler arrays, `bool` uniform arrays, interface blocks, uniform
+blocks, non-constant `gl_FragData`/`gl_TexCoord` indices, geometry and tessellation stages,
+a uniform or texture declared with different types in two stages, several unplaced fragment
+outputs.
+
+## Geometry (M5 task 5, working)
+
+ADR 0015. From the shared `WorldMesh` (with its quad origins), the saved light and the
+pack's `block.properties`:
+
+```text
+Atlas::from_array(mesh_assets.textures(), max_texture_dimension_2d)   2D grid of equal tiles
+pack.block_ids()                                                     block.properties → ids
+SectionBuilder::new(&grid, &atlas, &ids).section(&s, origin)         PackSection per section
+geometry::build(&world_mesh, &grid, &atlas, &ids) → PackMesh         whole world (tests)
+atlas.upload(gpu) → AtlasTextures { albedo, normal?, specular? }
+```
+
+The app never builds the whole `PackMesh`: it streams sections into the runner
+(`begin_world` → `WorldUpload::push` → `finish_world`, see "Pipeline runner"), freeing each
+section mesh as it goes (M8 task 2c).
+
+| Piece | Rule |
+|---|---|
+| Atlas | Layer l at column `l % columns`, row `l / columns`, `columns = ⌈√layers⌉`; size `columns × tile` by `rows × tile` (`atlasSize`); mip k = each layer's mip k in the same grid; `Rgba8Unorm` colour, sampled raw (gamma-encoded, like the game's GL textures; packs linearize themselves), `Rgba8Unorm` normal/specular (only with LabPBR maps); `AtlasError::TooLarge` past the device limit |
+| `PackVertex` (44 B) | Location 0 position (mesh-relative `Float32x3`), 1 colour (tint, alpha = AO = 1), 2 atlas UV (`Unorm16x2`), 3 lightmap (block × 16, sky × 16 as `Float16x2`), 4 normal (`Snorm8x4`), 6 `mc_Entity` (id, render type −1 block / 1 fluid, stored + 1 as `Unorm16x2`, so −1..65534), 7 `mc_midTexCoord` (average of the quad's atlas UVs), 8 `at_tangent` (+u in the face plane, w handedness), 9 `at_midBlock` ((block centre − vertex) × 64 truncated and clamped to ±127, w −1, `Snorm8x4`). Nothing at 5 (`vaUV1`) or 10 (`at_velocity`). `PackVertex::attribute(location)` gives the wgpu attribute |
+| Packed inputs | `mc_Entity` and `at_midBlock` are whole numbers stored as normalised integers (M8 task 2c; 52 → 44 B). The patcher declares a pack's input as `aktis_raw_<name>` and defines the name as its decode (`compile::packed_input`): `round(raw × 65535) − 1` for `mc_Entity`'s first two components (z, w stay 0, 1), `round(raw × 127)` for `at_midBlock`. Packs see the same exact values as with float attributes, in legacy and core declarations of any float type. Iris passes both as integers too (shorts and bytes), so the ranges match |
+| Block ids | `block.<id>=entry…` after preprocessing; entry `name` / `ns:name` / `…:key=value[:…]` (values may list alternatives with commas); first matching entry wins; unlisted −1; tags (`%…`) skipped. Fluid faces use the `water`/`lava` id; entities −1 |
+| Lightmap | Flat: a face on its block's boundary takes the light of the block it faces, everything else its own block's (`BlockGrid::light`). No smooth lighting, no AO |
+| Passes | `solid` and `cutout` (→ `gbuffers_terrain`), `translucent` (→ `gbuffers_water`), same quad order as the mesh |
+
+Test save with BSL v10.1.8 (release, M5 Max): radius 4 → 463 k quads, 91.9 MiB of pack
+vertices in 48 ms, 98 % of quads with a block id; radius 8 → 1.38 M quads, 274 MiB in
+136 ms. Atlas: 180 tiles of 64 px (the painting textures set the tile size), 896×832,
+built in under 1 ms.
+
+## Uniforms (M5 task 6, working)
+
+ADR 0016. Per frame:
+
+```text
+frame(&FrameInputs { scene, resolution, frame_counter, frame_time_counter, render_distance,
+                     eye_light, eye_in_water, atlas_size, shadow_distance }) → Uniforms
+CustomUniforms::parse(&pack.properties().custom_uniforms).evaluate(&mut uniforms)
+uniforms.with_draw(DrawKind::Terrain { mesh_origin } | Sky | FullScreen)
+write_block(&program.layout, &values) → BlockData { bytes, missing, mismatched }
+```
+
+| Group | Uniforms and values |
+|---|---|
+| Camera | `gbufferModelView` (rotation only, from `Camera::basis()`, so roll included) and inverse; `gbufferProjection` (GL, near 0.05, far plane 4 × `far`) and inverse; previous = the last frame's camera on consecutive animation frames, else current; `cameraPosition` (+ `Int`/`Fract`, previous), `eyeAltitude`, `relativeEyePosition` 0, `near` 0.05, `far` = render distance, `viewWidth/Height`, `aspectRatio` |
+| Sun and time | `sunAngle` from the sun's altitude and side (east = morning, west = afternoon; 0 sunrise, 0.25 noon, 0.5 sunset), `shadowAngle`, `worldTime` = 24000 × `sunAngle`, `worldDay` 0, `moonPhase` 0; `sunPosition`/`moonPosition`/`shadowLightPosition`/`upPosition` = view-space direction × 100 (Aktis's real sun) |
+| Shadow | `shadowModelView`: 100 blocks towards the light from the camera's `shadowIntervalSize` grid cell centre (see "Shadow pass"); `shadowProjection`: ortho ±`shadowDistance`, 0.05–256; inverses |
+| Frame | `frameCounter` (warm-up frames); `frameTime` and `frameTimeSmooth` = `FrameClock::delta` (1/60 for a still); `frameTimeCounter` = `FrameClock::time`, wrapped at 3600 s as in the game (0 for a still) ([animation.md](animation.md#engines)) |
+| World and player | `eyeBrightness(Smooth)` = saved light at the camera × 16, `isEyeInWater`; weather, night vision, blindness, darkness, player flags 0; held items −1; `screenBrightness` 0.5; `bedrockLevel` −64, `heightLimit` 384, `cloudHeight` 192; `atlasSize`; `biome` = plains, `temperature` 0.8, `rainfall` 0.4; `skyColor` (plains day sky × daylight); `fogColor` and `gl_Fog.color` = the game's fog colour (`uniforms::fog_color`, M6 task 7): plains fog `#C0D8FF` at the game's day-time brightness, moved towards `skyColor` by 1 − (0.25 + 0.75 × chunks / 32)^¼ (about a quarter at 4 chunks), without the sunset tint towards the sun; `gl_Fog.*`, `fogStart/End`; `entityId`/`blockEntityId` −1, `renderStage` 0 (per draw later) |
+| Per draw | `gl_ModelViewMatrix` (terrain/sky: the view; full screen: identity), `gl_ProjectionMatrix` (full screen: ortho 0..1), `gl_ModelViewProjectionMatrix`, `gl_NormalMatrix`, inverses, `gl_TextureMatrix` (1 and 2: lightmap (v + 8) / 256), Iris core `modelViewMatrix`, `projectionMatrix`, `normalMatrix`, `chunkOffset` (terrain: mesh origin − camera) |
+
+**Custom uniforms** (`uniforms::custom`): `uniform.<type>.<name>` (sent to shaders) and
+`variable.<type>.<name>` (helpers), evaluated in file order. Numbers, `true/false`, `pi`,
+vectors with swizzles; `! - + * / % < <= > >= == != && ||`; functions `sin cos tan asin acos
+atan atan2 torad todeg min max clamp abs floor ceil round exp exp2 log log2 sqrt pow frac
+signum fmod if between equals in smooth random vec2 vec3 vec4`; names from earlier entries,
+the built-ins and `BIOME_*` (vanilla biomes in alphabetical order; unknown ones −1).
+`smooth` returns its target, `random()` 0.5. Entries that fail evaluate to 0 and are
+reported.
+
+**Block writing** (`uniforms::write_block`): by the name in `ProgramLayout`, at naga's
+offsets; float/int/bool convert both ways; `mat3` columns padded to 16 bytes; `mat4[n]`;
+unset members stay 0 and are listed in `missing`, wrong shapes in `mismatched`.
+
+BSL v10.1.8 and Complementary r5.10: every uniform of every enabled overworld program gets a
+value (`pack_census.rs` → `uniforms_cover_the_pack`); BSL's 27 custom entries evaluate
+without errors (`timeAngle` at noon = 0.25 by hand and in the test).
+
+## Pipeline runner (M5 task 7, working)
+
+`runner::ShaderPackRenderer` (Iris as the behavioural reference, no code copied):
+
+```text
+new(gpu, &pack)                 compile the overworld programs, build their wgpu pipelines (once)
+upload_world(gpu, &pack_mesh, &atlas)        or, streamed (the app):
+  begin_world(gpu, origin) → WorldUpload; push(gpu, &section)…; finish_world(gpu, upload, &atlas)
+render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's colours
+```
+
+**Frame:**
+0. Shadow pass, when the pack has shadow programs (see "Shadow pass").
+1. Clear every buffer that clears (both sides) and the depth buffer (1).
+2. `prepare*`.
+3. Sky: `gbuffers_skybasic` (disc, then stars), `gbuffers_skytextured` (sun, then moon); no
+   depth writes (see "Sky").
+4. `gbuffers_terrain_solid` (→ `gbuffers_terrain`…), then `gbuffers_terrain_cutout` with the
+   alpha test.
+5. Copy depth → `depthtex0`, `depthtex1`.
+6. `deferred*`.
+7. `gbuffers_water`, blended.
+8. Copy depth → `depthtex0`, `depthtex2`.
+9. `composite*`.
+10. `final` → bottom-up final texture → flipped into the output (no final pass: colortex0
+   is flipped).
+11. Buffers flipped an odd number of times that don't clear copy alt → main, so history
+    buffers (TAA) read their latest content next frame.
+
+| Piece | Rule |
+|---|---|
+| Colour buffers | colortex0–15 (legacy names `gcolor gdepth gnormal composite gaux1–4`); only those a program samples or writes (plus colortex0) are created, at the image size, each with a main and an alt texture |
+| Formats | `const int colortexNFormat` / `<legacy>Format` from any program: RGBA/RGBA8/RGB8 → `Rgba8Unorm`, RG8, R8, RGBA16F/RGB16F → `Rgba16Float`, RG16F, R16F, RGBA32F/RGB32F, RG32F, R32F, RGB10_A2 → `Rgb10a2Unorm`; RGBA16 → `Rgba16Unorm` with `TEXTURE_FORMAT_16BIT_NORM` else `Rgba16Float`; R11F_G11F_B10F → `Rg11b10Ufloat` with `RG11B10UFLOAT_RENDERABLE` else `Rgba16Float`; snorm → 16-bit float; unknown → RGBA8. 32-bit float buffers are sampled unfiltered without `FLOAT32_FILTERABLE`. Default RGBA8; colortex1 RGBA32F if a program declares `gdepth` |
+| Clears | `colortexNClear` (default true) and `colortexNClearColor`; defaults: colortex0 = `fogColor` (alpha 1), colortex1 = white, others transparent black |
+| Ping-pong | A full-screen pass reads each buffer's current side and writes the other; the buffers it wrote flip. gbuffers programs write the current side; when one samples a buffer it writes it gets the other side (wgpu forbids sampling an attachment). gbuffers programs see colortex0–3 as black (as in Iris) |
+| Depth | One `Depth32Float` buffer; `depthtex0/1/2` are `R32Float` copies made at the points above (`shaders/depth_copy.wgsl`) |
+| Pipelines | Explicit bind-group layout per program (uniforms at 0, each used texture, then one sampler per kind (below); filterability from the bound format; over the device's textures or samplers per stage the program is skipped with an error), pack vertex buffer (`PackVertex::attribute` per input; integer inputs and inputs without data are errors), colour targets per output location → draw buffer, `Cw` front faces and back-face culling for gbuffers (the patch flips y), depth `LessEqual`, no depth for full-screen passes; `final` writes the 8-bit output |
+| World upload | Vertex buffers of up to 32 MiB per pass (solid, cutout, translucent), one draw each, sharing one quad index buffer sized for the largest. `WorldUpload` copies pushed sections into one staging list per pass and creates a buffer whenever a list fills, so at most one batch per pass waits on the CPU (M8 task 2c; before, the whole `PackMesh` plus a per-pass copy of it). The world drawn so far stays until `finish_world` |
+| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off. `blend.<program>.<buffer>` (M6 task 6) overrides it for one output buffer (`colortexN` or a legacy name; `shadowcolorN` in shadow programs); unknown buffer names are logged |
+| Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
+| Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` (a custom texture) or 256² repeatable noise; custom textures (see "Custom textures") replace a sampler's source in their stage; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise); nearest + repeat (custom textures without `blur`; non-filtering). Custom textures use the kind their `.mcmeta` gives. `program_bindings()` reports textures and samplers per program |
+| Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once |
+| Not supported yet | The sunset fan, compute passes, images, raw and resource-location custom textures (logged), mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, `shadowcomp` |
+
+Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
+deferred (depth mask) → water blend → two composite flips of colortex0 → final, the image
+upright, the cutout alpha test, a history buffer accumulating over three frames. It found
+an atlas-bleeding bug: corner UVs on a tile edge sampled the neighbouring tile, so
+geometry now pulls atlas UVs 1/16 px into the tile, as the game shrinks its UVs. BSL
+v10.1.8: all 12 programs of its default pipeline build in 1.85 s, and frames run without
+wgpu validation errors (`pack_census.rs` → `runner_builds_the_pack`).
+
+## Distant Horizons (M8 task 8, working)
+
+Far terrain goes through a pack's `dh_terrain` and `dh_water` programs, as Iris feeds them
+from the Distant Horizons mod (Iris and DH as the behavioural reference, no code copied).
+Packs without them show no far terrain (the Render panel says so); the preview and the path
+tracer still do.
+
+| Piece | Rule |
+|---|---|
+| Compile | `Environment { distant_horizons: true }` while the world has far terrain: `DISTANT_HORIZONS` is defined for every program, so the packs' composites, fog, reflections and TAA take their Distant Horizons paths. The app recompiles the pack when that changes (the compiled pack is reused only with the same flag) |
+| Programs | Roles `dh_terrain` (pass 0, gbuffers rules, render stage 8) and `dh_water` (pass 2, blended like `gbuffers_water`, stage 17), from `dh_terrain` / `dh_water` (`dh_water` falls back to `dh_terrain`) |
+| `dhMaterialId` | Used undeclared (as Iris injects it): the patcher declares `aktis_DhMaterial` at location 5 (vaUV1's, which no pack vertex fills) and defines `dhMaterialId` as `int(round(aktis_DhMaterial × 65535) − 1)`. `PackVertex::dh_attribute(5)` reads the vertex's `entity` bytes, which hold the material + 1 (so `mc_Entity.x` is the material too in these programs) |
+| Materials | `geometry::dh_material`: from the block name (leaves, wood, deepslate, terracotta, sand and gravel, nether blocks, grass and moss, dirt and mud, metals, stone-like blocks; snowy blocks, snow and ice: SNOW), water and waterlogged: WATER, lava: LAVA, light ≥ 8: ILLUMINATED, else UNKNOWN; the `DH_BLOCK_*` ids are the standard macros |
+| Vertices | `geometry::FarPackMesh::build(&far_mesh, &states, origin)`: the preview's far quads ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)) as pack vertices: position relative to the mesh origin (water lowered to the source height), the column colour (sRGB, alpha 190 on water), face normal and tangent, no texture coordinates, lightmap = full sky light and the block's own light. The far mesh also covers the detail area at level 0 (`FarTerrain::with_detail_area`, columns scanned from the block grid), as Distant Horizons covers the loaded chunks: packs hide the detail terrain past `far` and the far terrain within it |
+| Uniforms | `dhNearPlane` 16 (far terrain never comes nearer than the detail area, and a near plane of a chunk keeps the far depth precise), `dhFarPlane` = 1.5 × the far radius + 512 blocks, `dhRenderDistance` = the far radius in blocks, `dhProjection` (same field of view), `dhProjectionInverse`, `dhPreviousProjection`; `gl_ProjectionMatrix` in the `dh_*` draws is `dhProjection` (`DrawKind::Distant`) |
+| `far` | While far terrain is drawn: the distance from the camera to the detail area's nearest edge (at most the view distance; the projection is unchanged). Packs such as BSL hide detail terrain beyond `far` and far terrain within it, expecting the game's loaded chunks to be a circle round the player: this keeps the circle inside the detail area, so nothing is missing however far the camera is from the centre. With the camera at the centre it's the view distance as before; near an edge, detail textures show only that far round the camera |
+| Depth | `dh_terrain` and `dh_water` draw into the colour buffers with their own depth buffer (`Targets::dh`), copied to `dhDepthTex1` after `dh_terrain` and to `dhDepthTex0` after `dh_water` (`dhDepthTex` = 0); a stand-in (depth 1) without far terrain. Before `dh_water` the detail area's opaque depth is written into the far depth buffer in the far projection (`dh_depth_merge.wgsl`), so far water never covers nearer detail terrain |
+| Frame | … sky → `dh_terrain` → terrain solid and cutout → depth copies → deferred → depth merge, `dh_water` → `gbuffers_water` → … |
+| API | `ShaderPackRenderer::has_dh_programs()`, `upload_far(gpu, origin, &far_pack_mesh, far_distance)`, `clear_far()` (also by `clear_world`), `far_distance()`, `far_gpu_bytes()` |
+
+`Test`, detail 8, far 128, 1280×720 (release, M5 Max, 2026-12-01): BSL builds 19 programs and
+Complementary 18 with no problems; 164 MiB of far pack vertices (44 B × 4 per quad, the
+detail area included) uploaded in 0.5 s; frames 6.0 → 8.2 ms (BSL) and 8.7 ms
+(Complementary). Both show the far coasts, islands and sea floor out to the horizon under
+their own fog and water; in the app BSL with far radius 128 peaked at 2.3 GB (estimate
+2.6 GB).
+
+## Complementary bring-up (M6 task 7, working)
+
+Complementary Reimagined r5.10 at its defaults, on Test and Test2 with the overview camera
+at day (sun 200°/55°), sunset (west, 10°) and night, and a ground camera by day, sunset and
+night plus a beach view. All of these are checked by eye:
+
+- terrain, trees, beach, snow and water;
+- shadows from the shadow pass, light shafts at sunset;
+- its blocky clouds (custom texture, task 6) and stars at night.
+
+No validation errors. The census builds every program of its pipeline (18 draws).
+Only `dh_terrain`/`dh_water` (Distant Horizons; they build since M8 task 8 when far terrain
+is drawn) and the disabled `shadowcomp` fail.
+
+One fix was needed: `fogColor`. The first render showed a white haze in the shape of the
+island and trees over the sea. Renders at radius 2, 4 and 8 showed it was the edge of the
+loaded area, and Complementary's border fog fades terrain there towards its `GetSky`
+horizon colour. The sky below the horizon is colortex0's clear, which is `fogColor`. That
+matches the game: the sky disc ends about 2° below the horizon, and the dark lower plane
+only draws when the camera is below sea level. Aktis gave `fogColor` the deep sky blue, so
+the faded terrain stood out. With the game's fog colour (`uniforms::fog_color`) the edge
+blends in by day. A pale pink edge stays at sunset (the game's sunset tint towards the sun
+isn't modelled), and a faint one at night (Complementary's night horizon is brighter than
+the game's night fog).
+
+BSL builds its horizon from `fogColor` too, so its horizon is now paler. That is the game's
+value, and BSL's images change accordingly.
+
+## Custom textures (M6 task 6, working)
+
+`runner::custom`, with Iris as the behavioural reference (re-implemented). Lines in
+`shaders.properties`:
+
+| Line | Applies to |
+|---|---|
+| `texture.gbuffers.<name>` | Gbuffers programs, the sky programs and the shadow programs (as Iris) |
+| `texture.prepare.<name>`, `texture.deferred.<name>` | Those passes |
+| `texture.composite.<name>` | Composite passes and `final` (as Iris) |
+| `texture.begin/setup/shadowcomp.<name>` | Ignored (Aktis doesn't run those passes; logged) |
+| `customTexture.<name>` | Every program, as a new sampler name |
+| `texture.noise` | `noisetex` in every program |
+
+How a line is matched and loaded:
+
+- **Matching:** a buffer name matches by buffer, so `gaux4` also replaces `colortex7`.
+  Other names match exactly. The first matching line wins. A custom texture replaces the
+  sampler's usual source, including a buffer the program could otherwise read. The buffer
+  still exists, and other stages still read and write it.
+- **Files:** the value is a path below `shaders/` (a leading `/` is allowed). The PNG is
+  decoded to RGBA8 with one mip level.
+- **Sampling:** the PNG's `<file>.mcmeta` sets `texture.blur` (linear) and `texture.clamp`
+  (clamp to edge). Without them it is nearest and repeating, as Iris.
+- **Unsupported:** raw textures (`path TEXTURE_3D RGB8 …`) and resource locations
+  (`minecraft:textures/…`) are logged and skipped, and so are missing or undecodable files.
+  The engine's built-in noise is used when `texture.noise` doesn't load.
+
+Tests:
+
+- Unit tests: parsing (stages, the dropped forms), matching (stage, buffer aliases,
+  `final` in composite, shadow in gbuffers) and `.mcmeta` → sampler.
+- `runner_gpu.rs` handmade pack: a checker PNG replaces `colortex3` in `final` and wins
+  over what `deferred` wrote there. `customTexture.lutTex` samples it too, nearest and
+  repeating at coordinates past 1. A 2-texel ramp with blur and clamp is linear between its
+  texel centres and clamped outside. `blend.composite=ZERO ONE …` keeps `colortex6`, while
+  `blend.composite.colortex7=off` lets `colortex7` take the written value.
+
+Real packs:
+
+- Complementary: `texture.deferred.colortex3` and `texture.gbuffers.gaux4` load its cloud
+  shape map, so its blocky clouds render in the sky. Its per-buffer blends
+  (`gbuffers_water.colortex4/8`, `gbuffers_textured.colortex4`) are honoured.
+- BSL: `texture.composite.colortex7` now loads `tex/dirt.png`. Its image is byte-identical
+  at defaults, because the lens dirt that reads it is off.
+
+## Shadow pass (M6 tasks 3–4, working)
+
+Iris as the behavioural reference, re-implemented. When the pack has a `shadow` program (or
+`shadow_solid` / `shadow_cutout` / `shadow_water`), the frame starts with:
+
+1. Clear the shadow depth (1) and every shadowcolor that clears.
+2. Solid terrain with `shadow_solid`, cutout terrain with `shadow_cutout` (alpha test 0.1
+   unless `alphaTest.<program>`), both falling back to `shadow`.
+3. Copy depth → `shadowtex1` (no translucents).
+4. Translucent terrain with `shadow_water` (→ `shadow`), blended like `gbuffers_water`
+   unless `blend.<program>`.
+5. Copy depth → `shadowtex0` (everything).
+
+| Piece | Rule |
+|---|---|
+| Settings (`runner::shadow::ShadowSettings`) | `const` declarations in any compiled program (last wins), else the option's default, else Iris's: `shadowMapResolution` 1024 (square, clamped to the device), `shadowDistance` 160, `shadowIntervalSize` 2 |
+| Matrices | `shadowModelView`: looks along the light (the sun, the moon at night) from 100 blocks towards it; its centre is the middle of the `shadowIntervalSize` grid cell holding the camera (`uniforms::shadow_centre`), so texels stay put while the camera moves within a cell. `shadowProjection`: ortho ±`shadowDistance`, 0.05–256. Positions are camera-relative, as for terrain; `DrawKind::Shadow` gives `gl_ModelViewMatrix` = `shadowModelView`, `gl_ProjectionMatrix` = `shadowProjection`, `chunkOffset` as for terrain. `sunPathRotation` is ignored: the light is Aktis's sun (M6 decision) |
+| Targets (`ShadowTargets`) | Made once per pack at the shadow resolution: one `Depth32Float` buffer, `shadowtex0/1` as `R32Float` copies, `shadowcolor0–7` (only those a shadow program writes or another program samples) |
+| shadowcolor | Shadow programs write `gl_FragData[i]` / `DRAWBUFFERS` / `RENDERTARGETS` index i → shadowcolor i. `shadowcolorNFormat` (legacy `shadowcolor` = 0; pack format names as for colour buffers, default RGBA8), `shadowcolorNClear` (default true), `shadowcolorNClearColor` (default white). No ping-pong |
+| Drawing | Every pass of the loaded selection, entities included (they are part of the terrain mesh), both sides of every face (no culling, as the game draws shadows), depth `LessEqual` |
+| Shadow programs' samplers | Atlas, normal/specular atlases, lightmap, noise as in the gbuffers; colour and depth buffers are black; `shadowtex`/`shadowcolor` are the stand-ins (the map is being drawn) |
+| Sampling (M6 task 4, ADR 0017) | Compares (`shadow2D`, `texture` on a `sampler2DShadow`) go through the patcher's manual compare. They use GL's 2×2 linear filter when `ShadowSettings::compare_filter` is on, which needs `shadowHardwareFiltering` (or `shadowHardwareFiltering0`) on and `shadowtex0Nearest` / `shadowtexNearest` / `shadow0MinMagNearest` off. One texel otherwise. The runner sets the filter constant on each pipeline stage that compares. One setting for both maps: a different one for `shadowtex1` is logged. Plain reads of `shadowtex0/1` are nearest (`R32Float`; `FLOAT32_FILTERABLE` isn't requested). `shadowcolorN` is linear when its format is filterable, nearest with `shadowcolorNNearest` (`shadowColorNNearest`, `shadowColorNMinMagNearest`) |
+| Not honoured yet | `shadowEntities` / `shadowBlockEntities` / `shadowPlayer` (both target packs set entities off; Aktis's few entities still cast shadows), `shadowTerrain` / `shadowTranslucent`, `shadow.culling` and `shadowDistanceRenderMul` (nothing is culled), `shadowcomp`, shadow mipmaps (`shadowtexNMipmap`, `shadowcolorNMipmap`; the level of `shadow2DLod` is ignored), per-map compare filtering |
+
+Checked with a handmade pack (`tests/shadow_gpu.rs`, 320×240): a stone floor and floating
+stone, water and glass blocks under a 60° sun; the pack's terrain program reads
+`shadowtex0`, `shadowtex1` and `shadowcolor0` at each pixel's shadow position. The open
+floor is lit in both maps; under the stone block (where the light through its centre meets
+the floor) it is shadowed in both, with the stone's colour in `shadowcolor0`; under the
+water only `shadowtex0` shadows it and `shadowcolor0` holds the water blended over the floor
+(once or twice: both faces are drawn); under the glass the cutout alpha test leaves holes.
+A second test renders the same scene with `shadow2D` on a `sampler2DShadow`. Without
+`shadowHardwareFiltering`, every terrain pixel is 0 or 1 and the stone shadow's edge is one
+step. With it, the open floor stays 1 and the shadow's middle 0, but edges are soft: across
+the edge, values climb through steps on both sides of 0.5 (0 → 52 → 197 → 255). Unit tests
+cover:
+
+- the settings (consts, option defaults, defaults, clamping, the filter and nearest flags);
+- shadowcolor names and sampler sources;
+- the snapped centre and the shadow draw matrices.
+
+A rule test checks that compares carry the filter constant and still translate to MSL and
+HLSL with it off and on.
+
+BSL v10.1.8 and Complementary r5.10 on the Test save (radius 4, 1280×720, M5 Max): both
+draw shadows from trees and blocks with no validation errors; BSL 19 programs, 4.4 ms per
+frame (3.6 without), pack build 0.46 s; Complementary 18 programs, 4.9 ms per frame. With the compare filter (task 4) both packs filter their
+compares. BSL: 4.1–4.5 ms per frame, a few hundred pixels change, all at shadow edges.
+Complementary: 5.1 ms per frame. Neither has a validation error.
+
+BSL bring-up (M6 task 5) needed no code changes. Saves Test and Test2, the overview camera
+and a ground camera, with the sun at noon, at sunset (west, 3–20°) and at night (the moon),
+all checked by eye:
+
+- Trees, leaves, sand and snow steps cast shadows that point away from the light.
+- Shadows get longer as the sun gets lower. Below about 10° the forest west of Test's beach
+  shades almost all of the sand, and only gaps between the trees let light through.
+- At night the moon casts the same shadows.
+- No acne, stripes or light leaks, and no validation errors or unset uniforms.
+- A dark square next to a plank wall turned out to be the wall's own shadow: by day, with
+  the sun where the moon was, it is the same.
+
+Shadow pass cost: BSL with and without its `shadow` program (a scratch copy with the files
+removed). 128 frames, noon, radius 4:
+
+| Save | With shadows | Without | Shadow pass |
+|---|---|---|---|
+| Test | 3.0 ms | 2.0 ms | ≈ 0.9 ms |
+| Test2 | 2.7 ms | 1.9 ms | ≈ 0.7 ms |
+
+The map is 2048². These numbers are lower than the 16-frame ones above, which include
+warm-up.
+
+## Sky (M5 task 8, working)
+
+`sky::sky_mesh` builds the sky each frame (camera-relative triangles, `DrawKind::Sky`), and
+the runner draws it after `prepare` and before terrain, as the game does:
+
+| Draw | Program (`renderStage`) | Geometry | Colour, texture | Blend |
+|---|---|---|---|---|
+| Disc | `gbuffers_skybasic` (1 SKY) | Fan 16 above the camera, radius 512, 8 segments | `skyColor`, white | off |
+| Stars | `gbuffers_skybasic` (6 STARS) | 1500 quads (half-size 0.15–0.25) 100 away, Aktis's own repeatable field; only when the star brightness > 0 | (b, b, b, b), the game's curve: 0 by day, 0.28 at sunrise and sunset, 0.5 at night | additive |
+| Sun | `gbuffers_skytextured` (4 SUN) | Quad, half-size 30, 100 towards the scene's sun | white, the sun texture | additive |
+| Moon | `gbuffers_skytextured` (5 MOON) | Quad, half-size 20, opposite the sun | white, the full moon | additive |
+
+- Sky programs follow the gbuffers rules (write the buffer side being read; colortex0–3
+  unreadable) except that `gtexture` is the sun or moon texture. They test no depth and
+  write none, so depth stays 1 where only sky is seen (packs' sky test). No back-face
+  culling. `blend.<program>` overrides the blend.
+- Everything is scaled down together if the far plane (4 × `far`) is closer than the
+  disc's rim; packs only use directions.
+- Textures: `sky::CelestialTextures::load(&stack)` reads 26.x
+  `textures/environment/celestial/sun.png` and `celestial/moon/full_moon.png`, else the older
+  `environment/sun.png` and `moon_phases.png` (full moon = the top-left cell of the 4 × 2
+  grid), from the client jar and resource packs. `ShaderPackRenderer::set_celestial` takes
+  them; a missing texture means that body isn't drawn.
+- Checked with a handmade pack (`tests/sky_gpu.rs`): disc pixels carry half the sky colour
+  only under `renderStage` SKY, below the horizon the fog-coloured clear shows, the sun and
+  the full moon add their raw texture colour where their direction projects, no depth is
+  written; stars appear with renderStage STARS. BSL v10.1.8 draws its sky gradient, clouds
+  and sun (`runner_builds_the_pack` with `AKTIS_TEST_CLIENT_JAR`).
+- While building this, the atlas turned out to be uploaded as `Rgba8UnormSrgb` (shaders got
+  linear values, so packs that linearize, as BSL does, would have darkened textures twice).
+  The atlas and the sky textures are now sampled raw (`Rgba8Unorm`), like the game's.
+
+## BSL bring-up (M5 task 9, working)
+
+`tests/pack_real.rs` renders a real world with a real pack (gated, see
+`docs/dev/testing.md`): the world around spawn, the vanilla mesh and entities, the atlas,
+the pack's block ids, the sun and moon from the jar, then warm-up frames (default 16) at
+1280×720 under a validation error scope.
+
+| View | Result (BSL v10.1.8, Test save, radius 4) |
+|---|---|
+| Day overview | Trees, grass, beach, ocean with sky reflections, ruined portal, clouds, sky gradient |
+| Close-up (oak log) | Textures correct, no atlas bleeding |
+| Night | Stars, dark sky, lava and magma glowing, torch light on sand |
+
+3.9 ms per frame on an M5 Max; 16 programs (sky included), no errors.
+
+Fix found on the way: buffer formats without alpha (`RGB8`, `RGB16F`, `R11F_G11F_B10F`, …)
+map to RGBA wgpu formats, so passes stored and read back an alpha GL doesn't have. Colour
+targets of those formats now write RGB only (`write_mask`) and clear alpha to 1, so they
+read alpha 1 as in GL (`runner::has_alpha`).
+
+Gaps left at the end of M5 (see "Open questions"): no shadows (added in M6, "Shadow pass"), flat terrain light
+(no smooth lighting or AO), the water surface's light is its own block's (the game takes
+the brighter of it and the block above, so the surface is slightly darker here).
+
+## Performance (M5 task 11)
+
+BSL v10.1.8, 1280×720, Apple M5 Max (Metal), release build, `tests/pack_real.rs` (64
+frames, overview camera, noon). Frame times include the final readback.
+
+| Save | Radius | World load + mesh | Pack build (warm / cold shader cache) | ms per frame |
+|---|---|---|---|---|
+| Test | 4 | 0.06 s | 0.19 s / 1.7–1.85 s | 2.4 |
+| Test | 8 | 0.12 s | 0.31 s | 3.3 |
+| Test2 | 4 | 0.05 s | 0.18 s | 2.3 |
+| Test2 | 8 | 0.13 s | 0.31 s | 3.4 |
+
+"Pack build" = reading the pack, compiling all programs, building the atlas and pack
+geometry and uploading them. The first build after a change compiles every Metal pipeline
+(1.7–1.85 s for BSL, measured in tasks 7 and 10); macOS caches them, so later builds of the
+same pack take a fifth of a second. In the app the warm-up (16 frames) takes about 50 ms.
+Pack vertices were 52 bytes at the time (`geometry.rs`), about 4× the preview's; 44 bytes
+since M8 task 2c.
+
+**M6 (2026-11-30), with shadows.** Same machine and test, 128 frames, overview camera,
+sun 200°/55°, two runs each; frame times agree within 0.1 ms. Pack build is warm: the first
+build after a change takes 1.7–1.85 s for BSL (M5) and about 1.8 s for Complementary (M6 task 4) while Metal compiles
+the pipelines.
+
+| Pack | Save | Radius | World load + mesh | Pack build | ms per frame |
+|---|---|---|---|---|---|
+| BSL v10.1.8 | Test | 4 | 0.05 s | 0.20 s | 2.9 |
+| BSL v10.1.8 | Test | 8 | 0.13 s | 0.32 s | 4.6–4.7 |
+| BSL v10.1.8 | Test2 | 4 | 0.04 s | 0.19 s | 2.6 |
+| BSL v10.1.8 | Test2 | 8 | 0.13 s | 0.32 s | 4.7 |
+| Complementary r5.10 | Test | 4 | 0.05 s | 0.37 s | 3.6 |
+| Complementary r5.10 | Test | 8 | 0.13 s | 0.49 s | 5.7 |
+| Complementary r5.10 | Test2 | 4 | 0.04 s | 0.36 s | 3.1–3.2 |
+| Complementary r5.10 | Test2 | 8 | 0.13 s | 0.48 s | 5.3–5.4 |
+
+BSL's shadow pass (2048² map) costs about 0.7–0.9 ms of that at radius 4 (task 5). The
+shadow pass draws the whole selection with no culling, which shows at radius 8 (M5 without
+shadows: 3.3–3.4 ms).
+
+## Engine (M5 task 10, working)
+
+`ShaderPackEngine` (`engine.rs`) is the `RenderEngine` the app uses. It holds a built
+`ShaderPackRenderer` (`set_renderer`, `take_renderer`) and the world's block grid and view
+distance (`set_world`), and fills the per-frame inputs a pack needs beyond the scene:
+
+| Input | Value |
+|---|---|
+| `frameCounter` | Every frame this renderer drew; keeps counting across view changes |
+| `frameTimeCounter`, `frameTime` | From `FrameInput::clock`: time (wrapped at 3600 s) and seconds per frame; 0 and 1/60 for a still |
+| Previous frame | When the clock's frame directly follows the last frame rendered (`FrameClock::follows`), `gbufferPrevious*` and `previousCameraPosition*` come from that frame's camera; otherwise (a still, a jump, the same frame again as in the warm-up, or a new renderer) previous = current |
+| `eyeBrightness`, `isEyeInWater` | Saved light and block at the camera's block (full sky light, dry without a world) |
+| `far` | The selection's radius + half a chunk, in blocks |
+| `shadowDistance`, `shadowIntervalSize` | The renderer's (`shadow_distance()`, `shadow_interval()`) |
+
+It is a real-time engine with a warm-up (`warm_up()`, `render-core.md`): every `render`
+draws a full frame; `reset()` (the view changed) only restarts the count of frames for this
+view, and a still view counts as finished after `WARM_UP_FRAMES` (16). History buffers
+stay, as in the game. `output()`'s generation changes with the size or the renderer.
+`find_packs(dir)` lists a `shaderpacks/` folder: `.zip` files and folders with `shaders/`
+at the top or one folder down.
+
+Building happens off the UI thread in the app (`docs/subsystems/app.md` → "Shader packs"):
+`ShaderPackRenderer`, `ShaderPack` and the engine are `Send`, and wgpu creates pipelines and
+buffers from any thread.
+
+## Design
 
 ### Pipeline to emulate
 
+Built in M5, the shadow stage in M6 (task 3); missing programs are listed under "Status".
+
 | Stage group | Programs | Notes |
 |---|---|---|
-| Shadow | `shadow` | Renders the shadow map(s) from the sun's view. |
+| Shadow | `shadow`, `shadow_solid`, `shadow_cutout`, `shadow_water` | Renders the shadow map from the light's view (M6, "Shadow pass"). |
 | Geometry | `gbuffers_terrain`, `gbuffers_water`, `gbuffers_entities`, `gbuffers_skybasic`, … | Fill `colortex*` + depth. Fallback chain when a program is missing (e.g. `gbuffers_water` → `gbuffers_terrain` → `gbuffers_textured`). |
 | Deferred | `deferred`, `deferred1…` | Full-screen passes after opaque geometry. |
 | Composite | `composite`, `composite1…` | Full-screen post passes. |
@@ -26,14 +576,9 @@ pack option menus (`#define` toggles), `colortex0–15`, `depthtex0–2`, `shado
 `shadowcolor0/1`, and dozens of built-in inputs (`gbufferModelView`, `sunPosition`,
 `cameraPosition`, `frameTimeCounter`, `worldTime`, …).
 
-### Shader translation (ADR 0004)
+### Shader translation
 
-1. **Preprocess:** resolve `#include`, apply pack options as `#define`s, inject Aktis
-   declarations.
-2. **Patch:** rewrite legacy GLSL (`gl_FragData`, `texture2D`, `gl_ModelViewMatrix`,
-   `attribute`/`varying`, built-in inputs) into core-profile GLSL with explicit bindings.
-3. **Compile:** glslang (via `shaderc`) → SPIR-V.
-4. **Translate:** naga SPIR-V → the backend (MSL on Metal, HLSL/DXIL or SPIR-V on Windows).
+See "Compiling" below (ADR 0004, ADR 0014).
 
 ### Compatibility strategy
 
@@ -45,9 +590,113 @@ pack option menus (`#define` toggles), `colortex0–15`, `depthtex0–2`, `shado
 
 | Pack | Version | Status | Notes |
 |---|---|---|---|
-| — | — | — | Nothing tested yet |
+| BSL | v10.1.8 | **Renders, with shadows** (M5 and M6 targets met) | Test and Test2 by day, sunset and night: trees, beach, snow, water with sky reflections, clouds, stars, block light. Shadows from trees, leaves and terrain, by the moon at night, no acne; 2048² shadow map, `shadowHardwareFiltering` (2×2 filter under BSL's own 9 samples). No validation errors, no unset uniforms. 19 draws (16 default-pipeline programs, `shadow` for solid, cutout and translucent terrain), at most 8 textures and 4 samplers in one program. Census: 29 of 32 programs to MSL and HLSL; the others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. Custom texture `texture.composite.colortex7` (lens dirt, off at defaults). Horizon from the game's `fogColor` (paler since M6 task 7). 2.6–2.9 ms per frame at radius 4 (see "Performance"). Loader: 32 programs in `world0`, 385 options, 17 custom uniforms. Missing: clouds drawn as geometry, entities beyond paintings, frames and displays |
+| Complementary Reimagined | r5.10 | **Renders** (M6 target met) | Test and Test2 by day, sunset and night: terrain, trees, beach, snow, water, shadows (2×2 filtered), light shafts, its blocky clouds (custom textures `texture.deferred.colortex3` and `texture.gbuffers.gaux4` = `cloud-water.png`, linear and repeating), stars. Per-buffer blends (`blend.gbuffers_water.colortex4/8`, `blend.gbuffers_textured.colortex4`) honoured. No validation errors. 18 draws (all 15 programs of its pipeline, `shadow` three times), at most 14 textures and 4 samplers in one program, though every program declares the same 24 (unused ones dropped, M6 task 1). Census: 30 of 33 programs (`modf`/`frexp` helpers, Iris core names, `gl_VertexIndex` from M6 task 2); the others are `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`) and the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Its border fog fades the edge of the loaded area into the sky by day (M6 task 7, `fogColor`); a faint edge stays at sunset and night. 3.1–3.6 ms per frame at radius 4. Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; `gbuffers_terrain` 89 uniforms (1824-byte block). Missing: as BSL, plus its options that need images or compute (off at defaults) |
+
+## Spike results (M5 task 1, 2026-11-28)
+
+`tests/pack_census.rs` (gated by `AKTIS_TEST_SHADERPACK`, see `dev/testing.md`) runs every
+`world0` stage of a pack through four modes and prints how far each gets: glslang → naga
+SPIR-V parse → naga validation (default capabilities) → MSL → HLSL. A second test builds
+`gbuffers_terrain` into a wgpu render pipeline on the real GPU under wgpu's **default**
+limits (auto layout, `ShaderSource::Naga`). Results for BSL v10.1.8 on macOS (Metal):
+
+| Mode | Source | glslang target | Result (63 stages) |
+|---|---|---|---|
+| `raw-vk` | As shipped (`#version 120`) | Vulkan 1.1 | 0: "Desktop shaders for Vulkan SPIR-V require version 140 or higher" |
+| `raw-glc` | As shipped | OpenGL 4.5 compatibility | 0: "OpenGL compatibility profile is not supported" (SPIR-V) |
+| `v450` | Only `#version 450 core` | Vulkan 1.1 | 0: `varying` no longer supported; loose uniforms not allowed |
+| `patched` | `v450` → glslang preprocess → spike patch | Vulkan 1.1 | **59** reach MSL and HLSL |
+
+The whole pack takes ~150 ms through the patched mode (all stages, preprocess to HLSL).
+Creating the `gbuffers_terrain` pipeline on Metal (where the MSL is compiled) took 287 ms.
+
+**The spike patch** (crude identifier rewriting on preprocessed text; replaced by the real
+patcher in task 3, see "Compiling").
+Each rule was needed, in this order of discovery:
+
+| # | Rule | Why |
+|---|---|---|
+| 1 | `#version` → `450 core`; drop leftover directives | glslang has no legacy or compatibility path to SPIR-V |
+| 2 | Preprocess first (glslang, includes via callback, `MC_*` macros) | Patching sees only live code; no `#ifdef` bookkeeping |
+| 3 | `varying` → `in`/`out`, `attribute` → `in` | Core profile |
+| 4 | `texture2D`, `texture2DLod`, `texture2DGradARB`, `texture3D`… → `texture`/`textureLod`/`textureGrad`; sampler `texture` → `gtexture` | `texture` is a function in core GLSL (Iris uses the same name) |
+| 5 | `gl_FragData[k]`, `gl_FragColor` → `layout(location = k) out` | Core profile |
+| 6 | `gl_Vertex`, `gl_Color`, `gl_MultiTexCoord0–2`, `gl_Normal` → vertex inputs; `gl_ModelViewMatrix`, `gl_ProjectionMatrix`, `gl_NormalMatrix`, `gl_TextureMatrix`, `ftransform()`… → block members | Core profile |
+| 7 | Loose uniforms → one `std140` block (binding 0); dropped initialisers | Vulkan GLSL has no default uniform block |
+| 8 | Combined samplers → `textureNx` + `sampler` pairs, also as **function parameters** and arguments; rebuilt as `sampler2D(t, s)` only inside texture functions | naga's SPIR-V reader can't load `OpTypeSampledImage` variables (`InvalidId`); glslang only allows the rebuilt pair at the point of use |
+| 9 | No `auto_combined_image_sampler` | It silently joins the pairs again |
+| 10 | Vertex inputs at fixed locations away from auto-mapped ones (10–15) | `auto_map_locations` doesn't avoid explicit locations (naga: "multiple bindings at location 0") |
+| 11 | `shadow2D` → manual compare (since M6: `texelFetch`, with GL's 2×2 filter emulated, ADR 0017) | naga rejects a depth comparison on an image declared as `texture2D` (GLSL can't declare a depth texture type; "Invalid scalar") |
+| 12 | One layout per program: both stages share the block members and the binding of each texture | wgpu's auto layout failed: "derived bind group layout type is not consistent between stages" |
+
+**What still breaks (4 BSL stages):** `dh_terrain.vsh`, `dh_water.vsh` (`dhMaterialId`, a
+Distant Horizons input), `shadowcomp.csh` (`lightColorsRGB`, only declared with the
+off-by-default `MULTICOLORED_BLOCKLIGHT`), `gbuffers_skybasic.vsh` (`MC_RENDER_STAGE_STARS`,
+a macro Iris defines). Complementary adds `gl_Fog`, `gl_VertexID`, `renderStage`, DH
+uniforms and Colorwheel (`clrwl_*`) programs.
+
+**Numbers that matter for the design:** BSL's `gbuffers_terrain` program uses 37 loose
+uniforms and 5 samplers; the most texture-heavy stage (`gbuffers_water.fsh`) binds 8
+textures and 8 samplers, within wgpu's default 16 + 16 (Metal allows only 16 samplers per
+stage, so the engine should share samplers). Varying locations matched between stages only
+because BSL declares them in the same order in both; the patcher must assign them by name.
+Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
+`gl_GlobalInvocationID` (all valid in core GLSL).
 
 ## Open questions
 
+- Far terrain casts no shadow in shader packs (`dh_shadow` isn't run), and its materials are
+  guessed from block names. (Default: add `dh_shadow` if a pack's far terrain looks flat.)
+- With far terrain, `far` shrinks to the distance to the detail area's edge; near an edge,
+  packs that hide detail terrain beyond `far` (BSL) show far columns there instead of
+  textured blocks. (Default: keep; it's what avoids holes. Re-centring, task 9, keeps the
+  camera nearer the centre.)
+- Far pack vertices are 4 × 44 B per quad (164 MiB at far radius 128), 4× the preview's.
+  (Default: accept; a smaller far vertex if the budget shrinks detail radii for it.)
+
+- Per-map shadow compare filtering (`shadowHardwareFiltering1`, `shadowtex1Nearest`):
+  one setting covers both maps because compares often reach the map through a function
+  parameter (ADR 0017). (Default: keep; pass the map's index where the call site names it
+  if a pack needs it.)
+- The shadow pass draws the whole selection, entities included, and ignores
+  `shadowEntities`, `shadow.culling` and `shadowDistanceRenderMul`. (Default: fine at small
+  radii; cull to the shadow box and split entities out when big worlds (M8) or a pack
+  needs it.)
+- `shadow_water` blends like `gbuffers_water` by default (as the game's translucent render
+  type would). (Default: keep; check against Iris if coloured shadows look off.)
+- Options defined in the program files themselves (BSL's `#define FSH`, `#define OVERWORLD`)
+  are discovered as on/off options, as Iris's line rules also do; they reach the properties
+  preprocessor as defined macros. (Default: keep, matching Iris.)
+- A boolean `#define` counts as an option if any scanned file `#ifdef`s it; Iris checks per
+  program after includes. (Default: keep the simpler rule until a pack differs.)
+- `MC_GL_VERSION` 460 makes packs pick their newest GLSL paths, some of which may use
+  features Aktis can't translate. (Default: keep 460; revisit if a pack breaks on it.)
+- wgpu's default limit of 16 inter-stage varyings: packs with more varyings fail at pipeline
+  creation. (Default: pack scalar varyings when a pack needs it.)
+- Sampler-name shadowing is tracked per function, not per block scope. (Default: keep.)
+- Smooth lighting and ambient occlusion (vertex colour alpha with `separateAo`) aren't
+  computed; terrain gets flat light and AO 1. (Default: add after BSL renders, if the
+  difference shows.)
+- Pack vertices are 44 bytes (M8 task 2c; 52 before). Positions take 12 of them: smaller
+  positions (16-bit, relative to a region) would need one draw per region with its offset.
+  (Default: keep; revisit if the shader pack's memory limits the detail radius.)
+- The sun is drawn along Aktis's sun direction, while BSL computes its own sun from
+  `sunAngle` and `sunPathRotation` (the game's arc); they disagree when Aktis's azimuth
+  isn't on that arc. (Default after task 9: keep Aktis's direction; BSL's images look
+  right with it, and the game's arc would part ways with the path tracer.)
+- Water surface light: fluid top faces use their own block's light; the game uses the
+  brighter of it and the block above. (Default: fix when it shows in a comparison.)
+- No sunset fan (`renderStage` SUNSET) and no dark disc below the horizon (the game only
+  draws it when the camera is below sea level). (Default: add if a pack needs them.)
+- `fogColor` leaves out the game's sunset tint towards the sun, so Complementary's
+  render-distance edge shows faintly at sunset. (Default: keep; add the tint if it shows in
+  a still worth rendering.)
+- Bind groups are created every frame (a few dozen); cheap so far. (Default: cache per
+  flip state if profiling shows it.)
+- A gbuffers program sampling a buffer it writes gets the other side, where Iris reads
+  the same texture (undefined in GL). (Default: keep; watch for packs that rely on it.)
+- Integer vertex input declarations (`in ivec2 mc_Entity`) can't read the float buffer.
+  (Default: error in task 7 until a pack needs them.)
 - How to expose a pack's option menu in Aktis's simple UI?
 - Fallback plan: an optional Fabric + Iris backend controlled by Aktis, if emulation stalls?

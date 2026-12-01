@@ -1,0 +1,207 @@
+//! Render jobs (M7 task 9a): what a job renders (a snapshot taken when it starts), where its
+//! frames go, and its progress. The GPU work is in [`crate::job_runner`]. Behaviour:
+//! `docs/subsystems/app.md` → "Render jobs".
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use aktis_render::FrameClock;
+use aktis_scene::Scene;
+use aktis_scene::timeline::Timeline;
+use serde::{Deserialize, Serialize};
+
+use crate::project_file::EngineChoice;
+
+/// Fewest digits in a frame number (`_0001`).
+pub const MIN_DIGITS: usize = 4;
+
+/// Animation or still.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JobKind {
+    /// Every frame from in to out, as a PNG sequence.
+    Animation,
+    /// The frame at the playhead, as one PNG.
+    Still,
+}
+
+/// Where the frames go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum JobTarget {
+    /// `<dir>/<name>_0001.png`… (animations).
+    Sequence {
+        /// The folder.
+        dir: PathBuf,
+        /// File name before the frame number.
+        name: String,
+    },
+    /// One file (stills).
+    File(PathBuf),
+}
+
+/// Path-tracer settings a job renders with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PtJobSettings {
+    /// Samples per pixel per frame.
+    pub spp: u32,
+    /// Bounces.
+    pub bounces: u32,
+    /// LabPBR maps.
+    pub pbr: bool,
+    /// Denoise each frame (builds with OIDN).
+    pub denoise: bool,
+}
+
+/// Everything a job renders, copied when it starts: later edits don't change it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobSpec {
+    /// Animation or still.
+    pub kind: JobKind,
+    /// The engine.
+    pub engine: EngineChoice,
+    /// Path-tracer settings (used with [`EngineChoice::PathTracer`]).
+    pub pt: PtJobSettings,
+    /// The base scene.
+    pub scene: Scene,
+    /// The timeline.
+    pub timeline: Timeline,
+    /// Frames to render (a still: one frame).
+    pub frames: Range<u32>,
+    /// Pixel size.
+    pub size: (u32, u32),
+    /// Where the frames go.
+    pub target: JobTarget,
+    /// Leave out frames whose file already exists (resuming); else render every frame and
+    /// replace the files.
+    pub skip_existing: bool,
+}
+
+impl JobSpec {
+    /// Number of frames.
+    pub fn frame_count(&self) -> u32 {
+        self.frames.len() as u32
+    }
+
+    /// The scene of `frame`.
+    pub fn scene_at(&self, frame: u32) -> Scene {
+        self.timeline
+            .scene_at(&self.scene, self.timeline.frame_time(frame))
+    }
+
+    /// The engines' clock for `frame`.
+    pub fn clock(&self, frame: u32) -> FrameClock {
+        FrameClock::animation(frame, self.timeline.fps)
+    }
+
+    /// The file `frame` is written to.
+    pub fn path(&self, frame: u32) -> PathBuf {
+        match &self.target {
+            JobTarget::File(path) => path.clone(),
+            JobTarget::Sequence { dir, name } => {
+                let last = self.frames.end.saturating_sub(1);
+                frame_path(dir, name, frame, last)
+            }
+        }
+    }
+
+    /// The frames this run renders: all of them, or those without a file when
+    /// [`Self::skip_existing`].
+    pub fn frames_to_render(&self) -> Vec<u32> {
+        self.frames
+            .clone()
+            .filter(|&f| !self.skip_existing || !self.path(f).is_file())
+            .collect()
+    }
+
+    /// The job's files that already exist.
+    pub fn existing_files(&self) -> Vec<PathBuf> {
+        self.frames
+            .clone()
+            .map(|f| self.path(f))
+            .filter(|p| p.is_file())
+            .collect()
+    }
+}
+
+/// `<dir>/<name>_NNNN.png` for `frame`: numbered from the frame index + 1, with
+/// [`MIN_DIGITS`] digits or as many as the last frame's number needs.
+pub fn frame_path(dir: &Path, name: &str, frame: u32, last_frame: u32) -> PathBuf {
+    let width = digits(last_frame.saturating_add(1)).max(MIN_DIGITS);
+    dir.join(format!("{name}_{:0width$}.png", u64::from(frame) + 1))
+}
+
+/// The ffmpeg input pattern matching [`frame_path`]: `<dir>/<name>_%04d.png` (as many
+/// digits as the job's frame names have).
+pub fn frame_pattern(dir: &Path, name: &str, last_frame: u32) -> PathBuf {
+    let width = digits(last_frame.saturating_add(1)).max(MIN_DIGITS);
+    dir.join(format!("{name}_%0{width}d.png"))
+}
+
+fn digits(n: u32) -> usize {
+    n.max(1).ilog10() as usize + 1
+}
+
+/// What a job is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobStatus {
+    /// Rendering frames.
+    Rendering,
+    /// Pause asked: finishing the frame in progress.
+    Pausing,
+    /// Paused between frames.
+    Paused,
+    /// Every frame written.
+    Done,
+    /// Stopped by an error (the message).
+    Failed(String),
+    /// Stopped by Cancel.
+    Cancelled,
+}
+
+impl JobStatus {
+    /// Whether the job still holds the engines (rendering, pausing or paused).
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Rendering | Self::Pausing | Self::Paused)
+    }
+
+    /// Short label for the job row.
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Rendering => "Rendering",
+            Self::Pausing => "Pausing…",
+            Self::Paused => "Paused",
+            Self::Done => "Done",
+            Self::Failed(_) => "Failed",
+            Self::Cancelled => "Cancelled",
+        }
+    }
+}
+
+/// Time left: the mean time per finished frame × the frames left. `None` before the first
+/// frame is done.
+pub fn eta(elapsed: Duration, done: u32, total: u32) -> Option<Duration> {
+    if done == 0 {
+        return None;
+    }
+    let left = total.saturating_sub(done);
+    Some(elapsed.mul_f64(f64::from(left) / f64::from(done)))
+}
+
+/// `1:02:03`, `2:03` or `5 s`.
+pub fn format_duration(d: Duration) -> String {
+    let s = d.as_secs();
+    match (s / 3600, s / 60 % 60, s % 60) {
+        (0, 0, s) => format!("{s} s"),
+        (0, m, s) => format!("{m}:{s:02}"),
+        (h, m, s) => format!("{h}:{m:02}:{s:02}"),
+    }
+}
+
+/// The log line for a finished frame: `frame 37/300 · 4.1 s` (n counts from 1 within the
+/// job).
+pub fn frame_log_line(n: u32, total: u32, seconds: f64) -> String {
+    format!("frame {n}/{total} · {seconds:.1} s")
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,12 +1,32 @@
 //! Minecraft world loading for Aktis.
 //!
 //! Responsibilities (see `docs/subsystems/world.md`):
-//! - Open a Java Edition save folder and read region (`.mca`) files.
-//! - Decode chunk sections into block-state palettes, biomes and block entities.
-//! - Expose a selected region of the world to the renderers.
+//! - Open a Java Edition save folder and read `level.dat` (name, version, spawn).
+//! - Read region (`.mca`) files and decode chunk sections into block states.
+//! - Expose a selected box of the world to the renderers as a [`BlockGrid`], with the
+//!   block and sky light the game saved ([`Light`]).
+//! - Read the data-driven entities (paintings, item frames, displays) of that box.
+
+mod entities;
+mod grid;
+mod level;
+mod light;
+mod load;
+pub mod lod;
+mod rings;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+pub use entities::{
+    Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemDisplay, ItemFrame,
+    ItemStack, Painting,
+};
+pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
+pub use level::LevelInfo;
+pub use light::{ChunkLight, Light, LightData, Nibbles, SectionLight};
+pub use load::LoadStats;
+pub use rings::cumulative;
 
 /// A block state such as `minecraft:oak_stairs[facing=north,half=bottom]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -15,6 +35,37 @@ pub struct BlockState {
     pub name: String,
     /// Block state properties, sorted by key.
     pub properties: BTreeMap<String, String>,
+}
+
+impl BlockState {
+    /// A state without properties.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            properties: BTreeMap::new(),
+        }
+    }
+
+    /// Adds a property (builder style).
+    pub fn with(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.properties.insert(key.into(), value.into());
+        self
+    }
+}
+
+impl std::fmt::Display for BlockState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)?;
+        if !self.properties.is_empty() {
+            let props: Vec<String> = self
+                .properties
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            write!(f, "[{}]", props.join(","))?;
+        }
+        Ok(())
+    }
 }
 
 /// Inclusive block-coordinate box selecting the part of the world to render.
@@ -26,38 +77,261 @@ pub struct Selection {
     pub max: glam::IVec3,
 }
 
+impl Selection {
+    /// Box from two corners in any order.
+    pub fn new(a: glam::IVec3, b: glam::IVec3) -> Self {
+        Self {
+            min: a.min(b),
+            max: a.max(b),
+        }
+    }
+
+    /// Whole chunks within `radius` chunks of the chunk containing `center`
+    /// (`(2r+1)²` chunks), from `min_y` to `max_y` inclusive.
+    pub fn around(center: glam::IVec3, radius: i32, min_y: i32, max_y: i32) -> Self {
+        let r = radius.max(0);
+        let (cx, cz) = (center.x.div_euclid(16), center.z.div_euclid(16));
+        Self::new(
+            glam::IVec3::new((cx - r) * 16, min_y, (cz - r) * 16),
+            glam::IVec3::new((cx + r) * 16 + 15, max_y, (cz + r) * 16 + 15),
+        )
+    }
+
+    /// Whether `pos` is inside the box.
+    pub fn contains(&self, pos: glam::IVec3) -> bool {
+        pos.cmpge(self.min).all() && pos.cmple(self.max).all()
+    }
+
+    /// Size in blocks.
+    pub fn size(&self) -> glam::IVec3 {
+        self.max - self.min + glam::IVec3::ONE
+    }
+
+    /// Chunk coordinates `(x, z)` overlapping the box, row by row.
+    pub fn chunks(&self) -> impl Iterator<Item = (i32, i32)> + use<> {
+        let (x0, x1) = (self.min.x.div_euclid(16), self.max.x.div_euclid(16));
+        let (z0, z1) = (self.min.z.div_euclid(16), self.max.z.div_euclid(16));
+        (z0..=z1).flat_map(move |z| (x0..=x1).map(move |x| (x, z)))
+    }
+}
+
+/// A world dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Dimension {
+    /// `minecraft:overworld`
+    Overworld,
+    /// `minecraft:the_nether`
+    Nether,
+    /// `minecraft:the_end`
+    End,
+}
+
+impl Dimension {
+    /// Namespaced id, e.g. `minecraft:overworld`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Overworld => "minecraft:overworld",
+            Self::Nether => "minecraft:the_nether",
+            Self::End => "minecraft:the_end",
+        }
+    }
+
+    /// Region folders to try, newest layout first: 26.x `dimensions/minecraft/<name>/region`,
+    /// then the older `region`, `DIM-1/region`, `DIM1/region`.
+    fn region_dirs(self, root: &Path) -> [PathBuf; 2] {
+        let (new, old) = match self {
+            Self::Overworld => ("overworld", "region"),
+            Self::Nether => ("the_nether", "DIM-1/region"),
+            Self::End => ("the_end", "DIM1/region"),
+        };
+        [
+            root.join("dimensions")
+                .join("minecraft")
+                .join(new)
+                .join("region"),
+            old.split('/').fold(root.to_path_buf(), |p, c| p.join(c)),
+        ]
+    }
+}
+
 /// Errors produced while loading a world.
 #[derive(Debug, thiserror::Error)]
 pub enum WorldError {
     /// The folder does not look like a Minecraft save (no `level.dat`).
     #[error("not a Minecraft world: {0}")]
     NotAWorld(PathBuf),
+    /// `level.dat` or chunk NBT could not be decoded.
+    #[error("invalid NBT in {0}: {1}")]
+    Nbt(String, #[source] fastnbt::error::Error),
+    /// The dimension has no region folder.
+    #[error("dimension {0} has no region files")]
+    NoDimension(&'static str),
+    /// More distinct block states than a [`BlockId`] can index.
+    #[error("too many distinct block states (more than {max})")]
+    TooManyStates {
+        /// Maximum supported.
+        max: usize,
+    },
     /// Filesystem error.
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The feature is part of the roadmap but not implemented yet.
-    #[error("not implemented yet: {0}")]
-    NotImplemented(&'static str),
 }
 
 /// Handle to an opened Minecraft save folder.
 #[derive(Debug)]
 pub struct World {
     root: PathBuf,
+    info: LevelInfo,
 }
 
 impl World {
-    /// Opens a save folder. Only checks that `level.dat` exists for now.
+    /// Opens a save folder and reads `level.dat`.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, WorldError> {
         let root = root.as_ref().to_path_buf();
-        if !root.join("level.dat").is_file() {
+        let level_dat = root.join("level.dat");
+        if !level_dat.is_file() {
             return Err(WorldError::NotAWorld(root));
         }
-        Ok(Self { root })
+        let info = LevelInfo::read(&level_dat)?;
+        log::info!(
+            "opened world `{}` ({}, data version {:?})",
+            info.name,
+            info.version_name.as_deref().unwrap_or("unknown version"),
+            info.data_version
+        );
+        Ok(Self { root, info })
     }
 
     /// Root folder of the save.
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Data from `level.dat`.
+    pub fn info(&self) -> &LevelInfo {
+        &self.info
+    }
+
+    /// Region folder of `dim`, if it exists (new layout preferred).
+    pub fn region_dir(&self, dim: Dimension) -> Option<PathBuf> {
+        dim.region_dirs(&self.root).into_iter().find(|d| d.is_dir())
+    }
+
+    /// Entity region folder of `dim` (`entities`, next to its region folder), if it exists.
+    pub fn entity_dir(&self, dim: Dimension) -> Option<PathBuf> {
+        self.region_dir(dim)
+            .map(|r| r.with_file_name("entities"))
+            .filter(|d| d.is_dir())
+    }
+
+    /// Reads the supported entities (paintings, item frames, glow item frames, block and item
+    /// displays) whose position is inside `selection`. A dimension without an entity folder
+    /// has no entities; unreadable chunks and entities are counted in [`EntityStats`].
+    pub fn load_entities(
+        &self,
+        dim: Dimension,
+        selection: &Selection,
+    ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
+        match self.entity_dir(dim) {
+            Some(dir) => entities::load(&dir, selection),
+            None => Ok((Vec::new(), EntityStats::default())),
+        }
+    }
+
+    /// Chunks saved around the chunk `center` (chunk x, z), by Chebyshev distance: element
+    /// `d` counts the chunks `d` chunks away, for `d` in `0..=radius`. Reads only region
+    /// headers (4 KiB per region file), so chunks that aren't fully generated count too.
+    /// [`cumulative`] turns it into chunks per radius.
+    pub fn chunk_rings(
+        &self,
+        dim: Dimension,
+        center: (i32, i32),
+        radius: i32,
+    ) -> Result<Vec<u64>, WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        rings::chunk_rings(&dir, center, radius)
+    }
+
+    /// Reads the far terrain of `area` in `dim` (M8 task 4): one [`lod::Column`] per far
+    /// column of every saved, fully generated chunk, interning the blocks into `states`
+    /// (pass the detail grid's table so ids are shared). `progress(done, total)` is called
+    /// after each group of regions.
+    pub fn load_far(
+        &self,
+        dim: Dimension,
+        area: &lod::FarArea,
+        states: &mut BlockStates,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<(lod::FarTerrain, lod::FarStats), WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        lod::load(&dir, area, states, progress)
+    }
+
+    /// Reads every block in `selection` of `dim` into a [`BlockGrid`].
+    ///
+    /// Only fully generated chunks (`Status` = `minecraft:full`) are loaded; missing, partial
+    /// and unreadable chunks are counted in [`LoadStats`] and left as air. `progress(done,
+    /// total)` is called after each chunk.
+    pub fn load(
+        &self,
+        dim: Dimension,
+        selection: &Selection,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<(BlockGrid, LoadStats), WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        load::load(&dir, selection, progress)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::IVec3;
+
+    #[test]
+    fn selection_around_spawn_covers_whole_chunks() {
+        let s = Selection::around(IVec3::new(-480, 66, 320), 1, -64, 319);
+        assert_eq!(s.min, IVec3::new(-496, -64, 304));
+        assert_eq!(s.max, IVec3::new(-449, 319, 351));
+        assert_eq!(s.size(), IVec3::new(48, 384, 48));
+        let chunks: Vec<_> = s.chunks().collect();
+        assert_eq!(chunks.len(), 9);
+        assert_eq!(chunks[0], (-31, 19));
+        assert_eq!(chunks[8], (-29, 21));
+        assert!(s.contains(IVec3::new(-449, 319, 304)));
+        assert!(!s.contains(IVec3::new(-448, 0, 320)));
+    }
+
+    #[test]
+    fn selection_new_orders_corners() {
+        let s = Selection::new(IVec3::new(5, 0, -3), IVec3::new(-2, 10, 4));
+        assert_eq!(s.min, IVec3::new(-2, 0, -3));
+        assert_eq!(s.max, IVec3::new(5, 10, 4));
+        // Partial chunks still list the chunks they touch: x and z both span chunks -1 and 0.
+        assert_eq!(
+            s.chunks().collect::<Vec<_>>(),
+            [(-1, -1), (0, -1), (-1, 0), (0, 0)]
+        );
+    }
+
+    #[test]
+    fn block_state_display() {
+        let s = BlockState::new("minecraft:oak_stairs")
+            .with("half", "bottom")
+            .with("facing", "north");
+        assert_eq!(
+            s.to_string(),
+            "minecraft:oak_stairs[facing=north,half=bottom]"
+        );
+        assert_eq!(
+            BlockState::new("minecraft:air").to_string(),
+            "minecraft:air"
+        );
     }
 }

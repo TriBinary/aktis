@@ -118,6 +118,7 @@ crates/
   aktis-sp/             shader-pack engine (OptiFine/Iris pipeline)
   aktis-app/            egui desktop app, binary name `aktis`
 docs/                   documentation system (index: docs/README.md)
+scripts/                build/release helpers (OIDN download and bundling, ADR 0011)
 .github/                CI, release workflow, templates
 ```
 
@@ -135,7 +136,8 @@ engines never depend on each other.
 - WGSL shaders go in `crates/<crate>/shaders/*.wgsl` and are loaded with `include_str!`.
 - No `unsafe` without a `// SAFETY:` comment and a mention in the report.
 - Unit tests live next to the code; cross-crate tests go in `crates/<crate>/tests/`.
-- GPU tests that need a real adapter must skip gracefully when none is available (CI has no GPU).
+- GPU tests that need a real adapter must skip gracefully when none is available, and treat
+  a software adapter (`wgpu::DeviceType::Cpu`, e.g. WARP on Windows CI) as none (CI has no GPU).
 
 ## 8. Git setup (for context only; never run write commands)
 

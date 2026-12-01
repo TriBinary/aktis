@@ -22,3 +22,15 @@ bytemuck.workspace = true
 glam.workspace = true
 thiserror.workspace = true
 log.workspace = true
+rayon.workspace = true
+oidn = { workspace = true, optional = true }
+
+[features]
+# Denoising with Intel Open Image Denoise. Needs the OIDN library at build and run time
+# (OIDN_DIR; see docs/dev/getting-started.md and ADR 0011).
+denoise = ["dep:oidn"]
+
+[dev-dependencies]
+image.workspace = true
+pollster.workspace = true
+naga = { workspace = true, features = ["wgsl-in"] }

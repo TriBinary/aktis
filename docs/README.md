@@ -21,6 +21,8 @@ change → doc table).
 | | [subsystems/path-tracer.md](subsystems/path-tracer.md) | Path-tracing engine |
 | | [subsystems/shader-packs.md](subsystems/shader-packs.md) | Shader-pack engine |
 | | [subsystems/app.md](subsystems/app.md) | Desktop UI |
+| | [subsystems/animation.md](subsystems/animation.md) | Timeline, keyframes, render queue, video (M7) |
+| | [subsystems/far-terrain.md](subsystems/far-terrain.md) | Big worlds: far terrain (LOD), memory budget, re-centring (M8) |
 | Decisions | [decisions/README.md](decisions/README.md) | Architecture Decision Records (ADRs) |
 | Development | [dev/getting-started.md](dev/getting-started.md) | Toolchain, build, run |
 | | [dev/workflow.md](dev/workflow.md) | Fork workflow, commits, reviews |

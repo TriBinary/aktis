@@ -1,0 +1,526 @@
+//! Compiling a pack program: pack GLSL → glslang preprocessor → patcher → SPIR-V (glslang)
+//! → naga module, with one [`ProgramLayout`] shared by the program's stages (ADR 0004,
+//! ADR 0014).
+//!
+//! ```text
+//! raw source ──lift directive comments──▶ glslang preprocess (standard macros, includes)
+//!   ──prepare (renames, analysis)──▶ build_layout (all stages) ──emit──▶ glslang → SPIR-V
+//!   ──naga (no coordinate flip; the patch does it)──▶ validated naga::Module
+//! ```
+
+mod directives;
+mod lex;
+mod patch;
+
+pub use patch::{
+    DH_MATERIAL_INPUT, ProgramLayout, SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot,
+    VertexInput, packed_input,
+};
+
+use shaderc::{
+    CompileOptions, Compiler, EnvVersion, ResolvedInclude, ShaderKind, SpirvVersion, TargetEnv,
+};
+
+use crate::pack::ShaderPack;
+use crate::programs::{ProgramSource, Stage};
+
+/// Errors compiling a program. Messages name the pack file (glslang errors carry the
+/// original file and line through `#line`).
+#[derive(Debug, thiserror::Error)]
+pub enum CompileError {
+    /// shaderc couldn't start.
+    #[error("can't start the GLSL compiler: {0}")]
+    Init(String),
+    /// A stage wgpu can't run (geometry, tessellation), or a program without a usable set
+    /// of stages.
+    #[error("{program}: {message}")]
+    Unsupported {
+        /// Program name.
+        program: String,
+        /// What isn't supported.
+        message: String,
+    },
+    /// The preprocessor failed (missing include, bad directive).
+    #[error("{program}: preprocessing {path}: {message}")]
+    Preprocess {
+        /// Program name.
+        program: String,
+        /// Stage file.
+        path: String,
+        /// glslang's message.
+        message: String,
+    },
+    /// The patcher couldn't rewrite the source.
+    #[error("{program}: patching {path}: {message}")]
+    Patch {
+        /// Program name.
+        program: String,
+        /// Stage file.
+        path: String,
+        /// What went wrong.
+        message: String,
+    },
+    /// The stages don't fit one layout (a uniform declared with two types, …).
+    #[error("{program}: {message}")]
+    Layout {
+        /// Program name.
+        program: String,
+        /// What went wrong.
+        message: String,
+    },
+    /// glslang rejected the patched source.
+    #[error("{program}: {message}")]
+    Glslang {
+        /// Program name.
+        program: String,
+        /// Stage file.
+        path: String,
+        /// glslang's messages.
+        message: String,
+    },
+    /// naga couldn't read the SPIR-V, or the module didn't validate.
+    #[error("{program}: naga ({path}): {message}")]
+    Naga {
+        /// Program name.
+        program: String,
+        /// Stage file.
+        path: String,
+        /// naga's message.
+        message: String,
+    },
+}
+
+/// One compiled stage.
+#[derive(Debug, Clone)]
+pub struct CompiledStage {
+    /// Which stage.
+    pub stage: Stage,
+    /// Pack file (`world0/gbuffers_terrain.fsh`).
+    pub path: String,
+    /// The naga module (entry point `main`), validated.
+    pub module: naga::Module,
+    /// Validation info for the module.
+    pub info: naga::valid::ModuleInfo,
+    /// The patched GLSL glslang compiled (for debugging and error reports).
+    pub glsl: String,
+}
+
+impl CompiledStage {
+    /// Whether the stage does shadow compares, so takes the
+    /// [`SHADOW_FILTER_CONSTANT`] override (ADR 0017).
+    pub fn has_shadow_filter(&self) -> bool {
+        self.module
+            .overrides
+            .iter()
+            .any(|(_, o)| o.id == Some(SHADOW_FILTER_CONSTANT))
+    }
+}
+
+/// A compiled program.
+#[derive(Debug, Clone)]
+pub struct CompiledProgram {
+    /// Program name (`gbuffers_terrain`).
+    pub name: String,
+    /// Vertex + fragment, or compute.
+    pub stages: Vec<CompiledStage>,
+    /// Resources and interface shared by the stages.
+    pub layout: ProgramLayout,
+    /// Fragment output location `i` writes colour buffer `draw_buffers[i]`
+    /// (`DRAWBUFFERS` / `RENDERTARGETS`); `None` when the pack doesn't say.
+    pub draw_buffers: Option<Vec<u32>>,
+    /// `const` declarations seen in active code and directive comments, in order
+    /// (`colortex0Format` → `RGBA16`, `shadowMapResolution` → `2048`, …).
+    pub consts: Vec<(String, String)>,
+}
+
+impl CompiledProgram {
+    /// The stage of a kind, if compiled.
+    pub fn stage(&self, stage: Stage) -> Option<&CompiledStage> {
+        self.stages.iter().find(|s| s.stage == stage)
+    }
+
+    /// The last value of a `const` (`"colortex0Format"` → `"RGBA16"`).
+    pub fn const_value(&self, name: &str) -> Option<&str> {
+        self.consts
+            .iter()
+            .rev()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Per-compile choices that change the generated code.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ProgramOptions {
+    /// Discard fragments whose first output has an alpha below this (Iris's alpha test:
+    /// 0.1 for cutout terrain, or the pack's `alphaTest.<program>`).
+    pub alpha_test: Option<f32>,
+}
+
+/// Compiles programs of a pack. Holds the glslang compiler; make one and reuse it.
+pub struct ProgramCompiler {
+    compiler: Compiler,
+}
+
+impl std::fmt::Debug for ProgramCompiler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ProgramCompiler")
+    }
+}
+
+fn shader_kind(stage: Stage) -> ShaderKind {
+    match stage {
+        Stage::Vertex => ShaderKind::Vertex,
+        Stage::Fragment => ShaderKind::Fragment,
+        Stage::Compute => ShaderKind::Compute,
+        Stage::Geometry => ShaderKind::Geometry,
+        Stage::TessControl => ShaderKind::TessControl,
+        Stage::TessEval => ShaderKind::TessEvaluation,
+    }
+}
+
+fn naga_stage(stage: Stage) -> naga::ShaderStage {
+    match stage {
+        Stage::Fragment => naga::ShaderStage::Fragment,
+        Stage::Compute => naga::ShaderStage::Compute,
+        _ => naga::ShaderStage::Vertex,
+    }
+}
+
+/// Replaces the `#version` line (glslang can't make SPIR-V from legacy versions; the
+/// patcher writes core GLSL anyway).
+fn core_version(src: &str) -> String {
+    let mut out: String = src
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("#version") {
+                "#version 450 core"
+            } else {
+                l
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    out.push('\n');
+    out
+}
+
+impl ProgramCompiler {
+    /// Starts glslang.
+    pub fn new() -> Result<Self, CompileError> {
+        let compiler = Compiler::new().map_err(|e| CompileError::Init(e.to_string()))?;
+        Ok(Self { compiler })
+    }
+
+    fn options<'a>(&self, pack: &'a ShaderPack) -> Result<CompileOptions<'a>, CompileError> {
+        let mut o = CompileOptions::new().map_err(|e| CompileError::Init(e.to_string()))?;
+        o.set_target_env(TargetEnv::Vulkan, EnvVersion::Vulkan1_1 as u32);
+        o.set_target_spirv(SpirvVersion::V1_3);
+        for (name, value) in pack.macros() {
+            o.add_macro_definition(name, (!value.is_empty()).then_some(value.as_str()));
+        }
+        o.set_include_callback(move |requested, _ty, requesting, _depth| {
+            let name = ShaderPack::resolve_include(requested, requesting);
+            let text = pack
+                .text(&name)
+                .ok_or_else(|| format!("include not found: {name} (from {requesting})"))?;
+            Ok(ResolvedInclude {
+                resolved_name: name,
+                content: directives::lift(&text),
+            })
+        });
+        Ok(o)
+    }
+
+    /// Compiles a program (vertex + fragment, or compute) of `pack`.
+    pub fn compile(
+        &self,
+        pack: &ShaderPack,
+        program: &ProgramSource,
+    ) -> Result<CompiledProgram, CompileError> {
+        self.compile_with(pack, program, &ProgramOptions::default())
+    }
+
+    /// Like [`Self::compile`], with options (Iris's alpha test for cutout geometry).
+    pub fn compile_with(
+        &self,
+        pack: &ShaderPack,
+        program: &ProgramSource,
+        options: &ProgramOptions,
+    ) -> Result<CompiledProgram, CompileError> {
+        let name = program.name.clone();
+        let unsupported = |message: String| CompileError::Unsupported {
+            program: name.clone(),
+            message,
+        };
+        for s in [Stage::Geometry, Stage::TessControl, Stage::TessEval] {
+            if program.stages.contains_key(&s) && program.is_graphics() {
+                return Err(unsupported(format!(
+                    "{} stages aren't supported (wgpu has none)",
+                    s.extension()
+                )));
+            }
+        }
+        let stages: Vec<Stage> = if program.is_graphics() {
+            vec![Stage::Vertex, Stage::Fragment]
+        } else if program.is_compute() {
+            vec![Stage::Compute]
+        } else {
+            return Err(unsupported(
+                "needs a vertex and a fragment stage, or a compute stage".into(),
+            ));
+        };
+
+        // Preprocess and prepare every stage.
+        let mut prepared = Vec::new();
+        for &stage in &stages {
+            let path = program.stages[&stage].clone();
+            let raw = pack
+                .text(&path)
+                .ok_or_else(|| unsupported(format!("{path} is missing")))?;
+            let src = directives::lift(&core_version(&raw));
+            let opts = self.options(pack)?;
+            let pre = self
+                .compiler
+                .preprocess(&src, &path, "main", Some(&opts))
+                .map_err(|e| CompileError::Preprocess {
+                    program: name.clone(),
+                    path: path.clone(),
+                    message: e.to_string(),
+                })?
+                .as_text();
+            let (text, info) =
+                patch::prepare(&pre, stage).map_err(|message| CompileError::Patch {
+                    program: name.clone(),
+                    path: path.clone(),
+                    message,
+                })?;
+            prepared.push((stage, path, text, info));
+        }
+        let infos: Vec<(Stage, &patch::StageInfo)> =
+            prepared.iter().map(|(s, _, _, i)| (*s, i)).collect();
+        let mut layout = patch::build_layout(&infos).map_err(|message| CompileError::Layout {
+            program: name.clone(),
+            message,
+        })?;
+
+        // Emit, compile, translate.
+        let mut compiled = Vec::new();
+        for (stage, path, text, info) in &prepared {
+            let glsl = patch::emit(text, *stage, info, &layout, options.alpha_test).map_err(
+                |message| CompileError::Patch {
+                    program: name.clone(),
+                    path: path.clone(),
+                    message,
+                },
+            )?;
+            let opts = self.options(pack)?;
+            let spv = self
+                .compiler
+                .compile_into_spirv(&glsl, shader_kind(*stage), path, "main", Some(&opts))
+                .map_err(|e| CompileError::Glslang {
+                    program: name.clone(),
+                    path: path.clone(),
+                    message: e.to_string(),
+                })?;
+            let naga_err = |message: String| CompileError::Naga {
+                program: name.clone(),
+                path: path.clone(),
+                message,
+            };
+            let module = naga::front::spv::parse_u8_slice(
+                spv.as_binary_u8(),
+                &naga::front::spv::Options {
+                    // The patch already converts GL clip space (ADR 0014).
+                    adjust_coordinate_space: false,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| naga_err(e.to_string()))?;
+            if !module
+                .entry_points
+                .iter()
+                .any(|e| e.stage == naga_stage(*stage))
+            {
+                return Err(naga_err("no entry point".into()));
+            }
+            let mut module = module;
+            validate(&module, &glsl).map_err(naga_err)?;
+            // Drop what the entry point never reaches (packs declare many textures they
+            // don't use in every program), then validate the result for its info.
+            naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+            let info = validate(&module, &glsl).map_err(naga_err)?;
+            compiled.push(CompiledStage {
+                stage: *stage,
+                path: path.clone(),
+                module,
+                info,
+                glsl,
+            });
+        }
+        fill_offsets(&mut layout, &compiled);
+        prune_textures(&mut layout, &compiled);
+
+        let fs_info = prepared
+            .iter()
+            .find(|(s, ..)| *s == Stage::Fragment)
+            .map(|(.., i)| i);
+        let draw_buffers = fs_info.and_then(|i| i.draw_buffers.clone());
+        let consts = prepared
+            .iter()
+            .flat_map(|(.., i)| i.consts.iter().cloned())
+            .collect();
+        Ok(CompiledProgram {
+            name,
+            stages: compiled,
+            layout,
+            draw_buffers,
+            consts,
+        })
+    }
+}
+
+/// Validates a module; errors are rendered against the patched GLSL.
+fn validate(module: &naga::Module, glsl: &str) -> Result<naga::valid::ModuleInfo, String> {
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::default(),
+    )
+    .validate(module)
+    .map_err(|e| e.emit_to_string(glsl))
+}
+
+/// Bindings (group 0) of the resources a compacted module still has.
+fn bindings(module: &naga::Module) -> impl Iterator<Item = u32> + '_ {
+    module
+        .global_variables
+        .iter()
+        .filter_map(|(_, g)| g.binding.as_ref().map(|b| b.binding))
+}
+
+/// Drops textures no stage uses from the layout (listed in `unused_textures`), and the
+/// sampler of a texture only read without one.
+fn prune_textures(layout: &mut ProgramLayout, stages: &[CompiledStage]) {
+    let used: std::collections::BTreeSet<u32> =
+        stages.iter().flat_map(|s| bindings(&s.module)).collect();
+    let mut unused = Vec::new();
+    layout.textures.retain_mut(|t| {
+        if !used.contains(&t.texture_binding) {
+            unused.push(t.name.clone());
+            return false;
+        }
+        if t.sampler_binding.is_some_and(|b| !used.contains(&b)) {
+            t.sampler_binding = None;
+        }
+        true
+    });
+    layout.unused_textures = unused;
+}
+
+impl CompiledProgram {
+    /// Lets textures of the same `kind` share one sampler, so a program fits the
+    /// device's samplers per stage (Metal: 16). `kind` says how a texture is sampled
+    /// (filter, wrap); textures of one kind end up with the lowest sampler binding of
+    /// that kind, every stage's module is rewritten to use it, and unused sampler
+    /// variables are removed (ADR 0014 addendum).
+    pub fn share_samplers<K: Ord>(
+        &mut self,
+        kind: impl Fn(&TextureSlot) -> K,
+    ) -> Result<(), CompileError> {
+        use std::collections::BTreeMap;
+        // Sampler binding → the kind's shared binding.
+        let mut shared: BTreeMap<K, u32> = BTreeMap::new();
+        let mut kinds = Vec::new();
+        for t in &self.layout.textures {
+            if let Some(b) = t.sampler_binding {
+                let k = kind(t);
+                let e = shared.entry(k).or_insert(b);
+                *e = (*e).min(b);
+                kinds.push((b, kind(t)));
+            }
+        }
+        let remap: BTreeMap<u32, u32> = kinds.into_iter().map(|(b, k)| (b, shared[&k])).collect();
+        if remap.iter().all(|(a, b)| a == b) {
+            return Ok(());
+        }
+        for t in &mut self.layout.textures {
+            if let Some(b) = &mut t.sampler_binding {
+                *b = remap[b];
+            }
+        }
+        for stage in &mut self.stages {
+            let module = &mut stage.module;
+            // Shared binding → the variable that keeps it; others are redirected to it.
+            let mut keep: BTreeMap<u32, naga::Handle<naga::GlobalVariable>> = BTreeMap::new();
+            let mut redirect = BTreeMap::new();
+            for (h, g) in module.global_variables.iter_mut() {
+                let Some(binding) = g.binding.as_mut() else {
+                    continue;
+                };
+                let Some(&to) = remap.get(&binding.binding) else {
+                    continue;
+                };
+                match keep.get(&to) {
+                    Some(&k) => {
+                        redirect.insert(h, k);
+                    }
+                    None => {
+                        binding.binding = to;
+                        keep.insert(to, h);
+                    }
+                }
+            }
+            if redirect.is_empty() {
+                continue;
+            }
+            let functions = module
+                .functions
+                .iter_mut()
+                .map(|(_, f)| f)
+                .chain(module.entry_points.iter_mut().map(|e| &mut e.function));
+            for f in functions {
+                for (_, e) in f.expressions.iter_mut() {
+                    if let naga::Expression::GlobalVariable(h) = e
+                        && let Some(to) = redirect.get(h)
+                    {
+                        *h = *to;
+                    }
+                }
+            }
+            naga::compact::compact(module, naga::compact::KeepUnused::No);
+            stage.info = validate(module, &stage.glsl).map_err(|e| CompileError::Naga {
+                program: self.name.clone(),
+                path: stage.path.clone(),
+                message: format!("after sharing samplers: {e}"),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Uniform block offsets and sizes from the compiled modules (std140, as glslang laid it
+/// out).
+fn fill_offsets(layout: &mut ProgramLayout, stages: &[CompiledStage]) {
+    for stage in stages {
+        let module = &stage.module;
+        let block = module.global_variables.iter().find(|(_, g)| {
+            g.space == naga::AddressSpace::Uniform
+                && g.binding
+                    .as_ref()
+                    .is_some_and(|b| b.group == 0 && b.binding == 0)
+        });
+        let Some((_, g)) = block else { continue };
+        let naga::TypeInner::Struct { members, span } = &module.types[g.ty].inner else {
+            continue;
+        };
+        layout.uniform_block_size = *span;
+        for m in members {
+            let Some(name) = &m.name else { continue };
+            if let Some(slot) = layout.uniforms.iter_mut().find(|u| &u.member == name) {
+                slot.offset = m.offset;
+                slot.size = module.types[m.ty].inner.size(module.to_ctx());
+            }
+        }
+        return;
+    }
+}

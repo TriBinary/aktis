@@ -1,0 +1,2317 @@
+//! Running a shader pack's pipeline (M5 task 7): render targets, one wgpu pipeline per
+//! program, and a frame in Iris's order.
+//!
+//! ```text
+//! ShaderPackRenderer::new(gpu, pack)          compile programs, build pipelines (once)
+//!   .upload_world(gpu, &pack_mesh, &atlas)    vertex buffers, atlas textures
+//!     (or begin_world → WorldUpload::push per section → finish_world, streamed)
+//!   .render(gpu, &frame_inputs)               one frame → output() (top-down Rgba8Unorm)
+//!
+//! frame: shadow pass (solid, cutout → shadowtex1, translucent → shadowtex0)
+//!        → clear → prepare* → sky (disc, stars, sun, moon) → terrain solid → terrain cutout (alpha test) → depth copies
+//!        → deferred* → water (blended) → depth copies → composite* → final → flip to output
+//!        → copy flipped history buffers (not cleared) alt → main
+//! ```
+//!
+//! Buffer ping-pong follows Iris: every colour buffer has a main and an alt texture; a
+//! full-screen pass reads one side and writes the other, and the buffers it wrote flip;
+//! gbuffers programs write the side being read. Details in `docs/subsystems/shader-packs.md`
+//! → "Pipeline runner".
+
+mod custom;
+mod resources;
+pub mod shadow;
+mod targets;
+
+pub use resources::{Resources, lightmap_texels, noise_texels};
+pub use targets::{
+    BUFFERS, BufferSettings, LEGACY_NAMES, Targets, buffer_index, buffer_settings, has_alpha,
+    pack_format,
+};
+
+use aktis_render::mesh::quad_indices;
+use aktis_render::{GpuContext, RenderError};
+
+use self::custom::CustomTextures;
+use self::shadow::{SHADOW_COLORS, ShadowSettings, ShadowTargets, shadow_color_index};
+use crate::atlas::Atlas;
+use crate::compile::{
+    CompiledProgram, ProgramLayout, ProgramOptions, SHADOW_FILTER_CONSTANT, TextureSlot,
+};
+use crate::geometry::{PackMesh, PackVertex};
+use crate::pack::ShaderPack;
+use crate::programs::{ProgramSource, Stage};
+use crate::uniforms::{CustomUniforms, DrawKind, FrameInputs, Uniforms, Value, frame, write_block};
+use crate::{CompileError, ProgramCompiler};
+
+/// Largest vertex buffer the runner creates (sections are split across several).
+const MAX_BATCH_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Where a sampler's texture comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Atlas,
+    AtlasNormal,
+    AtlasSpecular,
+    Lightmap,
+    Noise,
+    Buffer(usize),
+    Depth(usize),
+    /// `dhDepthTex0` (far terrain with water) or `dhDepthTex1` (before water), M8 task 8;
+    /// the stand-in (depth 1) without far terrain.
+    DhDepth(usize),
+    /// `shadowtex0` (everything) or `shadowtex1` (before translucents); the stand-in
+    /// (depth 1) without a shadow pass or inside it.
+    ShadowTex(usize),
+    /// `shadowcolorN`; white without a shadow pass, inside it, or if not created.
+    ShadowColor(usize),
+    Black,
+    /// The sun or moon texture (sky programs), white for the disc and stars.
+    SkyTexture,
+    /// A custom texture (`texture.<stage>.<name>`, `customTexture.<name>`, `texture.noise`):
+    /// its index in `Resources::custom`.
+    Custom(usize),
+}
+
+/// What a program draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// World geometry into the gbuffers.
+    Gbuffers,
+    /// The sky (disc, stars, sun, moon) into the gbuffers, before the world.
+    Sky,
+    /// A full-screen pass (prepare, deferred, composite, final).
+    FullScreen,
+    /// World geometry into the shadow map (`shadow*` programs).
+    Shadow,
+}
+
+/// How a texture is sampled; textures of one kind share a sampler (ADR 0014 addendum).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SamplerKind {
+    /// The block atlas: nearest, linear between mips, repeat.
+    Atlas,
+    /// Nearest, clamped (depth, unfilterable buffers, sun/moon, stand-ins). Also fits
+    /// unfilterable textures.
+    NearestClamp,
+    /// Linear, clamped (filterable buffers and shadowcolors, the lightmap).
+    LinearClamp,
+    /// Linear, repeating (noise).
+    LinearRepeat,
+    /// Nearest, repeating (custom textures without `blur`).
+    NearestRepeat,
+}
+
+impl SamplerKind {
+    fn of(source: Source, filterable: bool) -> Self {
+        match source {
+            Source::Atlas | Source::AtlasNormal | Source::AtlasSpecular => Self::Atlas,
+            Source::Lightmap => Self::LinearClamp,
+            Source::Noise => Self::LinearRepeat,
+            // Custom textures carry their own kind (see `build_program`).
+            Source::Custom(_) => Self::LinearClamp,
+            Source::Buffer(_) | Source::ShadowColor(_) if filterable => Self::LinearClamp,
+            Source::Buffer(_)
+            | Source::Depth(_)
+            | Source::DhDepth(_)
+            | Source::ShadowTex(_)
+            | Source::ShadowColor(_)
+            | Source::Black
+            | Source::SkyTexture => Self::NearestClamp,
+        }
+    }
+
+    fn binding_type(self) -> wgpu::SamplerBindingType {
+        match self {
+            Self::NearestClamp | Self::NearestRepeat => wgpu::SamplerBindingType::NonFiltering,
+            _ => wgpu::SamplerBindingType::Filtering,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Slot {
+    texture_binding: u32,
+    source: Source,
+}
+
+/// wgpu formats of the targets programs write and sample: (format, filterable, has
+/// alpha) per colour buffer and per shadowcolor buffer (filterable is off for a
+/// `shadowcolorNNearest` buffer); and the shadow-compare filter.
+#[derive(Debug, Clone, Copy)]
+struct Formats {
+    buffers: [(wgpu::TextureFormat, bool, bool); BUFFERS],
+    shadow_colors: [(wgpu::TextureFormat, bool, bool); SHADOW_COLORS],
+    /// Shadow compares use the 2×2 filter ([`ShadowSettings::compare_filter`]).
+    compare_filter: bool,
+}
+
+/// What a built program binds ([`ShaderPackRenderer::program_bindings`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramBindings {
+    /// Program name.
+    pub name: String,
+    /// Textures it samples (unused declarations dropped).
+    pub textures: usize,
+    /// Samplers after sharing (one per way of sampling).
+    pub samplers: usize,
+}
+
+/// One built program.
+#[derive(Debug)]
+struct Program {
+    name: String,
+    role: &'static str,
+    render_stage: i32,
+    layout: ProgramLayout,
+    pipeline: wgpu::RenderPipeline,
+    bind_group_layout: wgpu::BindGroupLayout,
+    uniform_buffer: Option<wgpu::Buffer>,
+    slots: Vec<Slot>,
+    /// Shared samplers: (binding, kind).
+    samplers: Vec<(u32, SamplerKind)>,
+    /// (fragment output location, colour buffer).
+    outputs: Vec<(u32, usize)>,
+    warned_missing: std::cell::Cell<bool>,
+}
+
+/// The world's vertices on the GPU, per pass.
+#[derive(Debug, Default)]
+struct GpuWorld {
+    origin: glam::IVec3,
+    /// (vertex buffer, quads) per batch; solid, cutout, translucent.
+    passes: [Vec<(wgpu::Buffer, u32)>; 3],
+    index: Option<wgpu::Buffer>,
+}
+
+/// A world upload in progress ([`ShaderPackRenderer::begin_world`]): sections are copied
+/// into one staging list per pass, and each list goes to a vertex buffer whenever it holds
+/// a batch (32 MiB). At most one batch per pass is held on the CPU.
+#[derive(Debug)]
+pub struct WorldUpload {
+    world: GpuWorld,
+    /// Vertices not uploaded yet: solid, cutout, translucent.
+    staging: [Vec<PackVertex>; 3],
+    /// Vertices per batch (whole quads).
+    batch_vertices: usize,
+    /// Quads in the largest batch (sizes the index buffer).
+    largest: usize,
+}
+
+impl WorldUpload {
+    /// Uses batches of `quads` quads instead of the default 32 MiB batches (tests and tuning).
+    pub fn with_batch_quads(mut self, quads: usize) -> Self {
+        self.batch_vertices = quads.max(1) * 4;
+        self
+    }
+
+    /// Adds a section's vertices, uploading every batch that fills up.
+    pub fn push(&mut self, gpu: &GpuContext, section: &crate::geometry::PackSection) {
+        self.push_lists(gpu, [&section.solid, &section.cutout, &section.translucent]);
+    }
+
+    /// Adds vertices for the solid, cutout and translucent passes.
+    pub fn push_lists(&mut self, gpu: &GpuContext, lists: [&[PackVertex]; 3]) {
+        for (pass, mut vertices) in lists.into_iter().enumerate() {
+            while !vertices.is_empty() {
+                let room = self.batch_vertices - self.staging[pass].len();
+                let (now, rest) = vertices.split_at(room.min(vertices.len()));
+                self.staging[pass].extend_from_slice(now);
+                vertices = rest;
+                if self.staging[pass].len() == self.batch_vertices {
+                    self.flush(gpu, pass);
+                }
+            }
+        }
+    }
+
+    /// Vertex buffers created so far, bytes.
+    pub fn uploaded_bytes(&self) -> u64 {
+        self.world
+            .passes
+            .iter()
+            .flatten()
+            .map(|(b, _)| b.size())
+            .sum()
+    }
+
+    fn flush(&mut self, gpu: &GpuContext, pass: usize) {
+        use wgpu::util::DeviceExt;
+        let staging = &mut self.staging[pass];
+        if staging.is_empty() {
+            return;
+        }
+        let quads = staging.len() / 4;
+        self.largest = self.largest.max(quads);
+        let buffer = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("shader-pack vertices"),
+                contents: bytemuck::cast_slice(staging),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        self.world.passes[pass].push((buffer, quads as u32));
+        staging.clear();
+    }
+}
+
+/// Renders a shader pack.
+#[derive(Debug)]
+pub struct ShaderPackRenderer {
+    shadow_solid: Option<Program>,
+    shadow_cutout: Option<Program>,
+    shadow_water: Option<Program>,
+    sky_basic: Option<Program>,
+    stars: Option<Program>,
+    sun: Option<Program>,
+    moon: Option<Program>,
+    terrain_solid: Option<Program>,
+    terrain_cutout: Option<Program>,
+    water: Option<Program>,
+    /// Distant Horizons programs (M8 task 8; only compiled with `DISTANT_HORIZONS`).
+    dh_terrain: Option<Program>,
+    dh_water: Option<Program>,
+    /// Far terrain for the `dh_*` programs: solid in pass 0, water in pass 2.
+    far: GpuWorld,
+    /// `dhRenderDistance` in blocks while far terrain is uploaded, else 0.
+    far_distance: f32,
+    prepare: Vec<Program>,
+    deferred: Vec<Program>,
+    composite: Vec<Program>,
+    final_pass: Option<Program>,
+    errors: Vec<String>,
+    settings: [BufferSettings; BUFFERS],
+    used: [bool; BUFFERS],
+    custom: CustomUniforms,
+    shadow_settings: ShadowSettings,
+    /// The shadow map, when the pack has shadow programs that built.
+    shadow: Option<ShadowTargets>,
+    resources: Resources,
+    targets: Option<Targets>,
+    world: GpuWorld,
+    quad: wgpu::Buffer,
+    quad_index: wgpu::Buffer,
+    depth_copy: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
+    flip: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
+    /// Writes the detail depth into the far depth buffer before `dh_water` (M8 task 8).
+    dh_merge: DhMerge,
+}
+
+/// The pipeline and plane uniform of [`ShaderPackRenderer`]'s depth merge.
+#[derive(Debug)]
+struct DhMerge {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    planes: wgpu::Buffer,
+}
+
+impl DhMerge {
+    fn new(gpu: &GpuContext) -> Self {
+        let device = &gpu.device;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("far depth merge"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../shaders/dh_depth_merge.wgsl").into(),
+            ),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("far depth merge"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("far depth merge"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("far depth merge"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: targets::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let planes = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("far depth merge planes"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            pipeline,
+            layout,
+            planes,
+        }
+    }
+
+    /// Writes `depth` (the detail area's, pack projection `near`..`far`) into `dh_depth`
+    /// (projection `dh_near`..`dh_far`), keeping the nearer value.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        gpu: &GpuContext,
+        depth: &wgpu::TextureView,
+        dh_depth: &wgpu::TextureView,
+        planes: [f32; 4],
+    ) {
+        gpu.queue
+            .write_buffer(&self.planes, 0, bytemuck::cast_slice(&planes));
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("far depth merge"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.planes.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("far depth merge"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: dh_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+impl ShaderPackRenderer {
+    /// Compiles the overworld programs of `pack` and builds their pipelines. Programs that
+    /// fail are skipped and listed in [`Self::errors`]; the frame runs without them.
+    pub fn new(gpu: &GpuContext, pack: &ShaderPack) -> Result<Self, CompileError> {
+        let compiler = ProgramCompiler::new()?;
+        let set = pack.programs("minecraft:overworld");
+        let props = pack.properties();
+        let mut errors = Vec::new();
+
+        // Compile: (phase, name, source, options).
+        let alpha = |name: &str, default: Option<f32>| -> Option<f32> {
+            match props.get(&format!("alphaTest.{name}")) {
+                Some(v) => parse_alpha_test(v),
+                None => default,
+            }
+        };
+        let mut compiled: Vec<(&'static str, CompiledProgram)> = Vec::new();
+        let mut compile =
+            |role: &'static str, source: Option<&ProgramSource>, options: ProgramOptions| {
+                let Some(source) = source else { return };
+                match compiler.compile_with(pack, source, &options) {
+                    Ok(p) => compiled.push((role, p)),
+                    Err(e) => errors.push(e.to_string()),
+                }
+            };
+        // Shadow pass: one program per terrain pass (all fall back to `shadow`); cutout
+        // geometry gets the same alpha test as in the gbuffers.
+        for (role, name, default) in [
+            ("shadow_solid", "shadow_solid", None),
+            ("shadow_cutout", "shadow_cutout", Some(0.1)),
+            ("shadow_water", "shadow_water", None),
+        ] {
+            let source = set.resolve(name);
+            compile(
+                role,
+                source,
+                ProgramOptions {
+                    alpha_test: source.and_then(|p| alpha(&p.name, default)),
+                },
+            );
+        }
+        let skybasic = set.resolve("gbuffers_skybasic");
+        let skytextured = set.resolve("gbuffers_skytextured");
+        for (role, source) in [
+            ("sky", skybasic),
+            ("stars", skybasic),
+            ("sun", skytextured),
+            ("moon", skytextured),
+        ] {
+            compile(
+                role,
+                source,
+                ProgramOptions {
+                    alpha_test: source.and_then(|p| alpha(&p.name, None)),
+                },
+            );
+        }
+        let solid = set.resolve("gbuffers_terrain_solid");
+        let cutout = set.resolve("gbuffers_terrain_cutout");
+        let water = set.resolve("gbuffers_water");
+        compile(
+            "solid",
+            solid,
+            ProgramOptions {
+                alpha_test: solid.and_then(|p| alpha(&p.name, None)),
+            },
+        );
+        compile(
+            "cutout",
+            cutout,
+            ProgramOptions {
+                alpha_test: cutout.and_then(|p| alpha(&p.name, Some(0.1))),
+            },
+        );
+        compile(
+            "water",
+            water,
+            ProgramOptions {
+                alpha_test: water.and_then(|p| alpha(&p.name, None)),
+            },
+        );
+        // Distant Horizons programs, when far terrain is drawn (`DISTANT_HORIZONS`, M8 task 8).
+        if pack.macros().contains_key("DISTANT_HORIZONS") {
+            for (role, name) in [("dh_terrain", "dh_terrain"), ("dh_water", "dh_water")] {
+                let source = set.resolve(name);
+                compile(
+                    role,
+                    source,
+                    ProgramOptions {
+                        alpha_test: source.and_then(|p| alpha(&p.name, None)),
+                    },
+                );
+            }
+        }
+        let mut skipped = Vec::new();
+        for group in ["prepare", "deferred", "composite"] {
+            for p in set.passes(group) {
+                if p.is_graphics() {
+                    compile(group, Some(p), ProgramOptions::default());
+                } else {
+                    skipped.push(format!("{}: compute passes aren't supported yet", p.name));
+                }
+            }
+        }
+        compile(
+            "final",
+            set.get("final").filter(|p| p.is_graphics()),
+            ProgramOptions::default(),
+        );
+        errors.extend(skipped);
+
+        // Buffer formats and clears from every program's directives.
+        // Iris's rule looks at declarations, used or not.
+        let gdepth = compiled.iter().any(|(_, p)| {
+            p.layout.textures.iter().any(|t| t.name == "gdepth")
+                || p.layout.unused_textures.iter().any(|t| t == "gdepth")
+        });
+        let settings = buffer_settings(compiled.iter().flat_map(|(_, p)| p.consts.iter()), gdepth);
+        // `watershadow` declared anywhere: `shadow` then means shadowtex1.
+        let watershadow = compiled.iter().any(|(_, p)| {
+            p.layout.textures.iter().any(|t| t.name == "watershadow")
+                || p.layout.unused_textures.iter().any(|t| t == "watershadow")
+        });
+        let options: std::collections::BTreeMap<String, String> = pack
+            .options()
+            .values
+            .iter()
+            .map(|(k, v)| (k.clone(), v.default.clone()))
+            .collect();
+        let shadow_settings = ShadowSettings::from_consts(
+            compiled.iter().flat_map(|(_, p)| p.consts.iter()),
+            &options,
+            gpu.device.limits().max_texture_dimension_2d,
+        );
+        let mut used = [false; BUFFERS];
+        let mut used_shadow = [false; SHADOW_COLORS];
+        for (role, p) in &compiled {
+            let phase = phase_of(role);
+            for t in &p.layout.textures {
+                match source_for(&t.name, phase, watershadow) {
+                    Source::Buffer(i) => used[i] = true,
+                    Source::ShadowColor(i) if phase != Phase::Shadow => used_shadow[i] = true,
+                    _ => {}
+                }
+            }
+            let (outputs, count) = if phase == Phase::Shadow {
+                (&mut used_shadow[..], SHADOW_COLORS)
+            } else {
+                (&mut used[..], BUFFERS)
+            };
+            for (_, b) in output_buffers(p) {
+                if b < count {
+                    outputs[b] = true;
+                }
+            }
+        }
+        used[0] = true; // the default output when there's no final pass
+
+        let features = gpu.device.features();
+        let format_of = |s: &BufferSettings| {
+            let (f, filterable) = pack_format(&s.format, features);
+            (f, filterable, has_alpha(&s.format))
+        };
+        let formats = Formats {
+            buffers: std::array::from_fn(|i| format_of(&settings[i])),
+            // `shadowcolorNNearest` samples without filtering.
+            shadow_colors: std::array::from_fn(|i| {
+                let (f, filterable, alpha) = format_of(&shadow_settings.colors[i]);
+                (f, filterable && !shadow_settings.color_nearest[i], alpha)
+            }),
+            compare_filter: shadow_settings.compare_filter,
+        };
+        let custom_textures = CustomTextures::load(gpu, pack);
+        let mut programs: Vec<(&'static str, Program)> = Vec::new();
+        for (role, p) in compiled {
+            match build_program(gpu, props, role, p, &formats, watershadow, &custom_textures) {
+                Ok(prog) => programs.push((role, prog)),
+                Err(e) => errors.push(e),
+            }
+        }
+        let take = |programs: &mut Vec<(&'static str, Program)>, role: &str| -> Vec<Program> {
+            let (hit, rest): (Vec<_>, Vec<_>) = programs.drain(..).partition(|(r, _)| *r == role);
+            *programs = rest;
+            hit.into_iter().map(|(_, p)| p).collect()
+        };
+        let one = |v: Vec<Program>| v.into_iter().next();
+        let shadow_solid = one(take(&mut programs, "shadow_solid"));
+        let shadow_cutout = one(take(&mut programs, "shadow_cutout"));
+        let shadow_water = one(take(&mut programs, "shadow_water"));
+        let shadow = (shadow_solid.is_some() || shadow_cutout.is_some() || shadow_water.is_some())
+            .then(|| ShadowTargets::new(gpu, &shadow_settings, &used_shadow));
+        let sky_basic = one(take(&mut programs, "sky"));
+        let stars = one(take(&mut programs, "stars"));
+        let sun = one(take(&mut programs, "sun"));
+        let moon = one(take(&mut programs, "moon"));
+        let terrain_solid = one(take(&mut programs, "solid"));
+        let terrain_cutout = one(take(&mut programs, "cutout"));
+        let water = one(take(&mut programs, "water"));
+        let dh_terrain = one(take(&mut programs, "dh_terrain"));
+        let dh_water = one(take(&mut programs, "dh_water"));
+        let prepare = take(&mut programs, "prepare");
+        let deferred = take(&mut programs, "deferred");
+        let composite = take(&mut programs, "composite");
+        let final_pass = one(take(&mut programs, "final"));
+
+        let (custom, custom_errors) = CustomUniforms::parse(&props.custom_uniforms);
+        errors.extend(custom_errors.into_iter().map(|e| e.to_string()));
+        for e in &errors {
+            log::warn!("shader pack: {e}");
+        }
+
+        let quad: Vec<PackVertex> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .into_iter()
+            .map(|(x, y)| PackVertex {
+                position: [x, y, 0.0],
+                color: [255; 4],
+                uv: [(x * 65535.0) as u16, (y * 65535.0) as u16],
+                lightmap: [crate::geometry::f16_bits(240.0); 2],
+                normal: [0, 0, 127, 0],
+                entity: PackVertex::NO_ENTITY,
+                mid_uv: [32768; 2],
+                tangent: [127, 0, 0, 127],
+                mid_block: [0; 4],
+            })
+            .collect();
+        let buffer = |label: &str, data: &[u8], usage: wgpu::BufferUsages| {
+            use wgpu::util::DeviceExt;
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: data,
+                    usage,
+                })
+        };
+        Ok(Self {
+            shadow_solid,
+            shadow_cutout,
+            shadow_water,
+            sky_basic,
+            stars,
+            sun,
+            moon,
+            terrain_solid,
+            terrain_cutout,
+            water,
+            dh_terrain,
+            dh_water,
+            far: GpuWorld::default(),
+            far_distance: 0.0,
+            prepare,
+            deferred,
+            composite,
+            final_pass,
+            errors,
+            settings,
+            used,
+            custom,
+            shadow_settings,
+            shadow,
+            resources: Resources::new(gpu, custom_textures),
+            targets: None,
+            world: GpuWorld::default(),
+            quad: buffer(
+                "full-screen quad",
+                bytemuck::cast_slice(&quad),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            quad_index: buffer(
+                "full-screen quad indices",
+                bytemuck::cast_slice(&quad_indices(1)),
+                wgpu::BufferUsages::INDEX,
+            ),
+            dh_merge: DhMerge::new(gpu),
+            depth_copy: helper_pipeline(
+                gpu,
+                "depth copy",
+                include_str!("../../shaders/depth_copy.wgsl"),
+                targets::DEPTH_COPY_FORMAT,
+                true,
+            ),
+            flip: helper_pipeline(
+                gpu,
+                "flip",
+                include_str!("../../shaders/flip.wgsl"),
+                targets::OUTPUT_FORMAT,
+                false,
+            ),
+        })
+    }
+
+    /// Programs that failed to compile or build, custom uniforms that didn't parse, and
+    /// passes that aren't supported.
+    pub fn errors(&self) -> &[String] {
+        &self.errors
+    }
+
+    /// Names of the built programs in frame order (for reports).
+    pub fn program_names(&self) -> Vec<&str> {
+        self.programs().map(|p| p.name.as_str()).collect()
+    }
+
+    fn programs(&self) -> impl Iterator<Item = &Program> {
+        self.shadow_solid
+            .iter()
+            .chain(self.shadow_cutout.iter())
+            .chain(self.shadow_water.iter())
+            .chain(self.prepare.iter())
+            .chain(self.sky_basic.iter())
+            .chain(self.stars.iter())
+            .chain(self.sun.iter())
+            .chain(self.moon.iter())
+            .chain(self.terrain_solid.iter())
+            .chain(self.terrain_cutout.iter())
+            .chain(self.deferred.iter())
+            .chain(self.water.iter())
+            .chain(self.composite.iter())
+            .chain(self.final_pass.iter())
+    }
+
+    /// Textures and shared samplers each built program binds, in frame order (for
+    /// reports and tests).
+    pub fn program_bindings(&self) -> Vec<ProgramBindings> {
+        self.programs()
+            .map(|p| ProgramBindings {
+                name: p.name.clone(),
+                textures: p.slots.len(),
+                samplers: p.samplers.len(),
+            })
+            .collect()
+    }
+
+    /// The atlas size to put in [`FrameInputs::atlas_size`].
+    pub fn atlas_size(&self) -> (u32, u32) {
+        self.resources.atlas_size
+    }
+
+    /// The pack's `shadowDistance` for [`FrameInputs::shadow_distance`].
+    pub fn shadow_distance(&self) -> f32 {
+        self.shadow_settings.distance
+    }
+
+    /// The pack's `shadowIntervalSize` for [`FrameInputs::shadow_interval`].
+    pub fn shadow_interval(&self) -> f32 {
+        self.shadow_settings.interval
+    }
+
+    /// The shadow map's settings (resolution, distance, interval, shadowcolor formats).
+    pub fn shadow_settings(&self) -> &ShadowSettings {
+        &self.shadow_settings
+    }
+
+    /// Whether the pack's shadow pass runs (it has shadow programs that built).
+    pub fn has_shadow_pass(&self) -> bool {
+        self.shadow.is_some()
+    }
+
+    /// The last frame's image (top-down `Rgba8Unorm`), once a frame has been rendered.
+    pub fn output(&self) -> Option<&wgpu::Texture> {
+        self.targets.as_ref().map(|t| &t.output.0)
+    }
+
+    /// A view of [`Self::output`].
+    pub fn output_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().map(|t| &t.output.1)
+    }
+
+    /// Takes the sun and moon textures ([`crate::sky::CelestialTextures::load`] reads them
+    /// from the client jar and resource packs). Without them the sun and moon aren't drawn.
+    pub fn set_celestial(&mut self, gpu: &GpuContext, textures: &crate::sky::CelestialTextures) {
+        self.resources.set_celestial(gpu, textures);
+    }
+
+    /// Frees the world's vertex and index buffers (the compiled programs, targets and atlas
+    /// stay), e.g. while another engine is in use. Draws nothing until the next
+    /// [`Self::upload_world`].
+    pub fn clear_world(&mut self) {
+        self.world = GpuWorld::default();
+        self.clear_far();
+    }
+
+    /// Whether the pack's Distant Horizons programs built (it was compiled with
+    /// `DISTANT_HORIZONS` and has `dh_terrain` or `dh_water`), so far terrain can be drawn.
+    pub fn has_dh_programs(&self) -> bool {
+        self.dh_terrain.is_some() || self.dh_water.is_some()
+    }
+
+    /// Uploads far terrain for the `dh_*` programs (M8 task 8), positions relative to
+    /// `origin` (the world's mesh origin), out to `far_distance` blocks (`dhRenderDistance`).
+    /// Replaces any previous far terrain.
+    pub fn upload_far(
+        &mut self,
+        gpu: &GpuContext,
+        origin: glam::IVec3,
+        mesh: &crate::geometry::FarPackMesh,
+        far_distance: f32,
+    ) {
+        use wgpu::util::DeviceExt;
+        let mut upload = Self::begin_world(gpu, origin);
+        upload.push_lists(gpu, [&mesh.solid, &[], &mesh.water]);
+        for pass in 0..3 {
+            upload.flush(gpu, pass);
+        }
+        let mut far = upload.world;
+        if upload.largest > 0 {
+            far.index = Some(
+                gpu.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("shader-pack far indices"),
+                        contents: bytemuck::cast_slice(&quad_indices(upload.largest as u32)),
+                        usage: wgpu::BufferUsages::INDEX,
+                    }),
+            );
+        }
+        self.far = far;
+        self.far_distance = far_distance;
+    }
+
+    /// Drops the far terrain.
+    pub fn clear_far(&mut self) {
+        self.far = GpuWorld::default();
+        self.far_distance = 0.0;
+    }
+
+    /// `dhRenderDistance` for the frame: the uploaded far terrain's radius in blocks, 0
+    /// without far terrain.
+    pub fn far_distance(&self) -> f32 {
+        self.far_distance
+    }
+
+    /// Bytes of the far terrain's vertex and index buffers on the GPU.
+    pub fn far_gpu_bytes(&self) -> u64 {
+        self.far
+            .passes
+            .iter()
+            .flatten()
+            .map(|(b, _)| b.size())
+            .chain(self.far.index.as_ref().map(wgpu::Buffer::size))
+            .sum()
+    }
+
+    /// Bytes of the world's vertex and index buffers on the GPU (not the atlas).
+    pub fn world_gpu_bytes(&self) -> u64 {
+        self.world
+            .passes
+            .iter()
+            .flatten()
+            .map(|(b, _)| b.size())
+            .chain(self.world.index.as_ref().map(wgpu::Buffer::size))
+            .sum()
+    }
+
+    /// Uploads the world's pack vertices and its atlas (all at once; the app streams them
+    /// with [`Self::begin_world`]).
+    pub fn upload_world(&mut self, gpu: &GpuContext, mesh: &PackMesh, atlas: &Atlas) {
+        let mut upload = Self::begin_world(gpu, mesh.origin);
+        for s in &mesh.sections {
+            upload.push(gpu, s);
+        }
+        self.finish_world(gpu, upload, atlas);
+    }
+
+    /// Starts a streamed world upload with positions relative to `origin`: push sections
+    /// with [`WorldUpload::push`], then [`Self::finish_world`]. The world drawn so far stays
+    /// until then.
+    pub fn begin_world(gpu: &GpuContext, origin: glam::IVec3) -> WorldUpload {
+        let max = MAX_BATCH_BYTES.min(gpu.device.limits().max_buffer_size);
+        WorldUpload {
+            world: GpuWorld {
+                origin,
+                ..Default::default()
+            },
+            staging: Default::default(),
+            batch_vertices: ((max / (PackVertex::SIZE * 4)).max(1) * 4) as usize,
+            largest: 0,
+        }
+    }
+
+    /// Ends a streamed upload: the last batches, the index buffer and the atlas. Replaces
+    /// the world drawn so far.
+    pub fn finish_world(&mut self, gpu: &GpuContext, mut upload: WorldUpload, atlas: &Atlas) {
+        use wgpu::util::DeviceExt;
+        for pass in 0..3 {
+            upload.flush(gpu, pass);
+        }
+        let mut world = upload.world;
+        if upload.largest > 0 {
+            world.index = Some(
+                gpu.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("shader-pack indices"),
+                        contents: bytemuck::cast_slice(&quad_indices(upload.largest as u32)),
+                        usage: wgpu::BufferUsages::INDEX,
+                    }),
+            );
+        }
+        self.world = world;
+        self.resources.set_atlas(atlas.upload(gpu), atlas.size());
+    }
+
+    /// Renders one frame.
+    pub fn render(&mut self, gpu: &GpuContext, input: &FrameInputs<'_>) -> Result<(), RenderError> {
+        let size = (input.resolution.0.max(1), input.resolution.1.max(1));
+        if self.targets.as_ref().is_none_or(|t| t.size != size) {
+            self.targets = Some(Targets::new(
+                gpu,
+                size,
+                &self.used,
+                &self.settings,
+                self.dh_terrain.is_some() || self.dh_water.is_some(),
+            ));
+        }
+        let mut base = frame(input);
+        for e in self.custom.evaluate(&mut base) {
+            log::debug!("{e}");
+        }
+        let targets = self.targets.as_ref().expect("targets");
+        let res = &self.resources;
+        let mut flipped = [false; BUFFERS];
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+
+        // 0. Shadow pass: solid and cutout terrain, depth → shadowtex1, translucent terrain,
+        //    depth → shadowtex0 (as Iris; both sides of every face, no culling).
+        if let Some(shadow) = &self.shadow {
+            self.shadow_pass(gpu, &mut encoder, shadow, &base);
+        }
+
+        // 1. Clears (both sides of every buffer that clears) and the depth buffer.
+        let fog = match base.get("fogColor") {
+            Some(Value::Vec3(c)) => [f64::from(c.x), f64::from(c.y), f64::from(c.z), 1.0],
+            _ => [0.0, 0.0, 0.0, 1.0],
+        };
+        for (i, b) in targets.buffers.iter().enumerate() {
+            let Some(b) = b else { continue };
+            if !self.settings[i].clear {
+                continue;
+            }
+            let mut c = self.settings[i].clear_color.unwrap_or(match i {
+                0 => fog,
+                1 => [1.0; 4],
+                _ => [0.0; 4],
+            });
+            if !has_alpha(&self.settings[i].format) {
+                c[3] = 1.0;
+            }
+            for view in &b.views {
+                clear_pass(&mut encoder, view, c);
+            }
+        }
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear depth"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &targets.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        let ctx = PassContext {
+            gpu,
+            targets,
+            shadow: self.shadow.as_ref(),
+            res,
+            base: &base,
+            quad: &self.quad,
+            quad_index: &self.quad_index,
+            world: &self.world,
+            far: &self.far,
+        };
+        // 2. prepare
+        for p in &self.prepare {
+            ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
+        }
+        // 3. sky: disc, stars, sun, moon (camera-relative, no depth writes)
+        let far = base.float("far").unwrap_or(128.0);
+        let sky_color = match base.get("skyColor") {
+            Some(Value::Vec3(c)) => *c,
+            _ => glam::Vec3::ONE,
+        };
+        let sky = crate::sky::sky_mesh(
+            far * 4.0,
+            input.scene.sun.direction(),
+            sky_color,
+            crate::sky::star_brightness(base.float("sunAngle").unwrap_or(0.25)),
+            res.moon_uv,
+        );
+        let parts: [(&Option<Program>, &[PackVertex], bool); 4] = [
+            (&self.sky_basic, &sky.disc, true),
+            (&self.stars, &sky.stars, true),
+            (&self.sun, &sky.sun, res.sun.is_some()),
+            (&self.moon, &sky.moon, res.moon.is_some()),
+        ];
+        for (program, vertices, draw) in parts {
+            if let (Some(p), true, false) = (program, draw, vertices.is_empty()) {
+                ctx.sky_pass(&mut encoder, p, vertices, &flipped);
+            }
+        }
+        // 3b. far terrain (Distant Horizons, M8 task 8): its own depth buffer, copied to
+        //     dhDepthTex1 (and dhDepthTex0 until the far water is drawn)
+        if let Some(dh) = &targets.dh {
+            clear_depth(&mut encoder, &dh.depth);
+            if let Some(p) = &self.dh_terrain {
+                ctx.far_pass(&mut encoder, p, 0, &flipped);
+            }
+            for i in [1, 0] {
+                helper_draw(
+                    &mut encoder,
+                    gpu,
+                    &self.depth_copy,
+                    &dh.depth,
+                    &dh.copies[i].1,
+                );
+            }
+        }
+        // 4. opaque terrain
+        if let Some(p) = &self.terrain_solid {
+            ctx.world_pass(&mut encoder, p, 0, &flipped);
+        }
+        if let Some(p) = &self.terrain_cutout {
+            ctx.world_pass(&mut encoder, p, 1, &flipped);
+        }
+        // 5. depth before translucents: depthtex0 (so far) and depthtex1
+        copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 1]);
+        // 6. deferred
+        for p in &self.deferred {
+            ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
+        }
+        // 7. far water (dh_water) → dhDepthTex0, then translucent terrain. The far water is
+        //    tested against the detail area's opaque depth too (merged into the far depth in
+        //    the far projection), so it never covers nearer detail terrain.
+        if let (Some(dh), Some(p)) = (&targets.dh, &self.dh_water) {
+            let near = base.float("near").unwrap_or(0.05);
+            let far_plane = base.float("far").unwrap_or(128.0) * 4.0;
+            let planes = [
+                near,
+                far_plane,
+                base.float("dhNearPlane")
+                    .unwrap_or(crate::uniforms::DH_NEAR),
+                base.float("dhFarPlane").unwrap_or(1.0e4),
+            ];
+            self.dh_merge
+                .draw(&mut encoder, gpu, &targets.depth, &dh.depth, planes);
+            ctx.far_pass(&mut encoder, p, 2, &flipped);
+            helper_draw(
+                &mut encoder,
+                gpu,
+                &self.depth_copy,
+                &dh.depth,
+                &dh.copies[0].1,
+            );
+        }
+        if let Some(p) = &self.water {
+            ctx.world_pass(&mut encoder, p, 2, &flipped);
+        }
+        // 8. full depth: depthtex0 and depthtex2 (no hand)
+        copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 2]);
+        // 9. composite
+        for p in &self.composite {
+            ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
+        }
+        // 10. final → flip into the output
+        let source = match &self.final_pass {
+            Some(p) => {
+                ctx.full_screen(&mut encoder, p, &mut flipped, &targets.final_target.1);
+                &targets.final_target.1
+            }
+            None => {
+                let b = targets.buffers[0].as_ref().expect("colortex0");
+                &b.views[usize::from(flipped[0])]
+            }
+        };
+        flip_into(&mut encoder, gpu, &self.flip, source, &targets.output.1);
+        // 11. history: flipped buffers that aren't cleared copy alt → main
+        for (i, b) in targets.buffers.iter().enumerate() {
+            let Some(b) = b else { continue };
+            if flipped[i] && !self.settings[i].clear {
+                encoder.copy_texture_to_texture(
+                    b.textures[1].as_image_copy(),
+                    b.textures[0].as_image_copy(),
+                    wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+        }
+        gpu.queue.submit([encoder.finish()]);
+        Ok(())
+    }
+
+    /// The shadow pass (frame step 0).
+    fn shadow_pass(
+        &self,
+        gpu: &GpuContext,
+        encoder: &mut wgpu::CommandEncoder,
+        shadow: &ShadowTargets,
+        base: &Uniforms,
+    ) {
+        for (i, c) in shadow.colors.iter().enumerate() {
+            let (Some(c), settings) = (c, &self.shadow_settings.colors[i]) else {
+                continue;
+            };
+            if settings.clear {
+                let mut color = settings.clear_color.unwrap_or([1.0; 4]);
+                if !has_alpha(&settings.format) {
+                    color[3] = 1.0;
+                }
+                clear_pass(encoder, &c.view, color);
+            }
+        }
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear shadow depth"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &shadow.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let targets = self.targets.as_ref().expect("targets");
+        let ctx = PassContext {
+            gpu,
+            targets,
+            shadow: Some(shadow),
+            res: &self.resources,
+            base,
+            quad: &self.quad,
+            quad_index: &self.quad_index,
+            world: &self.world,
+            far: &self.far,
+        };
+        if let Some(p) = &self.shadow_solid {
+            ctx.shadow_world_pass(encoder, p, 0);
+        }
+        if let Some(p) = &self.shadow_cutout {
+            ctx.shadow_world_pass(encoder, p, 1);
+        }
+        helper_draw(
+            encoder,
+            gpu,
+            &self.depth_copy,
+            &shadow.depth,
+            &shadow.copies[1].1,
+        );
+        if let Some(p) = &self.shadow_water {
+            ctx.shadow_world_pass(encoder, p, 2);
+        }
+        helper_draw(
+            encoder,
+            gpu,
+            &self.depth_copy,
+            &shadow.depth,
+            &shadow.copies[0].1,
+        );
+    }
+}
+
+/// `GREATER 0.1` → 0.1; `off` → none.
+fn parse_alpha_test(v: &str) -> Option<f32> {
+    let mut words = v.split_whitespace();
+    match (words.next(), words.next()) {
+        (Some(f), Some(r))
+            if f.eq_ignore_ascii_case("GREATER") || f.eq_ignore_ascii_case("GEQUAL") =>
+        {
+            r.parse().ok()
+        }
+        _ => None,
+    }
+}
+
+/// A `blend.<program>` value → blend state (`off`, or four GL factor names).
+fn parse_blend(v: &str) -> Result<Option<wgpu::BlendState>, String> {
+    let words: Vec<&str> = v.split_whitespace().collect();
+    if words.first().is_some_and(|w| w.eq_ignore_ascii_case("off")) {
+        return Ok(None);
+    }
+    let factor = |w: &str| -> Result<wgpu::BlendFactor, String> {
+        use wgpu::BlendFactor as F;
+        Ok(match w {
+            "ZERO" => F::Zero,
+            "ONE" => F::One,
+            "SRC_COLOR" => F::Src,
+            "ONE_MINUS_SRC_COLOR" => F::OneMinusSrc,
+            "DST_COLOR" => F::Dst,
+            "ONE_MINUS_DST_COLOR" => F::OneMinusDst,
+            "SRC_ALPHA" => F::SrcAlpha,
+            "ONE_MINUS_SRC_ALPHA" => F::OneMinusSrcAlpha,
+            "DST_ALPHA" => F::DstAlpha,
+            "ONE_MINUS_DST_ALPHA" => F::OneMinusDstAlpha,
+            "SRC_ALPHA_SATURATE" => F::SrcAlphaSaturated,
+            other => return Err(format!("unknown blend factor {other}")),
+        })
+    };
+    let [s, d, sa, da] = words.as_slice() else {
+        return Err(format!("blend needs 4 factors: {v}"));
+    };
+    let comp = |src, dst| wgpu::BlendComponent {
+        src_factor: src,
+        dst_factor: dst,
+        operation: wgpu::BlendOperation::Add,
+    };
+    Ok(Some(wgpu::BlendState {
+        color: comp(factor(s)?, factor(d)?),
+        alpha: comp(factor(sa)?, factor(da)?),
+    }))
+}
+
+/// `blend.<program>.<buffer>` lines: buffer index (shadowcolor index in the shadow pass)
+/// → blend state. Unknown buffer names are logged and skipped.
+fn buffer_blends(
+    props: &crate::properties::ShaderProperties,
+    program: &str,
+    phase: Phase,
+) -> Result<std::collections::BTreeMap<usize, Option<wgpu::BlendState>>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for (buffer, value) in props.with_prefix(&format!("blend.{program}.")) {
+        let index = if phase == Phase::Shadow {
+            shadow_color_index(buffer)
+        } else {
+            buffer_index(buffer)
+        };
+        match index {
+            Some(i) => {
+                out.insert(i, parse_blend(value)?);
+            }
+            None => log::warn!("blend.{program}.{buffer}: unknown buffer"),
+        }
+    }
+    Ok(out)
+}
+
+/// Iris's default blending for translucent geometry.
+const TRANSLUCENT_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
+/// The game's blending for stars, sun and moon.
+const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::Zero,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
+fn phase_of(role: &str) -> Phase {
+    match role {
+        "solid" | "cutout" | "water" | "dh_terrain" | "dh_water" => Phase::Gbuffers,
+        "shadow_solid" | "shadow_cutout" | "shadow_water" => Phase::Shadow,
+        "sky" | "stars" | "sun" | "moon" => Phase::Sky,
+        _ => Phase::FullScreen,
+    }
+}
+
+/// The texture a pack sampler binds to. `watershadow`: some program declares a
+/// `watershadow` sampler (then `shadow` means shadowtex1, as in OptiFine and Iris).
+fn source_for(name: &str, phase: Phase, watershadow: bool) -> Source {
+    // Sky and shadow programs follow the gbuffers rules (sky: its texture is the sun or
+    // moon; shadow: no colour or depth buffers to read).
+    let gbuffers = phase != Phase::FullScreen;
+    if phase == Phase::Shadow && (buffer_index(name).is_some() || name.starts_with("depthtex")) {
+        return Source::Black;
+    }
+    match name {
+        "gtexture" | "tex" | "texture" if phase == Phase::Sky => Source::SkyTexture,
+        "gtexture" | "tex" | "texture" if gbuffers => Source::Atlas,
+        "gtexture" | "tex" | "texture" => Source::Buffer(0),
+        "normals" if gbuffers => Source::AtlasNormal,
+        "specular" if gbuffers => Source::AtlasSpecular,
+        "lightmap" => Source::Lightmap,
+        "noisetex" => Source::Noise,
+        "depthtex0" => Source::Depth(0),
+        "depthtex1" => Source::Depth(1),
+        "depthtex2" => Source::Depth(2),
+        "dhDepthTex0" | "dhDepthTex" => Source::DhDepth(0),
+        "dhDepthTex1" => Source::DhDepth(1),
+        "shadowtex0" | "watershadow" => Source::ShadowTex(0),
+        "shadowtex1" => Source::ShadowTex(1),
+        "shadow" => Source::ShadowTex(usize::from(watershadow)),
+        other if shadow_color_index(other).is_some() => {
+            Source::ShadowColor(shadow_color_index(other).unwrap_or_default())
+        }
+        other => match buffer_index(other) {
+            // Iris lets gbuffers programs sample colortex4 and up only.
+            Some(i) if gbuffers && i < 4 => Source::Black,
+            Some(i) => Source::Buffer(i),
+            None => {
+                log::warn!("sampler {other} has no texture in Aktis yet; binding black");
+                Source::Black
+            }
+        },
+    }
+}
+
+/// (fragment output location, colour buffer) a program writes.
+fn output_buffers(p: &CompiledProgram) -> Vec<(u32, usize)> {
+    p.layout
+        .fragment_outputs
+        .iter()
+        .filter_map(|&loc| {
+            let buffer = match &p.draw_buffers {
+                Some(list) => *list.get(loc as usize)? as usize,
+                None => loc as usize,
+            };
+            Some((loc, buffer))
+        })
+        .collect()
+}
+
+fn build_program(
+    gpu: &GpuContext,
+    props: &crate::properties::ShaderProperties,
+    role: &'static str,
+    mut p: CompiledProgram,
+    formats: &Formats,
+    watershadow: bool,
+    customs: &CustomTextures,
+) -> Result<Program, String> {
+    let device = &gpu.device;
+    let phase = phase_of(role);
+    let name = p.name.clone();
+    let err = |m: String| format!("{name}: {m}");
+    let filterable = |s: Source| match s {
+        Source::Buffer(i) => formats.buffers[i].1,
+        // Inside the shadow pass shadowcolor is the (filterable) stand-in.
+        Source::ShadowColor(i) if phase != Phase::Shadow => formats.shadow_colors[i].1,
+        Source::Depth(_) | Source::DhDepth(_) | Source::ShadowTex(_) => device
+            .features()
+            .contains(wgpu::Features::FLOAT32_FILTERABLE),
+        _ => true,
+    };
+
+    for t in &p.layout.textures {
+        if t.is_image() {
+            return Err(err(format!("image {} isn't supported yet", t.name)));
+        }
+        if !t.ty.starts_with("sampler2D") {
+            return Err(err(format!("{} {} isn't supported yet", t.ty, t.name)));
+        }
+    }
+    // A custom texture replaces the sampler's usual source in its stage.
+    let source_of = |t: &TextureSlot| match customs.find(role, &t.name) {
+        Some(i) => Source::Custom(i),
+        None => source_for(&t.name, phase, watershadow),
+    };
+    let kind_of = |t: &TextureSlot| match source_of(t) {
+        Source::Custom(i) => customs.0[i].kind,
+        source => SamplerKind::of(source, filterable(source)),
+    };
+    p.share_samplers(kind_of).map_err(|e| e.to_string())?;
+
+    // Bind group layout: uniforms at 0, then each texture, then the shared samplers.
+    let mut entries = Vec::new();
+    let vis = wgpu::ShaderStages::VERTEX_FRAGMENT;
+    if p.layout.uniform_block_size > 0 {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: vis,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
+    }
+    let mut slots = Vec::new();
+    let mut samplers: Vec<(u32, SamplerKind)> = Vec::new();
+    for t in &p.layout.textures {
+        let source = source_of(t);
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: t.texture_binding,
+            visibility: vis,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float {
+                    filterable: filterable(source),
+                },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        });
+        if let Some(b) = t.sampler_binding
+            && !samplers.iter().any(|(s, _)| *s == b)
+        {
+            samplers.push((b, kind_of(t)));
+        }
+        slots.push(Slot {
+            texture_binding: t.texture_binding,
+            source,
+        });
+    }
+    for (binding, kind) in &samplers {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: *binding,
+            visibility: vis,
+            ty: wgpu::BindingType::Sampler(kind.binding_type()),
+            count: None,
+        });
+    }
+    // Over the device's limits wgpu would raise an uncaptured error (a panic by default):
+    // skip the program instead. Metal allows 16 samplers per stage.
+    let limits = device.limits();
+    let (textures, max_textures) = (
+        slots.len() as u32,
+        limits.max_sampled_textures_per_shader_stage,
+    );
+    let (sampler_count, max_samplers) =
+        (samplers.len() as u32, limits.max_samplers_per_shader_stage);
+    if textures > max_textures || sampler_count > max_samplers {
+        return Err(err(format!(
+            "uses {textures} textures and {sampler_count} samplers; this GPU allows \
+             {max_textures} textures and {max_samplers} samplers per stage"
+        )));
+    }
+    let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(&name),
+        entries: &entries,
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(&name),
+        bind_group_layouts: &[Some(&bind_group_layout)],
+        immediate_size: 0,
+    });
+
+    // Vertex inputs from the pack vertex buffer.
+    let mut attributes = Vec::new();
+    for v in &p.layout.vertex_inputs {
+        let float = matches!(v.ty.as_str(), "float" | "vec2" | "vec3" | "vec4");
+        if !float {
+            return Err(err(format!(
+                "vertex input {} is {}; only float inputs are supported",
+                v.name, v.ty
+            )));
+        }
+        let attribute = if role.starts_with("dh_") {
+            PackVertex::dh_attribute(v.location)
+        } else {
+            PackVertex::attribute(v.location)
+        };
+        let a = attribute.ok_or_else(|| {
+            err(format!(
+                "vertex input {} (location {}) has no data",
+                v.name, v.location
+            ))
+        })?;
+        attributes.push(a);
+    }
+
+    // Colour targets per output location: colour buffers, or shadowcolor buffers for
+    // shadow programs.
+    let target_format = |b: usize| {
+        if phase == Phase::Shadow {
+            formats.shadow_colors[b]
+        } else {
+            formats.buffers[b]
+        }
+    };
+    let count = if phase == Phase::Shadow {
+        SHADOW_COLORS
+    } else {
+        BUFFERS
+    };
+    let outputs: Vec<(u32, usize)> = output_buffers(&p)
+        .into_iter()
+        .filter(|(_, b)| {
+            let ok = *b < count;
+            if !ok {
+                log::warn!("{name}: draw buffer {b} doesn't exist");
+            }
+            ok
+        })
+        .collect();
+    let max_loc = outputs
+        .iter()
+        .map(|(l, _)| *l as usize + 1)
+        .max()
+        .unwrap_or(0);
+    if max_loc > device.limits().max_color_attachments as usize {
+        return Err(err(format!(
+            "{max_loc} colour outputs; the device allows {}",
+            device.limits().max_color_attachments
+        )));
+    }
+    let blend = match props.get(&format!("blend.{name}")) {
+        Some(v) => parse_blend(v).map_err(err)?,
+        // Translucent geometry blends as in the game, in the shadow pass too.
+        None if matches!(role, "water" | "shadow_water" | "dh_water") => Some(TRANSLUCENT_BLEND),
+        // The game draws stars, sun and moon additively.
+        None if matches!(role, "stars" | "sun" | "moon") => Some(ADDITIVE_BLEND),
+        None => None,
+    };
+    // `blend.<program>.<buffer>` overrides the program's blend for one buffer.
+    let per_buffer = buffer_blends(props, &name, phase).map_err(err)?;
+    let mut targets_state: Vec<Option<wgpu::ColorTargetState>> = vec![None; max_loc];
+    for (loc, b) in &outputs {
+        let (format, _, alpha) = target_format(*b);
+        targets_state[*loc as usize] = Some(wgpu::ColorTargetState {
+            format,
+            blend: per_buffer.get(b).copied().unwrap_or(blend),
+            // Formats without alpha keep it at 1 (GL reads them so).
+            write_mask: if alpha {
+                wgpu::ColorWrites::ALL
+            } else {
+                wgpu::ColorWrites::COLOR
+            },
+        });
+    }
+    if role == "final" {
+        // The final pass writes location 0 to the screen.
+        targets_state = vec![Some(wgpu::ColorTargetState {
+            format: targets::OUTPUT_FORMAT,
+            blend,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+    }
+    if targets_state.is_empty() && phase == Phase::FullScreen {
+        return Err(err("writes no colour buffer".into()));
+    }
+
+    let module = |stage: Stage| {
+        let s = p.stage(stage).expect("graphics program");
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(&s.path),
+            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(s.module.clone())),
+        })
+    };
+    // The shadow-compare filter (ADR 0017), for stages that do shadow compares (wgpu
+    // rejects a constant the module doesn't have).
+    let filter_key = SHADOW_FILTER_CONSTANT.to_string();
+    let filter = [(
+        filter_key.as_str(),
+        f64::from(u8::from(formats.compare_filter)),
+    )];
+    let constants = |stage: Stage| -> &[(&str, f64)] {
+        if p.stage(stage).is_some_and(|s| s.has_shadow_filter()) {
+            &filter
+        } else {
+            &[]
+        }
+    };
+    let options = |stage: Stage| wgpu::PipelineCompilationOptions {
+        constants: constants(stage),
+        ..Default::default()
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let (vs, fs) = (module(Stage::Vertex), module(Stage::Fragment));
+    let gbuffers = phase != Phase::FullScreen;
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(&name),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &vs,
+            entry_point: Some("main"),
+            compilation_options: options(Stage::Vertex),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: PackVertex::SIZE,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &attributes,
+            })],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            // The patch flips y (ADR 0014), so the game's counter-clockwise fronts arrive
+            // clockwise.
+            front_face: wgpu::FrontFace::Cw,
+            // The shadow pass draws both sides, as the game does (thin and one-sided
+            // geometry still casts shadows).
+            cull_mode: (phase == Phase::Gbuffers).then_some(wgpu::Face::Back),
+            ..Default::default()
+        },
+        // The sky doesn't touch depth (it stays 1 where only sky is seen, as packs expect).
+        depth_stencil: gbuffers.then_some(wgpu::DepthStencilState {
+            format: targets::DEPTH_FORMAT,
+            depth_write_enabled: Some(matches!(phase, Phase::Gbuffers | Phase::Shadow)),
+            depth_compare: Some(if phase == Phase::Sky {
+                wgpu::CompareFunction::Always
+            } else {
+                wgpu::CompareFunction::LessEqual
+            }),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &fs,
+            entry_point: Some("main"),
+            compilation_options: options(Stage::Fragment),
+            targets: &targets_state,
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(err(e.to_string()));
+    }
+    let uniform_buffer = (p.layout.uniform_block_size > 0).then(|| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(&name),
+            size: u64::from(p.layout.uniform_block_size).next_multiple_of(16),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    });
+    let render_stage = match role {
+        "solid" | "shadow_solid" | "dh_terrain" => 8,
+        "cutout" | "shadow_cutout" => 10,
+        "water" | "shadow_water" | "dh_water" => 17,
+        "sky" => 1,
+        "sun" => 4,
+        "moon" => 5,
+        "stars" => 6,
+        _ => 0,
+    };
+    Ok(Program {
+        name,
+        role,
+        render_stage,
+        layout: p.layout,
+        pipeline,
+        bind_group_layout,
+        uniform_buffer,
+        slots,
+        samplers,
+        outputs,
+        warned_missing: std::cell::Cell::new(false),
+    })
+}
+
+/// A helper pipeline drawing one full-screen triangle from one texture binding.
+fn helper_pipeline(
+    gpu: &GpuContext,
+    label: &str,
+    source: &str,
+    format: wgpu::TextureFormat,
+    depth_input: bool,
+) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
+    let device = &gpu.device;
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: if depth_input {
+                    wgpu::TextureSampleType::Depth
+                } else {
+                    wgpu::TextureSampleType::Float { filterable: false }
+                },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(format.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    (pipeline, layout)
+}
+
+fn clear_pass(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, c: [f64; 4]) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear buffer"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: c[0],
+                    g: c[1],
+                    b: c[2],
+                    a: c[3],
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
+fn helper_draw(
+    encoder: &mut wgpu::CommandEncoder,
+    gpu: &GpuContext,
+    helper: &(wgpu::RenderPipeline, wgpu::BindGroupLayout),
+    input: &wgpu::TextureView,
+    output: &wgpu::TextureView,
+) {
+    let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &helper.1,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(input),
+        }],
+    });
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("helper"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: output,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(&helper.0);
+    pass.set_bind_group(0, &bind, &[]);
+    pass.draw(0..3, 0..1);
+}
+
+/// Clears a depth buffer to 1.
+fn clear_depth(encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear depth"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
+fn copy_depth(
+    encoder: &mut wgpu::CommandEncoder,
+    gpu: &GpuContext,
+    helper: &(wgpu::RenderPipeline, wgpu::BindGroupLayout),
+    targets: &Targets,
+    which: &[usize],
+) {
+    for &i in which {
+        helper_draw(
+            encoder,
+            gpu,
+            helper,
+            &targets.depth,
+            &targets.depth_copies[i].1,
+        );
+    }
+}
+
+fn flip_into(
+    encoder: &mut wgpu::CommandEncoder,
+    gpu: &GpuContext,
+    helper: &(wgpu::RenderPipeline, wgpu::BindGroupLayout),
+    source: &wgpu::TextureView,
+    output: &wgpu::TextureView,
+) {
+    helper_draw(encoder, gpu, helper, source, output);
+}
+
+/// What every pass needs.
+struct PassContext<'a> {
+    gpu: &'a GpuContext,
+    targets: &'a Targets,
+    shadow: Option<&'a ShadowTargets>,
+    res: &'a Resources,
+    base: &'a Uniforms,
+    quad: &'a wgpu::Buffer,
+    quad_index: &'a wgpu::Buffer,
+    world: &'a GpuWorld,
+    far: &'a GpuWorld,
+}
+
+impl PassContext<'_> {
+    /// Writes the program's uniform block for this draw.
+    fn upload_uniforms(&self, p: &Program, kind: DrawKind) {
+        let Some(buffer) = &p.uniform_buffer else {
+            return;
+        };
+        let mut values = self.base.with_draw(kind);
+        values.set("renderStage", Value::Int(p.render_stage));
+        let block = write_block(&p.layout, &values);
+        if !block.missing.is_empty() && !p.warned_missing.replace(true) {
+            log::warn!("{}: no value for {:?} (left at 0)", p.name, block.missing);
+        }
+        self.gpu.queue.write_buffer(buffer, 0, &block.bytes);
+    }
+
+    /// The bind group of a pass: `writes[i]` = the side of buffer i the pass writes.
+    fn bind_group(
+        &self,
+        p: &Program,
+        flipped: &[bool; BUFFERS],
+        writes: &[Option<usize>; BUFFERS],
+    ) -> wgpu::BindGroup {
+        let mut entries = Vec::new();
+        if let Some(b) = &p.uniform_buffer {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 0,
+                resource: b.as_entire_binding(),
+            });
+        }
+        let r = self.res;
+        for s in &p.slots {
+            let view = match s.source {
+                Source::Atlas => &r.atlas.view,
+                Source::SkyTexture => match (p.role, &r.sun, &r.moon) {
+                    ("sun", Some(t), _) | ("moon", _, Some(t)) => &t.view,
+                    _ => &r.white.view,
+                },
+                Source::AtlasNormal => &r.atlas_normal.view,
+                Source::AtlasSpecular => &r.atlas_specular.view,
+                Source::Lightmap => &r.lightmap.view,
+                Source::Noise => &r.noise.view,
+                Source::Custom(i) => &r.custom.0[i].tex.view,
+                // Inside the shadow pass the shadow map is being drawn: stand-ins.
+                Source::ShadowTex(i) => match self.shadow {
+                    Some(s) if phase_of(p.role) != Phase::Shadow => &s.copies[i].1,
+                    _ => &r.shadow_depth.view,
+                },
+                Source::ShadowColor(i) => match self.shadow.and_then(|s| s.colors[i].as_ref()) {
+                    Some(c) if phase_of(p.role) != Phase::Shadow => &c.view,
+                    _ => &r.shadow_color.view,
+                },
+                Source::Black => &r.black.view,
+                Source::Depth(i) => &self.targets.depth_copies[i].1,
+                Source::DhDepth(i) => match &self.targets.dh {
+                    Some(dh) if phase_of(p.role) != Phase::Shadow => &dh.copies[i].1,
+                    _ => &r.shadow_depth.view,
+                },
+                Source::Buffer(i) => match &self.targets.buffers[i] {
+                    Some(b) => {
+                        let mut side = usize::from(flipped[i]);
+                        // A gbuffers program can't read the texture it renders into (wgpu
+                        // forbids it): it gets the other side.
+                        if writes[i] == Some(side) {
+                            side ^= 1;
+                        }
+                        &b.views[side]
+                    }
+                    None => &r.black.view,
+                },
+            };
+            entries.push(wgpu::BindGroupEntry {
+                binding: s.texture_binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
+        for (binding, kind) in &p.samplers {
+            let sampler = match kind {
+                SamplerKind::Atlas => &r.atlas_sampler,
+                SamplerKind::NearestClamp => &r.nearest_clamp,
+                SamplerKind::LinearClamp => &r.linear_clamp,
+                SamplerKind::LinearRepeat => &r.linear_repeat,
+                SamplerKind::NearestRepeat => &r.nearest_repeat,
+            };
+            entries.push(wgpu::BindGroupEntry {
+                binding: *binding,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            });
+        }
+        self.gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(&p.name),
+                layout: &p.bind_group_layout,
+                entries: &entries,
+            })
+    }
+
+    /// Colour attachments for the program's outputs, writing side `side_of(buffer)`.
+    fn attachments<'v>(
+        &'v self,
+        p: &Program,
+        side_of: impl Fn(usize) -> usize,
+    ) -> Vec<Option<wgpu::RenderPassColorAttachment<'v>>> {
+        let max = p
+            .outputs
+            .iter()
+            .map(|(l, _)| *l as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let mut out = vec![None; max];
+        for &(loc, b) in &p.outputs {
+            if let Some(buf) = &self.targets.buffers[b] {
+                out[loc as usize] = Some(wgpu::RenderPassColorAttachment {
+                    view: &buf.views[side_of(b)],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                });
+            }
+        }
+        out
+    }
+
+    /// Draws sky triangles (camera-relative) with a sky program.
+    fn sky_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        vertices: &[PackVertex],
+        flipped: &[bool; BUFFERS],
+    ) {
+        use wgpu::util::DeviceExt;
+        self.upload_uniforms(p, DrawKind::Sky);
+        let buffer = self
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("sky vertices"),
+                contents: bytemuck::cast_slice(vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+        let mut writes = [None; BUFFERS];
+        for &(_, b) in &p.outputs {
+            writes[b] = Some(usize::from(flipped[b]));
+        }
+        let bind = self.bind_group(p, flipped, &writes);
+        let attachments = self.attachments(p, |b| usize::from(flipped[b]));
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(&p.name),
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.targets.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&p.pipeline);
+        rp.set_bind_group(0, &bind, &[]);
+        rp.set_vertex_buffer(0, buffer.slice(..));
+        rp.draw(0..vertices.len() as u32, 0..1);
+    }
+
+    /// Draws one pass of the world (`pass` 0 solid, 1 cutout, 2 translucent).
+    fn world_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        pass: usize,
+        flipped: &[bool; BUFFERS],
+    ) {
+        let kind = DrawKind::Terrain {
+            mesh_origin: self.world.origin,
+        };
+        self.draw_world(
+            encoder,
+            p,
+            self.world,
+            pass,
+            flipped,
+            &self.targets.depth,
+            kind,
+        );
+    }
+
+    /// Draws far terrain with a Distant Horizons program into the far terrain's own depth
+    /// buffer (`dh_terrain`: pass 0, `dh_water`: pass 2).
+    fn far_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        pass: usize,
+        flipped: &[bool; BUFFERS],
+    ) {
+        let Some(dh) = &self.targets.dh else { return };
+        let kind = DrawKind::Distant {
+            mesh_origin: self.far.origin,
+        };
+        self.draw_world(encoder, p, self.far, pass, flipped, &dh.depth, kind);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_world(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        world: &GpuWorld,
+        pass: usize,
+        flipped: &[bool; BUFFERS],
+        depth: &wgpu::TextureView,
+        kind: DrawKind,
+    ) {
+        let (Some(index), batches) = (&world.index, &world.passes[pass]) else {
+            return;
+        };
+        if batches.is_empty() {
+            return;
+        }
+        self.upload_uniforms(p, kind);
+        // gbuffers write the side being read.
+        let mut writes = [None; BUFFERS];
+        for &(_, b) in &p.outputs {
+            writes[b] = Some(usize::from(flipped[b]));
+        }
+        let bind = self.bind_group(p, flipped, &writes);
+        let attachments = self.attachments(p, |b| usize::from(flipped[b]));
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(&p.name),
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&p.pipeline);
+        rp.set_bind_group(0, &bind, &[]);
+        rp.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+        for (buffer, quads) in batches {
+            rp.set_vertex_buffer(0, buffer.slice(..));
+            rp.draw_indexed(0..quads * 6, 0, 0..1);
+        }
+    }
+
+    /// Draws one terrain pass into the shadow map with a shadow program.
+    fn shadow_world_pass(&self, encoder: &mut wgpu::CommandEncoder, p: &Program, pass: usize) {
+        let Some(shadow) = self.shadow else { return };
+        let (Some(index), batches) = (&self.world.index, &self.world.passes[pass]) else {
+            return;
+        };
+        if batches.is_empty() {
+            return;
+        }
+        self.upload_uniforms(
+            p,
+            DrawKind::Shadow {
+                mesh_origin: self.world.origin,
+            },
+        );
+        let bind = self.bind_group(p, &[false; BUFFERS], &[None; BUFFERS]);
+        let max = p
+            .outputs
+            .iter()
+            .map(|(l, _)| *l as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let mut attachments = vec![None; max];
+        for &(loc, b) in &p.outputs {
+            if let Some(c) = &shadow.colors[b] {
+                attachments[loc as usize] = Some(wgpu::RenderPassColorAttachment {
+                    view: &c.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                });
+            }
+        }
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(&p.name),
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &shadow.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&p.pipeline);
+        rp.set_bind_group(0, &bind, &[]);
+        rp.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+        for (buffer, quads) in batches {
+            rp.set_vertex_buffer(0, buffer.slice(..));
+            rp.draw_indexed(0..quads * 6, 0, 0..1);
+        }
+    }
+
+    /// A full-screen pass: reads the current side, writes the other, flips what it wrote.
+    /// `screen` is the attachment for a program with no colour buffer outputs (final).
+    fn full_screen(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        flipped: &mut [bool; BUFFERS],
+        screen: &wgpu::TextureView,
+    ) {
+        self.upload_uniforms(p, DrawKind::FullScreen);
+        let is_final = p.name == "final";
+        let mut writes = [None; BUFFERS];
+        if !is_final {
+            for &(_, b) in &p.outputs {
+                writes[b] = Some(usize::from(!flipped[b]));
+            }
+        }
+        let bind = self.bind_group(p, flipped, &writes);
+        let attachments = if is_final {
+            // The final pass writes location 0 to the screen.
+            vec![Some(wgpu::RenderPassColorAttachment {
+                view: screen,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })]
+        } else {
+            self.attachments(p, |b| usize::from(!flipped[b]))
+        };
+        {
+            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(&p.name),
+                color_attachments: &attachments,
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rp.set_pipeline(&p.pipeline);
+            rp.set_bind_group(0, &bind, &[]);
+            rp.set_vertex_buffer(0, self.quad.slice(..));
+            rp.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint32);
+            rp.draw_indexed(0..6, 0, 0..1);
+        }
+        if !is_final {
+            for &(_, b) in &p.outputs {
+                flipped[b] = !flipped[b];
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alpha_tests_and_blends_parse() {
+        assert_eq!(parse_alpha_test("GREATER 0.005"), Some(0.005));
+        assert_eq!(parse_alpha_test("off"), None);
+        assert_eq!(parse_blend("off").unwrap(), None);
+        let b = parse_blend("SRC_ALPHA ONE ZERO ONE").unwrap().unwrap();
+        assert_eq!(b.color.dst_factor, wgpu::BlendFactor::One);
+        assert_eq!(b.alpha.src_factor, wgpu::BlendFactor::Zero);
+        assert!(parse_blend("SRC_ALPHA ONE").is_err());
+        assert!(parse_blend("SRC_ALPHA ONE BOGUS ONE").is_err());
+    }
+
+    #[test]
+    fn per_buffer_blends_parse() {
+        let props = crate::properties::ShaderProperties::parse(
+            "blend.gbuffers_water=SRC_ALPHA ONE_MINUS_SRC_ALPHA ONE ONE_MINUS_SRC_ALPHA\n\
+             blend.gbuffers_water.colortex4=off\n\
+             blend.gbuffers_water.gaux2=ONE ONE ONE ONE\n\
+             blend.gbuffers_water.nonsense=off\n\
+             blend.shadow.shadowcolor1=off\n",
+            &mut crate::cpp::Defines::default(),
+        );
+        let b = buffer_blends(&props, "gbuffers_water", Phase::Gbuffers).unwrap();
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert_eq!(b[&4], None, "colortex4 off");
+        let gaux2 = b[&5].expect("gaux2 = colortex5 blends");
+        assert_eq!(gaux2.color.src_factor, wgpu::BlendFactor::One);
+        let s = buffer_blends(&props, "shadow", Phase::Shadow).unwrap();
+        assert_eq!(
+            s.get(&1),
+            Some(&None),
+            "shadowcolor index in the shadow pass"
+        );
+        assert!(
+            buffer_blends(&props, "gbuffers_terrain", Phase::Gbuffers)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn sampler_sources() {
+        let src = |n: &str, p: Phase| source_for(n, p, false);
+        assert_eq!(src("gtexture", Phase::Gbuffers), Source::Atlas);
+        assert_eq!(src("gtexture", Phase::FullScreen), Source::Buffer(0));
+        assert_eq!(src("colortex2", Phase::Gbuffers), Source::Black);
+        assert_eq!(src("gaux1", Phase::Gbuffers), Source::Buffer(4));
+        assert_eq!(src("depthtex1", Phase::FullScreen), Source::Depth(1));
+        assert_eq!(src("mystery", Phase::FullScreen), Source::Black);
+        // Shadow textures.
+        assert_eq!(src("shadowtex0", Phase::FullScreen), Source::ShadowTex(0));
+        assert_eq!(src("shadowtex1", Phase::Gbuffers), Source::ShadowTex(1));
+        assert_eq!(src("shadow", Phase::FullScreen), Source::ShadowTex(0));
+        assert_eq!(
+            source_for("shadow", Phase::FullScreen, true),
+            Source::ShadowTex(1),
+            "with watershadow declared, shadow excludes translucents"
+        );
+        assert_eq!(src("watershadow", Phase::FullScreen), Source::ShadowTex(0));
+        assert_eq!(
+            src("shadowcolor", Phase::FullScreen),
+            Source::ShadowColor(0)
+        );
+        assert_eq!(src("shadowcolor5", Phase::Gbuffers), Source::ShadowColor(5));
+        // Shadow programs: the atlas, no colour or depth buffers.
+        assert_eq!(src("gtexture", Phase::Shadow), Source::Atlas);
+        assert_eq!(src("colortex4", Phase::Shadow), Source::Black);
+        assert_eq!(src("depthtex0", Phase::Shadow), Source::Black);
+        assert_eq!(src("noisetex", Phase::Shadow), Source::Noise);
+    }
+}

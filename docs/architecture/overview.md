@@ -31,16 +31,31 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
 
 1. **Assets:** the user points Aktis at their Minecraft install; `aktis-assets` builds an
    asset stack (jar + resource packs) and resolves blockstates → models → textures.
-2. **World:** `aktis-world` opens a save and reads the chunks inside the selection.
+2. **World:** `aktis-world` opens a save and reads the chunks (and data-driven entities) inside the selection.
 3. **Scene:** `aktis-scene` holds camera, sun, sky and fog (saved as TOML).
-4. **Upload:** `aktis-render` turns world + assets into GPU buffers that both engines share
-   (voxel grid and texture atlas for the path tracer; meshes for rasterization).
-5. **Render:** the active engine renders into a texture shown in the egui viewport. The path
-   tracer accumulates samples progressively.
-6. **Export:** `aktis-render` reads the image back; the app saves it (PNG first).
+4. **Upload:** `aktis-render` turns world + assets into GPU data (it depends on
+   `aktis-assets` directly for baked models and the texture array): section meshes + one
+   block texture array for the preview (Working) and the shader-pack engine. The path tracer
+   sorts the same quads into a brick grid (`aktis-pt`, ADR 0007; Working). Steps 1–4 up to meshing run on a background thread in the app;
+   only the GPU upload happens on the UI thread. Since M8 task 2a only the engines in use
+   get geometry: the CPU keeps the blocks, entities and assets, and meshes again when
+   another engine is chosen (ADR 0020). Since M8 a far-terrain heightfield
+   around the detail area is drawn by every engine, a memory budget sizes the detail area,
+   and the detail area re-centres on the camera
+   ([far-terrain.md](../subsystems/far-terrain.md), ADRs 0019 and 0020).
+5. **Render:** the active engine renders into a texture shown in the egui viewport: the
+   rasterized Preview (ADR 0006), the Path Tracer or a Shader Pack. The path tracer accumulates samples progressively, one pass
+   per frame, and the preview stands in while the camera moves.
+6. **Export:** `aktis_render::export::save_png` reads the selected engine's output back and
+   writes an 8-bit PNG at the render size (the output resolution, or the viewport's); the
+   app's "Save PNG…" picks the file (Working).
 
-Animation (M7) will add a timeline that produces a `Scene` per frame and loops steps 5–6. No
-other layer needs to change; that's why scene values are plain data.
+Animation (M7, `Working`): `aktis-scene`'s timeline evaluates keyframe tracks into a
+`Scene` per frame, and the app's render queue loops steps 5–6 at a fixed output resolution
+through the viewport's own engine instances, writing PNG frames that the user's own ffmpeg
+encodes into a video. Engines only gain a `FrameClock` (time,
+delta, frame index) in `FrameInput`; no other layer changes (ADR 0018,
+[animation.md](../subsystems/animation.md)).
 
 ## Platform rules
 
@@ -48,10 +63,13 @@ other layer needs to change; that's why scene values are plain data.
 |---|---|
 | Use wgpu only; no direct Metal/D3D/Vulkan calls | One codebase for both platforms |
 | Check `adapter.features()` / `limits()` before using optional features, and provide a fallback | Metal and DX12 differ (e.g. binding limits, hardware ray queries) |
+| Direct draws use `base_vertex` and a non-zero first instance (preview, ADR 0006) | Supported on Metal, DX12 and Vulkan |
 | No hardware ray-tracing requirement | Voxel traversal works on every GPU; hardware RT may be an optional speed-up later |
+| In WGSL, never write a vector component with a runtime index (`v[k] = …`); use a masked `select` | FXC (DX12) fails with X3500 "array reference cannot be used as an l-value"; Metal accepts it, so only Windows CI catches it |
 | Keep shader-pack translation backend-neutral (GLSL → SPIR-V → naga) | Same pipeline on Metal and DX12 |
 | Paths via `std::path` + `directories`; never hard-code `/` or `\` | Windows and macOS file layouts differ |
-| Find the Minecraft folder per OS (`~/Library/Application Support/minecraft`, `%APPDATA%\.minecraft`) | Default asset discovery |
+| Native libraries only behind a Cargo feature, with a prebuilt package for each release platform and the build working without them (OIDN: feature `denoise`, ADR 0011) | `cargo build` must work on a fresh checkout on both platforms |
+| Find launcher folders per OS (vanilla `minecraft`/`.minecraft`, `PrismLauncher`) via `directories`; see [assets.md](../subsystems/assets.md#install-discovery) | Default asset discovery |
 
 ## Key decisions
 

@@ -1,0 +1,122 @@
+use super::*;
+
+fn spec(frames: Range<u32>, target: JobTarget) -> JobSpec {
+    JobSpec {
+        kind: JobKind::Animation,
+        engine: EngineChoice::Preview,
+        pt: PtJobSettings {
+            spp: 4,
+            bounces: 2,
+            pbr: true,
+            denoise: false,
+        },
+        scene: Scene::default(),
+        timeline: Timeline::default(),
+        frames,
+        size: (64, 36),
+        target,
+        skip_existing: false,
+    }
+}
+
+#[test]
+fn frames_are_numbered_from_one_with_at_least_four_digits() {
+    let dir = Path::new("/out");
+    assert_eq!(
+        frame_path(dir, "flyover", 0, 299),
+        PathBuf::from("/out/flyover_0001.png")
+    );
+    assert_eq!(
+        frame_path(dir, "flyover", 299, 299),
+        PathBuf::from("/out/flyover_0300.png")
+    );
+    // Frame index 9999 is number 10000: five digits for every frame of that job.
+    assert_eq!(
+        frame_path(dir, "a", 0, 9999),
+        PathBuf::from("/out/a_00001.png")
+    );
+    assert_eq!(
+        frame_path(dir, "a", 9998, 9999),
+        PathBuf::from("/out/a_09999.png")
+    );
+    assert_eq!(
+        frame_path(dir, "a", 9998, 9998),
+        PathBuf::from("/out/a_9999.png")
+    );
+}
+
+#[test]
+fn the_ffmpeg_pattern_matches_the_frame_names() {
+    let dir = Path::new("/out");
+    assert_eq!(
+        frame_pattern(dir, "fly", 299),
+        PathBuf::from("/out/fly_%04d.png")
+    );
+    assert_eq!(
+        frame_pattern(dir, "fly", 9999),
+        PathBuf::from("/out/fly_%05d.png")
+    );
+}
+
+#[test]
+fn spec_paths_follow_the_target() {
+    let s = spec(
+        30..60,
+        JobTarget::Sequence {
+            dir: "/out".into(),
+            name: "x".into(),
+        },
+    );
+    assert_eq!(s.frame_count(), 30);
+    assert_eq!(s.path(30), PathBuf::from("/out/x_0031.png"));
+    let still = spec(45..46, JobTarget::File("/out/still.png".into()));
+    assert_eq!(still.path(45), PathBuf::from("/out/still.png"));
+    let c = s.clock(45);
+    assert_eq!((c.frame, c.time), (Some(45), 1.5));
+}
+
+#[test]
+fn existing_files_are_found() {
+    let dir = std::env::temp_dir().join(format!("aktis-job-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = spec(
+        0..3,
+        JobTarget::Sequence {
+            dir: dir.clone(),
+            name: "f".into(),
+        },
+    );
+    assert!(s.existing_files().is_empty());
+    std::fs::write(dir.join("f_0002.png"), b"x").unwrap();
+    std::fs::write(dir.join("other_0001.png"), b"x").unwrap();
+    assert_eq!(s.existing_files(), [dir.join("f_0002.png")]);
+    // Resuming skips the frame on disk; replacing renders it again.
+    assert_eq!(s.frames_to_render(), [0, 1, 2]);
+    let resume = JobSpec {
+        skip_existing: true,
+        ..s.clone()
+    };
+    assert_eq!(resume.frames_to_render(), [0, 2]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn eta_is_the_mean_frame_time_times_frames_left() {
+    assert_eq!(eta(Duration::from_secs(10), 0, 100), None);
+    assert_eq!(
+        eta(Duration::from_secs(10), 5, 100),
+        Some(Duration::from_secs(190))
+    );
+    assert_eq!(eta(Duration::from_secs(10), 100, 100), Some(Duration::ZERO));
+}
+
+#[test]
+fn labels_and_durations() {
+    assert_eq!(format_duration(Duration::from_secs(5)), "5 s");
+    assert_eq!(format_duration(Duration::from_secs(123)), "2:03");
+    assert_eq!(format_duration(Duration::from_secs(3723)), "1:02:03");
+    assert_eq!(frame_log_line(37, 300, 4.12), "frame 37/300 · 4.1 s");
+    assert!(JobStatus::Paused.is_active());
+    assert!(!JobStatus::Done.is_active());
+    assert_eq!(JobStatus::Failed("x".into()).label(), "Failed");
+}

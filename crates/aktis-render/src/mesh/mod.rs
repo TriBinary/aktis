@@ -1,0 +1,492 @@
+//! CPU meshing: turns a [`BlockGrid`] plus [`MeshAssets`] into per-section vertex data, split
+//! into opaque, cutout and translucent passes.
+//!
+//! Vertices are 16 bytes. Positions are fixed-point and relative to their section, so they
+//! are exact enough anywhere in the world; the renderer adds each section's offset from the
+//! mesh origin. Every quad is 4 consecutive vertices drawn as two triangles `0-1-2, 0-2-3`, so
+//! no index data is stored (see [`quad_indices`]).
+
+pub(crate) mod assets;
+mod entity;
+pub(crate) mod fluid;
+mod light;
+mod tint;
+
+use aktis_assets::{AlphaKind, Direction};
+use aktis_world::{AIR, BlockGrid, BlockId, Section};
+use glam::{IVec3, Vec3};
+use rayon::prelude::*;
+
+pub use assets::MeshAssets;
+pub use entity::{EntityMeshStats, mesh_entities};
+pub use light::light_level;
+pub use tint::{FOLIAGE, GRASS, WATER, tint_color};
+
+/// Scale of [`Vertex::position`]: units per block.
+pub const POSITION_SCALE: f32 = 1024.0;
+/// Bias of [`Vertex::position`] in blocks, so slightly negative positions (oversized model
+/// elements) still fit: `stored = (local + BIAS) × SCALE`, covering −16..48 blocks.
+pub const POSITION_BIAS: f32 = 16.0;
+
+/// One mesh vertex (16 bytes), laid out for a wgpu vertex buffer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex {
+    /// Position within the section: `(local + POSITION_BIAS) × POSITION_SCALE`
+    /// (wgpu `Uint16x4` together with `layer`).
+    pub position: [u16; 3],
+    /// Texture array layer.
+    pub layer: u16,
+    /// Texture coordinates within the layer, 0..1 as 0..65535 (`Unorm16x2`).
+    pub uv: [u16; 2],
+    /// `rgb`: tint (255 = untinted). `a`: bits 0–2 face direction (`Direction as u8`),
+    /// bit 3 shaded, bits 4–7 emitted light (0–15) (`Uint8x4`).
+    pub color: [u8; 4],
+}
+
+impl Vertex {
+    /// Builds a vertex; `local` is the position relative to the section's minimum corner.
+    pub fn new(
+        local: Vec3,
+        uv: glam::Vec2,
+        layer: u16,
+        tint: [u8; 3],
+        direction: Direction,
+        shaded: bool,
+        emission: u8,
+    ) -> Self {
+        let p = ((local + POSITION_BIAS) * POSITION_SCALE)
+            .round()
+            .clamp(Vec3::ZERO, Vec3::splat(65535.0));
+        let t = (uv.clamp(glam::Vec2::ZERO, glam::Vec2::ONE) * 65535.0).round();
+        let flags = direction as u8 | (u8::from(shaded) << 3) | (emission.min(15) << 4);
+        Self {
+            position: [p.x as u16, p.y as u16, p.z as u16],
+            layer,
+            uv: [t.x as u16, t.y as u16],
+            color: [tint[0], tint[1], tint[2], flags],
+        }
+    }
+
+    /// Position relative to the section's minimum corner, in blocks.
+    pub fn local_position(&self) -> Vec3 {
+        Vec3::new(
+            f32::from(self.position[0]),
+            f32::from(self.position[1]),
+            f32::from(self.position[2]),
+        ) / POSITION_SCALE
+            - POSITION_BIAS
+    }
+
+    /// Texture coordinates (0..1).
+    pub fn uv(&self) -> glam::Vec2 {
+        glam::Vec2::new(f32::from(self.uv[0]), f32::from(self.uv[1])) / 65535.0
+    }
+
+    /// Face direction used for shading.
+    pub fn direction(&self) -> Direction {
+        Direction::ALL[usize::from(self.color[3] & 7).min(5)]
+    }
+
+    /// Whether directional shading applies.
+    pub fn shaded(&self) -> bool {
+        self.color[3] & 8 != 0
+    }
+
+    /// Emitted light level (0–15).
+    pub fn emission(&self) -> u8 {
+        self.color[3] >> 4
+    }
+
+    /// Tint colour.
+    pub fn tint(&self) -> [u8; 3] {
+        [self.color[0], self.color[1], self.color[2]]
+    }
+}
+
+/// Index pattern for `quads` quads: `4k + [0, 1, 2, 0, 2, 3]`. One shared buffer serves every
+/// section (draw with `base_vertex` = the section's first vertex).
+pub fn quad_indices(quads: u32) -> Vec<u32> {
+    (0..quads)
+        .flat_map(|k| [0, 1, 2, 0, 2, 3].map(|i| 4 * k + i))
+        .collect()
+}
+
+/// What a quad belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuadKind {
+    /// A block model face.
+    Block,
+    /// A water or lava face (the fluid of `state`, which may be waterlogged).
+    Fluid,
+    /// A painting, item frame, framed item or display entity.
+    Entity,
+}
+
+/// Where a quad came from, one per quad (M5: the shader-pack engine needs the block for
+/// `mc_Entity`, the lightmap and `at_midBlock`; the preview and the path tracer ignore it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuadOrigin {
+    /// Block position relative to the section's corner (`key × 16`); 0..16 for blocks, a
+    /// little outside for entity quads that spill over a section edge.
+    pub local: [i8; 3],
+    /// Block, fluid or entity.
+    pub kind: QuadKind,
+    /// The block's state ([`AIR`] for entities).
+    pub state: BlockId,
+}
+
+impl QuadOrigin {
+    /// World block position, given the section key.
+    pub fn block_pos(&self, key: IVec3) -> IVec3 {
+        key * 16
+            + IVec3::new(
+                self.local[0].into(),
+                self.local[1].into(),
+                self.local[2].into(),
+            )
+    }
+}
+
+/// Vertices of one pass (four per quad).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeshData {
+    /// Four vertices per quad, counter-clockwise front faces.
+    pub vertices: Vec<Vertex>,
+    /// One [`QuadOrigin`] per quad (`origins[k]` is quad `vertices[4k..4k + 4]`).
+    pub origins: Vec<QuadOrigin>,
+}
+
+impl MeshData {
+    /// Whether there is nothing to draw.
+    pub fn is_empty(&self) -> bool {
+        self.vertices.is_empty()
+    }
+
+    /// Number of quads.
+    pub fn quad_count(&self) -> usize {
+        self.vertices.len() / 4
+    }
+
+    /// Drops the lists' spare capacity (growth slack, ~30 % after meshing).
+    pub fn shrink_to_fit(&mut self) {
+        self.vertices.shrink_to_fit();
+        self.origins.shrink_to_fit();
+    }
+
+    /// Heap bytes of the vertex and quad-origin lists (their capacity).
+    pub fn heap_bytes(&self) -> u64 {
+        (self.vertices.capacity() * std::mem::size_of::<Vertex>()
+            + self.origins.capacity() * std::mem::size_of::<QuadOrigin>()) as u64
+    }
+
+    fn push_quad(&mut self, corners: [Vertex; 4], origin: QuadOrigin) {
+        self.vertices.extend_from_slice(&corners);
+        self.origins.push(origin);
+    }
+
+    /// Appends another pass's quads.
+    pub(crate) fn append(&mut self, other: MeshData) {
+        self.vertices.extend(other.vertices);
+        self.origins.extend(other.origins);
+    }
+}
+
+/// The meshes of one 16³ section.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SectionMesh {
+    /// Section coordinates (block position ÷ 16).
+    pub key: IVec3,
+    /// Fully opaque quads (no blending, no alpha test).
+    pub opaque: MeshData,
+    /// Alpha-tested quads (leaves, flowers, glass).
+    pub cutout: MeshData,
+    /// Blended quads (stained glass, ice). Not sorted.
+    pub translucent: MeshData,
+}
+
+impl SectionMesh {
+    /// Whether all passes are empty.
+    pub fn is_empty(&self) -> bool {
+        self.opaque.is_empty() && self.cutout.is_empty() && self.translucent.is_empty()
+    }
+
+    /// Drops the three passes' spare capacity.
+    pub fn shrink_to_fit(&mut self) {
+        self.opaque.shrink_to_fit();
+        self.cutout.shrink_to_fit();
+        self.translucent.shrink_to_fit();
+    }
+
+    /// Heap bytes of the three passes.
+    pub fn heap_bytes(&self) -> u64 {
+        self.opaque.heap_bytes() + self.cutout.heap_bytes() + self.translucent.heap_bytes()
+    }
+}
+
+/// Counters from one meshing run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MeshStats {
+    /// Sections that produced geometry.
+    pub sections: usize,
+    /// Quads emitted (all passes).
+    pub quads: usize,
+    /// Quads skipped because a neighbour hides them.
+    pub culled: usize,
+}
+
+/// Meshes of a whole grid.
+#[derive(Debug, Clone, Default)]
+pub struct WorldMesh {
+    /// World block position that offsets are measured from (the selection's minimum corner).
+    /// A section's vertices are at `key × 16 − origin + local_position()`.
+    pub origin: IVec3,
+    /// Non-empty section meshes, sorted by key.
+    pub sections: Vec<SectionMesh>,
+    /// Counters.
+    pub stats: MeshStats,
+}
+
+impl WorldMesh {
+    /// Heap bytes of every section's vertices and quad origins, plus the section list.
+    pub fn heap_bytes(&self) -> u64 {
+        (self.sections.capacity() * std::mem::size_of::<SectionMesh>()) as u64
+            + self
+                .sections
+                .iter()
+                .map(SectionMesh::heap_bytes)
+                .sum::<u64>()
+    }
+}
+
+/// Meshes every stored section of `grid` in parallel.
+///
+/// A face with a `cullface` is skipped when the neighbour in that direction has a full opaque
+/// face towards it, or is the same block state with a full face (glass next to glass).
+/// Blocks outside the selection count as air, so the selection's sides are drawn.
+pub fn mesh_world(grid: &BlockGrid, assets: &MeshAssets) -> WorldMesh {
+    let origin = grid.selection().min;
+    let mut keys: Vec<IVec3> = grid.sections().map(|(k, _)| k).collect();
+    keys.sort_by_key(|k| (k.y, k.z, k.x));
+
+    let results: Vec<(SectionMesh, usize)> = keys
+        .par_iter()
+        .map(|&key| mesh_section(grid, assets, key))
+        .collect();
+
+    let mut stats = MeshStats::default();
+    let mut sections = Vec::new();
+    for (mesh, culled) in results {
+        stats.culled += culled;
+        if !mesh.is_empty() {
+            stats.sections += 1;
+            stats.quads +=
+                mesh.opaque.quad_count() + mesh.cutout.quad_count() + mesh.translucent.quad_count();
+            sections.push(mesh);
+        }
+    }
+    log::info!(
+        "meshed {} sections: {} quads, {} culled",
+        stats.sections,
+        stats.quads,
+        stats.culled
+    );
+    WorldMesh {
+        origin,
+        sections,
+        stats,
+    }
+}
+
+fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMesh, usize) {
+    let mut mesh = SectionMesh {
+        key,
+        ..SectionMesh::default()
+    };
+    let mut culled = 0;
+    let Some(section) = grid.section(key) else {
+        return (mesh, 0);
+    };
+    if matches!(section, Section::Uniform(AIR)) {
+        return (mesh, 0);
+    }
+    let base = key * 16;
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                let id = section.get(x, y, z);
+                if id == AIR {
+                    continue;
+                }
+                let pos = base + IVec3::new(x as i32, y as i32, z as i32);
+                if !grid.selection().contains(pos) {
+                    continue;
+                }
+                let entry = assets.entry(id);
+                if entry.parts.is_empty() && entry.fluid.is_none() {
+                    continue;
+                }
+                let local = (pos - base).as_vec3();
+                if let Some(f) = entry.fluid {
+                    let o = origin(pos - base, QuadKind::Fluid, id);
+                    culled += mesh_fluid(grid, assets, pos, local, f, o, &mut mesh);
+                }
+                for part in &entry.parts {
+                    for q in &part.pick(pos.to_array()).quads {
+                        if let Some(d) = q.cull_face {
+                            let npos = pos + d.normal().as_ivec3();
+                            let nid = grid.get(npos);
+                            let opp = opposite(d) as usize;
+                            let n = assets.entry(nid);
+                            if n.occludes[opp]
+                                || (nid == id && n.full[opp] && entry.full[d as usize])
+                            {
+                                culled += 1;
+                                continue;
+                            }
+                        }
+                        let (layer, alpha) = assets.pass(q);
+                        let target = match alpha {
+                            AlphaKind::Opaque => &mut mesh.opaque,
+                            AlphaKind::Cutout => &mut mesh.cutout,
+                            AlphaKind::Translucent => &mut mesh.translucent,
+                        };
+                        target.push_quad(
+                            quad_vertices(q, local, layer, entry.tint, entry.light),
+                            origin(pos - base, QuadKind::Block, id),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    // Growing lists leave ~30 % spare capacity; drop it while the section is hot.
+    mesh.shrink_to_fit();
+    (mesh, culled)
+}
+
+/// Adds the visible faces of the fluid at `pos`; returns how many faces were culled.
+///
+/// A face is skipped when the neighbour holds the same fluid or has a full opaque face
+/// towards it. The top corners are at heights from the fluid around them
+/// ([`fluid::corner_height`]); all 1 when the same fluid is above (then there's no top face).
+/// Cells past the selection's sides don't count (the world goes on there).
+/// Water goes to the translucent pass, lava to the opaque one.
+fn mesh_fluid(
+    grid: &BlockGrid,
+    assets: &MeshAssets,
+    pos: IVec3,
+    local: Vec3,
+    f: fluid::Fluid,
+    origin: QuadOrigin,
+    mesh: &mut SectionMesh,
+) -> usize {
+    let same = |p: IVec3| {
+        assets
+            .entry(grid.get(p))
+            .fluid
+            .is_some_and(|n| n.kind == f.kind)
+    };
+    let sel = grid.selection();
+    let cell = |p: IVec3| {
+        // Past the selection's sides the world goes on (far terrain may continue the water
+        // there, M8 task 6): ignore those cells rather than treating them as open air, which
+        // made boundary water dip.
+        if p.x < sel.min.x || p.x > sel.max.x || p.z < sel.min.z || p.z > sel.max.z {
+            return fluid::CornerCell::Solid;
+        }
+        let entry = assets.entry(grid.get(p));
+        match entry.fluid {
+            Some(n) if n.kind == f.kind => fluid::CornerCell::Fluid {
+                height: n.height,
+                covered: same(p + IVec3::Y),
+            },
+            _ if entry.occludes.iter().all(|&o| o) => fluid::CornerCell::Solid,
+            _ => fluid::CornerCell::Open,
+        }
+    };
+    let corners = fluid::Corners(std::array::from_fn(|i| {
+        let (cx, cz) = [(0, 0), (0, 1), (1, 1), (1, 0)][i];
+        debug_assert_eq!(fluid::Corners::index(cx, cz), i);
+        let around = [(cx - 1, cz - 1), (cx - 1, cz), (cx, cz), (cx, cz - 1)]
+            .map(|(dx, dz)| cell(pos + IVec3::new(dx, 0, dz)));
+        fluid::corner_height(around, f.height)
+    }));
+    let layer = assets.fluid_layer(f.kind);
+    let target = match f.kind {
+        fluid::FluidKind::Water => &mut mesh.translucent,
+        fluid::FluidKind::Lava => &mut mesh.opaque,
+    };
+    let mut culled = 0;
+    for d in Direction::ALL {
+        let npos = pos + d.normal().as_ivec3();
+        let hidden = same(npos)
+            || (d != Direction::Up && assets.entry(grid.get(npos)).occludes[opposite(d) as usize]);
+        if hidden {
+            culled += 1;
+            continue;
+        }
+        if d == Direction::Up && corners.full() {
+            culled += 1;
+            continue;
+        }
+        target.push_quad(
+            fluid::face_vertices(f.kind, d, corners, local, layer),
+            origin,
+        );
+    }
+    culled
+}
+
+/// Vertices of a model quad. `light`: the block's light level from its state
+/// ([`light_level`]); the quad emits the brighter of that and its element's `light_emission`.
+fn quad_vertices(
+    q: &aktis_assets::BakedQuad,
+    local: Vec3,
+    layer: u32,
+    tint: [u8; 3],
+    light: u8,
+) -> [Vertex; 4] {
+    let direction = q.shade.unwrap_or_else(|| Direction::nearest(q.normal));
+    let rgb = if q.tint_index.is_some() {
+        tint
+    } else {
+        [255; 3]
+    };
+    let layer = u16::try_from(layer).unwrap_or(u16::MAX);
+    std::array::from_fn(|i| {
+        Vertex::new(
+            local + q.positions[i],
+            q.uvs[i],
+            layer,
+            rgb,
+            direction,
+            q.shade.is_some(),
+            q.light_emission.max(light),
+        )
+    })
+}
+
+/// A quad origin for a block at `local` (section-relative, 0..16 or a little outside).
+pub(crate) fn origin(local: IVec3, kind: QuadKind, state: BlockId) -> QuadOrigin {
+    let c = |v: i32| v.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8;
+    QuadOrigin {
+        local: [c(local.x), c(local.y), c(local.z)],
+        kind,
+        state,
+    }
+}
+
+fn opposite(d: Direction) -> Direction {
+    match d {
+        Direction::Down => Direction::Up,
+        Direction::Up => Direction::Down,
+        Direction::North => Direction::South,
+        Direction::South => Direction::North,
+        Direction::West => Direction::East,
+        Direction::East => Direction::West,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,1868 @@
+// Aktis path tracer: ray traversal through the quad grid (a port of
+// `aktis_pt::accel::QuadGrid::trace`; keep the two in step), the path-traced view, the
+// debug views and the denoiser features. Colour pipeline (ADR 0008, mirrored by
+// `aktis_pt::color`): linear radiance accumulated in f32 → × 2^exposure → ACES fit → sRGB →
+// rgba8unorm output.
+//
+// Buffers (see `docs/subsystems/path-tracer.md`):
+//   quads       56-byte parallelograms (or triangles, TRIANGLE_BIT), preview draw order
+//   bricks      one u32 per 8³ brick: offset into brick_data, or EMPTY_BRICK
+//   brick_data  per filled brick: 16 mask words, start offsets of occupied cells, end offset
+//   lists       quad indices per cell
+//   far         far terrain (aktis_pt::far::FarField, M8 task 7): group and chunk max tops,
+//               chunk entries, columns; walked by trace_far after the quad grid
+
+struct Frame {
+    // xyz = eye relative to the mesh origin, w = tan(fov_y / 2).
+    eye: vec4<f32>,
+    // xyz = unit forward, w = aspect (width / height).
+    forward: vec4<f32>,
+    // xyz = unit right.
+    right: vec4<f32>,
+    // xyz = unit up.
+    up: vec4<f32>,
+    // xyz = mesh-origin position of grid cell (0, 0, 0).
+    grid_min: vec4<f32>,
+    // xyz = grid size in bricks, w = quad count (0 = no world).
+    dims: vec4<u32>,
+    // xy = image size in pixels, z = sample index, w = view mode.
+    size: vec4<u32>,
+    // xyz = direction towards the sun, w = sun intensity.
+    sun: vec4<f32>,
+    // rgb = the preview's sky colour (albedo view only).
+    sky: vec4<f32>,
+    // x = exposure scale (2^EV), y = total power of the lights (see aktis_pt::lights).
+    params: vec4<f32>,
+    // x = max bounces, y = first bounce with Russian roulette, z = 1 if LabPBR maps are bound,
+    // w = 1 if the path view uses them (maps bound and the PBR setting on).
+    config: vec4<u32>,
+    // rgb = sun irradiance after the atmosphere (0 below the horizon), w = cos(sun radius).
+    sun_light: vec4<f32>,
+    // rgb = sun disk radiance (0 for a point sun).
+    sun_disk: vec4<f32>,
+    // Preetham sky (see aktis_pt::sky::SkyModel): Perez A–E and zenith, each as (Y, x, y).
+    perez_a: vec4<f32>,
+    perez_b: vec4<f32>,
+    perez_c: vec4<f32>,
+    perez_d: vec4<f32>,
+    perez_e: vec4<f32>,
+    zenith: vec4<f32>,
+    // x = number of lights to sample (0: no light sampling, glowing quads are only hit),
+    // y = water texture layer + 1 (0: no water), z = animation frame index (0 for a still:
+    // the random seed of a still image never changes).
+    lights: vec4<u32>,
+    // Height fog (aktis_render::fog::FogModel): x = extinction per block at the base height
+    // (0 = no fog), y = height falloff per block, z = base height (mesh-relative), w = HG g.
+    fog: vec4<f32>,
+    // rgb = fog scattering colour (albedo).
+    fog_color: vec4<f32>,
+    // Far terrain (aktis_pt::far::FarField): x, z = mesh-relative corner of its chunk grid,
+    // y = offset from a stored height to a mesh-relative y, w = highest top (mesh-relative).
+    far_min: vec4<f32>,
+    // xy = chunk grid size, zw = group grid size (x = 0: no far terrain).
+    far_dims: vec4<u32>,
+    // x = chunk table offset, y = column offset (u32s), z = water texel (sRGB rgba8),
+    // w = water tint (sRGB rgb).
+    far_misc: vec4<u32>,
+}
+
+struct Quad {
+    ox: f32, oy: f32, oz: f32,
+    ax: f32, ay: f32, az: f32,
+    bx: f32, by: f32, bz: f32,
+    uv_origin: u32,
+    uv_a: u32,
+    uv_b: u32,
+    // bits 0-15 texture layer, bits 16-17 pass
+    layer: u32,
+    // tint rgb (sRGB bytes), top byte: direction (bits 0-2) | shaded (bit 3) | light (bits 4-7)
+    color: u32,
+}
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<storage, read> quads: array<Quad>;
+@group(0) @binding(2) var<storage, read> bricks: array<u32>;
+@group(0) @binding(3) var<storage, read> brick_data: array<u32>;
+@group(0) @binding(4) var<storage, read> lists: array<u32>;
+@group(0) @binding(5) var blocks: texture_2d_array<f32>;
+@group(0) @binding(6) var blocks_sampler: sampler;
+@group(0) @binding(7) var output: texture_storage_2d<rgba8unorm, write>;
+// Per pixel: rgb = sum of sample radiance, a = sample count.
+@group(0) @binding(8) var<storage, read_write> accum: array<vec4<f32>>;
+
+// The rows this dispatch traces (a pass is split into bands, one submission each).
+struct Band {
+    first_row: u32,
+    end_row: u32,
+}
+@group(0) @binding(9) var<uniform> band: Band;
+// LabPBR maps (linear), same layers as `blocks`; 1×1 defaults when `frame.config.z == 0`.
+@group(0) @binding(10) var normal_maps: texture_2d_array<f32>;
+@group(0) @binding(11) var specular_maps: texture_2d_array<f32>;
+// Denoiser features, two entries per pixel (2i, 2i + 1): rgb = sum of first-hit albedo,
+// a = sample count; xyz = sum of first-hit shading normals (world space), w unused.
+@group(0) @binding(12) var<storage, read_write> features: array<vec4<f32>>;
+// Alias table of the glowing quads (aktis_pt::lights::LightEntry; `other` = its `alias`,
+// a WGSL keyword), `frame.lights.x` entries.
+struct LightEntry {
+    quad: u32,
+    prob: f32,
+    other: u32,
+    pad: u32,
+}
+@group(0) @binding(13) var<storage, read> lights: array<LightEntry>;
+
+@group(0) @binding(14) var<storage, read> far: array<u32>;
+
+const BRICK: i32 = 8;
+const EMPTY_BRICK: u32 = 0xffffffffu;
+const MASK_WORDS: u32 = 16u;
+const EDGE_SLACK: f32 = 1e-5;
+// Stand-in for infinity (WGSL has no portable infinity).
+const BIG: f32 = 1e30;
+
+const VIEW_ALBEDO: u32 = 0u;
+const VIEW_PATH: u32 = 1u;
+const VIEW_NORMAL_MAP: u32 = 2u;
+const VIEW_SPECULAR_MAP: u32 = 3u;
+const VIEW_ALBEDO_AOV: u32 = 4u;
+const VIEW_NORMAL_AOV: u32 = 5u;
+// aktis_assets::DEFAULT_NORMAL / DEFAULT_SPECULAR as unorm values.
+const DEFAULT_NORMAL: vec4<f32> = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
+const DEFAULT_SPECULAR: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+const PI: f32 = 3.14159265358979;
+
+const PASS_OPAQUE: u32 = 0u;
+const PASS_CUTOUT: u32 = 1u;
+const PASS_TRANSLUCENT: u32 = 2u;
+// aktis_pt::accel::TRIANGLE_BIT: the quad is the triangle alpha + beta <= 1 of its
+// parallelogram.
+const TRIANGLE_BIT: u32 = 0x40000u;
+// Far-terrain quads (made up by trace_far, never in the buffer): no texture, their texel
+// colour (sRGB rgba8) in uv_origin; FAR_WATER_BIT marks a far water surface.
+const FLAT_BIT: u32 = 0x80000u;
+const FAR_WATER_BIT: u32 = 0x100000u;
+// Hit.quad of a far hit (the quad is Hit.fq).
+const FAR_QUAD: u32 = 0xffffffffu;
+const FAR_BIAS: f32 = 2048.0;
+const FAR_GROUP: i32 = 8;
+const FAR_WALL_BOTTOM: f32 = -64.0;
+const FAR_WATER_DROP: f32 = 114.0 / 1024.0;
+const FAR_HEIGHT_EPS: f32 = 1e-3;
+
+struct Hit {
+    found: bool,
+    quad: u32,
+    t: f32,
+    ab: vec2<f32>,
+    uv: vec2<f32>,
+    front: bool,
+    // Mip level the hit was sampled at.
+    lod: f32,
+    // The face of a far hit (quad == FAR_QUAD).
+    fq: Quad,
+}
+
+fn no_quad() -> Quad {
+    return Quad(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0u, 0u, 0u, 0u, 0u);
+}
+
+fn no_hit() -> Hit {
+    return Hit(false, 0u, BIG, vec2<f32>(0.0), vec2<f32>(0.0), true, 0.0, no_quad());
+}
+
+// The quad a hit is on: from the buffer, or the far face it carries.
+fn hit_quad(h: Hit) -> Quad {
+    if h.quad == FAR_QUAD {
+        return h.fq;
+    }
+    return quads[h.quad];
+}
+
+fn tie_epsilon(t: f32) -> f32 {
+    return max(t * 2e-6, 1e-4);
+}
+
+fn quad_origin(q: Quad) -> vec3<f32> { return vec3<f32>(q.ox, q.oy, q.oz); }
+fn quad_a(q: Quad) -> vec3<f32> { return vec3<f32>(q.ax, q.ay, q.az); }
+fn quad_b(q: Quad) -> vec3<f32> { return vec3<f32>(q.bx, q.by, q.bz); }
+
+fn quad_uv(q: Quad, ab: vec2<f32>) -> vec2<f32> {
+    return unpack2x16unorm(q.uv_origin) + unpack2x16snorm(q.uv_a) * ab.x
+        + unpack2x16snorm(q.uv_b) * ab.y;
+}
+
+// Mip level for a primary-ray hit: the pixel footprint at distance t (stretched by the
+// viewing angle) in texels, like the preview's derivative-based level.
+fn hit_lod(q: Quad, t: f32, dir: vec3<f32>) -> f32 {
+    let a = quad_a(q);
+    let b = quad_b(q);
+    let n = normalize(cross(a, b));
+    let cos_theta = max(abs(dot(n, dir)), 0.05);
+    let pixel = 2.0 * frame.eye.w / f32(frame.size.y);
+    let footprint = t * pixel / cos_theta;
+    let uv_per_block = max(
+        length(unpack2x16snorm(q.uv_a)) / max(length(a), 1e-6),
+        length(unpack2x16snorm(q.uv_b)) / max(length(b), 1e-6),
+    );
+    let texels = footprint * uv_per_block * f32(textureDimensions(blocks).x);
+    return max(log2(max(texels, 1e-8)), 0.0);
+}
+
+fn sample_quad(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if (q.layer & FLAT_BIT) != 0u {
+        let c = unpack4x8unorm(q.uv_origin);
+        return vec4<f32>(srgb_to_linear(c.rgb), c.a);
+    }
+    return textureSampleLevel(blocks, blocks_sampler, uv, q.layer & 0xffffu, lod);
+}
+
+// LabPBR `_n` texel (normal x/y, AO, height) of a quad, or the default without maps.
+fn sample_normal_map(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if frame.config.z == 0u || (q.layer & FLAT_BIT) != 0u {
+        return DEFAULT_NORMAL;
+    }
+    return textureSampleLevel(normal_maps, blocks_sampler, uv, q.layer & 0xffffu, lod);
+}
+
+// LabPBR `_s` texel (smoothness, F0/metal, porosity/SSS, emission), or the default.
+fn sample_specular_map(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if frame.config.z == 0u || (q.layer & FLAT_BIT) != 0u {
+        return DEFAULT_SPECULAR;
+    }
+    return textureSampleLevel(specular_maps, blocks_sampler, uv, q.layer & 0xffffu, lod);
+}
+
+// Alpha test: opaque quads always count; cutout quads where alpha ≥ 0.5; translucent quads
+// where they aren't fully clear.
+fn accept(q: Quad, uv: vec2<f32>, lod: f32) -> bool {
+    let kind = (q.layer >> 16u) & 3u;
+    if kind == PASS_OPAQUE {
+        return true;
+    }
+    let a = sample_quad(q, uv, lod).a;
+    if kind == PASS_CUTOUT {
+        return a >= 0.5;
+    }
+    return a > 0.0;
+}
+
+// Tests quad `qi` and makes it the best hit if it is nearer (or tied with a lower index)
+// and accepted.
+fn consider(qi: u32, ro: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool,
+            best: ptr<function, Hit>) {
+    let q = quads[qi];
+    let o = quad_origin(q);
+    let a = quad_a(q);
+    let b = quad_b(q);
+    let n = cross(a, b);
+    let denom = dot(d, n);
+    if denom == 0.0 {
+        return;
+    }
+    let front = denom < 0.0;
+    if !both && !front {
+        return;
+    }
+    let t = dot(o - ro, n) / denom;
+    if t < t_min || t > t_max {
+        return;
+    }
+    let p = ro + d * t - o;
+    let nn = dot(n, n);
+    let alpha = dot(cross(p, b), n) / nn;
+    let beta = dot(cross(a, p), n) / nn;
+    if alpha < -EDGE_SLACK || alpha > 1.0 + EDGE_SLACK || beta < -EDGE_SLACK
+        || beta > 1.0 + EDGE_SLACK {
+        return;
+    }
+    // Triangles (split non-parallelogram quads) keep only alpha + beta <= 1.
+    if (q.layer & TRIANGLE_BIT) != 0u && alpha + beta > 1.0 + EDGE_SLACK {
+        return;
+    }
+    if (*best).found {
+        let eps = tie_epsilon((*best).t);
+        let beats = t < (*best).t - eps || (t <= (*best).t + eps && qi > (*best).quad);
+        if !beats {
+            return;
+        }
+    }
+    let ab = vec2<f32>(alpha, beta);
+    let uv = quad_uv(q, ab);
+    // The albedo view matches the preview's mip choice; path tracing samples full-resolution
+    // texels and anti-aliases by accumulating jittered samples.
+    var lod = 0.0;
+    if !uses_path_rays() {
+        lod = hit_lod(q, t, d);
+    }
+    if accept(q, uv, lod) {
+        *best = Hit(true, qi, t, ab, uv, front, lod, no_quad());
+    }
+}
+
+// The path view and the feature views share the path's rays (level-0 texels, jitter).
+fn uses_path_rays() -> bool {
+    let v = frame.size.w;
+    return v == VIEW_PATH || v == VIEW_ALBEDO_AOV || v == VIEW_NORMAL_AOV;
+}
+
+struct Dda {
+    cell: vec3<i32>,
+    step: vec3<i32>,
+    t_next: vec3<f32>,
+    t_delta: vec3<f32>,
+    // Distance at which the ray entered `cell`.
+    t: f32,
+}
+
+// Starts a grid walk at distance t; `ro` in grid coordinates, `lo`/`hi` in units of `size`.
+fn dda_new(ro: vec3<f32>, d: vec3<f32>, t: f32, size: f32, lo: vec3<i32>, hi: vec3<i32>) -> Dda {
+    let cell = clamp(vec3<i32>(floor((ro + d * t) / size)), lo, hi);
+    let pos = d > vec3<f32>(0.0);
+    let moving = d != vec3<f32>(0.0);
+    let step = select(select(vec3<i32>(0), vec3<i32>(-1), d < vec3<f32>(0.0)), vec3<i32>(1), pos);
+    let boundary = (vec3<f32>(cell) + select(vec3<f32>(0.0), vec3<f32>(1.0), pos)) * size;
+    let safe_d = select(vec3<f32>(1.0), d, moving);
+    let t_next = select(vec3<f32>(BIG), (boundary - ro) / safe_d, moving);
+    let t_delta = select(vec3<f32>(BIG), vec3<f32>(size) / abs(safe_d), moving);
+    return Dda(cell, step, t_next, t_delta, t);
+}
+
+fn dda_exit(dda: Dda) -> f32 {
+    return min(dda.t_next.x, min(dda.t_next.y, dda.t_next.z));
+}
+
+// Moves to the next cell; false when it leaves lo..=hi.
+fn dda_step(dda: ptr<function, Dda>, lo: vec3<i32>, hi: vec3<i32>) -> bool {
+    let tn = (*dda).t_next;
+    var k = 2;
+    if tn.x <= tn.y && tn.x <= tn.z {
+        k = 0;
+    } else if tn.y <= tn.z {
+        k = 1;
+    }
+    // Masked updates, not `cell[k] += ...`: FXC (DX12) rejects writes to a vector
+    // component with a runtime index.
+    let m = vec3<i32>(0, 1, 2) == vec3<i32>(k);
+    (*dda).cell = select((*dda).cell, (*dda).cell + (*dda).step, m);
+    (*dda).t = tn[k];
+    (*dda).t_next = select(tn, tn + (*dda).t_delta, m);
+    let c = (*dda).cell[k];
+    return c >= lo[k] && c <= hi[k];
+}
+
+fn brick_index(b: vec3<i32>) -> u32 {
+    return u32(b.x) + frame.dims.x * (u32(b.y) + frame.dims.y * u32(b.z));
+}
+
+// Nearest accepted hit with t_min ≤ t ≤ t_max (see QuadGrid::trace).
+fn trace(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
+    var best = no_hit();
+    if frame.dims.w == 0u {
+        return best;
+    }
+    let ro = origin - frame.grid_min.xyz;
+    let dims = vec3<i32>(frame.dims.xyz);
+    let size = vec3<f32>(dims * BRICK);
+
+    // Clip to the grid box.
+    var t0 = t_min;
+    var t1 = t_max;
+    for (var k = 0; k < 3; k++) {
+        if d[k] == 0.0 {
+            if ro[k] < 0.0 || ro[k] > size[k] {
+                return best;
+            }
+            continue;
+        }
+        let a = (0.0 - ro[k]) / d[k];
+        let b = (size[k] - ro[k]) / d[k];
+        t0 = max(t0, min(a, b));
+        t1 = min(t1, max(a, b));
+    }
+    if t0 > t1 {
+        return best;
+    }
+
+    let brick_hi = dims - vec3<i32>(1);
+    var outer = dda_new(ro, d, t0, f32(BRICK), vec3<i32>(0), brick_hi);
+    loop {
+        let brick_exit = min(dda_exit(outer), t1);
+        let entry = bricks[brick_index(outer.cell)];
+        if entry != EMPTY_BRICK {
+            let lo = outer.cell * BRICK;
+            let hi = lo + vec3<i32>(BRICK - 1);
+            var inner = dda_new(ro, d, outer.t, 1.0, lo, hi);
+            loop {
+                let cell_exit = min(dda_exit(inner), brick_exit);
+                let local = inner.cell - lo;
+                let bit = u32(local.x + BRICK * (local.y + BRICK * local.z));
+                let word_index = bit / 32u;
+                let word = brick_data[entry + word_index];
+                let mask = 1u << (bit % 32u);
+                if (word & mask) != 0u {
+                    var rank = countOneBits(word & (mask - 1u));
+                    for (var w = 0u; w < word_index; w++) {
+                        rank += countOneBits(brick_data[entry + w]);
+                    }
+                    let s = entry + MASK_WORDS + rank;
+                    let first = brick_data[s];
+                    let end = brick_data[s + 1u];
+                    for (var i = first; i < end; i++) {
+                        consider(lists[i], origin, d, t_min, t_max, both, &best);
+                    }
+                }
+                if best.found && best.t <= cell_exit + tie_epsilon(best.t) {
+                    return best;
+                }
+                if cell_exit >= brick_exit || !dda_step(&inner, lo, hi) {
+                    break;
+                }
+            }
+        }
+        if brick_exit >= t1 || !dda_step(&outer, vec3<i32>(0), brick_hi) {
+            return best;
+        }
+    }
+    return best;
+}
+
+// ---- Far terrain (port of aktis_pt::far::FarField::trace; keep the two in step) ----
+
+struct Dda2 {
+    cell: vec2<i32>,
+    step: vec2<i32>,
+    t_next: vec2<f32>,
+    t_delta: vec2<f32>,
+    t: f32,
+    // Axis crossed to enter `cell`: 0 = x, 1 = z, -1 = from inside or above.
+    axis: i32,
+}
+
+fn dda2_new(p: vec3<f32>, d: vec3<f32>, t: f32, size: f32, lo: vec2<i32>, hi: vec2<i32>,
+            axis: i32) -> Dda2 {
+    let at = p.xz + d.xz * t;
+    let dxz = d.xz;
+    let cell = clamp(vec2<i32>(floor(at / size)), lo, hi);
+    let pos = dxz > vec2<f32>(0.0);
+    let moving = dxz != vec2<f32>(0.0);
+    let step = select(select(vec2<i32>(0), vec2<i32>(-1), dxz < vec2<f32>(0.0)), vec2<i32>(1),
+        pos);
+    let boundary = (vec2<f32>(cell) + select(vec2<f32>(0.0), vec2<f32>(1.0), pos)) * size;
+    let safe_d = select(vec2<f32>(1.0), dxz, moving);
+    let t_next = select(vec2<f32>(BIG), (boundary - p.xz) / safe_d, moving);
+    let t_delta = select(vec2<f32>(BIG), vec2<f32>(size) / abs(safe_d), moving);
+    return Dda2(cell, step, t_next, t_delta, t, axis);
+}
+
+fn dda2_exit(dda: Dda2) -> f32 {
+    return min(dda.t_next.x, dda.t_next.y);
+}
+
+fn dda2_step(dda: ptr<function, Dda2>, lo: vec2<i32>, hi: vec2<i32>) -> bool {
+    var k = 1;
+    if (*dda).t_next.x <= (*dda).t_next.y {
+        k = 0;
+    }
+    // Masked updates for FXC, as in dda_step.
+    let m = vec2<i32>(0, 1) == vec2<i32>(k);
+    let tn = (*dda).t_next;
+    (*dda).cell = select((*dda).cell, (*dda).cell + (*dda).step, m);
+    (*dda).t = tn[k];
+    (*dda).t_next = select(tn, tn + (*dda).t_delta, m);
+    (*dda).axis = k;
+    let c = (*dda).cell[k];
+    return c >= lo[k] && c <= hi[k];
+}
+
+fn far_height(stored: u32) -> f32 {
+    return f32(stored) + frame.far_min.y;
+}
+
+// The far face of a hit: a cell's top or side, or a water surface (see the Quad layout).
+fn far_quad(dir: u32, x: vec2<f32>, z: vec2<f32>, y: vec2<f32>, texel: u32, water: bool)
+    -> Quad {
+    let sx = x.y - x.x;
+    let sz = z.y - z.x;
+    let h = y.y - y.x;
+    var o = vec3<f32>(x.x, y.x, z.x);
+    var a = vec3<f32>(0.0, 0.0, sz);
+    var b = vec3<f32>(sx, 0.0, 0.0);
+    switch dir {
+        case 4u: { a = vec3<f32>(0.0, 0.0, sz); b = vec3<f32>(0.0, h, 0.0); }
+        case 5u: { o.x = x.y; a = vec3<f32>(0.0, h, 0.0); b = vec3<f32>(0.0, 0.0, sz); }
+        case 2u: { a = vec3<f32>(0.0, h, 0.0); b = vec3<f32>(sx, 0.0, 0.0); }
+        case 3u: { o.z = z.y; a = vec3<f32>(sx, 0.0, 0.0); b = vec3<f32>(0.0, h, 0.0); }
+        default: {}
+    }
+    var layer = FLAT_BIT;
+    var tint = 0xffffffu;
+    if water {
+        layer = FLAT_BIT | FAR_WATER_BIT | (PASS_TRANSLUCENT << 16u);
+        tint = frame.far_misc.w & 0xffffffu;
+    }
+    let color = tint | ((dir | 8u) << 24u);
+    return Quad(o.x, o.y, o.z, a.x, a.y, a.z, b.x, b.y, b.z, texel, 0u, 0u, layer, color);
+}
+
+// The nearest hit inside one far cell between the walk's entry (cell.t) and `exit`.
+fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f32,
+            t_min: f32, both: bool, best: ptr<function, Hit>) {
+    let i = frame.far_misc.y + 2u * index;
+    let packed = far[i];
+    let top_s = packed & 0xffffu;
+    if top_s == 0u {
+        return;
+    }
+    let top = far_height(top_s);
+    let water_s = packed >> 16u;
+    let texel = far[i + 1u];
+    let enter = cell.t;
+    let y_enter = p.y + d.y * enter;
+    let corner = frame.far_min.xz;
+    let x = vec2<f32>(f32(cell.cell.x) * s, f32(cell.cell.x + 1) * s) + corner.x;
+    let z = vec2<f32>(f32(cell.cell.y) * s, f32(cell.cell.y + 1) * s) + corner.y;
+    let bottom = FAR_WALL_BOTTOM + FAR_BIAS + frame.far_min.y;
+    var t = BIG;
+    var dir = 0u;
+    var y = vec2<f32>(0.0);
+    var water = false;
+    var front = true;
+    if cell.axis >= 0 && y_enter <= top && y_enter >= bottom {
+        let k = select(2, 0, cell.axis == 0);
+        let positive = d[k] > 0.0;
+        if cell.axis == 0 {
+            dir = select(5u, 4u, positive);
+        } else {
+            dir = select(3u, 2u, positive);
+        }
+        t = enter;
+        y = vec2<f32>(bottom, top);
+    }
+    if d.y < 0.0 && y_enter >= top - FAR_HEIGHT_EPS {
+        let tt = (top - p.y) / d.y;
+        if tt < t {
+            t = tt;
+            dir = 1u;
+            y = vec2<f32>(top, top);
+        }
+    }
+    if water_s != 0u && d.y != 0.0 {
+        let w = far_height(water_s) - FAR_WATER_DROP;
+        let down = d.y < 0.0 && y_enter >= w - FAR_HEIGHT_EPS;
+        let up = both && d.y > 0.0 && y_enter < w && y_enter >= top;
+        if down || up {
+            let tw = (w - p.y) / d.y;
+            if tw < t {
+                t = tw;
+                dir = 1u;
+                y = vec2<f32>(w, w);
+                water = true;
+                front = down;
+            }
+        }
+    }
+    if t < t_min || t > exit || t >= (*best).t {
+        return;
+    }
+    let tex = select(texel, frame.far_misc.z, water);
+    let q = far_quad(dir, x, z, y, tex, water);
+    // Barycentric position on the face (as `consider`).
+    let n = cross(quad_a(q), quad_b(q));
+    let rel = p + vec3<f32>(corner.x, 0.0, corner.y) + d * t - quad_origin(q);
+    let nn = dot(n, n);
+    let ab = vec2<f32>(dot(cross(rel, quad_b(q)), n) / nn, dot(cross(quad_a(q), rel), n) / nn);
+    *best = Hit(true, FAR_QUAD, t, ab, vec2<f32>(0.0), front, 0.0, q);
+}
+
+// Nearest far hit with t_min ≤ t ≤ t_max (both: water surfaces from below count too).
+fn trace_far(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
+    var best = no_hit();
+    if frame.far_dims.x == 0u {
+        return best;
+    }
+    let corner = frame.far_min.xz;
+    let p = origin - vec3<f32>(corner.x, 0.0, corner.y);
+    let size = vec2<f32>(frame.far_dims.xy) * 16.0;
+    var t0 = t_min;
+    var t1 = t_max;
+    var axis = -1;
+    for (var k = 0; k < 2; k++) {
+        let dk = select(d.z, d.x, k == 0);
+        let pk = select(p.z, p.x, k == 0);
+        if dk == 0.0 {
+            if pk < 0.0 || pk > size[k] {
+                return best;
+            }
+            continue;
+        }
+        let a = (0.0 - pk) / dk;
+        let b = (size[k] - pk) / dk;
+        let enter = min(a, b);
+        if enter > t0 {
+            t0 = enter;
+            axis = k;
+        }
+        t1 = min(t1, max(a, b));
+    }
+    let max_y = frame.far_min.w;
+    if d.y > 0.0 {
+        t1 = min(t1, (max_y - p.y) / d.y);
+    } else if p.y > max_y {
+        if d.y == 0.0 {
+            return best;
+        }
+        let enter = (max_y - p.y) / d.y;
+        if enter > t0 {
+            t0 = enter;
+            axis = -1;
+        }
+    }
+    if t0 > t1 {
+        return best;
+    }
+    let ng = vec2<i32>(frame.far_dims.zw);
+    let nc = vec2<i32>(frame.far_dims.xy);
+    let g_hi = ng - vec2<i32>(1);
+    var groups = dda2_new(p, d, t0, f32(FAR_GROUP * 16), vec2<i32>(0), g_hi, axis);
+    loop {
+        let g_exit = min(dda2_exit(groups), t1);
+        let gmax = far[u32(groups.cell.y * ng.x + groups.cell.x)];
+        let g_low = min(p.y + d.y * groups.t, p.y + d.y * g_exit) - FAR_HEIGHT_EPS;
+        if gmax != 0u && g_low <= far_height(gmax) {
+            let lo = groups.cell * FAR_GROUP;
+            let hi = min(lo + vec2<i32>(FAR_GROUP - 1), nc - vec2<i32>(1));
+            var chunks = dda2_new(p, d, groups.t, 16.0, lo, hi, groups.axis);
+            loop {
+                let c_exit = min(dda2_exit(chunks), g_exit);
+                let e = frame.far_misc.x + 2u * u32(chunks.cell.y * nc.x + chunks.cell.x);
+                let start = far[e];
+                let info = far[e + 1u];
+                let c_low = min(p.y + d.y * chunks.t, p.y + d.y * c_exit) - FAR_HEIGHT_EPS;
+                if start != 0xffffffffu && c_low <= far_height(info >> 16u) {
+                    let n = 16 >> (info & 7u);
+                    let s = 16.0 / f32(n);
+                    let clo = chunks.cell * n;
+                    let chi = clo + vec2<i32>(n - 1);
+                    var cells = dda2_new(p, d, chunks.t, s, clo, chi, chunks.axis);
+                    loop {
+                        let exit = min(dda2_exit(cells), c_exit);
+                        let ij = cells.cell - clo;
+                        far_cell(cells, start + u32(ij.y * n + ij.x), s, p, d, exit, t_min,
+                            both, &best);
+                        if best.found {
+                            return best;
+                        }
+                        if exit >= c_exit || !dda2_step(&cells, clo, chi) {
+                            break;
+                        }
+                    }
+                }
+                if c_exit >= g_exit || !dda2_step(&chunks, lo, hi) {
+                    break;
+                }
+            }
+        }
+        if g_exit >= t1 || !dda2_step(&groups, vec2<i32>(0), g_hi) {
+            return best;
+        }
+    }
+    return best;
+}
+
+// Nearest hit of the quad grid or the far terrain (the far walk only up to the near hit).
+fn trace_scene(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
+    let near = trace(origin, d, t_min, t_max, both);
+    let f = trace_far(origin, d, t_min, select(t_max, near.t, near.found), both);
+    if f.found {
+        return f;
+    }
+    return near;
+}
+
+fn direction_normal(dir: u32) -> vec3<f32> {
+    switch dir {
+        case 0u: { return vec3<f32>(0.0, -1.0, 0.0); }
+        case 1u: { return vec3<f32>(0.0, 1.0, 0.0); }
+        case 2u: { return vec3<f32>(0.0, 0.0, -1.0); }
+        case 3u: { return vec3<f32>(0.0, 0.0, 1.0); }
+        case 4u: { return vec3<f32>(-1.0, 0.0, 0.0); }
+        default: { return vec3<f32>(1.0, 0.0, 0.0); }
+    }
+}
+
+// Same per-face brightness as the preview.
+fn face_shade(dir: u32) -> f32 {
+    switch dir {
+        case 0u: { return 0.5; }
+        case 1u: { return 1.0; }
+        case 2u, 3u: { return 0.8; }
+        default: { return 0.6; }
+    }
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow((c + 0.055) / 1.055, vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lo = x * 12.92;
+    let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, x <= vec3<f32>(0.0031308));
+}
+
+// Albedo view colour of a hit: texture × tint × the preview's face lighting (linear).
+fn albedo_shade(q: Quad, h: Hit) -> vec4<f32> {
+    let flags = q.color >> 24u;
+    let dir = flags & 7u;
+    let shaded = (flags >> 3u) & 1u;
+    let emission = f32(flags >> 4u) / 15.0;
+    var light = 1.0;
+    if shaded == 1u {
+        let diffuse = max(dot(direction_normal(dir), frame.sun.xyz), 0.0) * frame.sun.w;
+        light = face_shade(dir) * (0.6 + 0.4 * diffuse);
+    }
+    light = max(light, emission);
+    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
+    let tex = sample_quad(q, h.uv, h.lod);
+    return vec4<f32>(tex.rgb * tint * light, tex.a);
+}
+
+fn primary_dir(pixel: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(frame.size.xy);
+    let ndc = vec2<f32>(2.0 * pixel.x / size.x - 1.0, 1.0 - 2.0 * pixel.y / size.y);
+    let tan_half = frame.eye.w;
+    return normalize(frame.forward.xyz + frame.right.xyz * (ndc.x * tan_half * frame.forward.w)
+        + frame.up.xyz * (ndc.y * tan_half));
+}
+
+// Albedo view: what the preview shows, traced. Front faces only (the preview culls back
+// faces); translucent layers are blended front to back over the first opaque/cutout hit.
+fn albedo(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    var color = vec3<f32>(0.0);
+    var transmit = 1.0;
+    var t_min = 0.0;
+    for (var layer = 0; layer < 8; layer++) {
+        let h = trace_scene(origin, d, t_min, BIG, false);
+        if !h.found {
+            return color + transmit * frame.sky.rgb;
+        }
+        let q = hit_quad(h);
+        let c = albedo_shade(q, h);
+        if ((q.layer >> 16u) & 3u) != PASS_TRANSLUCENT {
+            return color + transmit * c.rgb;
+        }
+        color += transmit * c.a * c.rgb;
+        transmit *= 1.0 - c.a;
+        t_min = h.t + tie_epsilon(h.t);
+    }
+    return color + transmit * frame.sky.rgb;
+}
+
+// Map debug views: the stored `_n` or `_s` texel (RGB) of the first front-facing surface,
+// black where nothing is hit.
+fn map_view(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    let h = trace_scene(origin, d, 0.0, BIG, false);
+    if !h.found {
+        return vec3<f32>(0.0);
+    }
+    let q = hit_quad(h);
+    if frame.size.w == VIEW_NORMAL_MAP {
+        return sample_normal_map(q, h.uv, h.lod).rgb;
+    }
+    return sample_specular_map(q, h.uv, h.lod).rgb;
+}
+
+// ---- Random numbers (PCG, per pixel and sample) ----
+
+var<private> rng_state: u32;
+
+fn pcg_hash(v: u32) -> u32 {
+    let state = v * 747796405u + 2891336453u;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// Seed per pixel, sample and animation frame. Frame 0 leaves the seed as it was before
+// animation existed, so still images are unchanged.
+fn rng_seed(pixel: u32, sample: u32, anim_frame: u32) {
+    let frame_mix = select(0u, pcg_hash(anim_frame ^ 0x68e31da4u), anim_frame != 0u);
+    rng_state = pcg_hash(pixel ^ pcg_hash(sample * 0x9e3779b9u + 1u + frame_mix));
+}
+
+// Uniform in [0, 1).
+fn rand() -> f32 {
+    rng_state = pcg_hash(rng_state);
+    return f32(rng_state >> 8u) * (1.0 / 16777216.0);
+}
+
+// Cosine-weighted direction around unit normal n (Duff et al. orthonormal basis).
+fn cosine_dir(n: vec3<f32>) -> vec3<f32> {
+    let r1 = rand();
+    let r2 = rand();
+    let phi = 2.0 * PI * r1;
+    let r = sqrt(r2);
+    let local = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - r2)));
+    let sign = select(-1.0, 1.0, n.z >= 0.0);
+    let a = -1.0 / (sign + n.z);
+    let b = n.x * n.y * a;
+    let t = vec3<f32>(1.0 + sign * n.x * n.x * a, sign * b, -sign * n.x);
+    let bt = vec3<f32>(b, sign + n.y * n.y * a, -n.y);
+    return normalize(t * local.x + bt * local.y + n * local.z);
+}
+
+// ---- Path tracing ----
+
+// Offset (blocks) of secondary ray origins from the surface, along the normal.
+const RAY_OFFSET: f32 = 1e-3;
+
+// ---- Sky and sun (mirror of aktis_pt::sky) ----
+
+const MIN_COS_THETA: f32 = 0.01;
+
+// `dir` lifted to at least MIN_COS_THETA above the horizon, keeping its compass direction.
+fn above_horizon(dir: vec3<f32>) -> vec3<f32> {
+    if dir.y >= MIN_COS_THETA {
+        return dir;
+    }
+    var flat = vec3<f32>(dir.x, 0.0, dir.z);
+    if dot(flat, flat) < 1e-8 {
+        flat = vec3<f32>(0.0, 0.0, -1.0);
+    } else {
+        flat = normalize(flat);
+    }
+    let s = sqrt(1.0 - MIN_COS_THETA * MIN_COS_THETA);
+    return vec3<f32>(flat.x * s, MIN_COS_THETA, flat.z * s);
+}
+
+fn xyy_to_linear_srgb(c: vec3<f32>) -> vec3<f32> {
+    let big_y = c.x;
+    let y = max(c.z, 1e-6);
+    let big_x = c.y / y * big_y;
+    let big_z = (1.0 - c.y - c.z) / y * big_y;
+    return max(vec3<f32>(
+        3.2406 * big_x - 1.5372 * big_y - 0.4986 * big_z,
+        -0.9689 * big_x + 1.8758 * big_y + 0.0415 * big_z,
+        0.0557 * big_x - 0.2040 * big_y + 1.0570 * big_z,
+    ), vec3<f32>(0.0));
+}
+
+// Preetham sky radiance in unit direction `dir` (no sun disk).
+fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
+    let d = above_horizon(dir);
+    let gamma = acos(clamp(dot(d, frame.sun.xyz), -1.0, 1.0));
+    let cg = cos(gamma);
+    let f = (vec3<f32>(1.0) + frame.perez_a.xyz * exp(frame.perez_b.xyz / d.y))
+        * (vec3<f32>(1.0) + frame.perez_c.xyz * exp(frame.perez_d.xyz * gamma)
+            + frame.perez_e.xyz * cg * cg);
+    return xyy_to_linear_srgb(frame.zenith.xyz * f);
+}
+
+// A direction towards a uniformly chosen point of the sun disk (the sun direction itself for
+// a point sun).
+fn sample_sun_dir() -> vec3<f32> {
+    let cos_radius = frame.sun_light.w;
+    let s = frame.sun.xyz;
+    if cos_radius >= 1.0 {
+        return s;
+    }
+    let cos_t = 1.0 - rand() * (1.0 - cos_radius);
+    let sin_t = sqrt(max(0.0, 1.0 - cos_t * cos_t));
+    let phi = 2.0 * PI * rand();
+    let sign = select(-1.0, 1.0, s.z >= 0.0);
+    let a = -1.0 / (sign + s.z);
+    let b = s.x * s.y * a;
+    let t = vec3<f32>(1.0 + sign * s.x * s.x * a, sign * b, -sign * s.x);
+    let bt = vec3<f32>(b, sign + s.y * s.y * a, -s.y);
+    return normalize(t * (sin_t * cos(phi)) + bt * (sin_t * sin(phi)) + s * cos_t);
+}
+
+// ---- Normal mapping (mirror of aktis_pt::shading) ----
+
+// Smallest dot(shading normal, towards viewer) a normal map may leave.
+const MIN_VIEW_COS: f32 = 0.01;
+
+struct TangentFrame {
+    t: vec3<f32>,
+    b: vec3<f32>,
+    n: vec3<f32>,
+}
+
+// Directions of increasing u (t) and v (b, down the texture) on a quad, and its front normal.
+fn tangent_frame(q: Quad) -> TangentFrame {
+    let a = quad_a(q);
+    let b = quad_b(q);
+    let uv_a = unpack2x16snorm(q.uv_a);
+    let uv_b = unpack2x16snorm(q.uv_b);
+    let n = normalize(cross(a, b));
+    let det = uv_a.x * uv_b.y - uv_b.x * uv_a.y;
+    if abs(det) < 1e-12 {
+        // Degenerate UVs: any frame around n (same basis as cosine_dir).
+        let sign = select(-1.0, 1.0, n.z >= 0.0);
+        let k = -1.0 / (sign + n.z);
+        let m = n.x * n.y * k;
+        return TangentFrame(vec3<f32>(1.0 + sign * n.x * n.x * k, sign * m, -sign * n.x),
+            vec3<f32>(m, sign + n.y * n.y * k, -n.y), n);
+    }
+    let dp_du = (a * uv_b.y - b * uv_a.y) / det;
+    let dp_dv = (b * uv_a.x - a * uv_b.x) / det;
+    let t = normalize(dp_du - n * dot(n, dp_du));
+    let side = cross(n, t);
+    return TangentFrame(t, select(-side, side, dot(side, dp_dv) >= 0.0), n);
+}
+
+// Decoded LabPBR normal (DirectX: +x = +u, +y = +v) from an `_n` texel.
+fn decode_normal(texel: vec4<f32>) -> vec3<f32> {
+    var xy = texel.xy * 2.0 - vec2<f32>(1.0);
+    let len2 = dot(xy, xy);
+    if len2 > 1.0 {
+        xy = xy / sqrt(len2);
+    }
+    return vec3<f32>(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+}
+
+// Shading normal: the map normal in the quad's frame, mirrored through the surface on its back
+// side, pulled towards the viewer if it faces away. `geometric` faces the ray's side.
+fn shading_normal(f: TangentFrame, m: vec3<f32>, geometric: vec3<f32>, to_viewer: vec3<f32>)
+    -> vec3<f32> {
+    var s = f.t * m.x + f.b * m.y + f.n * m.z;
+    let len = length(s);
+    if len == 0.0 {
+        return geometric;
+    }
+    s = s / len;
+    if dot(geometric, f.n) < 0.0 {
+        s = s - f.n * (2.0 * dot(s, f.n));
+    }
+    let facing = dot(s, to_viewer);
+    if facing < MIN_VIEW_COS {
+        s = normalize(s + to_viewer * (MIN_VIEW_COS - facing));
+    }
+    return s;
+}
+
+// ---- Materials (mirror of aktis_pt::brdf, ADR 0010) ----
+
+const ALPHA_MIN: f32 = 0.002;
+const SPEC_P_MIN: f32 = 0.05;
+const SPEC_P_MAX: f32 = 0.95;
+const REFL_NONE: u32 = 0u;
+const REFL_DIELECTRIC: u32 = 1u;
+const REFL_CONDUCTOR: u32 = 2u;
+const REFL_ALBEDO_METAL: u32 = 3u;
+
+// LabPBR 1.3 hard-coded metals (_s green 230–237): refractive index n and extinction k.
+const METAL_N = array<vec3<f32>, 8>(
+    vec3<f32>(2.9114, 2.9497, 2.5845), vec3<f32>(0.18299, 0.42108, 1.3734),
+    vec3<f32>(1.3456, 0.96521, 0.61722), vec3<f32>(3.1071, 3.1812, 2.3230),
+    vec3<f32>(0.27105, 0.67693, 1.3164), vec3<f32>(1.9100, 1.8300, 1.4400),
+    vec3<f32>(2.3757, 2.0847, 1.8453), vec3<f32>(0.15943, 0.14512, 0.13547));
+const METAL_K = array<vec3<f32>, 8>(
+    vec3<f32>(3.0893, 2.9318, 2.7670), vec3<f32>(3.4242, 2.3459, 1.7704),
+    vec3<f32>(7.4746, 6.3995, 5.3031), vec3<f32>(3.3314, 3.3291, 3.1350),
+    vec3<f32>(3.6092, 2.6248, 2.2921), vec3<f32>(3.5100, 3.4000, 3.1800),
+    vec3<f32>(4.2655, 3.7153, 3.1365), vec3<f32>(3.9291, 3.1900, 2.3808));
+
+struct Material {
+    albedo: vec3<f32>,
+    alpha: f32,
+    kind: u32,
+    f0: f32,
+    n: vec3<f32>,
+    k: vec3<f32>,
+}
+
+fn lambert(albedo: vec3<f32>) -> Material {
+    return Material(albedo, 1.0, REFL_NONE, 0.0, vec3<f32>(0.0), vec3<f32>(0.0));
+}
+
+// Material from the albedo and a LabPBR `_s` texel (unorm values).
+fn material_from(albedo: vec3<f32>, s: vec4<f32>) -> Material {
+    let smoothness = s.r;
+    var m = lambert(albedo);
+    m.alpha = max((1.0 - smoothness) * (1.0 - smoothness), ALPHA_MIN);
+    let g = u32(round(s.g * 255.0));
+    if g == 0u {
+        m.kind = REFL_NONE;
+    } else if g <= 229u {
+        m.kind = REFL_DIELECTRIC;
+        m.f0 = f32(g) / 255.0;
+    } else if g <= 237u {
+        m.kind = REFL_CONDUCTOR;
+        m.n = METAL_N[g - 230u];
+        m.k = METAL_K[g - 230u];
+    } else {
+        m.kind = REFL_ALBEDO_METAL;
+    }
+    return m;
+}
+
+// Emission 0–1 of a LabPBR `_s` texel: alpha 0–254 → 0–1, 255 = none (spec 1.3).
+fn map_emission(s: vec4<f32>) -> f32 {
+    let a = round(s.a * 255.0);
+    if a >= 255.0 {
+        return 0.0;
+    }
+    return a / 254.0;
+}
+
+fn schlick(f0: f32, c: f32) -> f32 {
+    return f0 + (1.0 - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
+}
+
+fn schlick_rgb(f0: vec3<f32>, c: f32) -> vec3<f32> {
+    return f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
+}
+
+// Exact unpolarized conductor Fresnel per channel.
+fn fresnel_conductor(n: vec3<f32>, k: vec3<f32>, cos_theta: f32) -> vec3<f32> {
+    let c = clamp(cos_theta, 0.0, 1.0);
+    let c2 = c * c;
+    let s2 = 1.0 - c2;
+    let t0 = n * n - k * k - vec3<f32>(s2);
+    let a2b2 = sqrt(t0 * t0 + 4.0 * n * n * k * k);
+    let t1 = a2b2 + vec3<f32>(c2);
+    let a = sqrt(max(0.5 * (a2b2 + t0), vec3<f32>(0.0)));
+    let t2 = 2.0 * c * a;
+    let rs = (t1 - t2) / (t1 + t2);
+    let t3 = c2 * a2b2 + vec3<f32>(s2 * s2);
+    let t4 = t2 * s2;
+    let rp = rs * (t3 - t4) / (t3 + t4);
+    return 0.5 * (rp + rs);
+}
+
+fn ggx_d(cos_h: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let d = cos_h * cos_h * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d);
+}
+
+fn smith_visibility(cos_v: f32, cos_l: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let gv = cos_l * sqrt(cos_v * cos_v * (1.0 - a2) + a2);
+    let gl = cos_v * sqrt(cos_l * cos_l * (1.0 - a2) + a2);
+    return 0.5 / (gv + gl);
+}
+
+fn smith_g1(c: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    return 2.0 * c / (c + sqrt(a2 + (1.0 - a2) * c * c));
+}
+
+fn specular_probability(m: Material, cos_v: f32) -> f32 {
+    if m.kind == REFL_NONE {
+        return 0.0;
+    }
+    if m.kind == REFL_DIELECTRIC {
+        return clamp(schlick(m.f0, cos_v), SPEC_P_MIN, SPEC_P_MAX);
+    }
+    return 1.0;
+}
+
+fn fresnel(m: Material, c: f32) -> vec3<f32> {
+    if m.kind == REFL_DIELECTRIC {
+        return vec3<f32>(schlick(m.f0, c));
+    }
+    if m.kind == REFL_CONDUCTOR {
+        return fresnel_conductor(m.n, m.k, c) * m.albedo;
+    }
+    if m.kind == REFL_ALBEDO_METAL {
+        return schlick_rgb(m.albedo, c);
+    }
+    return vec3<f32>(0.0);
+}
+
+// BRDF × cos(n, l); directions point away from the surface.
+fn brdf_eval(m: Material, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
+    let cos_v = dot(n, v);
+    let cos_l = dot(n, l);
+    if cos_v <= 0.0 || cos_l <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    var diffuse = vec3<f32>(0.0);
+    if m.kind == REFL_NONE {
+        diffuse = m.albedo / PI;
+    } else if m.kind == REFL_DIELECTRIC {
+        diffuse = m.albedo / PI * (1.0 - schlick(m.f0, cos_v)) * (1.0 - schlick(m.f0, cos_l));
+    }
+    var specular = vec3<f32>(0.0);
+    if m.kind != REFL_NONE {
+        let h = normalize(v + l);
+        specular = ggx_d(max(dot(n, h), 0.0), m.alpha) * smith_visibility(cos_v, cos_l, m.alpha)
+            * fresnel(m, max(dot(v, h), 0.0));
+    }
+    return (diffuse + specular) * cos_l;
+}
+
+// Solid-angle density of brdf_sample choosing l.
+fn brdf_pdf(m: Material, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> f32 {
+    let cos_v = dot(n, v);
+    let cos_l = dot(n, l);
+    if cos_v <= 0.0 || cos_l <= 0.0 {
+        return 0.0;
+    }
+    let p = specular_probability(m, cos_v);
+    var specular = 0.0;
+    if p > 0.0 {
+        let h = normalize(v + l);
+        specular = ggx_d(max(dot(n, h), 0.0), m.alpha) * smith_g1(cos_v, m.alpha) / (4.0 * cos_v);
+    }
+    return p * specular + (1.0 - p) * cos_l / PI;
+}
+
+// GGX visible normal in the local frame (z = normal), Heitz 2018.
+fn sample_vndf(v: vec3<f32>, alpha: f32, u1: f32, u2: f32) -> vec3<f32> {
+    let vh = normalize(vec3<f32>(alpha * v.x, alpha * v.y, v.z));
+    let lensq = vh.x * vh.x + vh.y * vh.y;
+    var t1 = vec3<f32>(1.0, 0.0, 0.0);
+    if lensq > 0.0 {
+        t1 = vec3<f32>(-vh.y, vh.x, 0.0) / sqrt(lensq);
+    }
+    let t2 = cross(vh, t1);
+    let r = sqrt(u1);
+    let phi = 2.0 * PI * u2;
+    let p1 = r * cos(phi);
+    let s = 0.5 * (1.0 + vh.z);
+    let p2 = (1.0 - s) * sqrt(max(0.0, 1.0 - p1 * p1)) + s * r * sin(phi);
+    let nh = t1 * p1 + t2 * p2 + vh * sqrt(max(0.0, 1.0 - p1 * p1 - p2 * p2));
+    return normalize(vec3<f32>(alpha * nh.x, alpha * nh.y, max(nh.z, 0.0)));
+}
+
+// A direction from the material's lobes; w = 0 if it points below the surface.
+fn brdf_sample(m: Material, n: vec3<f32>, v: vec3<f32>) -> vec4<f32> {
+    let cos_v = dot(n, v);
+    if cos_v <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let u0 = rand();
+    let u1 = rand();
+    let u2 = rand();
+    // Orthonormal basis around n (Duff et al.).
+    let sign = select(-1.0, 1.0, n.z >= 0.0);
+    let ka = -1.0 / (sign + n.z);
+    let kb = n.x * n.y * ka;
+    let t = vec3<f32>(1.0 + sign * n.x * n.x * ka, sign * kb, -sign * n.x);
+    let b = vec3<f32>(kb, sign + n.y * n.y * ka, -n.y);
+    var l: vec3<f32>;
+    if u0 < specular_probability(m, cos_v) {
+        let hl = sample_vndf(vec3<f32>(dot(v, t), dot(v, b), cos_v), m.alpha, u1, u2);
+        let h = t * hl.x + b * hl.y + n * hl.z;
+        l = 2.0 * dot(v, h) * h - v;
+    } else {
+        let r = sqrt(u1);
+        let phi = 2.0 * PI * u2;
+        l = t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(0.0, 1.0 - u1));
+    }
+    if dot(n, l) <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(normalize(l), 1.0);
+}
+
+// Power-heuristic MIS weight of density a against b.
+fn power_heuristic(a: f32, b: f32) -> f32 {
+    let a2 = a * a;
+    let b2 = b * b;
+    if a2 + b2 > 0.0 {
+        return a2 / (a2 + b2);
+    }
+    return 0.0;
+}
+
+// Translucent layers a ray may pass through before it gives up (glass walls, water).
+const MAX_PASS_THROUGH: u32 = 16u;
+// Radiance of an emissive surface at light level 15, times its albedo.
+const EMISSION_RADIANCE: f32 = 4.0;
+
+// Surface colour of a hit: rgb = texture (level 0) × tint, linear; a = texture alpha.
+fn hit_color(q: Quad, h: Hit) -> vec4<f32> {
+    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
+    let tex = sample_quad(q, h.uv, 0.0);
+    return vec4<f32>(tex.rgb * tint, tex.a);
+}
+
+fn is_translucent(q: Quad) -> bool {
+    return ((q.layer >> 16u) & 3u) == PASS_TRANSLUCENT;
+}
+
+// ---- Fog (mirror of aktis_render::fog, ADR 0013) ----
+
+fn fog_on() -> bool {
+    return frame.fog.x > 0.0;
+}
+
+// Extinction per block at height `y`: density · e^(−k (y − base)).
+fn fog_extinction(y: f32) -> f32 {
+    return frame.fog.x * exp(clamp(-frame.fog.y * (y - frame.fog.z), -80.0, 80.0));
+}
+
+// Optical depth along `t` blocks from height `y0` with vertical direction `dy`; `t` ≥ BIG/2
+// means to infinity (finite only going up; BIG otherwise).
+fn fog_depth(y0: f32, dy: f32, t: f32) -> f32 {
+    let s0 = fog_extinction(y0);
+    if s0 <= 0.0 {
+        return 0.0;
+    }
+    let a = frame.fog.y * dy;
+    if t >= 0.5 * BIG {
+        if a > 0.0 {
+            return s0 / a;
+        }
+        return BIG;
+    }
+    let x = a * t;
+    if abs(x) < 1e-4 {
+        return s0 * t * (1.0 - 0.5 * x);
+    }
+    return s0 * (1.0 - exp(clamp(-x, -80.0, 80.0))) / a;
+}
+
+// Free-flight distance for uniform `u` (P(t > s) = fog transmittance over s); BIG if the
+// ray gets through the fog (only going up).
+fn fog_sample_distance(y0: f32, dy: f32, u: f32) -> f32 {
+    let s0 = fog_extinction(y0);
+    if s0 <= 0.0 {
+        return BIG;
+    }
+    let tau = -log(max(1.0 - u, 1e-12));
+    let a = frame.fog.y * dy;
+    if abs(a) < 1e-6 {
+        return tau / s0;
+    }
+    let x = tau * a / s0;
+    if x >= 1.0 {
+        return BIG;
+    }
+    return -log(1.0 - x) / a;
+}
+
+// Henyey–Greenstein phase function for the cosine between travel and scattered direction.
+fn hg_phase(cos_theta: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let d = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-6);
+    return (1.0 - g2) / (4.0 * PI * d * sqrt(d));
+}
+
+// A direction scattered from `dir` by the HG phase function.
+fn hg_sample(dir: vec3<f32>, g: f32) -> vec3<f32> {
+    let u = rand();
+    var c = 1.0 - 2.0 * u;
+    if abs(g) >= 1e-3 {
+        let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
+        c = clamp((1.0 + g * g - s * s) / (2.0 * g), -1.0, 1.0);
+    }
+    let sin_t = sqrt(max(0.0, 1.0 - c * c));
+    let phi = 2.0 * PI * rand();
+    let sign = select(-1.0, 1.0, dir.z >= 0.0);
+    let ka = -1.0 / (sign + dir.z);
+    let kb = dir.x * dir.y * ka;
+    let t = vec3<f32>(1.0 + sign * dir.x * dir.x * ka, sign * kb, -sign * dir.x);
+    let b = vec3<f32>(kb, sign + dir.y * dir.y * ka, -dir.y);
+    return normalize(t * (sin_t * cos(phi)) + b * (sin_t * sin(phi)) + dir * c);
+}
+
+// ---- Water (mirror of aktis_pt::water, ADR 0013) ----
+
+const WATER_IOR: f32 = 1.33;
+// Blocks of water after which light is filtered by the water's tint colour.
+const WATER_ABSORPTION_DISTANCE: f32 = 8.0;
+
+// The medium a ray travels in: air, or water with absorption coefficient `sigma` (per block).
+struct Medium {
+    inside: bool,
+    sigma: vec3<f32>,
+}
+
+// Water surface quads: the water texture's layer (`frame.lights.y` = layer + 1, 0 without
+// water) in the translucent pass.
+fn is_water(q: Quad) -> bool {
+    if (q.layer & FAR_WATER_BIT) != 0u {
+        return true;
+    }
+    return frame.lights.y != 0u && (q.layer & 0xffffu) == frame.lights.y - 1u
+        && is_translucent(q) && (q.layer & FLAT_BIT) == 0u;
+}
+
+// Absorption coefficient of the water behind quad `q`: −ln(tint) / WATER_ABSORPTION_DISTANCE.
+fn water_sigma(q: Quad) -> vec3<f32> {
+    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
+    return -log(max(tint, vec3<f32>(1e-4))) / WATER_ABSORPTION_DISTANCE;
+}
+
+// Unpolarized Fresnel reflectance of a smooth dielectric interface: `cos_i` on the incoming
+// side, `eta` = n_incident / n_transmitted; 1 for total internal reflection.
+fn fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
+    let c = clamp(cos_i, 0.0, 1.0);
+    let sin_t2 = eta * eta * (1.0 - c * c);
+    if sin_t2 >= 1.0 {
+        return 1.0;
+    }
+    let cos_t = sqrt(1.0 - sin_t2);
+    let rs = (eta * c - cos_t) / (eta * c + cos_t);
+    let rp = (c - eta * cos_t) / (c + eta * cos_t);
+    return 0.5 * (rs * rs + rp * rp);
+}
+
+// Whether the camera at `origin` is under water: the first water surface straight above it
+// is seen from its back (inside) before any opaque surface. Glass and other translucent
+// layers are skipped.
+fn camera_medium(origin: vec3<f32>) -> Medium {
+    var m = Medium(false, vec3<f32>(0.0));
+    if frame.lights.y == 0u {
+        return m;
+    }
+    var t_min = 0.0;
+    for (var i = 0u; i < MAX_PASS_THROUGH; i++) {
+        let h = trace_scene(origin, vec3<f32>(0.0, 1.0, 0.0), t_min, BIG, true);
+        if !h.found {
+            return m;
+        }
+        let q = hit_quad(h);
+        if is_water(q) {
+            if !h.front {
+                m = Medium(true, water_sigma(q));
+            }
+            return m;
+        }
+        if !is_translucent(q) {
+            return m;
+        }
+        t_min = h.t + tie_epsilon(h.t);
+    }
+    return m;
+}
+
+// Fraction of light (per channel) that reaches `origin` from direction `dir` unblocked,
+// starting in `medium`: 0 at the first opaque or cutout surface; each translucent layer lets
+// (1 − alpha) × its colour through (the expected value of the path rays' random choice, so
+// shadows are smooth); a water surface lets 1 − Fresnel through, unbent (no caustics), water
+// absorbs along the way (Beer–Lambert), and so does the fog in the air (light shafts).
+fn transmittance(origin: vec3<f32>, dir: vec3<f32>, medium: Medium) -> vec3<f32> {
+    return transmittance_to(origin, dir, BIG, medium);
+}
+
+// Like `transmittance`, for surfaces closer than `t_max` only (shadow rays to a light).
+fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Medium)
+    -> vec3<f32> {
+    var t = vec3<f32>(1.0);
+    var t_min = 0.0;
+    var m = medium;
+    var last = 0.0;
+    for (var i = 0u; i < MAX_PASS_THROUGH; i++) {
+        let h = trace_scene(origin, dir, t_min, t_max, true);
+        if !h.found {
+            if m.inside {
+                if t_max >= BIG {
+                    return vec3<f32>(0.0);
+                }
+                t *= exp(-m.sigma * (t_max - last));
+            } else if fog_on() {
+                t *= exp(-fog_depth(origin.y + dir.y * last, dir.y,
+                    select(t_max - last, BIG, t_max >= BIG)));
+            }
+            return t;
+        }
+        if m.inside {
+            t *= exp(-m.sigma * (h.t - last));
+        } else if fog_on() {
+            t *= exp(-fog_depth(origin.y + dir.y * last, dir.y, h.t - last));
+        }
+        let q = hit_quad(h);
+        if is_water(q) {
+            let nq = normalize(cross(quad_a(q), quad_b(q)));
+            let entering = dot(dir, nq) < 0.0;
+            let eta = select(WATER_IOR, 1.0 / WATER_IOR, entering);
+            t *= 1.0 - fresnel_dielectric(abs(dot(dir, nq)), eta);
+            if entering {
+                m = Medium(true, water_sigma(q));
+            } else {
+                m.inside = false;
+            }
+        } else if is_translucent(q) {
+            let c = hit_color(q, h);
+            t *= (1.0 - c.a) * c.rgb;
+        } else {
+            return vec3<f32>(0.0);
+        }
+        if max(t.x, max(t.y, t.z)) < 1e-4 {
+            return vec3<f32>(0.0);
+        }
+        last = h.t;
+        t_min = h.t + tie_epsilon(h.t);
+    }
+    return vec3<f32>(0.0);
+}
+
+// ---- Glowing quads as lights (mirror of aktis_pt::lights, ADR 0012) ----
+
+// Solid-angle density of the light sampling choosing a point of quad `q` at distance `dist`
+// under `cos_light` (between the quad's normal and the direction, either side): picked by
+// power (area × level / 15) out of the total, uniform by area → level / total × d² / |cos|
+// (the area cancels, so triangles need nothing special here).
+// 0 when light sampling is off or the quad doesn't glow by its light level.
+fn light_pdf(q: Quad, dist: f32, cos_light: f32) -> f32 {
+    let level = f32(q.color >> 28u) / 15.0;
+    let c = abs(cos_light);
+    if frame.lights.x == 0u || level <= 0.0 || c <= 1e-6 || frame.params.y <= 0.0 {
+        return 0.0;
+    }
+    return level / frame.params.y * dist * dist / c;
+}
+
+// Radiance a glowing quad emits at `uv` (both sides): albedo × max(level / 15, map emission
+// with PBR) × EMISSION_RADIANCE, as a path that hits it counts it. A translucent quad is a
+// surface (and glows) only with probability alpha, so its expected emission is × alpha.
+fn emitted(q: Quad, uv: vec2<f32>) -> vec3<f32> {
+    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
+    let tex = sample_quad(q, uv, 0.0);
+    var e = f32(q.color >> 28u) / 15.0;
+    if frame.config.w != 0u {
+        e = max(e, map_emission(sample_specular_map(q, uv, 0.0)));
+    }
+    var le = tex.rgb * tint * (e * EMISSION_RADIANCE);
+    if is_translucent(q) {
+        le *= tex.a;
+    }
+    return le;
+}
+
+// Next event estimation for the glowing quads at shading point `p`: picks one light by
+// power (alias table), a point on it uniformly, and returns f · cos · L_e · T / pdf times the
+// power-heuristic MIS weight against the BRDF's density (the matching weight is applied when
+// a bounce hits a glowing quad). At the path's last vertex (`last`: no bounce follows, so no
+// BRDF sample can find the light) the weight is 1. Texels the alpha test removes give
+// nothing, as bounces pass through them. `fog_scatter`: `p` is a scattering point in the fog
+// (no surface: the HG phase function replaces the BRDF, `n`/`ng` are ignored).
+fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: Material,
+                 use_pbr: bool, last: bool, medium: Medium, fog_scatter: bool) -> vec3<f32> {
+    let count = frame.lights.x;
+    let entry = lights[min(u32(rand() * f32(count)), count - 1u)];
+    var qi = entry.quad;
+    if rand() >= entry.prob {
+        qi = lights[entry.other].quad;
+    }
+    let q = quads[qi];
+    var ab = vec2<f32>(rand(), rand());
+    // Triangles: fold the far half of the parallelogram back onto the triangle.
+    if (q.layer & TRIANGLE_BIT) != 0u && ab.x + ab.y > 1.0 {
+        ab = vec2<f32>(1.0) - ab;
+    }
+    let point = quad_origin(q) + quad_a(q) * ab.x + quad_b(q) * ab.y;
+    let to_light = point - p;
+    let dist = length(to_light);
+    if dist <= 1e-4 {
+        return vec3<f32>(0.0);
+    }
+    let l = to_light / dist;
+    let n_dot_l = dot(n, l);
+    if !fog_scatter && (n_dot_l <= 0.0 || dot(ng, l) <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let uv = quad_uv(q, ab);
+    if !accept(q, uv, 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let pdf = light_pdf(q, dist, dot(normalize(cross(quad_a(q), quad_b(q))), l));
+    if pdf <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    // Stop just short of the light so its own surface doesn't shadow it.
+    let t = transmittance_to(p, l, dist - max(1e-3, dist * 1e-4), medium);
+    if max(t.x, max(t.y, t.z)) <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    var f: vec3<f32>;
+    var bsdf_pdf: f32;
+    if fog_scatter {
+        bsdf_pdf = hg_phase(dot(-v, l), frame.fog.w);
+        f = vec3<f32>(bsdf_pdf);
+    } else if use_pbr {
+        f = brdf_eval(mat, n, v, l);
+        bsdf_pdf = brdf_pdf(mat, n, v, l);
+    } else {
+        f = mat.albedo * (n_dot_l / PI);
+        bsdf_pdf = n_dot_l / PI;
+    }
+    var w = 1.0;
+    if !last {
+        w = power_heuristic(pdf, bsdf_pdf);
+    }
+    return f * emitted(q, uv) * t * (w / pdf);
+}
+
+// Denoiser features of the current path sample (see path_radiance).
+var<private> feature_albedo: vec3<f32>;
+var<private> feature_normal: vec3<f32>;
+
+// Reflectance at normal incidence, for the albedo feature: the diffuse colour, or a
+// conductor's F0 (OIDN's advice for metals).
+fn feature_reflectance(m: Material) -> vec3<f32> {
+    if m.kind == REFL_CONDUCTOR {
+        return fresnel_conductor(m.n, m.k, 1.0) * m.albedo;
+    }
+    return m.albedo;
+}
+
+// One path sample:
+// - camera ray, jittered (in main);
+// - water surface (ADR 0013): reflect with the Fresnel probability, else refract (Snell),
+//   switching between air and water; inside water the throughput is absorbed (Beer–Lambert);
+//   not a bounce. Light found after a refraction since the last bounce isn't counted again
+//   (the shadow rays cross water unbent and already count it); after reflections only, it is;
+// - translucent hit: with probability alpha a diffuse surface, else the ray passes straight
+//   through, filtered by the surface colour (no refraction; not a bounce);
+// - surface: emission (light level × albedo, counted on every hit since emissive blocks
+//   with LabPBR maps the brighter of the light level and the `_s` map's emission; after a
+//   bounce weighted by MIS against the light sampling below); the sun via a shadow ray
+//   towards a random point of its
+//   disk (soft shadows, attenuated by translucent layers); then a bounce with Russian
+//   roulette: cosine-weighted (Lambert) without LabPBR maps, else sampled from the material's
+//   lobes, with the sun's light samples and BRDF samples that reach the disk combined by MIS;
+//   glowing quads: one shadow ray to a point on a light picked by power, MIS with bounces;
+//   Lighting uses the shading normal (normal map); offsets and the "above the surface" tests
+//   use the geometric normal;
+// - fog (in the air): free-flight distance sampling; an event before the next surface scatters
+//   (× fog colour) with the HG phase function: sun and light samples, then a phase-sampled
+//   bounce (MIS like a BRDF); shadow rays are attenuated by the fog's optical depth;
+// - miss: Preetham sky; rays that haven't bounced yet (camera, or through glass) also see the
+//   sun disk, bounce rays don't (the shadow rays already count the sun).
+// Both faces of every quad are surfaces.
+// Denoiser features (`feature_albedo`, `feature_normal`) come from the first surface the path
+// scatters at (translucent layers it passed through tint the albedo, as the colour behind
+// them is tinted); a path that leaves to the sky first gets albedo = the tint (1 without
+// glass) and normal 0. With `features_only` the path stops there (feature views); the random
+// numbers up to that point are the same, so the features equal the path view's.
+fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3<f32> {
+    var radiance = vec3<f32>(0.0);
+    var throughput = vec3<f32>(1.0);
+    var ro = origin;
+    var rd = dir;
+    let sun = frame.sun_light.rgb;
+    let has_sun = max(sun.x, max(sun.y, sun.z)) > 0.0;
+    // LabPBR materials (normal maps, specular lobes, sun MIS, emission maps) only when the
+    // world has maps and the PBR setting is on; otherwise the M2 Lambert integrator below runs
+    // unchanged (same random numbers, same images).
+    let use_pbr = frame.config.w != 0u;
+    // Solid-angle density of the sun's light samples (0 for a point sun: no MIS needed).
+    var sun_pdf = 0.0;
+    if has_sun && frame.sun_light.w < 1.0 {
+        sun_pdf = 1.0 / (2.0 * PI * (1.0 - frame.sun_light.w));
+    }
+    // Density of the last BRDF-sampled bounce direction (for MIS when it hits the sun disk).
+    var last_pdf = 0.0;
+    var bounce = 0u;
+    var passes = 0u;
+    var recorded = false;
+    // Distance travelled since the last scattering point (through translucent layers), for
+    // the light sampling's density when a bounce hits a glowing quad.
+    var seg_t = 0.0;
+    // Air or water (the camera may start under water), and the specular events since the
+    // last bounce (water reflections / refractions).
+    var medium = camera_medium(origin);
+    var spec_chain = false;
+    var refracted = false;
+    feature_albedo = vec3<f32>(1.0);
+    feature_normal = vec3<f32>(0.0);
+    loop {
+        let h = trace_scene(ro, rd, 0.0, BIG, true);
+        if medium.inside {
+            // Absorbed along the way (all of it if the ray leaves the world under water).
+            throughput *= exp(-medium.sigma * select(BIG, h.t, h.found));
+        }
+        // Fog in the air: a free-flight distance shorter than the next surface is a scattering
+        // event (a "bounce" in the fog: HG phase function instead of a BRDF).
+        if fog_on() && !medium.inside {
+            let ts = fog_sample_distance(ro.y, rd.y, rand());
+            if ts < select(BIG, h.t, h.found) {
+                let p = ro + rd * ts;
+                throughput *= frame.fog_color.rgb;
+                if !recorded {
+                    recorded = true;
+                    feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
+                    feature_normal = vec3<f32>(0.0);
+                    if features_only {
+                        break;
+                    }
+                }
+                let g = frame.fog.w;
+                if has_sun {
+                    let l = sample_sun_dir();
+                    let ph = hg_phase(dot(rd, l), g);
+                    var w = 1.0;
+                    if use_pbr && sun_pdf > 0.0 {
+                        w = power_heuristic(sun_pdf, ph);
+                    }
+                    radiance += throughput * ph * sun * transmittance(p, l, medium) * w;
+                }
+                if frame.lights.x > 0u {
+                    let last = bounce == frame.config.x;
+                    radiance += throughput * sample_lights(p, rd, rd, -rd, lambert(vec3<f32>(1.0)),
+                        use_pbr, last, medium, true);
+                }
+                if bounce == frame.config.x {
+                    break;
+                }
+                let nd = hg_sample(rd, g);
+                last_pdf = hg_phase(dot(rd, nd), g);
+                if bounce + 1u >= frame.config.y {
+                    let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05,
+                        0.95);
+                    if rand() >= survive {
+                        break;
+                    }
+                    throughput /= survive;
+                }
+                ro = p;
+                rd = nd;
+                seg_t = 0.0;
+                spec_chain = false;
+                refracted = false;
+                bounce++;
+                continue;
+            }
+        }
+        if !h.found {
+            if !recorded {
+                feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
+            }
+            var sky = sky_radiance(rd);
+            let in_disk = dot(rd, frame.sun.xyz) >= frame.sun_light.w;
+            if bounce == 0u && in_disk {
+                sky += frame.sun_disk.rgb;
+            } else if spec_chain {
+                // Reflected off water after a bounce: no shadow ray takes that path, count it.
+                // Refracted: the shadow rays (unbent) counted it already.
+                if in_disk && !refracted {
+                    sky += frame.sun_disk.rgb;
+                }
+            } else if use_pbr && in_disk && sun_pdf > 0.0 {
+                // A BRDF-sampled bounce found the sun: weighted against the sun's own samples.
+                sky += frame.sun_disk.rgb * power_heuristic(last_pdf, sun_pdf);
+            }
+            radiance += throughput * sky;
+            break;
+        }
+        let q = hit_quad(h);
+        if is_water(q) && passes < MAX_PASS_THROUGH {
+            passes++;
+            var nf = normalize(cross(quad_a(q), quad_b(q)));
+            let entering = dot(rd, nf) < 0.0;
+            if !entering {
+                nf = -nf;
+            }
+            let eta = select(WATER_IOR, 1.0 / WATER_IOR, entering);
+            let hit_p = ro + rd * h.t;
+            seg_t += h.t;
+            spec_chain = true;
+            let refr = refract(rd, nf, eta);
+            if rand() < fresnel_dielectric(-dot(rd, nf), eta) || dot(refr, refr) == 0.0 {
+                rd = reflect(rd, nf);
+                ro = hit_p + nf * RAY_OFFSET;
+            } else {
+                rd = normalize(refr);
+                ro = hit_p - nf * RAY_OFFSET;
+                refracted = true;
+                if entering {
+                    medium = Medium(true, water_sigma(q));
+                } else {
+                    medium.inside = false;
+                }
+            }
+            continue;
+        }
+        let c = hit_color(q, h);
+        if is_translucent(q) && passes < MAX_PASS_THROUGH && rand() >= c.a {
+            throughput *= c.rgb;
+            ro = ro + rd * (h.t + RAY_OFFSET);
+            seg_t += h.t + RAY_OFFSET;
+            passes++;
+            continue;
+        }
+        let albedo = c.rgb;
+        // LabPBR `_s` texel of the hit (the default, no emission, without PBR).
+        var spec = DEFAULT_SPECULAR;
+        var emission = f32(q.color >> 28u) / 15.0;
+        if use_pbr {
+            spec = sample_specular_map(q, h.uv, 0.0);
+            // The block's light level or the map's emission, whichever is brighter.
+            emission = max(emission, map_emission(spec));
+        }
+        // After a bounce, a glowing quad that light sampling could have chosen is weighted
+        // against that strategy (power heuristic).
+        var emission_weight = 1.0;
+        if bounce > 0u && emission > 0.0 {
+            if spec_chain {
+                // Through water: refracted paths were counted by the (unbent) light samples;
+                // reflected ones can't be, so they count fully.
+                if refracted && frame.lights.x > 0u {
+                    emission_weight = 0.0;
+                }
+            } else {
+                let lp = light_pdf(q, seg_t + h.t,
+                    dot(normalize(cross(quad_a(q), quad_b(q))), rd));
+                if lp > 0.0 {
+                    emission_weight = power_heuristic(last_pdf, lp);
+                }
+            }
+        }
+        radiance += throughput * albedo * (emission * EMISSION_RADIANCE) * emission_weight;
+
+        // Geometric normal on the ray's side: ray offsets and what's above the surface.
+        var ng = normalize(cross(quad_a(q), quad_b(q)));
+        if dot(ng, rd) > 0.0 {
+            ng = -ng;
+        }
+        // Shading normal and material: from the LabPBR maps when the world has them.
+        var n = ng;
+        var mat = lambert(albedo);
+        if use_pbr {
+            let m = decode_normal(sample_normal_map(q, h.uv, 0.0));
+            n = shading_normal(tangent_frame(q), m, ng, -rd);
+            mat = material_from(albedo, spec);
+        }
+        if !recorded {
+            recorded = true;
+            feature_albedo = clamp(throughput * feature_reflectance(mat), vec3<f32>(0.0),
+                vec3<f32>(1.0));
+            feature_normal = n;
+            if features_only {
+                break;
+            }
+        }
+        let v = -rd;
+        let p = ro + rd * h.t + ng * RAY_OFFSET;
+        if has_sun {
+            let l = sample_sun_dir();
+            let n_dot_l = dot(n, l);
+            // Light from below the geometric surface can't reach it, whatever the map says.
+            if n_dot_l > 0.0 && dot(ng, l) > 0.0 {
+                if use_pbr {
+                    var w = 1.0;
+                    if sun_pdf > 0.0 {
+                        w = power_heuristic(sun_pdf, brdf_pdf(mat, n, v, l));
+                    }
+                    radiance += throughput * brdf_eval(mat, n, v, l) * sun
+                        * transmittance(p, l, medium) * w;
+                } else {
+                    radiance += throughput * albedo * sun * transmittance(p, l, medium)
+                        * (n_dot_l / PI);
+                }
+            }
+        }
+        if frame.lights.x > 0u {
+            let last = bounce == frame.config.x;
+            radiance += throughput * sample_lights(p, n, ng, v, mat, use_pbr, last, medium, false);
+        }
+        if bounce == frame.config.x {
+            break;
+        }
+        if use_pbr {
+            // BRDF sampling: specular (GGX visible normals) or diffuse lobe.
+            let s = brdf_sample(mat, n, v);
+            if s.w == 0.0 {
+                break;
+            }
+            let pdf = brdf_pdf(mat, n, v, s.xyz);
+            if pdf <= 0.0 {
+                break;
+            }
+            throughput *= brdf_eval(mat, n, v, s.xyz) / pdf;
+            last_pdf = pdf;
+            rd = s.xyz;
+        } else {
+            // Lambertian BRDF (albedo / π) × cos / cosine pdf (cos / π) = albedo.
+            throughput *= albedo;
+        }
+        if bounce + 1u >= frame.config.y {
+            let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05, 0.95);
+            if rand() >= survive {
+                break;
+            }
+            throughput /= survive;
+        }
+        ro = p;
+        seg_t = 0.0;
+        spec_chain = false;
+        refracted = false;
+        if !use_pbr {
+            rd = cosine_dir(n);
+            last_pdf = max(dot(n, rd), 0.0) / PI;
+        }
+        // A bounce around a tilted shading normal can point into the surface: absorbed.
+        if dot(rd, ng) <= 0.0 {
+            break;
+        }
+        bounce++;
+    }
+    return radiance;
+}
+
+// Narkowicz's ACES filmic fit (same as `aktis_pt::color::aces`).
+fn aces(x: vec3<f32>) -> vec3<f32> {
+    let c = max(x, vec3<f32>(0.0));
+    return clamp(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14), vec3<f32>(0.0),
+        vec3<f32>(1.0));
+}
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let gid = vec2<u32>(id.x, id.y + band.first_row);
+    if gid.x >= frame.size.x || gid.y >= band.end_row || gid.y >= frame.size.y {
+        return;
+    }
+    if frame.size.w == VIEW_ALBEDO {
+        let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+        let color = albedo(frame.eye.xyz, primary_dir(pixel));
+        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(linear_to_srgb(color), 1.0));
+        return;
+    }
+    if frame.size.w == VIEW_NORMAL_MAP || frame.size.w == VIEW_SPECULAR_MAP {
+        // Data, not colour: stored as is (no sRGB encoding), so the output bytes are the
+        // map's bytes.
+        let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(map_view(frame.eye.xyz, primary_dir(pixel)), 1.0));
+        return;
+    }
+
+    let index = gid.y * frame.size.x + gid.x;
+    rng_seed(index, frame.size.z, frame.lights.z);
+    // Jittered position inside the pixel (anti-aliasing).
+    let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
+    let feature_view = frame.size.w != VIEW_PATH;
+    var l = path_radiance(frame.eye.xyz, primary_dir(pixel), feature_view);
+
+    // Denoiser features, accumulated like the radiance (same jitter, so the same pixel filter).
+    var albedo_sum = vec4<f32>(feature_albedo, 1.0);
+    var normal_sum = vec4<f32>(feature_normal, 0.0);
+    if frame.size.z > 0u {
+        albedo_sum += features[2u * index];
+        normal_sum += features[2u * index + 1u];
+    }
+    features[2u * index] = albedo_sum;
+    features[2u * index + 1u] = normal_sum;
+    if feature_view {
+        let albedo_mean = albedo_sum.rgb / albedo_sum.a;
+        var shown = linear_to_srgb(albedo_mean);
+        if frame.size.w == VIEW_NORMAL_AOV {
+            // Data, not colour: x, y, z in −1…1 → 0…1, no sRGB encoding.
+            shown = normal_sum.xyz / albedo_sum.a * 0.5 + vec3<f32>(0.5);
+        }
+        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(shown, 1.0));
+        return;
+    }
+    // Drop NaNs and clamp infinities so one bad sample can't ruin the image (the sun disk's
+    // radiance is ~4·10⁴ and must pass).
+    l = select(l, vec3<f32>(0.0), l != l);
+    l = min(l, vec3<f32>(1e6));
+    var sum = vec4<f32>(l, 1.0);
+    if frame.size.z > 0u {
+        sum += accum[index];
+    }
+    accum[index] = sum;
+    let mean = sum.rgb / sum.a;
+    let shown = linear_to_srgb(aces(mean * frame.params.x));
+    textureStore(output, vec2<i32>(gid.xy), vec4<f32>(shown, 1.0));
+}

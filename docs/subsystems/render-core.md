@@ -7,23 +7,254 @@ reading images back.
 
 ## Status
 
-**In progress.** Implemented: `GpuContext`, `FrameInput`, `RenderError` and the `RenderEngine`
-trait. Upload and readback are `Planned`.
+**Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
+preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`) and PNG export (`export`). `catch_out_of_memory(device, f)` (M8
+task 3) runs uploads in a wgpu out-of-memory error scope and returns
+`RenderError::OutOfMemory` instead of letting the uncaptured-error handler end the app. `WorldMesh::heap_bytes()` / `SectionMesh::heap_bytes()` / `MeshData::heap_bytes()` count
+the mesh's memory (M8 task 1); meshing trims each section's lists to their length
+(`shrink_to_fit`, M8 task 2a: 100 → 70 bytes per quad, no slack). Far-terrain colours: `lod::LodPalette` (M8 task 5), one linear colour per block
+state from the meshing assets, see
+[far-terrain.md → Far-terrain colours](far-terrain.md#far-terrain-colours-aktis_renderlod-task-5-working).
+Far terrain in the preview (M8 task 6): `lod::mesh_far` meshes the columns per region tile
+(12-byte `FarVertex`), `PreviewRenderer::upload_far` / `clear_far` and two more pipelines
+draw them; see [far-terrain.md → Preview far terrain](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working).
+Water corners ignore cells past the selection's sides (they counted as open air and made
+boundary water dip).
 
 ## Design
 
 - **One device.** The app gets the wgpu device from eframe's render state and wraps it in
   `GpuContext`, so engines render into textures the egui viewport can show without copies.
-- **`RenderEngine` trait:** `name()` and `render(gpu, input)`. Progressive engines do one
-  sample pass per call. The trait will gain resize/reset/output-texture methods in M1–M2;
-  keep both engines in sync when it changes.
-- **World upload (planned):** two representations built from the same world + assets:
-  - voxel grid (chunk → 16³ brick) + material table + texture arrays → path tracer
-  - meshed geometry (per-section vertex buffers) → preview and shader-pack engine
-- **Readback (planned):** copy the output texture into a buffer, map it, encode PNG
-  (16-bit/EXR later).
+- **`FrameInput`:** `scene`, `resolution` and `clock: FrameClock` (M7 task 4, ADR 0018).
+  `FrameInput::still(scene, resolution)` builds a still. Engines read time only from the
+  clock, never from the timeline:
+
+  | `FrameClock` field | `FrameClock::STILL` | `FrameClock::animation(n, fps)` |
+  |---|---|---|
+  | `time` (s, `f64`) | 0.0 | n / fps |
+  | `delta` (s) | 1/60 | 1/fps |
+  | `frame` | `None` | `Some(n)` |
+
+  `follows(previous)` tells whether a frame directly follows another. Engines don't reset
+  themselves when the clock changes; the caller resets them as for a scene change. The
+  preview ignores the clock.
+- **`RenderEngine` trait:** `name()`, `render(gpu, input)`, `output()`, `reset()`,
+  `progress()` and `warm_up()`. `render` (re)creates the output texture at `input.resolution`; `output()`
+  returns an `EngineOutput { view, texture, size, generation }` (`texture` for readback and
+  export; the generation changes when the
+  texture is recreated, so the UI re-registers it). Default `output()` is `None`. Three engines
+  exist: Preview (here), Path Tracer (`aktis-pt`) and Shader Pack (`aktis-sp`). See ADR 0006.
+
+  | Kind | `progress()` | `render` adds | Caller |
+  |---|---|---|---|
+  | One-shot (Preview) | `None` (default) | A finished frame | Renders when scene, size or world change |
+  | Progressive (Path Tracer) | `Some(Progress { samples, target })` | One sample pass to the accumulation | Calls `reset()` when the input changes, then `render` until `Progress::is_done()` |
+  | Real-time with warm-up (Shader Pack) | `None`; `warm_up()` = `Some(Progress { frames, target })` | A finished frame | Renders every frame while the input changes (calling `reset()` on each change), then keeps rendering a still view until the warm-up is done (temporal effects settle) |
+
+- **Camera (`camera`):** `CameraRig::new(&camera, origin, size)` gives the eye relative to
+  the mesh origin, an orthonormal basis (`forward`, `right`, `up`) from `Camera::basis()`
+  (roll included; at roll 0 `right` is parallel to the ground), `view()` (looks along
+  `forward` with the rig's `up`), `proj()`
+  (reverse-Z, infinite far, near `NEAR` = 0.05, wgpu clip space), `view_proj()`,
+  `ray_dir(pixel)` (primary ray for the path tracer) and `project(point)`. Pixel
+  coordinates: (0, 0) is the image's top-left corner, y down, pixel centres at `i + 0.5`.
+  Both engines use it, so their images line up; a unit test checks that every primary ray
+  projects back onto its pixel.
+- **Block textures (`textures`):** `upload(gpu, &TextureArray)` (all mips, `Rgba8UnormSrgb`,
+  `DeviceLimit` if the device's layer count or size is exceeded), `placeholder(gpu)` (1×1
+  magenta, bound before a world loads) and `sampler(device)` (nearest texels, linear between
+  mips, repeat). The preview and the path tracer both use them. LabPBR maps:
+  `upload_pbr(gpu, &TextureArray)` → `Some((normal, specular))` arrays shaped like the albedo
+  array in `MAP_FORMAT` (`Rgba8Unorm`, linear data), `None` if the array has no maps;
+  `default_map(gpu, texel)` is a 1×1 stand-in. Only the path tracer binds them.
+- **World data:** one representation, the meshed geometry (`WorldMesh`, see below), feeds
+  every engine: the preview draws it (**Working**), the path tracer sorts the same quads into
+  its own grid (`aktis_pt::accel`, ADR 0007), and the shader-pack engine will draw it (M5).
+- **Fog (`fog`, M4):** `FogModel::new(&scene.fog, origin_y)`: the scene's height fog with
+  heights relative to the mesh origin (falloff ≥ 0.01, |g| ≤ 0.95, albedo clamped).
+  `extinction(y)`, `optical_depth(y0, dy, t)` (closed form; infinite `t` finite only going
+  up), `transmittance`, `sample_distance(y0, dy, u)` (exact free-flight sampling, `None`
+  when the ray gets through), `hg_phase`, `hg_sample_cos`. CPU reference for the fog in
+  `preview.wgsl` and the path tracer's `trace.wgsl` (ADR 0013).
+- **Readback:** `readback::read_rgba8(gpu, texture)` copies an RGBA8 texture into tightly
+  packed bytes; `readback::read_buffer(gpu, buffer)` copies a whole buffer (needs
+  `COPY_SRC`; used for the path tracer's denoiser features). Both block.
+- **Export (`export`):** `write_png(path, w, h, rgba)` writes 8-bit sRGB RGBA as PNG (checks
+  the buffer size); `save_png(gpu, texture, path)` = readback + `write_png`. Errors:
+  `ExportError::{Readback, Size, Write}` (the message names the file). Saves exactly the
+  displayed pixels (for the path tracer: tonemapped, ADR 0008). 16-bit PNG/EXR from the
+  accumulation buffer later.
+
+### CPU meshing (`mesh`)
+
+```text
+MeshAssets::build(stack, grid.states())   blockstates → baked models (every weighted choice),
+                                          texture array, per-state face coverage and tint
+mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → SectionMesh
+mesh_entities(&entities, &assets, &mut m) entity quads added to the sections (M4)
+```
+
+`MeshAssets::build_capped(stack, states, max_texture_size)` limits the texture layer size
+(ADR 0009); `build` uses the default 128 px. `build_with_entities(stack, states, entities,
+max_texture_size)` also loads what the entities need (see "Entities" below).
+
+- **Output:** `WorldMesh { origin, sections: Vec<SectionMesh>, stats }`. Each `SectionMesh`
+  has `opaque`, `cutout` and `translucent` `MeshData` (four vertices per quad, CCW; no index
+  data: `quad_indices(n)` gives the shared pattern `4k + [0,1,2, 0,2,3]`). A vertex's world
+  position is `key × 16 − origin + local_position()`, relative to `origin` (the selection's
+  min corner) to keep `f32` precise far from 0,0.
+- **Quad origins (M5, ADR 0015):** `MeshData::origins` has one `QuadOrigin { local, kind,
+  state }` per quad: the block position relative to the section corner (`i8`s;
+  `block_pos(key)` gives the world position), `QuadKind::{Block, Fluid, Entity}` and the
+  block state (`AIR` for entities). Fluid faces carry the state that holds the fluid
+  (waterlogged blocks included); an entity quad takes the block holding its centre, moved
+  1/1000 against its normal so boundary faces count towards their own block. 6 bytes per
+  quad; only the shader-pack engine reads them.
+- **`Vertex` (16 bytes, `Pod`), ADR 0006:**
+
+  | Bytes | Field | wgpu format | Meaning |
+  |---|---|---|---|
+  | 0–5 | `position: [u16; 3]` | `Uint16x4` (with layer) | `(local + 16) × 1024`: section-local, −16..48 blocks, 1/1024 precision |
+  | 6–7 | `layer: u16` | ″ | Texture array layer |
+  | 8–11 | `uv: [u16; 2]` | `Unorm16x2` | 0..1 |
+  | 12–15 | `color: [u8; 4]` | `Uint8x4` | rgb = tint (sRGB); a = direction (bits 0–2) \| shaded (bit 3) \| light 0–15 (bits 4–7) |
+
+  Helpers: `Vertex::new`, `local_position`, `uv`, `direction`, `shaded`, `emission`, `tint`.
+- **Passes:** from the texture's `AlphaKind`; `force_translucent` textures are translucent.
+- **Culling:** a face with a `cullface` is skipped if the neighbour has a full (covers the
+  whole 1×1 side) opaque face towards it, or if the neighbour is the same block state and both
+  faces are full (glass next to glass; this also hides faces between identical leaves, like
+  the game's "fast" leaves). With weighted models a side counts only if every choice covers
+  it. Blocks outside the selection are air, so the selection's sides are drawn.
+- **Tints (M1):** fixed plains colours, no biomes: grass `#91BD59`, foliage `#77AB2F`, water
+  `#3F76E4`, plus birch/spruce leaves, lily pad, redstone wire (by power) and stems (by age).
+  Unknown tinted blocks: `*_leaves` → foliage, anything else → grass.
+- **Block light** (`mesh/light.rs`, M4): `light_level(name, props)` gives the light level of
+  blocks that glow by block state rather than by model (`MeshAssets` stores it per state,
+  after missing properties are filled with their defaults). Our own table from the publicly
+  documented Java Edition levels:
+
+  | Level | Blocks |
+  |---|---|
+  | 15 | glowstone, sea lantern, shroomlight, jack o'lantern, beacon, conduit, lantern, copper lanterns, froglights, fire, lava cauldron, end portal/gateway; lit: redstone lamp, campfire, copper bulb (exposed 12, weathered 8, oxidized 4) |
+  | 14 | torch (wall, copper), end rod; cave vines with berries |
+  | 13 / 11 / 10 | lit furnace, blast furnace, smoker / nether portal / soul torch, soul lantern, soul fire, crying obsidian, lit soul campfire |
+  | 9 / 7 / 6 / 5 / 4 / 3 / 2 / 1 | lit redstone ore / glow lichen, enchanting table, ender chest, lit redstone torch / sculk catalyst / amethyst cluster / large bud / magma block, lit candle cake / medium bud, firefly bush / small bud, brewing stand, brown mushroom, dragon egg, end portal frame, sculk sensors |
+  | By count | lit candles 3 per candle (1–4); waterlogged sea pickles 6/9/12/15; respawn anchor 0/3/7/11/15 by charges; light block = `level` |
+
+  Every quad of such a block emits `max(element light_emission, level)`: the whole model
+  glows (M4 decision; the path tracer's LabPBR emission maps still decide per texel). Left
+  out (unsure levels): vaults, trial spawners, creaking hearts. Lava is lit by the fluid code.
+- **Fluids** (`mesh/fluid.rs`): fluid block models have no geometry (the game draws fluids in
+  code), so the mesher adds a box per fluid block:
+
+  | Rule | Detail |
+  |---|---|
+  | Which blocks | `water`, `lava`; any state with `waterlogged=true`; always-underwater plants (`seagrass`, `tall_seagrass`, `kelp`, `kelp_plant`, `bubble_column`) hold a water source |
+  | Height | Per block: `level` 0 or ≥ 8 → 8/9; 1–7 → (8 − level)/9 |
+  | Corners (M4) | Each top corner from the four cells that share it (`fluid::corner_height`, Aktis's own rule after the game's look): 1 if any holds the same fluid with the same fluid above; else the weighted mean of same-fluid heights (weight 10 at height ≥ 0.8, else 1) and open cells (height 0, weight 1; air, plants, glass, other fluids); full opaque blocks don't count. Neighbours share their corners, so the surface is continuous. Example: a lone source has corners at 10·(8/9)/13 ≈ 0.68 |
+  | Faces | Top through the four corners (not flat when they differ; drawn as triangles 0-1-2, 0-2-3, and the path tracer splits it the same way, ADR 0007 addendum); sides follow their two top corners (trapezoids); all corners 1 (same fluid above) → no top face |
+  | Culling | A face is skipped next to the same fluid or a full opaque neighbour face; the top is kept under an opaque block if the surface is below 1 |
+  | Look | `block/water_still` (translucent pass, water tint) / `block/lava_still` (opaque pass, light 15); first animation frame; still texture on slopes and sides too (no flow textures) |
+
+  With the block light table, glowing blocks also look fully bright in the preview (its
+  lighting raises a face to at least light/15).
+
+  The fluid texture is added to the texture array only when the grid contains that fluid.
+- **Air** never gets geometry. Blocks without a blockstate file are invisible, hide nothing,
+  and are listed in `MeshAssets::unknown_blocks()`.
+
+26.3 test world around spawn (release build, Apple Silicon):
+
+| Radius | Chunks | Load | Assets | Mesh | Quads (opaque / cutout / translucent) | Vertex data |
+|---|---|---|---|---|---|---|
+| 4 | 81 | 18 ms | 16 ms | 20 ms | 346 k / 103 k / 14 k | 28 MiB |
+| 8 | 289 | 27 ms | 11 ms | 59 ms | 1.02 M / 297 k / 65 k | 84 MiB |
+
+(Quads are opaque / cutout / translucent, including fluids.) Entities at radius 4: 2
+paintings, 42 quads (Test save; Test2 has none of the drawn types). At radius 8, 79 % of the quads
+are below y = 64 (cave walls): 535 k below 0, 557 k in 0..64, 288 k above 64. Earlier
+measurements were higher because bare default states (deepslate among them) were invisible
+and exposed the faces around them.
+
+### Entities (`mesh/entity.rs`, M4)
+
+`mesh_entities(&entities, &assets, &mut mesh) → EntityMeshStats` meshes the entities read by
+`World::load_entities` into the same `WorldMesh`, so both engines draw them with no other
+change. `assets` must come from `MeshAssets::build_with_entities` with the same entities:
+it loads painting variants (`aktis_assets::PaintingVariant`), the item frame block states
+(`item_frame[map=…]`, `glow_item_frame[map=…]`), item definitions per (item, display
+context) and block display states (same per-state data as grid blocks), and adds their
+textures to the one texture array.
+
+| Entity | Geometry and placement |
+|---|---|
+| Painting | A box `width × height × 1/16` centred on the entity position, turned to `facing`. Front: the variant's texture; back: `painting/back` once per block; edges: a one-texel strip of the back texture per block |
+| Item frame | The frame block model at `block_pos`, turned to `facing` (blockstate-style: model faces north; east y 90, south y 180, west y 270, up x 270, down x 90); `map=true` model for `filled_map`; none when `invisible`. Glow frames use their own model and are **not** emissive (maintainer, 2026-11-28) |
+| Framed item | Its `fixed` models, then scale ½, then `item_rotation` × 45° about the frame's axis (clockwise seen from the front), centred 7/16 block from the block centre towards the wall; then the frame's rotation. Maps show the `filled_map` sprite (map contents aren't read) |
+| Block display | Position · Ry(−yaw) · Rx(pitch) · `transformation` · the block model (0..1, corner at the position). Tint and the block light table as for blocks (glowing displays are lights) |
+| Item display | Position · Ry(−yaw) · Rx(pitch) · `transformation` · Ry(180°) · the item's display transform for its mode (`none` = identity) · model, centred on the position |
+
+- **Quads** are transformed corner by corner; a mirroring transform (negative determinant)
+  swaps corners 1 and 3 so fronts stay counter-clockwise. Normals, shading direction and
+  pass come from the result; no face culling for entities. Quads without area are dropped.
+- **Sections:** each quad goes to the section holding its centre (created if missing, the
+  list stays sorted; `stats.sections` and `stats.quads` include them). Vertices keep the
+  fixed-point format, so an entity quad may reach at most 16 blocks outside its section
+  (bigger quads are clamped).
+- **Billboards** (`vertical`, `horizontal`, `center`) are drawn with their fixed rotation and
+  counted (`EntityMeshStats::billboards`); the mesh is built without a camera.
+- **Skipped** (counted, logged): unknown painting variants, items without a definition or
+  with only special renderers (`ItemSelection::unsupported`), blocks without models, empty
+  invisible frames.
+- Checked: mesh tests for every entity type (positions, orientation, UVs, tints, light,
+  mirroring, new sections) and a GPU test where a block display turned 90° renders pixel for
+  pixel like the same block placed with blockstate `y: 90`. By eye on the 26.3 test save:
+  both paintings the right way round, plus added frames (sword turned 45°, leather helmet in
+  its default dye, map, block item, glow frame), an item display and a 2× lantern display
+  lighting the sand in the path view.
+
+### Preview engine (`preview`)
+
+`PreviewRenderer::new(gpu)`, `upload_world(gpu, &mesh, assets.textures())`, then
+`render(gpu, &FrameInput)` like any engine. Shader: `shaders/preview.wgsl`.
+
+| Piece | Detail |
+|---|---|
+| Output | `Rgba8UnormSrgb` (`RENDER_ATTACHMENT \| TEXTURE_BINDING \| COPY_SRC`), recreated on resize. `EngineOutput::view` is an `Rgba8Unorm` view of it (`view_formats`): egui samples textures as already gamma-encoded, so an sRGB view would be decoded twice and look dark |
+| Depth | `Depth32Float`, reverse-Z, infinite far plane (near 0.05), compare `GreaterEqual` (so coplanar faces drawn later, like the grass block's side overlay, cover the face below, as in the game), clear 0 |
+| Camera | `CameraRig::view_proj()` (see Camera above): view relative to the mesh origin, `glam::camera::rh` (`directx` projection = wgpu's 0..1 depth) |
+| Textures | One 2D array (`Rgba8UnormSrgb`, all mips), nearest mag/min, linear between mips, repeat. Upload fails with `DeviceLimit` if layers/size exceed the device limits. |
+| Geometry | Per pass, sections packed into vertex buffers of ≤ 128 MiB (and ≤ `max_buffer_size`); one shared `u32` quad index buffer; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section). |
+| Passes | Opaque (no blend) → cutout (`discard` if alpha < 0.5) → translucent (alpha blend, no depth write). Back faces culled (CCW front). |
+| Lighting | Shaded faces: per-face brightness (up 1.0, down 0.5, N/S 0.8, W/E 0.6) × (0.6 + 0.4 × sun diffuse × intensity). Unshaded faces: 1.0. Emission raises the factor to at least light/15. Tint converted sRGB → linear. No shadows or AO. |
+| Fog | With `fog.density` > 0 each fragment fades to `fog.color × sky colour` by the fog's transmittance between the eye and the fragment (`mix(fog, c, e^−τ)`, same optical depth as `aktis_render::fog`); the cleared sky behind isn't fogged. Frame uniform: `eye`, `fog`, `fog_color` (binding 0 visible to the fragment stage) |
+| Sky | Clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity` |
+| Path overlay | `set_overlay(Option<PathOverlay>)` (world-space points, key points, highlighted key): drawn last in the same pass by `shaders/path_overlay.wgsl` — a `LineStrip` (1 px) and instanced 7-px screen-space squares, depth-tested (`GreaterEqual`) without depth writes, colours linear (line and keys orange-yellow, highlight blue). Uploaded relative to the mesh origin when it or the origin changes. The app sets it only for the screen |
+
+Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU, upload
+15 ms, ~2.9 ms per 1280×720 frame (M5 Max, Metal, release).
 
 ## Open questions
 
-- Output colour pipeline: linear HDR internally with tonemapping at the end? (Default: yes;
-  `Rgba16Float` accumulation, ACES/AgX tonemap options.)
+- Entity placement details not compared with the game yet: the framed item's depth (7/16)
+  and rotation direction, the item display's extra 180° turn, and the display rotation
+  `Ry(−yaw) · Rx(pitch)`. The test saves have no item frames or displays to compare with
+  (maintainer, end of M4). (Default: check once such a save exists.)
+- Billboarded displays face a fixed direction; facing the render camera would need meshing
+  per camera. (Default: fixed.)
+- Maps in frames show the map item, not the map picture (`data/map_N.dat`). Text displays,
+  item frame/display item components and painting variants from the save's datapacks aren't
+  read. (Default: later, when needed.)
+
+- Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
+  cave walls (M8 keeps them; see [far-terrain.md](far-terrain.md#open-questions)). The selection's min Y (project panel, default −64) cuts them when needed; hiding
+  unlit caves is a later option. (Default: keep full height.)
+- In the preview, water surfaces are invisible from below (back-face culled) and use the
+  still texture everywhere (no flow direction); sloped surfaces came with M4. (Default:
+  accept.)
+- Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
+  order. (Default: accept for M1.)
+- Output colour pipeline: decided for M2 (linear `f32` accumulation, exposure + ACES fit,
+  8-bit sRGB; see [path-tracer.md](path-tracer.md)). AgX, 16-bit PNG and EXR come later.

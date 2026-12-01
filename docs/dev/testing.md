@@ -4,7 +4,8 @@
 
 - **Unit tests:** `#[cfg(test)] mod tests` next to the code.
 - **Integration tests:** `crates/<crate>/tests/*.rs`.
-- **Fixtures:** `crates/<crate>/tests/fixtures/`, **self-made only** (ADR 0002).
+- **Fixtures:** `crates/<crate>/tests/fixtures/`, **self-made only** (ADR 0002). Folder
+  layouts are preferably built in temp folders by the test itself (see `install.rs` tests).
 
 ## Real-asset tests (opt-in)
 
@@ -13,12 +14,291 @@ when they are unset:
 
 | Variable | Meaning |
 |---|---|
-| `AKTIS_TEST_CLIENT_JAR` | Path to a Minecraft client jar |
-| `AKTIS_TEST_WORLD` | Path to a save folder |
+| `AKTIS_TEST_LAUNCHER_DIR` | Vanilla `.minecraft`, Prism data folder or Prism instance folder (`aktis-assets/tests/install_real.rs`) |
+| `AKTIS_TEST_CLIENT_JAR` | Path to a Minecraft client jar (`aktis-assets/tests/stack_real.rs`: also prints the jar's resource-pack format, `blockstate_real.rs`, `model_real.rs`: also builds the texture array and prints its size, memory and LabPBR map counts; it uses `AKTIS_TEST_PACKS` and `AKTIS_TEST_TEXTURE_SIZE` when set; `item_real.rs`: loads every item definition, selects its models for an item frame, bakes them and prints counts, time and the unsupported special renderers) |
+| `AKTIS_TEST_TEXTURE_SIZE` | Texture layer cap for `model_real.rs` and `pt_real.rs` (default 128) |
+| `AKTIS_TEST_WORLD` | Path to a save folder (`aktis-world/tests/world_real.rs`: loads 9×9 chunks around spawn, blocks, light (checks open sky and caves, prints light at glowing blocks) and entities (prints the entity stats and the kept entities); `aktis-render/tests/mesh_real.rs` with the jar (also meshes the selection's entities and prints their stats); `aktis-pt/tests/accel_real.rs` with the jar: quad-grid memory/build time, 160×90 CPU-traced camera rays, spot checks against brute force) |
+| `AKTIS_TEST_RADIUS` | Chunk radius for `mesh_real.rs`, `preview_real.rs`, `accel_real.rs` and `real_world_reuse_timing` (default 4); prints timings and counts |
+| `AKTIS_TEST_PACKS` | Resource packs (separated like `PATH`, lowest priority first) for `model_real.rs` (blockstates only a pack has are reported, not failed), `pt_real.rs` (also times the path view with PBR off and saves the map views) and for the rebuild in `aktis-app` `loader::tests::real_world_reuse_timing` (with the jar and world: full load vs. a rebuild reusing its blocks; without packs the two meshes must be equal). Run `cargo test --release -p aktis-app real_world_reuse -- --nocapture` |
+| `AKTIS_TEST_PNG` | `preview_real.rs` saves its 1280×720 frame here (look at it to check rendering); with `AKTIS_TEST_FAR` it draws far terrain out to that radius, `AKTIS_TEST_CAMERA` (`x,y,z,yaw,pitch`) moves the camera |
+| `AKTIS_TEST_PNG_DIR` | Folder for images: `pt_real.rs` (preview, albedo view and a diff with differing pixels in magenta, overview camera, 1280×720, plus a 256-spp `pt_real_path.png`; with LabPBR packs also `pt_real_path_nopbr.png`, `pt_real_normal_map.png`, `pt_real_specular_map.png`), `pt_bench.rs` (`pt_bench_256spp.png`) and `pt_gpu.rs` (mixed-block scene) |
+| `AKTIS_TEST_FOG` | Fog density for `pt_real.rs`'s path view (base y 63, falloff 0.05): timings and `pt_real_path.png` with fog |
+| `AKTIS_TEST_CAMERA` | `x,y,z,yaw,pitch` for `pt_real.rs` and `pack_real.rs` instead of the overview camera (e.g. aimed at a lit area or water) |
+| `AKTIS_TEST_SUN` | `azimuth,altitude` of the sun for `pack_real.rs` (e.g. a negative altitude for night) |
+| `AKTIS_TEST_FRAMES` | Warm-up frames before `pack_real.rs` reads its image (default 16) |
+| `AKTIS_TEST_SHADERPACK` | A shader pack (`.zip` or folder with `shaders/`) for `aktis-sp/tests/pack_real.rs` (with the jar and world) and `aktis-sp/tests/pack_census.rs`: what the loader reads (`pack_listing`), the census of every overworld program through `ProgramCompiler` to MSL and HLSL (layout sizes, draw buffers, first error), and `gbuffers_terrain` as a GPU pipeline. Packs are never committed (licences) |
+| `AKTIS_TEST_SP_DUMP` | Folder where `pack_census.rs` writes each compiled stage's patched GLSL (`<program>.<vsh/fsh/csh>.glsl`) |
+| `AKTIS_BENCH` | Runs `aktis-pt/tests/pt_bench.rs`: a generated radius-8 world (no assets needed), prints quad-grid size/build time and ms per pass for the albedo view and the path view with 0, 2 and 5 bounces at 1280×720; with the jar and world also the app benchmarks `m7_frame_times` and `m8_big_world` (see aktis-app below) |
+| `AKTIS_TEST_CENTER` | `x,z` block position to centre `m8_big_world`'s selection and `aktis-world/tests/lod_real.rs` on (default spawn), e.g. `-512,512` with radius 64 covers the whole `Test` save |
+| `AKTIS_TEST_DETAIL` / `AKTIS_TEST_FAR` | Detail and far radius in chunks for `lod_real.rs` → `far_terrain_time_and_memory` (defaults 8 and 64; detail −1 = no detail area); `AKTIS_TEST_FAR` also sets `aktis-render/tests/lod_palette_real.rs`'s far radius (default 32) |
+
+`pt_real.rs` also meshes the selection's entities, prints path-view ms/spp for 0, 2 and 5
+bounces on the real world and, built with `--features denoise` (and `OIDN_DIR`), the time
+to read back and denoise a 64-spp 1280×720 image (saving `pt_real_64spp.png` and
+`pt_real_64spp_denoised.png` with `AKTIS_TEST_PNG_DIR`). Run
+timing tests with `--release`, e.g.
+`AKTIS_BENCH=1 cargo test --release -p aktis-pt --test pt_bench -- --nocapture`.
 
 These never run in CI.
 
+## Denoiser (feature `denoise`)
+
+`aktis_pt::denoise`'s unit tests (no GPU needed): `probe()` matches the build (`NotBuilt`
+without the feature, a working CPU device with it; fails if the OIDN libraries can't be
+loaded); a generated noisy wall with an albedo edge loses at least 3/4 of its RMSE and keeps
+its stamp; mismatched image sizes are refused; the `Denoiser` worker always denoises the
+newest of several queued inputs. GPU tests in `pt_gpu.rs`: the denoised 4 spp image of a
+small scene is at least 2.5× closer to a 4096 spp reference than the raw one (display-space
+RMSE at −2 EV, skipped without the feature; with `AKTIS_TEST_PNG_DIR` it saves the three
+images), and `show_denoised` shows an image exactly through the tonemap only for its own
+accumulation (refused after a pass, a reset or a resize; `show_raw` brings back the raw
+image; no OIDN needed). Triangles: accel unit tests (a non-parallelogram quad becomes two triangles facing the same
+way, hit heights and UVs equal the preview's triangulation solved independently, nothing hit
+outside its footprint; triangle bounds and the α + β ≤ 1 test) and a GPU test: sloped water
+(a source flowing two ways) looks the same in the albedo view and the preview (0.07 % of
+pixels differ; with `AKTIS_TEST_PNG_DIR` it saves both). `accel_real.rs` checks
+`quads + degenerate = mesh quads + skewed`.
+
+Entities: `aktis-world` unit tests on handmade NBT (paintings in the 26.x and old forms,
+item frames with and without items, block displays with decomposed and matrix transforms in
+both block-state spellings, item displays) and a fixture world with an entity region file
+(riders read, mobs skipped, out-of-selection and unreadable entities, a corrupt chunk, a
+dimension without an entity folder).
+
+Light: `aktis-world` unit tests (nibble order, uniform compaction, every missing-array rule
+on a handmade chunk) and the fixture world, whose chunk (0,0) is saved with light (block and
+sky arrays in Y=0, a light-only section Y=3 above the selection, sections with and without
+blocks) and whose chunk (-1,0) has no `isLightOn` (`unlit`). `world_real.rs` checks a real
+save: every chunk lit, sky 15 above the top block of 95 % of columns, sky 15 underground only
+under an open column, and prints block light at glowing blocks.
+
+Fog: `aktis_render::fog` unit tests (scene values clamped and made mesh-relative; optical
+depth against numeric integration, also to infinity; sampled distances invert the optical
+depth and escape exactly as often as the transmittance says; HG normalized, sampled mean
+cosine = g); scene tests (TOML round trip with fog, pre-M4 `[fog]` sections load with
+defaults); GPU tests: black fog in front of a glowing wall gives `L e^(−τ)`, white sunlit
+fog in front of a black wall gives the single-scattering closed form (within 2–3 %; measured
+0.4 % and 0.1 %), and the preview fades a wall to the fog colour by the same transmittance.
+`AKTIS_TEST_FOG=<density>` adds height fog to `pt_real.rs`'s path view (timings and PNG).
+
+Shader-pack loading: unit tests in `aktis-sp` (`cpp` preprocessor and expressions, `macros`,
+`options` line rules, `properties`, `programs` fallbacks) and `aktis-sp/tests/pack_load.rs`,
+which writes a small handmade pack as a folder and as zips (at the top, one folder down,
+with an unsafe `..` entry) and checks dimensions, includes, options, properties and
+program enables.
+
+Shader-pack geometry: unit tests (atlas grid placement, `block.properties` matching and
+preprocessing, `PackVertex` layout, packed `mc_Entity`/`at_midBlock` values and their decode, half floats, tangents), mesh tests that every quad
+records its origin (blocks, a waterlogged fluid face, painting quads on block boundaries),
+and `aktis-sp/tests/pack_geometry.rs`: a handmade resource pack and grid with saved light,
+checking ids, lightmap (boundary faces vs. inner planes and water), atlas UVs and
+`mc_midTexCoord`, tint, `at_midBlock`, tangents, every atlas tile and mip against the array,
+and an atlas upload read back from the GPU (skipped without an adapter).
+`geometry_real.rs` (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`, optional
+`AKTIS_TEST_SHADERPACK` and `AKTIS_TEST_RADIUS`) prints atlas size, build time, memory and
+block-id coverage for a real save.
+
+Shader-pack uniforms: unit tests of `uniforms` (sun angle on the daily arc, camera and
+projection conventions, camera roll in `gbufferModelView` and `upPosition`, previous camera matrices and positions, `frameTime`, `frameTimeCounter` wrapping, sun direction in view space, terrain/full-screen matrices, lightmap
+texture matrix, every custom-expression operator and function, variables vs. uniforms and
+type conversion, BSL's `timeAngle`/`shadowFade` chain against hand maths, std140 block
+writing). `pack_census.rs` → `uniforms_cover_the_pack` fills every enabled program's block
+for a real pack and fails if a custom uniform doesn't evaluate.
+
+Shader-pack runner: unit tests (buffer names, formats with and without device features,
+buffer settings from consts, blend and alpha-test properties, sampler sources, lightmap and
+noise stand-ins) and `aktis-sp/tests/runner_gpu.rs` (skipped without an adapter): a
+handmade pack (terrain, deferred depth mask, blended water, two composites flipping
+colortex0, a never-cleared history buffer, final) draws a handmade world; it checks exact
+pixel values, that the image is upright, the cutout alpha test, no texels from
+neighbouring atlas tiles, and the history over three frames. `AKTIS_TEST_PNG_DIR` saves
+`runner_handmade.png`. A second test (M6 task 1) has a `final` pass sample 19 textures
+(more than Metal's 16 samplers per stage): it must build with 3 shared samplers and read
+the right values from each kind (buffers, depth). A third checks the `modf`/`frexp`
+helpers' values on the GPU (negative numbers, vectors, exponents). M8 task 2c: the first
+test also streams the world in one-quad batches (`begin_world`, `WorldUpload::push`,
+`finish_world`) and must render the same pixels; `packed_attributes_reach_the_pack_exactly`
+renders a block whose pack compares `mc_Entity` and `at_midBlock` with exact values
+(legacy `vec4` and core `vec2`/`vec3` declarations). M8 task 8:
+`distant_horizons_programs_draw_far_terrain` compiles a handmade pack with and without
+`DISTANT_HORIZONS`: `dh_terrain` colours far terrain by `dhMaterialId == DH_BLOCK_STONE`, a
+composite keeps colour where `depthtex0` or `dhDepthTex0` has depth and adds blue under
+`#ifdef DISTANT_HORIZONS`; far stone, far dirt, the detail block and the sky each get their
+colour, and without the flag the far area is sky. `pack_real.rs` takes `AKTIS_TEST_FAR` (far
+terrain through the pack's `dh_*` programs). `pack_census.rs` →
+`runner_builds_the_pack` builds a real pack's pipeline, prints textures and samplers per
+built program, and renders two empty frames under a wgpu validation error scope.
+
+Shadow pass (M6 task 3): unit tests of `runner::shadow` (settings from consts, option
+defaults and Iris's defaults, clamping, shadowcolor names), sampler sources and
+`uniforms::frame` (the snapped shadow centre, shadow draw matrices: the centre projects to
+the middle of the map, `shadowDistance` to its edge, nearer the light = smaller depth), and
+`aktis-sp/tests/shadow_gpu.rs` (skipped without an adapter): a handmade pack and world
+(stone floor; floating stone, water and glass; 60° sun) whose terrain program writes what
+`shadowtex0`, `shadowtex1` and `shadowcolor0` hold at each pixel's shadow position; checks
+the open floor (lit), the stone's shadow (both maps, stone colour), the water's (only
+`shadowtex0`, blended water colour) and holes in the glass's (cutout alpha test).
+`AKTIS_TEST_PNG_DIR` saves `shadow_handmade.png`.
+
+Shadow sampling (M6 task 4): `runner::shadow`'s filtering unit test
+(`shadowHardwareFiltering`, the per-map setting winning, `…Nearest` options). The
+`compile_rules` shadow test checks:
+
+- the compare helper and its `constant_id = 0` filter constant are emitted;
+- `CompiledStage::has_shadow_filter` is true on the fragment stage only;
+- MSL and HLSL are written with the constant off and on, after `process_overrides`.
+
+`shadow_gpu.rs` renders the same scene with a `shadow2D` terrain program twice: without and
+with `const bool shadowHardwareFiltering = true;`. Both: lit floor 1, stone shadow 0.
+Without the filter: every terrain pixel is 0 or 1, one step across the shadow's edge. With
+it: soft edges (at least 10 pixels in between), and a rising ramp across the edge with
+values on both sides of 0.5. `AKTIS_TEST_PNG_DIR` saves `shadow_compare.png` and
+`shadow_compare_filtered.png`. The census resolves the filter override (on) before it
+writes MSL and HLSL.
+
+Custom textures and per-buffer blends (M6 task 6): unit tests in `runner::custom`
+(parsing `texture.<stage>.<name>`, `customTexture.<name>` and `texture.noise`; raw,
+resource-location, `begin` and unknown-stage lines dropped; matching by stage and buffer
+alias; `.mcmeta` → sampler kind) and `runner::tests::per_buffer_blends_parse`.
+`runner_gpu.rs` → `custom_textures_and_per_buffer_blends` uses a handmade full-screen pack
+with PNGs written by the test:
+
+- a 2×2 checker replaces `colortex3` in `final` (over `deferred`'s grey), and
+  `customTexture.lutTex` samples it too; both nearest and repeating, checked texel by texel;
+- a 2-texel ramp with `blur` + `clamp` is checked pixel by pixel against the linear,
+  clamped value;
+- `blend.composite=ZERO ONE ZERO ONE` keeps `colortex6` at 0, and
+  `blend.composite.colortex7=off` gives 0.25.
+
+`AKTIS_TEST_PNG_DIR` saves `custom_textures.png`.
+
+Fog colour (M6 task 7): `uniforms::frame::tests::fog_colour_follows_the_game`. At noon
+with 32 chunks it is the plains fog colour; at 4 chunks it is about 23 % of the way to the
+sky colour; at midnight it is dark and bluish.
+
+Sky: unit tests of `sky` (star brightness against the game's curve, disc/star/sun/moon
+layout, fitting a close far plane) and `aktis-sp/tests/sky_gpu.rs`: a handmade sky pack,
+day and night; checks the disc colour under renderStage SKY, the clear below the horizon,
+the additive sun and full moon at their projected directions, and that no depth is written
+(`AKTIS_TEST_PNG_DIR` saves `sky_day.png`, `sky_night.png`). With `AKTIS_TEST_CLIENT_JAR`,
+`pack_census.rs` → `runner_builds_the_pack` loads the sun and moon from the jar and, with
+`AKTIS_TEST_PNG_DIR`, saves `runner_pack_sky.png`.
+
+Shader compiling: unit tests of the tokenizer, directive lifting and patcher
+(`compile::{lex, directives, patch}`) and `aktis-sp/tests/compile_rules.rs`: handmade
+programs (legacy gbuffers, samplers through functions and prototypes, shadow compares, core
+style outputs and `RENDERTARGETS`, `bool` uniforms, `gl_Fog`, `gl_TexCoord`, includes and
+inactive directives, error file and line, layout conflicts, Iris core attributes, compute
+with images, a 24-texture header with 3 used (unused textures and samplers leave the layout
+and the modules), samplers shared by kind across stages, still translating to MSL and
+HLSL; `modf`/`frexp` with out parameters; Iris core uniforms and attributes used
+undeclared, aliasing legacy inputs, `gl_VertexID`, packed `mc_Entity`/`at_midBlock` decoded for every float type) compiled through glslang and naga
+with their layouts checked.
+
+Shader packs (M5): `aktis-sp/tests/pack_census.rs` never fails on shader errors; it prints
+the census (run with `--nocapture`; the Textures column is used / declared); `pack_listing` in the same file prints what the loader
+reads (dimensions, programs with fallbacks and enables, options, properties). The GPU test
+in the same file fails if BSL's
+`gbuffers_terrain` stops compiling or can't become a pipeline; it skips without a pack or an
+adapter. Example:
+`AKTIS_TEST_SHADERPACK=path/to/BSL_v10.1.8.zip cargo test --release -p aktis-sp --test pack_census -- --nocapture`.
+
+Real-world shader-pack render: `aktis-sp/tests/pack_real.rs` needs `AKTIS_TEST_CLIENT_JAR`,
+`AKTIS_TEST_WORLD`, `AKTIS_TEST_SHADERPACK` and a GPU (skips otherwise). It renders the
+world around spawn at 1280×720 from the app's overview camera, fails on a wgpu validation
+error or a one-colour image, prints timings and pack errors, and with `AKTIS_TEST_PNG_DIR`
+saves `pack_real.png`; the image is checked by eye (pack-derived images are never
+committed). Options: `AKTIS_TEST_CAMERA=x,y,z,yaw,pitch`, `AKTIS_TEST_SUN=azimuth,altitude`,
+`AKTIS_TEST_RADIUS` (default 4), `AKTIS_TEST_FRAMES` (warm-up frames, default 16). Run with
+`--release -- --nocapture`. Unit test `runner::targets::alpha_channels` covers which pack
+formats have alpha.
+
+Shader-pack engine (M5 task 10): unit tests of `engine` (warm-up counting, `Send` for the
+worker build), `pack::find_packs` (zips and pack folders in a temporary folder), and
+`aktis-sp/tests/engine_gpu.rs`: a handmade pack whose `final` writes `frameCounter`, built
+on another thread and driven through `RenderEngine` (output size, warm-up, `frameCounter`
+across a reset, generation on resize; skips without a GPU), and, on a device with wgpu's
+default limits (16 sampled textures per stage), a pass sampling 19 textures is skipped
+with an error instead of a wgpu panic. M7: a pack writing `frameTimeCounter`, `frameTime`,
+the camera's movement since the previous frame and how far it turned (`gbufferModelView`
+vs `gbufferPreviousModelView`) checks stills, frame 0, consecutive frames, a jump, the same
+frame twice and the one-hour wrap. App: `viewport` scheduler tests
+for the warm-up kind (live while moving, settles, ignores pause), `shader_pack` (choice
+lists, saved form, image names), `cli` (`--shaderpack`).
+
+Water: `aktis_pt::water` unit tests (Fresnel at normal incidence, grazing, Brewster, monotone
+from air; total internal reflection beyond the critical angle; Snell's law and mirror
+directions; absorption reaches the tint at 8 blocks) and GPU tests: a floor under two blocks
+of water lit by an overhead sun, a glowing wall reflected at a grazing angle over a black
+floor, and an underwater camera looking at a glowing wall all match their closed forms within
+2–4 % (measured 0.1–0.7 %).
+
+Light sampling: `aktis_pt::lights` unit tests (triangles: half the area, samples stay inside;power = area × level, only glowing quads are
+lights, the alias table's implied probabilities equal the power shares, stratified picks
+follow them, empty lists, the solid-angle pdf integrates to the pick probability); GPU tests
+in `pt_gpu.rs`: a floor lit only by a glowing cube 5 blocks away (Lambert, GGX and a
+translucent glowing cube) has the same mean with light sampling (3 bounces, 4096 spp) as
+hit-only (4 bounces, 16384 spp) within 3 % and at least 3× lower RMSE at 16 spp; worlds
+without glowing blocks have no lights. `pt_real.rs` prints the light count and the 5-bounce
+time with light sampling off. App unit tests (`denoising.rs`): settings defaults and old saved
+files, automatic denoising once per finished image (not again after a failure, again after
+Continue or a new accumulation), "Denoise now" only for a finished or paused image, and the
+`denoised` file name. `pt_bench.rs` times readback, OIDN and display at 1280×720 with the
+feature. Run the whole suite with the feature as in `docs/dev/getting-started.md` →
+"Denoiser"; CI's `denoise` job does that on macOS and Windows (no GPU there, so only the
+unit tests use OIDN).
+
 ## GPU tests
+
+Every GPU test's `gpu()` helper skips (passes) when there is no adapter **or only a
+software one** (`DeviceType::Cpu`: WARP on Windows CI, llvmpipe): CI has no real GPU, and on
+WARP the job-runner tests took minutes each and then crashed the test process (access
+violation / heap corruption). The macOS runners do have a (paravirtual) GPU, so the
+GPU tests run there. The one exception is `aktis-pt/tests/pt_gpu.rs` →
+`shaders_compile_on_any_adapter`: it builds the path tracer's and the preview's pipelines on
+any adapter, software included, under a validation error scope and renders nothing, so
+Windows CI still compiles the WGSL with FXC (DX12). New GPU tests copy the skip from an
+existing `gpu()` helper.
+
+Tests run in parallel in one process, so a temp folder named only after the process id is
+shared by every test that makes one. Helpers used by more than one test add a per-call
+counter (or a per-test tag) to the name, as `Pack::new` in `pt_gpu.rs` does.
+
+Current GPU tests: `aktis-render/tests/preview_gpu.rs` (renders a red cube, checks the face
+and sky pixel colours; draws the camera-path overlay; `catch_out_of_memory` passes a
+successful upload through, M8 task 3), `aktis-pt/tests/pt_gpu.rs` also
+renders both engines at 1920×1080, a small size and 1920×1080 again (sizes, the same image,
+the same framing), `aktis-pt/tests/pt_gpu.rs` (path tracer's albedo view against the
+preview on handmade blocks: a red cube from two angles, the cube with the camera rolled 90°
+(both engines agree, and the image is the level one turned counter-clockwise), animation
+frames with their own noise (the same frame identical, frame 0 equal to a still, means
+unchanged), a coplanar overlay with holes, a
+cutout block and translucent glass; sky before upload; path view: a grey floor and the sky
+match the expected radiance exactly through the tonemap, exposure doubles radiance, a sun
+shadow falls on the cell away from the sun and open floor matches sun + sky, reset replaces
+the accumulation; the camera sees the sun disk and bounces don't count it twice; materials: direct sunlight
+under a blue glass roof is exactly (1 − alpha)² × blue and bounces add only blue, a cutout
+sheet casts a 50 % checkerboard of sunlight, an emissive block shows albedo × level 15 ×
+`EMISSION_RADIANCE` and lights the floor beside it but not far away; export: the saved PNG
+holds exactly the displayed pixels; denoiser features: a grey floor gives its exact albedo and
+an up normal in the path view and the AOV views (shown as the albedo's sRGB value and
+(128, 255, 128)), the sky gives albedo 1 and normal 0, a reset drops them and the next pass
+replaces them, an iron floor's albedo is its conductor F0 (the texture colour with PBR off),
+and through a blue glass roof the mean albedo matches the pass-through probabilities with the
+AOV view making the same random choices as the path view; specular: a smooth albedo-metal floor mirrors the zenith sky × F0, smooth gold reflects the
+sun at exactly disk radiance × conductor Fresnel × albedo (MIS counts it once); normal maps:
+a 45° tilt towards the sun lights the floor like the flat floor at +0.5 EV
+(both map axes), a tilt away gets no sunlight, a flat map changes nothing; emission maps: a half-emissive `_s` map glows at albedo × 0.5 × `EMISSION_RADIANCE` only on its half, a level-15 block with it glows fully everywhere; PBR off: a mapped world renders byte-identical to the same world without maps, and back on restores the PBR image; map views:
+handmade `_n`/`_s` maps appear byte for byte
+(with the texture's left half on the screen's left), unmapped blocks and worlds without maps
+show the defaults; a large image traced in several bands has no untraced
+pixels), the opt-in `preview_real.rs`, `pt_real.rs` and `pt_bench.rs`.
+
+Floor radiance is compared as an image average, because 64 samples of a sky peaked around
+the sun are noisy per pixel. Each temporary test pack gets its own folder, since tests run in
+parallel and may use the same pack name. Shaders that run only on a GPU should also get a
+naga validation unit test (see `aktis-pt` `shader_is_valid_wgsl`), since CI can't create
+pipelines.
 
 CI runners have no usable GPU. GPU tests must request an adapter and **return early (pass) if
 none is found**, logging that they were skipped.
@@ -27,5 +307,63 @@ none is found**, logging that they were skipped.
 
 | Crate | What's covered |
 |---|---|
-| aktis-assets | Resource location parsing/paths; asset stack priority |
-| aktis-scene | TOML round-trip; defaults for missing fields |
+| aktis-assets | Resource location parsing/paths; asset stack priority; `AssetStack::open` (pack order, missing/old/meta-less pack warnings, jar without `version.json`); `PackMeta::read`; pack formats (every `pack.mcmeta` and `version.json` form, ranges, compatibility, display); install discovery (vanilla + Prism layouts built in temp folders, `InstanceDir`, fallbacks, broken instances); asset stack reads over a generated jar, zip pack and folder pack (priority, listing, `pack.mcmeta`, path validation, bad zips); blockstates (variant order and subsets, default properties for bare states incl. overrides and multipart, multipart `OR`/`AND`/`|`/`!`, weighted spread and determinism, invalid files); block models via a temp folder pack (parent chains, texture variables and objects, default UVs, face/element/blockstate rotation, `rescale`, `uvlock`, shading fields, cycles and bad files); item models (every node type and the neutral branches, tints in both colour forms, invalid definitions, display transform parsing/clamping/matrix order and per-context inheritance, extruded sprites from generated PNGs: front/back UVs, merged edge runs and their UVs, overlay layer offset and top-layer edges, unreadable layers, block items and element-bearing children not extruded, caching), painting variants (sizes, texture location, invalid files); texture array via generated PNGs (layers, alpha kinds, missing/corrupt textures, nearest upscaling, animation frames, linear alpha-weighted mips, size cap: downscaled layer equals the uncapped mip, cap clamping, memory estimate; LabPBR maps aligned with their layers, defaults, other map resolutions, the albedo's animation frame, broken maps, no arrays without maps); LabPBR decoders (DirectX normals, every `_s` range, metals, emission 255) and mip filters (renormalized normals, valid metal codes, porosity/SSS ranges, emission) |
+| aktis-pt | Quad grid on handmade quads (labelled by layer): empty mesh; single-cube layout (cells, list entries, grid min); every cube face from outside (t, parallelogram coordinates, UV); UV mapping; back faces only with `Faces::Both`, front-only rays pass through back faces; slab; rotated cross plane from both sides; coplanar overlay wins unless the accept callback rejects it; pass order breaks ties; ray along a shared edge; far-away rays across empty bricks; `t_min`/`t_max`; packing round trips; degenerate quads; 3 000 random rays (axis-aligned, from outside, front/both, alpha holes) match brute force; sky (clear sky blue, circumsolar brightening, horizon brighter/whiter than the sky above it, below-horizon directions, night and twilight, low sun dimmer and redder, overhead sun ≈ π, haze, sun disk energy, sky/sun ratio); colour pipeline (ACES bounds/monotonic, sRGB round trip, exposure, emission = max(level, map)); BRDF (default texel = exact Lambert, texel → material, conductor Fresnel against the spec's F0 and at grazing, reciprocity, white-furnace energy ≤ 1, pdf matches the samples, mirror sampling, MIS weights); normal mapping (tangent frames for plain, rotated, mirrored, partial and degenerate UVs; DirectX map axes; back faces; normals facing away from the viewer; meshed faces' frames, no GPU needed); WGSL shader validates with naga; dispatch bands stay within the pixel budget; frame uniform size. GPU: a block display turned 90° renders pixel for pixel like the same block placed with blockstate `y: 90` (with a control showing the unturned block differs); albedo view matches the preview | Far terrain (`far`, M8 task 7): the walk over groups, chunks and cells finds the same nearest hit as testing every column box and water plane, for 800 random rays over a generated ring with two levels, water, empty columns and missing chunks; hits carry the face, colour and water (from above and below; `t_max`, the sky). GPU (`pt_gpu.rs`): `far_terrain_albedo_matches_the_preview` (a generated far ring with water, two views, ≤ 3 % of pixels may differ; 0.05 % do; `AKTIS_TEST_PNG_DIR` saves both) and `far_terrain_shades_the_detail_area` (a 60-block far wall round a floor shadows it from a low sun). `pt_real.rs` takes `AKTIS_TEST_FAR` (far radius for both engines and the timings).
+| aktis-scene | TOML round-trip; defaults for missing fields (incl. `camera.exposure`, `sun.angular_diameter`, `sky.turbidity`, `camera.roll` in old files); camera forward/right and sun direction conventions; rolled camera basis; default camera looks slightly down. Timeline: every mode hits its keys and holds outside them, midpoints per mode (two `smooth` keys = `ease`), `smooth` never overshoots and stays monotone, no kink at inner keys, angles take the shorter way (unwrapping over several keys, exact 180°, roll/azimuth normalised, pitch not wrapped), disabled/empty tracks, per-component vectors, `set_key`; camera path through keys with holds, `step` and `linear` segments, a smooth corner bulging outward with continuous speed, uneven keys make no loops (fails with uniform Catmull-Rom), constant speed gives equal steps, smooth timing never runs backwards; Look at angles and the camera's forward through the timeline, too-close fallback; frame range excludes `out`; `Track::value_at` matches evaluation; property paths; TOML round trip, the compact `[timeline]` writer reads back equal (shortest floats, empty tracks), the documented example with file clean-up, bad settings fall back, a range missing from TOML covers the whole length; RON round trip (`in`/`out` as plain numbers, as eframe stores the timeline) |
+| aktis-render | Entity meshing on a handmade pack (paintings: box, orientation, front UVs, unknown variants; item frames: wall placement for each facing, glow/map/invisible variants, framed item position, size, tint and 45° rotation, special-renderer items; block displays: identity equals the placed block, flips, mirroring keeps faces outward, yaw; item displays centred and turned; display light; billboards counted; new sections stay sorted); Packs stacked with `AssetStack::open` override a texture, a model and a blockstate in priority order in the mesh; PNG export (round trip, wrong buffer size, missing folder); Frame clock (still, animation times, `follows`, fps clamp); Camera rig (eye relative to origin, centre ray = forward, every primary ray projects back onto its pixel, aspect, behind-camera, zero size); Meshing on a handmade pack: face counts (single cube, neighbours, section borders, slabs, glass/glass and glass/stone), pass split, tint/shade/emission in vertices, block-state light levels in vertices (glowstone 15, lit/unlit furnace 13/0 over a dimmer model element, model-only emission kept), selection edges, unknown blocks; block light table (always-lit blocks, `lit` on/off/missing, candle counts, sea pickles in and out of water, respawn anchor charges, light block, cave vines); fluids (water box height and tint, culling against water/stone, waterlogged blocks, glowing opaque lava, level → height, face winding; corner heights: the averaging rule, a slope from a source down a flowing line with no cracks between neighbours, a level sea with a covered column lifting its corners to 1 and no top under it, sloped faces following their corners and still facing out); 16-byte vertex round trip; quad index pattern; tint table. GPU: preview render + readback; a coplanar alpha-tested face covers the face below; the camera-path overlay (line over the sky, hidden behind a block, key dots with the highlight colour, gone once cleared); mesh byte counts equal exactly the vertices and quad origins of a one-cube mesh (meshing leaves no growth slack) | Far-terrain colours (`lod`, M8 task 5): a handmade pack checks the topmost up face (a smaller element above a base), linear averaging (half black, half white = 0.5), alpha coverage (a mostly transparent texture), the grass tint, a model without an up face, an always-waterlogged plant and water (plains blue), snowy states (snow texture, or the constant without one), grey for missing models and textures; sRGB conversion. Opt-in `tests/lod_palette_real.rs` (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`, `AKTIS_TEST_FAR` default 32): prints the palette of a real save's far terrain by share of columns and the far mesh's quads and bytes per column (the estimate's input) and checks grass, water, sand, stone and snowy colours and that under 0.1 % of columns are grey. Far-terrain mesh (`lod::mesh`, M8 task 6): a flat chunk is one top per row with walls round it, walls go down only to the lowest neighbour (between chunks, and a coarse cell next to a dip in a finer chunk), water has an opaque floor, a translucent surface and sides (surface flag on the top edge only), tiles are regions (offsets, positions at the tile's far edge), every quad wound counter-clockwise from its direction. GPU (`preview_gpu.rs` → `far_terrain_meets_the_detail_area_without_a_gap`): a flat detail area inside a higher far ring, seen from inside: sky above the projected far top, no sky below it, the far wall above the horizon and the detail ground below (`AKTIS_TEST_PNG_DIR` saves `preview_far_edge.png`). `preview_real.rs` takes `AKTIS_TEST_FAR` (far radius) and `AKTIS_TEST_CAMERA` (`x,y,z,yaw,pitch`).
+| aktis-app | Command-line parsing (flags, `=` form, `--pack` order, errors, help); fly camera (movement directions, sprint, diagonal speed, look clamping, scroll speed range); viewport pixel size; viewport scheduling (preview re-renders only on change, one-shot engines, progressive accumulation with reset, preview while moving, holding still, returning to the same view, invalidate, paused engine keeps its image / shows the preview after a camera move); path-tracer panel (saved settings round trip incl. every view and PBR off, clamping and missing fields (PBR defaults to on), PBR hover text, render clock ignores frames without new samples and restarts on reset, progress text); frame-rate readout; selection clamping and chunk count; load request only with an existing instance, client jar and `level.dat`, with the instance's packs lowest priority first and the clamped texture size; old saved settings get the default texture size; loader block reuse (same-blocks check; a rebuild with a pack equals meshing from scratch, switching back gives the first mesh, the save isn't opened; without reuse the save is read); pack list (enable on top, moves, disable, available = `resourcepacks/` + added without enabled ones, forget, saved form with missing fields, missing pack details); overview camera; export file names (file-safe, sample count, `.png` added once). Project files: every section round-trips in the documented order with one line per key, defaults leave optional paths out, the documented example (empty shader pack = none, missing tables default), clamping of hand-edited values and a newer format, the load request names a missing jar or world and orders packs lowest priority first, write then read through a temporary file, `.aktis.toml` naming, timeline and output survive the session's serde; the whole saved state (`Saved`, default and with a keyed timeline and the Shader Pack engine) reads back from RON exactly as eframe writes it; `ProjectPanel::set_choices` (normalised selection, packs outside `resourcepacks/` added once); file stems and the untitled unsaved-work rule. Timeline editing (`animate`): edits auto-key with the stopwatch on (snapped to the playhead's frame) and change the base otherwise, an enabled track without keys still auto-keys, a disabled track edits the base, re-keying keeps the mode, the fly camera never keys (no camera tracks: base; position keyed: override, yaw to the base; flying back clears it; Look at: turning goes to the override), Key camera (position/yaw/pitch, stopwatches on, position only with Look at), stopwatches on/off (Look at 16 blocks ahead, base keeps the shown value), key navigation and ◆, time format and snapping; key editing: drags snap the grabbed key to frames (free with Alt) and stop at 0, moved keys keep values and replace what they land on (the start state untouched), delete keeps the stopwatch, mode change, copy through clipboard text and paste at the playhead's frame with offsets and modes kept (stopwatch on for new tracks, other text ignored). Undo history (`history`): a drag is one step (nothing recorded while the button is held), undo/redo walk scene and timeline steps to the ends, a new edit clears redo (already before it's recorded), an unrecorded edit is what Undo undoes, only the last 100 steps are kept, fly-camera moves are never steps, reset forgets everything. Playback (`playback`): Play starts at the playhead or at in (before in, at out, on the last frame; an empty range doesn't play), advancing follows the wall clock and drops frames (stalls capped), stops on the last frame without Loop and wraps to in with it, toggle and seek, the clock is the playhead's frame, the overlay samples one point per frame between the first and last position key with the playhead's key highlighted (none without an active track). Viewport: playback keeps the path tracer behind the preview until it stops, a new frame clock or overlay renders the preview again, frame guide rectangles (landscape, portrait, same aspect). Orbit helper (`orbit`): keys on the circle at the height (16 per turn, angle 0 south, even times), turns and direction (clockwise = west after a quarter turn, counter-clockwise = east, key counts, a fractional turn ends on its angle), defaults start at the camera (radius floor), smooth constant-speed keys and a Look at key that keeps the camera on the centre, the sampled path within 1.3 % of the circle (0.1 % away from the ends), keys in the range replaced and others kept, the timeline grows (out follows only from the end), invalid values change nothing. Output (`output`): even sides in range, fitting to the GPU limit keeps the aspect, presets are even; viewport `display` fits output images and flags scaling. Render jobs (`job`): frame names (from 1, at least 4 digits, more for long jobs), paths per target, existing files found and skipped on resume, time left, labels and durations. Job runner (`job_runner`, GPU, skips without an adapter): every frame written as a numbered PNG of the output size with the preview and the path tracer (its settings restored afterwards), Pause finishes the frame and holds, Resume, Cancel keeps written frames, a write error fails the job, a resume renders only missing frames (no `.part` files left). Render queue (`queue`): a job is a snapshot (later edits don't reach it; engine, spp, frames, size), stills render their frame and Replace turns skipping off, resume skips frames on disk, the saved queue round-trips (serde) and running jobs come back Interrupted with fresh ids after them, reorder/duplicate/remove/run again/clear finished (the running job stays put), a job loads its world only when world, selection, packs or texture cap differ, Encode again only for finished video jobs (Run again clears it). ffmpeg (`ffmpeg`): the H.264 argument list in full, H.265 and ProRes presets (no CRF or faststart for ProRes, BT.709 tags), CRF clamped, candidates (PATH first without duplicates, then the macOS or Windows folders), version line parsing, a missing executable fails; frame pattern digits match the names. `encodes_a_short_sequence_with_each_preset` runs whenever ffmpeg can be found (skips otherwise, e.g. on CI): encodes 10 frames of 64×36 starting at frame number 5 with a leftover frame after them, with each preset, decodes each video back and counts 10 frames, and checks a failing encode reports ffmpeg's message. Opt-in benchmark `m7_frame_times` (`AKTIS_BENCH=1` plus `AKTIS_TEST_CLIENT_JAR`, `AKTIS_TEST_WORLD`; optional `AKTIS_BENCH_PACKS` (shader packs, separated like `PATH`), `AKTIS_TEST_RADIUS` (8), `AKTIS_BENCH_FRAMES` (30), `AKTIS_BENCH_SPP` (256); `--features denoise` adds a denoised path-tracer run): frame times per engine at 1080p, the longest UI step, the shader-pack warm-up comparison and ffmpeg encode times, printed as tables (numbers in `animation.md` → "Performance"). Run with `--release -- --nocapture --test-threads 1`. Opt-in benchmark `m8_big_world` (`loader::bench`; `AKTIS_BENCH=1` plus `AKTIS_TEST_CLIENT_JAR`, `AKTIS_TEST_WORLD`; optional `AKTIS_TEST_RADIUS` (8), `AKTIS_TEST_CENTER`, `AKTIS_TEST_SHADERPACK`): runs the app's load stage by stage as for the Path Tracer engine (chunks, assets, mesh, quad grid, preview and path-tracer uploads, dropping the CPU mesh and quad grid), then switches to the shader pack (frees the other engines' data, builds the pack, which meshes again) and frees everything; prints time, bytes made and, on macOS, the process footprint split into malloc and GPU with its peak after each step, plus bytes per chunk and per quad (numbers in `far-terrain.md` → "Measurements"). Run `cargo test --release -p aktis-app m8_big_world -- --nocapture`. Opt-in `real_world_ten_frame_job` (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`): a 10-frame 320×180 job on a real world with the preview and the path tracer at 4 spp (names, sizes, frames differ along the camera move; prints the time). The window itself is checked by hand. Re-centring (`loader`, M8 task 9): `recentring_waits_until_the_camera_is_half_a_radius_out` (the max(D/2, 2) chunk rule, small radii, negative coordinates); opt-in `real_world_recentring_flight` (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`, `AKTIS_TEST_RADIUS` 8, `AKTIS_TEST_FAR` 64): flies 640 blocks east of spawn re-centring as the app does, each new area holds the camera, prints load times. Engine geometry (`loader`, M8 task 2a): `Residency` per engine (the path tracer includes the preview, shader packs neither), `residency_plan` for every engine switch (frees unused, builds missing, a failed path tracer isn't retried), a load builds only the wanted geometry (none for a shader pack, no quad grid for the preview), `MeshTask` builds the same mesh as a load and a quad grid only when asked; `released_geometry_is_rebuilt_without_compiling_again` (GPU, skips without an adapter): a handmade pack built for a handmade world, `release_world` frees its vertex buffers and keeps it Ready, the next build restores the same bytes with 0 s compiling. Memory budget (`budget`, M8 task 3): far columns by level and the per-engine far column cost (Shader Pack > Path Tracer > Preview, task 8); Auto is half of the RAM (8 GiB when unknown) and custom budgets are decimal GB clamped to 4096, the costliest engine in use sets the per-chunk cost, `fit_radius` picks the largest radius that fits (sparse rings, never above the request, radii past the counts keep the last count, radius 0 at least), the lowered-radius message; `--memory-budget` parsing (whole GB, range); far terrain in the estimate (`far_bytes` per level, the detail radius shrinks while the far terrain stays); `--far-radius` parsing (0–512); project files read, clamp and pass on `far_radius` (missing = 0); project files read, clamp and pass on `memory_budget_gb` (missing = Auto); opt-in `real_world_budget_lowers_the_radius` (`AKTIS_TEST_WORLD`, `AKTIS_TEST_RADIUS` default 64): with 4 GB and the Path Tracer the radius shrinks, one more ring wouldn't fit, and the counts match an unlimited count |
+| aktis-world | `level.dat` (26.x and old spawn fields, gzip errors); selection helpers; block-state interning; grid clipping; palette unpacking; loading a generated 26.x world (all palette forms, region grouping, negative coordinates, not-full/missing/corrupt chunks, height and column clipping); `BlockGrid::heap_bytes` (a dense section adds at least 8 KiB, a uniform one almost nothing); parallel loading (M8 task 2b): `parallel_load_matches_the_sequential_loader` loads the fixture world and a generated four-region world (palette order per chunk, lit and unlit chunks, not-full, corrupt and missing chunks, a bad section after a good one) with batches of 1, 3, 7 and 4 096 chunks and compares grid, stats and progress calls with the pre-2b sequential loader (`load/sequential.rs`); `for_each_index` walks the same indices as `unpack`; far terrain (`lod`, M8 task 4): `grid_columns` scans a grid (water over stone, a plant-free
+top, empty columns, whole chunks only) and `with_detail_area` adds it under an outer ring
+(task 8); ring levels and far-area counts, heightmaps decoded with the bits their length implies, a handmade region (water over stone, sand, a log above, an empty column, a chunk without heightmaps, a partial and a corrupt chunk, missing ones) read into columns, the chunk without heightmaps scanned to the same columns, coarser levels keep the highest column, block-state ids the same on every run; opt-in `tests/lod_real.rs` (`AKTIS_TEST_WORLD`): `far_columns_match_the_block_grid` (level-0 columns within `AKTIS_TEST_RADIUS`, default 8, of `AKTIS_TEST_CENTER` against the block grid: top and floor blocks, nothing missed above) and `far_terrain_time_and_memory` (`AKTIS_TEST_DETAIL` default 8, `AKTIS_TEST_FAR` default 64; prints time, counts per level and memory); `rings_count_saved_chunks_by_distance` (M8 task 3): saved chunks per Chebyshev ring from region headers, across region edges and off-centre, truncated headers count as empty; opt-in `real_world_parallel_matches_sequential` (`AKTIS_TEST_WORLD`, `AKTIS_TEST_RADIUS` default 8) compares both loaders on a real save and prints their times (run with `--release`) |
+
+## Manual smoke test (per platform)
+
+Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
+covers what automated tests can't: the window, input and the real GPU backend.
+
+```sh
+cargo run --release
+```
+
+| # | Check | Expected |
+|---|---|---|
+| 1 | Start-up log (`RUST_LOG=info`) | `GPU: <name> (<backend>)` with `max texture array layers` ≥ 2048 (Windows: `Dx12`) |
+| 2 | Project panel → Minecraft | Your installs are listed; versions never launched are greyed out |
+| 3 | Pick a world, radius 8, Load | Progress text, then the world appears within a few seconds; "Loaded" box shows quads and GPU memory |
+| 4 | Look at the image | Same look as on macOS: textures, tinted grass/leaves, translucent water, glowing lava, sky |
+| 5 | W A S D, Space, Shift, Ctrl, right-drag, scroll | Moves/turns as in `docs/subsystems/app.md`; FPS readout shows a rate while moving, "idle" when still; after a long right-drag the cursor reappears where the drag started |
+| 6 | Resize the window, move it to a display with another scale | Image stays sharp and fills the viewport |
+| 7 | Change radius / Y range, Load again; Cancel a big load | The new selection replaces the old; Cancel stops it |
+| 8 | Quit, start again without arguments | The last world reopens with the same camera |
+| 9 | `aktis --help`; `aktis --jar <jar> --world <save>` | Usage text; the world loads directly |
+| 10 | Render panel → Path Tracer, keep the camera still | Image refines; overlay and progress bar count spp up to the target, then stop ("idle"); time and ms/spp shown |
+| 11 | Move/turn the camera, then stop | Preview while moving; the path tracer restarts for the new view when you stop |
+| 12 | View → Albedo (debug), compare with Preview | Same geometry, colours and sky; distant textures may differ slightly |
+| 13 | Sun altitude/azimuth, Size, Haze, Exposure sliders | Sky colour, shadow direction and softness and brightness change; sun below −6° → black |
+| 14 | Pause, move, Resume; Restart; Continue ×2 when finished; Samples/Bounces | Pause keeps the image (preview after moving); Resume continues; Restart from 0; Continue doubles the target |
+| 15 | Glass, water, leaves, lava in view | Tinted see-through glass/water, light through leaf holes, lava glows |
+| 16 | Save PNG… (every engine) | The file opens and matches the viewport image |
+| 17 | Window at 4K / fullscreen with the path tracer (Windows especially) | No device-lost or driver reset (passes are split into bands) |
+| 18 | With a LabPBR pack enabled: toggle Render → PBR materials; View → Normal map / Specular map | The image starts over without a reload: off looks vanilla (diffuse), on shows normal-mapped, shiny and glowing surfaces; the map views show the pack's maps either way. Without maps the checkbox is disabled and its hover says why |
+
+| 19 | Build with `--features denoise` (see getting-started → "Denoiser"); path tracer, let it finish | Start-up log `denoiser: Open Image Denoise 2.5.1 (CPU)`; at the target the panel shows "Denoising…" then "Denoised in … ms", the image turns clean and the overlay says "· denoised"; Denoised / Raw switches instantly; Denoise now works when paused; Save PNG… suggests `… denoised.png` and the file matches the screen; moving the camera brings back the raw progress. A build without the feature shows no Denoise controls |
+
+| 20 | An area with torches, lanterns, glowstone or lava at night (sun altitude below 0) or in a cave; path tracer | Glowing blocks light the blocks around them with soft shadows; the image converges without bright speckles that never go away; lit areas are clean after a few hundred spp (and after Denoise) |
+| 21 | Water: look across it, down into shallows, and from under water (fly below the surface) | Sky and shore reflect at grazing angles; shallows show the floor, deep water turns blue; under water the view is clear but blue-tinted and the surface shows the sky; sloped water flows down from sources without gaps |
+| 22 | Fog panel: Density up from 0, Height falloff, Base height, Colour, Anisotropy; sun low | Haze thickens towards the horizon and below the base height; light shafts behind trees with a low sun; the preview fades to the fog colour; density 0 looks exactly as before; the settings come back after a restart |
+| 23 | A world with paintings, item frames (with items, rotated, glow, invisible, a map) and block/item displays | They appear in both engines, the same shape and place as in the game: paintings flat on the wall and the right way round, items in frames turned like in the game, displays scaled/rotated like in the game. Glowing block displays light their surroundings |
+| 24 | Render → Shader Pack; choose BSL from the instance's packs (or `--shaderpack`); fly around, stop, Save PNG… | The preview shows with "Preparing BSL…" for about 2 s, then BSL's image; moving stays live (no preview stand-in), the overlay shows "warming up n / 16" briefly after stopping; switching pack or Reload rebuilds; a broken pack shows its error in the Render panel; Save PNG… suggests `<world> <pack>.png` and matches the screen; the pack choice comes back after a restart (not one given with `--shaderpack`) |
+| 25 | Shader Pack with BSL: fly near trees, stop; move the sun (noon, low in the west, below 0). Then choose Complementary Reimagined (r5.10) and do the same; Save PNG… | BSL: trees and blocks cast shadows away from the sun, longer as it drops, soft-edged, no stripes or acne on flat ground; at night the moon casts them. Complementary: "Preparing…" for 2 s or less (warm), then its image with shadows and its blocky clouds in the sky; light shafts at a low sun; the edge of the loaded area fades into the sky by day. Moving stays live for both; no error in the Render panel; the PNG matches the screen |
+
+| 26 | Timeline: turn on Sun › Altitude's stopwatch, move the playhead, change the altitude (a key appears); add keys with ◆; select, drag (and with Alt), box-select, copy and paste them; right-click → Linear; Cmd/Ctrl-Z and Shift-Cmd/Ctrl-Z; File › Save, then Open the file | Keys appear where expected and the sun follows them while scrubbing; a drag undoes in one step; typing in a field undoes the text, not the project; the reopened project has the same keys |
+| 27 | Key camera at three places (or Orbit… → Create), Preview engine; press K, try Loop and in/out; switch to Path Tracer and play; set Output 1920 × 1080 in a wider viewport | The orange path and dots show in the preview with the playhead's key in blue; playback runs at real speed and loops or stops at out; the path tracer shows the preview while playing and accumulates once stopped; dark bars outside the 16:9 frame; Render size Viewport removes them; Save PNG matches the output size and has no path line |
+| 28 | Render queue: Add animation… (PNG) and Add still… for one world; change the Project panel to another world or radius and Add animation… with BSL; Start; Pause and Resume; then quit mid-job, reopen, Start | Jobs run top to bottom with a progress bar and time left; the queue loads the second world and builds BSL before its job, then loads the first world back; the viewport shows the frame being rendered and can't be flown; after quitting the job shows Interrupted and Start renders only the missing frames |
+| 29 | Output format MP4 H.264, Add animation… as `test.mp4`, Start; then H.265 and MOV ProRes; one with Keep frames; point Choose… at a non-ffmpeg file, then Automatic | Each job shows Encoding, then Done; the videos play with the same colours as the frames; `test_frames/` is gone unless Keep frames; a wrong ffmpeg greys out the video formats with a hint until Automatic finds it again |
+| 30 | Project panel: Detail radius 8, Far radius 128, Preview engine; Load a large world and fly up and out | Coloured columns reach past the detail area with no gap or step at its edge; they get coarser with distance without visible rings; water is translucent with a floor under it; the Loaded box shows Far terrain with its radius and columns |
+| 31 | Same world, Path Tracer engine, then Shader Pack with BSL and with Complementary | The path tracer shows the far terrain with sun shadows and water reflections, and the preview while moving; both packs draw it with their own lighting and fog, and the shader-pack panel says "Far terrain through the pack's Distant Horizons programs" |
+| 32 | Shader Pack with a pack that has no `dh_terrain` programs (e.g. an older pack) | The world renders without far terrain and the panel says "No far terrain: this pack has no Distant Horizons programs." |
+| 33 | Raise Detail radius and Far radius, switch engines; set Memory budget Custom to a small value (e.g. 4 GB) with Detail radius 64; Load | The Estimate line updates with chunks and peak GB (far terrain shown); over budget it warns with the radius Load will use; after Load the Loaded box starts with "Detail radius lowered from 64 to … to fit the 4.0 GB memory budget." |
+| 34 | Load without a fixed centre (Detail 8, Far 128) and fly the camera a few hundred blocks in one direction | The detail area follows: the Loaded box's Centre says "(follows the camera)" and changes, each move takes well under a second, and the view doesn't jump; a project with a fixed centre doesn't move |
+| 35 | Quit with a world loaded, keyed camera and Far radius set; reopen | The world, camera, timeline, engine and Far radius come back as they were |
+
+Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

@@ -12,3 +12,18 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0003](0003-two-render-engines.md) | Two engines: path tracer and shader-pack engine | Accepted |
 | [0004](0004-shader-pack-translation.md) | Shader packs via GLSL → SPIR-V → naga | Accepted |
 | [0005](0005-docs-and-review-workflow.md) | Docs-with-every-change and review-before-commit workflow | Accepted |
+| [0006](0006-preview-rasterizer-in-render-core.md) | Preview rasterizer and compact meshes live in aktis-render | Accepted |
+| [0007](0007-path-tracer-traces-mesher-quads.md) | The path tracer traces the mesher's quads in a brick grid | Accepted (addendum 2026-11-28: triangles) |
+| [0008](0008-path-tracer-colour-pipeline.md) | Path-tracer colour pipeline: linear f32 accumulation, exposure, ACES fit, sRGB | Accepted |
+| [0009](0009-texture-arrays-with-a-size-cap.md) | Block textures stay in one array per map, with a layer-size cap | Accepted |
+| [0010](0010-path-tracer-material-model.md) | Path-tracer material model: LabPBR 1.3, GGX + Smith + Fresnel, sun MIS | Accepted |
+| [0011](0011-denoising-with-oidn.md) | Denoising with Intel Open Image Denoise, an optional feature bundled in releases | Accepted |
+| [0012](0012-emissive-light-sampling.md) | Glowing quads are sampled as lights from one power-weighted list, with MIS | Accepted |
+| [0013](0013-water-and-media.md) | Water is a refracting surface around an absorbing medium; shadow rays cross it unbent (addendum: height fog) | Accepted |
+| [0014](0014-shader-pack-patching.md) | Pack GLSL is patched by tokens after glslang's preprocessor, into GL-convention core GLSL | Accepted (addendum 2026-11-30: unused textures dropped, shared samplers) |
+| [0015](0015-shader-pack-geometry.md) | Shader packs get a 2D atlas and their own vertex buffers, built from the shared mesh | Accepted |
+| [0016](0016-shader-pack-uniforms.md) | Shader-pack uniforms describe a still image taken from the Aktis scene | Accepted |
+| [0017](0017-shadow-compares.md) | Shadow compares stay manual, with GL's 2×2 filter emulated by a pipeline constant | Accepted |
+| [0018](0018-animation-tracks-and-frame-output.md) | Animation is per-property keyframe tracks evaluated in aktis-scene; frames go to disk and the user's own ffmpeg encodes them | Accepted |
+| [0019](0019-far-terrain-heightfield.md) | Far terrain is a column heightfield in LOD rings, read from chunk heightmaps and drawn by every engine | Accepted |
+| [0020](0020-memory-budget-and-residency.md) | A memory budget sizes the detail area, and only the engine in use holds its geometry | Accepted |

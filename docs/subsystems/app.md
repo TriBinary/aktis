@@ -7,19 +7,732 @@ settings panel, rendering and export.
 
 ## Status
 
-**In progress.** A window with an engine selector, sun sliders and a placeholder viewport.
+**Working** (0.1.0, M1–M8). Project panel picks an instance and a world, sets the selection and loads it
+in the background into a fly-through preview viewport, with resource packs stacked per
+instance; choices persist between runs. The
+command line can load a world directly. The viewport can show the progressive path tracer
+(preview while moving) with its controls, denoise it (builds with the `denoise` feature), and
+"Save PNG…" saves the current image. The Shader Pack engine renders the world with an
+OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
+Project files (`*.aktis.toml`) open and save from the File menu (see "Project files"). A
+bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Undo/Redo
+step through scene and timeline edits (see "Undo and redo"). The timeline plays in real
+time (K), the preview draws the camera path, and a frame guide shows the output's aspect
+(see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper"). The viewport renders at the
+output resolution (see "Output"). The Render queue tab renders an animation or a still to
+PNG files or a video (your own ffmpeg) through a render queue (see "Render queue" and
+"Video encoding"). Only the engine in use keeps world geometry (see "Engine geometry"), and
+a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
 
 ## Design
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
   in the central panel.
-- **Layout (planned):** left = project (world, selection, asset stack); centre = viewport;
-  right = scene + engine settings; bottom = render progress / queue.
+- **Layout:** top = menu bar (File) and project notes; left = project (instance, world,
+  resource packs, selection); centre =
+  viewport (overlay: frame rate, engine, samples); right = engine, path-tracer controls with
+  progress, Save PNG, camera (position and yaw/pitch readout, Roll −180…180°, FOV, fly
+  speed), sun; bottom = Timeline and Render queue tabs (see "Timeline panel").
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
   "Advanced" sections.
-- **Persistence:** window state through eframe `persistence`; projects as TOML files.
+- **Persistence:** window state and the app's choices (the whole session, including the
+  timeline) through eframe `persistence` (see "Saved state"); project files
+  (`*.aktis.toml`, `scene.md` → "Project file") through the File menu (see "Project
+  files").
+
+### Modules
+
+| Module | Does |
+|---|---|
+| `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
+| `cli.rs` | Hand-parsed command line (no extra dependency) |
+| `loader.rs` | `LoadTask`: opens the world, with a `Budget` lowers the radius to fit it (`fit`: saved chunks from region headers), reads the far terrain beyond the detail radius into the grid's block-state table and, for the preview, meshes it (`build_far_mesh`; M8 task 6), reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and, only for the engines in use (`Residency`), meshes blocks and entities and builds the quad grid on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels. `MeshTask` builds an engine's geometry later from the kept world; `residency_plan` decides what to free and build (see "Engine geometry") |
+| `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, memory budget and estimate, Load/Cancel; `ProjectSettings` (saved) |
+| `budget.rs` | Memory budget (M8 task 3, ADR 0020): system RAM (`sysinfo`), budget bytes (Auto = 50 %), per-chunk peak costs per engine, the estimate and the largest radius that fits (`Budget::fit_radius`), `Fitted` (what a load did) |
+| `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
+| `app.rs` | `AktisApp`: panels and viewport; starts loads, uploads the result to the preview; saves state; File menu, project snapshots, unsaved-changes dialog |
+| `project_file.rs` | `ProjectFile`: the `*.aktis.toml` format (sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
+| `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`), resolution presets, even sides, fitting to the GPU limit, `RenderSize` |
+| `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
+| `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
+| `orbit.rs` | The Orbit helper's values and key generation |
+| `job.rs` | What a job run renders (`JobSpec`), frame file names, frames to render, status, time left |
+| `ffmpeg.rs` | Finding ffmpeg, the argument list per preset, the encoder child process |
+| `queue.rs` | The render queue: jobs as project snapshots, order, status, saved form |
+| `job_runner.rs` | Runs one job through the viewport's engines, a slice per UI frame, with a PNG writer thread and the denoiser |
+| `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
+| `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
+| `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
+| `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (the loaded world kept on the CPU: blocks, entities, assets, sun and moon; every engine's geometry is meshed from it), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
+| `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
+| `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
+
+### Command line
+
+```sh
+aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chunks>] [--center <x>,<z>] [--far-radius <chunks>] [--memory-budget <GB>] [--shaderpack <path>]
+```
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--jar` | — | Client jar with the vanilla assets (Prism: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`) |
+| `--world` | — | Save folder (contains `level.dat`); must be given with `--jar` |
+| `--pack` | none | Resource pack (zip or folder) on top of the jar; repeatable, **later packs win**; needs `--jar`/`--world` |
+| `--radius` | 8 | Detail radius around the centre; lowered to fit the memory budget |
+| `--far-radius` | the panel's | Far-terrain radius in chunks (0–512, 0 = none) |
+| `--center` | world spawn | Block `x,z` to centre the selection on |
+| `--memory-budget` | the panel's | Memory budget in whole GB for this load (0 = Auto, half of the RAM; up to 4096) |
+| `--shaderpack` | none | Shader pack (zip or folder): selects the Shader Pack engine with this pack for the run; works without `--jar`/`--world`; neither is saved |
+
+The command line overrides the saved choices for that run: its world loads instead of the
+saved one, with the panel's Y range. It is not remembered, so the next run without arguments
+reopens the last world loaded from the panel.
+
+### Project panel
+
+| Control | Does |
+|---|---|
+| Minecraft | Instances from `install::discover()` plus added folders; versions without a client jar are greyed out ("launch this version once") |
+| Add folder… | Native folder dialog (`rfd`); accepts a vanilla root, a Prism data folder or one Prism instance; remembered |
+| Rescan | Re-reads install folders and saves |
+| World | Saves of the chosen instance; shows the in-game name and version from `level.dat` |
+| Centre | Spawn (default) or custom block X/Z; "Use camera position" copies the camera's column |
+| Detail radius | 0–128 chunks (default 8): every block is loaded within it (the former Radius) |
+| Far radius | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview, the path tracer and shader packs with Distant Horizons programs. Saved with the app and in project files (`far_radius`) |
+| Memory budget | Auto (half of the RAM, shown in GB) or Custom whole GB (M8 task 3, ADR 0020); saved with the app and in project files (`memory_budget_gb`) |
+| Estimate | "289 chunks, 289 saved · peak ≈ 2.1 GB (far terrain 0.2 GB) of 34 GB": chunks in the square, chunks the save has (region headers out to radius 512, cached per world and centre chunk), and the estimated peak for the engines in use, far terrain included. Over budget, a warning names the detail radius Load will use ("Over the memory budget: Load uses detail radius 21 (1849 saved chunks, ≈ 3.8 GB)") |
+| Y | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
+| Resource packs | See "Resource packs" below |
+| Load / Cancel | Starts a background load with the instance's enabled packs; Cancel stops it at the next stage (a chunk read finishes first) |
+
+Loading progress shows in the viewport. When it finishes the world replaces the previous one
+(the old world's GPU data is freed first), the camera moves to an overview of the centre,
+and the "Loaded" box lists the centre ("…, … (follows the camera)" when it re-centres, M8
+task 9), the detail radius actually loaded (hover: saved chunks and the estimated
+peak against the budget), quads ("—" until a mesh was built), Preview ("85 MiB · 4114
+draws" or "not loaded"; far terrain included), Far terrain when loaded ("radius 128 · 0.82 M
+columns · 0.84 M quads", the quads while the preview holds them), Path tracer (its GPU memory, "not loaded", or "unavailable" if its
+upload failed; the preview still works and an error explains why), Shader pack (its
+geometry's GPU memory or "not loaded"), the number of resource packs ("vanilla" for none), the
+texture array ("1250 × 128 px · 104 MiB", plus ", LabPBR: 900 normal, 1100 specular maps"
+when a pack has maps and "(37 scaled down from up to 512 px)" when the cap applied; memory
+includes the maps) and load time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
+version) in the warning colour. When the memory budget lowered the radius, "Detail radius
+lowered from 64 to 21 to fit the 4.0 GB memory budget." comes first, in the warning colour (also
+logged, which is what a queued job shows).
+
+### Resource packs
+
+A collapsible section of the project panel, shown once an instance is chosen. Choices are
+saved per instance (`project.packs`, keyed by game folder).
+
+| Control | Does |
+|---|---|
+| Enabled (top wins) | Enabled packs, highest priority first, like the game's pack screen. ⏶/⏷ move a pack, − disables it. "None: vanilla textures" when empty |
+| Available | The instance's `resourcepacks/` (zips and folders with `pack.mcmeta`) plus added packs, sorted by name; + enables a pack on top; ✕ forgets an added pack |
+| Add pack… | Zip file… or Folder… (native dialog); the pack is remembered for this instance and enabled on top |
+| Rescan | Re-reads `resourcepacks/` and every pack's `pack.mcmeta` |
+| Max texture size | 16–512 px (default 128; `project.max_texture_size`, for all instances and also for command-line loads). Textures larger than this are scaled down (ADR 0009). With a world on screen it shows "Up to N MiB per texture map" for its layer count; warns above 256 px |
+| Apply | Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled packs or the texture size differ from what it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and texture size and keeps the camera, without reading chunks again (see below) |
+
+Each pack shows its file or folder name; hover for its description, path and any format note.
+A ⚠ in the warning colour marks a pack that is missing, can't be opened (it will be left out)
+or was made for another game version (pack formats: `subsystems/assets.md`). Without a world
+of this instance on screen the section says "Used on the next Load."
+
+**Apply reuses the blocks.** The world on screen keeps its block grid (`Reuse`: name, centre,
+`Arc<BlockGrid>`; at most 8 KiB per stored section, ~20 MiB for radius 8). When the Apply
+request reads the same blocks as the shown world (`LoadRequest::same_blocks`: world, radius,
+centre, Y range; jar and packs may differ), the worker skips opening the save and only builds
+assets, meshes and the quad grid. The "Loaded" box then shows the load time with "(blocks
+reused)". Measured on the 26.3 test world (warm disk cache): radius 8 full load 0.15 s,
+rebuild 0.11 s; radius 16 0.51 s and 0.38 s. Chunk reading is the smaller part on a fast SSD,
+so the gain grows with slow disks, cold caches and big radii. The worker also builds the path tracer's quad
+grid after meshing ("Preparing the path tracer…"); both engines are uploaded on load.
+
+### Saved state
+
+eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
+`%APPDATA%\Aktis\data\app.ron`), key `aktis`, written every 30 s and on exit:
+
+| Field | Content |
+|---|---|
+| `project.extra_dirs` | Install folders added with "Add folder…" |
+| `project.instance` / `world` | Chosen game folder and save folder |
+| `project.selection` | Centre, radius, min/max Y |
+| `project.reopen` | A world from the panel was shown at exit |
+| `project.packs` | Per game folder: `enabled` (highest priority first) and `added` packs |
+| `project.max_texture_size` | Texture layer cap in px (default 128; clamped on use) |
+| `scene` | Camera, sun, sky, fog |
+| `speed` | Fly speed |
+| `engine` | Selected engine (`Preview`, `PathTracer` or `ShaderPack`; not changed by `--shaderpack`) |
+| `shader_packs` | Per game folder (empty path without an instance): `selected` pack and `added` packs |
+| `path_tracer` | View, samples target, bounces (clamped on load: 1–1 048 576 spp, 0–32 bounces), `pbr` (default true when missing) |
+| `denoise` | `enabled`, `auto`, `show_denoised` (all default true when missing) |
+| `timeline` | The timeline being edited (`[timeline]` form) |
+| `output` | Output settings (`[output]` form) |
+| `project_path` | The open project file; missing = untitled |
+| `world_override` | The open project's `[world]` and `[packs]` when its world couldn't be loaded |
+| `playhead` | Playhead time in seconds (snapped to a frame on start) |
+| `timeline_panel` | Bottom panel open/collapsed, tab, collapsed groups, zoom (`view`), Loop |
+| `render_size` | `Output` or `Viewport` (see "Output") |
+| `ffmpeg_path` | The ffmpeg chosen with "Choose…"; missing = search automatically |
+| `queue` | The render queue: jobs (project snapshot as TOML, kind, target, status…) and the next id (see "Render queue") |
+
+On start without arguments, if `reopen` is set and the instance (with its client jar) and the
+save still exist, the world is loaded again and the saved camera restored. The open project
+is not read again on start: the session (which may hold unsaved changes) wins; the file is
+only read to tell whether there are unsaved changes.
+
+eframe writes the state with `ron::ser::to_string` and reads it with `ron::from_str`; if it
+doesn't decode, eframe logs that only at debug level and the app starts with defaults for
+everything. `saved_state_round_trips_through_ron` guards this. (Until the fix in
+[Unreleased] the timeline's `in`/`out` never decoded, so no saved state was ever restored.)
+
+### Project files
+
+A File menu at the top (M7 task 3). The project file format is in
+[scene.md → Project file](scene.md#project-file).
+
+| Item | Shortcut | Does |
+|---|---|---|
+| New | Cmd/Ctrl-N | Forgets the file and resets the timeline and output; keeps the loaded world, packs, engine and scene (a new animation of this view) |
+| Open… | Cmd/Ctrl-O | Reads a project (see below) |
+| Save | Cmd/Ctrl-S | Writes the open file; Save As when untitled |
+| Save As… | Shift-Cmd/Ctrl-S | Asks for a file (`.aktis.toml` added; `name.toml` becomes `name.aktis.toml`), then writes it |
+
+- **Title:** `flyover.aktis.toml • — Aktis`, or `Untitled — Aktis`; `•` = unsaved changes.
+  A saved project has unsaved changes when the current state written as a project differs
+  from what was last opened or saved (moving the camera counts: it is in the file). An
+  untitled project has them only when its timeline has keys.
+- **New and Open** ask "Save changes to …?" (Save / Don't Save / Cancel) when there are
+  unsaved changes; Save on an untitled project asks for a file first and Cancel there
+  cancels New/Open. Quitting doesn't ask: the session keeps the changes.
+- **What Save writes** for `[world]` and `[packs]`: the open project's world when it
+  couldn't be loaded (until a world is loaded from the panel), else the world being loaded,
+  else the world on screen, else the Project panel's choices. `game_folder` is the panel's
+  instance whose client jar matches. Engine view settings (path-tracer view, denoise auto /
+  show denoised) stay in `app.ron`. Files are written to `<file>.tmp` and renamed.
+- **Open** takes the scene, timeline, output and engine settings (`--shaderpack` no longer
+  applies), sets the Project panel to the file's instance, world, selection, texture cap and
+  packs (packs outside the instance's `resourcepacks/` are added to its list) and the
+  instance's shader pack. When the jar and the save exist it loads the world, keeping the
+  file's camera, even if the instance isn't listed in the panel; when that world is already
+  on screen with the same packs and selection, it isn't loaded again. Otherwise the world
+  on screen stays and notes under the menu name what's missing:
+
+  | Note | When |
+  |---|---|
+  | "Client jar not found: …" / "The project names no client jar." | `[world] jar` missing on disk / empty |
+  | "World not found: …" / "The project names no world." | No `level.dat` in `[world] save` / empty |
+  | "Minecraft instance not found in the Project panel: …" | `game_folder` isn't a scanned instance (the world still loads if jar and save exist) |
+  | "Shader pack not found: …" | `[engine] shader_pack` missing on disk |
+
+  Missing resource packs are reported by the load as before. Read and write errors show
+  as red notes. "Dismiss" clears the notes.
+
+### Timeline panel
+
+The bottom panel (M7 task 5a; design in [animation.md](animation.md#timeline-panel)). A tab
+bar with a collapse arrow and the **Timeline** and **Render queue** tabs (the queue tab holds
+the render queue, see "Render queue"). Collapsed, only the tab bar shows.
+
+**Base and shown scene.** The app keeps the base scene (`scene`, saved in projects and the
+session) and the timeline. The viewport, Save PNG and the Camera/Sun/Fog panels show
+`timeline.scene_at(base, playhead)` with the fly camera's override on top. An edit in those
+panels or in a value field sets a key at the playhead when the property's stopwatch is on,
+else changes the base (`animate::route_edit`).
+
+**Header:** time (`mm:ss.ff`), frame (drag to scrub), fps (24/25/30/60; keys stay in
+seconds, the playhead snaps), duration (an out point at the end follows it), in and out (in
+seconds, frame steps).
+
+**Dope sheet:**
+
+| Part | Does |
+|---|---|
+| Ruler | Labelled ticks at least 70 px apart, frame ticks when frames are 6 px apart, in/out shading, the playhead (blue). Click or drag to move the playhead (snapped to frames) |
+| Group rows | Camera, Sun, Sky, Fog with a disclosure arrow (Sun, Sky, Fog start collapsed) and every child's keys as small grey marks |
+| Property rows | Stopwatch (filled = animated), name, value fields at the playhead (three for position, Look at and fog colour, which also has a colour button), then ◀ ◆ ▶ |
+| Keys | Painted per mode: step ■, linear ◆, smooth ●, ease ⧗; yellow on an enabled track, dark grey on a disabled one |
+| Scrolling | Vertical: the property list. Horizontal: pans time. Cmd/Ctrl + scroll: zooms around the pointer |
+
+| Control | Does |
+|---|---|
+| Stopwatch on | Animates the value; adds a key at the playhead with the shown value unless the track has keys (Look at: 16 blocks ahead of the camera) |
+| Stopwatch off | No keys: stops at once. With keys: "Delete N keys of Group › Name?" (Delete keys / Cancel); the value at the playhead becomes the base |
+| ◆ | Removes the key within half a frame of the playhead, or adds one; disabled while the stopwatch is off |
+| ◀ ▶ | Playhead to the previous/next key (more than half a frame away); disabled when there is none |
+| Value fields | Drag or type; yaw and pitch are greyed out while Look at has keys |
+
+Key editing (M7 task 5b):
+
+| Action | Does |
+|---|---|
+| Click a key | Selects it (a ring shows the selection); Shift-click adds or removes it |
+| Click empty key space | Clears the selection (not with Shift) |
+| Drag from empty key space | Box selection across rows (Shift adds) |
+| Drag a key | Moves the selected keys; the grabbed key snaps to frames (Alt: free), nothing goes before 0, keys landed on are replaced |
+| Group-row mark | Stands for every child key at that time: click selects them all, drag moves them |
+| Right-click a key | Mode (Step, Linear, Smooth, Ease in and out) for the selected keys; Constant speed for position keys (the mode is greyed out while it's on) |
+| Delete / Backspace | Removes the selected keys (the stopwatch stays on) |
+| Escape | Clears the selection |
+| Cmd/Ctrl-C | Copies the selected keys to the system clipboard as text (`# aktis keys 1` + TOML) |
+| Cmd/Ctrl-V | Pastes clipboard keys with the earliest at the playhead's frame, onto the same properties (stopwatches turned on); the pasted keys become the selection |
+
+Shortcuts work while the Timeline tab is open and no text field has the keyboard. A drag
+rebuilds the timeline from where it started every frame, so keys never drift.
+
+**Fly camera.** Flying changes the shown camera. Camera values the timeline animates
+(position when its stopwatch is on; yaw and pitch when theirs is on or Look at has keys)
+go to a temporary override; the rest go to the base, so without camera tracks flying works
+as before. While the override differs from the timeline, the viewport shows "Camera not
+keyed" with **Key camera**, which keys position, yaw and pitch at the playhead (position
+only with Look at), turning their stopwatches on. Moving the playhead, New and Open drop
+the override. Opening a project puts the playhead at its in point; New at 0.
+
+Icons (arrows, stopwatch, ◀ ◆ ▶) are painted, not font glyphs, because the default fonts
+lack some of them.
+
+### Undo and redo
+
+An Edit menu next to File (M7 task 5c):
+
+| Item | Shortcut | Does |
+|---|---|---|
+| Undo | Cmd/Ctrl-Z | Goes back one step; greyed out when there is none |
+| Redo | Shift-Cmd/Ctrl-Z | Goes forward one step; greyed out when there is none |
+
+- **What a step holds:** the base scene and the whole timeline (keys, stopwatches, modes,
+  fps, duration, in/out). Not the playhead (clamped to the duration after a step), the
+  selection (keys that are gone drop out of it), engine, output or world settings.
+- **When a step is made** (`history.rs`): once per frame the app compares the scene and
+  timeline with the last recorded state. A difference becomes one step when it is
+  *settled*: no mouse button held and no text field being typed in. So a key drag, a
+  slider pull or a frame scrub is one step, and every edit site is covered without its own
+  record call. Undo while an edit isn't recorded yet undoes that edit.
+- **Not steps:** fly-camera movement (taken into the recorded state as it happens; Key
+  camera is a step). A world load that moves the camera is a step.
+- **Limits:** 100 steps; the oldest is dropped. A new edit clears Redo. New and Open clear
+  the history; Save doesn't. It isn't saved between runs.
+- **Shortcuts** are left to a text field that has the keyboard (its own text undo), and do
+  nothing while a mouse button is held or the "Save changes?" dialog is open. Undo and Redo
+  drop the fly camera's override, like moving the playhead.
+
+### Playback
+
+M7 task 6; design in [animation.md](animation.md#playback).
+
+| Control | Does |
+|---|---|
+| ▶ / ‖ (header), K | Play/Pause. Play starts at the playhead, or at in when the playhead is outside in/out or on the last frame; disabled when in = out. K works anywhere unless a text field has the keyboard (Space is the fly camera's) |
+| Loop (header) | Past the last frame before out, wrap to in; off: stop on that last frame. Saved with the panel layout in `app.ron`, not in the project |
+
+- **Timing** (`playback::Playback`, unit tested): the exact time runs on with the wall clock
+  (`Instant` between frames, at most 0.25 s per frame after a stall) and the playhead is the
+  frame that time is in, so slow frames skip frames instead of slowing down. Moving the
+  playhead while playing continues from there. New and Open stop playback.
+- **Camera:** every frame the playhead moves, the fly camera's override is dropped (camera
+  values without keys can still be flown). Edits while playing auto-key at the moving
+  playhead as usual.
+- **Engines:** the viewport always passes the playhead's clock
+  (`FrameClock::animation(frame, fps)`), playing or not, so a shader pack shows its waves
+  and clouds at the playhead's time and the path tracer the frame's own noise (frame 0 =
+  the still seed). Playing counts as camera movement for the scheduler: the path tracer
+  shows the preview and accumulates once playback stops.
+- **Path overlay:** with the Preview engine selected and the Timeline tab open, the preview
+  draws the camera path (one point per frame from the first position key to the last; 1-px
+  line, hidden behind blocks), a 7-px dot per position key and the key at the playhead in
+  blue (`aktis_render::path_overlay`). Not when the preview stands in for the path tracer.
+  Save PNG renders the preview again without it.
+- **Frame guide:** with Render size = Output, when the output's aspect differs from the
+  viewport's by more than 0.5 %, the area outside the fitted image is darkened and the
+  image outlined (egui paint, never in saved images), for every engine. Not shown with
+  Render size = Viewport.
+
+### Output
+
+An Output section in the right panel under Render (M7 task 8):
+
+| Control | Does |
+|---|---|
+| Render size: **Output** (default) / Viewport | Output: the viewport's engines render at the output resolution and the image is drawn scaled to fit the viewport, keeping its aspect (frame guide around it). Viewport: they render at the viewport's pixel size, as before M7. Saved in `app.ron`, not in projects |
+| Resolution | 1280 × 720, 1920 × 1080 (default), 2560 × 1440, 3840 × 2160, Custom |
+| Custom width × height | 16 to the GPU's `max_texture_dimension_2d`; rounded up to even (H.264/H.265 need even sides) |
+
+- **Larger than the GPU allows:** a note says so and the engines render at the largest even
+  size with the same aspect (`OutputSettings::fitted`).
+- **Display** (`viewport::display`): the image is drawn at 1:1 with nearest filtering when
+  its pixels match the screen, else scaled with linear filtering.
+- The path tracer accumulates, and the denoiser runs, at the output size; it is slower than
+  a small viewport at large sizes. The preview's path overlay is drawn into the image, so it
+  scales with it; the text overlays stay on the viewport.
+- **Save PNG…** saves what is shown, so at the output resolution with Render size = Output
+  (the design's "render at output resolution" option became this setting; decided with the
+  maintainer while planning task 8, because rendering a path-traced still inside the click
+  would freeze the app).
+
+### Render queue
+
+M7 tasks 9a (one job), 9b (the queue) and 10 (video, see "Video encoding"); design in
+[animation.md](animation.md#render-queue).
+
+| Control (Render queue tab) | Does |
+|---|---|
+| Add animation… | With a video format: a save dialog for the video (`<name>.mp4` / `.mov`); frames go to `<video name>_frames/` next to it. Else picks a folder (remembered in `[output] path`) and queues a snapshot of the project; frames in to out go to `<name>_0001.png`… (numbered from the frame index + 1, 4 digits or more; `<name>` = the project file's name, else the world's, made file-safe). If frames with those names exist: "N frames are already there" with **Replace** (render every frame again), **Keep** (render only the missing ones) or Cancel. Disabled when in = out |
+| Add still… | Save dialog (suggests `<name>_<frame>.png`; it asks about replacing the file), then queues the frame at the playhead |
+| Start | Runs the Queued and Interrupted jobs from the top. Disabled while a load runs or nothing waits |
+| Cancel | (while running) Stops the running or loading job and the queue; frames written stay |
+| Clear finished | Removes the Done jobs |
+
+**Job list** (a grid): name, kind, frames (`31–60 (30)` or `frame 46`), engine, output size,
+output path, status, actions. The running job shows a bar with status, n / N and time left
+(elapsed on hover); others show their status (Queued, Loading, Rendering, Paused, Done,
+Failed with the error on hover, Cancelled, Interrupted; finished ones with the frames
+written). The latest failure's message shows under the list.
+
+| Row action | Does |
+|---|---|
+| Pause / Resume | The running job (as in task 9a) |
+| ▲ ▼ | Reorder; the running job and its place stay put |
+| Duplicate | A queued copy right below (it resumes over what's on disk) |
+| Run again | Done, Failed or Cancelled → Queued; its run skips frames on disk (then encodes, for a video) |
+| Encode again | Failed or Cancelled video jobs: runs only ffmpeg over the frames on disk (no world load) |
+| Open as project | Loads the snapshot into the editor as an untitled project (asking about unsaved changes first); disabled while the queue runs |
+| Remove | Not for the running job |
+
+- **Snapshot** (`queue::QueuedJob`): at Add, the whole project in the `*.aktis.toml`
+  format (world, selection, packs, texture cap, engine and its settings, base scene,
+  timeline, output) plus kind, the still's frame, target, Replace, status and frames
+  written. Later edits don't change it. The fly camera's unkeyed moves aren't in it. When it
+  runs, `job::JobSpec` is made from it: engine, path-tracer spp/bounces/PBR and Denoise,
+  scene, timeline, frames, output size fitted to the GPU, target, and whether to skip
+  frames on disk.
+- **Between jobs** (`app.rs`, once per UI frame): if the job's world, selection, packs or
+  texture cap differ from what's on screen (`queue::needs_load`), the queue loads them (the
+  normal background load, keeping the editor's camera; status Loading); a failed load or a
+  missing jar or world fails the job. A shader-pack job then builds its pack for that world
+  and waits (`ShaderPacks::ready_for`); no pack named or a failed build fails the job. A
+  failed job doesn't stop the queue. When the queue stops (no waiting jobs, or Cancel), the
+  editor's world is loaded back if a job changed it and the editor's shader pack is used
+  again. Meanwhile the world on screen is the job's (Save would write it).
+- **Resume:** each run skips frames whose PNG exists, unless the job was added with
+  Replace (only its first run replaces). PNGs are written to `<file>.part` and renamed, so
+  a frame cut off by a crash never counts as written. A shader pack warms up again after a
+  skipped stretch.
+- **Saved** in `app.ron` (`queue`): jobs, status, frames written. Jobs that were loading,
+  rendering or paused when the app closed come back **Interrupted**; nothing starts until
+  Start.
+- **Quitting** while the queue runs asks "Stop rendering and quit?" (Quit / Cancel). Quit
+  stops the job as Interrupted and closes; the queue is saved.
+
+- **Running** (`job_runner::JobRunner`, on the UI thread, at most 50 ms of GPU work per UI
+  frame; each render waits for the GPU before the next, so a slice never queues work ahead
+  of it): per frame the engine is reset, then rendered: the preview once; the path tracer
+  (path view, the job's settings; the panel's are restored afterwards) pass after pass
+  until its spp; a shader pack once, after 16 warm-up renders before the job's first frame,
+  so consecutive frames get the previous frame's matrices (TAA, motion blur). The image is
+  read back (tonemapped RGBA8) and a writer thread encodes the PNG while the next frame
+  renders; at most 2 frames wait. With Denoise (builds with OIDN) the path tracer's
+  radiance goes to a denoiser worker, one frame at a time (it skips older queued inputs),
+  and the writer tonemaps the result like the path tracer's display.
+- **While the queue runs** (also while loading or paused): the viewport shows the job's
+  engine output, fitted, with "Render job · status · frame n / N (· spp)", and can't be
+  flown (while a job's world loads it shows the editor's scene). Playback, K, Orbit…, the
+  Project panel, New/Open and the Render and Output sections are disabled; the scene panels,
+  the timeline and Add stay usable for the project and new jobs (the viewport shows edits
+  once the job ends).
+- **Pause** finishes the frame being rendered (and its writes), then waits; **Resume**
+  continues with the next frame. **Cancel** stops at once; frames already written stay
+  (frames being written still finish).
+- **Log:** one line per written frame (`frame 37/300 · 4.1 s`, the time from the frame's
+  start to its file), plus a line at start and at the end. A render, read-back, denoise or
+  write error fails the job with the message.
+
+### Video encoding
+
+M7 task 10 (ADR 0018; presets in [animation.md](animation.md#video-encoding-ffmpeg)).
+
+**Output section** (under the resolution):
+
+| Control | Does |
+|---|---|
+| Format | PNG sequence, MP4 H.264 (default), MP4 H.265, MOV ProRes 422 HQ. Video formats are greyed out without ffmpeg. Animation jobs only; stills are always PNG. Changing it resets the quality to the codec's default |
+| Quality (CRF) | H.264/H.265 only: 0–51 (18 / 22) |
+| Keep frames | Video only: keep the PNG frames after encoding |
+| ffmpeg line | "ffmpeg 9.1" (path on hover), or "ffmpeg not found" with how to install it (Homebrew / winget). **Choose…** picks the executable (saved as `ffmpeg_path` in `app.ron`), **Automatic** searches again |
+
+- **Finding ffmpeg** (`ffmpeg::find`, at start and when the choice changes): the chosen
+  executable, else the first working one on `PATH`, then in the usual folders (macOS
+  `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/usr/bin`; Windows winget's
+  `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `~\scoop\shims`, `C:\ffmpeg\bin`). An app started
+  from Finder doesn't get the shell's `PATH`, hence the folders. "Working" = `ffmpeg
+  -version` prints `ffmpeg version …`.
+- **Encode step** (`ffmpeg::Encoder`): after a video job's last frame, its status becomes
+  Encoding and ffmpeg runs as a child process (no shell; no console window on Windows)
+  with `ffmpeg::encode_args`; its output goes to the log and its last 12 lines into the
+  error. All frames must be on disk first (else the job fails, naming how many are
+  missing). Success: the job's frames are deleted (and the folder if it's empty) unless
+  Keep frames, then Done. Failure: Failed with ffmpeg's message; the frames stay for Encode
+  again. The queue waits for the encode before the next job. Cancel kills ffmpeg (job
+  Cancelled); quitting kills it (job Interrupted: the next Start finds every frame and only
+  encodes). No ffmpeg when a video job gets there: it fails with the install hint.
+
+### Orbit helper
+
+"Orbit…" in the timeline header (M7 task 7; design in
+[animation.md](animation.md#camera-paths)) opens a small window:
+
+| Field | Default |
+|---|---|
+| Centre (x, y, z) | The selection's centre at the camera's height (no world: 32 blocks ahead of the camera) |
+| Radius | The camera's horizontal distance from the centre, at least 8 blocks |
+| Height | The camera's height above the centre (0 with the default centre) |
+| Start angle | The camera's angle around the centre, so the orbit starts where the camera is. 0° = south of the centre, 90° = west |
+| Turns | 1; positive = clockwise seen from above (the way yaw grows), negative = counter-clockwise |
+| Start | The playhead |
+| Duration | 10 s |
+
+**Create** (`orbit::Orbit::apply`, unit tested), one undo step:
+- Removes Position and Look at keys from start to end (both included, half a frame of
+  tolerance); keys outside stay.
+- Writes 16 position keys per turn (fractional turns: `ceil(|turns| × 16)` segments, the
+  last key on the exact end angle), evenly spread in angle and time, mode smooth, with
+  Constant speed on. The curve stays within 0.1 % of the circle, 1.2 % in the first and
+  last segment.
+- Writes one Look at key on the centre at the start; turns both stopwatches on. Yaw and
+  pitch keys are left alone (Look at overrides them while it has keys).
+- Grows the duration to the next frame after the end when the orbit runs past it (out
+  moves with it when it was at the end), up to 3600 s.
+
+Cancel or the window's close button discards the values. The window doesn't preview the
+circle; the path overlay shows it after Create.
+
+### Engine geometry (M8 task 2a, ADR 0020)
+
+Only the engines in use keep world geometry on the GPU; the CPU keeps the blocks, entities,
+far terrain and assets (`PackWorld`), not the mesh. The far terrain's preview mesh goes with
+the preview geometry and its path-tracer field (`build_far_field`, M8 task 7) with the
+path-tracer data (both built by the load or a `MeshTask`, uploaded with `upload_far`; a GPU
+out-of-memory failure there drops only that engine's far terrain, with a message).
+
+| Engine in use | Preview geometry | Path-tracer data | Shader-pack geometry |
+|---|---|---|---|
+| Preview | Yes | — | — |
+| Path Tracer | Yes (shown while moving) | Yes | — |
+| Shader Pack | — | — | Yes (built by `ShaderPacks`) |
+
+"In use" = the viewport's engine plus the render queue's current job's engine while it
+prepares or renders (`queue_engine`). Each frame `sync_residency` asks `residency_plan` what
+to free (at once: `clear_world`, `ShaderPacks::release_world`) and what to build; missing
+preview or path-tracer geometry is meshed from the kept world on a worker
+(`MeshTask`, "Building the world's geometry for this engine…" in the viewport) and uploaded
+when done. A load builds only what is wanted when it starts; anything wanted later comes
+from a `MeshTask`. A path tracer that couldn't hold the world isn't retried until the next
+load. The queue waits until its job's engine geometry is on the GPU before starting the job.
+
+Costs at radius 64 on the `Test` save (M5 Max): switching to the Path Tracer re-meshes
+(~2.1 s) and builds the quad grid (~0.7 s); switching to a shader pack meshes and builds its
+geometry (~6 s). Memory in the app with BSL: steady 6.2 GiB, peak 14.9 GiB (before: 14 /
+20 GiB); with the Path Tracer: 7.0 / 10.9 GiB.
+
+### Memory budget (M8 task 3, ADR 0020)
+
+A load gets a `Budget` from the request's `memory_budget_gb` (Project panel, project file,
+or `--memory-budget`) and the costliest engine in use (viewport plus the queue's job). Before
+reading chunks the loader counts the save's chunks per ring from region headers
+(`World::chunk_rings`, under 1 ms at radius 64) and loads the largest radius up to the
+request whose estimate `FIXED_BYTES + saved chunks × peak_per_chunk(engine)` plus the far
+terrain's (`Budget::far`: each far ring's saved chunks × its level's columns × the costliest
+engine's bytes per column, 120 / 140 / 460 B for Preview / Path Tracer / Shader Pack, M8 tasks
+6–8) fits; radius 0 always loads, and the far terrain is kept. Reused blocks (Apply) keep their radius. The request keeps the radius asked
+for (so the panel and queue don't see a change and reload); `WorldInfo.radius` and the
+shader packs' render distance use the radius loaded.
+
+The costs are fitted to the app's peak footprint on `Test` (see
+[far-terrain.md → Memory budget](far-terrain.md#memory-budget-measurements-task-3)):
+1.66 GiB fixed, per saved chunk 600 KiB (Preview), 1 450 KiB (Path Tracer), 1 180 KiB
+(Shader Pack). The engine is the one in use when the load starts: switching to a costlier
+engine later doesn't reload or re-check (open question).
+
+GPU uploads run inside `aktis_render::catch_out_of_memory` (a wgpu out-of-memory error
+scope): a preview that can't be uploaded is cleared with "Can't show this world: out of GPU
+memory…", a path tracer is marked unavailable (the preview still works), and a shader-pack
+build fails with "the GPU can't hold this world's shader-pack geometry" instead of the app
+ending on wgpu's uncaptured-error panic.
+
+### Re-centring (M8 task 9)
+
+`maybe_recentre` runs each frame after `poll_load`: when the shown camera is more than half
+the detail radius (at least 2 chunks) from the loaded centre (`loader::recentre_target`),
+it starts a load of the same request centred on the camera, keeping the camera
+(`PendingLoad::recentre`); the old world stays until the new one is installed. It waits while
+a load runs, during playback, while the render queue or a job runs, and does nothing when
+the Project panel's Centre is custom (worlds loaded with Spawn, or already re-centred
+(`WorldInfo::auto_centre`), follow the camera). A failed re-centring load records its chunk
+(`recentre_failed`) and isn't retried there. Details and timings:
+[far-terrain.md → Re-centring](far-terrain.md#re-centring-task-9-working).
+
+### GPU device
+
+eframe creates the wgpu device. `main.rs` replaces `WgpuSetupCreateNew::device_descriptor` so
+the device gets **`adapter.limits()`**: the block texture array can need more than wgpu's
+default 256 layers (up to ~1 250 for every 26.3 texture; Metal and DX12 allow 2 048). The app
+shares eframe's device and queue with the engines through `GpuContext`.
+
+### Start-up
+
+With the `denoise` feature, `main` probes Open Image Denoise on a worker thread
+(`aktis_pt::denoise::probe`) and logs `denoiser: Open Image Denoise 2.5.1 (CPU)` or a warning
+with the reason. Builds without the feature skip it.
+
+### Viewport
+
+- Each frame the render resolution is the output resolution (Render size = Output, fitted
+  to `max_texture_dimension_2d`) or the viewport size in physical pixels (`rect ×
+  pixels_per_point`, clamped to `max_texture_dimension_2d`); see "Output".
+- **Scheduling** (`viewport::Scheduler`, pure logic, unit tested). The frame key
+  (`FrameKey`) is scene, size, world version, the playhead's frame clock and the preview's
+  path overlay. Playback counts as the camera moving:
+
+  | Selected engine | While the camera moves or the key just changed | Once the key is stable |
+  |---|---|---|
+  | Preview, or a one-shot engine | Render when the key changed, else reuse the image | Same |
+  | Progressive (Path Tracer) | Show the **preview** instead (less GPU load); the accumulation is left alone | `reset()` if the accumulation belongs to another key, then one `render` pass per frame and a repaint request until `Progress::is_done()` |
+  | Real-time with warm-up (Shader Pack) | Render every frame the key changes (`reset()` each time); never the preview | Render until the warm-up is done, then reuse the image; Pause doesn't apply |
+  | Progressive, paused | Preview, as above | Its image stays and gets no samples, no repaint requests; if the view changed since that image, the preview is shown until Resume |
+
+  "Moves" means W/A/S/D/Space/Shift held or a right-drag look in progress. Returning to the
+  exact same view keeps the accumulation. A render error forgets the current images, so the
+  next frame starts over.
+- The shown engine's `EngineOutput` view is registered once with egui-wgpu
+  (`register_native_texture`, nearest filtering, 1:1 pixels) and re-pointed with
+  `update_egui_texture_from_wgpu_texture` when its `generation` changes (resize).
+- The preview submits its command buffer on the shared queue before egui's, so egui samples
+  the finished frame.
+- Overlays: frame rate, the engine whose image is on screen (with samples, see below) ("Preview" also while it stands
+  in for the path tracer) and speed (top left); loading progress, errors or the no-world hint
+  (centre).
+- Sun panel: Altitude, Azimuth, **Size** (`sun.angular_diameter`, 0–10°) and **Haze**
+  (`sky.turbidity`, 1.7–10); the last two only affect the path tracer.
+- Fog panel (`fog_ui`): Density (0–0.5, logarithmic; 0 = off), and when on: Height falloff
+  (0.01–1), Base height (y −64…320), Colour (linear RGB picker), Forward scattering
+  (anisotropy −0.9…0.9, path tracer only). Part of the scene: saved, and changing it starts
+  the path tracer over.
+- Engine selector (Render panel): Preview, Path Tracer or Shader Pack (see "Shader packs").
+  Switching engine forgets the current images so the new one renders at once.
+- Path-tracer controls (shown with the path tracer selected, `pt_panel`):
+
+  | Control | Does |
+  |---|---|
+  | View | Path traced / Albedo (debug) / Normal map (debug) / Specular map (debug) / Albedo AOV (denoiser) / Normal AOV (denoiser); changing it starts over. The map views show the LabPBR texels as stored; the AOV views show the denoiser features and accumulate up to Samples like the path view, with the progress bar (see `path-tracer.md`) |
+  | Exposure | −6…+6 EV (`scene.camera.exposure`); starts over (scene change) |
+  | Samples | Target spp, 1–4096 on the slider (typed values up to 1 048 576); raising it continues the current image, lowering it below the current count finishes it |
+  | Bounces | 0–16 on the slider (up to 32 typed); changing it starts over |
+  | PBR materials | On by default: the path view uses the packs' LabPBR maps (normal maps, specular, metals, emission). Off renders like a world without maps. Switching starts over, without a reload. Disabled (hover says why) when the loaded packs have no maps; the map debug views show the maps either way |
+  | Progress bar | "37 / 256 spp · 4.2 s · 113 ms/spp" (· paused). Time counts only frames that added a sample (paused, idle and preview frames don't count) |
+  | Pause / Resume | Stops / continues adding samples (disabled once finished) |
+  | Restart | Discards the samples and starts again (also resumes) |
+  | Continue ×2 | Once finished: doubles the target and keeps refining the same image |
+
+  View, Samples, Bounces and PBR materials are saved (`path_tracer`); the overlay adds "(paused)".
+- Denoise controls (path view only, and only in builds with the `denoise` feature;
+  `denoising` module, ADR 0011):
+
+  | Control | Does |
+  |---|---|
+  | Denoise | On by default. Off: no denoising, the raw image is shown |
+  | When finished | On by default: when the sample target is reached, the image is read back and sent to the denoiser worker (`aktis_pt::denoise::Denoiser`, CPU); once per image (stamp), also after a failure |
+  | Denoised / Raw | Which image to show when a denoised one exists for the current image; switching is instant (the denoised image is kept, `show_denoised` / `show_raw`) |
+  | Denoise now | Denoises the current image when it is finished or paused (disabled while samples are being added) |
+  | Status | Spinner "Denoising…", "Denoised in 146 ms", or "Denoising failed: …" |
+
+  A result for an image that has moved on (more samples, reset, resize) is kept but not
+  shown. While a job runs the app repaints every 30 ms to pick up the result. The overlay
+  adds "· denoised". Saved as `denoise` (see "Saved state").
+- **Save PNG…** (Render panel): native save dialog (`rfd`); saves the selected engine's
+  current image at the render size: the output resolution, or the viewport's pixel size
+  with Render size = Viewport (the preview without the path overlay) (the path tracer's image as far as it has
+  converged, tonemapped). With Denoise on and "Denoised" selected, the path tracer's image is
+  denoised first if it isn't yet (the app waits, a fraction of a second), so the file is the
+  denoised image; with "Raw", the raw one. Suggested name: the world name made file-safe plus
+  `<n>spp` (`<n>spp denoised`) or `preview`; `.png` is added if missing. The panel shows "Saved <path>" or the error.
+  Disabled until the engine has rendered once.
+- While the path tracer is on screen the overlay shows its progress ("Path Tracer 37 / 256
+  spp"); it adds one sample per frame until the target and then idles.
+- When a world finishes loading, the camera is put 40 blocks south-east of the centre and 30
+  up, looking at it.
+
+### Shader packs
+
+Shown in the Render panel with Shader Pack selected (`shader_pack` module, M5 task 10).
+
+| Control | Does |
+|---|---|
+| Pack | None, or a pack from the chosen instance's `shaderpacks/` (`aktis_sp::find_packs`: zips and folders with `shaders/`) plus added packs; ✕ forgets an added pack. Saved per instance. With `--shaderpack` it shows that pack instead |
+| Add pack… | Zip file… or Folder… (native dialog); remembered for this instance and selected |
+| Rescan | Lists `shaderpacks/` again |
+| Reload | Reads and compiles the pack again (after editing it) |
+| Status | Spinner "Reading / Compiling / Building geometry for / Uploading <pack>…", then "16 programs · compiled in 1.7 s · world in 0.1 s" (hover: default options only), or the error. With far terrain loaded, a line says "Far terrain through the pack's Distant Horizons programs" or warns "No far terrain: this pack has no Distant Horizons programs." (M8 task 8) |
+| Problems (n) | Programs that failed, unsupported passes, custom uniforms that didn't parse |
+
+**Building** (`ShaderPacks`): while the engine is selected and no world load is running,
+each frame compares (pack, world version) with what was built. On a change a worker thread
+(`aktis-shader-pack`) reads the pack, compiles its programs into a renderer, builds the
+atlas, meshes the kept world (`PackWorld`: block grid, entities, texture array, sun and
+moon textures, kept after every load; the mesh itself isn't kept, ADR 0020), turns the mesh
+into pack vertices, drops it and uploads them. With far terrain (M8 task 8) the pack is
+compiled with `DISTANT_HORIZONS` and, if its `dh_*` programs built, the far terrain (under the
+detail area too) goes up as far pack vertices after the world. When only the world changed,
+the compiled pack is handed to the worker and reused (geometry only; Ready then reports 0 s
+compiling), unless the world's far terrain switches `DISTANT_HORIZONS` on or off.
+A new change drops the running build (it stops at the next step; compiling, once started,
+finishes). A failed build isn't retried until the pack or world changes or Reload. Leaving
+the engine frees the pack's world geometry (`ShaderPacks::release_world`: a running build
+is cancelled, the renderer drops its vertex buffers and keeps its compiled programs), so
+switching back rebuilds only the geometry (radius 64: ~6 s, meshing included).
+
+**Viewport:** until the pack is built, the preview is shown (without world geometry, which
+the Shader Pack engine doesn't keep: sky only, M8) with "Preparing <pack>…", "Choose a shader pack in the Render panel." or a build-error
+hint. Once built, the pack renders every frame while the view changes (no preview stand-in;
+BSL takes ~4 ms per frame) and 16 warm-up frames for a still view, then idles (scheduler
+kind "warm-up"). The overlay shows "Shader Pack · <pack>" and "· warming up n / 16". Save
+PNG… is enabled after the warm-up and suggests `<world> <pack>.png` (`.zip` dropped).
+
+### Fly camera
+
+| Input | Action |
+|---|---|
+| W / S | Forward / back along the view direction |
+| A / D | Left / right, parallel to the ground |
+| Space / Shift | Straight up / down |
+| Ctrl (held) | ×4 speed |
+| Right-drag | Look (0.2° per unit of raw mouse motion; pitch limited to ±89.5°). The cursor is hidden and held where the drag started. Turns yaw and pitch only; roll (Camera panel) stays as set |
+| Scroll (over viewport) | Speed ×1.2 per wheel notch, 0.5–500 blocks/s (default 10) |
+
+**Mouse look and the cursor:** on a right-drag the app hides the cursor and grabs it
+(`ViewportCommand::CursorGrab`): `Locked` on macOS, `Confined` elsewhere, because winit can't
+lock it on Windows. The camera turns by raw mouse motion (`egui::Event::MouseMoved`), which
+keeps arriving while the cursor is held still or stuck at the window edge. On release the
+grab ends and the cursor is moved back to where the drag started (`CursorPosition`) and
+shown again, so long drags never leave it at the edge.
+
+Keys are ignored while a text field has keyboard focus. The app redraws continuously only
+while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 
 ## Open questions
 
+- A world load that moves the camera (Load, Open with another world) is an undo step, so
+  Undo can put the camera back in the old world's coordinates. (Default: keep it; revisit
+  if it surprises in use.)
+
+- The memory budget is checked for the engines in use when a load starts; switching to a
+  costlier engine afterwards (Shader Pack → Path Tracer) builds its geometry for the radius
+  already loaded, which can exceed the budget by up to ~25 %. (Default: accept; the GPU
+  out-of-memory scope keeps it from crashing. Revisit with re-centring, task 9.)
+- Changing the selection doesn't reload by itself; press Load. (Default: explicit loads, since
+  a big radius takes seconds.)
+- Raw mouse motion units differ by platform (macOS vs Windows raw input), so look speed may
+  feel different on each. (Default: tune with a sensitivity setting if it does.)
 - Translations (English + Chinese)? (Default: English first, keep strings in one module so
   i18n can be added later.)

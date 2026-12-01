@@ -6,14 +6,22 @@ finishes.
 | # | Milestone | Scope | Status |
 |---|---|---|---|
 | M0 | Scaffold | Workspace, crate skeletons, docs system, CI and release workflows | Done |
-| M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Planned |
-| M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Planned |
-| M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Planned |
-| M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Planned |
-| M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Planned |
-| M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Planned |
-| M7 | Animation | Keyframe timeline, frame sequences, video via ffmpeg (to be designed later) | Planned |
-| M8 | Big worlds | Chunk streaming, lower detail for far terrain, memory limits | Planned |
+| M1 | Viewer | Load vanilla jar + small world; rasterized fly-through preview in the app | Done |
+| M2 | Path tracer | Progressive compute-shader path tracing; sun and sky; PNG export | Done |
+| M3 | PBR & packs | Resource-pack stacking UI; LabPBR normal/specular maps in the path tracer | Done |
+| M4 | Polish | Denoising (OIDN), water, fog, emissive blocks, block light, entities | Done |
+| M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Done |
+| M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Done |
+| M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
+| M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
+
+## Releases
+
+| Version | Date | Contents | State |
+|---|---|---|---|
+| 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
+
+What's planned next is listed under "After 0.1.0" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -24,7 +32,1144 @@ finishes.
 - [x] Documentation system and `CLAUDE.md`
 - [x] CI (fmt, clippy, test, docs check) on macOS and Windows; tag-based release workflow
 
-## Next up: M1
+## M1: Viewer (done)
 
-Tasks are detailed in a later session. Expect: jar discovery, blockstate/model resolution,
-region reading, meshing, and a wgpu viewport inside egui.
+Goal: point Aktis at a Minecraft install (vanilla launcher or Prism Launcher) and a small
+world, and fly around a rasterized preview of it in the app window. Target version:
+**Minecraft 26.3** (1.18+ chunk format); older versions come later.
+
+- [x] 1. **Install discovery** (assets): vanilla and Prism Launcher folders, chosen folder;
+      list versions/instances with a client jar, their saves and resource packs.
+- [x] 2. **Asset file reading** (assets): files from the client jar and packs (zip or folder);
+      top-of-stack lookup.
+- [x] 3. **Blockstates** (assets): `variants` + `multipart`; model choice from properties;
+      position-seeded weighted variants.
+- [x] 4. **Block models** (assets): parents, texture variables, elements → baked quads
+      (rotations, `uvlock`, face rotation, `tintindex`, `cullface`).
+- [x] 5. **Textures** (assets): load referenced textures (first `.mcmeta` frame), CPU texture
+      array with mips and a texture → layer map.
+- [x] 6. **World reading** (world): list saves, read region files, decode section palettes
+      into a block grid for a selection with interned block states.
+- [x] 7. **CPU meshing** (render): per-section vertex/index data, culling against full opaque
+      neighbours, opaque/cutout/translucent split.
+- [x] 8. **GPU preview renderer** (render): `preview` module, WGSL pipeline, texture array,
+      depth, camera uniform, offscreen target; `RenderEngine` gains resize/output texture
+      (ADR 0006).
+- [x] 9. **Viewport + fly camera** (app): offscreen texture in the central panel;
+      WASD/Space/Shift, right-drag look, scroll speed; FPS readout.
+- [x] 10. **Project panel + loading** (app): pick install/version and world, centre + chunk
+      radius selection, background loading with progress, persisted choices.
+- [x] 11. **Polish + close M1**: simple water/lava, docs pass, Windows (DX12) smoke test.
+      Also fixed: invisible default-state blocks, hidden grass overlays, viewport colours and
+      the cursor during mouse look. The maintainer checked the app on macOS (Metal) and closed
+      M1. The smoke test (including Windows) was marked done by the maintainer on 2026-11-28.
+
+Out of scope for M1: biome-correct tints (fixed plains tint instead), block entities,
+shadows, AO, translucency sorting, map-based selection.
+
+## M2: Path tracer (done)
+
+Goal: render a sunlit, path-traced image of the loaded world, refining live in the viewport,
+and save it as PNG. Geometry is checked against the M1 preview.
+
+Decisions (maintainer, 2026-11-27): trace the mesher's quads in a cell grid (ADR 0007, task 2);
+grid build lives in `aktis-pt`; the viewport shows the preview while the camera moves and the
+path tracer resumes when it stops (less GPU load); sun with shadow rays + sky as a light,
+emissive blocks glow only when hit (block light is M4); Preetham sky; diffuse materials, cutout
+alpha test, tinted pass-through for translucent blocks (no refraction); linear f32
+storage-buffer accumulation → exposure + ACES fit → 8-bit sRGB (ADR 0008, task 4); export at
+viewport size; stop at the target spp (default 256) with Continue; new scene fields
+`camera.exposure`, `sun.angular_diameter`, `sky.turbidity`; no headless command-line render;
+the unused `aktis-world → aktis-assets` dependency is kept for later use.
+
+- [x] 0. **M1 cleanup** (docs): fix stale CHANGELOG/crates.md entries and the accumulation
+      format mismatch between the path-tracer and render-core docs.
+- [x] 1. **Progressive-engine plumbing** (render, app): `RenderEngine::reset()` and
+      `progress()`; shared camera module (view/projection from `Scene`) used by both
+      engines; the viewport keeps rendering while an engine wants samples, shows the preview
+      while the camera moves, resets on scene/size/world change. *Verify:* unit tests for the
+      redraw/reset/preview-while-moving logic; camera matches the preview's matrices;
+      `preview_gpu` unchanged.
+- [x] 2. **Acceleration structure** (pt, CPU): `WorldMesh` quads → brick/cell grid + quad
+      buffer; CPU reference traversal (hit quad, distance, UV); ADR 0007. *Verify:* unit tests
+      on handmade fixtures (cube, slab, rotated element, coplanar overlay tie-break, rays
+      along grid edges and from outside the selection); opt-in real-world memory stats.
+- [x] 3. **GPU upload + primary rays** (pt, app): WGSL compute traversal, "Albedo" debug view
+      (texture × tint, alpha test, preview face shading); Path Tracer selectable in the app.
+      *Verify:* GPU test renders the red cube in both engines and compares pixels; opt-in
+      `pt_real.rs` saves PT and preview PNGs and reports the differing-pixel share; A/B in the
+      app.
+- [x] 4. **Integrator** (pt): sun shadow rays, cosine-weighted diffuse bounces, Russian
+      roulette, f32 accumulation, exposure + tonemap display pass (constant sky for now);
+      ADR 0008. *Verify:* GPU tests: white plane under a uniform sky converges to the expected
+      value; a cube's shadow lands where the sun predicts; accumulation resets on camera move.
+- [x] 5. **Sky** (pt, scene): Preetham sky, sun disk with angular size, sun colour by
+      altitude; scene fields. *Verify:* CPU tests of the sky function (zenith/horizon, sun
+      below horizon → dark); TOML round trip, old files still load.
+- [x] 6. **Materials** (pt): cutout alpha on every ray, tinted pass-through for translucent
+      blocks, emissive blocks glow when hit. *Verify:* GPU tests: sunlight through glass is
+      tinted; cutout holes let light through.
+- [x] 7. **PNG export** (render, app): `export::write_png`, tonemapped readback, "Save PNG…",
+      stop at target spp. *Verify:* PNG round-trip unit test; by hand.
+- [x] 8. **Path-tracer settings UI** (app): target spp, bounces, exposure, debug view;
+      spp/time progress; pause, continue, restart. *Verify:* unit tests for settings; by hand.
+- [x] 9. **Performance + close M2**: ms/spp at radius 8, 1280×720; bounded work per dispatch
+      (Windows TDR); path-tracer checks in the smoke test; docs pass. *Verify:* numbers in
+      `path-tracer.md`; smoke test on macOS (and Windows if possible).
+
+Task 9 results: generated radius-8 world (1.22 M quads), M5 Max, 1280×720: 7.4 ms/spp with 5
+bounces, 1.5 ms per albedo pass, 82 MiB quad grid (details in `subsystems/path-tracer.md`).
+The maintainer closed M2 on 2026-11-27 without the manual smoke test. Both leftovers were
+done in M3 (2026-11-28): real-world `pt_real.rs` timings (`subsystems/path-tracer.md`) and
+smoke-test rows 10–17 on macOS (passed). The M2 smoke test (including Windows) was marked
+done by the maintainer on 2026-11-28.
+
+Out of scope for M2: LabPBR maps (M3), denoising, refraction, block light and fog (M4),
+headless rendering, fixed export resolution, 16-bit PNG/EXR.
+
+## M3: PBR & packs (done)
+
+Goal: stack resource packs in the UI; LabPBR packs change how materials react to light in the
+path tracer. Tested by hand with one free LabPBR pack the maintainer names (never added to the
+repository).
+
+Decisions (maintainer, 2026-11-27, all defaults): packs come from the instance's
+`resourcepacks/` plus "Add pack…" (any zip or folder); the stack is saved per instance; Apply
+rebuilds assets and meshes from the loaded block grid without re-reading chunks; one texture
+array per map with a layer-size cap (default 128 px, 16–512, warning above 256); textures
+without `_s`/`_n` stay plain diffuse (F0 0, flat normal); LabPBR 1.3 scope = normal,
+smoothness, F0/metals, emission (porosity, SSS, height/POM and the `_n` AO channel are left
+out); conductors use full complex Fresnel with the spec's n/k values, dielectrics Schlick;
+translucent blocks keep the M2 pass-through (specular only on the surface branch); the preview
+uses pack textures but ignores PBR maps; emission = max(vertex level / 15, map) ×
+`EMISSION_RADIANCE`; animated PBR maps use the first frame; normal maps follow the LabPBR spec
+with no setting; a PBR on/off toggle in the path-tracer panel (no reload); pack format
+mismatches only warn.
+
+- [x] 0. **M2 leftovers** (docs): real-world `pt_real` timings in `path-tracer.md`.
+      *Done* (task 11) with the Prism 26.3 instance's jar and test save: radius 8, 1.38 M
+      quads, 1.70 / 6.75 / 6.97 ms/spp at 0 / 2 / 5 bounces, 1280×720, M5 Max.
+- [x] 1. **Pack stack in loading** (assets, app): `AssetStack::open(jar, packs)` stacks packs
+      on the jar (a pack that can't be opened is left out with a warning); pack formats from
+      `pack.mcmeta` are compared with the jar's `version.json` (warning only); the loader takes
+      a pack list; `--pack` on the command line; the "Loaded" box shows packs and warnings.
+      *Verify:* unit tests: format parsing (all `pack.mcmeta` and `version.json` forms),
+      generated zip/folder packs override a texture, model and blockstate in order, warnings
+      for missing/old/meta-less packs; real 26.3 jar reports format 97.1.
+- [x] 2. **Resource Packs UI** (app): Enabled/Available lists, enable/disable, move up/down,
+      "Add pack…" (zip or folder), Rescan, Apply (a full reload for now, keeping the camera);
+      saved per instance; `PackMeta::read`. *Verify:* unit tests for the pack list (order,
+      moves, available merge, added packs, saved form, missing packs) and the load request's
+      pack order; the app starts and reopens its world; the panel itself still needs a look
+      by hand (computer use can't drive an unbundled binary).
+- [x] 3. **Fast re-apply** (app): Apply rebuilds assets, meshes and the quad grid from the
+      block grid kept with the world on screen (`loader::Reuse`); the log prints per-stage
+      times. *Verify:* unit tests: rebuilding reused blocks with a pack equals meshing them
+      from scratch, switching back gives the first mesh, the save isn't opened; opt-in
+      `real_world_reuse_timing`: on the 26.3 test world a full load takes 0.15 s at radius 8
+      (1.38 M quads) and 0.51 s at radius 16 (4.35 M), a rebuild 0.11 s and 0.38 s (warm disk
+      cache), with identical meshes.
+- [x] 4. **High-res textures** (assets, render, app): layer-size cap (`build_capped`, default
+      128 px, 16–512) in the Resource Packs section, part of the load request (Apply rebuilds);
+      larger textures halved with the mip filter; memory estimate and Loaded-box texture stats;
+      ADR 0009. *Verify:* tests: a 512 px texture under a 128 px cap → 128 px layer equal to
+      its uncapped mip 2 (colour, alpha, averaged stripes), small textures still nearest,
+      alpha kind from the original; cap clamping and the memory formula; default/clamped
+      setting in the load request and old saved settings.
+- [x] 5. **LabPBR map loading** (assets): `_n` and `_s` arrays aligned with the albedo layers
+      (built only when a pack has maps), linear, defaults for missing maps, renormalized
+      normal mips and code-preserving specular mips, the albedo's animation frame; decoders
+      (`decode_normal`, `decode_specular`, `Metal`) checked against the v1.3 spec. *Verify:*
+      generated PNG tests: decoding (DirectX normals, every `_s` range, metals 230–237 and
+      238–255, emission 255), defaults, map resolution ≠ albedo, animation frames, normal and
+      specular mips, broken maps; real 26.3 jar unchanged (no PBR arrays, 26 MiB).
+- [x] 6. **GPU material plumbing** (render, pt, app): `textures::upload_pbr`, the two arrays
+      bound in the path tracer (1×1 defaults without maps); debug views "Normal map" and
+      "Specular map" showing the stored texels. *Verify:* naga validation; GPU test (Metal):
+      handmade maps appear byte for byte, unmapped blocks and map-less worlds show the
+      defaults; saved view round trip.
+- [x] 7. **Normal mapping** (pt): per-quad tangent frame from UV edges (`aktis_pt::shading`,
+      mirrored in WGSL); shading normal from `_n` for the sun term and bounces; geometric
+      normal for offsets, light from below and bounces into the surface; normals facing away
+      from the viewer pulled back. *Verify:* CPU tests (plain, rotated, mirrored, partial and
+      degenerate UVs; DirectX axes; back faces; facing-away fix); meshed top/north/east faces
+      have frames along their texture axes; GPU test (Metal): a 45° tilt towards the sun
+      equals the flat floor at +0.5 EV for both map axes, a tilt away gets no sunlight, a flat
+      map changes nothing. Benchmark without maps unchanged (7.6 ms/spp, 5 bounces).
+- [x] 8. **Specular BRDF** (pt): `aktis_pt::brdf` (mirrored in WGSL): GGX + height-correlated
+      Smith + Fresnel (Schlick for dielectrics and albedo metals, exact conductor Fresnel for
+      the spec's metals 230–237, 238–255 = albedo as F0), Fresnel-weighted Lambert diffuse,
+      VNDF lobe sampling, power-heuristic MIS for the sun; no-maps path unchanged; ADR 0010.
+      *Verify:* CPU tests: default texel = exact Lambert, texel mapping, conductor Fresnel
+      (F0 = spec, white at grazing), reciprocity, white-furnace energy ≤ 1 for 29 materials
+      (Monte Carlo in place of a GPU furnace), pdf matches the samples, mirror direction, MIS
+      weights; GPU (Metal): a smooth albedo-metal floor mirrors the zenith sky × F0 (±1),
+      smooth gold shows the sun at disk radiance × conductor F(45°) × albedo ([205, 186, 119]
+      vs [206, 187, 120]; double counting would be ~30 levels higher). No-maps benchmark
+      unchanged (7.65 ms/spp, 5 bounces).
+- [x] 9. **Emission maps** (pt): `_s` alpha → emission, combined with the vertex light level.
+      *Verify:* GPU test: glow only where the map says. *Done:* emission = max(level / 15,
+      map) × `EMISSION_RADIANCE` in the PBR path (`aktis_pt::color::emission` mirrors it);
+      CPU test of the rule; GPU (Metal): a half-emissive map (alpha 127) glows at exactly
+      albedo × 0.5 × 4 on its half ([232, 232, 232]) and stays black on the other; a level-15
+      block with that map glows at full level on both halves.
+- [x] 10. **PBR controls** (app): PBR on/off (no reload), debug views. *Verify:* settings tests;
+      by hand. *Done:* `PathTracerSettings::pbr` and a "PBR materials" checkbox (disabled
+      without maps, saved; the map debug views came in task 6). Settings tests (round trip,
+      old files default to on, hover text); GPU (Metal): with PBR off a mapped world's image
+      is byte-identical to the same world without maps, switching back restores the PBR
+      image, no re-upload. By hand: smoke-test row 18, run with the real pack in task 11.
+- [x] 11. **Real pack + close M3**: test with the maintainer's pack; memory and ms/spp numbers;
+      new smoke-test rows; docs pass. *Verify:* numbers in docs; smoke test on macOS.
+      *Done:* pack Roundista 128x R32 (LabPBR, 128 px; formats 15–999, no warning).
+      `model_real`: 10 172 of 10 173 models bake; the one failure is a stray pack-only
+      blockstate (`sculk_sensor_bottom`, not a game block), now reported instead of failing.
+      Maps for 762 of 1 265 textures; 316.5 MiB at 128 px. `pt_real` (radius 8, 1280×720,
+      M5 Max): 7.39 ms/spp at 5 bounces with PBR, 7.19 with PBR off, 6.97 vanilla; numbers in
+      `path-tracer.md` → Performance. Images: emission on the ruined portal's netherrack,
+      highlights on obsidian, relief on sand; the specular view shows SSS leaves, rough sand,
+      water without maps. Smoke test on macOS (rows 10–18 of `testing.md`, with the pack
+      enabled): passed (maintainer, 2026-11-28, Apple M5 Max, Metal). Row 18 has not been
+      run on Windows yet.
+
+M3 closed on 2026-11-28. Open for later: a Windows (DX12/Vulkan) run of smoke-test row 18
+(PBR); rough metals are slightly dark (single scattering only); porosity, SSS, height/POM and the
+`_n` AO channel are unused (see `subsystems/path-tracer.md` → Materials and Open questions).
+
+## M4: Polish (done)
+
+Goal: clean (denoised) path-traced images with real water, fog, glowing blocks that light
+their surroundings, and entities. Tested with the 26.3 Prism saves Test (lit areas, lava,
+water, 2 paintings) and Test2, and the Roundista pack; neither save has item frames or
+displays (those are checked with handmade fixtures and added entities only).
+
+Decisions (maintainer, 2026-11-28, all defaults): OIDN behind a Cargo feature `denoise` on
+`aktis-pt` (the `oidn` crate, linked dynamically, off for a plain `cargo build`; developers
+set `OIDN_DIR`); the release workflow bundles a pinned official OIDN build (CPU device, plus
+Metal on macOS) next to `aktis`; without the feature the Denoise UI is hidden; ADR 0011.
+Denoise automatically when the target spp is reached, on "Denoise now", and always before
+export; never per frame; CPU device only in M4. Block-light blocks glow over their whole
+model (LabPBR emission still overrides per texel); emissive quads are sampled from one
+global power-weighted list with MIS (ADR 0012). Glass keeps the M2 pass-through; only water
+refracts; flat water surface (no waves); water and fog are media (ADR 0013). Fog: exponential
+height fog (`density`, `height_falloff`, `base_height`, `color`, `anisotropy` 0.6), old files
+load with fog off. Entities: data-driven ones only (paintings, item frames, block and item
+displays); mobs, armor stands, players and block entities wait for a later milestone and
+their own ADR (their geometry is in game code, rule 5).
+
+- [x] 0. **M3 leftovers** (docs, chore): stale "maps don't change the path view" sentence in
+      `path-tracer.md`; the `oidn` comment in `Cargo.toml` points at an empty doc; the
+      unused `[fog] density` field isn't marked as such; Cargo's unused
+      `workspace.package.homepage` warning. *Verify:* docs read correctly; no unused-field
+      warning from Cargo. *Done:* the field was removed (it duplicated `repository`). Cargo
+      still warns about the unused `oidn` and `shaderc` workspace dependencies (planned for
+      task 2 and M5) and the kept `aktis-world → aktis-assets` dependency.
+- [x] 1. **Denoise buffers** (pt): first-hit albedo and normal accumulated in two f32 buffers
+      (OIDN conventions for glass and mirrors); "Albedo AOV" / "Normal AOV" debug views.
+      *Verify:* GPU tests: a flat plane gives exactly its albedo and normal; buffers reset
+      with the image; naga validation. *Done:* one feature buffer (two `vec4<f32>` per pixel,
+      binding 12) so the shader stays at 6 storage buffers of the 8 every device allows;
+      `PathTracer::read_features` reads the means back (`readback::read_buffer`). GPU tests
+      (Metal): grey floor exact albedo and normal, sky albedo 1 / normal 0, reset, iron =
+      conductor F0, blue glass roof matches the pass-through probabilities (0.876 vs 0.877),
+      AOV views identical to the path view's features. Benchmark (5 bounces, overview):
+      7.87 ms/spp (7.65 in M3).
+- [x] 2. **OIDN packaging** (build, ci, deps): feature `denoise`, `OIDN_DIR`, CI and release
+      bundling; ADR 0011; getting-started, CI/release and dependency docs. *Verify:* CI builds
+      on macOS and Windows with and without the feature; release dry run bundles the library.
+      *Done:* `oidn` 2.5 behind `denoise` (aktis-pt, forwarded by aktis-app);
+      `scripts/fetch-oidn.sh` (OIDN 2.5.1, SHA-256 checked) and `scripts/bundle-oidn.sh`;
+      macOS rpaths in build scripts; `aktis_pt::denoise::{AVAILABLE, probe}`, logged at
+      start-up; CI job `denoise`; release builds with the feature, bundles the runtime and
+      has a manual dry run. Checked here (macOS): clippy and 229 tests with and without the
+      feature; release builds for arm64 and x86_64 (cross) bundled into folders (61 MB, 53 MB
+      packed) start and log the denoiser from the bundle (x86_64 under Rosetta). Not checked
+      here: Windows and the GitHub workflows themselves (first CI run and a dry run on the
+      fork).
+- [x] 3. **Denoiser** (pt): read back colour/albedo/normal, OIDN (HDR, clean aux) on a worker
+      thread, upload, tonemap. *Verify:* test on a generated noisy image (skipped without
+      OIDN): error against a 4096 spp reference drops clearly; denoise time at 1280×720.
+      *Done:* `denoise_input` / `denoise` / `Denoiser` worker / `show_denoised` /
+      `show_raw`, stamps against stale results, display pass `display.wgsl`. Changed from
+      the plan: the aux images go in as accumulated, `cleanAux` off and no prefiltering
+      (the `oidn` crate can't prefilter and its `clean_aux` is misnamed; maintainer,
+      2026-11-28). Metal: 4 spp RMSE 0.0223 → 0.0071 against 4096 spp (≈ raw 40 spp);
+      1280×720: readback 6.5 ms, OIDN 146 ms (CPU), display 3–4 ms.
+- [x] 4. **Denoise UI** (app): on/off, auto on finish, "Denoise now", raw/denoised switch,
+      Save PNG uses the denoised image. *Verify:* settings tests; by hand. *Done:*
+      `denoising` module (settings saved as `denoise`, worker, status line); "Denoise now"
+      only when finished or paused; Save PNG denoises first when "Denoised" is selected;
+      smoke-test row 19. Unit tests for settings, the auto rule and file names. Run here
+      (macOS, release build with the feature, the 26.3 test world): auto denoise fired at
+      256 spp, 1130×1600 in 345 ms. The panel itself still needs a look by hand (row 19).
+- [x] 5. **Block light table** (render): emission for blocks lit by block state (glowstone,
+      torches, lanterns, sea lanterns, lit furnaces/lamps, candles…), our own table from
+      public light levels. *Verify:* unit tests (state → level, `lit=false` → 0, candle
+      count); mesh tests. *Done:* `mesh::light_level` (~60 blocks; table in
+      `render-core.md`), stored per state in `MeshAssets`, quads emit
+      `max(element light_emission, level)`. Unit tests for every rule; mesh test with
+      glowstone, a lit/unlit furnace over a dimmer model element, and model-only emission.
+      Left out as unsure: vaults, trial spawners, creaking hearts. Not yet looked at in a
+      real world (smoke test in task 13).
+- [x] 6. **Emissive light sampling** (pt): emissive-quad list, power-weighted pick, shadow
+      rays, MIS with BRDF hits; ADR 0012. *Verify:* CPU tests of sampler and pdf; GPU test: a
+      glowstone lighting a floor matches the hit-only result within noise, with less noise.
+      *Done:* `aktis_pt::lights` (alias table), binding 13, NEE + power-heuristic MIS for
+      Lambert and GGX, full weight at the last vertex, translucent emitters × alpha. GPU
+      (Metal), floor 5 blocks from the light: means within 1–3 % of hit-only, RMSE at 16
+      spp 12× (Lambert), 9× (GGX), 3× (translucent) lower; analytic check at the centre
+      within 0.6 %. Real saves: 10 753 / 7 421 lights, +32–34 % ms/spp at 5 bounces.
+- [x] 7. **Water surface shape** (render): corner heights from neighbour levels, falling
+      water, no faces between touching water. *Verify:* mesh tests on handmade layouts.
+      *Done:* corner heights for water and lava (`fluid::corner_height`), sloped tops and
+      trapezoid sides, still texture (maintainer, 2026-11-28); falling columns and culling
+      between touching fluid were already there. Non-parallelogram quads become two
+      triangles in the path tracer, split like the preview (`TRIANGLE_BIT`, CPU + WGSL,
+      light sampling; ADR 0007 addendum). Mesh and accel tests; GPU: sloped water albedo
+      view vs preview 0.07 % of pixels differ. Test save: 12 382 split quads, timings and
+      preview match unchanged.
+- [x] 8. **Water material** (pt): smooth dielectric (IOR 1.33), Fresnel reflection and
+      refraction, Beer–Lambert absorption, medium tracking; shadow rays pass the surface
+      unbent (Fresnel × absorption); ADR 0013. *Verify:* CPU tests (Fresnel, absorption); GPU
+      tests: absorbed colour through flat water, grazing reflection. *Done:* `aktis_pt::water`
+      (CPU mirror), water quads by texture layer, σ from the tint (8 blocks), camera medium
+      by an upward ray, double-counting rules after refraction/reflection. GPU (Metal): floor
+      under 2 blocks, grazing reflection and an underwater camera match closed forms within
+      0.1–0.7 %. Test save: shallows clear, deep water blue; 11.30 ms/spp at 5 bounces
+      (+15 %).
+- [x] 9. **Fog** (scene, pt, render, app): exponential height fog, HG phase, sun shadow rays
+      in the medium (light shafts); simple preview fog; Fog panel. *Verify:* TOML round trip,
+      old files load; CPU tests of optical depth and sampling against numeric integration;
+      GPU test: transmittance through a known slab. *Done:* scene fields (defaults: off,
+      falloff 0.1, base y 63, white, g 0.6); shared `aktis_render::fog`; free-flight
+      sampling, phase-function light samples and bounces, fog in shadow rays; preview fade;
+      Fog panel. GPU (Metal): black slab within 0.4 %, sunlit single scattering within
+      0.1 %, preview fade within 0.01. Test save with density 0.03: 34.5 ms/spp at 5
+      bounces (3× without fog). ADR 0013 addendum.
+- [x] 10. **Entity reading** (world): `entities/r.x.z.mca` for the selection (id, position,
+      rotation, per-type fields). *Verify:* tests with handmade NBT/region fixtures.
+      *Done:* `World::load_entities` / `entity_dir`, `Entity` + `EntityKind` (painting, item
+      frame, block display, item display), both NBT spellings, riders, `EntityStats`; uses
+      `aktis_assets::Direction` (the kept `aktis-world → aktis-assets` dependency is now
+      used). Unit and fixture-world tests; real Test save: 2 paintings read correctly.
+- [x] 11. **Item models** (assets): `items/*.json` definitions and `item/generated`
+      (extruded sprites). *Verify:* tests on handmade item models and PNGs. *Done:*
+      `ItemDefinition` (all node types, neutral branches: `condition` → false,
+      `display_context` cases, value 0 for ranges, special renderers listed and skipped;
+      maintainer, 2026-11-28), `ItemTint` (sources' defaults, grass), `DisplayTransforms`
+      / `ItemTransform::matrix`, `ModelBaker::bake_item` with extruded sprites (1/16 thick,
+      merged side runs, layers offset). Unit tests on handmade JSON and PNGs; 26.3 jar: all
+      1 658 items bake (37 212 quads, 33 ms), 62 special renderers draw nothing.
+- [x] 12. **Data-driven entities** (render): paintings (variants from the jar's data
+      registry), item frames and glow item frames with their item, block and item displays
+      (transforms), meshed into `WorldMesh`. *Verify:* mesh tests; GPU test: a rotated block
+      display matches the same block placed by hand. *Done:* `mesh_entities` /
+      `MeshAssets::build_with_entities` / `EntityMeshStats`, `aktis_assets::PaintingVariant`;
+      the loader reads entities with the blocks (kept for Apply). Glow frames not emissive,
+      billboards drawn fixed, maps as the map item, block displays emit like blocks
+      (maintainer, 2026-11-28). 6 mesh tests; GPU (Metal): a block display turned 90°
+      matches the placed `y: 90` block pixel for pixel. Test save: 2 paintings, 42 quads;
+      checked by eye with added frames and displays.
+- [x] 13. **Close M4**: real-world numbers (ms/spp with lights, fog, water; denoise time;
+      memory), new smoke-test rows, docs pass. *Verify:* numbers in docs; smoke test on macOS
+      (Windows if possible). *Done:* `pt_real.rs` meshes entities, takes
+      `AKTIS_TEST_CAMERA` and times denoising (feature `denoise`). Numbers (radius 8,
+      1280×720, M5 Max): Test 11.3 ms/spp at 5 bounces (13 093 lights, 95.0 MiB), Test2 13.8
+      (8 637, 91.8 MiB), with Roundista 11.8 (137.2 MiB), fog 0.03 34.5; denoise 64 spp:
+      readback 6–10 ms + OIDN ≈ 170 ms; table in `path-tracer.md` → Performance. Smoke-test
+      rows 20–23 (glowing blocks, water, fog, entities). Docs pass: README status and
+      features (said M0), crate statuses, stale "not drawn yet" notes. Entity placement
+      against the game stays an open question (no save with frames or displays; maintainer,
+      2026-11-28). Smoke test on macOS (rows 1–23 of `testing.md`, denoise build): passed
+      (maintainer, 2026-11-28, Metal). Not run on Windows.
+
+M4 closed on 2026-11-28. Open for later: a Windows (DX12/Vulkan) smoke test of rows 18–23
+(and row 19's denoiser bundle); entity placement details against the game (framed item
+depth and rotation, item display turn, display rotation order) once a save has item frames
+and displays; map pictures, item components, special item renderers, billboards facing the
+camera; caustics, a light grid for many lights, cheaper fog (see the Open questions of
+`subsystems/path-tracer.md`, `render-core.md` and `assets.md`).
+
+## M5: Shader packs MVP (done)
+
+Goal: BSL renders a recognizable image of the scene through the shader-pack engine. Tested
+with the current BSL release (version recorded in the compatibility table of
+`subsystems/shader-packs.md`), placed by the maintainer in the 26.3 Prism instance's
+`shaderpacks/`; BSL's licence forbids redistribution, so it is never committed and CI only
+sees handmade test packs.
+
+Decisions (maintainer, 2026-11-28, all defaults): the spike compiles `gbuffers_terrain`
+(vertex + fragment) end to end and also records how far every `world0` program gets; the
+census stays as a test gated by `AKTIS_TEST_SHADERPACK`. Patcher approach (tokens vs. a GLSL
+syntax tree) decided after the spike (ADR 0014; leaning tokens). The engine builds its own
+2D atlas and vertex buffers from `WorldMesh`, plus a block-state index per quad (ADR 0015).
+Lightmap from the save's `SkyLight`/`BlockLight` (missing: sky 15, block 0). No shadow pass
+(M6): a "nothing shadowed" shadow map is bound. Programs: terrain and water (entities drawn
+as terrain), skybasic and skytextured; clouds, weather, hand, particles skipped.
+`sunPosition` from Aktis's sun direction, `worldTime`/`sunAngle` from its elevation, no
+rain, moon phase 0 (possibly ADR 0016). Pack defaults only, no options UI; the pack path is
+an app setting, not part of the scene file. 16 warm-up frames, fixed `frameTimeCounter`,
+counting `frameCounter`. MSL checked on Metal here; HLSL through the census and handmade
+packs in CI; Windows smoke test stays open as in M4. glslang built from source (ADR 0004),
+cached in CI.
+
+Tasks 2–11 were re-planned from the spike's results (2026-11-28; the old "reflection and
+bindings" task is folded into the patcher, so the list is one shorter).
+
+- [x] 0. **M4 leftovers** (docs): M4 still "In progress" in the milestone table; `naga`
+      listed as used by `sp`; stale water open question in `render-core.md`;
+      `shader-packs.md` status. *Verify:* docs read correctly.
+- [x] 1. **Spike** (sp, deps): `shaderc` and the naga `spv-in`/`msl-out`/`hlsl-out`
+      features; `pack_census.rs` (gated by `AKTIS_TEST_SHADERPACK`): `gbuffers_terrain`
+      through includes/defines → glslang → naga parse → validate → MSL and HLSL, and how
+      far every `world0` program gets. *Verify:* census table with the first error per
+      stage, written up in `shader-packs.md` → "Spike results". *Done:* BSL v10.1.8: raw
+      source reaches nothing (glslang has no legacy/compatibility path to SPIR-V); after
+      glslang's preprocessor plus a crude 12-rule identifier patch, 59 of 63 stages reach
+      MSL and HLSL (~150 ms for the pack); the 4 others need Distant Horizons, an
+      off-by-default option or Iris's `MC_RENDER_STAGE_*` macros. `gbuffers_terrain`
+      builds a Metal render pipeline under wgpu's default limits (287 ms). Key findings:
+      naga needs textures and samplers split (also as function parameters); one layout per
+      program; shadow compares need a workaround. `shaderc` (`build-from-source`), naga and
+      wgpu `naga-ir` are dev-dependencies of `aktis-sp` until task 3. Complementary r5.10
+      for reference: 55 of 73.
+- [x] 2. **Pack loading** (sp): zip or folder, `shaders/` and `world0/`, program list with
+      fallbacks, `#include` resolution, a `shaders.properties` subset (program enables,
+      blend, buffer formats via `const`), option defaults (`#define` / `const` in the raw
+      source), the macros Iris defines (`MC_*`, `MC_RENDER_STAGE_*`, `IRIS_*`). *Verify:*
+      unit tests on a handmade test pack; BSL lists its programs and options. *Done:*
+      `ShaderPack::open` (+ `Environment`), modules `macros`, `options`, `properties`,
+      `programs` and a private preprocessor/expression evaluator for properties files.
+      `MC_VERSION` follows Iris 1.11.4's rule: 26.3 → `260300` (maintainer default: copy
+      Iris). 21 unit tests, 6 handmade-pack tests (folder, zip at the top and one folder
+      down, unsafe zip path, old `MC_VERSION`, no `dimension.properties`, no `shaders/`).
+      BSL v10.1.8 (`pack_listing`): 32 programs, composite2/3 and shadowcomp off at
+      defaults, 385 options, 17 custom uniforms, opened in 4.5 ms; the census now uses the
+      loader and the real macros: 60 of 63 stages compile (skybasic fixed). Changed from
+      the plan: buffer formats and `DRAWBUFFERS` live in the preprocessed shader source, so
+      they move to task 3; blend modes are kept as raw entries (no BSL program sets one).
+      Found: BSL needs its custom uniforms (`timeAngle`, `timeBrightness`, `shadowFade`,
+      `framemod8`) evaluated, so their expression language joins task 6.
+- [x] 3. **Patcher and program layout** (sp): `aktis_sp::compile`: glslang preprocess →
+      token patcher (the spike's rules done properly: comments, all legacy built-ins,
+      `DRAWBUFFERS`/`RENDERTARGETS` → outputs, varyings by name across stages, samplers
+      split with shared samplers; `const` buffer formats and `DRAWBUFFERS`/`RENDERTARGETS`
+      comments kept through preprocessing as `#pragma`s) → SPIR-V → naga; one layout per
+      program (fixed block for known built-ins + pack uniforms; texture bindings shared by
+      the stages); shaderc and naga become normal dependencies; ADR 0014 (patch after
+      preprocessing, by tokens; manual shadow compare in M5). *Verify:* a fixture test per
+      rule; the census uses the real patcher: every BSL program the pipeline needs
+      compiles; terrain GPU test stays. *Done:* `ProgramCompiler::compile` →
+      `CompiledProgram` (naga modules, `ProgramLayout`, draw buffers, consts); modules
+      `compile::{lex, directives, patch}`; ADR 0014. BSL v10.1.8: 29 of 32 programs to MSL
+      and HLSL in ~200 ms, every program of the default pipeline (the rest: Distant Horizons
+      and the disabled `shadowcomp`); errors name the pack file and line exactly;
+      `gbuffers_terrain` builds a Metal pipeline (317 ms). Complementary r5.10: 28 of 33
+      (open items for M6 in `shader-packs.md`). 9 end-to-end rule tests
+      (`tests/compile_rules.rs`) and 14 unit tests. Changed from the plan (all in ADR
+      0014): one sampler per texture, not shared (BSL's worst stage needs 8 of 16); a
+      per-program block with offsets read from naga instead of a fixed built-in block; the
+      vertex epilogue converts GL clip space (y flip, z remap) so buffers stay bottom-up as
+      in GL, which task 7 must honour (clockwise front faces, final image flipped).
+- [x] 4. **Light from saves** (world): per-section `SkyLight` / `BlockLight`. *Verify:*
+      handmade NBT fixture tests. *Done:* `BlockGrid::light(pos) → Light { block, sky }`,
+      `LightData` / `ChunkLight` / `Nibbles` (`light.rs`), `LoadStats::unlit`; arrays of
+      every section of a loaded chunk kept (uniform ones as one value). Missing arrays:
+      block 0; sky 15 above the highest sky array, 0 in sections holding blocks, else the
+      bottom layer of the section above. Changed from the documented rule (bottom layer of
+      the section above everywhere): in the Test save it lit whole stone sections and caves
+      with 15. Unit tests, fixture world with light, real saves: all chunks lit, open sky
+      15 in every column, all lava at block light 15, caves dark (Test) or falling off near
+      openings (Test2).
+- [x] 5. **Shader-pack geometry** (render, sp): 2D atlas (+ normals/specular), pack vertex
+      format (lightmap, `mc_Entity` from `block.properties`, `mc_midTexCoord`, tangent),
+      block-state index per quad; ADR 0015. *Verify:* mesh and atlas tests. *Done:*
+      `QuadOrigin` per quad in the mesher (block position, kind, state); `aktis_sp::atlas`
+      (grid of equal tiles, per-tile mips, LabPBR atlases, upload), `block_ids`
+      (`ShaderPack::block_ids`), `geometry` (`PackVertex`, 52 B, Iris's terrain attributes
+      at the patcher's locations; `build`). Vertex semantics from Iris: `mc_Entity` = (id
+      or −1, −1 block / 1 fluid), `at_midBlock` = (centre − vertex) × 64 with w −1, colour
+      alpha = AO. Flat lightmap, AO 1 (open question). Tests: unit, mesh origins,
+      handmade-pack geometry, atlas upload on the GPU. Test save + BSL: radius 4 → 463 k
+      quads, 92 MiB, 48 ms, 98 % with a block id; radius 8 → 274 MiB, 136 ms; atlas 180
+      tiles of 64 px.
+- [x] 6. **Built-in and custom uniforms** (sp): values for the fixed block (matrices and
+      inverses, previous-frame values, sun, time, resolution, near/far…) from the scene;
+      custom uniforms (`uniform.*` / `variable.*` from `shaders.properties`: the expression
+      language and the functions BSL uses). *Verify:* unit tests against hand maths and
+      handmade expressions. *Done:* `aktis_sp::uniforms`: `frame` (~100 built-ins from the
+      scene, ADR 0016), `with_draw` (terrain / sky / full-screen matrices),
+      `CustomUniforms` (OptiFine expression language), `write_block` (std140 by name).
+      Patcher: `gl_Vertex` is camera-relative through a built-in `chunkOffset`, as in Iris.
+      `sunAngle` from the sun's altitude and side of the sky, since BSL rebuilds its sun
+      from it. Tests: sun angle per quadrant, GL matrix conventions, terrain and
+      full-screen matrices, lightmap matrix, every expression feature, BSL's `timeAngle`
+      chain at noon and sunset by hand, std140 writing. BSL and Complementary: every
+      uniform of every enabled program gets a value (missing: none); unknown
+      `BIOME_*` names are −1.
+- [x] 7. **Pipeline runner** (sp): `colortex`/`depthtex` and formats, buffer swapping,
+      clears, gbuffers terrain/water → deferred → composite → final, stand-in noise and
+      shadow textures; pipelines built once per pack (Metal compiles take ~0.3 s each);
+      clockwise front faces and a final y flip (ADR 0014). *Verify:* GPU test with a
+      handmade pack and pixel checks. *Done:* `aktis_sp::runner::ShaderPackRenderer`
+      (targets, formats with device fallbacks, Iris's clears and main/alt ping-pong,
+      end-of-frame history copies, depth copies, explicit bind-group layouts, blend and
+      alpha-test properties, generated lightmap and noise, shadow stand-ins; helper
+      shaders `depth_copy.wgsl`, `flip.wgsl`); the patcher's alpha-test option
+      (`ProgramOptions`). Handmade-pack GPU test checks exact pixels through every stage,
+      orientation, the cutout alpha test and a three-frame history buffer; it found
+      atlas bleeding at tile edges (fixed in geometry: UVs pulled 1/16 px in). BSL: all 12
+      default-pipeline programs build in 1.85 s; frames run without validation errors.
+      The `RenderEngine` hook-up stays with task 10.
+- [x] 8. **Sky** (sp): `gbuffers_skybasic` (own dome), `gbuffers_skytextured` (sun and moon
+      from the jar). *Verify:* GPU test. *Done:* `aktis_sp::sky` (disc, stars with the
+      game's brightness curve, sun and moon quads; `CelestialTextures::load` for the 26.x
+      `celestial/` textures and the older `sun.png` / `moon_phases.png`); the runner draws
+      them after `prepare` (renderStage SKY, STARS, SUN, MOON; no depth; additive stars,
+      sun, moon). Fix found on the way: the atlas was sampled as sRGB (packs would have
+      linearized twice); it's raw now, like the game's textures (ADR 0015 addendum).
+      Handmade-pack GPU test (disc, below-horizon clear, additive sun, full moon at night,
+      no depth). BSL renders its sky, clouds and sun from the 26.3 jar (empty world).
+- [x] 9. **BSL bring-up** (sp): fix until recognizable; warm-up frames. *Verify:* gated
+      real-world GPU test saves a PNG; checked by eye. *Done:* `tests/pack_real.rs` (client
+      jar + world + pack; overview camera or `AKTIS_TEST_CAMERA`, sun, radius, warm-up
+      frames; no validation errors, not one colour, PNG). Fix found on the way: formats
+      without alpha (`RGB16F`, `R11F_G11F_B10F`, …) stored into an alpha channel; their
+      alpha is now masked off and cleared to 1, as GL reads it. BSL v10.1.8 on the Test
+      save (radius 4, 1280×720, M5 Max): 16 programs, 3.9 ms per frame; day (trees, beach,
+      ocean with sky reflections, ruined portal, clouds), a close-up (correct textures)
+      and night (stars, lava and torch glow) are recognizable. Gaps left: no shadows
+      (M6), flat light without AO or smooth lighting, water surface light.
+- [x] 10. **App integration** (app): engine choice, pack picker, compiling in the
+      background, warm-up, compile errors, PNG export. *Verify:* settings tests; smoke-test
+      row. *Done:* `ShaderPackEngine` is a `RenderEngine` with a warm-up
+      (`RenderEngine::warm_up`, a third engine kind); the viewport renders it live while
+      moving and 16 warm-up frames for a still view. Render panel: Shader Pack engine, pack
+      picker per instance (`shaderpacks/` + Add pack…), Rescan, Reload, status, Problems
+      list. Worker thread reads, compiles and uploads (the compiled pack is reused when only
+      the world changes); the preview stands in meanwhile. Save PNG after warm-up
+      (`<world> <pack>.png`). `--shaderpack <path>`. BSL in the app: 16 programs compiled in
+      1.7 s on the worker, world geometry 0.07 s (Test, radius 4). Smoke-test row 24 (not
+      yet run by the maintainer).
+- [x] 11. **Close M5**: compatibility table, timings, docs pass. *Verify:* smoke test on
+      macOS. *Done:* timings (BSL, 1280×720, M5 Max: 2.3–2.4 ms per frame at radius
+      4, 3.3–3.4 at radius 8 on Test and Test2; pack build 0.2–0.3 s with a warm shader
+      cache, 1.7–1.85 s cold; table in `shader-packs.md` → Performance). Compatibility
+      table: BSL renders; Complementary loads but every program needs 24 samplers per stage
+      (Metal: 16). Fix found on the way: that crashed in wgpu; such programs are now
+      skipped with an error (GPU test). Docs pass: README status and features, crate
+      statuses, shader-packs status and design labels, glossary (warm-up), smoke-test row
+      16. Smoke test on macOS (rows 1–24 of `testing.md`, shader-pack row 24 included):
+      passed (maintainer, 2026-11-29, Apple M5 Max, Metal). Not run on Windows.
+
+## M6: Shader-pack compatibility (done)
+
+Goal: Complementary renders; BSL renders with shadows. Tested with BSL v10.1.8 and
+Complementary Reimagined r5.10, both placed by the maintainer in the 26.3 Prism instance's
+`shaderpacks/` (never committed; CI sees only handmade test packs).
+
+Decisions (maintainer, 2026-11-30, all defaults): "Complementary renders" = a recognizable
+image of the Test and Test2 saves by day and night at its default options, with shadows and
+its clouds, no validation errors, and no programs skipped except Distant Horizons and those
+off by default. Shadow compares stay manual, with the 2×2 hardware filter emulated by four
+texel reads when `shadowHardwareFiltering` is on (ADR 0017). Unused textures leave the
+layout and samplers are shared by filter state (addendum to ADR 0014). The shadow map gets
+the whole loaded selection (no culling), entities drawn with the `shadow` program; the light
+is Aktis's sun (`sunPathRotation` ignored), the moon at night. Custom textures: PNG paths
+only (raw/`.dat` and resource locations logged as unsupported). No pack options UI (pack
+defaults). Judged by eye (no in-game reference). Windows as in M5: HLSL through the census
+and handmade packs in CI, smoke test open. Smooth lighting and AO out of scope. No shadow
+speed target: timings recorded, shadow map at the pack's default resolution.
+
+- [x] 0. **M5 leftovers + M6 start** (docs): M6 in progress with this checklist;
+      compatibility table with the r5.10 census details (24 textures declared by every
+      program, `deferred1`'s naga error, custom textures, per-buffer blends); per-buffer
+      blends listed as unsupported. *Verify:* docs read correctly. *Done:* M5 audit:
+      every item ticked, docs match the code except per-buffer blends being silently
+      ignored (now listed); Windows smoke tests for M3 row 18, M4 and M5 row 24 still open.
+      fmt, clippy and tests clean.
+- [x] 1. **Sampler budget** (sp): textures a program never uses dropped from its layout;
+      samplers shared by filter state (ADR 0014 addendum). *Verify:* fixture test (24
+      declared, 3 used → 3 bound); BSL's `pack_real` image identical before and after; the
+      census prints textures and samplers per program; every Complementary program fits 16
+      samplers and its pipeline builds. *Done:* each stage's naga module is compacted
+      after validation (unreachable functions and resources go); unused textures leave
+      `ProgramLayout::textures` (`unused_textures`), texel-fetch-only textures lose their
+      sampler; `CompiledProgram::share_samplers` rewrites the modules so textures of one
+      `SamplerKind` (atlas, nearest + clamp, linear + clamp, linear + repeat) use one
+      sampler; `ShaderPackRenderer::program_bindings`. Tests: two rule tests, a GPU test with
+      19 textures in one pass (3 samplers), census columns. BSL: byte-identical images by
+      day and night, worst program 8 textures / 4 samplers. Complementary: every pipeline
+      program but `deferred1` builds (at most 14 textures / 4 samplers) and it already draws
+      a recognizable image of the Test save (no clouds, no shadows).
+- [x] 2. **Complementary compile fixes** (sp): `deferred1` (naga "Special type is not
+      registered", probably a `modf`/`frexp` result) through a patch rule; Iris core
+      uniforms used without a declaration (`projectionMatrix`, `modelViewMatrix`, …)
+      declared by the patcher; Distant Horizons programs stay skipped. *Verify:* a rule test
+      per fix; the census compiles every enabled non-DH program. *Done:* patcher rules 13–15:
+      `modf`/`frexp` → helpers (naga can't type glslang's `ModfStruct`/`FrexpStruct`; both
+      confirmed failing), Iris core uniforms and attributes declared when used undeclared
+      (attributes in a legacy input's slot alias it), `gl_VertexID`/`gl_InstanceID` →
+      Vulkan names (found on the way). Tests: three rule tests, a GPU test of the helpers'
+      values. Census: Complementary 30 of 33 (only DH and the disabled `shadowcomp` left),
+      all 15 pipeline programs build; BSL unchanged (29 of 32) with byte-identical images.
+      Found: Complementary's clouds take their shape from a custom texture
+      (`texture.deferred.colortex3`), so they look wrong until task 6.
+- [x] 3. **Shadow pass** (sp): `shadowtex0/1`, `shadowcolor0/1` (formats, clears,
+      `shadowMapResolution`); `shadow_solid`/`_cutout`/`_water` (→ `shadow`); solid and
+      cutout → copy to `shadowtex1`, water → `shadowtex0`; `shadowModelView` from Aktis's
+      sun with Iris's interval snapping, the moon at night. *Verify:* handmade-pack GPU test
+      with pixel checks (a block's shadow where the maths puts it; translucent blocks in
+      `shadowtex0`, not `shadowtex1`; `shadowcolor` written). *Done:* `runner::shadow`
+      (`ShadowSettings` from consts / option defaults / Iris's defaults, `ShadowTargets`:
+      depth, `shadowtex0/1` copies, `shadowcolor0–7` as used); frame step 0 draws solid,
+      cutout (alpha test), copy, translucent (blended), copy, both sides of every face;
+      `DrawKind::Shadow`; `shadowModelView` centred on the camera's interval cell
+      (`FrameInputs::shadow_interval`, `shadow_centre`); `shadow` = shadowtex1 when
+      `watershadow` is declared. Tests: `shadow_gpu.rs` (stone, water, glass shadows and
+      `shadowcolor0`), unit tests. BSL and Complementary draw shadows (4.4 / 4.9 ms per
+      frame). Found: both packs turn `shadowEntities` off, which Aktis doesn't honour yet
+      (open question).
+- [x] 4. **Shadow sampling** (sp): compare and filtering (`shadowHardwareFiltering`,
+      `shadowtexNNearest`, `shadowcolorNNearest`); ADR 0017; closes the shadow-comparison
+      open question. *Verify:* unit and GPU tests (lit 1, shadowed 0, edge ≈ 0.5 filtered).
+      *Done:* every compare helper calls `aktis_shadow_cmp` (`texelFetch`; one texel, or
+      GL's 2×2 filter of four compares). A specialization constant switches the filter
+      (naga override `SHADOW_FILTER_CONSTANT`); the runner sets it per pipeline stage from
+      `ShadowSettings::compare_filter`, one setting for both maps. `shadowcolor` is linear
+      unless `shadowcolorNNearest`; plain `shadowtex` reads stay nearest (`R32Float`).
+      Tests: settings unit test; rule test (constant emitted, MSL/HLSL with it off and on);
+      `shadow_gpu.rs` compare test: lit 1, shadowed 0, one step without the filter, a ramp
+      through 52 and 197 with it. The ≈ 0.5 check is a value on each side of 0.5, because
+      pixels land on fixed points of the ramp. Census unchanged (29/32, 30/33); both packs
+      render with softer edges, no validation errors (BSL 4.1–4.5 ms, Complementary 5.1 ms
+      per frame).
+- [x] 5. **BSL with shadows** (sp): bring-up. *Verify:* `pack_real` PNGs at noon, sunset
+      and night checked by eye (trees cast shadows, no acne), no validation errors; shadow
+      pass timings. *Done:* no code changes needed. Test and Test2, overview and ground
+      cameras, noon, sunset (sun west at 3–20°) and night: trees, leaves, sand and snow steps
+      cast shadows away from the light, longer as the sun drops, and the moon casts them at
+      night. No acne, no validation errors, no unset uniforms. Two suspects explained: the
+      beach goes dark below about 10° because the forest shades it; a square next to a plank
+      wall is the wall's shadow (same by day with the sun where the moon was). Shadow pass
+      ≈ 0.9 ms (Test) and 0.7 ms (Test2) per frame. That is BSL with and without its
+      `shadow` program: 3.0 vs 2.0 and 2.7 vs 1.9 ms, 128 frames, 2048² map.
+- [x] 6. **Custom textures and per-buffer blend** (sp): `texture.<stage>.<buffer>` PNGs,
+      `blend.<program>.<buffer>`. *Verify:* handmade-pack GPU test with pixel checks.
+      *Done:* `runner::custom` loads `texture.<stage>.<name>` (gbuffers also covers sky
+      and shadow, composite also covers final), `customTexture.<name>` and `texture.noise`
+      PNGs. Filtering comes from the `.mcmeta` (`blur`, `clamp`; default nearest +
+      repeat); buffer names match by buffer (`gaux4` = `colortex7`). Raw and
+      resource-location lines are logged. `blend.<program>.<buffer>` overrides one
+      attachment. Tests: unit tests; GPU test (checker texels, linear clamped ramp, blend
+      kept vs off). Complementary's blocky clouds now render in the sky. BSL's dirt texture
+      loads, with byte-identical images. Found for task 7: a white haze in tree and island
+      shapes over Complementary's sea, present before this task too.
+- [x] 7. **Complementary bring-up** (sp): fix until it renders; re-planned from the first
+      render. *Verify:* `pack_real` PNGs by day and night, no validation errors, only DH and
+      off-by-default programs skipped. *Done:* the first render (Test and Test2; day,
+      sunset, night; overview, ground and beach cameras) showed one problem, so no re-plan
+      was needed: a white haze over the sea. Radius 2/4/8 renders showed it was
+      Complementary's border fog at the edge of the loaded area, standing out because
+      `fogColor`, which colortex0 clears to and which shows below the horizon, was the deep
+      sky colour. Fix: `uniforms::fog_color`, the game's fog colour (plains `#C0D8FF`,
+      moved towards the sky at short render distances). By day the edge now blends in; a
+      faint edge stays at sunset and night. No validation errors; only `dh_terrain`,
+      `dh_water` and the disabled `shadowcomp` don't build; 4.7–5.1 ms per frame. BSL's
+      horizon is paler with the game's fog colour.
+- [x] 8. **Close M6**: compatibility table, timings for both packs, docs pass, smoke-test
+      row (shadows, Complementary in the app). *Verify:* smoke test on macOS. *Done:* timings (1280×720, M5 Max, 128 frames, with shadows; table in
+      `shader-packs.md` → Performance): BSL 2.6–2.9 ms per frame at radius 4 and 4.6–4.7 ms
+      at radius 8; Complementary 3.1–3.6 and 5.3–5.7 ms. Warm pack builds take 0.2–0.3 s
+      (BSL) and 0.36–0.49 s (Complementary). The compatibility table is rewritten as
+      current state for both packs (the history stays in this checklist). Docs pass:
+      shader-packs status, performance and open questions (fog sunset tint, dark lower
+      plane), README status and features, `aktis-sp` crate status. Two app hover texts
+      still said "no shadows yet" and are fixed. Smoke-test row 25 added (shadows in BSL,
+      Complementary in the app). Smoke test on macOS (rows 1–25 of `testing.md`): passed
+      (maintainer, 2026-11-30, Metal). Not run on Windows.
+
+M6 closed on 2026-11-30. Open for later: Windows (DX12/Vulkan) smoke tests (M3 row 18, M4
+rows 18–23, M5 row 24, M6 row 25); `shadowEntities`, shadow culling and per-map compare
+filtering (open questions in `shader-packs.md`).
+
+## M7: Animation (done)
+
+Goal: keyframe scene values on a timeline, play them back in the viewport, and render
+animations and stills from a render queue to PNG sequences or video. Design:
+[subsystems/animation.md](subsystems/animation.md), ADR 0018.
+
+Decisions (maintainer, 2026-11-30, five interview rounds, all defaults except per-property
+keys): a project file `*.aktis.toml` (world, packs, engine settings, scene, timeline,
+output) with Open/Save, `app.ron` keeps UI state; every numeric scene field animatable as
+its own track (After Effects style, a stopwatch per property), shader-pack
+`frameTimeCounter` follows the timeline, animated block textures stay on the first frame;
+key modes step/linear/smooth (non-overshooting auto tangents)/ease, no Bézier handles,
+angles take the shorter way round; keys in seconds, project fps 24/25/30/60 (default 30).
+Camera position is one vec3 track on a centripetal Catmull-Rom path with an optional
+constant speed; optional Look at target; new `camera.roll`; the path drawn in the preview
+(no 3D gizmo); one generator, Orbit. Bottom panel with Timeline and Render queue tabs;
+dope sheet only (no graph editor); key select/drag (frame snap)/delete/copy-paste and a
+right-click mode menu; undo/redo for scene and timeline edits; auto-key when a stopwatch
+is on, the fly camera never auto-keys ("Key camera" button); real-time playback with
+loop and in/out, K plays/pauses, path tracer shows the preview while playing. Fixed output
+resolution (default 1920×1080) rendered offscreen, frame guide in the viewport; 8-bit PNG
+sequences; video via the user's own ffmpeg (PATH or Settings, child process, never bundled
+or linked) with MP4 H.264, MP4 H.265 and MOV ProRes 422 HQ presets, no audio; path tracer
+fixed spp and a new seed per frame, OIDN per frame, no temporal denoising or motion blur;
+shader packs warm up once, then one pack frame per output frame with real previous-frame
+matrices. Jobs are snapshots, animations and stills, one at a time; video jobs write PNG
+frames first and encode at the end (resume skips frames on disk, "Encode again" after a
+failure); queue saved in `app.ron`; progress with ETA; no headless render, OS
+notifications or keep-awake.
+
+- [x] 0. **Design** (docs): interview, `animation.md`, ADR 0018, project-file format in
+      `scene.md`, roadmap. *Verify:* docs read correctly and agree with each other.
+      *Done:* M6 audit at the start of M7 (2026-11-30): every item ticked, docs match the
+      code; fmt, clippy and 422 tests clean. Plan approved with tasks 5 and 9 split into
+      5a–5c and 9a–9b (maintainer, all defaults: order kept, no new ADR, Windows smoke
+      tests from M3–M6 stay open apart from M7, the ffmpeg test skips in CI).
+- [x] 1. **Camera roll** (scene, render, pt, sp): `camera.roll` in `Scene`, the shared
+      camera matrices and the shader-pack matrices; roll field in the Camera panel.
+      *Verify:* unit tests (matrix with roll 90°, TOML default 0, old files load); GPU test
+      renders a rolled red cube in preview and path tracer and compares pixels.
+      *Done:* `Camera::roll` and `Camera::basis()` (rolled forward/right/up, positive =
+      clockwise as seen through the camera); `CameraRig` takes its basis from it and
+      `view()` uses the rig's `up`, so the path tracer's rays follow; the shader-pack
+      model-view uses the same basis. Roll slider (−180…180°) in the Camera panel; the fly
+      camera's mouse look turns yaw/pitch only and keeps the roll. Tests: scene (default 0,
+      old files, round trip, basis at 90° and orthonormal for any angles), camera rig
+      (rays project back with roll, roll 90° turns the image counter-clockwise, world up
+      → view −X), sp (`gbufferModelView`, inverse, `upPosition` at roll 90°), GPU
+      (`pt_gpu.rs`: rolled cube identical in preview and path tracer, and equal to the
+      level image turned 90°).
+- [x] 2. **Timeline model** (scene): `Timeline`, `Track`, `Key`, `Interp`, evaluation
+      (`scene_at`), angle unwrapping, centripetal Catmull-Rom position path, constant-speed
+      arc-length tables, Look at → yaw/pitch, TOML. *Verify:* unit tests for each mode
+      (values at keys, midpoints, no overshoot for `smooth`, holds before/after), 350° → 10°
+      wraps, uneven keys make no loops, constant speed gives equal steps, look-at angles,
+      round trip.
+      *Done:* `aktis_scene::timeline`. Decisions (maintainer, all defaults): `smooth` starts
+      and ends at rest; the camera's distance along the path is interpolated with the key's
+      mode (`smooth` = monotone Hermite over the keys' distances); constant speed ignores
+      every key's mode; a too-close Look at target falls back to the yaw/pitch tracks; `out`
+      is excluded (10 s at 30 fps = 300 frames). Also: `f64` key times, angles normalised,
+      file clean-up with warnings (`log` added to `aktis-scene`), `PositionPath` built once
+      and sampled many times. 19 unit tests; the no-loops test fails with uniform
+      Catmull-Rom. Found for task 3: the TOML writer emits keys as `[[timeline.tracks.keys]]`
+      tables, which makes project files long.
+- [x] 3. **Project file** (app): `*.aktis.toml` Open/Save/Save As, last project in
+      `app.ron`, missing world/instance warnings. *Verify:* round trip of every section;
+      a file with a missing save opens with its timeline; by hand.
+      *Done:* `project_file.rs` (`ProjectFile`, sections, clamping, atomic write, load
+      request), `output.rs` (`[output]`, stored only), File menu New/Open/Save/Save As with
+      shortcuts, title with `•`, "Save changes?" before New/Open. Decisions (maintainer, all
+      defaults): the session wins on start (the file is read only to compare); New keeps
+      world, packs, engine and scene; quitting doesn't ask; a project whose jar and save
+      exist loads even if its instance isn't listed, else notes name what's missing and the
+      world on screen stays; Save writes the world on screen (or the unloadable project's
+      own world); keys written one per line (`Timeline::to_toml_section`). Tests: 7 project
+      file tests, a panel test, a helper test, a compact-writer test. Smoke: the app starts
+      and restores an old session. Not checked by hand yet: the menu, dialogs and opening a
+      project with a missing save (maintainer).
+- [x] 4. **Frame clock** (render, pt, sp): `FrameInput::clock`; per-frame path-tracer seed;
+      shader-pack `frameTimeCounter`, `frameTime` and previous-frame matrices on
+      consecutive frames. *Verify:* GPU tests: two frames with different `frame` give
+      different noise, the same `frame` gives identical images; a handmade pack writes
+      `frameTimeCounter` and a previous-matrix difference into pixels.
+      *Done:* `aktis_render::FrameClock` (`STILL`, `animation(n, fps)`, `follows`) in
+      `FrameInput::clock`, `FrameInput::still`. Path tracer: the frame index goes into the
+      seed (`lights.z`); frame 0 and stills keep the old seed, so still images are unchanged.
+      Shader packs: `frameTimeCounter` = clock time wrapped at 3600 s (as the game),
+      `frameTime`/`frameTimeSmooth` = delta, previous-frame matrices and camera position from
+      the last frame when the next one follows it (`FrameInputs::previous_camera`). Engines
+      don't reset on a clock change; callers do. Tests: clock unit test, previous-camera
+      uniform test, GPU tests (`pt_gpu.rs`: frames 1/2 differ in ~60 % of pixels, the same
+      frame identical, frame 0 = still, same mean; `engine_gpu.rs`: clock and previous
+      camera written into pixels by a handmade pack).
+- [x] 5a. **Timeline panel: basics** (app): bottom panel with Timeline and Render queue
+      tabs, dope sheet (groups, ruler, playhead, key diamonds), stopwatches, value fields,
+      ◀ ◆ ▶ key navigation, auto-key, "Camera not keyed" and "Key camera". *Verify:* unit
+      tests for the auto-key and Key camera rules; by hand.
+      *Done:* `animate.rs` (base/shown scene, `route_edit`, `apply_fly` with a
+      `CameraOverride`, `key_camera`, stopwatches, ◆ and ◀ ▶) and `timeline_panel.rs` (tab
+      bar, header, ruler, groups, rows, painted keys and icons, stopwatch-off dialog);
+      `Track::value_at` in `aktis-scene` for the Look at field. Decisions (maintainer, all
+      defaults): override for animated camera values only; stopwatch on keys the shown value
+      (Look at 16 blocks ahead), off asks and keeps the value; ◆ off without the stopwatch;
+      header without Play/Orbit/queue yet; "No jobs yet."; playhead and panel state in the
+      session. Changed while building: vertical scroll scrolls the property list, so
+      horizontal scroll pans (zoom is Cmd/Ctrl + scroll as designed). Tests: 9 `animate`
+      tests and a `value_at` test. Checked by screenshot on macOS: panel, rows and icons
+      render (font glyphs for the arrows didn't, so icons are painted). Not checked by hand
+      yet: clicking stopwatches and ◆, the ruler, zoom, the dialog and Key camera
+      (maintainer).
+- [x] 5b. **Timeline panel: key editing** (app): click/Shift/box selection, drag with frame
+      snap (Alt: free), delete, copy-paste at the playhead, right-click mode and Constant
+      speed menu. *Verify:* unit tests for snapping and paste offsets; by hand.
+      *Done:* `animate.rs` key editing (`KeyRef` = property + time, `drag_delta`,
+      `move_keys`, `delete_keys`, `set_interp`, `CopiedKeys` with clipboard text) and the
+      panel's selection ring, key and group-mark drags, box selection, right-click menu and
+      shortcuts (Delete/Backspace, Escape, Cmd/Ctrl-C/V). Choices made while building
+      (reported): Copy uses the system clipboard as text, because Cmd/Ctrl-V only reaches
+      the app with clipboard text (so keys also paste across projects); Escape clears the
+      selection. Tests: 4 new `animate` tests. Not checked by hand yet (needs keys on
+      screen): selection, drags, box, menu, copy-paste (maintainer).
+- [x] 5c. **Undo/redo** (app): snapshots of (base scene, timeline), up to 100, one step per
+      committed edit, Cmd/Ctrl-Z and Shift-Cmd/Ctrl-Z. *Verify:* unit tests for undo steps
+      (drag = one step, limit, redo cleared by a new edit); by hand.
+      *Done:* `history.rs` (`History`: undo/redo stacks and the recorded state) and an Edit
+      menu. Answers (maintainer, all defaults): the app compares scene and timeline each
+      frame and records a step once no mouse button is held and no text field is typed in;
+      a step is base scene + timeline (not the playhead or selection); fly movement is
+      never a step; engine, output and world settings aren't covered; text fields keep
+      Cmd-Z; New/Open clear the history, not saved. Found while building (reported): a
+      world load that moves the camera is a step (open question in app.md). Tests: 7
+      `history` tests. Not checked by hand yet (maintainer).
+- [x] 6. **Playback and overlays** (app, render): play/pause/loop/in-out, K, scheduler treats
+      playback as movement, path overlay in the preview, frame guide. *Verify:* scheduler
+      unit tests; preview GPU test draws the path line; by hand.
+      *Done:* `aktis_render::path_overlay` (`PreviewRenderer::set_overlay`,
+      `path_overlay.wgsl`), `playback.rs` (`Playback`, `clock`, `path_overlay`), `FrameKey`
+      as a struct with the frame clock and overlay, Play/Pause and Loop in the header, K,
+      the frame guide. Answers (maintainer, all defaults): Play from the playhead or in,
+      stop on the last frame without Loop; Loop saved in `app.ron`; playhead moves drop the
+      fly override; the viewport always passes the playhead's clock; overlay only with the
+      Preview engine and the Timeline tab, 1-px line and 7-px dots, no Look at marker; Save
+      PNG renders without it; frame guide always on. Tests: 7 `playback`, 3 viewport, 1 GPU.
+      Checked by screenshot on macOS: header, Edit menu and frame guide with the shader
+      pack. Not checked by hand yet: playing, Loop, K, the overlay on a keyed path
+      (maintainer).
+- [x] 7. **Orbit helper** (app): dialog and key generation, one undo step. *Verify:* unit
+      tests: positions on the circle, turns and direction, look-at key, keys in range
+      replaced.
+      *Done:* `orbit.rs` (`Orbit::around`, `keys`, `apply`) and the Orbit… window. Answers
+      (maintainer, all defaults): defaults start at the camera, positive turns clockwise
+      from above, both stopwatches on, keys from start to end replaced, the timeline grows,
+      no live preview. Changed while building (reported): 16 keys per turn instead of the
+      agreed 8, because 8 let the path's first and last segment cut 4.9 % inside the
+      circle; 16 keep it within 1.2 % (0.06 % in the middle). Tests: 8 `orbit` tests. Not
+      checked by hand yet: the window and Create (maintainer).
+- [x] 8. **Output resolution** (app, render): output settings, offscreen render at that
+      size, Save PNG… at output resolution. *Verify:* GPU test renders 1920×1080 with a
+      smaller viewport; by hand.
+      *Done:* Output section (Render size Output/Viewport, presets, custom even sides, a
+      note past the GPU limit), the viewport renders at the output size and draws it
+      fitted (linear filtering when scaled), Save PNG saves that. Answers (maintainer, all
+      defaults): Render size instead of a Save PNG option (a path-traced still accumulates
+      visibly instead of freezing the click), Output by default, saved in `app.ron`; even
+      sides, also when reading projects; fit to the GPU limit keeping the aspect. No
+      render-crate change was needed: engines already size from `FrameInput::resolution`.
+      Tests: 3 `output`, 1 viewport, 1 GPU. Checked by screenshot on macOS: the Output
+      section and a 1920×1080 shader-pack image fitted in a wider viewport. Not checked by
+      hand yet: Viewport mode, custom sizes, Save PNG at 4K with the path tracer
+      (maintainer).
+- [x] 9a. **Job runner** (app): one job (animation or still) rendered offscreen to PNG
+      frames, pause/cancel, the viewport shows the frame and can't be flown, progress, ETA
+      and one log line per frame. *Verify:* unit tests for frame naming and ETA; opt-in
+      test renders a 10-frame job on the 26.3 world; by hand.
+      *Done:* `job.rs` (snapshot, naming, status, ETA) and `job_runner.rs` (per-frame
+      rendering in 50 ms slices, PNG writer thread, denoiser one frame at a time,
+      pause/resume/cancel, log), Render animation… / Render still… and the job row in the
+      Render queue tab, the job viewport and the locks. Answers (maintainer, all defaults).
+      Found while building (handled): the denoiser worker skips older queued inputs, so
+      only one frame is denoised at a time (the next frame still renders meanwhile).
+      Tests: 5 `job`, 3 GPU `job_runner`, opt-in 10-frame job on the 26.3 world (preview
+      0.03 s, path tracer 4 spp 0.05 s at 320×180, M5 Max release). Not checked by hand
+      yet: the buttons, dialogs, job row and viewport in the app (maintainer).
+- [x] 9b. **Render queue** (app): job snapshots, Add to queue (animation, still), the
+      Render queue tab (reorder, remove, duplicate, open as project), world loads between
+      jobs, queue saved in `app.ron`, resume skips frames on disk, quit confirmation.
+      *Verify:* unit tests: snapshot isolation, resume skips existing frames, saved queue
+      round trip; by hand.
+      *Done:* `queue.rs` (`RenderQueue`, `QueuedJob` with the project as TOML, `spec_from`,
+      `needs_load`), the queue driver in `app.rs` (world loads, `ShaderPacks::ready_for`,
+      restoring the editor's world and pack), the job grid with its actions, Replace /
+      Keep, Open as project (untitled), the quit dialog; the runner renders a frame list
+      (resume), re-warms shader packs after gaps and writes `.part` files. Answers
+      (maintainer, all defaults). Tests: 6 `queue`, 1 more `job`, 1 more GPU `job_runner`.
+      Not checked by hand yet: the tab, a queue across two worlds and a shader-pack job,
+      quitting mid-job and resuming (maintainer).
+- [x] 10. **Video encoding** (app): ffmpeg discovery and Settings, presets, encode step,
+      Keep frames, Encode again, errors in the job. *Verify:* unit tests for argument lists
+      and discovery; opt-in test encodes a short sequence when ffmpeg is installed (skips
+      otherwise); by hand on macOS and Windows.
+      *Done:* `ffmpeg.rs` (discovery in PATH and install folders, version, `encode_args`,
+      `Encoder`), Format / Quality / Keep frames and the ffmpeg line in the Output section,
+      video targets (`<video>_frames/`), the Encoding step, frame clean-up, Encode again,
+      Cancel/quit killing ffmpeg. Answers (maintainer, all defaults; the design gained
+      BT.709 colour, `-start_number`, `-frames:v` and install-folder search). Tests: 6
+      `ffmpeg`, 1 `job`, 1 `queue`; the encode test ran with ffmpeg 9.1 (Homebrew) on macOS:
+      all three presets decode back to 10 frames. Not checked by hand yet: a video job in
+      the app on macOS, anything on Windows (maintainer).
+- [x] 11. **Close M7**: frame times per engine (1080p, path tracer at 256 spp, BSL and
+      Complementary), docs pass, smoke-test rows (timeline, playback, queue, video).
+      *Verify:* smoke test on macOS (and Windows if possible).
+      *Done:* opt-in benchmark `m7_frame_times`; numbers in `animation.md` → "Performance"
+      (1080p on Test2 radius 8, M5 Max: preview 9 ms, path tracer 256 spp 6.6 s with or
+      without Denoise, BSL 17 ms, Complementary 16 ms per frame; encodes of 30 frames
+      0.4–0.8 s). The warm-up question is answered: 16 frames are enough for both packs.
+      Found while measuring and fixed: job renders now wait for the GPU, so a path-traced
+      job no longer holds the UI for seconds per frame (longest step 76 ms). Docs pass:
+      `animation.md` Working (it still said `[output]` was unused), `overview.md` (Working,
+      Save PNG at the render size), `crates.md` (scene, render and app status). Smoke-test
+      rows 26–29 added. Answers (maintainer, all defaults).
+
+M7 closed on 2026-11-30 (maintainer: all defaults). Open: smoke-test rows 26–29 on macOS by
+the maintainer (the agent can't drive the window), and Windows (DX12/Vulkan) smoke tests for
+M7 as for M3 row 18, M4 and M5 row 24.
+
+Out of scope for M7: animated block textures, motion blur, temporal denoising, graph editor
+and Bézier handles, 16-bit PNG/EXR, audio, headless rendering, animating engine settings,
+the world or packs.
+
+## M8: Big worlds (done)
+
+Goal: open a large map without running out of memory, with far terrain still visible.
+Design: [subsystems/far-terrain.md](subsystems/far-terrain.md), ADRs 0019 and 0020.
+
+Baseline (2026-11-30, `Test` save, M5 Max 64 GB, release, BSL selected): radius 32 = 4 217
+chunks, 16.2 M quads, ready in 2.2 s, footprint 10 GB steady / 17 GB peak; radius 64 = 6 820
+chunks (spawn is near the save's edge), 26.3 M quads, ready in 3.6 s + 4.3 s BSL geometry,
+14 GB / 20 GB. About 2 MB per chunk steady; the geometry is held four times (CPU mesh,
+preview, path tracer, shader pack) whichever engine is active.
+
+Decisions (maintainer, 2026-11-30, all defaults): test world `Test` (task 1 adds a centre
+setting to cover the whole save); re-centring the detail area, no chunk-by-chunk streaming;
+far terrain is a column heightfield in LOD rings, read from chunk `Heightmaps` plus the top
+section (ADR 0019); far terrain in preview, path tracer and shader packs (`dh_*` programs
+when the pack has them); a memory budget (Auto = 50 % of system RAM, `sysinfo`) that
+shrinks the detail radius, keeping the far terrain (ADR 0020); no CPU mesh copy, engine
+geometry uploaded only for the engine in use; unseen cave faces stay (open question); Detail
+radius 8 (max 128), Far radius 64 (max 512); disk cache for far tiles only if task 4 takes
+more than ~5 s on the whole save; jobs never re-centre; `far_radius` and the budget as
+optional project-file fields.
+
+- [x] 0. **Design** (docs): `far-terrain.md`, ADRs 0019 and 0020, project-file fields in
+      `scene.md`, roadmap. *Verify:* docs read correctly and agree with each other.
+      *Done:* M7 audit at the start of M8 (2026-11-30): every item ticked, docs match the
+      code; fmt, clippy and 530 tests clean; open from M7: smoke rows 26–29 by hand and the
+      Windows smoke tests. Baseline measured (above, and in `far-terrain.md` →
+      "Measurements"). `Heightmaps` checked in the `Test` save: all four maps, 37 longs of
+      9-bit values. Pointers to M8 added in `world.md`, `render-core.md`,
+      `path-tracer.md`, `shader-packs.md`, `app.md` and `overview.md`; glossary, docs
+      index, ADR index and CHANGELOG updated; every relative link and anchor checked.
+      Choice made while writing (flagged): project files without `far_radius` load with
+      far terrain off, so M7 projects and queued jobs render as before.
+- [x] 1. **Measure** (world, render, pt, sp, app): opt-in `m8_big_world` benchmark: time per
+      load stage, bytes per structure (block grid, CPU mesh, quad grid, each engine's GPU
+      data), `AKTIS_TEST_CENTER` to cover the whole save; baseline table in
+      `far-terrain.md`. *Verify:* two runs agree within ±10 %; the gap between peak and
+      steady footprint is explained.
+      *Done:* `loader::bench::m8_big_world` (opt-in) with byte counts
+      `BlockGrid::heap_bytes`, `WorldMesh::heap_bytes`, `PackMesh::heap_bytes` and
+      `ShaderPackRenderer::world_gpu_bytes`; macOS footprint per step (malloc, GPU, peak)
+      from the system `footprint` tool. Results in `far-terrain.md` → "Measurements": two
+      runs at radius 32 and 64 agree within 1 % (steady, peak) and 8 % (times). Radius 64
+      with BSL: steady 12.4 GiB (GPU 8.5, the shader pack's 52-byte vertices 5.1 of it),
+      peak 21.6 GiB. The peak comes from the shader-pack build (CPU `PackMesh` + a per-pass
+      copy + new GPU buffers at once), not from allocator retention (freeing everything
+      returns to 0.2 GiB). Per chunk: grid 78 KiB, mesh 376, quad grid 257 (freed), preview
+      242, path tracer 259, shader pack 785. Found: the `Test` save has only 6 820 full
+      chunks, all within radius 64 of spawn; the CPU mesh carries ~30 % `Vec` slack; wgpu
+      frees dropped buffers only after a later submission completes. Tests: 2 unit tests
+      for the byte counts.
+- [x] 2a. **One copy per engine** (app, render): upload path-tracer and shader-pack
+      geometry only for the engine in use; keep the `BlockGrid`, not the CPU mesh, and
+      re-mesh when a shader pack builds; trim the mesh's `Vec` slack (~30 %) when meshing
+      ends. *Verify:* footprint at radius 64 before/after; tests for switching engines and
+      rebuilding packs.
+      *Done:* `loader::Residency` / `residency_plan` / `MeshTask`, loads build only the
+      wanted geometry, `PackWorld` keeps blocks, entities and assets (no mesh), the
+      shader-pack build meshes on its worker, `ShaderPacks::release_world` and
+      `ShaderPackRenderer::clear_world` free pack geometry while keeping the compiled
+      pack, `App::sync_residency` frees and builds each frame (the queue's current job's
+      engine counts as in use and the queue waits for its geometry), Loaded box rows
+      Preview / Path tracer / Shader pack, meshing trims `Vec` slack (100 → 70 bytes per
+      quad). Radius 64 on `Test` (M5 Max): the app with BSL 6.2 GiB steady / 14.9 GiB peak
+      (before 14 / 20), with the Path Tracer 7.0 / 10.9 GiB; benchmark Path Tracer 5.0 /
+      11.3 GiB. Opening radius 64 for BSL: 0.7 s load + 6.1 s pack geometry. Switching
+      engine costs a re-mesh (Path Tracer ~3 s, shader pack ~6 s). Found (reported): in
+      the benchmark, switching from the Path Tracer to BSL leaves ~7.6 GiB of the build's
+      freed temporaries held by malloc (a fresh app doesn't show it; task 2c removes the
+      temporaries); `Status::Ready` reported a few nanoseconds instead of its documented 0 s
+      compile time on reuse (fixed). Tests: 4 loader tests, 1 GPU shader-pack test, mesh
+      byte test made exact. Not checked by hand yet: switching engines in the window, a
+      queue mixing engines (maintainer).
+- [x] 2b. **Parallel chunk reading** (world): regions read in parallel (`rayon`).
+      *Verify:* the grid equals the single-threaded one (test); chunk time at radius 64.
+      *Done:* batches of up to 4 096 chunks: regions read and chunk NBT parsed and checked
+      in parallel, palettes interned in the original order (same ids as before), sections
+      built in parallel without temporary index arrays. The pre-2b loader is kept as a
+      test reference. Grid, stats and progress calls are equal for batches of 1/3/7/4 096
+      on the fixture and a generated four-region world, and on `Test` (radius 8/32/64)
+      and `Test2` (radius 64). Radius 64 on `Test`: 662 → 252 ms (radius 32 368 → 113 ms,
+      radius 8 39 → 16 ms); benchmark chunk stage 0.69 → 0.28 s, Path Tracer steady 5.0 →
+      4.2 GiB (three runs within 1 %), peak unchanged. Found: batches of 1 024 lose most of
+      the gain (radius 64 371 ms); decompression stays sequential per region file (task 4
+      revisits it). Tests: 2 new unit tests, 1 opt-in real-save test.
+- [x] 2c. **Slimmer shader-pack geometry** (sp, app): a smaller `PackVertex` (half floats
+      and normalised integers, ~52 → ~32 bytes) and an upload streamed batch by batch
+      (no whole-world `PackMesh` and no per-pass copy at once). *Verify:* shader-pack GPU
+      tests and the handmade-pack tests unchanged (pixels equal or within a stated
+      tolerance); BSL and Complementary screenshots; `m8_big_world` steady and peak at
+      radius 64 before/after. Added after task 1 (maintainer, 2026-11-30): the pack
+      geometry is the largest per-chunk cost (785 KiB) and causes the load peak.
+      *Done (2026-12-01):* `PackVertex` 52 → 44 bytes (`mc_Entity` as `Unorm16x2` + 1,
+      `at_midBlock` as `Snorm8x4`; the patcher declares them `aktis_raw_*` and defines the
+      pack's name as an exact decode). ~32 bytes would need 16-bit positions and a draw
+      per region; not done (open question in shader-packs.md). The app streams sections
+      through `SectionBuilder` and `WorldUpload` (32 MiB batches) instead of building a
+      `PackMesh`. Radius 64 with BSL: build 5.8–7.4 → 4.8–5.2 s, Shader Pack steady 13.4
+      → 5.5–5.6 GiB, process peak 18.6 → 11.5 GiB (now the path-tracer upload), 8.1 →
+      1.1 GiB left after freeing everything. Images at radius 8: Complementary identical;
+      BSL 29 of 921 600 pixels differ by ≤ 2/255. Tests: 1 unit, 1 compile rule, 1 GPU
+      (a pack reads exact packed values); the handmade-pack GPU test also streams the
+      world in one-quad batches and must render the same pixels.
+- [x] 3. **Memory budget** (app, world): load-size estimate from task 1's per-chunk costs,
+      a Memory budget setting (Auto), the detail radius shrinks over budget and the app says
+      so; GPU out-of-memory errors caught. *Verify:* unit tests for the estimate; a low
+      budget (e.g. 4 GB) on `Test` shrinks radius 64 (the save has only 6 820 full chunks,
+      so radius 128 can't exceed the default budget there).
+      *Done (2026-12-01):* choices (maintainer): the control in the Project panel, saved
+      chunks counted from region headers (`World::chunk_rings`, 0.7 ms at radius 64),
+      checked against the load's peak, jobs and CLI (`--memory-budget`) included.
+      `budget.rs`: Auto = 50 % of RAM (`sysinfo`), estimate = 1.66 GiB + saved chunks ×
+      600 / 1 450 / 1 180 KiB (Preview / Path Tracer / Shader Pack), the loader loads the
+      largest radius that fits and says so; `memory_budget_gb` in project files; uploads
+      in wgpu out-of-memory scopes (`aktis_render::catch_out_of_memory`). The first costs
+      (from the benchmark) let BSL peak at 4.78 GB under 4 GB; refitted to the app's peaks
+      at radius 0/16/32. Verified in the app, radius 64 requested on `Test`: 4 GB →
+      radius 20 (BSL, peak 3.51 GB) / 18 (Path Tracer, 3.08 GB); 8 GB → 35 (7.54 GB) /
+      31 (7.22 GB). Not verified: an actual GPU out-of-memory failure (can't be provoked
+      safely); the panel's look (checked by code, not on screen). Open: switching to a
+      costlier engine after a load isn't re-checked. Tests: 4 unit (budget), 1 world, CLI
+      and project-file cases, 1 GPU, 1 opt-in real-save.
+- [x] 4. **Far-terrain data** (world): `aktis_world::lod`: per-column top height, top block
+      and water from `Heightmaps` + the top section, LOD levels 2/4/8/16 blocks per column,
+      read in parallel. *Verify:* handmade chunk NBT tests; on the real save the columns
+      match the top block of the full `BlockGrid`; time and memory for the whole save.
+      *Done (2026-12-01):* `aktis_world::lod` (`FarArea`, `FarTerrain`, `Column`,
+      `World::load_far`): `MOTION_BLOCKING` / `OCEAN_FLOOR` plus the two blocks each column
+      points at (borrowed NBT data), a block scan for chunks without heightmaps, levels by
+      ring (L0 1–16 … L4 beyond 240 chunks outside the detail area) keeping the highest
+      column, regions in parallel with states interned in region order. Real saves:
+      within radius 15 of spawn every level-0 column matches the block grid (`Test` and
+      `Test2`, 246 016 columns each, 0 mismatches). Whole `Test` save 0.13 s, 4.8 MiB;
+      D 8 / far 64 around spawn 6.4 MiB; far 512 0.22 s (missing region files skipped
+      without per-chunk checks; 1.14 s before). No disk cache needed (threshold 5 s). Not
+      covered: a real save without heightmaps (only the handmade chunk). Tests: 5 unit,
+      2 opt-in real-save.
+- [x] 5. **Far-terrain colours** (render): mean top-face colour per block state, tinted.
+      *Verify:* handmade texture tests.
+      *Done (2026-12-01):* `aktis_render::lod::LodPalette` (`build_for(&MeshAssets,
+      &BlockStates)`): topmost up-facing quads' coverage-weighted linear mean × tint;
+      fluids from their still texture × tint; waterlogged plants without an up face use
+      water; models without an up face use all faces; grey without a model or texture.
+      Found on `Test2`: snowy grass came out grey (its top is the untinted grass texture,
+      hidden in game by a snow layer the heightmap skips), so `snowy=true` states use the
+      snow colour. Real saves: grass `#526D30`, water `#29509F`, sand `#DBD0A4`, snow
+      `#F9FEFE`; only chests stay grey. Tests: 2 unit, 1 opt-in real-save.
+- [x] 6. **Far terrain in the preview** (render, app): LOD rings meshed as block columns
+      beyond the detail radius, no overlap or gap at the edge; Project panel Detail radius
+      + Far radius, `--far-radius`. *Verify:* GPU test on a generated world (no gap at the
+      edge); screenshot of `Test` at far radius 128.
+      *Done (2026-12-01):* `aktis_render::lod::mesh_far` (tops merged along rows, walls to
+      the lowest neighbour, non-far neighbours count as y −64, water floor + translucent
+      surface + sides, region tiles with a 12-byte vertex), `PreviewRenderer::upload_far`
+      with two pipelines; `FarTerrain::from_chunks`; the app loads far terrain beyond the
+      (possibly lowered) detail radius into the grid's states, meshes it with the preview
+      geometry, Project panel Detail radius + Far radius (64), `--far-radius`,
+      `far_radius` in project files (missing = 0), Loaded box row, far terrain in the
+      memory estimate (160 B per column). Found in the screenshots: a light seam at the
+      detail edge's water, from boundary water dipping (cells past the selection counted
+      as air; now ignored, for every engine) and far water sitting 1/9 block too high
+      (now at the detail mesh's 910/1024). `Test` D 8 / far 128: 823 k columns in 142 ms,
+      839 k quads in 218 ms, 43 MiB GPU, frame 2.7 → 3.0 ms; app peak 1.4 GB (estimate
+      2.1 GB). Not done: path tracer / shader packs (tasks 7, 8). Tests: 5 mesh, 1 GPU,
+      budget/CLI/project-file cases, `preview_real.rs` far options.
+- [x] 7. **Far terrain in the path tracer** (pt): heightfield traced beyond the near grid
+      (min/max mip walk), sun shadows. *Verify:* GPU test: albedo matches the preview;
+      ms per pass.
+      *Done (2026-12-01):* `aktis_pt::far::FarField` (one `u32` storage buffer: max tops
+      per 8 × 8 chunks and per chunk, chunk entries, 8-byte columns; binding 14, the 8th
+      storage buffer) with a CPU reference walk checked against brute force (800 random
+      rays); `trace_far` / `trace_scene` in `trace.wgsl` for every ray; far hits carry a
+      made-up flat quad (`FLAT_BIT`, `FAR_WATER_BIT`) so materials, water, shadows and the
+      views work unchanged. GPU: albedo matches the preview on a generated ring (0.05 % of
+      pixels differ); a far wall shadows the detail floor. App: the field is built with the
+      path-tracer geometry and uploaded after it; the estimate's far column cost 160 →
+      176 B. `Test` D 8 / far 128: 6.8 MiB; path view 2 bounces 6.5 → 12.0 ms/spp with
+      far terrain filling the horizon (more rays hit terrain and bounce). The design's
+      "GPU textures with a min/max mip pyramid" became one buffer with max tops (the
+      minimum is always the −64 bottom). Tests: 2 unit, 2 GPU, `pt_real.rs` far option.
+- [x] 8. **Far terrain in shader packs** (sp): `dh_terrain`/`dh_water` with the `dh*`
+      uniforms when the pack has them, else `gbuffers_terrain`. *Verify:* handmade pack
+      test; BSL and Complementary screenshots.
+      *Done (2026-12-01):* choices (maintainer): emulate Iris + Distant Horizons fully;
+      packs without `dh_*` programs show no far terrain. `Environment::distant_horizons`
+      defines `DISTANT_HORIZONS` for every program (the app recompiles when it changes);
+      `dh_terrain` / `dh_water` roles with their own depth buffer (`dhDepthTex1`,
+      `dhDepthTex0`), `dh*` uniforms (`dhNearPlane` 16, `DrawKind::Distant`), the patcher
+      supplies `dhMaterialId` (location 5 over the `entity` bytes), `geometry::dh_material`
+      and `FarPackMesh` from the preview's far quads (which now record a state per quad).
+      Found in the BSL and Complementary screenshots: (1) BSL hides far terrain within `far`
+      and detail terrain beyond it, so with an off-centre camera far terrain went missing —
+      `far` is now the distance to the detail area's nearest edge while far terrain is drawn,
+      and the far mesh also covers the detail area (`FarTerrain::with_detail_area`, columns
+      scanned from the grid), as Distant Horizons does; (2) far water is depth-tested against
+      the detail area through a depth merge in the far projection. `Test` D 8 / far 128:
+      both packs build with no problems, 164 MiB of far vertices, BSL 6.0 → 8.2 ms per frame;
+      app peak 2.3 GB (estimate 2.6 GB with the Shader Pack far column cost, now per engine:
+      120 / 140 / 460 B). Not done: `dh_shadow`. Found on the way (pre-existing since M7,
+      not fixed here): the app's saved state never decodes because the timeline's `in`/`out`
+      are read as RON options. Tests: 1 GPU (handmade DH pack), 2 world, macros and budget
+      cases, `pack_real.rs` far option.
+- [x] 9. **Re-centring** (app): when the camera leaves the detail area, load the new one in
+      the background and swap it in; far terrain stays. *Verify:* unit tests for the
+      trigger; flying across the save by hand.
+      *Done (2026-12-01):* `loader::recentre_target` (camera chunk more than max(D/2, 2)
+      chunks from the centre's) and `App::maybe_recentre`: the same request centred on the
+      camera, camera kept, old world shown until the swap; not while loading, playing back,
+      rendering the queue or a job, or with a custom Centre; a failed re-centre isn't
+      retried in the same chunk; Loaded box Centre row. Flight east across `Test` (D 8,
+      far 128): a re-centre every 80 blocks, 0.38–0.46 s each (opt-in
+      `real_world_recentring_flight`). Not verified: flying by hand in the app (for the
+      smoke test, task 10). Tests: 1 unit, 1 opt-in real-save.
+- [x] 10. **Close M8**: numbers, docs pass, smoke-test rows. *Verify:* smoke test on macOS
+      (and Windows if possible).
+      *Done (2026-12-01):* numbers in `far-terrain.md` → "M8 results". At radius 64 in the
+      app: Preview 2.8 / 5.3 GB, Path Tracer 6.4 / 11.3 GB, BSL 6.5 / 8.2 GB steady / peak
+      (before M8: 14 / 20 GB). At detail 16 / far 256 (967 k far columns): Path Tracer
+      1.4 / 4.1 GB, BSL 2.8 / 4.8 GB. Found while measuring: a world opened without a
+      centre loads around spawn even when the timeline keys the camera elsewhere, so it
+      re-centres and loads twice (both under 1 s); left as an open question. Docs pass:
+      `far-terrain.md` Working (task table; the "planned" leftovers and the far-columns
+      residency row fixed; shader packs' far columns under the detail area noted),
+      `overview.md` (M8 no longer planned). Smoke-test rows 30–35 added; they passed on
+      macOS (maintainer, 2026-12-01). Not run: anything on Windows.
+
+M8 closed on 2026-12-01 (maintainer: all defaults). Smoke-test rows 30–35 passed on macOS
+(maintainer, 2026-12-01), including flying by hand for task 9. Open: Windows (DX12/Vulkan)
+smoke tests for M8 (far terrain in all three engines, the budget's
+RAM query). Open questions in `far-terrain.md`: re-centring reuses no overlap, the first
+load ignores a keyed camera, `dh_shadow` programs aren't run, discrete-GPU memory isn't
+counted on its own.
+
+Out of scope for M8: chunk-by-chunk streaming, hiding unseen cave faces, a disk cache for
+far tiles (unless task 4 needs it), overhangs and caves in far terrain, far entities.
+
+## After 0.1.0 (planned)
+
+No milestones are defined yet. Collected from the milestones' out-of-scope notes and the
+subsystem docs' open questions, roughly by how often they came up:
+
+| Area | Item | From |
+|---|---|---|
+| Platforms | Windows (DX12/Vulkan) smoke tests by hand for M3–M8 | M3–M8 closes |
+| Platforms | Signed and notarized macOS builds, a `.app` bundle | [ci-and-release.md](dev/ci-and-release.md) |
+| World | Biome tints, block entities (chests, signs, …), mobs and armor stands | M1, [world.md](subsystems/world.md), [assets.md](subsystems/assets.md) |
+| Shader packs | Pack options UI, compute passes, raw/resource-location custom textures, `dh_shadow`, cloud/weather/entity programs | [shader-packs.md](subsystems/shader-packs.md) |
+| Path tracer | 16-bit PNG/EXR output, motion blur, temporal denoising | M2, M7 |
+| Animation | Headless rendering, graph editor and Bézier handles, animated block textures, animating engine settings | M7, [animation.md](subsystems/animation.md) |
+| Big worlds | Re-centring that keeps the overlap, centring the first load on a keyed camera, hiding unseen cave faces, chunk streaming, overhangs and caves far away | M8, [far-terrain.md](subsystems/far-terrain.md) |

@@ -1,0 +1,1031 @@
+//! Keyframe timeline: per-property tracks evaluated into a plain [`Scene`] (ADR 0018).
+//!
+//! Each animatable scene field is its own [`Track`] of [`Key`]s. [`Timeline::scene_at`]
+//! applies every enabled track to a base scene at a time in seconds; engines only ever see
+//! the resulting `Scene`. The maths (interpolation modes, angle unwrapping, the camera's
+//! centripetal Catmull-Rom path with arc-length timing, Look at) is described in
+//! `docs/subsystems/animation.md`.
+
+use std::ops::Range;
+
+use glam::Vec3;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::Scene;
+
+/// Frame rates a timeline can use.
+pub const FPS_CHOICES: [u32; 4] = [24, 25, 30, 60];
+/// Frame rate of a new timeline.
+pub const DEFAULT_FPS: u32 = 30;
+/// Length of a new timeline in seconds.
+pub const DEFAULT_DURATION: f64 = 10.0;
+/// A Look at target closer to the camera than this (blocks) gives no direction.
+pub const LOOK_AT_MIN_DISTANCE: f32 = 0.01;
+/// Arc-length samples per camera-path segment.
+const ARC_SAMPLES: usize = 64;
+
+/// An animatable scene value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Property {
+    /// `camera.position` (vec3, spatial path).
+    CameraPosition,
+    /// `camera.yaw` (degrees, wraps).
+    CameraYaw,
+    /// `camera.pitch` (degrees).
+    CameraPitch,
+    /// `camera.roll` (degrees, wraps).
+    CameraRoll,
+    /// `camera.fov_y` (degrees).
+    CameraFovY,
+    /// `camera.exposure` (EV).
+    CameraExposure,
+    /// `camera.look_at` (vec3): not a scene field; when keyed it sets yaw and pitch.
+    CameraLookAt,
+    /// `sun.azimuth` (degrees, wraps).
+    SunAzimuth,
+    /// `sun.altitude` (degrees).
+    SunAltitude,
+    /// `sun.intensity`.
+    SunIntensity,
+    /// `sun.angular_diameter` (degrees).
+    SunAngularDiameter,
+    /// `sky.intensity`.
+    SkyIntensity,
+    /// `sky.turbidity`.
+    SkyTurbidity,
+    /// `fog.density`.
+    FogDensity,
+    /// `fog.height_falloff`.
+    FogHeightFalloff,
+    /// `fog.base_height`.
+    FogBaseHeight,
+    /// `fog.color` (vec3, linear RGB).
+    FogColor,
+    /// `fog.anisotropy`.
+    FogAnisotropy,
+}
+
+/// Whether a property holds a number or a vector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    /// A single number.
+    Scalar,
+    /// Three numbers.
+    Vec3,
+}
+
+impl Property {
+    /// Every property, in UI order (Camera, Sun, Sky, Fog).
+    pub const ALL: [Property; 18] = [
+        Property::CameraPosition,
+        Property::CameraYaw,
+        Property::CameraPitch,
+        Property::CameraRoll,
+        Property::CameraFovY,
+        Property::CameraExposure,
+        Property::CameraLookAt,
+        Property::SunAzimuth,
+        Property::SunAltitude,
+        Property::SunIntensity,
+        Property::SunAngularDiameter,
+        Property::SkyIntensity,
+        Property::SkyTurbidity,
+        Property::FogDensity,
+        Property::FogHeightFalloff,
+        Property::FogBaseHeight,
+        Property::FogColor,
+        Property::FogAnisotropy,
+    ];
+
+    /// The property path used in files, e.g. `"camera.position"`.
+    pub fn path(self) -> &'static str {
+        match self {
+            Property::CameraPosition => "camera.position",
+            Property::CameraYaw => "camera.yaw",
+            Property::CameraPitch => "camera.pitch",
+            Property::CameraRoll => "camera.roll",
+            Property::CameraFovY => "camera.fov_y",
+            Property::CameraExposure => "camera.exposure",
+            Property::CameraLookAt => "camera.look_at",
+            Property::SunAzimuth => "sun.azimuth",
+            Property::SunAltitude => "sun.altitude",
+            Property::SunIntensity => "sun.intensity",
+            Property::SunAngularDiameter => "sun.angular_diameter",
+            Property::SkyIntensity => "sky.intensity",
+            Property::SkyTurbidity => "sky.turbidity",
+            Property::FogDensity => "fog.density",
+            Property::FogHeightFalloff => "fog.height_falloff",
+            Property::FogBaseHeight => "fog.base_height",
+            Property::FogColor => "fog.color",
+            Property::FogAnisotropy => "fog.anisotropy",
+        }
+    }
+
+    /// The property with this path, if any.
+    pub fn from_path(path: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.path() == path)
+    }
+
+    /// Whether keys hold a number or a vector.
+    pub fn kind(self) -> ValueKind {
+        match self {
+            Property::CameraPosition | Property::CameraLookAt | Property::FogColor => {
+                ValueKind::Vec3
+            }
+            _ => ValueKind::Scalar,
+        }
+    }
+
+    /// Angles that take the shorter way round between keys.
+    pub fn wraps(self) -> bool {
+        matches!(
+            self,
+            Property::CameraYaw | Property::CameraRoll | Property::SunAzimuth
+        )
+    }
+
+    /// The property's value in `scene`; `None` for `camera.look_at`, which has no field.
+    pub fn get(self, scene: &Scene) -> Option<Value> {
+        let s = Value::Scalar;
+        Some(match self {
+            Property::CameraPosition => Value::Vec3(scene.camera.position),
+            Property::CameraYaw => s(scene.camera.yaw),
+            Property::CameraPitch => s(scene.camera.pitch),
+            Property::CameraRoll => s(scene.camera.roll),
+            Property::CameraFovY => s(scene.camera.fov_y),
+            Property::CameraExposure => s(scene.camera.exposure),
+            Property::CameraLookAt => return None,
+            Property::SunAzimuth => s(scene.sun.azimuth),
+            Property::SunAltitude => s(scene.sun.altitude),
+            Property::SunIntensity => s(scene.sun.intensity),
+            Property::SunAngularDiameter => s(scene.sun.angular_diameter),
+            Property::SkyIntensity => s(scene.sky.intensity),
+            Property::SkyTurbidity => s(scene.sky.turbidity),
+            Property::FogDensity => s(scene.fog.density),
+            Property::FogHeightFalloff => s(scene.fog.height_falloff),
+            Property::FogBaseHeight => s(scene.fog.base_height),
+            Property::FogColor => Value::Vec3(scene.fog.color),
+            Property::FogAnisotropy => s(scene.fog.anisotropy),
+        })
+    }
+
+    /// Writes `value` into `scene`. Ignores values of the wrong kind and `camera.look_at`.
+    pub fn set(self, scene: &mut Scene, value: Value) {
+        let field: &mut f32 = match (self, value) {
+            (Property::CameraPosition, Value::Vec3(v)) => {
+                scene.camera.position = v;
+                return;
+            }
+            (Property::FogColor, Value::Vec3(v)) => {
+                scene.fog.color = v;
+                return;
+            }
+            (_, Value::Vec3(_)) | (Property::CameraLookAt, _) => return,
+            (Property::CameraYaw, _) => &mut scene.camera.yaw,
+            (Property::CameraPitch, _) => &mut scene.camera.pitch,
+            (Property::CameraRoll, _) => &mut scene.camera.roll,
+            (Property::CameraFovY, _) => &mut scene.camera.fov_y,
+            (Property::CameraExposure, _) => &mut scene.camera.exposure,
+            (Property::SunAzimuth, _) => &mut scene.sun.azimuth,
+            (Property::SunAltitude, _) => &mut scene.sun.altitude,
+            (Property::SunIntensity, _) => &mut scene.sun.intensity,
+            (Property::SunAngularDiameter, _) => &mut scene.sun.angular_diameter,
+            (Property::SkyIntensity, _) => &mut scene.sky.intensity,
+            (Property::SkyTurbidity, _) => &mut scene.sky.turbidity,
+            (Property::FogDensity, _) => &mut scene.fog.density,
+            (Property::FogHeightFalloff, _) => &mut scene.fog.height_falloff,
+            (Property::FogBaseHeight, _) => &mut scene.fog.base_height,
+            (Property::FogAnisotropy, _) => &mut scene.fog.anisotropy,
+            (Property::CameraPosition | Property::FogColor, Value::Scalar(_)) => return,
+        };
+        if let Value::Scalar(x) = value {
+            *field = x;
+        }
+    }
+}
+
+impl Serialize for Property {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.path())
+    }
+}
+
+impl<'de> Deserialize<'de> for Property {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let path = String::deserialize(deserializer)?;
+        Property::from_path(&path)
+            .ok_or_else(|| serde::de::Error::custom(format!("unknown property `{path}`")))
+    }
+}
+
+/// A key's value: a number, or `[x, y, z]`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    /// A single number.
+    Scalar(f32),
+    /// Three numbers.
+    Vec3(Vec3),
+}
+
+impl Value {
+    /// Whether this is a number or a vector.
+    pub fn kind(self) -> ValueKind {
+        match self {
+            Value::Scalar(_) => ValueKind::Scalar,
+            Value::Vec3(_) => ValueKind::Vec3,
+        }
+    }
+
+    fn is_finite(self) -> bool {
+        match self {
+            Value::Scalar(x) => x.is_finite(),
+            Value::Vec3(v) => v.is_finite(),
+        }
+    }
+}
+
+/// How the segment from a key to the next one is interpolated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Interp {
+    /// Hold this key's value until the next key.
+    Step,
+    /// Straight line (for the camera path: a straight segment at steady speed).
+    Linear,
+    /// Cubic Hermite with automatic, non-overshooting tangents; starts and ends at rest.
+    #[default]
+    Smooth,
+    /// Cubic ease in and out (zero slope at both keys).
+    Ease,
+}
+
+/// One keyframe.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Key {
+    /// Time in seconds.
+    pub time: f64,
+    /// Value at that time.
+    pub value: Value,
+    /// Interpolation of the segment that starts at this key.
+    #[serde(default)]
+    pub interp: Interp,
+}
+
+/// The keys of one property.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Track {
+    /// The animated property.
+    pub property: Property,
+    /// The stopwatch: a disabled track leaves the base scene's value.
+    pub enabled: bool,
+    /// `camera.position` only: spread the time between the first and last key evenly over
+    /// the path's length. Every segment then follows the curve and key modes are ignored.
+    #[serde(skip_serializing_if = "is_false")]
+    pub constant_speed: bool,
+    /// Keys sorted by time, at most one per time.
+    pub keys: Vec<Key>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl Track {
+    /// An enabled track with no keys.
+    pub fn new(property: Property) -> Self {
+        Self {
+            property,
+            enabled: true,
+            constant_speed: false,
+            keys: Vec::new(),
+        }
+    }
+
+    /// Adds `key`, replacing a key at the same time and keeping the keys sorted. Keys of the
+    /// wrong kind or with non-finite numbers are ignored.
+    pub fn set_key(&mut self, key: Key) {
+        if key.value.kind() != self.property.kind() || !key.value.is_finite() {
+            return;
+        }
+        match self.keys.binary_search_by(|k| k.time.total_cmp(&key.time)) {
+            Ok(i) => self.keys[i] = key,
+            Err(i) => self.keys.insert(i, key),
+        }
+    }
+
+    /// Whether the track changes the scene (enabled and keyed).
+    pub fn is_active(&self) -> bool {
+        self.enabled && !self.keys.is_empty()
+    }
+
+    /// The track's value at `t` as evaluation uses it (angles normalised, the camera path
+    /// for `camera.position`); `None` without keys. Ignores `enabled`.
+    pub fn value_at(&self, t: f64) -> Option<Value> {
+        match self.property {
+            Property::CameraPosition => PositionPath::new(self).map(|p| Value::Vec3(p.sample(t))),
+            p => match p.kind() {
+                ValueKind::Vec3 => self.sample_vec3(t).map(Value::Vec3),
+                ValueKind::Scalar => self
+                    .sample_scalar(t)
+                    .map(|y| Value::Scalar(normalise_angle(p, y) as f32)),
+            },
+        }
+    }
+
+    /// Scalar value at `t`, angles unwrapped but not normalised. `None` for vector tracks or
+    /// without keys.
+    fn sample_scalar(&self, t: f64) -> Option<f64> {
+        let mut prev: Option<f64> = None;
+        let points: Vec<(f64, f64, Interp)> = self
+            .keys
+            .iter()
+            .map(|k| match k.value {
+                Value::Scalar(x) => {
+                    let mut y = f64::from(x);
+                    if let (true, Some(p)) = (self.property.wraps(), prev) {
+                        y = p + wrap180(y - p);
+                    }
+                    prev = Some(y);
+                    Some((k.time, y, k.interp))
+                }
+                Value::Vec3(_) => None,
+            })
+            .collect::<Option<_>>()?;
+        sample_curve(&points, t)
+    }
+
+    /// Vector value at `t`, each component interpolated on its own (not a spatial path).
+    fn sample_vec3(&self, t: f64) -> Option<Vec3> {
+        let axis = |i: usize| -> Option<f64> {
+            let points: Vec<(f64, f64, Interp)> = self
+                .keys
+                .iter()
+                .map(|k| match k.value {
+                    Value::Vec3(v) => Some((k.time, f64::from(v[i]), k.interp)),
+                    Value::Scalar(_) => None,
+                })
+                .collect::<Option<_>>()?;
+            sample_curve(&points, t)
+        };
+        Some(Vec3::new(axis(0)? as f32, axis(1)? as f32, axis(2)? as f32))
+    }
+}
+
+/// Keyframe tracks plus the frame rate, length and render range.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RawTimeline")]
+pub struct Timeline {
+    /// Frames per second, one of [`FPS_CHOICES`].
+    pub fps: u32,
+    /// Length in seconds.
+    pub duration: f64,
+    /// Start of the render range in seconds.
+    #[serde(rename = "in")]
+    pub in_point: f64,
+    /// End of the render range in seconds (exclusive: the frame at `out` isn't rendered).
+    #[serde(rename = "out")]
+    pub out_point: f64,
+    /// At most one track per property.
+    pub tracks: Vec<Track>,
+}
+
+impl Default for Timeline {
+    fn default() -> Self {
+        Self {
+            fps: DEFAULT_FPS,
+            duration: DEFAULT_DURATION,
+            in_point: 0.0,
+            out_point: DEFAULT_DURATION,
+            tracks: Vec::new(),
+        }
+    }
+}
+
+impl Timeline {
+    /// The track of `property`, if any.
+    pub fn track(&self, property: Property) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.property == property)
+    }
+
+    /// The track of `property`, created (enabled, no keys) if missing.
+    pub fn track_mut(&mut self, property: Property) -> &mut Track {
+        let i = match self.tracks.iter().position(|t| t.property == property) {
+            Some(i) => i,
+            None => {
+                self.tracks.push(Track::new(property));
+                self.tracks.len() - 1
+            }
+        };
+        &mut self.tracks[i]
+    }
+
+    /// Time of frame `frame` (frame 0 is at time 0).
+    pub fn frame_time(&self, frame: u32) -> f64 {
+        f64::from(frame) / f64::from(self.fps.max(1))
+    }
+
+    /// The nearest frame to time `t` (never negative).
+    pub fn frame_at(&self, t: f64) -> u32 {
+        (t * f64::from(self.fps)).round().max(0.0) as u32
+    }
+
+    /// The frames from `in` to `out`, `out` excluded: 0–10 s at 30 fps is frames 0..300.
+    pub fn frame_range(&self) -> Range<u32> {
+        self.frame_at(self.in_point)..self.frame_at(self.out_point)
+    }
+
+    /// The `[timeline]` section as compact TOML: one line per key, as in the documented
+    /// project-file example (`toml`'s own writer would give every key its own table). Reads
+    /// back with `toml` into an equal timeline.
+    pub fn to_toml_section(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(out, "[timeline]");
+        let _ = writeln!(out, "fps = {}", self.fps);
+        let _ = writeln!(out, "duration = {}", toml_float(self.duration));
+        let _ = writeln!(out, "in = {}", toml_float(self.in_point));
+        let _ = writeln!(out, "out = {}", toml_float(self.out_point));
+        for track in &self.tracks {
+            let _ = writeln!(out, "\n[[timeline.tracks]]");
+            let _ = writeln!(out, "property = \"{}\"", track.property.path());
+            let _ = writeln!(out, "enabled = {}", track.enabled);
+            if track.constant_speed {
+                let _ = writeln!(out, "constant_speed = true");
+            }
+            if track.keys.is_empty() {
+                let _ = writeln!(out, "keys = []");
+                continue;
+            }
+            let _ = writeln!(out, "keys = [");
+            for key in &track.keys {
+                let value = match key.value {
+                    Value::Scalar(x) => toml_float32(x),
+                    Value::Vec3(v) => format!(
+                        "[{}, {}, {}]",
+                        toml_float32(v.x),
+                        toml_float32(v.y),
+                        toml_float32(v.z)
+                    ),
+                };
+                let interp = match key.interp {
+                    Interp::Step => "step",
+                    Interp::Linear => "linear",
+                    Interp::Smooth => "smooth",
+                    Interp::Ease => "ease",
+                };
+                let _ = writeln!(
+                    out,
+                    "  {{ time = {}, value = {value}, interp = \"{interp}\" }},",
+                    toml_float(key.time)
+                );
+            }
+            let _ = writeln!(out, "]");
+        }
+        out
+    }
+
+    /// The camera path, when `camera.position` is active.
+    pub fn position_path(&self) -> Option<PositionPath> {
+        self.track(Property::CameraPosition)
+            .filter(|t| t.is_active())
+            .and_then(PositionPath::new)
+    }
+
+    /// `base` with every active track applied at time `t` (seconds). Look at, when active,
+    /// replaces yaw and pitch. Angles from tracks are normalised (yaw and azimuth to
+    /// 0–360°, roll to −180…180°).
+    pub fn scene_at(&self, base: &Scene, t: f64) -> Scene {
+        let mut scene = base.clone();
+        let mut look_at = None;
+        for track in self.tracks.iter().filter(|t| t.is_active()) {
+            let p = track.property;
+            match p {
+                Property::CameraPosition => {
+                    if let Some(path) = PositionPath::new(track) {
+                        scene.camera.position = path.sample(t);
+                    }
+                }
+                Property::CameraLookAt => look_at = track.sample_vec3(t),
+                _ => match p.kind() {
+                    ValueKind::Vec3 => {
+                        if let Some(v) = track.sample_vec3(t) {
+                            p.set(&mut scene, Value::Vec3(v));
+                        }
+                    }
+                    ValueKind::Scalar => {
+                        if let Some(y) = track.sample_scalar(t) {
+                            p.set(&mut scene, Value::Scalar(normalise_angle(p, y) as f32));
+                        }
+                    }
+                },
+            }
+        }
+        if let Some((yaw, pitch)) =
+            look_at.and_then(|target| look_angles(scene.camera.position, target))
+        {
+            scene.camera.yaw = yaw;
+            scene.camera.pitch = pitch;
+        }
+        scene
+    }
+}
+
+/// Yaw and pitch (degrees, Minecraft convention) looking from `eye` at `target`; `None` when
+/// they are closer than [`LOOK_AT_MIN_DISTANCE`] (the yaw/pitch tracks or base apply then).
+pub fn look_angles(eye: Vec3, target: Vec3) -> Option<(f32, f32)> {
+    let d = target - eye;
+    let len = d.length();
+    if len.is_nan() || len < LOOK_AT_MIN_DISTANCE {
+        return None;
+    }
+    let yaw = (-d.x).atan2(d.z).to_degrees().rem_euclid(360.0);
+    let pitch = (-d.y / len).clamp(-1.0, 1.0).asin().to_degrees();
+    Some((yaw, pitch))
+}
+
+/// A TOML float that reads back to exactly `x` (shortest round-trip form; TOML spells the
+/// special values `inf`, `-inf` and `nan`).
+fn toml_float(x: f64) -> String {
+    if x.is_nan() {
+        "nan".to_owned()
+    } else if x.is_infinite() {
+        if x > 0.0 { "inf" } else { "-inf" }.to_owned()
+    } else {
+        format!("{x:?}")
+    }
+}
+
+/// [`toml_float`] for `f32`: the shortest form that reads back to the same `f32`.
+fn toml_float32(x: f32) -> String {
+    if x.is_finite() {
+        format!("{x:?}")
+    } else {
+        toml_float(f64::from(x))
+    }
+}
+
+/// Maps an angle difference into (−180, 180]; exactly 180 stays positive.
+fn wrap180(x: f64) -> f64 {
+    x - 360.0 * ((x - 180.0) / 360.0).ceil()
+}
+
+fn normalise_angle(p: Property, y: f64) -> f64 {
+    match p {
+        Property::CameraYaw | Property::SunAzimuth => y.rem_euclid(360.0),
+        Property::CameraRoll => wrap180(y),
+        _ => y,
+    }
+}
+
+/// The segment containing `t`: `(i, u)` with `times[i] <= t < times[i + 1]` and `u` in
+/// [0, 1). `None` before the first or from the last time on (hold).
+fn segment_at(times: impl Fn(usize) -> f64, n: usize, t: f64) -> Option<(usize, f64)> {
+    if n < 2 || t <= times(0) || t >= times(n - 1) {
+        return None;
+    }
+    // Largest i with times(i) <= t.
+    let (mut lo, mut hi) = (0, n - 1);
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        if times(mid) <= t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let h = times(lo + 1) - times(lo);
+    Some((lo, if h > 0.0 { (t - times(lo)) / h } else { 0.0 }))
+}
+
+/// Automatic slope at point `k` (per unit time): monotone Catmull-Rom (Fritsch–Carlson
+/// clamp), zero at the ends and at local extremes.
+fn auto_slope(points: &[(f64, f64, Interp)], k: usize) -> f64 {
+    if k == 0 || k + 1 >= points.len() {
+        return 0.0;
+    }
+    let (t0, y0, _) = points[k - 1];
+    let (t1, y1, _) = points[k];
+    let (t2, y2, _) = points[k + 1];
+    if t1 <= t0 || t2 <= t1 {
+        return 0.0;
+    }
+    let (d0, d1) = ((y1 - y0) / (t1 - t0), (y2 - y1) / (t2 - t1));
+    if d0 * d1 <= 0.0 {
+        return 0.0;
+    }
+    let m = (y2 - y0) / (t2 - t0);
+    let limit = 3.0 * d0.abs().min(d1.abs());
+    m.clamp(-limit, limit)
+}
+
+fn hermite(y0: f64, m0: f64, y1: f64, m1: f64, u: f64) -> f64 {
+    let (u2, u3) = (u * u, u * u * u);
+    (2.0 * u3 - 3.0 * u2 + 1.0) * y0
+        + (u3 - 2.0 * u2 + u) * m0
+        + (-2.0 * u3 + 3.0 * u2) * y1
+        + (u3 - u2) * m1
+}
+
+fn smoothstep(u: f64) -> f64 {
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Samples `(time, value, interp)` points (sorted by time) at `t`.
+fn sample_curve(points: &[(f64, f64, Interp)], t: f64) -> Option<f64> {
+    let (first, last) = (points.first()?, points.last()?);
+    let Some((i, u)) = segment_at(|i| points[i].0, points.len(), t) else {
+        return Some(if t <= first.0 { first.1 } else { last.1 });
+    };
+    let ((t0, y0, interp), (t1, y1, _)) = (points[i], points[i + 1]);
+    Some(match interp {
+        Interp::Step => y0,
+        Interp::Linear => y0 + (y1 - y0) * u,
+        Interp::Ease => y0 + (y1 - y0) * smoothstep(u),
+        Interp::Smooth => {
+            let h = t1 - t0;
+            let (m0, m1) = (auto_slope(points, i), auto_slope(points, i + 1));
+            hermite(y0, m0 * h, y1, m1 * h, u)
+        }
+    })
+}
+
+/// Shape of one camera-path segment.
+#[derive(Debug, Clone, PartialEq)]
+enum Shape {
+    /// Holds the start point (a `step` key); the camera jumps at the next key.
+    Hold,
+    /// A straight line (a `linear` key).
+    Line,
+    /// Centripetal Catmull-Rom in Hermite form (`p0`, `m0`, `p1`, `m1` over u ∈ [0, 1]),
+    /// with the cumulative chord length at `u = j / ARC_SAMPLES`.
+    Curve {
+        p0: Vec3,
+        m0: Vec3,
+        p1: Vec3,
+        m1: Vec3,
+        arc: Vec<f32>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Segment {
+    shape: Shape,
+    /// Path length of the segment (0 for a hold).
+    length: f32,
+}
+
+/// The camera's position path: built once from a `camera.position` track, sampled many times
+/// (playback, the path overlay, rendering).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PositionPath {
+    times: Vec<f64>,
+    points: Vec<Vec3>,
+    interps: Vec<Interp>,
+    constant_speed: bool,
+    segments: Vec<Segment>,
+    /// Path length from the first key to each key.
+    distance: Vec<f64>,
+}
+
+impl PositionPath {
+    /// Builds the path of a `camera.position` track; `None` without vec3 keys.
+    pub fn new(track: &Track) -> Option<Self> {
+        let mut times = Vec::new();
+        let mut points = Vec::new();
+        let mut interps = Vec::new();
+        for k in &track.keys {
+            let Value::Vec3(p) = k.value else { return None };
+            times.push(k.time);
+            points.push(p);
+            interps.push(k.interp);
+        }
+        if points.is_empty() {
+            return None;
+        }
+        let n = points.len();
+        let at = |i: isize| -> Vec3 {
+            // Phantom end points continue the first and last segment.
+            if i < 0 {
+                if n > 1 {
+                    2.0 * points[0] - points[1]
+                } else {
+                    points[0]
+                }
+            } else if i as usize >= n {
+                if n > 1 {
+                    2.0 * points[n - 1] - points[n - 2]
+                } else {
+                    points[n - 1]
+                }
+            } else {
+                points[i as usize]
+            }
+        };
+        let mut segments = Vec::with_capacity(n.saturating_sub(1));
+        for i in 0..n.saturating_sub(1) {
+            let (a, b) = (points[i], points[i + 1]);
+            let mode = if track.constant_speed {
+                Interp::Smooth
+            } else {
+                interps[i]
+            };
+            let segment = match mode {
+                Interp::Step => Segment {
+                    shape: Shape::Hold,
+                    length: 0.0,
+                },
+                Interp::Linear => Segment {
+                    shape: Shape::Line,
+                    length: a.distance(b),
+                },
+                Interp::Smooth | Interp::Ease => {
+                    let ii = i as isize;
+                    curve_segment(at(ii - 1), a, b, at(ii + 2))
+                }
+            };
+            segments.push(segment);
+        }
+        let mut distance = vec![0.0];
+        for s in &segments {
+            distance.push(distance.last().unwrap() + f64::from(s.length));
+        }
+        Some(Self {
+            times,
+            points,
+            interps,
+            constant_speed: track.constant_speed,
+            segments,
+            distance,
+        })
+    }
+
+    /// Total path length from the first to the last key, in blocks.
+    pub fn length(&self) -> f64 {
+        *self.distance.last().unwrap_or(&0.0)
+    }
+
+    /// The key positions.
+    pub fn key_points(&self) -> &[Vec3] {
+        &self.points
+    }
+
+    /// Camera position at time `t`; holds the first/last key outside their range.
+    pub fn sample(&self, t: f64) -> Vec3 {
+        let n = self.points.len();
+        if self.constant_speed {
+            let (t0, t1) = (self.times[0], self.times[n - 1]);
+            if n < 2 || t <= t0 || t1 <= t0 {
+                return self.points[0];
+            }
+            if t >= t1 {
+                return self.points[n - 1];
+            }
+            let s = self.length() * (t - t0) / (t1 - t0);
+            return self.at_distance(s);
+        }
+        let Some((i, u)) = segment_at(|i| self.times[i], n, t) else {
+            return if t <= self.times[0] {
+                self.points[0]
+            } else {
+                self.points[n - 1]
+            };
+        };
+        let segment = &self.segments[i];
+        let fraction = match self.interps[i] {
+            Interp::Step => 0.0,
+            Interp::Linear => u,
+            Interp::Ease => smoothstep(u),
+            Interp::Smooth => {
+                // Distance along the path is a monotone Hermite curve over the keys'
+                // distances, so the speed changes smoothly and never runs backwards.
+                let points: Vec<(f64, f64, Interp)> = self
+                    .times
+                    .iter()
+                    .zip(&self.distance)
+                    .map(|(&t, &d)| (t, d, Interp::Smooth))
+                    .collect();
+                let s = sample_curve(&points, t).unwrap_or(self.distance[i]);
+                if segment.length > 0.0 {
+                    ((s - self.distance[i]) / f64::from(segment.length)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            }
+        };
+        self.point_in(i, fraction as f32 * segment.length)
+    }
+
+    /// The point `s` blocks along the whole path.
+    fn at_distance(&self, s: f64) -> Vec3 {
+        let i = match self.distance.partition_point(|&d| d <= s) {
+            0 => 0,
+            k => (k - 1).min(self.segments.len().saturating_sub(1)),
+        };
+        if self.segments.is_empty() {
+            return self.points[0];
+        }
+        let local = (s - self.distance[i]).clamp(0.0, f64::from(self.segments[i].length));
+        self.point_in(i, local as f32)
+    }
+
+    /// The point `along` blocks into segment `i`.
+    fn point_in(&self, i: usize, along: f32) -> Vec3 {
+        let (a, b) = (self.points[i], self.points[i + 1]);
+        let segment = &self.segments[i];
+        match &segment.shape {
+            Shape::Hold => a,
+            Shape::Line => {
+                if segment.length > 0.0 {
+                    a.lerp(b, (along / segment.length).clamp(0.0, 1.0))
+                } else {
+                    a
+                }
+            }
+            Shape::Curve {
+                p0,
+                m0,
+                p1,
+                m1,
+                arc,
+            } => {
+                // Invert the arc-length table: the sample interval holding `along`, then lerp.
+                let j = arc.partition_point(|&d| d < along).clamp(1, ARC_SAMPLES);
+                let (d0, d1) = (arc[j - 1], arc[j]);
+                let f = if d1 > d0 {
+                    ((along - d0) / (d1 - d0)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let u = ((j - 1) as f32 + f) / ARC_SAMPLES as f32;
+                hermite_vec3(*p0, *m0, *p1, *m1, u)
+            }
+        }
+    }
+}
+
+fn hermite_vec3(p0: Vec3, m0: Vec3, p1: Vec3, m1: Vec3, u: f32) -> Vec3 {
+    let (u2, u3) = (u * u, u * u * u);
+    p0 * (2.0 * u3 - 3.0 * u2 + 1.0)
+        + m0 * (u3 - 2.0 * u2 + u)
+        + p1 * (-2.0 * u3 + 3.0 * u2)
+        + m1 * (u3 - u2)
+}
+
+/// Centripetal (α = 0.5) Catmull-Rom segment from `p1` to `p2`, in Hermite form.
+fn curve_segment(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Segment {
+    if p1.distance(p2) <= f32::EPSILON {
+        return Segment {
+            shape: Shape::Hold,
+            length: 0.0,
+        };
+    }
+    // Knot intervals |Δp|^0.5, kept away from 0 for coincident neighbours.
+    let dt = |a: Vec3, b: Vec3| a.distance(b).sqrt().max(1e-4);
+    let (t01, t12, t23) = (dt(p0, p1), dt(p1, p2), dt(p2, p3));
+    let m1 = ((p1 - p0) / t01 - (p2 - p0) / (t01 + t12) + (p2 - p1) / t12) * t12;
+    let m2 = ((p2 - p1) / t12 - (p3 - p1) / (t12 + t23) + (p3 - p2) / t23) * t12;
+    let mut arc = Vec::with_capacity(ARC_SAMPLES + 1);
+    arc.push(0.0);
+    let mut prev = p1;
+    for j in 1..=ARC_SAMPLES {
+        let p = hermite_vec3(p1, m1, p2, m2, j as f32 / ARC_SAMPLES as f32);
+        arc.push(arc[j - 1] + prev.distance(p));
+        prev = p;
+    }
+    Segment {
+        length: arc[ARC_SAMPLES],
+        shape: Shape::Curve {
+            p0: p1,
+            m0: m1,
+            p1: p2,
+            m1: m2,
+            arc,
+        },
+    }
+}
+
+/// The timeline as read from a file, before validation.
+#[derive(Deserialize)]
+#[serde(default)]
+struct RawTimeline {
+    fps: u32,
+    duration: f64,
+    /// `None` when the key is missing. Written as a plain number (not `Some(…)`), so RON
+    /// (the app's saved state) reads back what [`Timeline`] writes.
+    #[serde(rename = "in", deserialize_with = "plain_option")]
+    in_point: Option<f64>,
+    /// Like `in_point`.
+    #[serde(rename = "out", deserialize_with = "plain_option")]
+    out_point: Option<f64>,
+    tracks: Vec<RawTrack>,
+}
+
+/// Reads a present value as `Some`; a missing key falls back to the struct default (`None`).
+fn plain_option<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    f64::deserialize(deserializer).map(Some)
+}
+
+impl Default for RawTimeline {
+    fn default() -> Self {
+        Self {
+            fps: DEFAULT_FPS,
+            duration: DEFAULT_DURATION,
+            in_point: None,
+            out_point: None,
+            tracks: Vec::new(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawTrack {
+    property: String,
+    #[serde(default = "yes")]
+    enabled: bool,
+    #[serde(default)]
+    constant_speed: bool,
+    #[serde(default)]
+    keys: Vec<Key>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl From<RawTimeline> for Timeline {
+    fn from(raw: RawTimeline) -> Self {
+        let fps = if FPS_CHOICES.contains(&raw.fps) {
+            raw.fps
+        } else {
+            log::warn!(
+                "timeline fps {} is not one of {FPS_CHOICES:?}; using {DEFAULT_FPS}",
+                raw.fps
+            );
+            DEFAULT_FPS
+        };
+        let duration = if raw.duration.is_finite() && raw.duration > 0.0 {
+            raw.duration
+        } else {
+            log::warn!(
+                "timeline duration {} is not positive; using {DEFAULT_DURATION}",
+                raw.duration
+            );
+            DEFAULT_DURATION
+        };
+        let clamp = |x: Option<f64>, default: f64, max: f64| {
+            x.filter(|x| x.is_finite())
+                .unwrap_or(default)
+                .clamp(0.0, max)
+        };
+        let out_point = clamp(raw.out_point, duration, duration);
+        let in_point = clamp(raw.in_point, 0.0, out_point);
+
+        let mut tracks: Vec<Track> = Vec::new();
+        for raw_track in raw.tracks {
+            let Some(property) = Property::from_path(&raw_track.property) else {
+                log::warn!(
+                    "skipping timeline track with unknown property `{}`",
+                    raw_track.property
+                );
+                continue;
+            };
+            if tracks.iter().any(|t| t.property == property) {
+                log::warn!("skipping a second timeline track for `{}`", property.path());
+                continue;
+            }
+            let mut track = Track {
+                property,
+                enabled: raw_track.enabled,
+                constant_speed: raw_track.constant_speed && property == Property::CameraPosition,
+                keys: Vec::with_capacity(raw_track.keys.len()),
+            };
+            // Later keys at the same time replace earlier ones.
+            for key in raw_track.keys {
+                if key.value.kind() != property.kind()
+                    || !key.value.is_finite()
+                    || !key.time.is_finite()
+                {
+                    log::warn!(
+                        "skipping a key of `{}` at {} s: wrong or invalid value",
+                        property.path(),
+                        key.time
+                    );
+                    continue;
+                }
+                track.set_key(key);
+            }
+            tracks.push(track);
+        }
+        Self {
+            fps,
+            duration,
+            in_point,
+            out_point,
+            tracks,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

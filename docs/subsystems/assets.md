@@ -7,28 +7,334 @@ installation and resource packs.
 
 ## Status
 
-**In progress.** Implemented: `ResourceLocation` (parsing, asset paths) and `AssetStack`
-(priority ordering). Everything else is `Planned`.
+**Working** (0.1.0). Implemented: install discovery (`install` module), `ResourceLocation`
+(parsing, asset paths) and `AssetStack` (reading files from the client jar and resource packs,
+top of stack first, `AssetStack::open` for a jar plus packs with pack-format checks),
+blockstate parsing/model selection (`BlockStateDef`) and block model resolution + baking
+(`ModelBaker`), item definitions and item models (`ItemDefinition`,
+`ModelBaker::bake_item`: display transforms, extruded `builtin/generated` sprites), painting
+variants (`PaintingVariant`), the block
+texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its layers. Pack
+overlays, biome tints, special blocks and special item renderers are `Planned`.
 
 ## Design
 
 | Piece | Status | Notes |
 |---|---|---|
-| Minecraft install discovery | Planned | Default per OS; user can override. Pick a version from `versions/`. |
-| Client jar reader | Planned | Read `assets/**` from the jar zip; never extract it into the repo. |
-| Resource pack reader | Planned | Zip or folder; read `pack.mcmeta` for format/description. |
-| Asset stack lookup | Working (ordering only) | Top of stack wins, like the in-game pack screen. |
-| Blockstates | Planned | `variants` and `multipart`; weighted random variants (seeded by position). |
-| Block models | Planned | Parent inheritance, texture variables (`#side`), elements, rotations, `uvlock`, tint indices. |
-| Texture atlas | Planned | Pack textures into GPU arrays; handle `.mcmeta` animations (first frame for stills). |
-| LabPBR | Planned | `_n` (normal, AO, height) and `_s` (smoothness, F0/metal, porosity/SSS, emission). |
+| Minecraft install discovery | Working | See "Install discovery" below. |
+| Client jar reader | Working | Read straight from the jar zip; never extracted. |
+| Resource pack reader | Working | Zip or folder; `pack.mcmeta` description and declared formats are read. Overlays (`overlays.entries`) `Planned`. |
+| Pack formats | Working | Pack vs. jar format check, warning only. See "Pack formats" below. |
+| Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
+| Blockstates | Working | See "Blockstates" below. |
+| Block models | Working | See "Block models" below. |
+| Painting variants | Working | `PaintingVariant::load(stack, id)` reads `data/<ns>/painting_variant/<id>.json` (in the client jar): `width`, `height` (1–16 blocks), `asset_id` → texture `<ns>:painting/<path>`; `back_texture()` = `minecraft:painting/back`. Datapack variants in the save aren't read. |
+| Item models | Working | Definitions, tints, display transforms, extruded sprites. See "Item models" below. Special renderers `Planned`. |
+| Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
+| LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |
 | Biome tints | Planned | Grass/foliage/water colormaps. |
 | Special-case blocks | Planned | Water/lava, chests, signs, banners, beds etc., which have no plain JSON model. |
 
 **Legal:** assets are read at runtime only. See ADR 0002.
 
+### Install discovery
+
+`install::discover()` scans the default launcher folders that exist; `install::scan_dir(path)`
+scans a folder the user picked (vanilla root, Prism data folder, or one Prism instance folder).
+Each result is a `GameInstance { name, launcher, version, game_dir, client_jar }`, with
+`saves()` (sub-folders of `saves/` holding `level.dat`) and `resource_packs()` (`.zip` files
+and folders with `pack.mcmeta`).
+
+| Launcher | Default folder (macOS · Windows · Linux) | One instance per… | Game folder | Client jar |
+|---|---|---|---|---|
+| Vanilla | `~/Library/Application Support/minecraft` · `%APPDATA%\.minecraft` · `~/.minecraft` | version with `versions/<v>/<v>.jar` | the root | `versions/<v>/<v>.jar` |
+| Prism Launcher | `~/Library/Application Support/PrismLauncher` · `%APPDATA%\PrismLauncher` · `~/.local/share/PrismLauncher` | `instances/<i>/` with `instance.cfg` | `<i>/.minecraft` or `<i>/minecraft` | `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar` |
+
+Prism details: the instances folder comes from `InstanceDir=` in `prismlauncher.cfg`
+(default `instances`); the name from `name=` in `instance.cfg` (fallback: folder name); the
+version from the `net.minecraft` component in `mmc-pack.json` (`version`, then
+`cachedVersion`). Instances without that component (or with a broken `mmc-pack.json`) are
+skipped with a log message. A Prism client jar only exists after the instance was launched
+once, so `GameInstance::has_client_jar()` must be checked before loading.
+
+### Asset stack
+
+`AssetStack::push(AssetSource)` opens a source and puts it on top; the client jar goes in
+first, then packs from lowest to highest priority.
+
+| Method | Does |
+|---|---|
+| `read(path)` | Bytes from the highest source that has `path`, else `FileNotFound` |
+| `read_asset(loc, kind, ext)` | `read` of `assets/<ns>/<kind>/<path>.<ext>`, else `NotFound(loc)` |
+| `contains(path)` | Whether any source has `path` |
+| `list(prefix)` | All files under a folder, merged over sources, sorted, deduplicated |
+| `namespaces()` | Namespaces under `assets/` |
+| `PackMeta::read(path)` | `pack.mcmeta` of one pack without a stack (`Ok(None)` if it has none; error if it can't be opened) |
+| `pack_meta(source)` | `PackMeta` of a pack: description (text components flattened) and declared `formats` |
+| `game_pack_format()` | The jar's resource-pack format from its `version.json` |
+| `AssetStack::open(jar, packs)` | New stack: the jar, then `packs` **lowest priority first** (the last wins); returns `PackWarning`s (see below) |
+
+- **Paths** are zip-style: relative, `/`-separated. Empty, absolute, `\`, `.` and `..` paths
+  are rejected (`InvalidPath`), so a folder pack can't be escaped. Folder sources join path
+  components one by one, which keeps Windows working.
+- **Zips** (jar or pack) have their entry names indexed when opened, so `contains`/`list`
+  don't touch the file. Decompressing takes a per-zip `Mutex`; the stack is `Send + Sync`.
+- **Folders** are checked on disk at lookup time (no index), so edits to an unpacked pack show
+  up on the next read.
+- A missing or invalid `pack.mcmeta` is logged, not an error. A file that isn't a valid zip
+  is an error (`Zip`).
+- `open` fails only if the jar can't be opened. Each pack problem becomes a `PackWarning`
+  (logged at `warn`, `Display` gives a sentence for the UI):
+
+  | Kind | When | Pack used? |
+  |---|---|---|
+  | `Skipped` | The pack can't be opened (missing, not a zip) | No |
+  | `NoMeta` | No readable `pack.mcmeta` | Yes |
+  | `Incompatible` | Declared formats don't include the jar's | Yes (the game also only warns) |
+
+### Pack formats
+
+`PackFormat { major, minor }` (minor 0 before 1.21.9), `FormatRange { min, max }` and
+`Compatibility` (`Compatible`, `TooOld`, `TooNew`, `Unknown`) live in the `pack` module.
+
+| Source | Read from (first that parses) |
+|---|---|
+| Pack (`pack.mcmeta`) | `pack.min_format` + `max_format` (each `N`, `[N]` or `[N, M]`; a bare `N` as max means any minor) → `supported_formats` (`N`, `[min, max]` or `{min_inclusive, max_inclusive}`, majors) → `pack_format` (`N`) |
+| Client jar (`version.json`) | `pack_version.resource_major` + `resource_minor` → `pack_version.resource` → `pack_version` as a number |
+
+The 26.3 jar reports format **97.1**. A missing side gives `Unknown` and no warning.
+
+### Blockstates
+
+`BlockStateDef::load(stack, block)` reads `assets/<ns>/blockstates/<block>.json`;
+`def.models(props, pos)` returns the `ModelRef`s to draw (model, `x`/`y` rotation, `uvlock`,
+`weight`).
+
+| Form | Selection |
+|---|---|
+| `variants` | Keys are property subsets (`facing=north,half=top`; `""` and legacy `normal` match all). The **first matching key in file order** wins; no match → no models. |
+| `multipart` | Every case whose `when` holds adds one model. Conditions: `{"prop": "a\|b", …}` (all must hold), `{"OR": […]}`, `{"AND": […]}`, `"!a\|b"` negation. Bool/number values are compared as text. A missing property matches no value. |
+
+- **Weighted lists** pick one model with `position_seed(pos)` (splitmix64 over the packed
+  coordinates; multipart mixes in the case index). It is deterministic across runs and
+  platforms but **does not reproduce the game's pick** for a position: we don't port vanilla
+  code (CLAUDE.md rule 5).
+- `select(props)` returns the matching weighted lists (`Selected { models, salt }`) without a
+  position, so callers can pre-bake every choice; `Selected::pick(pos)` gives the same model
+  as `models()`.
+- `is_position_dependent()` is false when every list has one model, so callers can cache
+  results per block state.
+- **Validation:** rotations must be 0/90/180/270, weights ≥ 1, lists non-empty, and exactly
+  one of `variants`/`multipart` present; otherwise `InvalidAsset`. Malformed JSON is `Json`.
+- **Default properties:** since 26.x a save stores a block in its default state as a bare
+  name (`"minecraft:grass_block"`, no properties). `fill_defaults(block, props)` adds every
+  property the file tests that `props` lacks; callers select with the result (the mesher
+  does). The game's defaults are in its code, not the assets, so this is a rule of thumb:
+
+  | Order | Rule | Example |
+  |---|---|---|
+  | 1 | Per-block override | `hopper` facing `down`; `observer` `south`; `end_rod`, `lightning_rod`, amethyst buds/cluster `up`; `pointed_dripstone` vertical_direction `up`; `*_wall` up `true`; redstone torches lit `true`; mushroom blocks all sides `true` |
+  | 2 | Numbers → smallest value used | `age=0`, `candles=1`, `segment_amount=1` |
+  | 3 | Booleans → `false`, even if the file only tests `true` | fence sides, `snowy` |
+  | 4 | First of `none`, `y`, `lower`, `bottom`, `north`, `straight`, `floor`, `single`, `foot`, `left`, `north_south`, `inactive`, `tip` that the file uses | logs `axis=y`, stairs north/bottom/straight |
+  | 5 | Otherwise: `none` for multipart (fails every test, e.g. an unconnected wall side), the first value for variants | |
+
+  Present properties are never changed. In the 26.3 test world, 31 of 320 states (grass
+  block, logs, deepslate, tall plants, amethyst…) are bare and were invisible before this.
+- Survey of the 26.3 jar (1 288 files): 1 184 `variants`, 104 `multipart`, 38 with weighted
+  lists; only `x`, `y`, `uvlock`, `weight` occur, and conditions use `OR`/`AND`/`a|b` (no `!`).
+
+### Block models
+
+`ModelBaker::new(&stack)` caches parsed models and baked results for one loading job.
+`resolve(loc)` flattens the parent chain; `bake(&ModelRef)` returns an `Arc<BakedModel>`
+(quads + `ambient_occlusion`). `bake(name, &ResolvedModel, x, y, uvlock)` is the pure step.
+
+**Resolution:** walk `parent` up to 32 levels (deeper = cycle → `InvalidAsset`); `builtin/*`
+ends the chain. Textures merge child-first; `elements` come from the nearest model that has
+any (a child's list replaces the parent's); `ambientocclusion` likewise (default true).
+A face's `texture` always names a variable; the leading `#` is optional (vanilla `heavy_core`
+writes `"all"`). Variable values are `#other` or a texture location. An unresolved reference
+gives a quad with `texture: None` and a warning.
+
+**`BakedQuad`:**
+
+| Field | Meaning |
+|---|---|
+| `positions` | 4 corners in block units (0..1, may exceed for oversized elements), CCW seen from the front |
+| `uvs` | 0..1 within the texture |
+| `texture`, `force_translucent` | Texture location; 26.x `{"sprite", "force_translucent"}` flag |
+| `tint_index` | Tint slot or `None` |
+| `cull_face` | After blockstate rotation |
+| `normal` | From the final corners |
+| `shade` | Direction for directional shading: the face's nearest direction, or `shade_direction_override` (rotated); `None` if `"shade": false` |
+| `light_emission` | Element `light_emission` (0–15) |
+
+**Conventions** (x = east, y = up, z = south):
+
+| Step | Rule |
+|---|---|
+| Missing face `uv` | The element's footprint on that face (e.g. up = `[x1, z1, x2, z2]`, north = `[16−x2, 16−y2, 16−x1, 16−y1]`) |
+| Face `rotation` | Turns the texture clockwise in 90° steps |
+| Element `rotation` (`axis` + `angle`) | Right-handed about the axis through `origin`, any angle. Checked against wall torches: z −22.5° leans the top to +X. `rescale` stretches the two other axes by 1/cos(angle). |
+| Element `rotation` (`x`/`y`/`z`, 26.x) | Applied X, then Y, then Z. **Unverified** (one vanilla model uses it: hanging sign rot 3). |
+| Blockstate `x`/`y` | Clockwise looking down the positive axis (`y=90`: north → east; `x=90`: north → down); X first, then Y; about the block centre |
+| `uvlock` | UVs are remapped about (8, 8) so the texture keeps the default orientation of the direction the face now points to (world-aligned) |
+
+`display` is read for items (see "Item models"). Ignored keys: `gui_light`, `groups`,
+`texture_size`, `name`, `__comment`.
+Survey of the 26.3 jar: 10 290 blockstate model refs bake into 106 081 quads; 114 models have no
+elements (air, fluids, block entities…).
+
+### Item models
+
+Since 1.21.4 every item has a definition, `assets/<ns>/items/<id>.json`, whose `model` is a
+tree of nodes; leaves name ordinary model files (`item/diamond`, or `block/stone` for block
+items). `ItemDefinition::load(stack, item)` parses it into `ItemModel`;
+`def.select(context)` returns an `ItemSelection`: the `ItemModelRef`s (model + tints) to
+draw, plus the special/unknown types met (`unsupported`). `ModelBaker::bake_item(model)`
+bakes one model (cached) into a `BakedItemModel` (quads in block units, unrotated, plus
+`DisplayTransforms`).
+
+**Branches.** Aktis reads no item components or game state, so `select` takes fixed
+"neutral" branches (maintainer, 2026-11-28):
+
+| Node | Picks |
+|---|---|
+| `model` | That model, with its `tints` |
+| `composite` | Every sub-model |
+| `condition` (any property) | `on_false` |
+| `select` on `display_context` | The case listing the context (`fixed` for item frames, the display mode for item displays), else `fallback` |
+| `select` on anything else | `fallback`; none → nothing |
+| `range_dispatch` | The entry with the highest threshold ≤ 0 (value 0), else `fallback` |
+| `special` | Nothing; its `model.type` goes to `unsupported` |
+| `bundle/selected_item`, `empty` | Nothing |
+| unknown type | Nothing; listed in `unsupported` |
+
+**Tints** (`ItemTint`, by tint index): `constant` → its `value`; `dye`, `potion`,
+`firework`, `map_color`, `team`, `custom_model_data` → their `default`; `grass` →
+`ItemTint::Grass` (the caller uses its grass colour; no colormaps yet); unknown kinds →
+`None` (untinted). Colours are ARGB integers (alpha ignored) or `[r, g, b]` floats 0–1.
+
+**Display transforms.** A model's `display` maps contexts (`none`, `thirdperson_*`,
+`firstperson_*`, `head`, `gui`, `ground`, `fixed`, `on_shelf`) to `rotation` (degrees),
+`translation` (1/16 block, clamped ±80) and `scale` (clamped ±4). They merge along the
+parent chain per context (a child's entry replaces the parent's whole entry). A missing
+context, and `none`, is the identity. `ItemTransform::matrix()` maps block units to
+coordinates centred on the origin: `T(translation/16) · Rx · Ry · Rz · S(scale) · T(−½)`;
+the caller places the origin (e.g. a frame's centre).
+
+**`builtin/generated`** (parent chain ending in it, no elements anywhere in the chain): the
+`layer0`, `layer1`… sprites (first animation frame) are extruded:
+
+| Part | Rule |
+|---|---|
+| Front/back | Per layer, one south and one north face over the whole 16×16 square, z 7.5–8.5 (1/16 thick, centred); layer N pushed out by N × 0.01 units so overlays don't share a plane. Transparent texels are cut out by the renderer. The back is mirrored, as seen through the sprite. |
+| Sides | Along the outline of the union of all layers' pixels with alpha > 0, on a grid of the largest layer's resolution (smaller layers sampled nearest). Each side texel takes the topmost opaque layer; runs of the same layer merge along rows (up/down) and columns (west/east). The UV spans the middle half of the edge texel across the thickness. |
+| Tint, shading | Tint index N for layer N; shaded by direction; no cullfaces. |
+| Unreadable layer | Treated as fully opaque (a square with 4 sides), the missing texture is kept (logged). |
+
+26.3 jar, every item in an item frame (`fixed`): 1 658 definitions, 1 613 models (761
+generated), 37 212 quads (largest: cobweb, 204), baked in 33 ms; 62 items draw nothing, all
+special renderers (shulker boxes, banners, chests, copper golem statues, heads, shield,
+conduit, decorated pot). Survey of node types: 1 510 plain `model` roots; `select` on
+`trim_material`, `display_context`, `block_state`, `local_time`…; `condition` on
+`bundle/has_selected_item`, `using_item`…; tints dye 98, constant 11, grass 6, potion 4,
+firework 1.
+
+### Textures
+
+`TextureArray::build_capped(stack, textures, max_size)` loads
+`assets/<ns>/textures/<path>.png` for each location (use `referenced_textures(models)` to
+collect them) into one RGBA8 sRGB array; `build` uses `DEFAULT_MAX_TEXTURE_SIZE` (128). Why
+one array with a cap: ADR 0009.
+
+| Rule | Detail |
+|---|---|
+| Layer 0 | `MISSING_LAYER`: Aktis' own 16 px magenta/black checker. Unknown, unreadable or bad-frame textures map to it (logged). |
+| Layer size | Largest frame, rounded up to a power of two (minimum 16), **at most the cap** (`clamp_texture_size_cap`: 16–512, rounded down to a power of two). Smaller textures are scaled up nearest-neighbour. |
+| Bigger than the layer | Scaled nearest-neighbour to a power-of-two square, then halved with the mip filter until it fits, so it equals that texture's own mip level. Counted in `downscaled()`; `natural_size()` is the size without the cap |
+| Memory | `bytes()`; `texture_array_bytes(layers, size)` estimates it beforehand (1 250 layers: 104 MiB at 128 px, 416 MiB at 256 px) |
+| Animation | `.png.mcmeta` `animation`: first frame (`frames[0]`, number or `{index}`, else 0). Frame size = `width`/`height`, default a square of the image's smaller side; frames run left→right, top→bottom. |
+| Mips | Full chain down to 1 px. 2×2 box filter in linear light; colour weighted by alpha so transparent texels don't darken edges; alpha averaged. |
+| Alpha kind | Per layer from the original pixels: `Opaque` (all 255), `Cutout` (only 0/255), `Translucent` (anything between). Drives the opaque/cutout/translucent split in meshing. |
+
+Upload layout: `mip_data(level)` holds all layers back to back, `(size >> level)²` texels
+each, rows top to bottom; one `write_texture` per mip level.
+
+26.3 numbers: 1 249 referenced textures → 1 250 layers at **64 px** (because of
+`block/straw_bed.png`; everything else is 16 or 32 px), 7 mips, 26 MiB, built in ~40–75 ms.
+Vanilla has no LabPBR maps, so no PBR arrays are built.
+
+### LabPBR maps
+
+Reference: LabPBR Material Standard v1.3 (shaderlabs.org wiki). For each albedo layer,
+`TextureArray::build_capped` also looks for `<texture>_n.png` and `<texture>_s.png` in the
+stack (highest pack first, like any asset). If **any** layer has a map, two more arrays with
+the **same layer count, size and mip count** are built (`normal_mip_data(level)`,
+`specular_mip_data(level)`, linear RGBA8, not sRGB); otherwise `has_pbr()` is false and
+nothing extra is stored. `pbr_layer_counts()` gives (normal, specular) maps found; `bytes()`
+includes the maps.
+
+| Rule | Detail |
+|---|---|
+| Missing map | `DEFAULT_NORMAL` = (128, 128, 255, 255): flat, no AO, no depth. `DEFAULT_SPECULAR` = (0, 0, 0, 255): rough, F0 0 (plain diffuse, the vanilla look), no emission. The missing-texture layer gets the defaults too |
+| Broken map | Unreadable PNG or bad `.mcmeta`: logged, treated as missing |
+| Size | Fitted to the albedo layer size like albedo textures (nearest up; halved with the map's own filter if bigger). Maps never raise the layer size |
+| Animation | The map's own `.png.mcmeta` picks its first frame; without one, an animated albedo's frame rectangle is cut at the same relative position (scaled by map width ÷ albedo width) |
+| `_n` mips | Normals decoded, averaged as vectors and renormalized; AO and height averaged |
+| `_s` mips | Smoothness averaged. F0: ≥ 2 metal texels (≥ 230) → the most common metal code (lowest on a tie); else the dielectric values averaged. Porosity/SSS averaged within the range ≥ 2 texels use (SSS on a tie). Emission averaged with 255 as 0; a result of 0 is stored as 255 |
+
+**Decoders** (`decode_normal`, `decode_specular`), the reference for the shaders:
+
+| Channel | Meaning |
+|---|---|
+| `_n` R, G | Normal x, y = v / 255 × 2 − 1, **DirectX convention**: +x = texture right (+u), +y = texture down (+v); z = √(1 − x² − y²) (x, y rescaled if longer than 1) |
+| `_n` B | AO, linear: 255 = none, 0 = full |
+| `_n` A | Height: 255 = surface, 0 = 25 % depth (not used yet) |
+| `_s` R | Perceptual smoothness; roughness = (1 − R/255)² |
+| `_s` G | 0–229: dielectric F0 = G/255. 230–237: `Metal` (iron, gold, aluminum, chrome, copper, lead, platinum, silver) with the spec's n, k per RGB channel (`Metal::n_k`, `Metal::f0`). 238–255: `AlbedoMetal` (255 per spec; 238–254 are unlisted and treated the same, as many shader packs do) |
+| `_s` B | 0–64: porosity 0–1; 65–255: subsurface scattering 0–1 (neither used yet) |
+| `_s` A | Emission 0–254 → 0–1; 255 = none |
+
 ## Open questions
 
-- Which Minecraft versions to support first? (Default: the latest release plus one older
-  version.)
+- Which Minecraft versions to support first? **Decided for M1:** 26.3 only; older versions
+  later.
+- Other launchers (MultiMC forks with portable layouts, CurseForge, Modrinth App)? Currently
+  only reachable via `scan_dir` if they use one of the two layouts above.
+- `scan_dir` on a single Prism instance assumes the default `InstanceDir` (data folder =
+  grandparent of the instance) to find the client jar.
+- One large texture sets the size of every layer (26.3: one 64 px texture makes the array 16×
+  bigger than at 16 px). **Decided for M3** (ADR 0009): one array with a size cap. Packs
+  mixing sizes still waste memory on small textures; size classes if that becomes a problem.
+- Multi-axis element rotation order (X→Y→Z) is a guess; check the hanging sign in the viewport
+  (not checked yet). Same for the overall look of `uvlock` and 22.5° elements.
+- Weighted variants (grass, stone, sand…) pick different models than in-game at the same
+  position. Is matching the game worth deriving its position hash? (Default: no; revisit if
+  side-by-side comparisons matter.)
+- Per-zip lock serialises parallel reads from one jar. Fine for M1; if loading becomes
+  lock-bound, give each worker its own `ZipArchive` handle. (Default: revisit if profiling
+  shows it; radius 8 builds assets in ~10 ms.)
+- Should `pack_format` / `supported_formats` be checked against the game version? **Decided
+  for M3:** warn only.
+- Pack overlays (`overlays.entries` in `pack.mcmeta`: sub-folders applied for some formats) are
+  ignored, so a pack that puts its current files in an overlay shows its base files. (Default:
+  add when a pack needs it.)
+- Default properties are guessed (see "Blockstates"). A block whose real default differs and
+  isn't in the override list shows in the wrong state. Fix by adding an override when seen;
+  reading the game's generated data reports would need the server jar. (Default: overrides.)
 - How to load modded assets (Fabric/Forge mod jars as extra sources)?
+- Normal maps decode 128 as +0.004 rather than exactly 0 (the usual v / 255 × 2 − 1), so a
+  "flat" map tilts by ~0.2°. (Default: accept; invisible.)
+- Packs in older LabPBR versions (F0 stored as √F0 before 1.3) or other PBR formats (old
+  SEUS/"specular" layouts) are read as 1.3. (Default: 1.3 only.)
+- Height (POM), porosity and SSS are loaded but not used. (Default: out of scope for M3.)
+- Special item renderers (chests, shulker boxes, banners, heads, shields, trident, decorated
+  pot, conduit, copper golem statues) draw nothing: their geometry is in the game's code.
+  (Default: hand-built models in a later milestone.)
+- Item branches ignore components (trims, dyes, bundle contents, custom model data) because
+  entities' item components aren't read (`world.md`). (Default: read them when needed.)
+- The display transform rotation order (`Rx · Ry · Rz`, Z applied first) follows the game's
+  documented behaviour but isn't checked against an in-game screenshot yet (no test save
+  with item frames or displays at the end of M4).

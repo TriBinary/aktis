@@ -1,0 +1,254 @@
+//! The block texture atlas shader packs sample (`gtexture`, `normals`, `specular`).
+//!
+//! Packs do maths in atlas space (`atlasSize`, `mc_midTexCoord`, parallax within a tile), so
+//! the engine gives them a 2D atlas like the game's instead of Aktis's texture array
+//! (ADR 0015). Every array layer has the same size (ADR 0009), so the atlas is a grid of
+//! equal tiles: layer `l` sits at column `l % columns`, row `l / columns`. Atlas mip `k` is
+//! the same grid of each layer's mip `k`, so mips never mix neighbouring tiles. The normal
+//! and specular atlases (LabPBR) use the same layout.
+
+use aktis_assets::TextureArray;
+use aktis_render::GpuContext;
+use glam::Vec2;
+
+/// Errors building an atlas.
+#[derive(Debug, thiserror::Error)]
+pub enum AtlasError {
+    /// The tiles don't fit in the largest texture the device allows.
+    #[error("{layers} textures of {tile}×{tile} px don't fit in a {max}×{max} atlas")]
+    TooLarge {
+        /// Number of layers.
+        layers: u32,
+        /// Tile size in pixels.
+        tile: u32,
+        /// Largest atlas side allowed.
+        max: u32,
+    },
+}
+
+/// A 2D atlas built from a [`TextureArray`].
+#[derive(Debug, Clone)]
+pub struct Atlas {
+    tile: u32,
+    columns: u32,
+    rows: u32,
+    layers: u32,
+    mips: Vec<Vec<u8>>,
+    normal: Option<Vec<Vec<u8>>>,
+    specular: Option<Vec<Vec<u8>>>,
+}
+
+/// The atlas on the GPU.
+#[derive(Debug)]
+pub struct AtlasTextures {
+    /// Colour atlas (`Rgba8Unorm`, all mips): sampled raw, gamma-encoded as stored, like the
+    /// game's GL textures (packs linearize themselves, e.g. `pow(albedo, 2.2)`).
+    pub albedo: wgpu::Texture,
+    /// LabPBR normal atlas (`Rgba8Unorm`), if the textures have maps.
+    pub normal: Option<wgpu::Texture>,
+    /// LabPBR specular atlas (`Rgba8Unorm`), if the textures have maps.
+    pub specular: Option<wgpu::Texture>,
+}
+
+impl Atlas {
+    /// Lays the array's layers out as a grid at most `max_side` pixels wide and tall
+    /// (the device's `max_texture_dimension_2d`).
+    pub fn from_array(array: &TextureArray, max_side: u32) -> Result<Self, AtlasError> {
+        let tile = array.size();
+        let layers = array.layer_count();
+        let columns = (f64::from(layers).sqrt().ceil() as u32).max(1);
+        let rows = layers.div_ceil(columns).max(1);
+        if columns * tile > max_side || rows * tile > max_side {
+            return Err(AtlasError::TooLarge {
+                layers,
+                tile,
+                max: max_side,
+            });
+        }
+        let levels = array.mip_level_count();
+        let arrange = |data: &dyn Fn(u32) -> Vec<u8>| -> Vec<Vec<u8>> {
+            (0..levels)
+                .map(|level| grid(&data(level), tile >> level, layers, columns, rows))
+                .collect()
+        };
+        let mips = arrange(&|l| array.mip_data(l).to_vec());
+        let (normal, specular) = if array.has_pbr() {
+            (
+                Some(arrange(&|l| {
+                    array.normal_mip_data(l).expect("pbr").to_vec()
+                })),
+                Some(arrange(&|l| {
+                    array.specular_mip_data(l).expect("pbr").to_vec()
+                })),
+            )
+        } else {
+            (None, None)
+        };
+        Ok(Self {
+            tile,
+            columns,
+            rows,
+            layers,
+            mips,
+            normal,
+            specular,
+        })
+    }
+
+    /// Atlas size in pixels (the `atlasSize` uniform).
+    pub fn size(&self) -> (u32, u32) {
+        (self.columns * self.tile, self.rows * self.tile)
+    }
+
+    /// Tile (layer) size in pixels.
+    pub fn tile_size(&self) -> u32 {
+        self.tile
+    }
+
+    /// Number of tiles in use (= array layers).
+    pub fn layer_count(&self) -> u32 {
+        self.layers
+    }
+
+    /// Mip levels (down to 1×1 per tile).
+    pub fn mip_level_count(&self) -> u32 {
+        self.mips.len() as u32
+    }
+
+    /// RGBA8 sRGB pixels of mip `level`, rows top to bottom.
+    pub fn mip_data(&self, level: u32) -> &[u8] {
+        &self.mips[level as usize]
+    }
+
+    /// LabPBR normal texels of mip `level`, if the textures have maps.
+    pub fn normal_mip_data(&self, level: u32) -> Option<&[u8]> {
+        self.normal.as_ref().map(|m| m[level as usize].as_slice())
+    }
+
+    /// LabPBR specular texels of mip `level`, if the textures have maps.
+    pub fn specular_mip_data(&self, level: u32) -> Option<&[u8]> {
+        self.specular.as_ref().map(|m| m[level as usize].as_slice())
+    }
+
+    /// Top-left pixel of a layer's tile.
+    pub fn tile_origin(&self, layer: u32) -> (u32, u32) {
+        (
+            (layer % self.columns) * self.tile,
+            (layer / self.columns) * self.tile,
+        )
+    }
+
+    /// Atlas texture coordinates (0..1) of a point `uv` (0..1) within a layer.
+    pub fn uv(&self, layer: u32, uv: Vec2) -> Vec2 {
+        let (x, y) = self.tile_origin(layer);
+        let (w, h) = self.size();
+        Vec2::new(
+            (x as f32 + uv.x * self.tile as f32) / w as f32,
+            (y as f32 + uv.y * self.tile as f32) / h as f32,
+        )
+    }
+
+    /// Uploads the atlases with all mips.
+    pub fn upload(&self, gpu: &GpuContext) -> AtlasTextures {
+        let make = |label: &str, format: wgpu::TextureFormat, mips: &[Vec<u8>]| {
+            let (w, h) = self.size();
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: mips.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            for (level, data) in mips.iter().enumerate() {
+                let (lw, lh) = (w >> level, h >> level);
+                gpu.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: level as u32,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    data,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4 * lw),
+                        rows_per_image: Some(lh),
+                    },
+                    wgpu::Extent3d {
+                        width: lw,
+                        height: lh,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
+            texture
+        };
+        AtlasTextures {
+            albedo: make(
+                "aktis shader-pack atlas",
+                wgpu::TextureFormat::Rgba8Unorm,
+                &self.mips,
+            ),
+            normal: self.normal.as_ref().map(|m| {
+                make(
+                    "aktis shader-pack normal atlas",
+                    aktis_render::textures::MAP_FORMAT,
+                    m,
+                )
+            }),
+            specular: self.specular.as_ref().map(|m| {
+                make(
+                    "aktis shader-pack specular atlas",
+                    aktis_render::textures::MAP_FORMAT,
+                    m,
+                )
+            }),
+        }
+    }
+}
+
+/// Copies `layers` square layers of `size` px (back to back in `src`) into a grid image.
+fn grid(src: &[u8], size: u32, layers: u32, columns: u32, rows: u32) -> Vec<u8> {
+    let size = size.max(1) as usize;
+    let width = columns as usize * size;
+    let mut out = vec![0u8; width * rows as usize * size * 4];
+    for layer in 0..layers as usize {
+        let (cx, cy) = (layer % columns as usize, layer / columns as usize);
+        for row in 0..size {
+            let s = (layer * size * size + row * size) * 4;
+            let d = ((cy * size + row) * width + cx * size) * 4;
+            out[d..d + size * 4].copy_from_slice(&src[s..s + size * 4]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_places_layers_row_by_row() {
+        // 5 layers of 2×2, each filled with its index: 3 columns × 2 rows.
+        let src: Vec<u8> = (0..5u8).flat_map(|l| [l; 16]).collect();
+        let out = grid(&src, 2, 5, 3, 2);
+        assert_eq!(out.len(), 6 * 4 * 4);
+        let px = |x: usize, y: usize| out[(y * 6 + x) * 4];
+        assert_eq!(px(0, 0), 0);
+        assert_eq!(px(3, 1), 1);
+        assert_eq!(px(5, 0), 2);
+        assert_eq!(px(1, 2), 3);
+        assert_eq!(px(2, 3), 4);
+        // The unused sixth tile stays transparent black.
+        assert_eq!(&out[(2 * 6 + 4) * 4..(2 * 6 + 4) * 4 + 4], &[0, 0, 0, 0]);
+    }
+}

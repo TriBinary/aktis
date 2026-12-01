@@ -1,0 +1,484 @@
+//! GPU test: render a one-block world with the preview renderer and read the pixels back.
+//! Skips (passes) when no GPU adapter is available, e.g. on CI.
+
+use std::path::PathBuf;
+
+use aktis_assets::{AssetSource, AssetStack};
+use aktis_render::mesh::{MeshAssets, mesh_world};
+use aktis_render::preview::PreviewRenderer;
+use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
+use aktis_scene::Scene;
+use aktis_world::{BlockGrid, BlockState, Selection};
+use glam::{IVec3, Vec3};
+
+fn gpu() -> Option<GpuContext> {
+    let instance = wgpu::Instance::default();
+    let adapter =
+        match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("no GPU adapter ({e}); skipping");
+                return None;
+            }
+        };
+    eprintln!("adapter: {:?}", adapter.get_info());
+    // Software adapters (WARP on Windows CI, llvmpipe) count as "no GPU": they are too
+    // slow for these tests and WARP has crashed under them. `shaders_compile_on_any_adapter`
+    // in `aktis-pt/tests/pt_gpu.rs` still compiles the shaders there.
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        eprintln!("software adapter ({}); skipping", adapter.get_info().name);
+        return None;
+    }
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("aktis test device"),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .ok()?;
+    Some(GpuContext { device, queue })
+}
+
+/// Temp pack: `minecraft:stone` is a full cube with a plain red texture.
+struct Pack(PathBuf);
+
+impl Pack {
+    /// A fresh folder per pack: tests run in parallel, and one test's drop would delete
+    /// another's files.
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("aktis-preview-gpu-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |rel: &str, data: &str| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, data).unwrap();
+        };
+        write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
+        write(
+            "assets/minecraft/blockstates/stone.json",
+            r#"{"variants": {"": {"model": "block/stone"}}}"#,
+        );
+        write(
+            "assets/minecraft/models/block/stone.json",
+            r##"{"textures": {"all": "block/red"}, "elements": [{"from": [0,0,0], "to": [16,16,16],
+                "faces": {
+                "down":  {"texture": "#all", "cullface": "down"},
+                "up":    {"texture": "#all", "cullface": "up"},
+                "north": {"texture": "#all", "cullface": "north"},
+                "south": {"texture": "#all", "cullface": "south"},
+                "west":  {"texture": "#all", "cullface": "west"},
+                "east":  {"texture": "#all", "cullface": "east"}}}]}"##,
+        );
+        let png = root.join("assets/minecraft/textures/block/red.png");
+        std::fs::create_dir_all(png.parent().unwrap()).unwrap();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]))
+            .save(png)
+            .unwrap();
+        Self(root)
+    }
+}
+
+impl Drop for Pack {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let i = ((y * width + x) * 4) as usize;
+    rgba[i..i + 4].try_into().unwrap()
+}
+
+fn near(a: [u8; 4], b: [u8; 3], tol: i32) -> bool {
+    (0..3).all(|i| (i32::from(a[i]) - i32::from(b[i])).abs() <= tol)
+}
+
+#[test]
+fn renders_a_red_cube_against_the_sky() {
+    let Some(gpu) = gpu() else { return };
+    let pack = Pack::new();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+
+    // Selection origin far from 0 to exercise origin-relative positions.
+    let base = IVec3::new(10_000, 64, -20_000);
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    grid.set(base, stone);
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+
+    let mut preview = PreviewRenderer::new(&gpu);
+    // Before a world is uploaded only the sky is drawn.
+    let mut scene = Scene::default();
+    preview
+        .render(
+            &gpu,
+            &FrameInput {
+                scene: &scene,
+                resolution: (64, 48),
+                clock: aktis_render::FrameClock::STILL,
+            },
+        )
+        .unwrap();
+    let first = preview.output().unwrap();
+    assert_eq!(first.size, (64, 48));
+
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    assert_eq!(preview.stats().quads, 6);
+    assert_eq!(preview.stats().draws, 1);
+
+    // Camera 2.5 blocks north of the cube, looking south at its north face.
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, -2.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    preview
+        .render(
+            &gpu,
+            &FrameInput {
+                scene: &scene,
+                resolution: (64, 64),
+                clock: aktis_render::FrameClock::STILL,
+            },
+        )
+        .unwrap();
+    let out = preview.output().unwrap();
+    assert_ne!(
+        out.generation, first.generation,
+        "resize must recreate the target"
+    );
+
+    let rgba = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+    let center = pixel(&rgba, 64, 32, 32);
+    let corner = pixel(&rgba, 64, 0, 0);
+    eprintln!("center {center:?}, corner {corner:?}");
+    // North face: shade 0.8 × (0.6 + 0.4 × 0) with the default sun (south-east, behind the
+    // cube) → 0.48 linear red → ~184 in sRGB.
+    assert!(near(center, [184, 0, 0], 12), "center {center:?}");
+    // Sky colour (sRGB 0.53, 0.72, 1.0).
+    assert!(near(corner, [135, 184, 255], 3), "corner {corner:?}");
+}
+
+/// A face drawn twice at the same depth, like the grass block's side overlay: the second
+/// (alpha-tested) face must cover the first, as in the game.
+#[test]
+fn coplanar_overlay_draws_over_the_base_face() {
+    let Some(gpu) = gpu() else { return };
+    let root = std::env::temp_dir().join(format!("aktis-preview-overlay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |rel: &str, data: &str| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    };
+    write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
+    write(
+        "assets/minecraft/blockstates/stone.json",
+        r#"{"variants": {"": {"model": "block/stone"}}}"#,
+    );
+    write(
+        "assets/minecraft/models/block/stone.json",
+        r##"{"textures": {"base": "block/red", "overlay": "block/green"}, "elements": [
+            {"from": [0,0,0], "to": [16,16,16], "faces": {"south": {"texture": "#base"}}},
+            {"from": [0,0,0], "to": [16,16,16], "faces": {"south": {"texture": "#overlay"}}}]}"##,
+    );
+    let tex = root.join("assets/minecraft/textures/block");
+    std::fs::create_dir_all(&tex).unwrap();
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 0, 0, 255]))
+        .save(tex.join("red.png"))
+        .unwrap();
+    // Green with one transparent pixel, so it is alpha-tested (cutout pass).
+    let mut green = image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 255, 0, 255]));
+    green.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+    green.save(tex.join("green.png")).unwrap();
+
+    let mut stack = AssetStack::new();
+    stack.push(AssetSource::ResourcePack(root.clone())).unwrap();
+    let base = IVec3::new(0, 64, 0);
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    grid.set(base, stone);
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+
+    // Three blocks south of the face, looking north at its centre.
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, 4.0);
+    scene.camera.yaw = 180.0;
+    scene.camera.pitch = 0.0;
+    preview
+        .render(
+            &gpu,
+            &FrameInput {
+                scene: &scene,
+                resolution: (32, 32),
+                clock: aktis_render::FrameClock::STILL,
+            },
+        )
+        .unwrap();
+    let rgba = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+    let c = pixel(&rgba, 32, 16, 16);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        c[1] > 100 && c[0] < 20,
+        "centre should be the green overlay, got {c:?}"
+    );
+}
+
+/// The camera-path overlay: a line and key dots over the sky, hidden behind blocks, and
+/// gone again once cleared.
+#[test]
+fn draws_the_camera_path_overlay() {
+    use aktis_render::path_overlay::PathOverlay;
+    let Some(gpu) = gpu() else { return };
+    let pack = Pack::new();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+    let base = IVec3::new(10_000, 64, -20_000);
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    grid.set(base, stone);
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+
+    // Camera 2.5 blocks north of the cube looking south; the cube covers the centre.
+    let mut scene = Scene::default();
+    let eye = base.as_vec3() + Vec3::new(0.5, 0.5, -2.5);
+    scene.camera.position = eye;
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    let far = 8.0;
+    preview.set_overlay(Some(PathOverlay {
+        // A horizontal line across the image behind the cube.
+        points: vec![
+            eye + Vec3::new(-20.0, 0.0, far),
+            eye + Vec3::new(20.0, 0.0, far),
+        ],
+        // One key above the centre (highlighted), one below.
+        keys: vec![
+            eye + Vec3::new(0.0, 2.0, far),
+            eye + Vec3::new(0.0, -2.0, far),
+        ],
+        highlight: Some(0),
+    }));
+    let render = |preview: &mut PreviewRenderer| {
+        preview
+            .render(
+                &gpu,
+                &FrameInput {
+                    scene: &scene,
+                    resolution: (64, 64),
+                    clock: aktis_render::FrameClock::STILL,
+                },
+            )
+            .unwrap();
+        readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap()
+    };
+    let rgba = render(&mut preview);
+    // Line colour: linear (1.0, 0.65, 0.05) → sRGB (255, 210, 63).
+    let line = [255, 210, 63];
+    let on_line = |rgba: &[u8], x: u32| (30..=33).any(|y| near(pixel(rgba, 64, x, y), line, 4));
+    assert!(on_line(&rgba, 2), "line over the sky at the left edge");
+    assert!(on_line(&rgba, 61), "line over the sky at the right edge");
+    assert!(
+        !on_line(&rgba, 32),
+        "the cube hides the line: {:?}",
+        pixel(&rgba, 64, 32, 32)
+    );
+    // Keys: tan(35°) ≈ 0.7, so 2 blocks up at distance 8 is 0.25 / 0.7 ≈ 0.36 of the half
+    // height above the centre: y ≈ 32 − 11.4.
+    let highlight = [89, 160, 255]; // linear (0.1, 0.35, 1.0)
+    assert!(
+        near(pixel(&rgba, 64, 32, 21), highlight, 4),
+        "highlighted key {:?}",
+        pixel(&rgba, 64, 32, 21)
+    );
+    assert!(
+        near(pixel(&rgba, 64, 32, 43), line, 4),
+        "other key {:?}",
+        pixel(&rgba, 64, 32, 43)
+    );
+
+    preview.set_overlay(None);
+    let rgba = render(&mut preview);
+    assert!(!on_line(&rgba, 2), "cleared overlay");
+    assert!(near(pixel(&rgba, 64, 2, 2), [135, 184, 255], 3));
+}
+
+/// M8 task 3: uploads inside `catch_out_of_memory` pass their value through when the GPU has
+/// the memory (an actual out-of-memory failure can't be provoked safely in a test).
+#[test]
+fn out_of_memory_scope_passes_successful_uploads_through() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let buffer = aktis_render::catch_out_of_memory(&gpu.device, || {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("oom scope test"),
+            size: 1 << 20,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        })
+    })
+    .expect("1 MiB fits");
+    assert_eq!(buffer.size(), 1 << 20);
+}
+
+/// M8 task 6: far terrain starts exactly where the detail area ends. A flat detail area
+/// (stone up to y 63, chunks −1..=1) inside a far ring whose columns rise to y 80: seen from
+/// inside, looking south, the ground runs into the far terrain's wall with no sky between,
+/// and the sky starts at the far top's edge (y 81 at the ring's first block, z 32).
+#[test]
+fn far_terrain_meets_the_detail_area_without_a_gap() {
+    use aktis_render::camera::CameraRig;
+    use aktis_render::lod::{LodPalette, mesh_far};
+    use aktis_world::lod::{Column, FarArea, FarTerrain, side};
+
+    let Some(gpu) = gpu() else { return };
+    let pack = Pack::new();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+    let center = IVec3::new(8, 64, 8);
+    let mut grid = BlockGrid::new(Selection::around(center, 1, -64, 319));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    for x in -16..32 {
+        for z in -16..32 {
+            for y in 56..64 {
+                grid.set(IVec3::new(x, y, z), stone);
+            }
+        }
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let area = FarArea {
+        center: (0, 0),
+        detail_radius: 1,
+        far_radius: 6,
+    };
+    let high = Column {
+        top: 80,
+        state: stone,
+        floor: 80,
+        floor_state: aktis_world::AIR,
+    };
+    let mut chunks = Vec::new();
+    for cz in -6..=6 {
+        for cx in -6..=6 {
+            if let Some(level) = area.level(cx, cz) {
+                chunks.push((cx, cz, level, vec![high; side(level) * side(level)]));
+            }
+        }
+    }
+    let far = FarTerrain::from_chunks(area, chunks);
+    // Far stone in green, so it tells apart from the red detail stone.
+    let mut colors = vec![LodPalette::GREY; grid.states().len()];
+    colors[usize::from(stone)] = [0.0, 1.0, 0.0];
+    let palette = LodPalette::from_colors(colors, vec![false; grid.states().len()]);
+    let far_mesh = mesh_far(&far, &palette);
+
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    let mut scene = Scene::default();
+    scene.camera.position = Vec3::new(8.5, 70.0, 8.5);
+    scene.camera.yaw = 0.0; // looking +z (south)
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    let (w, h) = (96u32, 96u32);
+    let render = |preview: &mut PreviewRenderer| {
+        preview
+            .render(
+                &gpu,
+                &FrameInput {
+                    scene: &scene,
+                    resolution: (w, h),
+                    clock: aktis_render::FrameClock::STILL,
+                },
+            )
+            .unwrap();
+        readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap()
+    };
+    let sky = |p: [u8; 4]| near(p, [135, 184, 255], 6);
+    let column = |rgba: &[u8]| (0..h).map(|y| pixel(rgba, w, w / 2, y)).collect::<Vec<_>>();
+
+    // Without far terrain the sky shows down to the detail area's edge.
+    let before = column(&render(&mut preview));
+    let row_of = |p: Vec3| {
+        let rig = CameraRig::new(&scene.camera, mesh.origin, (w, h));
+        let c = rig.view_proj() * (p - mesh.origin.as_vec3()).extend(1.0);
+        ((0.5 - 0.5 * c.y / c.w) * h as f32) as u32
+    };
+    let horizon = h / 2;
+    assert!(
+        sky(before[horizon as usize + 1]),
+        "no far terrain yet: sky below the horizon"
+    );
+
+    preview.upload_far(&gpu, &far_mesh, mesh.origin);
+    let stats = preview.stats();
+    assert!(stats.far_quads > 0 && stats.far_bytes > 0);
+    let rgba = render(&mut preview);
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let path = std::path::Path::new(&dir).join("preview_far_edge.png");
+        aktis_render::export::write_png(&path, w, h, &rgba).unwrap();
+        eprintln!("saved {}", path.display());
+    }
+    let after = column(&rgba);
+    let top_edge = row_of(Vec3::new(8.5, 81.0, 32.0));
+    eprintln!("far top edge at row {top_edge}");
+    assert!(top_edge + 2 < horizon, "the far wall rises above the eye");
+    for (y, p) in after.iter().enumerate() {
+        let y = y as u32;
+        if y + 1 < top_edge {
+            assert!(sky(*p), "row {y} above the far top should be sky: {p:?}");
+        } else if y > top_edge + 1 {
+            assert!(
+                !sky(*p),
+                "row {y} below the far top shows sky (a gap): {p:?}"
+            );
+        }
+    }
+    // The wall right above the horizon is far terrain (green), the ground below detail (red).
+    let wall = after[horizon as usize - 2];
+    assert!(wall[1] > wall[0], "far wall {wall:?}");
+    let ground = after[h as usize - 2];
+    assert!(ground[0] > ground[1], "detail ground {ground:?}");
+
+    preview.clear_far();
+    assert_eq!(preview.stats().far_quads, 0);
+}

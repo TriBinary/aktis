@@ -1,0 +1,1240 @@
+//! Background world loading: read the selection, build block assets and mesh it on a worker
+//! thread so the UI stays responsive. The GPU upload happens on the UI thread afterwards.
+//!
+//! A load can reuse the block grid of the world on screen ([`Reuse`]): then reading chunks is
+//! skipped and only assets, meshes and the quad grid are rebuilt (Apply in the Resource Packs
+//! section).
+//!
+//! Only the geometry the engines in use need is built ([`Residency`], ADR 0020): the mesh for
+//! the preview and the path tracer, the quad grid for the path tracer. The shader-pack engine
+//! meshes on its own build thread. When another engine is chosen later, [`MeshTask`] builds
+//! its geometry from the kept blocks without reading the save again.
+//!
+//! With a [`Budget`] (M8 task 3, ADR 0020) the load first counts the save's chunks from region
+//! headers and lowers the radius to the largest whose estimated peak fits ([`fit`]).
+//! With a far radius (M8 task 6) it then reads the far terrain beyond the detail radius
+//! into the grid's block-state table and, for the preview, meshes it ([`build_far_mesh`]);
+//! for the path tracer it packs it ([`build_far_field`], M8 task 7).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Instant;
+
+use aktis_assets::AssetStack;
+use aktis_pt::accel::QuadGrid;
+use aktis_pt::far::FarField;
+use aktis_render::lod::{FarMesh, LodPalette, mesh_far};
+use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
+use aktis_sp::sky::CelestialTextures;
+use aktis_world::lod::{FarArea, FarTerrain};
+use aktis_world::{BlockGrid, Dimension, Entity, Selection, World};
+use anyhow::Context;
+use glam::IVec3;
+
+use crate::budget::{self, Budget, Fitted};
+
+/// What to load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadRequest {
+    /// Client jar with the vanilla assets.
+    pub jar: PathBuf,
+    /// Resource packs (zip or folder) stacked on the jar, lowest priority first.
+    pub packs: Vec<PathBuf>,
+    /// Largest texture layer size in pixels.
+    pub max_texture_size: u32,
+    /// Save folder.
+    pub world: PathBuf,
+    /// Chunk radius around the centre (the detail radius).
+    pub radius: i32,
+    /// Far-terrain radius in chunks (0 = none), beyond the detail radius (M8 task 6).
+    pub far_radius: i32,
+    /// Selection centre (block x, z); `None` = world spawn.
+    pub center: Option<(i32, i32)>,
+    /// Lowest block row to load.
+    pub min_y: i32,
+    /// Highest block row to load.
+    pub max_y: i32,
+    /// Memory budget in GB, 0 = Auto (ADR 0020): the radius shrinks to fit it.
+    pub memory_budget_gb: u32,
+}
+
+impl LoadRequest {
+    /// Whether `other` reads the same blocks (world, selection and budget), so its block
+    /// grid can be reused; jar and packs may differ.
+    pub fn same_blocks(&self, other: &Self) -> bool {
+        (
+            &self.world,
+            self.radius,
+            self.far_radius,
+            self.center,
+            self.min_y,
+            self.max_y,
+            self.memory_budget_gb,
+        ) == (
+            &other.world,
+            other.radius,
+            other.far_radius,
+            other.center,
+            other.min_y,
+            other.max_y,
+            other.memory_budget_gb,
+        )
+    }
+}
+
+/// Which engines' world geometry is on the GPU (or wanted there), ADR 0020. The shader-pack
+/// engine's geometry is managed by [`crate::shader_pack::ShaderPacks`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Residency {
+    /// The preview's vertex buffers (Preview and Path Tracer engines: the path tracer shows
+    /// the preview while the camera moves).
+    pub preview: bool,
+    /// The path tracer's quads and quad grid.
+    pub path_tracer: bool,
+}
+
+impl Residency {
+    /// What `engine` needs.
+    pub fn for_engine(engine: crate::project_file::EngineChoice) -> Self {
+        use crate::project_file::EngineChoice;
+        Self {
+            preview: matches!(engine, EngineChoice::Preview | EngineChoice::PathTracer),
+            path_tracer: engine == EngineChoice::PathTracer,
+        }
+    }
+
+    /// Both sets together.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            preview: self.preview || other.preview,
+            path_tracer: self.path_tracer || other.path_tracer,
+        }
+    }
+
+    /// What `self` wants that `held` doesn't have.
+    pub fn missing_from(self, held: Self) -> Self {
+        Self {
+            preview: self.preview && !held.preview,
+            path_tracer: self.path_tracer && !held.path_tracer,
+        }
+    }
+
+    /// Whether nothing is wanted.
+    pub fn is_empty(self) -> bool {
+        !self.preview && !self.path_tracer
+    }
+
+    /// Whether a mesh has to be built for this.
+    pub fn needs_mesh(self) -> bool {
+        !self.is_empty()
+    }
+}
+
+/// What to change on the GPU: `(free, build)` — the geometry held but no longer `wanted`,
+/// and the geometry `wanted` but not held. Path-tracer data that failed to upload for this
+/// world (`pt_failed`) isn't built again.
+pub fn residency_plan(
+    wanted: Residency,
+    held: Residency,
+    pt_failed: bool,
+) -> (Residency, Residency) {
+    let free = held.missing_from(wanted);
+    let have = Residency {
+        path_tracer: held.path_tracer || pt_failed,
+        ..held
+    };
+    (free, wanted.missing_from(have))
+}
+
+/// The blocks of a loaded world, kept so a later load with other packs can skip reading
+/// chunks.
+#[derive(Clone)]
+pub struct Reuse {
+    /// World name from `level.dat`.
+    pub name: String,
+    /// Centre of the selection.
+    pub center: IVec3,
+    /// The selection's blocks.
+    pub grid: Arc<BlockGrid>,
+    /// The selection's drawable entities (paintings, item frames, displays).
+    pub entities: Arc<Vec<Entity>>,
+    /// Chunk radius actually loaded (the request's, or lower to fit the memory budget).
+    pub radius: i32,
+    /// What the memory budget did, if the load checked it.
+    pub fitted: Option<Fitted>,
+    /// Far terrain around the selection, if the request had a far radius (M8 task 6).
+    pub far: Option<Arc<FarTerrain>>,
+}
+
+/// A loaded, meshed world ready for upload.
+pub struct LoadedWorld {
+    /// World name from `level.dat`.
+    pub name: String,
+    /// Centre of the selection (block position; y = spawn height or 64).
+    pub center: IVec3,
+    /// The selection's blocks (keep them to rebuild with other packs).
+    pub grid: Arc<BlockGrid>,
+    /// The selection's drawable entities (kept with the blocks).
+    pub entities: Arc<Vec<Entity>>,
+    /// Chunk radius actually loaded (≤ the request's, see `fitted`).
+    pub radius: i32,
+    /// What the memory budget did, if the load checked it.
+    pub fitted: Option<Fitted>,
+    /// Far terrain (kept with the blocks).
+    pub far: Option<Arc<FarTerrain>>,
+    /// The far terrain meshed for the preview, if the preview was asked for.
+    pub far_mesh: Option<FarMesh>,
+    /// The far terrain packed for the path tracer, if it was asked for (M8 task 7).
+    pub far_field: Option<FarField>,
+    /// The blocks came from a [`Reuse`] instead of the save.
+    pub reused: bool,
+    /// The meshed selection, if the [`Residency`] asked for any (dropped after the uploads).
+    pub mesh: Option<WorldMesh>,
+    /// The mesh's quads sorted for the path tracer, if it was asked for.
+    pub quad_grid: Option<QuadGrid>,
+    /// Block assets (owns the texture array to upload).
+    pub assets: MeshAssets,
+    /// Sun and moon textures for shader packs (from the jar and resource packs).
+    pub celestial: CelestialTextures,
+    /// Resource packs actually used (some may have been left out, see `pack_warnings`).
+    pub packs_used: usize,
+    /// Problems with resource packs, for the user (also logged).
+    pub pack_warnings: Vec<String>,
+    /// Wall-clock time spent on the worker.
+    pub seconds: f32,
+}
+
+/// Progress of a running load.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoadStage {
+    /// Reading chunks: done / total.
+    Chunks(usize, usize),
+    /// Reading far terrain: done / total far chunks.
+    FarTerrain(usize, usize),
+    /// Loading models and textures.
+    Assets,
+    /// Building meshes.
+    Meshing,
+    /// Sorting quads into the path tracer's grid.
+    Grid,
+}
+
+enum Message {
+    Stage(LoadStage),
+    Done(anyhow::Result<Box<LoadedWorld>>),
+}
+
+/// Result of polling a [`LoadTask`].
+pub enum LoadPoll {
+    /// Still running (see [`LoadTask::stage`]).
+    Running,
+    /// Finished (successfully or not).
+    Finished(anyhow::Result<Box<LoadedWorld>>),
+}
+
+/// A load running on a worker thread. Dropping it cancels the load: the worker stops at the
+/// next stage boundary (a chunk read in progress still finishes) and its result is discarded.
+pub struct LoadTask {
+    rx: Receiver<Message>,
+    stage: LoadStage,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for LoadTask {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl LoadTask {
+    /// Starts loading on a new thread. With `reuse`, its blocks are used instead of reading
+    /// the save (the caller checks [`LoadRequest::same_blocks`]). With `budget`, the radius
+    /// shrinks to the largest whose estimate fits it (ADR 0020). `wake` is called after every
+    /// progress message (use it to request a repaint).
+    pub fn spawn(
+        request: LoadRequest,
+        reuse: Option<Reuse>,
+        wanted: Residency,
+        budget: Option<Budget>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&cancel);
+        std::thread::Builder::new()
+            .name("aktis-loader".into())
+            .spawn(move || {
+                let send = |m: Message| {
+                    // The UI may have dropped the task; nothing to do then.
+                    let _ = tx.send(m);
+                    wake();
+                };
+                let result = load(&request, reuse, wanted, budget, &cancelled, |stage| {
+                    send(Message::Stage(stage))
+                })
+                .map(Box::new);
+                match &result {
+                    Err(_) if cancelled.load(Ordering::Relaxed) => {
+                        log::info!("loading {} cancelled", request.world.display());
+                    }
+                    Err(e) => log::error!("loading {} failed: {e:#}", request.world.display()),
+                    Ok(_) => {}
+                }
+                send(Message::Done(result));
+            })
+            .expect("spawn loader thread");
+        Self {
+            rx,
+            stage: LoadStage::Chunks(0, 0),
+            cancel,
+        }
+    }
+
+    /// The latest stage seen by [`Self::poll`].
+    pub fn stage(&self) -> &LoadStage {
+        &self.stage
+    }
+
+    /// Drains progress messages without blocking.
+    pub fn poll(&mut self) -> LoadPoll {
+        loop {
+            match self.rx.try_recv() {
+                Ok(Message::Stage(s)) => self.stage = s,
+                Ok(Message::Done(r)) => return LoadPoll::Finished(r),
+                Err(TryRecvError::Empty) => return LoadPoll::Running,
+                Err(TryRecvError::Disconnected) => {
+                    return LoadPoll::Finished(Err(anyhow::anyhow!("loader thread stopped")));
+                }
+            }
+        }
+    }
+}
+
+fn load(
+    req: &LoadRequest,
+    reuse: Option<Reuse>,
+    wanted: Residency,
+    budget: Option<Budget>,
+    cancel: &AtomicBool,
+    mut stage: impl FnMut(LoadStage),
+) -> anyhow::Result<LoadedWorld> {
+    let check = || {
+        if cancel.load(Ordering::Relaxed) {
+            anyhow::bail!("cancelled");
+        }
+        Ok(())
+    };
+    let start = Instant::now();
+    let reused = reuse.is_some();
+    let blocks = match reuse {
+        Some(r) => {
+            log::info!(
+                "reusing {} loaded sections of '{}'",
+                r.grid.section_count(),
+                r.name
+            );
+            r
+        }
+        None => read_blocks(req, budget, &mut stage)?,
+    };
+    let chunks_ms = start.elapsed().as_secs_f64() * 1e3;
+    let grid = blocks.grid;
+    let entities = blocks.entities;
+    let (radius, fitted, far) = (blocks.radius, blocks.fitted, blocks.far);
+
+    check()?;
+    stage(LoadStage::Assets);
+    let t = Instant::now();
+    let (stack, warnings) = AssetStack::open(&req.jar, &req.packs)
+        .with_context(|| format!("opening client jar {}", req.jar.display()))?;
+    let packs_used = stack.by_priority().count() - 1;
+    let assets =
+        MeshAssets::build_with_entities(&stack, grid.states(), &entities, req.max_texture_size);
+    if !assets.unknown_blocks().is_empty() {
+        log::warn!(
+            "{} block states have no model: {:?}",
+            assets.unknown_blocks().len(),
+            assets.unknown_blocks()
+        );
+    }
+    let celestial = CelestialTextures::load(&stack);
+    let assets_ms = t.elapsed().as_secs_f64() * 1e3;
+
+    let (mut mesh_ms, mut grid_ms) = (0.0, 0.0);
+    let (mesh, quad_grid) = if wanted.needs_mesh() {
+        check()?;
+        stage(LoadStage::Meshing);
+        let t = Instant::now();
+        let mesh = build_mesh(&grid, &entities, &assets);
+        mesh_ms = t.elapsed().as_secs_f64() * 1e3;
+        let quad_grid = if wanted.path_tracer {
+            check()?;
+            stage(LoadStage::Grid);
+            let t = Instant::now();
+            let q = QuadGrid::build(&mesh);
+            grid_ms = t.elapsed().as_secs_f64() * 1e3;
+            Some(q)
+        } else {
+            None
+        };
+        (Some(mesh), quad_grid)
+    } else {
+        (None, None)
+    };
+    let far_mesh = if wanted.preview {
+        build_far_mesh(far.as_deref(), &grid, &assets)
+    } else {
+        None
+    };
+    let far_field = match (&mesh, wanted.path_tracer) {
+        (Some(mesh), true) => build_far_field(far.as_deref(), &grid, &assets, mesh.origin),
+        _ => None,
+    };
+    log::info!(
+        "load stages: {} {chunks_ms:.0} ms, assets {assets_ms:.0} ms, meshing {mesh_ms:.0} ms, \
+         quad grid {grid_ms:.0} ms",
+        if reused { "reuse blocks" } else { "chunks" },
+    );
+    Ok(LoadedWorld {
+        name: blocks.name,
+        center: blocks.center,
+        grid,
+        entities,
+        radius,
+        fitted,
+        far,
+        far_mesh,
+        far_field,
+        reused,
+        mesh,
+        quad_grid,
+        assets,
+        celestial,
+        packs_used,
+        pack_warnings: warnings.iter().map(ToString::to_string).collect(),
+        seconds: start.elapsed().as_secs_f32(),
+    })
+}
+
+/// Where to re-centre the detail area (M8 task 9): `Some(block x, z)` of the camera when its
+/// chunk is more than `max(radius / 2, 2)` chunks (Chebyshev) from the chunk of `center`,
+/// the detail area's centre; `None` while it's close enough.
+pub fn recentre_target(camera: glam::Vec3, center: IVec3, radius: i32) -> Option<(i32, i32)> {
+    let (x, z) = (camera.x.floor() as i32, camera.z.floor() as i32);
+    let d = (x.div_euclid(16) - center.x.div_euclid(16))
+        .abs()
+        .max((z.div_euclid(16) - center.z.div_euclid(16)).abs());
+    (d > (radius / 2).max(2)).then_some((x, z))
+}
+
+/// Meshes far terrain for the preview with colours from `assets` (`None` without far
+/// terrain).
+pub fn build_far_mesh(
+    far: Option<&FarTerrain>,
+    grid: &BlockGrid,
+    assets: &MeshAssets,
+) -> Option<FarMesh> {
+    let far = far?;
+    let t = Instant::now();
+    let palette = LodPalette::build_for(assets, grid.states());
+    let mesh = mesh_far(far, &palette);
+    log::info!(
+        "far mesh: {} quads, {:.1} MiB in {:.0} ms",
+        mesh.quad_count(),
+        mesh.heap_bytes() as f64 / 1048576.0,
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    Some(mesh)
+}
+
+/// Packs far terrain for the path tracer with colours from `assets`, positions relative to
+/// the detail mesh's `origin` (`None` without far terrain).
+pub fn build_far_field(
+    far: Option<&FarTerrain>,
+    grid: &BlockGrid,
+    assets: &MeshAssets,
+    origin: IVec3,
+) -> Option<FarField> {
+    let far = far?;
+    let t = Instant::now();
+    let palette = LodPalette::build_for(assets, grid.states());
+    let field = FarField::build(far, &palette, origin, aktis_render::mesh::WATER);
+    log::info!(
+        "far field for the path tracer: {:.1} MiB in {:.0} ms",
+        field.bytes() as f64 / 1048576.0,
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    Some(field)
+}
+
+/// Meshes blocks and entities (the same for every engine).
+pub fn build_mesh(grid: &BlockGrid, entities: &[Entity], assets: &MeshAssets) -> WorldMesh {
+    let mut mesh = mesh_world(grid, assets);
+    mesh_entities(entities, assets, &mut mesh);
+    mesh
+}
+
+/// Geometry built by a [`MeshTask`] for engines chosen after the load.
+pub struct EngineGeometry {
+    /// What it was built for.
+    pub wanted: Residency,
+    /// The meshed selection.
+    pub mesh: WorldMesh,
+    /// The quad grid, if the path tracer is wanted.
+    pub quad_grid: Option<QuadGrid>,
+    /// The far terrain's preview mesh, if the world has far terrain.
+    pub far_mesh: Option<FarMesh>,
+    /// The far terrain for the path tracer, if it's wanted and the world has far terrain.
+    pub far_field: Option<FarField>,
+}
+
+/// Builds engine geometry from a kept world on a worker thread (ADR 0020), e.g. when the
+/// Path Tracer is chosen after the world was loaded for a shader pack. Dropping it cancels
+/// (the result is discarded; a mesh being built still finishes).
+pub struct MeshTask {
+    rx: Receiver<EngineGeometry>,
+    /// The world version it builds for.
+    pub world_version: u64,
+    /// What it builds.
+    pub wanted: Residency,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for MeshTask {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+impl MeshTask {
+    /// Starts building `wanted` for `world` (version `world_version`).
+    pub fn spawn(
+        world: Arc<crate::shader_pack::PackWorld>,
+        world_version: u64,
+        wanted: Residency,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&cancel);
+        std::thread::Builder::new()
+            .name("aktis-mesher".into())
+            .spawn(move || {
+                let t = Instant::now();
+                let mesh = build_mesh(&world.grid, &world.entities, &world.assets);
+                let far_mesh = build_far_mesh(world.far.as_deref(), &world.grid, &world.assets);
+                let far_field = if wanted.path_tracer {
+                    build_far_field(
+                        world.far.as_deref(),
+                        &world.grid,
+                        &world.assets,
+                        mesh.origin,
+                    )
+                } else {
+                    None
+                };
+                drop(world);
+                if cancelled.load(Ordering::Relaxed) {
+                    return;
+                }
+                let quad_grid = wanted.path_tracer.then(|| QuadGrid::build(&mesh));
+                if cancelled.load(Ordering::Relaxed) {
+                    return;
+                }
+                log::info!(
+                    "engine geometry ({wanted:?}) built in {:.2} s",
+                    t.elapsed().as_secs_f32()
+                );
+                let _ = tx.send(EngineGeometry {
+                    wanted,
+                    mesh,
+                    quad_grid,
+                    far_mesh,
+                    far_field,
+                });
+                wake();
+            })
+            .expect("spawn mesher thread");
+        Self {
+            rx,
+            world_version,
+            wanted,
+            cancel,
+        }
+    }
+
+    /// The finished geometry, once.
+    pub fn poll(&mut self) -> Option<EngineGeometry> {
+        self.rx.try_recv().ok()
+    }
+}
+
+/// Opens the save and reads the request's selection.
+fn read_blocks(
+    req: &LoadRequest,
+    budget: Option<Budget>,
+    stage: &mut impl FnMut(LoadStage),
+) -> anyhow::Result<Reuse> {
+    let world = World::open(&req.world)
+        .with_context(|| format!("opening world {}", req.world.display()))?;
+    let info = world.info();
+    let spawn = info.spawn.unwrap_or(IVec3::new(0, 64, 0));
+    let center = match req.center {
+        Some((x, z)) => IVec3::new(x, spawn.y, z),
+        None => spawn,
+    };
+    let fitted = budget
+        .map(|b| fit(&world, center, req.radius, req.far_radius, b))
+        .transpose()?;
+    if let Some(f) = &fitted {
+        log::info!(
+            "memory estimate: {} saved chunks within radius {} and far terrain (~{}) need ~{} of the {} budget",
+            f.chunks,
+            f.radius,
+            budget::gb_label(f.far_estimate),
+            budget::gb_label(f.estimate),
+            budget::gb_label(f.budget)
+        );
+        if let Some(m) = f.message() {
+            log::warn!("{m}");
+        }
+    }
+    let radius = fitted.as_ref().map_or(req.radius, |f| f.radius);
+    let selection = Selection::around(center, radius, req.min_y, req.max_y);
+    let mut last = Instant::now();
+    let (grid, stats) = world
+        .load(Dimension::Overworld, &selection, |done, total| {
+            if done == total || last.elapsed().as_millis() > 50 {
+                last = Instant::now();
+                stage(LoadStage::Chunks(done, total));
+            }
+        })
+        .context("reading chunks")?;
+    log::info!(
+        "loaded {} chunks ({} missing, {} not generated, {} failed)",
+        stats.loaded,
+        stats.missing,
+        stats.not_full,
+        stats.failed
+    );
+    let mut grid = grid;
+    let far = if req.far_radius > radius {
+        let area = FarArea {
+            center: (center.x.div_euclid(16), center.z.div_euclid(16)),
+            detail_radius: radius,
+            far_radius: req.far_radius,
+        };
+        let t = Instant::now();
+        let mut last = Instant::now();
+        // Far blocks join the detail grid's state table, so one palette covers both.
+        let (far, _) = world
+            .load_far(
+                Dimension::Overworld,
+                &area,
+                grid.states_mut(),
+                |done, total| {
+                    if done == total || last.elapsed().as_millis() > 50 {
+                        last = Instant::now();
+                        stage(LoadStage::FarTerrain(done, total));
+                    }
+                },
+            )
+            .context("reading far terrain")?;
+        log::info!(
+            "far terrain to radius {}: {} columns, {:.1} MiB in {:.0} ms",
+            req.far_radius,
+            far.column_count(),
+            far.heap_bytes() as f64 / 1048576.0,
+            t.elapsed().as_secs_f64() * 1e3
+        );
+        Some(Arc::new(far))
+    } else {
+        None
+    };
+    // Entities are optional: a broken entity folder only loses entities.
+    let entities = match world.load_entities(Dimension::Overworld, &selection) {
+        Ok((entities, stats)) => {
+            log::info!(
+                "loaded {} entities ({} other types skipped, {} invalid, {} failed chunks)",
+                stats.kept,
+                stats.skipped,
+                stats.invalid,
+                stats.failed_chunks
+            );
+            entities
+        }
+        Err(e) => {
+            log::warn!("reading entities failed: {e}; drawing none");
+            Vec::new()
+        }
+    };
+    Ok(Reuse {
+        name: info.name.clone(),
+        center,
+        grid: Arc::new(grid),
+        entities: Arc::new(entities),
+        radius,
+        fitted,
+        far,
+    })
+}
+
+/// The detail radius to load for `budget`: the largest up to `requested` whose saved
+/// chunks (from region headers), plus the far terrain out to `far_radius`, fit.
+pub fn fit(
+    world: &World,
+    center: IVec3,
+    requested: i32,
+    far_radius: i32,
+    budget: Budget,
+) -> anyhow::Result<Fitted> {
+    let chunk = (center.x.div_euclid(16), center.z.div_euclid(16));
+    let rings = world
+        .chunk_rings(
+            Dimension::Overworld,
+            chunk,
+            requested.max(far_radius).max(0),
+        )
+        .context("counting the save's chunks")?;
+    let radius = budget.fit(&rings, requested, far_radius);
+    let chunks = budget::detail_chunks(&rings, radius);
+    Ok(Fitted {
+        requested,
+        radius,
+        chunks,
+        estimate: budget.total(&rings, radius, far_radius),
+        far_estimate: budget.far(&rings, radius, far_radius),
+        budget: budget.bytes,
+    })
+}
+
+#[cfg(test)]
+mod bench;
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use aktis_world::BlockState;
+    use std::path::Path;
+
+    /// Unique, self-cleaning temp folder.
+    /// A temporary folder, removed on drop.
+    pub(crate) struct Temp(pub(crate) PathBuf);
+
+    impl Temp {
+        pub(crate) fn new(tag: &str) -> Self {
+            use std::sync::atomic::AtomicU32;
+            static N: AtomicU32 = AtomicU32::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let p =
+                std::env::temp_dir().join(format!("aktis-loader-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+
+        pub(crate) fn write(&self, rel: &str, data: &str) {
+            let p = self.0.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, data).unwrap();
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A folder standing in for the client jar: `stone` is a full cube. Textures are missing
+    /// on purpose (they map to the missing-texture layer); geometry is what's compared.
+    pub(crate) fn jar(t: &Temp) -> PathBuf {
+        t.write(
+            "jar/assets/minecraft/blockstates/stone.json",
+            r#"{"variants": {"": {"model": "block/stone"}}}"#,
+        );
+        t.write(
+            "jar/assets/minecraft/models/block/stone.json",
+            r##"{"textures": {"all": "block/stone"}, "elements": [{"from": [0,0,0], "to": [16,16,16],
+                "faces": {"up": {"texture": "#all", "cullface": "up"},
+                          "down": {"texture": "#all", "cullface": "down"},
+                          "north": {"texture": "#all", "cullface": "north"},
+                          "south": {"texture": "#all", "cullface": "south"},
+                          "west": {"texture": "#all", "cullface": "west"},
+                          "east": {"texture": "#all", "cullface": "east"}}}]}"##,
+        );
+        t.0.join("jar")
+    }
+
+    /// A pack that turns stone into a bottom slab (top face not culled by the block above).
+    fn slab_pack(t: &Temp) -> PathBuf {
+        t.write("slab/pack.mcmeta", r#"{"pack":{"description":"Slab"}}"#);
+        t.write(
+            "slab/assets/minecraft/models/block/stone.json",
+            r##"{"textures": {"all": "block/stone"}, "elements": [{"from": [0,0,0], "to": [16,8,16],
+                "faces": {"up": {"texture": "#all"}, "down": {"texture": "#all", "cullface": "down"}}}]}"##,
+        );
+        t.0.join("slab")
+    }
+
+    /// Two stacked stone blocks.
+    pub(crate) fn blocks() -> Reuse {
+        let mut grid = BlockGrid::new(Selection::new(IVec3::splat(-8), IVec3::splat(23)));
+        let stone = grid
+            .states_mut()
+            .intern(BlockState::new("minecraft:stone"))
+            .unwrap();
+        grid.set(IVec3::ZERO, stone);
+        grid.set(IVec3::Y, stone);
+        Reuse {
+            name: "Handmade".into(),
+            center: IVec3::ZERO,
+            grid: Arc::new(grid),
+            entities: Arc::default(),
+            radius: 0,
+            fitted: None,
+            far: None,
+        }
+    }
+
+    fn request(jar: &Path, packs: Vec<PathBuf>) -> LoadRequest {
+        LoadRequest {
+            jar: jar.to_path_buf(),
+            packs,
+            max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
+            // Never opened when blocks are reused: loading it would fail.
+            world: PathBuf::from("/no/such/save"),
+            radius: 0,
+            far_radius: 0,
+            center: Some((0, 0)),
+            min_y: -8,
+            max_y: 23,
+            memory_budget_gb: 0,
+        }
+    }
+
+    const ALL: Residency = Residency {
+        preview: true,
+        path_tracer: true,
+    };
+
+    fn run(req: LoadRequest, reuse: Option<Reuse>) -> anyhow::Result<Box<LoadedWorld>> {
+        let mut task = LoadTask::spawn(req, reuse, ALL, None, || {});
+        loop {
+            if let LoadPoll::Finished(r) = task.poll() {
+                return r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    fn same_mesh(a: &WorldMesh, b: &WorldMesh) -> bool {
+        a.origin == b.origin && a.sections == b.sections && a.stats.quads == b.stats.quads
+    }
+
+    /// The kept world of [`blocks`] with the handmade [`jar`]'s assets.
+    pub(crate) fn pack_world(t: &Temp) -> Arc<crate::shader_pack::PackWorld> {
+        let b = blocks();
+        let (stack, _) = AssetStack::open(&jar(t), &[]).unwrap();
+        let assets = MeshAssets::build_with_entities(
+            &stack,
+            b.grid.states(),
+            &b.entities,
+            aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
+        );
+        Arc::new(crate::shader_pack::PackWorld {
+            grid: b.grid,
+            entities: b.entities,
+            assets,
+            celestial: CelestialTextures::load(&stack),
+            render_distance: 24.0,
+            far: None,
+        })
+    }
+
+    fn run_wanting(
+        req: LoadRequest,
+        reuse: Option<Reuse>,
+        wanted: Residency,
+    ) -> anyhow::Result<Box<LoadedWorld>> {
+        let mut task = LoadTask::spawn(req, reuse, wanted, None, || {});
+        loop {
+            if let LoadPoll::Finished(r) = task.poll() {
+                return r;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn recentring_waits_until_the_camera_is_half_a_radius_out() {
+        let c = IVec3::new(8, 64, 8); // chunk (0, 0)
+        let at = |x: f32, z: f32| glam::Vec3::new(x, 80.0, z);
+        // Radius 8: up to 4 chunks away stays.
+        assert_eq!(recentre_target(at(4.0 * 16.0 + 15.9, 0.0), c, 8), None);
+        assert_eq!(recentre_target(at(5.0 * 16.0, -3.0), c, 8), Some((80, -3)));
+        assert_eq!(
+            recentre_target(at(8.5, -5.0 * 16.0 - 0.5), c, 8),
+            Some((8, -81))
+        );
+        // Small radii still allow 2 chunks of slack.
+        assert_eq!(recentre_target(at(2.0 * 16.0 + 1.0, 0.0), c, 1), None);
+        assert_eq!(recentre_target(at(3.0 * 16.0, 0.0), c, 1), Some((48, 0)));
+        // Negative coordinates round towards −∞ (chunk −1 holds x −16..−1).
+        let neg = IVec3::new(-1, 64, -1); // chunk (−1, −1)
+        assert_eq!(recentre_target(at(-4.0 * 16.0 - 1.0, -1.0), neg, 8), None);
+        assert!(recentre_target(at(-5.0 * 16.0 - 17.0, -1.0), neg, 8).is_some());
+    }
+
+    #[test]
+    fn residency_follows_the_engine() {
+        use crate::project_file::EngineChoice;
+        let preview = Residency::for_engine(EngineChoice::Preview);
+        let pt = Residency::for_engine(EngineChoice::PathTracer);
+        let sp = Residency::for_engine(EngineChoice::ShaderPack);
+        assert_eq!(
+            preview,
+            Residency {
+                preview: true,
+                path_tracer: false
+            }
+        );
+        // The path tracer shows the preview while the camera moves.
+        assert_eq!(pt, ALL);
+        assert!(sp.is_empty() && !sp.needs_mesh());
+        assert_eq!(sp.union(pt), ALL);
+        assert_eq!(
+            pt.missing_from(preview),
+            Residency {
+                preview: false,
+                path_tracer: true
+            }
+        );
+        assert!(preview.missing_from(pt).is_empty());
+    }
+
+    #[test]
+    fn residency_plan_frees_unused_and_builds_missing_geometry() {
+        let none = Residency::default();
+        let preview = Residency {
+            preview: true,
+            path_tracer: false,
+        };
+        let pt_only = Residency {
+            preview: false,
+            path_tracer: true,
+        };
+        // Preview → Path Tracer: build only the path tracer's data.
+        assert_eq!(residency_plan(ALL, preview, false), (none, pt_only));
+        // Path Tracer → Shader Pack: free both, build nothing.
+        assert_eq!(residency_plan(none, ALL, false), (ALL, none));
+        // Path Tracer → Preview: free the path tracer only.
+        assert_eq!(residency_plan(preview, ALL, false), (pt_only, none));
+        // Shader Pack → Path Tracer: build both.
+        assert_eq!(residency_plan(ALL, none, false), (none, ALL));
+        // A path tracer that couldn't hold the world isn't retried.
+        assert_eq!(residency_plan(ALL, preview, true), (none, none));
+        assert_eq!(residency_plan(ALL, none, true), (none, preview));
+    }
+
+    #[test]
+    fn a_load_builds_only_the_wanted_geometry() {
+        let t = Temp::new("wanted");
+        let jar = jar(&t);
+        let sp = run_wanting(request(&jar, vec![]), Some(blocks()), Residency::default()).unwrap();
+        assert!(sp.mesh.is_none() && sp.quad_grid.is_none());
+        let preview = Residency {
+            preview: true,
+            path_tracer: false,
+        };
+        let p = run_wanting(request(&jar, vec![]), Some(blocks()), preview).unwrap();
+        assert_eq!(p.mesh.as_ref().unwrap().stats.quads, 10);
+        assert!(p.quad_grid.is_none());
+    }
+
+    #[test]
+    fn mesh_task_builds_what_a_load_builds() {
+        let t = Temp::new("meshtask");
+        let full = run(request(&jar(&t), vec![]), Some(blocks())).unwrap();
+        for wanted in [
+            ALL,
+            Residency {
+                preview: true,
+                path_tracer: false,
+            },
+        ] {
+            let mut task = MeshTask::spawn(pack_world(&t), 7, wanted, || {});
+            assert_eq!((task.world_version, task.wanted), (7, wanted));
+            let g = loop {
+                if let Some(g) = task.poll() {
+                    break g;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            };
+            assert_eq!(g.wanted, wanted);
+            assert!(same_mesh(&g.mesh, full.mesh.as_ref().unwrap()));
+            assert_eq!(g.quad_grid.is_some(), wanted.path_tracer);
+        }
+    }
+
+    #[test]
+    fn same_blocks_ignores_jar_and_packs() {
+        let a = request(Path::new("/a.jar"), vec![]);
+        let mut b = request(Path::new("/b.jar"), vec![PathBuf::from("/p.zip")]);
+        assert!(a.same_blocks(&b));
+        b.radius = 1;
+        assert!(!a.same_blocks(&b));
+        let mut c = a.clone();
+        c.world = PathBuf::from("/other");
+        assert!(!a.same_blocks(&c));
+        c = a.clone();
+        c.min_y = 0;
+        assert!(!a.same_blocks(&c));
+    }
+
+    #[test]
+    fn reused_blocks_give_the_same_mesh_as_building_directly() {
+        let t = Temp::new("reuse");
+        let jar = jar(&t);
+        let slab = slab_pack(&t);
+        let blocks = blocks();
+
+        let vanilla = run(request(&jar, vec![]), Some(blocks.clone())).unwrap();
+        assert!(vanilla.reused);
+        assert_eq!(vanilla.name, "Handmade");
+        assert!(Arc::ptr_eq(&vanilla.grid, &blocks.grid));
+        // Two cubes: 10 faces (the shared ones are culled).
+        assert_eq!(vanilla.mesh.as_ref().unwrap().stats.quads, 10);
+
+        // Apply a pack on the reused blocks: matches meshing those blocks with the pack
+        // from scratch (no state from the first build leaks in).
+        let packed = run(request(&jar, vec![slab.clone()]), Some(blocks.clone())).unwrap();
+        let (stack, _) = AssetStack::open(&jar, &[slab]).unwrap();
+        let direct_assets = MeshAssets::build(&stack, blocks.grid.states());
+        let direct = mesh_world(&blocks.grid, &direct_assets);
+        assert!(same_mesh(packed.mesh.as_ref().unwrap(), &direct));
+        assert_eq!(packed.packs_used, 1);
+        // Two slabs with a top and a bottom face each: a slab's top isn't a full face, so it
+        // doesn't hide the bottom of the slab above.
+        assert_eq!(packed.mesh.as_ref().unwrap().stats.quads, 4);
+        assert!(!same_mesh(
+            packed.mesh.as_ref().unwrap(),
+            vanilla.mesh.as_ref().unwrap()
+        ));
+        assert_eq!(packed.quad_grid.as_ref().unwrap().stats().quads, 4);
+
+        // Back to vanilla: identical to the first build.
+        let again = run(request(&jar, vec![]), Some(blocks)).unwrap();
+        assert!(same_mesh(
+            again.mesh.as_ref().unwrap(),
+            vanilla.mesh.as_ref().unwrap()
+        ));
+    }
+
+    #[test]
+    fn without_reuse_the_save_is_read() {
+        let t = Temp::new("noreuse");
+        let err = run(request(&jar(&t), vec![]), None).err().unwrap();
+        assert!(format!("{err:#}").contains("opening world"), "{err:#}");
+    }
+
+    /// Opt-in (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`, radius `AKTIS_TEST_RADIUS`,
+    /// default 4; optional packs in `AKTIS_TEST_PACKS`, separated like `PATH`): prints a full
+    /// load against a rebuild that reuses its blocks. Run with `--release --nocapture`.
+    #[test]
+    fn real_world_reuse_timing() {
+        let (Ok(jar), Ok(world)) = (
+            std::env::var("AKTIS_TEST_CLIENT_JAR"),
+            std::env::var("AKTIS_TEST_WORLD"),
+        ) else {
+            eprintln!("AKTIS_TEST_CLIENT_JAR / AKTIS_TEST_WORLD not set; skipping");
+            return;
+        };
+        let radius = std::env::var("AKTIS_TEST_RADIUS")
+            .ok()
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(4);
+        let packs: Vec<PathBuf> = std::env::var_os("AKTIS_TEST_PACKS")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default();
+        let req = LoadRequest {
+            jar: jar.into(),
+            packs: Vec::new(),
+            max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
+            world: world.into(),
+            radius,
+            far_radius: 0,
+            center: None,
+            min_y: -64,
+            max_y: 319,
+            memory_budget_gb: 0,
+        };
+        let full = run(req.clone(), None).unwrap();
+        let blocks = Reuse {
+            name: full.name.clone(),
+            center: full.center,
+            grid: Arc::clone(&full.grid),
+            entities: Arc::clone(&full.entities),
+            radius: full.radius,
+            fitted: None,
+            far: None,
+        };
+        let rebuilt = run(
+            LoadRequest {
+                packs: packs.clone(),
+                ..req.clone()
+            },
+            Some(blocks),
+        )
+        .unwrap();
+        eprintln!(
+            "radius {radius}: full load {:.2} s ({} quads), reuse with {} packs {:.2} s ({} quads, \
+             warnings {:?})",
+            full.seconds,
+            full.mesh.as_ref().unwrap().stats.quads,
+            packs.len(),
+            rebuilt.seconds,
+            rebuilt.mesh.as_ref().unwrap().stats.quads,
+            rebuilt.pack_warnings
+        );
+        if packs.is_empty() {
+            assert!(same_mesh(
+                full.mesh.as_ref().unwrap(),
+                rebuilt.mesh.as_ref().unwrap()
+            ));
+        }
+    }
+
+    /// Opt-in (`AKTIS_TEST_WORLD`, radius `AKTIS_TEST_RADIUS`, default 64): with a 4 GB budget
+    /// and the Path Tracer the radius shrinks to the largest that fits, one more ring
+    /// wouldn't, and the counts match a full ring count. Prints the result.
+    #[test]
+    fn real_world_budget_lowers_the_radius() {
+        let Ok(path) = std::env::var("AKTIS_TEST_WORLD") else {
+            eprintln!("AKTIS_TEST_WORLD not set; skipping");
+            return;
+        };
+        let requested: i32 = std::env::var("AKTIS_TEST_RADIUS")
+            .ok()
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(64);
+        let world = World::open(&path).unwrap();
+        let center = world.info().spawn.unwrap_or(IVec3::new(0, 64, 0));
+        let budget = Budget {
+            bytes: crate::budget::budget_bytes(4, None),
+            per_chunk: crate::budget::peak_per_chunk(crate::project_file::EngineChoice::PathTracer),
+            per_far_column: crate::budget::far_per_column(
+                crate::project_file::EngineChoice::PathTracer,
+            ),
+        };
+        let t = Instant::now();
+        let f = fit(&world, center, requested, 0, budget).unwrap();
+        eprintln!("{f:?} in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        assert!(f.radius <= requested && f.estimate <= f.budget);
+        if f.lowered() {
+            let one_more = fit(
+                &world,
+                center,
+                f.radius + 1,
+                0,
+                Budget {
+                    bytes: u64::MAX,
+                    ..budget
+                },
+            )
+            .unwrap();
+            assert!(
+                budget.estimate(one_more.chunks) > budget.bytes,
+                "{one_more:?}"
+            );
+        }
+        let all = fit(
+            &world,
+            center,
+            f.radius,
+            0,
+            Budget {
+                bytes: u64::MAX,
+                ..budget
+            },
+        )
+        .unwrap();
+        assert_eq!(all.chunks, f.chunks);
+    }
+
+    /// Opt-in (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`; `AKTIS_TEST_RADIUS` default 8,
+    /// `AKTIS_TEST_FAR` default 64): flies a camera 640 blocks east of spawn in 8-block steps
+    /// and re-centres as the app does (M8 task 9): each time `recentre_target` fires, a full
+    /// load around the camera (preview geometry and far terrain). Every new detail area must
+    /// contain the camera with half a radius of slack; prints the load times.
+    #[test]
+    fn real_world_recentring_flight() {
+        let (Ok(jar), Ok(world)) = (
+            std::env::var("AKTIS_TEST_CLIENT_JAR"),
+            std::env::var("AKTIS_TEST_WORLD"),
+        ) else {
+            eprintln!("AKTIS_TEST_CLIENT_JAR / AKTIS_TEST_WORLD not set; skipping");
+            return;
+        };
+        let env_i32 = |n: &str, d: i32| {
+            std::env::var(n)
+                .ok()
+                .and_then(|r| r.parse().ok())
+                .unwrap_or(d)
+        };
+        let req = LoadRequest {
+            jar: jar.into(),
+            packs: Vec::new(),
+            max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
+            world: world.into(),
+            radius: env_i32("AKTIS_TEST_RADIUS", 8),
+            far_radius: env_i32("AKTIS_TEST_FAR", 64),
+            center: None,
+            min_y: -64,
+            max_y: 319,
+            memory_budget_gb: 0,
+        };
+        let preview_only = Residency {
+            preview: true,
+            path_tracer: false,
+        };
+        let t = Instant::now();
+        let mut w = run_wanting(req.clone(), None, preview_only).unwrap();
+        eprintln!(
+            "first load {:.2} s around {}",
+            t.elapsed().as_secs_f32(),
+            w.center
+        );
+        let start = w.center.as_vec3();
+        let mut loads = 0;
+        for step in 1..=80 {
+            let camera = start + glam::Vec3::new(step as f32 * 8.0, 40.0, 0.0);
+            let Some(target) = recentre_target(camera, w.center, w.radius) else {
+                continue;
+            };
+            let t = Instant::now();
+            w = run_wanting(
+                LoadRequest {
+                    center: Some(target),
+                    ..req.clone()
+                },
+                None,
+                preview_only,
+            )
+            .unwrap();
+            loads += 1;
+            let far = w.far.as_ref().map_or(0, |f| f.column_count());
+            eprintln!(
+                "camera x {:.0}: re-centred on {target:?} in {:.2} s ({} quads, {far} far columns)",
+                camera.x,
+                t.elapsed().as_secs_f32(),
+                w.mesh.as_ref().map_or(0, |m| m.stats.quads)
+            );
+            assert_eq!((w.center.x, w.center.z), target);
+            assert!(recentre_target(camera, w.center, w.radius).is_none());
+        }
+        assert!(loads >= 2, "the flight should re-centre more than once");
+    }
+}

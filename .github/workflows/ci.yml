@@ -55,6 +55,48 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  denoise:
+    # The `denoise` feature links Intel Open Image Denoise (ADR 0011): build and test it
+    # against the pinned official package. The jobs above build without it.
+    name: Denoise feature (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+            oidn: arm64.macos
+          - name: Windows x64
+            os: windows-latest
+            oidn: x64.windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: denoise
+      - uses: actions/cache@v4
+        with:
+          path: .oidn
+          key: oidn-${{ matrix.oidn }}-${{ hashFiles('scripts/fetch-oidn.sh') }}
+      - name: Fetch OIDN
+        shell: bash
+        run: |
+          dir=$(cd "$(scripts/fetch-oidn.sh ${{ matrix.oidn }})" && pwd)
+          if command -v cygpath > /dev/null; then
+            # Windows: tests find the DLLs through PATH.
+            cygpath -w "$dir/bin" >> "$GITHUB_PATH"
+            dir=$(cygpath -w "$dir")
+          fi
+          echo "OIDN_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --features aktis-pt/denoise,aktis-app/denoise -- -D warnings
+      - name: Test
+        run: cargo test --workspace --features aktis-pt/denoise,aktis-app/denoise
+
   docs-check:
     name: Docs updated with code
     if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'no-docs')

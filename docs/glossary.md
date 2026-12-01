@@ -2,21 +2,122 @@
 
 | Term | Meaning |
 |---|---|
-| **Client jar** | The Minecraft Java Edition `versions/<v>/<v>.jar` file; a zip with vanilla assets. |
+| **Client jar** | The Minecraft Java Edition client (vanilla: `versions/<v>/<v>.jar`; Prism: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`); a zip with vanilla assets. |
+| **Game instance** | A game folder (`saves/`, `resourcepacks/`) plus the client jar of its version (`aktis_assets::GameInstance`). One per version for vanilla, one per instance for Prism Launcher. |
+| **Game folder** | The folder holding `saves/` and `resourcepacks/` (vanilla root, or a Prism instance's `.minecraft`/`minecraft`). |
 | **Resource pack** | Zip or folder that overrides assets (textures, models, blockstates). |
+| **Pack format** | Resource-pack format version (`major.minor` since 1.21.9, e.g. 26.3 = 97.1). Packs declare the range they support in `pack.mcmeta`; the game's is in the client jar's `version.json`. |
 | **Asset stack** | Ordered list of sources (jar at the bottom, packs above); the top wins. |
+| **Asset path** | Zip-style path of a file inside a jar or pack, e.g. `assets/minecraft/blockstates/stone.json`. |
 | **Blockstate** | JSON mapping a block's property values to models (`assets/<ns>/blockstates`). |
+| **Variant / multipart** | The two blockstate forms: pick one model by matching properties, or add one model per matching condition. |
 | **Block model** | JSON describing cuboid elements and texture faces (`assets/<ns>/models`). |
+| **Item definition** | `assets/<ns>/items/<id>.json` (1.21.4+): a tree of nodes (model, composite, condition, select, range dispatch, special) choosing an item's model(s) (`aktis_assets::ItemDefinition`). |
+| **Display transform** | A model's per-context `display` rotation/translation/scale (item frame = `fixed`, item display modes, hand, ground…) (`aktis_assets::ItemTransform`). |
+| **Generated item model** | A model whose parent chain ends in `builtin/generated`: its `layerN` sprites are extruded into a 1/16-thick model. |
+| **Display entity** | A block display or item display: an entity that shows a block state or an item with a free transformation (scale, rotation, translation); drawn by `aktis_render::mesh::mesh_entities`. |
+| **Painting variant** | A painting's size and picture (`data/<ns>/painting_variant/<id>.json` in the jar; `aktis_assets::PaintingVariant`). |
+| **Special renderer** | An item drawn by code in the game rather than from asset JSON (chests, banners, heads…); Aktis doesn't draw them. |
+| **Baked quad** | A model face after resolving textures and applying all rotations: 4 corners, UVs, texture, tint, cullface (`aktis_assets::BakedQuad`). |
+| **Cullface** | Face direction whose neighbour, if it fully covers it, hides the face. |
+| **uvlock** | Blockstate flag: keep textures world-aligned when the model is rotated. |
+| **Texture array** | One GPU texture with many same-sized layers; Aktis puts every block texture in one (`aktis_assets::TextureArray`). |
+| **Texture size cap** | Largest layer size of the block texture arrays ("Max texture size", default 128 px); bigger pack textures are scaled down to it (ADR 0009). |
+| **Mip / mip level** | Pre-shrunk copy of a texture (½, ¼ … size) used when it is drawn small, to avoid shimmering. |
+| **BRDF** | How a surface reflects light from one direction into another; Aktis uses GGX specular + Fresnel-weighted Lambert diffuse (`aktis_pt::brdf`, ADR 0010). |
+| **GGX** | Microfacet distribution for rough specular reflection (Trowbridge–Reitz); its alpha is LabPBR's roughness. |
+| **MIS** | Multiple importance sampling: combining two ways of finding a light (here: sampling the sun disk or a glowing quad, and sampling the BRDF) with weights, so each path counts once and sharp highlights stay low-noise. |
+| **Tangent frame** | Per-quad directions of increasing texture u (T) and v (B) plus the face normal (N); places a normal-map normal on the surface (`aktis_pt::shading`). |
+| **Shading normal** | The normal used for lighting, from the normal map; the geometric normal (the face's own) still decides ray offsets and what is above the surface. |
+| **F0** | Reflectance of a surface seen straight on; LabPBR `_s` green stores it for dielectrics (0–229) or picks a metal (230–255). |
+| **Perceptual smoothness** | LabPBR `_s` red; roughness = (1 − smoothness)². |
 | **LabPBR** | Common PBR convention for resource packs: `_n` (normal + AO + height) and `_s` (smoothness, F0/metal, porosity, emission) textures. |
 | **Region file** | `.mca` file holding 32×32 chunks of a world. |
 | **NBT** | Minecraft's binary tag format, used for chunks and `level.dat`. |
 | **Section** | 16×16×16 part of a chunk with a block-state palette. |
+| **Palette** | Per-section list of the block states used; blocks store indices into it. |
+| **Data version** | Number identifying the save format (26.3 = 5023), in `level.dat` and every chunk. |
+| **Chunk status** | Generation stage of a chunk; only `minecraft:full` chunks are complete. |
+| **Waterlogged** | A block that also holds water (`waterlogged=true`, or always for seagrass/kelp); the preview draws water around it. |
+| **Pass (opaque / cutout / translucent)** | Group of quads drawn the same way: no transparency, alpha-tested, or blended. |
+| **Face culling (meshing)** | Skipping a block face that a neighbouring block hides completely. |
+| **Preview** | Aktis' rasterized fly-through engine (`aktis_render::preview`), the default viewport in M1. |
+| **Reverse-Z** | Depth buffer trick: near = 1, far = 0, for better precision with float depth. |
+| **Mesh origin** | World block position that vertex position 0,0,0 stands for (the selection's min corner). |
+| **Block grid** | Aktis' loaded selection: sections of interned block-state ids (`aktis_world::BlockGrid`). |
 | **Selection** | Block-coordinate box chosen for rendering. |
+| **Detail area / detail radius** | The part of the selection loaded block by block, in chunks around the centre (M8; the Project panel's former Radius). |
+| **Far terrain / far radius** | Terrain beyond the detail area, loaded only as a column heightfield and drawn coarser with distance, out to the far radius in chunks (M8, ADR 0019). |
+| **LOD (level of detail)** | Drawing far things with less data. Far-terrain levels L0–L4 keep one column per 1, 2, 4, 8 or 16 blocks square. |
+| **Heightmap (chunk)** | Per-column highest-block heights saved in each chunk (`Heightmaps`: `WORLD_SURFACE`, `MOTION_BLOCKING`, `MOTION_BLOCKING_NO_LEAVES`, `OCEAN_FLOOR`); far terrain is read from them. |
+| **Memory budget** | The most memory a load may use (Auto = 50 % of RAM); over it, the detail radius shrinks (M8, ADR 0020). |
+| **Re-centring** | Loading a new detail area around the camera in the background when it flies out of the current one (M8). |
 | **Scene** | Camera, sun, sky and fog settings: plain, serializable, animation-ready data. |
 | **Engine** | A rendering backend implementing `RenderEngine` (Path Tracer, Shader Pack). |
+| **One-shot / progressive engine** | An engine whose `render` produces a finished frame (Preview), or adds one sample pass to an accumulation that refines over many frames (Path Tracer). |
+| **Accumulation** | A progressive engine's running sum of samples for the current scene, size and world; reset when any of them change. |
+| **Camera rig** | A camera placed relative to the mesh origin for one image size (`aktis_render::camera::CameraRig`): matrices for rasterizing and rays for tracing. |
+| **Quad grid** | The path tracer's acceleration structure: the mesher's quads sorted into bricks and cells (`aktis_pt::accel::QuadGrid`, ADR 0007). |
+| **Brick** | 8×8×8 cells of the quad grid with an occupancy mask; empty bricks are skipped in one step. |
+| **DDA** | Grid walk that visits, in order, every cell a ray passes through (Amanatides–Woo). |
+| **Albedo view** | The path tracer's debug view: the preview's colours (texture × tint × face lighting), traced one ray per pixel, to check geometry against the preview. |
+| **OIDN** | Intel Open Image Denoise: a trained denoising filter (native library) for path-traced images; the `denoise` feature links it (ADR 0011). |
+| **AOV / denoiser features** | Arbitrary output variables: per-pixel images other than the colour. The path tracer accumulates first-hit albedo and normal, which guide the denoiser (OIDN) to keep edges and textures. |
+| **Next event estimation (NEE)** | Sampling a light directly (a shadow ray to the sun, or to a point on a glowing quad) at every hit instead of waiting for a random bounce to find it. |
+| **Fresnel** | How much light a smooth surface reflects at a given angle (the rest is transmitted); grows towards grazing angles, 2 % for water at normal incidence. |
+| **Medium / Beer–Lambert** | What a ray travels through (air or water); inside an absorbing medium light falls off as `exp(−σ · distance)` per colour channel. |
+| **Height fog** | Fog whose density falls off exponentially with height above a base level (`scene.fog`); thick in valleys, thin on hilltops. |
+| **Free-flight sampling** | Choosing where a ray first interacts with a medium, with probability equal to the light that gets that far (the transmittance). |
+| **Henyey–Greenstein (HG)** | A phase function: how a medium scatters light by angle; g > 0 mostly forward (glow around the sun), 0 evenly. |
+| **Alias table** | A table that picks one of n items with given probabilities in constant time (Vose's method); the path tracer picks glowing quads by power with it (ADR 0012). |
+| **Russian roulette** | Ending low-contribution paths at random and boosting the survivors, so results stay unbiased while paths stay short. |
+| **Exposure (EV)** | Brightness scale in stops: radiance × 2^EV before tonemapping. |
+| **Tonemap (ACES fit)** | Curve mapping unbounded radiance to 0–1 display values with a filmic shoulder. |
+| **Preetham sky** | Analytic clear-sky model (Preetham, Shirley, Smits 1999): sky colour from sun position and turbidity. |
+| **Turbidity** | Haze of the atmosphere (2 very clear … 10 very hazy): a whiter sky and dimmer, redder sun. |
+| **Air mass** | How much atmosphere sunlight crosses relative to an overhead sun (≈38 at the horizon). |
+| **Transmittance** | Fraction of light (per colour channel) that gets through along a ray: 0 behind an opaque block, partly coloured through glass or water. |
+| **Band (dispatch)** | A horizontal strip of the image traced by one GPU submission; passes are split into bands to keep each submission short. |
+| **TDR** | Windows' GPU watchdog (Timeout Detection and Recovery): resets the driver if one GPU job runs longer than ~2 s. |
 | **spp** | Samples per pixel, accumulated progressively by the path tracer. |
 | **Shader pack** | OptiFine/Iris package of GLSL programs (`shaders/`) that defines a real-time pipeline. |
+| **Warm-up** | Frames a real-time engine (Shader Pack) renders for a still view before its image counts as finished, so temporal effects (TAA, accumulated clouds) settle; 16 by default (`RenderEngine::warm_up`). |
 | **Program (shader pack)** | One named stage such as `gbuffers_terrain`, `shadow`, `composite1`, `final`. |
 | **colortex / depthtex / shadowtex** | Named render targets that shader-pack programs read and write. |
+| **Shadow pass / shadow map** | The first step of a shader-pack frame: the world drawn from the light's view by the `shadow` programs into `shadowtex0/1` (depth) and `shadowcolor*`, which later programs sample to decide what's in shadow. |
+| **Hardware shadow filtering (PCF)** | GL's depth-compare mode with a linear filter (`shadowHardwareFiltering`): four shadow-map texels are compared and the results blended, so shadow edges are soft. Aktis does the same four compares in the shader (ADR 0017). |
 | **SPIR-V** | Intermediate shader format; GLSL is compiled to it, then translated to MSL/HLSL/WGSL. |
 | **ADR** | Architecture Decision Record, in `docs/decisions/`. |
+| **Shader-pack census** | `aktis-sp/tests/pack_census.rs`: runs every stage of a real shader pack through glslang, naga and the backends and reports how far each gets (M5). |
+| **Program (shader pack)** | One named step of a pack's pipeline (`gbuffers_terrain`, `composite1`, `final`): its `.vsh`/`.fsh`/… stage files in a dimension folder (`aktis_sp::programs`). |
+| **Program fallback** | The program used when one is missing or disabled: `gbuffers_water` → `gbuffers_terrain` → `gbuffers_textured_lit` → `gbuffers_textured` → `gbuffers_basic`. |
+| **Dimension folder** | The folder of a pack holding one dimension's programs (`world0` = overworld), from `dimension.properties`. |
+| **Shader-pack option** | A `#define` or `const` line a pack's settings menu changes (`aktis_sp::options`). |
+| **Border fog** | A shader pack's fog that fades terrain into the sky near the render distance (`far`), so the edge of the loaded world doesn't show (Complementary's `DoBorderFog`). |
+| **Custom texture** | An image a shader pack names in `shaders.properties` (`texture.<stage>.<sampler>=path.png`, `customTexture.<name>`, `texture.noise`) that a sampler reads instead of its usual texture; filtering from the PNG's `.mcmeta`. |
+| **Custom uniform** | A value a pack computes from built-in inputs with an expression in `shaders.properties` (`uniform.float.timeAngle=…`). |
+| **Standard macros** | The `MC_*` / `IRIS_*` macros a pack's shaders and properties see (`aktis_sp::macros`). |
+| **Patcher** | The step that rewrites a pack's preprocessed legacy GLSL into core GLSL with explicit bindings and locations (`aktis_sp::compile`, ADR 0014). |
+| **Program layout** | The resources and interface a program's stages share: uniform block members with offsets, texture/sampler bindings, vertex input and varying locations (`aktis_sp::compile::ProgramLayout`). |
+| **Directive comment** | A comment a pack uses to tell the engine something: `/* DRAWBUFFERS:01 */`, `/* RENDERTARGETS: 0,3 */`, `const int colortex0Format = RGBA16;` inside a comment. |
+| **Block light / sky light** | The game's two light levels per block, 0–15: from glowing blocks, and from the sky (the maximum, regardless of time of day). Saved per section as `BlockLight` / `SkyLight` (`aktis_world::Light`); shader packs get them as the lightmap coordinates. |
+| **Atlas** | One 2D texture holding every block texture as a tile; shader packs sample it (`gtexture`) and use `atlasSize` and `mc_midTexCoord` (`aktis_sp::atlas`, ADR 0015). |
+| **`mc_Entity`** | The vertex input carrying a block's id from the pack's `block.properties` (−1 if unlisted) and its render type (−1 block, 1 fluid). |
+| **Quad origin** | The block a meshed quad came from (position, kind, state), recorded by the mesher for the shader-pack engine (`aktis_render::mesh::QuadOrigin`). |
+| **`sunAngle`** | The game's time of day as a fraction: 0 sunrise, 0.25 noon, 0.5 sunset, 0.75 midnight; Aktis derives it from the sun's altitude and side of the sky (ADR 0016). |
+| **`chunkOffset`** | The offset from the mesh origin to the camera; added to pack vertices so `gl_Vertex` is camera-relative, as in Iris. |
+| **Colour buffer (`colortexN`)** | One of a pack's 16 render targets, with a main and an alt texture that passes read from and write to in turn ("ping-pong"; `aktis_sp::runner`). |
+| **Draw buffers** | Which colour buffers a program's outputs go to (`DRAWBUFFERS:045`, `RENDERTARGETS: 0,4,5`). |
+| **Timeline** | A project's animation: fps, duration, in/out range and its tracks (`aktis_scene::timeline`, Planned, M7). |
+| **Track** | The keys of one animatable property (`camera.position`, `sun.altitude`…), with its stopwatch (on/off). |
+| **Keyframe (key)** | A property's value at a time (seconds) plus the interpolation mode for the segment to the next key: step, linear, smooth or ease. |
+| **Stopwatch** | A track's on switch in the timeline; while on, editing that property at the playhead sets a key (auto-key). |
+| **Playhead** | The current time on the timeline; the viewport shows the scene evaluated there. |
+| **Spatial path** | The curve the camera position follows through its keys (centripetal Catmull-Rom); "constant speed" re-times it by arc length. |
+| **Frame clock** | Time, frame duration and frame index passed to engines with each frame (`aktis_render::FrameClock`, M7). |
+| **Render job** | A snapshot of everything one render needs (world, packs, engine settings, scene, timeline, output), waiting in the **render queue**; an animation or a still. |
+| **Path overlay** | The camera path drawn over the preview (line through every frame, dots at position keys); screen only, never rendered into images. |
+| **Frame guide** | Darkened bars in the viewport outside the output's aspect, showing what a render at the output resolution will frame. |
+| **Output resolution** | The fixed pixel size images are rendered at (`[output]` width × height), independent of the viewport; jobs always use it, the viewport too with Render size = Output. |
+| **Render job** | One animation (frames in to out) or still rendered offscreen at the output resolution to PNG files, from a snapshot of the project taken when it starts. |
+| **Render size** | Whether the viewport's engines render at the output resolution (shown scaled to fit) or at the viewport's own pixel size. |

@@ -25,3 +25,9 @@ glslang (via the `shaderc` crate) to SPIR-V, then translate it with naga to the 
 - naga GLSL front-end directly: doesn't support legacy GLSL.
 - SPIRV-Cross for translation: an extra C++ dependency; naga already ships with wgpu.
 - Writing an own GLSL front-end: too large.
+
+## Addendum (2026-11-28, M5 task 3)
+
+The patch step is specified in ADR 0014: it runs after glslang's preprocessor, works on
+tokens, gives each program one shared layout, splits samplers for naga and keeps GL
+conventions with a vertex epilogue.

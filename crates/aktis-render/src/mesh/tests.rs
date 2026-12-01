@@ -1,0 +1,1250 @@
+//! Meshing tests on a handmade resource pack and small grids.
+
+use super::*;
+use aktis_assets::{AssetSource, AssetStack};
+use aktis_world::{BlockGrid, BlockId, BlockState, Selection};
+use std::path::PathBuf;
+
+/// A temp folder pack with a few blocks:
+/// - `stone`: opaque full cube
+/// - `slab`: bottom slab (`type=bottom`), opaque
+/// - `glass`: full cube, cutout texture
+/// - `tinted_glass`: full cube, translucent texture
+/// - `grass_block`: full cube, top face tinted
+/// - `torch`: one small element without cullfaces, emits light
+/// - `water`, `lava`: models without elements (fluids are meshed in code)
+struct Pack(PathBuf);
+
+impl Pack {
+    /// An empty pack folder holding only `pack.mcmeta`.
+    fn empty(tag: &str) -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("aktis-mesh-{tag}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pack = Self(root);
+        pack.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
+        pack
+    }
+
+    fn new(tag: &str) -> Self {
+        let pack = Self::empty(tag);
+
+        let cube = r##"{"elements": [{"from": [0,0,0], "to": [16,16,16], "faces": {
+            "down":  {"texture": "#down",  "cullface": "down"},
+            "up":    {"texture": "#up",    "cullface": "up", "tintindex": 0},
+            "north": {"texture": "#side",  "cullface": "north"},
+            "south": {"texture": "#side",  "cullface": "south"},
+            "west":  {"texture": "#side",  "cullface": "west"},
+            "east":  {"texture": "#side",  "cullface": "east"}}}]}"##;
+        pack.write("assets/minecraft/models/block/cube.json", cube);
+        let cube_untinted = cube.replace(r#", "tintindex": 0"#, "");
+        pack.write(
+            "assets/minecraft/models/block/cube_plain.json",
+            &cube_untinted,
+        );
+        for (name, parent, tex) in [
+            ("stone", "cube_plain", "block/stone"),
+            ("glass", "cube_plain", "block/glass"),
+            ("tinted_glass", "cube_plain", "block/tinted_glass"),
+            ("grass_block", "cube", "block/grass"),
+        ] {
+            pack.write(
+                &format!("assets/minecraft/models/block/{name}.json"),
+                &format!(
+                    r#"{{"parent": "block/{parent}", "textures": {{"down": "{tex}", "up": "{tex}", "side": "{tex}"}}}}"#
+                ),
+            );
+            pack.write(
+                &format!("assets/minecraft/blockstates/{name}.json"),
+                &format!(r#"{{"variants": {{"": {{"model": "block/{name}"}}}}}}"#),
+            );
+        }
+        pack.write(
+            "assets/minecraft/models/block/slab.json",
+            r##"{"textures": {"all": "block/stone"}, "elements": [{"from": [0,0,0], "to": [16,8,16], "faces": {
+                "down":  {"texture": "#all", "cullface": "down"},
+                "up":    {"texture": "#all"},
+                "north": {"texture": "#all", "cullface": "north"},
+                "south": {"texture": "#all", "cullface": "south"},
+                "west":  {"texture": "#all", "cullface": "west"},
+                "east":  {"texture": "#all", "cullface": "east"}}}]}"##,
+        );
+        pack.write(
+            "assets/minecraft/blockstates/slab.json",
+            r#"{"variants": {"type=bottom": {"model": "block/slab"}}}"#,
+        );
+        pack.write(
+            "assets/minecraft/models/block/torch.json",
+            r##"{"textures": {"t": "block/stone"}, "elements": [{"from": [7,0,7], "to": [9,10,9],
+                "light_emission": 14, "shade": false,
+                "faces": {"up": {"texture": "#t"}, "north": {"texture": "#t"}}}]}"##,
+        );
+        pack.write(
+            "assets/minecraft/blockstates/torch.json",
+            r#"{"variants": {"": {"model": "block/torch"}}}"#,
+        );
+
+        // Fluids: like the game, their models have no elements, only a particle texture.
+        for fluid in ["water", "lava"] {
+            pack.write(
+                &format!("assets/minecraft/models/block/{fluid}.json"),
+                &format!(r#"{{"textures": {{"particle": "block/{fluid}_still"}}}}"#),
+            );
+            pack.write(
+                &format!("assets/minecraft/blockstates/{fluid}.json"),
+                &format!(r#"{{"variants": {{"": {{"model": "block/{fluid}"}}}}}}"#),
+            );
+        }
+        pack.png(
+            "block/water_still",
+            [180, 180, 180, 170],
+            [180, 180, 180, 170],
+        );
+        pack.png("block/lava_still", [220, 90, 20, 255], [220, 90, 20, 255]);
+        pack.png("block/stone", [120, 120, 120, 255], [120, 120, 120, 255]);
+        pack.png("block/grass", [200, 200, 200, 255], [200, 200, 200, 255]);
+        pack.png("block/glass", [255, 255, 255, 0], [200, 220, 255, 255]); // cutout
+        pack.png("block/tinted_glass", [40, 30, 50, 128], [40, 30, 50, 128]); // translucent
+        pack
+    }
+
+    fn write(&self, rel: &str, data: &str) {
+        let p = self.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+
+    /// 16×16 PNG: left half `a`, right half `b`.
+    fn png(&self, name: &str, a: [u8; 4], b: [u8; 4]) {
+        let p = self.0.join(format!("assets/minecraft/textures/{name}.png"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::RgbaImage::from_fn(16, 16, |x, _| image::Rgba(if x < 8 { a } else { b }))
+            .save(p)
+            .unwrap();
+    }
+
+    fn stack(&self) -> AssetStack {
+        let mut s = AssetStack::new();
+        s.push(AssetSource::ResourcePack(self.0.clone())).unwrap();
+        s
+    }
+}
+
+impl Drop for Pack {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Builds a grid over -16..31 on every axis with the given blocks, meshes it.
+fn mesh(pack: &Pack, blocks: &[(IVec3, BlockState)]) -> (WorldMesh, MeshAssets, BlockGrid) {
+    let sel = Selection::new(IVec3::splat(-16), IVec3::splat(31));
+    mesh_in(pack, sel, blocks)
+}
+
+fn mesh_in(
+    pack: &Pack,
+    sel: Selection,
+    blocks: &[(IVec3, BlockState)],
+) -> (WorldMesh, MeshAssets, BlockGrid) {
+    let mut grid = BlockGrid::new(sel);
+    for (pos, state) in blocks {
+        let id: BlockId = grid.states_mut().intern(state.clone()).unwrap();
+        grid.set(*pos, id);
+    }
+    let stack = pack.stack();
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    (mesh, assets, grid)
+}
+
+fn b(name: &str) -> BlockState {
+    BlockState::new(format!("minecraft:{name}"))
+}
+
+fn totals(m: &WorldMesh) -> (usize, usize, usize) {
+    m.sections.iter().fold((0, 0, 0), |(o, c, t), s| {
+        (
+            o + s.opaque.quad_count(),
+            c + s.cutout.quad_count(),
+            t + s.translucent.quad_count(),
+        )
+    })
+}
+
+#[test]
+fn single_cube_has_six_faces() {
+    let pack = Pack::new("one");
+    let (m, _, _) = mesh(&pack, &[(IVec3::new(1, 2, 3), b("stone"))]);
+    assert_eq!(totals(&m), (6, 0, 0));
+    assert_eq!(m.stats.quads, 6);
+    assert_eq!(m.stats.culled, 0);
+    assert_eq!(m.sections.len(), 1);
+    // Positions are section-local: block (1, 2, 3) spans 1..2, 2..3, 3..4.
+    let s = &m.sections[0];
+    assert_eq!(s.key, IVec3::ZERO);
+    assert_eq!(m.origin, IVec3::splat(-16));
+    let (lo, hi) = s.opaque.vertices.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(lo, hi), v| (lo.min(v.local_position()), hi.max(v.local_position())),
+    );
+    assert_eq!(lo, Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(hi, Vec3::new(2.0, 3.0, 4.0));
+    assert_eq!(s.opaque.vertices.len(), 24);
+}
+
+#[test]
+fn heap_bytes_count_exactly_the_quads_after_meshing() {
+    let pack = Pack::new("bytes");
+    let (m, _, _) = mesh(&pack, &[(IVec3::new(1, 2, 3), b("stone"))]);
+    let used = 6 * (4 * std::mem::size_of::<Vertex>() + std::mem::size_of::<QuadOrigin>());
+    // Meshing drops the lists' growth slack.
+    assert_eq!(m.sections[0].heap_bytes(), used as u64);
+    assert!(m.heap_bytes() >= m.sections[0].heap_bytes());
+    assert_eq!(MeshData::default().heap_bytes(), 0);
+}
+
+#[test]
+fn touching_cubes_hide_shared_faces() {
+    let pack = Pack::new("two");
+    let (m, _, _) = mesh(
+        &pack,
+        &[(IVec3::ZERO, b("stone")), (IVec3::new(1, 0, 0), b("stone"))],
+    );
+    assert_eq!(totals(&m).0, 10);
+    assert_eq!(m.stats.culled, 2);
+}
+
+#[test]
+fn neighbours_across_section_borders_are_culled() {
+    let pack = Pack::new("border");
+    let (m, _, _) = mesh(
+        &pack,
+        &[
+            (IVec3::new(15, 0, 0), b("stone")),
+            (IVec3::new(16, 0, 0), b("stone")),
+        ],
+    );
+    assert_eq!(m.sections.len(), 2);
+    assert_eq!(totals(&m).0, 10);
+}
+
+#[test]
+fn slab_hides_only_through_its_full_face() {
+    let pack = Pack::new("slab");
+    let slab = b("slab").with("type", "bottom");
+    // Stone below the slab: stone's top and slab's bottom are both hidden.
+    let (m, _, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, b("stone")),
+            (IVec3::new(0, 1, 0), slab.clone()),
+        ],
+    );
+    assert_eq!(totals(&m).0, 10);
+    // Stone on top of the slab: the slab's top face has no cullface and the slab doesn't
+    // cover the stone's bottom fully, so nothing is hidden.
+    let (m, _, _) = mesh(
+        &pack,
+        &[(IVec3::ZERO, slab), (IVec3::new(0, 1, 0), b("stone"))],
+    );
+    assert_eq!(totals(&m).0, 12);
+}
+
+#[test]
+fn glass_culls_glass_but_not_stone() {
+    let pack = Pack::new("glass");
+    let (m, _, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, b("glass")),
+            (IVec3::new(1, 0, 0), b("glass")),
+            (IVec3::new(-1, 0, 0), b("stone")),
+        ],
+    );
+    let (opaque, cutout, translucent) = totals(&m);
+    // Glass pair: 12 − 2 shared; the glass face towards the stone is hidden (11 − 1 = 9).
+    assert_eq!(cutout, 9);
+    // Stone still draws its face towards the (see-through) glass.
+    assert_eq!(opaque, 6);
+    assert_eq!(translucent, 0);
+}
+
+#[test]
+fn translucent_textures_go_to_the_translucent_pass() {
+    let pack = Pack::new("trans");
+    let (m, _, _) = mesh(&pack, &[(IVec3::ZERO, b("tinted_glass"))]);
+    assert_eq!(totals(&m), (0, 0, 6));
+}
+
+#[test]
+fn tint_shading_and_emission_reach_vertices() {
+    let pack = Pack::new("attrs");
+    let (m, assets, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, b("grass_block")),
+            (IVec3::new(3, 0, 0), b("torch")),
+        ],
+    );
+    let verts: Vec<&Vertex> = m.sections[0].opaque.vertices.iter().collect();
+    let top: Vec<_> = verts
+        .iter()
+        .filter(|v| v.direction() == Direction::Up)
+        .collect();
+    assert!(top.iter().any(|v| v.tint() == GRASS));
+    let side = verts
+        .iter()
+        .find(|v| v.direction() == Direction::West)
+        .unwrap();
+    assert_eq!(side.tint(), [255, 255, 255]);
+    assert!(side.shaded());
+    assert_eq!(side.emission(), 0);
+    // The torch's faces are unshaded and glow at level 14.
+    let torch = verts.iter().find(|v| v.emission() > 0).unwrap();
+    assert_eq!(torch.emission(), 14);
+    assert!(!torch.shaded());
+    // Layers refer to the shared texture array.
+    assert!(
+        verts
+            .iter()
+            .all(|v| u32::from(v.layer) < assets.textures().layer_count())
+    );
+}
+
+#[test]
+fn selection_edges_are_drawn_and_outside_blocks_ignored() {
+    let pack = Pack::new("edge");
+    // Selection is only x 0..0; the stone at x=1 is outside and must not hide x=0's east face.
+    let sel = Selection::new(IVec3::ZERO, IVec3::new(0, 15, 15));
+    let (m, _, _) = mesh_in(
+        &pack,
+        sel,
+        &[(IVec3::ZERO, b("stone")), (IVec3::new(1, 0, 0), b("stone"))],
+    );
+    assert_eq!(totals(&m).0, 6);
+}
+
+#[test]
+fn unknown_blocks_are_invisible_and_reported() {
+    let pack = Pack::new("unknown");
+    let (m, assets, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, b("mystery")),
+            (IVec3::new(1, 0, 0), b("stone")),
+        ],
+    );
+    assert_eq!(assets.unknown_blocks(), ["minecraft:mystery"]);
+    // The unknown block hides nothing: stone keeps all 6 faces.
+    assert_eq!(totals(&m).0, 6);
+}
+
+#[test]
+fn vertex_is_16_bytes_and_round_trips() {
+    assert_eq!(std::mem::size_of::<Vertex>(), 16);
+    let v = Vertex::new(
+        Vec3::new(-0.75, 15.5, 17.0 + 1.0 / 16.0),
+        glam::Vec2::new(0.25, 1.0),
+        1234,
+        [1, 2, 3],
+        Direction::South,
+        true,
+        15,
+    );
+    let p = v.local_position() - Vec3::new(-0.75, 15.5, 17.0625);
+    assert!(p.abs().max_element() < 1e-3);
+    assert!((v.uv() - glam::Vec2::new(0.25, 1.0)).abs().max_element() < 1e-4);
+    assert_eq!(
+        (v.layer, v.tint(), v.direction(), v.shaded(), v.emission()),
+        (1234, [1, 2, 3], Direction::South, true, 15)
+    );
+}
+
+#[test]
+fn quad_index_pattern() {
+    assert_eq!(quad_indices(2), [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]);
+}
+
+fn water(level: u8) -> BlockState {
+    b("water").with("level", level.to_string())
+}
+
+fn max_y(data: &MeshData) -> f32 {
+    data.vertices
+        .iter()
+        .map(|v| v.local_position().y)
+        .fold(f32::MIN, f32::max)
+}
+
+#[test]
+fn water_is_a_translucent_tinted_box_below_full_height() {
+    let pack = Pack::new("water");
+    let (m, assets, _) = mesh(&pack, &[(IVec3::ZERO, water(0))]);
+    assert_eq!(totals(&m), (0, 0, 6));
+    let t = &m.sections[0].translucent;
+    // A lone source: each corner averages it (weight 10) with three open cells (weight 1).
+    let corner = 10.0 * (8.0 / 9.0) / 13.0;
+    assert!((max_y(t) - corner).abs() < 1e-3, "{}", max_y(t));
+    assert!(t.vertices.iter().all(|v| v.tint() == WATER && v.shaded()));
+    let layer = assets
+        .textures()
+        .layer(&aktis_assets::ResourceLocation::parse("block/water_still").unwrap());
+    assert!(t.vertices.iter().all(|v| u32::from(v.layer) == layer));
+    assert_ne!(layer, aktis_assets::MISSING_LAYER);
+}
+
+#[test]
+fn water_culls_against_water_and_stone() {
+    let pack = Pack::new("water-cull");
+    // Two side by side, one above the first, stone below the first.
+    let (m, _, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, water(0)),
+            (IVec3::X, water(3)),
+            (IVec3::Y, water(0)),
+            (IVec3::NEG_Y, b("stone")),
+        ],
+    );
+    let (opaque, _, translucent) = totals(&m);
+    // Stone keeps all 6 faces: water hides nothing.
+    assert_eq!(opaque, 6);
+    // Bottom water: 6 − east (water) − up (water) − down (stone) = 3.
+    // East water: 6 − west = 5. Top water: 6 − down = 5.
+    assert_eq!(translucent, 3 + 5 + 5);
+    // The flowing block (level 3, height 5/9): its far (east) corners average it with three
+    // open cells.
+    let t = &m
+        .sections
+        .iter()
+        .find(|s| s.key == IVec3::ZERO)
+        .unwrap()
+        .translucent;
+    let at = |x: f32| {
+        t.vertices
+            .iter()
+            .filter(|v| (v.local_position().x - x).abs() < 1e-3 && v.local_position().y < 1.5)
+            .map(|v| v.local_position().y)
+            .fold(f32::MIN, f32::max)
+    };
+    assert!((at(2.0) - 5.0 / 9.0 / 4.0).abs() < 1e-3, "{}", at(2.0));
+    // Its near corners touch the covered source column: they rise to the top (1).
+    assert!((at(1.0) - 1.0).abs() < 1e-3, "{}", at(1.0));
+}
+
+/// Top-face vertices (y > 0 within the bottom layer) of every translucent quad: (x, y, z) in
+/// section-local blocks.
+fn water_tops(m: &WorldMesh) -> Vec<Vec3> {
+    m.sections
+        .iter()
+        .flat_map(|s| {
+            let off = (s.key * 16).as_vec3();
+            s.translucent
+                .vertices
+                .iter()
+                .map(move |v| off + v.local_position())
+        })
+        .filter(|p| p.y > 0.01 && p.y <= 1.0 + 1e-3)
+        .collect()
+}
+
+#[test]
+fn water_surfaces_are_continuous_and_slope_down_from_sources() {
+    let pack = Pack::new("water-slope");
+    // A source at x = 0 flowing east: levels 1, 2, 3 (heights 7/9, 6/9, 5/9), stone around
+    // nothing (open air), so the surface slopes from the source down to the end.
+    let blocks = [
+        (IVec3::ZERO, water(0)),
+        (IVec3::X, water(1)),
+        (IVec3::new(2, 0, 0), water(2)),
+        (IVec3::new(3, 0, 0), water(3)),
+    ];
+    let (m, _, _) = mesh(&pack, &blocks);
+    let tops = water_tops(&m);
+    // Every point of the surface (shared corners included) has one height: no cracks.
+    for a in &tops {
+        for b in &tops {
+            if (a.x - b.x).abs() < 1e-3 && (a.z - b.z).abs() < 1e-3 {
+                assert!((a.y - b.y).abs() < 2e-3, "crack at {a} / {b}");
+            }
+        }
+    }
+    // Corner heights fall from the source towards the east end (the source's west corners
+    // dip too: they border open air on three sides).
+    let height_at_x = |x: f32| {
+        tops.iter()
+            .filter(|p| (p.x - x).abs() < 1e-3 && (p.z - 0.0).abs() < 1e-3)
+            .map(|p| p.y)
+            .fold(f32::MIN, f32::max)
+    };
+    let hs: Vec<f32> = (0..=4).map(|x| height_at_x(x as f32)).collect();
+    assert!(hs[1..].windows(2).all(|w| w[0] >= w[1] - 1e-3), "{hs:?}");
+    assert!(hs[0] < hs[1], "{hs:?}");
+    // The corner between the source and level 1: (10·8/9 + 7/9) / (10 + 1 + 2 open).
+    let want = (10.0 * 8.0 / 9.0 + 7.0 / 9.0) / 13.0;
+    assert!((hs[1] - want).abs() < 2e-3, "{} vs {want}", hs[1]);
+}
+
+#[test]
+fn level_water_is_flat_and_covered_water_has_no_top() {
+    let pack = Pack::new("water-sea");
+    // A 3×3 sea of sources; the middle column continues one block up.
+    let mut blocks: Vec<(IVec3, BlockState)> = (-1..=1)
+        .flat_map(|x| (-1..=1).map(move |z| (IVec3::new(x, 0, z), water(0))))
+        .collect();
+    blocks.push((IVec3::Y, water(0)));
+    let (m, _, _) = mesh(&pack, &blocks);
+    let tops = water_tops(&m);
+    // Corners touching the covered middle column rise to 1; the outer corners of the sea dip
+    // towards the open air around it; no top face at the middle (it is covered).
+    let at = |x: f32, z: f32| {
+        tops.iter()
+            .filter(|p| (p.x - x).abs() < 1e-3 && (p.z - z).abs() < 1e-3)
+            .map(|p| p.y)
+            .collect::<Vec<_>>()
+    };
+    assert!(at(0.0, 0.0).iter().all(|&y| (y - 1.0).abs() < 1e-3));
+    assert!(at(1.0, 1.0).iter().all(|&y| (y - 1.0).abs() < 1e-3));
+    let outer = 10.0 * (8.0 / 9.0) / 13.0;
+    assert!(at(-1.0, -1.0).iter().all(|&y| (y - outer).abs() < 2e-3));
+    // An edge corner between two sources and two open cells: 20·8/9 / 22.
+    let edge = 20.0 * (8.0 / 9.0) / 22.0;
+    assert!(
+        at(-1.0, 0.0).iter().all(|&y| (y - edge).abs() < 2e-3),
+        "{:?}",
+        at(-1.0, 0.0)
+    );
+    // Top faces: 9 bottom-layer blocks minus the covered middle, plus the column's own top.
+    let ups = m
+        .sections
+        .iter()
+        .flat_map(|s| s.translucent.vertices.as_chunks::<4>().0.iter())
+        .filter(|q| q.iter().all(|v| v.direction() == Direction::Up))
+        .count();
+    assert_eq!(ups, 8 + 1);
+}
+
+#[test]
+fn waterlogged_blocks_hold_water_and_merge_with_it() {
+    let pack = Pack::new("waterlogged");
+    let slab = b("slab").with("type", "bottom").with("waterlogged", "true");
+    let (m, _, _) = mesh(&pack, &[(IVec3::ZERO, slab), (IVec3::X, water(0))]);
+    let (opaque, _, translucent) = totals(&m);
+    assert_eq!(opaque, 6); // the slab itself
+    // Two water boxes, the shared face between them hidden.
+    assert_eq!(translucent, 5 + 5);
+}
+
+#[test]
+fn lava_is_opaque_and_glows() {
+    let pack = Pack::new("lava");
+    let (m, _, _) = mesh(&pack, &[(IVec3::ZERO, b("lava").with("level", "0"))]);
+    assert_eq!(totals(&m), (6, 0, 0));
+    let o = &m.sections[0].opaque;
+    assert!(
+        o.vertices
+            .iter()
+            .all(|v| v.emission() == 15 && v.tint() == [255; 3])
+    );
+}
+
+#[test]
+fn bare_states_use_default_properties() {
+    // The pack's slab only has a `type=bottom` variant; a bare `slab` (26.x default state)
+    // must still get geometry.
+    let pack = Pack::new("bare");
+    let (m, assets, _) = mesh(&pack, &[(IVec3::ZERO, b("slab"))]);
+    assert_eq!(totals(&m), (6, 0, 0));
+    assert!(assets.unknown_blocks().is_empty());
+}
+
+#[test]
+fn packs_override_textures_models_and_blockstates() {
+    // The handmade pack plays the client jar; two packs go on top (the second wins).
+    let base = Pack::new("stack-base");
+    let low = Pack::empty("stack-low");
+    let high = Pack::empty("stack-high");
+    // Texture: both packs replace the grass texture; the higher one wins.
+    low.png("block/grass", [255, 0, 0, 255], [255, 0, 0, 255]);
+    high.png("block/grass", [0, 255, 0, 255], [0, 255, 0, 255]);
+    // Model: stone becomes a bottom slab.
+    low.write(
+        "assets/minecraft/models/block/stone.json",
+        r#"{"parent": "block/slab"}"#,
+    );
+    // Blockstate: glass now uses the (overridden) stone model.
+    high.write(
+        "assets/minecraft/blockstates/glass.json",
+        r#"{"variants": {"": {"model": "block/stone"}}}"#,
+    );
+    let (stack, warnings) = AssetStack::open(&base.0, &[low.0.clone(), high.0.clone()]).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let sel = Selection::new(IVec3::splat(-16), IVec3::splat(31));
+    let mut grid = BlockGrid::new(sel);
+    for (pos, name) in [(IVec3::ZERO, "glass"), (IVec3::new(4, 0, 0), "grass_block")] {
+        let id = grid.states_mut().intern(b(name)).unwrap();
+        grid.set(pos, id);
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let m = mesh_world(&grid, &assets);
+
+    let tex = assets.textures();
+    let layer = tex.layer(&aktis_assets::ResourceLocation::parse("block/grass").unwrap());
+    let texel = (layer * tex.size() * tex.size() * 4) as usize;
+    assert_eq!(&tex.mip_data(0)[texel..texel + 4], &[0, 255, 0, 255]);
+
+    // Glass is now an opaque slab (top face at y = 0.5), not a cutout cube.
+    let glass_top = m
+        .sections
+        .iter()
+        .flat_map(|s| s.opaque.vertices.iter())
+        .map(|v| v.local_position())
+        .filter(|p| p.x < 2.0)
+        .fold(f32::MIN, |top, p| top.max(p.y));
+    assert_eq!(glass_top, 0.5);
+    assert_eq!(totals(&m), (12, 0, 0));
+}
+
+#[test]
+fn block_state_light_levels_reach_vertices() {
+    let pack = Pack::new("light");
+    // Plain cubes for blocks that glow by state, and a modded block whose model element
+    // glows (level 9) but which isn't in the light table.
+    for name in ["glowstone", "glow_rock"] {
+        pack.write(
+            &format!("assets/minecraft/blockstates/{name}.json"),
+            &format!(r#"{{"variants": {{"": {{"model": "block/{name}"}}}}}}"#),
+        );
+    }
+    pack.write(
+        "assets/minecraft/models/block/glowstone.json",
+        r#"{"parent": "block/cube_plain", "textures": {"down": "block/stone", "up": "block/stone", "side": "block/stone"}}"#,
+    );
+    pack.write(
+        "assets/minecraft/models/block/glow_rock.json",
+        r##"{"textures": {"t": "block/stone"}, "elements": [{"from": [0,0,0], "to": [16,16,16],
+            "light_emission": 9, "faces": {"up": {"texture": "#t"}}}]}"##,
+    );
+    // A furnace whose lit model also has a dim element (3): the table's 13 wins.
+    pack.write(
+        "assets/minecraft/blockstates/furnace.json",
+        r#"{"variants": {"lit=false": {"model": "block/stone"}, "lit=true": {"model": "block/furnace_on"}}}"#,
+    );
+    pack.write(
+        "assets/minecraft/models/block/furnace_on.json",
+        r##"{"textures": {"t": "block/stone"}, "elements": [{"from": [0,0,0], "to": [16,16,16],
+            "light_emission": 3, "faces": {"up": {"texture": "#t"}}}]}"##,
+    );
+
+    let emission_at = |state: BlockState| {
+        let (m, _, _) = mesh(&pack, &[(IVec3::ZERO, state)]);
+        let levels: Vec<u8> = m.sections[0]
+            .opaque
+            .vertices
+            .iter()
+            .map(|v| v.emission())
+            .collect();
+        assert!(!levels.is_empty());
+        assert!(levels.iter().all(|&l| l == levels[0]), "{levels:?}");
+        levels[0]
+    };
+    assert_eq!(emission_at(b("glowstone")), 15, "whole model glows");
+    assert_eq!(emission_at(b("furnace").with("lit", "true")), 13);
+    assert_eq!(emission_at(b("furnace").with("lit", "false")), 0);
+    assert_eq!(
+        emission_at(b("glow_rock")),
+        9,
+        "model emission still counts"
+    );
+    assert_eq!(emission_at(b("stone")), 0);
+}
+
+// ---------- entities (M4 task 12) ----------
+
+use aktis_world::{
+    Billboard, BlockDisplay, Display, Entity, EntityKind, ItemDisplay, ItemFrame, ItemStack,
+    Painting,
+};
+use glam::{DVec3, Mat4};
+
+/// The test pack plus entity assets: painting variants, item frame models, a gem item.
+fn entity_pack(tag: &str) -> Pack {
+    let pack = Pack::new(tag);
+    pack.write(
+        "data/minecraft/painting_variant/wide.json",
+        r#"{"asset_id": "minecraft:wide_art", "width": 2, "height": 1}"#,
+    );
+    pack.png("painting/wide_art", [200, 30, 30, 255], [30, 200, 30, 255]);
+    pack.png("painting/back", [90, 60, 30, 255], [90, 60, 30, 255]);
+    // Frames: one back panel at the south side of the block, facing north.
+    for (name, tex) in [
+        ("item_frame", "block/stone"),
+        ("item_frame_map", "block/stone"),
+        ("glow_item_frame", "block/grass"),
+        ("glow_item_frame_map", "block/grass"),
+    ] {
+        pack.write(
+            &format!("assets/minecraft/models/block/{name}.json"),
+            &format!(
+                r##"{{"textures": {{"back": "{tex}"}}, "elements": [{{"from": [2,2,15], "to": [14,14,16],
+                    "faces": {{"north": {{"texture": "#back"}}}}}}]}}"##
+            ),
+        );
+    }
+    for name in ["item_frame", "glow_item_frame"] {
+        pack.write(
+            &format!("assets/minecraft/blockstates/{name}.json"),
+            &format!(
+                r#"{{"variants": {{"map=false": {{"model": "block/{name}"}},
+                    "map=true": {{"model": "block/{name}_map"}}}}}}"#
+            ),
+        );
+    }
+    // A 1×1 generated item: front, back and 4 sides. Like vanilla, `fixed` turns it to face
+    // north (the frame's front).
+    pack.write(
+        "assets/minecraft/models/item/generated.json",
+        r#"{"parent": "builtin/generated", "display": {"fixed": {"rotation": [0, 180, 0]}}}"#,
+    );
+    for item in ["gem", "filled_map"] {
+        pack.write(
+            &format!("assets/minecraft/models/item/{item}.json"),
+            r#"{"parent": "item/generated", "textures": {"layer0": "block/stone"}}"#,
+        );
+        pack.write(
+            &format!("assets/minecraft/items/{item}.json"),
+            &format!(
+                r#"{{"model": {{"type": "minecraft:model", "model": "minecraft:item/{item}",
+                    "tints": [{{"type": "minecraft:constant", "value": -16711936}}]}}}}"#
+            ),
+        );
+    }
+    pack.write(
+        "assets/minecraft/items/chest.json",
+        r#"{"model": {"type": "minecraft:special", "base": "minecraft:item/chest",
+            "model": {"type": "minecraft:chest", "texture": "minecraft:normal"}}}"#,
+    );
+    pack
+}
+
+fn entity(pos: DVec3, kind: EntityKind) -> Entity {
+    Entity {
+        id: "test".into(),
+        pos,
+        rotation: [0.0, 0.0],
+        kind,
+    }
+}
+
+fn frame(block: IVec3, facing: Direction, item: Option<&str>) -> ItemFrame {
+    ItemFrame {
+        glow: false,
+        facing,
+        block_pos: block,
+        item: item.map(|id| ItemStack {
+            id: format!("minecraft:{id}"),
+            count: 1,
+        }),
+        item_rotation: 0,
+        invisible: false,
+    }
+}
+
+fn display(transformation: Mat4) -> Display {
+    Display {
+        transformation,
+        billboard: Billboard::Fixed,
+    }
+}
+
+/// Meshes `entities` (plus `blocks`) over -16..31; returns the mesh, stats and assets.
+fn mesh_entities_in(
+    pack: &Pack,
+    blocks: &[(IVec3, BlockState)],
+    entities: &[Entity],
+) -> (WorldMesh, EntityMeshStats, MeshAssets) {
+    let mut grid = BlockGrid::new(Selection::new(IVec3::splat(-16), IVec3::splat(31)));
+    for (pos, state) in blocks {
+        let id = grid.states_mut().intern(state.clone()).unwrap();
+        grid.set(*pos, id);
+    }
+    let stack = pack.stack();
+    let assets = MeshAssets::build_with_entities(&stack, grid.states(), entities, 128);
+    let mut mesh = mesh_world(&grid, &assets);
+    let stats = mesh_entities(entities, &assets, &mut mesh);
+    (mesh, stats, assets)
+}
+
+/// Every quad as world positions (relative to the mesh origin) with its vertices.
+fn world_quads(m: &WorldMesh) -> Vec<([Vec3; 4], [Vertex; 4])> {
+    let mut out = Vec::new();
+    for s in &m.sections {
+        let off = (s.key * 16 - m.origin).as_vec3();
+        for data in [&s.opaque, &s.cutout, &s.translucent] {
+            for q in data.vertices.chunks(4) {
+                let v: [Vertex; 4] = q.try_into().unwrap();
+                out.push((v.map(|v| v.local_position() + off), v));
+            }
+        }
+    }
+    out
+}
+
+fn normal(p: &[Vec3; 4]) -> Vec3 {
+    (p[1] - p[0]).cross(p[2] - p[0]).normalize()
+}
+
+fn bounds_of<'a>(ps: impl IntoIterator<Item = &'a Vec3>) -> (Vec3, Vec3) {
+    ps.into_iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+    )
+}
+
+fn close(a: Vec3, b: Vec3) -> bool {
+    (a - b).abs().max_element() < 2e-3
+}
+
+#[test]
+fn paintings_are_boxes_with_front_back_and_edges() {
+    let pack = entity_pack("painting");
+    // 2×1 painting facing east, its centre 1/32 off a wall at x = 5.
+    let pos = DVec3::new(5.0 + 1.0 / 32.0, 3.5, 2.0);
+    let painting = |variant: &str| {
+        entity(
+            pos,
+            EntityKind::Painting(Painting {
+                variant: Some(format!("minecraft:{variant}")),
+                facing: Direction::East,
+                block_pos: IVec3::new(5, 3, 1),
+            }),
+        )
+    };
+    let (m, stats, assets) = mesh_entities_in(&pack, &[], &[painting("wide"), painting("missing")]);
+    assert_eq!((stats.drawn, stats.skipped), (1, 1));
+    // Front 1 + back 2 tiles + top/bottom 2 × 2 + sides 2.
+    assert_eq!(stats.quads, 9);
+    assert_eq!(m.stats.quads, 9);
+    let quads = world_quads(&m);
+    let origin = m.origin.as_vec3();
+    let front_layer = assets
+        .textures()
+        .layer(&"minecraft:painting/wide_art".parse_loc());
+    let fronts: Vec<_> = quads
+        .iter()
+        .filter(|(_, v)| u32::from(v[0].layer) == front_layer)
+        .collect();
+    assert_eq!(fronts.len(), 1);
+    let (p, v) = fronts[0];
+    assert!(close(normal(p), Vec3::X), "{}", normal(p));
+    let (lo, hi) = bounds_of(p);
+    assert!(
+        close(lo + origin, Vec3::new(5.0 + 1.0 / 16.0, 3.0, 1.0)),
+        "{lo}"
+    );
+    assert!(
+        close(hi + origin, Vec3::new(5.0 + 1.0 / 16.0, 4.0, 3.0)),
+        "{hi}"
+    );
+    // Seen from the east the texture's left edge (u = 0) is at the south (+z) end.
+    for (p, v) in p.iter().zip(v) {
+        let u = v.uv().x;
+        assert!(
+            (u - (3.0 - (p.z + origin.z)) / 2.0).abs() < 1e-3,
+            "u {u} at {p}"
+        );
+    }
+    // The whole box lies within 1/16 of the wall, back faces point west.
+    let all = bounds_of(quads.iter().flat_map(|(p, _)| p.iter()));
+    assert!(
+        close(all.0 + origin, Vec3::new(5.0, 3.0, 1.0))
+            && close(all.1 + origin, Vec3::new(5.0625, 4.0, 3.0))
+    );
+    assert_eq!(
+        quads
+            .iter()
+            .filter(|(p, _)| close(normal(p), -Vec3::X))
+            .count(),
+        2
+    );
+}
+
+trait ParseLoc {
+    fn parse_loc(&self) -> aktis_assets::ResourceLocation;
+}
+
+impl ParseLoc for str {
+    fn parse_loc(&self) -> aktis_assets::ResourceLocation {
+        aktis_assets::ResourceLocation::parse(self).unwrap()
+    }
+}
+
+#[test]
+fn item_frames_hang_on_the_wall_with_their_item() {
+    let pack = entity_pack("frame");
+    let block = IVec3::new(2, 4, 6);
+    // Facing west: attached to the block on its east side.
+    let e = entity(
+        block.as_dvec3() + 0.5,
+        EntityKind::ItemFrame(frame(block, Direction::West, Some("gem"))),
+    );
+    let (m, stats, assets) = mesh_entities_in(&pack, &[], &[e]);
+    assert_eq!((stats.drawn, stats.quads), (1, 1 + 6));
+    let origin = m.origin.as_vec3();
+    let b = block.as_vec3();
+    let quads = world_quads(&m);
+    let stone = assets
+        .textures()
+        .layer(&"minecraft:block/stone".parse_loc());
+    // The frame's back panel: 1/16 in front of the east wall, facing west.
+    let panel = quads
+        .iter()
+        .find(|(p, v)| v[0].tint() == [255; 3] && close(normal(p), -Vec3::X))
+        .expect("frame panel");
+    let (lo, hi) = bounds_of(&panel.0);
+    assert!(
+        close(
+            lo + origin,
+            b + Vec3::new(15.0 / 16.0, 2.0 / 16.0, 2.0 / 16.0)
+        ),
+        "{lo}"
+    );
+    assert!(
+        close(
+            hi + origin,
+            b + Vec3::new(15.0 / 16.0, 14.0 / 16.0, 14.0 / 16.0)
+        ),
+        "{hi}"
+    );
+    // The item: half size, centred 7/16 east of the block centre, tinted green, its front
+    // (`fixed` rotation) facing west like the frame.
+    let item: Vec<_> = quads
+        .iter()
+        .filter(|(_, v)| v[0].tint() == [0, 255, 0])
+        .collect();
+    assert_eq!(item.len(), 6);
+    assert!(item.iter().all(|(_, v)| u32::from(v[0].layer) == stone));
+    let (lo, hi) = bounds_of(item.iter().flat_map(|(p, _)| p.iter()));
+    let centre = (lo + hi) / 2.0 + origin;
+    assert!(
+        close(centre, b + Vec3::new(0.5 + 7.0 / 16.0, 0.5, 0.5)),
+        "{centre}"
+    );
+    assert!(
+        close(hi - lo, Vec3::new(1.0 / 32.0, 0.5, 0.5)),
+        "{}",
+        hi - lo
+    );
+    let biggest = item
+        .iter()
+        .max_by(|a, b| {
+            let area = |p: &[Vec3; 4]| (p[1] - p[0]).cross(p[2] - p[0]).length();
+            area(&a.0).total_cmp(&area(&b.0))
+        })
+        .unwrap();
+    assert!(close(normal(&biggest.0).abs(), Vec3::X));
+}
+
+#[test]
+fn frame_variants_rotation_and_skipped_items() {
+    let pack = entity_pack("frame2");
+    let block = IVec3::new(0, 0, 0);
+    let mk = |f: ItemFrame| entity(block.as_dvec3() + 0.5, EntityKind::ItemFrame(f));
+    let glow = ItemFrame {
+        glow: true,
+        ..frame(block, Direction::Up, None)
+    };
+    let invisible = ItemFrame {
+        invisible: true,
+        ..frame(block, Direction::North, Some("gem"))
+    };
+    let empty_invisible = ItemFrame {
+        invisible: true,
+        ..frame(block, Direction::North, None)
+    };
+    let special = frame(block, Direction::North, Some("chest"));
+    let map = frame(block, Direction::North, Some("filled_map"));
+    let (m, stats, assets) = mesh_entities_in(
+        &pack,
+        &[],
+        &[
+            mk(glow),
+            mk(invisible),
+            mk(empty_invisible),
+            mk(special),
+            mk(map),
+        ],
+    );
+    // glow frame 1, invisible frame's item 6, chest: frame only 1, map: frame 1 + item 6.
+    assert_eq!((stats.drawn, stats.skipped, stats.quads), (4, 1, 15));
+    let grass = assets
+        .textures()
+        .layer(&"minecraft:block/grass".parse_loc());
+    let quads = world_quads(&m);
+    // The glow frame faces up and lies on the floor of its block.
+    let g: Vec<_> = quads
+        .iter()
+        .filter(|(_, v)| u32::from(v[0].layer) == grass)
+        .collect();
+    assert_eq!(g.len(), 1);
+    assert!(close(normal(&g[0].0), Vec3::Y));
+    let (lo, _) = bounds_of(&g[0].0);
+    assert!((lo.y + m.origin.y as f32 - 1.0 / 16.0).abs() < 1e-3, "{lo}");
+}
+
+#[test]
+fn item_rotation_turns_the_item_in_45_degree_steps() {
+    let pack = entity_pack("rot");
+    let block = IVec3::ZERO;
+    let quads_for = |rot: u8| {
+        let f = ItemFrame {
+            item_rotation: rot,
+            invisible: true,
+            ..frame(block, Direction::North, Some("gem"))
+        };
+        let (m, _, _) = mesh_entities_in(
+            &pack,
+            &[],
+            &[entity(DVec3::splat(0.5), EntityKind::ItemFrame(f))],
+        );
+        let q = world_quads(&m);
+        bounds_of(q.iter().flat_map(|(p, _)| p.iter()))
+    };
+    let (lo0, hi0) = quads_for(0);
+    let (lo1, hi1) = quads_for(1);
+    let (lo2, hi2) = quads_for(2);
+    // 45°: the square's diagonal (0.5·√2) spans x and y; 90°: back to a square.
+    assert!(
+        ((hi1 - lo1).x - 0.5 * 2f32.sqrt()).abs() < 0.02,
+        "{}",
+        hi1 - lo1
+    );
+    assert!(close(hi2 - lo2, hi0 - lo0));
+}
+
+#[test]
+fn block_displays_follow_their_transformation() {
+    let pack = entity_pack("bdisplay");
+    let at = DVec3::new(3.0, 1.0, -2.0);
+    // Identity: the block's corner at the entity position, like a placed block.
+    let plain = entity(
+        at,
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("slab"),
+            display: display(Mat4::IDENTITY),
+        }),
+    );
+    let (m, stats, _) = mesh_entities_in(&pack, &[], &[plain]);
+    let (placed, _, _) = mesh(
+        &pack,
+        &[(IVec3::new(3, 1, -2), {
+            let mut s = b("slab");
+            s.properties.insert("type".into(), "bottom".into());
+            s
+        })],
+    );
+    assert_eq!(stats.quads, 6);
+    // The display has the slab's default state (bare name → type=bottom, filled in).
+    let mut a: Vec<_> = world_quads(&m).into_iter().map(|(_, v)| v).collect();
+    let mut p: Vec<_> = world_quads(&placed).into_iter().map(|(_, v)| v).collect();
+    a.sort_by_key(|v| v.map(|v| (v.position, v.uv)));
+    p.sort_by_key(|v| v.map(|v| (v.position, v.uv)));
+    assert_eq!(a, p);
+
+    // Flipped upside down about the block centre: a top slab (y 0.5..1).
+    let flip = Mat4::from_translation(Vec3::splat(0.5))
+        * Mat4::from_rotation_x(std::f32::consts::PI)
+        * Mat4::from_translation(Vec3::splat(-0.5));
+    let flipped = entity(
+        at,
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("slab"),
+            display: display(flip),
+        }),
+    );
+    let (m, _, _) = mesh_entities_in(&pack, &[], &[flipped]);
+    let q = world_quads(&m);
+    let (lo, hi) = bounds_of(q.iter().flat_map(|(p, _)| p.iter()));
+    let o = m.origin.as_vec3();
+    assert!(close(lo + o, Vec3::new(3.0, 1.5, -2.0)) && close(hi + o, Vec3::new(4.0, 2.0, -1.0)));
+    // Normals still point out of the box.
+    let centre = (lo + hi) / 2.0;
+    for (p, _) in &q {
+        let c = (p[0] + p[1] + p[2] + p[3]) / 4.0;
+        assert!(normal(p).dot(c - centre) > 0.0);
+    }
+
+    // A mirroring scale keeps faces outward (the cube spans x 2..3); yaw 90 (facing west)
+    // turns +Z to −X about the entity position (x 2..3, z −2..−1).
+    let mirror = entity(
+        at,
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("stone"),
+            display: display(Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))),
+        }),
+    );
+    let mut turned = entity(
+        at,
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("stone"),
+            display: display(Mat4::IDENTITY),
+        }),
+    );
+    turned.rotation = [90.0, 0.0];
+    for e in [mirror, turned] {
+        let (m, _, _) = mesh_entities_in(&pack, &[], &[e]);
+        let q = world_quads(&m);
+        let (lo, hi) = bounds_of(q.iter().flat_map(|(p, _)| p.iter()));
+        let o = m.origin.as_vec3();
+        assert!(close(lo + o, Vec3::new(2.0, 1.0, -2.0)), "{}", lo + o);
+        assert!(close(hi + o, Vec3::new(3.0, 2.0, -1.0)), "{}", hi + o);
+        let centre = (lo + hi) / 2.0;
+        for (p, _) in &q {
+            let c = (p[0] + p[1] + p[2] + p[3]) / 4.0;
+            assert!(normal(p).dot(c - centre) > 0.0);
+        }
+    }
+}
+
+#[test]
+fn display_light_billboards_sections_and_item_displays() {
+    let pack = entity_pack("misc");
+    let torch = entity(
+        DVec3::new(40.0, 0.0, 0.0),
+        EntityKind::BlockDisplay(BlockDisplay {
+            state: b("torch"),
+            display: Display {
+                transformation: Mat4::IDENTITY,
+                billboard: Billboard::Center,
+            },
+        }),
+    );
+    let gem = entity(
+        DVec3::new(-3.5, 2.5, 0.5),
+        EntityKind::ItemDisplay(ItemDisplay {
+            item: Some(ItemStack {
+                id: "minecraft:gem".into(),
+                count: 1,
+            }),
+            mode: "none".into(),
+            display: display(Mat4::IDENTITY),
+        }),
+    );
+    let (m, stats, _) = mesh_entities_in(&pack, &[(IVec3::ZERO, b("stone"))], &[torch, gem]);
+    assert_eq!((stats.drawn, stats.billboards), (2, 1));
+    // The torch is outside the selection's sections: a new section, list still sorted.
+    assert!(m.sections.iter().any(|s| s.key == IVec3::new(2, 0, 0)));
+    let keys: Vec<_> = m
+        .sections
+        .iter()
+        .map(|s| (s.key.y, s.key.z, s.key.x))
+        .collect();
+    let mut sorted = keys.clone();
+    sorted.sort();
+    assert_eq!(keys, sorted);
+    assert_eq!(m.stats.sections, m.sections.len());
+    let quads = world_quads(&m);
+    // Torch quads keep their light (element 14, no table entry in this pack).
+    assert!(quads.iter().any(|(_, v)| v[0].emission() == 14));
+    // Item display (`none`): the sprite centred on the entity, turned 180° (front north).
+    let item: Vec<_> = quads
+        .iter()
+        .filter(|(_, v)| v[0].tint() == [0, 255, 0])
+        .collect();
+    assert_eq!(item.len(), 6);
+    let (lo, hi) = bounds_of(item.iter().flat_map(|(p, _)| p.iter()));
+    assert!(close(
+        (lo + hi) / 2.0 + m.origin.as_vec3(),
+        Vec3::new(-3.5, 2.5, 0.5)
+    ));
+    assert!(close(hi - lo, Vec3::new(1.0, 1.0, 1.0 / 16.0)));
+}
+
+#[test]
+fn every_quad_records_its_origin() {
+    let pack = Pack::new("origins");
+    let slab = b("slab").with("type", "bottom").with("waterlogged", "true");
+    let stone_pos = IVec3::new(-3, 17, 5);
+    let (m, _, grid) = mesh(
+        &pack,
+        &[(stone_pos, b("stone")), (IVec3::new(2, 0, 2), slab.clone())],
+    );
+    let stone_id = grid.states().id(&b("stone")).unwrap();
+    let slab_id = grid.get(IVec3::new(2, 0, 2));
+    let mut kinds = Vec::new();
+    for s in &m.sections {
+        for data in [&s.opaque, &s.cutout, &s.translucent] {
+            assert_eq!(data.origins.len(), data.quad_count());
+            for (o, quad) in data.origins.iter().zip(data.vertices.chunks(4)) {
+                let pos = o.block_pos(s.key);
+                // Every vertex lies within (or on the border of) its block.
+                for v in quad {
+                    let p = s.key * 16 + IVec3::ZERO;
+                    let world = p.as_vec3() + v.local_position();
+                    let rel = world - pos.as_vec3();
+                    assert!(
+                        rel.min_element() >= -1e-3 && rel.max_element() <= 1.0 + 1e-3,
+                        "{rel}"
+                    );
+                }
+                kinds.push((pos, o.kind, o.state));
+            }
+        }
+    }
+    let count = |k: QuadKind, p: IVec3, id: BlockId| {
+        kinds
+            .iter()
+            .filter(|(pos, kind, s)| *kind == k && *pos == p && *s == id)
+            .count()
+    };
+    assert_eq!(count(QuadKind::Block, stone_pos, stone_id), 6);
+    assert_eq!(count(QuadKind::Block, IVec3::new(2, 0, 2), slab_id), 6);
+    assert_eq!(
+        count(QuadKind::Fluid, IVec3::new(2, 0, 2), slab_id),
+        6,
+        "waterlogged water box"
+    );
+    assert_eq!(kinds.len(), 18);
+}
+
+#[test]
+fn entity_quads_record_the_block_they_are_in() {
+    let pack = entity_pack("entity-origin");
+    let pos = DVec3::new(5.0 + 1.0 / 32.0, 3.5, 2.0);
+    let painting = entity(
+        pos,
+        EntityKind::Painting(Painting {
+            variant: Some("minecraft:wide".into()),
+            facing: Direction::East,
+            block_pos: IVec3::new(5, 3, 1),
+        }),
+    );
+    let (m, stats, _) = mesh_entities_in(&pack, &[], &[painting]);
+    let origins: Vec<(IVec3, QuadOrigin)> = m
+        .sections
+        .iter()
+        .flat_map(|s| {
+            [&s.opaque, &s.cutout, &s.translucent]
+                .into_iter()
+                .flat_map(move |d| d.origins.iter().map(move |o| (o.block_pos(s.key), *o)))
+        })
+        .collect();
+    assert_eq!(origins.len(), stats.quads);
+    assert!(
+        origins
+            .iter()
+            .all(|(_, o)| o.kind == QuadKind::Entity && o.state == AIR)
+    );
+    // The painting spans blocks z 1..3 at x 5, y 3.
+    assert!(
+        origins
+            .iter()
+            .all(|(p, _)| p.x == 5 && p.y == 3 && (1..=2).contains(&p.z)),
+        "{origins:?}"
+    );
+}

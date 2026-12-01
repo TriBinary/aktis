@@ -10,32 +10,34 @@ used.
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `wgpu` | 30 | render, pt, sp | Used | GPU API over Metal / DX12 / Vulkan. **Must match the wgpu major version used by `eframe`** (egui-wgpu shares the device). |
+| `wgpu` | 30 | render, pt, sp | Used | GPU API over Metal / DX12 / Vulkan. **Must match the wgpu major version used by `eframe`** (egui-wgpu shares the device). sp enables `naga-ir` (`ShaderSource::Naga`: pipelines are built from the compiled naga modules). |
 | `eframe` | 0.37 | app | Used | egui windowing + wgpu integration. Features: `wgpu`, `default_fonts`, `persistence` (+ `x11`, `wayland` on Linux). |
 | `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. |
-| `naga` | 30 | sp | Planned | Shader translation/validation (SPIR-V → backend). Same major version as wgpu. |
-| `bytemuck` | 1 | render, pt | Used | Safe casting of GPU buffer structs. |
-| `pollster` | 1 | — | Planned | Blocking on wgpu futures in tools/tests. |
-| `shaderc` | 0.10 | sp | Planned | GLSL → SPIR-V via glslang for shader packs. Builds from source: needs CMake, Python 3 and a C++ toolchain (see ADR 0004). |
+| `naga` | 30 | pt (tests), sp | Used | Shader translation/validation. pt: validates `trace.wgsl` in a unit test (`wgsl-in`), so CI without a GPU catches WGSL errors. sp: `spv-in` (SPIR-V from glslang → module, validated, uniform offsets read back); its tests add `msl-out`/`hlsl-out` (census). Same major version as wgpu. |
+| `bytemuck` | 1 | render, pt, sp | Used | Safe casting of GPU buffer structs (sp: `PackVertex`). |
+| `pollster` | 1 | render, pt (tests), sp, app (tests) | Used | Blocking on wgpu futures in tests; sp: reading the error scope after building a pipeline; render: reading the out-of-memory scope around uploads (`catch_out_of_memory`, M8 task 3). |
+| `shaderc` | 0.10 | sp | Used | GLSL → SPIR-V via glslang for shader packs (ADR 0004, ADR 0014), and its preprocessor with an include callback. Feature `build-from-source`: always builds glslang (~1.5 min the first time on an M5 Max), never a system or Vulkan SDK library; needs CMake, Python 3 and a C++ toolchain for every build of `aktis-sp` and the app. |
 
 ## Data & formats
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `glam` | 0.34 | world, scene, pt | Used | Vector/matrix math (`serde`, `bytemuck` features). |
-| `serde` | 1 | assets, world, scene | Used | Serialization derive. |
-| `serde_json` | 1 | assets | Used | Blockstate/model JSON. |
-| `toml` | 1 | scene | Used | Scene/project files. |
-| `zip` | 9 | assets | Used | Reading the client jar and zipped packs (`deflate` only). |
-| `image` | 0.25 | assets | Used | PNG decode/encode (`png` only). |
+| `glam` | 0.34 | assets, world, scene, render, pt, sp, app | Used | Vector/matrix math (`serde`, `bytemuck` features). |
+| `serde` | 1 | assets, world, scene, app | Used | Serialization derive. |
+| `serde_json` | 1 | assets, sp (app: tests only) | Used | Blockstate/model JSON; sp: custom textures' `.mcmeta` filtering; app tests parse saved settings. |
+| `toml` | 1 | scene, app | Used | Scene files and the timeline (scene); project files (app). |
+| `ron` | 0.12 | scene, app (tests only) | Used | Tests decode the saved state the way eframe's `persistence` does; keep on eframe's version. |
+| `zip` | 9 | assets, sp | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`). |
+| `image` | 0.25 | assets, render, sp (pt: tests only) | Used | PNG decode/encode (`png` only); render: PNG export; sp: a pack's custom textures (`texture.noise`, `texture.<stage>.<name>`, `customTexture.<name>`), and its tests write handmade textures. |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
-| `fastnbt` | 2 | world | Used | NBT via serde. |
+| `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
+| `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |
 
 ## Rendering extras
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `oidn` | 2 | pt | Planned | Intel Open Image Denoise. Needs the OIDN runtime library at build/run time; packaging to be decided in M4. |
+| `oidn` | 2.5 | pt (feature `denoise`) | Used | Intel Open Image Denoise binding (MIT); default features (finds the library through `OIDN_DIR` or pkg-config; brings `pkg-config`, `bitflags`, `num_enum`). Links the native OIDN library dynamically (Apache-2.0, with oneTBB, Apache-2.0): 2.5.1 from `scripts/fetch-oidn.sh`, shipped next to `aktis` in releases with its licence files. Keep the crate version on the OIDN version the script pins. Its `clean_aux()` sets a misnamed parameter (no effect) and its `RT` filter can't prefilter aux images; we use neither. ADR 0011. |
 
 ## Utilities
 
@@ -43,11 +45,12 @@ used.
 |---|---|---|---|---|
 | `thiserror` | 2 | all libs | Used | Error enums in libraries. |
 | `anyhow` | 1 | app | Used | Error handling in the binary only. |
-| `log` | 0.4 | most | Used | Logging facade. |
+| `log` | 0.4 | most (scene since M7: timeline load warnings) | Used | Logging facade. |
 | `env_logger` | 0.11 | app | Used | Log output (`RUST_LOG=aktis=debug`). |
-| `rayon` | 1 | — | Planned | Parallel chunk decoding/meshing. |
-| `directories` | 6 | — | Planned | OS-specific config/cache/Minecraft paths. |
-| `rfd` | 0.18 | — | Planned | Native file/folder dialogs. |
+| `rayon` | 1 | world, render, pt | Used | Parallel chunk parsing and section building (world, M8 task 2b); parallel meshing of sections; parallel quad-grid build. |
+| `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |
+| `rfd` | 0.18 | app | Used | Native folder dialog ("Add folder…" in the project panel). |
+| `sysinfo` | 0.40 | app | Used | Total system RAM for the memory budget's Auto setting (M8 task 3, ADR 0020). `default-features = false`, feature `system` only; read once. MIT. Pure Rust (on macOS through `objc2-core-foundation` / `objc2-io-kit` and `libc`; no C build). |
 
 ## Adding a dependency
 

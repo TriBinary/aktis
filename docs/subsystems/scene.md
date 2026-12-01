@@ -8,14 +8,23 @@ renderers read and that a future animation system can interpolate.
 ## Status
 
 **Working** for the current fields (defaults, TOML round-trip, missing fields fall back to
-defaults).
+defaults). Height fog (M4): both engines read `[fog]`. `camera.roll` (M7): all three engines
+apply it; `Camera::basis()` gives the rolled image axes. The timeline (M7): the `timeline`
+module reads, writes and evaluates `[timeline]` (`Timeline::scene_at`). Project files (M7):
+read and written by `aktis-app` (`project_file.rs`); see "Project file".
 
 ## Design
 
 - Every field is a plain value (number, vector, enum). No GPU handles, no references.
 - `#[serde(default)]` everywhere, so old scene files keep loading when fields are added.
-- **Animation-ready:** M7 will add a timeline that interpolates these values per frame. Keep
-  new fields interpolatable (numbers/vectors/colours), or document how they should step.
+- **Conventions:** coordinates are Minecraft's (x east, y up, z south). Camera yaw/pitch follow
+  the game: yaw 0 looks south, 90 west, 180 north, 270 east; pitch +90 looks down, −90 up
+  (`Camera::forward()`, `Camera::right()`). Sun azimuth is clockwise from north (0 north,
+  90 east), altitude above the horizon (`Sun::direction()` points towards the sun).
+- **Animation-ready:** M7 adds a `timeline` module (`Planned`) whose `Timeline::scene_at`
+  evaluates per-property keyframe tracks into a plain `Scene` per frame (ADR 0018,
+  [animation.md](animation.md)). Keep new fields interpolatable (numbers/vectors/colours),
+  or document how they should step; angles that wrap must be listed in `animation.md`.
 
 ## File format
 
@@ -25,24 +34,148 @@ TOML, extension `.aktis-scene.toml` (planned). Example:
 [camera]
 position = [0.0, 80.0, 0.0]
 yaw = 0.0
-pitch = -20.0
+pitch = 20.0
+roll = 0.0          # degrees; positive turns the camera clockwise as seen through it
 fov_y = 70.0
+exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
 
 [sun]
 azimuth = 135.0
 altitude = 45.0
 intensity = 1.0
+angular_diameter = 0.53   # degrees; 0 = point light (hard shadows); path tracer only
 
 [sky]
 intensity = 1.0
+turbidity = 3.0           # haze for the Preetham sky: 2 very clear … 10 very hazy (1.7–10)
 
 [fog]
-density = 0.0
+density = 0.0             # extinction per block at base_height; 0 = no fog
+height_falloff = 0.1      # per block: 1/e every 10 blocks upwards (min 0.01)
+base_height = 63.0        # world y of `density`
+color = [1.0, 1.0, 1.0]   # scattering colour (linear, 0–1): white haze … black smoke
+anisotropy = 0.6          # Henyey–Greenstein g (−0.95…0.95), path tracer only
 ```
+
+Fog extinction at height y: `density · e^(−height_falloff · (y − base_height))`. Files from
+before M4 have only `density` (always 0 then) and load with the other defaults.
 
 Breaking changes to this format need a CHANGELOG entry and a migration note here.
 
+### Project file
+
+`<name>.aktis.toml` holds everything a render needs; render-queue jobs will store the same
+format (ADR 0018). Built in M7 task 3 (`aktis-app/src/project_file.rs`; the File menu is in
+[app.md → Project files](app.md#project-files)). The scene tables above appear unchanged at
+the top level. Paths are absolute, written with the OS's separators. Every table and field
+is optional and falls back to its default; an empty path (`""`) means none, and optional
+paths that are none aren't written.
+
+```toml
+[project]
+format = 1                       # bumped on breaking changes
+
+[world]
+game_folder = "/Users/me/Library/Application Support/PrismLauncher/instances/26.3/minecraft"
+jar = "/Users/me/Library/Application Support/PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar"
+save = "/Users/me/Library/Application Support/PrismLauncher/instances/26.3/minecraft/saves/Test"
+center = [0, 0]                  # block x, z; omitted = spawn
+radius = 8                       # chunks: the detail radius
+far_radius = 64                  # chunks of far terrain beyond radius, 0 = off
+memory_budget_gb = 0             # GB; 0 = Auto, 50 % of RAM; lowers radius to fit
+y_range = [-64, 319]
+max_texture_size = 128
+
+[packs]
+enabled = ["/path/to/pbr-pack.zip"]   # highest priority first
+
+[engine]
+kind = "PathTracer"              # Preview | PathTracer | ShaderPack
+spp = 256
+bounces = 5
+pbr = true
+denoise = true
+shader_pack = ""                 # path; used with kind = "ShaderPack"
+
+# [camera], [sun], [sky], [fog] as above: the base scene
+
+[timeline]
+fps = 30                         # 24 | 25 | 30 | 60
+duration = 10.0                  # seconds
+in = 0.0
+out = 10.0
+
+[[timeline.tracks]]
+property = "camera.position"     # see animation.md → "What can be animated"
+enabled = true                   # the stopwatch
+constant_speed = true            # camera.position only
+keys = [
+  { time = 0.0, value = [10.0, 80.0, 10.0], interp = "smooth" },
+  { time = 5.0, value = [40.0, 90.0, -20.0], interp = "smooth" },
+]
+
+[[timeline.tracks]]
+property = "sun.altitude"
+enabled = true
+keys = [
+  { time = 0.0, value = 30.0, interp = "ease" },  # step | linear | smooth | ease
+  { time = 10.0, value = 5.0, interp = "linear" },
+]
+
+[output]
+width = 1920
+height = 1080
+format = "mp4_h264"              # png | mp4_h264 | mp4_h265 | mov_prores
+quality = 18                     # CRF for H.264/H.265
+path = "/Users/me/Movies/flyover.mp4"   # a folder for png
+keep_frames = false
+```
+
+Track values are a number, or `[x, y, z]` for `camera.position`, `camera.look_at` and
+`fog.color`. Keys are kept sorted by `time`; an unknown `property` is skipped with a
+warning, so newer files open in older builds with the known tracks.
+
+Reading `[timeline]` (`aktis_scene::timeline`, built) cleans the file up and logs a warning
+for each fix:
+
+| Input | Result |
+|---|---|
+| `fps` not 24/25/30/60 | 30 |
+| `duration` missing, not positive or not finite | 10 |
+| `in` missing | 0 |
+| `out` missing | `duration`; `in` and `out` clamped to 0…duration with `in ≤ out` |
+| Unknown `property`, or a second track for one | Track skipped |
+| A key of the wrong kind (number vs `[x, y, z]`) or not finite | Key skipped |
+| Keys out of order, or two at the same time | Sorted; the later one in the file wins |
+| `interp` missing | `smooth` |
+| `enabled` missing | `true` |
+
+The same reader takes the timeline in the app's RON saved state, where `in`/`out` are plain
+numbers (`in:0.0`), not `Some(0.0)`: a present value counts as given, a missing one as
+missing.
+| `constant_speed` on a track other than `camera.position` | Ignored |
+
+`Timeline::to_toml_section` writes the section compactly, one line per key as above
+(floats in their shortest round-trip form); `toml`'s own writer would give each key a
+`[[timeline.tracks.keys]]` table, which reads the same. `constant_speed` is written only
+when on.
+
+M8 ([far-terrain.md](far-terrain.md#settings), ADRs 0019 and 0020): `memory_budget_gb`
+(task 3: whole GB, missing or 0 = Auto, clamped to 4096; always written): a load whose
+estimate is over it loads a smaller radius. `far_radius` (task 6: 0–512 chunks, clamped;
+missing = 0 so files from before M8 render as they did; always written, new projects take
+the Project panel's, 64 by default). `radius` keeps its meaning as the detail radius. The
+format number stays 1: both fields are optional.
+
+Reading the rest of a project file clamps hand-edited values: radius 0–128, `y_range`
+into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 048 576,
+`bounces` 0–32, output sides 16–16 384 rounded up to even (video codecs need even sides),
+`quality` 0–51. A `format` newer than this build's
+loads with a warning and is written back as this build's format. Output `format` is one of
+`png`, `mp4_h264` (default), `mp4_h265`, `mov_prores`; `quality` defaults to 18.
+
 ## Open questions
 
-- Will a project file bundle scene + world path + asset stack + engine settings? (Default:
-  yes, `project.aktis.toml`, decided in M1.)
+- None open for the scene data itself; animation questions are in
+  [animation.md](animation.md#open-questions). (The project-file question from M1 is
+  settled: `*.aktis.toml`, M7.)
