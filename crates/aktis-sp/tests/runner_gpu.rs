@@ -229,6 +229,8 @@ fn a_handmade_pack_runs_every_stage() {
         atlas_size,
         shadow_distance,
         shadow_interval,
+        far_distance: 0.0,
+        far_uniform: None,
     };
     let u = frame(&inputs(0));
     let m4 = |n: &str| match u.get(n) {
@@ -439,6 +441,8 @@ fn packed_attributes_reach_the_pack_exactly() {
                     atlas_size: renderer.atlas_size(),
                     shadow_distance: renderer.shadow_distance(),
                     shadow_interval: renderer.shadow_interval(),
+                    far_distance: 0.0,
+                    far_uniform: None,
                 },
             )
             .unwrap();
@@ -512,6 +516,8 @@ fn a_pass_with_more_textures_than_samplers_runs() {
                 atlas_size: renderer.atlas_size(),
                 shadow_distance: renderer.shadow_distance(),
                 shadow_interval: renderer.shadow_interval(),
+                far_distance: 0.0,
+                far_uniform: None,
             },
         )
         .unwrap();
@@ -565,6 +571,8 @@ fn modf_and_frexp_helpers_compute_glsl_results() {
                 atlas_size: renderer.atlas_size(),
                 shadow_distance: renderer.shadow_distance(),
                 shadow_interval: renderer.shadow_interval(),
+                far_distance: 0.0,
+                far_uniform: None,
             },
         )
         .unwrap();
@@ -673,6 +681,8 @@ blend.composite.colortex7=off
                 atlas_size: renderer.atlas_size(),
                 shadow_distance: renderer.shadow_distance(),
                 shadow_interval: renderer.shadow_interval(),
+                far_distance: 0.0,
+                far_uniform: None,
             },
         )
         .unwrap();
@@ -720,5 +730,189 @@ blend.composite.colortex7=off
     assert!(
         (i32::from(p[2]) - 64).abs() <= 1,
         "per-buffer blend off on colortex7 {p:?}"
+    );
+}
+
+/// M8 task 8: a handmade pack with Distant Horizons programs. `dh_terrain` paints far terrain
+/// green, with red where `dhMaterialId` is `DH_BLOCK_STONE`; a composite keeps the colour
+/// where `depthtex0` (detail) or `dhDepthTex0` (far terrain) has depth, paints the rest black,
+/// and adds blue when `DISTANT_HORIZONS` is defined. Compiled with far terrain, far stone
+/// shows yellow + blue (white); without, the far area is sky (black, no blue).
+#[test]
+fn distant_horizons_programs_draw_far_terrain() {
+    use aktis_render::lod::{LodPalette, mesh_far};
+    use aktis_sp::geometry::FarPackMesh;
+    use aktis_world::lod::{Column, FarArea, FarTerrain, side};
+
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    const DH_PACK: &[(&str, &str)] = &[
+        (
+            "gbuffers_terrain.vsh",
+            "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+        ),
+        (
+            "gbuffers_terrain.fsh",
+            "#version 120\nvoid main() {\n    /* DRAWBUFFERS:0 */\n    gl_FragData[0] = vec4(1.0, 0.0, 0.0, 1.0);\n}\n",
+        ),
+        (
+            "dh_terrain.vsh",
+            "#version 120\nuniform mat4 dhProjection;\nvarying vec4 c;\n\
+             void main() {\n    gl_Position = dhProjection * gl_ModelViewMatrix * gl_Vertex;\n\
+                 c = vec4(dhMaterialId == DH_BLOCK_STONE ? 1.0 : 0.0, 1.0, 0.0, 1.0);\n}\n",
+        ),
+        (
+            "dh_terrain.fsh",
+            "#version 120\nvarying vec4 c;\nvoid main() {\n    /* DRAWBUFFERS:0 */\n    gl_FragData[0] = c;\n}\n",
+        ),
+        ("composite.vsh", FULL_VSH),
+        (
+            "composite.fsh",
+            "#version 120\nuniform sampler2D colortex0;\nuniform sampler2D depthtex0;\n\
+             #ifdef DISTANT_HORIZONS\nuniform sampler2D dhDepthTex0;\nuniform float dhFarPlane;\n#endif\n\
+             varying vec2 texcoord;\n\
+             void main() {\n    vec4 c = texture2D(colortex0, texcoord);\n    bool hit = texture2D(depthtex0, texcoord).r < 1.0;\n\
+                 float blue = 0.0;\n\
+             #ifdef DISTANT_HORIZONS\n    hit = hit || texture2D(dhDepthTex0, texcoord).r < 1.0;\n    blue = dhFarPlane > 100.0 ? 1.0 : 0.0;\n#endif\n\
+                 /* DRAWBUFFERS:0 */\n    gl_FragData[0] = vec4(hit ? c.rg : vec2(0.0), blue, 1.0);\n}\n",
+        ),
+    ];
+    let rp = ResourcePack::named("dh");
+    let mut stack = AssetStack::new();
+    stack.push(AssetSource::ResourcePack(rp.0.clone())).unwrap();
+    // Detail: one stone block low and to the left; far: chunks around the centre chunk,
+    // columns up to y 75 (stone; dirt east of the centre, not stone).
+    let mut grid = BlockGrid::new(Selection::around(IVec3::new(8, 64, 8), 1, -64, 319));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    let dirt = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:dirt"))
+        .unwrap();
+    grid.set(IVec3::new(6, 66, 12), stone);
+    let area = FarArea {
+        center: (0, 0),
+        detail_radius: 1,
+        far_radius: 4,
+    };
+    let column = |state| Column {
+        top: 75,
+        state,
+        floor: 75,
+        floor_state: aktis_world::AIR,
+    };
+    let mut chunks = Vec::new();
+    for cz in -4..=4 {
+        for cx in -4..=4 {
+            if let Some(level) = area.level(cx, cz) {
+                let state = if cx > 1 { dirt } else { stone };
+                chunks.push((
+                    cx,
+                    cz,
+                    level,
+                    vec![column(state); side(level) * side(level)],
+                ));
+            }
+        }
+    }
+    let far = FarTerrain::from_chunks(area, chunks);
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
+    let palette = LodPalette::from_colors(
+        vec![[0.5; 3]; grid.states().len()],
+        vec![false; grid.states().len()],
+    );
+    let far_mesh = FarPackMesh::build(&mesh_far(&far, &palette), grid.states(), mesh.origin);
+    assert!(!far_mesh.solid.is_empty());
+
+    let files: BTreeMap<String, Vec<u8>> = DH_PACK
+        .iter()
+        .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
+        .collect();
+    let mut scene = Scene::default();
+    scene.camera.position = Vec3::new(8.5, 70.0, 8.5);
+    scene.camera.yaw = 0.0; // looking +z
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    let render = |distant_horizons: bool| {
+        let env = Environment {
+            distant_horizons,
+            ..Environment::default()
+        };
+        let pack = ShaderPack::from_files("dh".into(), files.clone(), &env);
+        let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+        assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
+        assert_eq!(renderer.has_dh_programs(), distant_horizons);
+        renderer.upload_world(
+            &gpu,
+            &geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default()),
+            &atlas,
+        );
+        if renderer.has_dh_programs() {
+            renderer.upload_far(&gpu, mesh.origin, &far_mesh, 64.0);
+            assert!(renderer.far_gpu_bytes() > 0);
+        }
+        renderer
+            .render(
+                &gpu,
+                &FrameInputs {
+                    scene: &scene,
+                    resolution: (W, H),
+                    frame_counter: 0,
+                    frame_time_counter: 0.0,
+                    frame_time: 1.0 / 60.0,
+                    previous_camera: None,
+                    render_distance: 24.0,
+                    eye_light: Light::FALLBACK,
+                    eye_in_water: false,
+                    atlas_size: renderer.atlas_size(),
+                    shadow_distance: renderer.shadow_distance(),
+                    shadow_interval: renderer.shadow_interval(),
+                    far_distance: renderer.far_distance(),
+                    far_uniform: None,
+                },
+            )
+            .unwrap();
+        aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap()
+    };
+    let px = |rgba: &[u8], x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * W + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    let with = render(true);
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let path = std::path::Path::new(&dir).join("runner_dh.png");
+        aktis_render::export::write_png(&path, W, H, &with).unwrap();
+        eprintln!("saved {}", path.display());
+    }
+    // Straight ahead (+z): the far stone wall 24 blocks away (top 6 blocks above the eye)
+    // → red + green + blue.
+    assert_eq!(
+        px(&with, W / 2, H / 2),
+        [255, 255, 255],
+        "far stone, DH defined"
+    );
+    // Top row: sky above the far terrain (14° up, the field of view reaches 35°).
+    assert_eq!(px(&with, W / 2, 0), [0, 0, 255], "sky");
+    // Far dirt (east, at the left edge looking +z) is green + blue, the detail stone block
+    // red + blue.
+    let count =
+        |rgba: &[u8], c: [u8; 3]| (0..W * H).filter(|&i| px(rgba, i % W, i / W) == c).count();
+    assert!(count(&with, [0, 255, 255]) > 0, "far dirt isn't stone");
+    assert!(count(&with, [255, 0, 255]) > 0, "the detail block");
+    let without = render(false);
+    assert_eq!(
+        px(&without, W / 2, H / 2),
+        [0, 0, 0],
+        "no far terrain without DH"
+    );
+    assert!(
+        count(&without, [255, 0, 0]) > 0,
+        "the detail block, no blue"
     );
 }

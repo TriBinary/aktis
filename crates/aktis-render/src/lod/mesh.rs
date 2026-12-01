@@ -12,6 +12,7 @@
 //! Vertices are grouped in tiles of one region (32 × 32 chunks, 512 blocks), so positions fit
 //! in 16 bits and the preview draws one instance per tile instead of one per chunk.
 
+use aktis_world::BlockId;
 use aktis_world::lod::{Column, FarChunk, FarTerrain, side};
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Vec3};
@@ -57,6 +58,10 @@ pub struct FarTile {
     pub opaque: Vec<FarVertex>,
     /// Translucent water surfaces.
     pub water: Vec<FarVertex>,
+    /// The block state of each opaque quad (for shader packs' `dhMaterialId`, M8 task 8).
+    pub opaque_states: Vec<BlockId>,
+    /// The block state of each water quad.
+    pub water_states: Vec<BlockId>,
 }
 
 impl FarTile {
@@ -93,7 +98,10 @@ impl FarMesh {
         let v = std::mem::size_of::<FarVertex>();
         self.tiles
             .iter()
-            .map(|t| (t.opaque.capacity() + t.water.capacity()) * v)
+            .map(|t| {
+                (t.opaque.capacity() + t.water.capacity()) * v
+                    + (t.opaque_states.capacity() + t.water_states.capacity()) * 2
+            })
             .sum::<usize>() as u64
             + (self.tiles.capacity() * std::mem::size_of::<FarTile>()) as u64
     }
@@ -162,6 +170,8 @@ pub fn mesh_far(far: &FarTerrain, palette: &LodPalette) -> FarMesh {
     for t in &mut tiles {
         t.opaque.shrink_to_fit();
         t.water.shrink_to_fit();
+        t.opaque_states.shrink_to_fit();
+        t.water_states.shrink_to_fit();
     }
     FarMesh { tiles }
 }
@@ -207,6 +217,7 @@ fn mesh_chunk(
                 palette.color(state),
                 255,
             );
+            tile.opaque_states.push(state);
             i = end;
         }
         // Water surfaces: runs of equal top.
@@ -239,6 +250,7 @@ fn mesh_chunk(
             for v in &mut tile.water[start..] {
                 v.pos[3] |= SURFACE_FLAG;
             }
+            tile.water_states.push(c.state);
             i = end;
         }
         // Walls: down to the lowest neighbour along each edge; water sides down to the floor
@@ -272,6 +284,7 @@ fn mesh_chunk(
                     .unwrap_or(WALL_BOTTOM);
                 if low < h {
                     push_wall(&mut tile.opaque, dir, (x0, x1, z0, z1), low, h, color, 255);
+                    tile.opaque_states.push(state);
                 }
                 if wet && !blocks.iter().any(|&(x, z)| in_detail(x, z)) {
                     // Down to the lowest visible neighbour top, not below this floor.
@@ -300,6 +313,7 @@ fn mesh_chunk(
                                 v.pos[3] |= SURFACE_FLAG;
                             }
                         }
+                        tile.water_states.push(c.state);
                     }
                 }
             }
@@ -488,6 +502,7 @@ mod tests {
         );
         assert!(t.water.is_empty());
         assert_eq!(mesh.quad_count(), 80);
+        assert_eq!(t.opaque_states, vec![STONE; 80], "a state per quad");
         // A top spans the whole row: x 0..16.
         let row: Vec<u16> = t.opaque[..4].iter().map(|v| v.pos[0]).collect();
         assert_eq!((row.iter().min(), row.iter().max()), (Some(&0), Some(&16)));

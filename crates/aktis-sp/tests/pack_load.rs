@@ -223,6 +223,7 @@ fn older_minecraft_versions_change_the_properties() {
     write_folder(&dir);
     let env = Environment {
         minecraft_version: "1.20.1".into(),
+        ..Environment::default()
     };
     let pack = ShaderPack::open(&dir, &env).unwrap();
     assert_eq!(pack.macros()["MC_VERSION"], "12001");

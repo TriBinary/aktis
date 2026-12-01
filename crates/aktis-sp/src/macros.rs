@@ -7,12 +7,16 @@
 pub struct Environment {
     /// Minecraft version string, e.g. `"26.3"` or `"1.21.4"`; gives `MC_VERSION`.
     pub minecraft_version: String,
+    /// Far terrain is drawn through the pack's `dh_*` programs (M8 task 8): defines
+    /// `DISTANT_HORIZONS` for every program, as Iris does when Distant Horizons runs.
+    pub distant_horizons: bool,
 }
 
 impl Default for Environment {
     fn default() -> Self {
         Self {
             minecraft_version: "26.3".into(),
+            distant_horizons: false,
         }
     }
 }
@@ -90,8 +94,9 @@ pub fn version_number(version: &str) -> Option<String> {
 ///
 /// Differences from Iris (Aktis isn't OpenGL and has no game around it): `MC_GL_VERSION`
 /// and `MC_GLSL_VERSION` are fixed at 460, the GPU is `MC_GL_VENDOR_OTHER` /
-/// `MC_GL_RENDERER_OTHER`, no `MC_GL_ARB_*` extension macros, no mod macros
-/// (`DISTANT_HORIZONS`, …), and nothing Aktis can't honour yet
+/// `MC_GL_RENDERER_OTHER`, no `MC_GL_ARB_*` extension macros, no mod macros except
+/// `DISTANT_HORIZONS` when far terrain is drawn ([`Environment::distant_horizons`]; not
+/// `DISTANT_HORIZONS_TEXTURES`), and nothing Aktis can't honour yet
 /// (`IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*`).
 pub fn standard_macros(env: &Environment) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -128,6 +133,9 @@ pub fn standard_macros(env: &Environment) -> Vec<(String, String)> {
     define("IS_IRIS", "");
     define("IRIS_REQUIRES_SEPARATE_ENTITY_DRAWS", "");
     define("MAX_COLOR_BUFFERS", "16");
+    if env.distant_horizons {
+        define("DISTANT_HORIZONS", "");
+    }
     for (i, name) in DH_BLOCKS.iter().enumerate() {
         define(&format!("DH_BLOCK_{name}"), &i.to_string());
     }
@@ -171,9 +179,16 @@ mod tests {
         assert_eq!(get("IS_IRIS"), Some(""));
         let names: std::collections::BTreeSet<_> = m.iter().map(|(k, _)| k).collect();
         assert_eq!(names.len(), m.len(), "no duplicates");
+        assert_eq!(get("DISTANT_HORIZONS"), None);
         let custom = standard_macros(&Environment {
             minecraft_version: "1.21.4".into(),
+            distant_horizons: true,
         });
         assert_eq!(custom[0], ("MC_VERSION".into(), "12104".into()));
+        assert!(
+            custom
+                .iter()
+                .any(|(k, v)| k == "DISTANT_HORIZONS" && v.is_empty())
+        );
     }
 }

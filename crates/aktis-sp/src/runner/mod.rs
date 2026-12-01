@@ -57,6 +57,9 @@ enum Source {
     Noise,
     Buffer(usize),
     Depth(usize),
+    /// `dhDepthTex0` (far terrain with water) or `dhDepthTex1` (before water), M8 task 8;
+    /// the stand-in (depth 1) without far terrain.
+    DhDepth(usize),
     /// `shadowtex0` (everything) or `shadowtex1` (before translucents); the stand-in
     /// (depth 1) without a shadow pass or inside it.
     ShadowTex(usize),
@@ -110,6 +113,7 @@ impl SamplerKind {
             Source::Buffer(_) | Source::ShadowColor(_) if filterable => Self::LinearClamp,
             Source::Buffer(_)
             | Source::Depth(_)
+            | Source::DhDepth(_)
             | Source::ShadowTex(_)
             | Source::ShadowColor(_)
             | Source::Black
@@ -203,8 +207,12 @@ impl WorldUpload {
 
     /// Adds a section's vertices, uploading every batch that fills up.
     pub fn push(&mut self, gpu: &GpuContext, section: &crate::geometry::PackSection) {
-        let lists = [&section.solid, &section.cutout, &section.translucent];
-        for (pass, mut vertices) in lists.into_iter().map(|v| v.as_slice()).enumerate() {
+        self.push_lists(gpu, [&section.solid, &section.cutout, &section.translucent]);
+    }
+
+    /// Adds vertices for the solid, cutout and translucent passes.
+    pub fn push_lists(&mut self, gpu: &GpuContext, lists: [&[PackVertex]; 3]) {
+        for (pass, mut vertices) in lists.into_iter().enumerate() {
             while !vertices.is_empty() {
                 let room = self.batch_vertices - self.staging[pass].len();
                 let (now, rest) = vertices.split_at(room.min(vertices.len()));
@@ -260,6 +268,13 @@ pub struct ShaderPackRenderer {
     terrain_solid: Option<Program>,
     terrain_cutout: Option<Program>,
     water: Option<Program>,
+    /// Distant Horizons programs (M8 task 8; only compiled with `DISTANT_HORIZONS`).
+    dh_terrain: Option<Program>,
+    dh_water: Option<Program>,
+    /// Far terrain for the `dh_*` programs: solid in pass 0, water in pass 2.
+    far: GpuWorld,
+    /// `dhRenderDistance` in blocks while far terrain is uploaded, else 0.
+    far_distance: f32,
     prepare: Vec<Program>,
     deferred: Vec<Program>,
     composite: Vec<Program>,
@@ -278,6 +293,143 @@ pub struct ShaderPackRenderer {
     quad_index: wgpu::Buffer,
     depth_copy: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
     flip: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
+    /// Writes the detail depth into the far depth buffer before `dh_water` (M8 task 8).
+    dh_merge: DhMerge,
+}
+
+/// The pipeline and plane uniform of [`ShaderPackRenderer`]'s depth merge.
+#[derive(Debug)]
+struct DhMerge {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    planes: wgpu::Buffer,
+}
+
+impl DhMerge {
+    fn new(gpu: &GpuContext) -> Self {
+        let device = &gpu.device;
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("far depth merge"),
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("../../shaders/dh_depth_merge.wgsl").into(),
+            ),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("far depth merge"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("far depth merge"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("far depth merge"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: targets::DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let planes = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("far depth merge planes"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self {
+            pipeline,
+            layout,
+            planes,
+        }
+    }
+
+    /// Writes `depth` (the detail area's, pack projection `near`..`far`) into `dh_depth`
+    /// (projection `dh_near`..`dh_far`), keeping the nearer value.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        gpu: &GpuContext,
+        depth: &wgpu::TextureView,
+        dh_depth: &wgpu::TextureView,
+        planes: [f32; 4],
+    ) {
+        gpu.queue
+            .write_buffer(&self.planes, 0, bytemuck::cast_slice(&planes));
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("far depth merge"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.planes.as_entire_binding(),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("far depth merge"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: dh_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }
 
 impl ShaderPackRenderer {
@@ -361,6 +513,19 @@ impl ShaderPackRenderer {
                 alpha_test: water.and_then(|p| alpha(&p.name, None)),
             },
         );
+        // Distant Horizons programs, when far terrain is drawn (`DISTANT_HORIZONS`, M8 task 8).
+        if pack.macros().contains_key("DISTANT_HORIZONS") {
+            for (role, name) in [("dh_terrain", "dh_terrain"), ("dh_water", "dh_water")] {
+                let source = set.resolve(name);
+                compile(
+                    role,
+                    source,
+                    ProgramOptions {
+                        alpha_test: source.and_then(|p| alpha(&p.name, None)),
+                    },
+                );
+            }
+        }
         let mut skipped = Vec::new();
         for group in ["prepare", "deferred", "composite"] {
             for p in set.passes(group) {
@@ -465,6 +630,8 @@ impl ShaderPackRenderer {
         let terrain_solid = one(take(&mut programs, "solid"));
         let terrain_cutout = one(take(&mut programs, "cutout"));
         let water = one(take(&mut programs, "water"));
+        let dh_terrain = one(take(&mut programs, "dh_terrain"));
+        let dh_water = one(take(&mut programs, "dh_water"));
         let prepare = take(&mut programs, "prepare");
         let deferred = take(&mut programs, "deferred");
         let composite = take(&mut programs, "composite");
@@ -510,6 +677,10 @@ impl ShaderPackRenderer {
             terrain_solid,
             terrain_cutout,
             water,
+            dh_terrain,
+            dh_water,
+            far: GpuWorld::default(),
+            far_distance: 0.0,
             prepare,
             deferred,
             composite,
@@ -533,6 +704,7 @@ impl ShaderPackRenderer {
                 bytemuck::cast_slice(&quad_indices(1)),
                 wgpu::BufferUsages::INDEX,
             ),
+            dh_merge: DhMerge::new(gpu),
             depth_copy: helper_pipeline(
                 gpu,
                 "depth copy",
@@ -637,6 +809,67 @@ impl ShaderPackRenderer {
     /// [`Self::upload_world`].
     pub fn clear_world(&mut self) {
         self.world = GpuWorld::default();
+        self.clear_far();
+    }
+
+    /// Whether the pack's Distant Horizons programs built (it was compiled with
+    /// `DISTANT_HORIZONS` and has `dh_terrain` or `dh_water`), so far terrain can be drawn.
+    pub fn has_dh_programs(&self) -> bool {
+        self.dh_terrain.is_some() || self.dh_water.is_some()
+    }
+
+    /// Uploads far terrain for the `dh_*` programs (M8 task 8), positions relative to
+    /// `origin` (the world's mesh origin), out to `far_distance` blocks (`dhRenderDistance`).
+    /// Replaces any previous far terrain.
+    pub fn upload_far(
+        &mut self,
+        gpu: &GpuContext,
+        origin: glam::IVec3,
+        mesh: &crate::geometry::FarPackMesh,
+        far_distance: f32,
+    ) {
+        use wgpu::util::DeviceExt;
+        let mut upload = Self::begin_world(gpu, origin);
+        upload.push_lists(gpu, [&mesh.solid, &[], &mesh.water]);
+        for pass in 0..3 {
+            upload.flush(gpu, pass);
+        }
+        let mut far = upload.world;
+        if upload.largest > 0 {
+            far.index = Some(
+                gpu.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("shader-pack far indices"),
+                        contents: bytemuck::cast_slice(&quad_indices(upload.largest as u32)),
+                        usage: wgpu::BufferUsages::INDEX,
+                    }),
+            );
+        }
+        self.far = far;
+        self.far_distance = far_distance;
+    }
+
+    /// Drops the far terrain.
+    pub fn clear_far(&mut self) {
+        self.far = GpuWorld::default();
+        self.far_distance = 0.0;
+    }
+
+    /// `dhRenderDistance` for the frame: the uploaded far terrain's radius in blocks, 0
+    /// without far terrain.
+    pub fn far_distance(&self) -> f32 {
+        self.far_distance
+    }
+
+    /// Bytes of the far terrain's vertex and index buffers on the GPU.
+    pub fn far_gpu_bytes(&self) -> u64 {
+        self.far
+            .passes
+            .iter()
+            .flatten()
+            .map(|(b, _)| b.size())
+            .chain(self.far.index.as_ref().map(wgpu::Buffer::size))
+            .sum()
     }
 
     /// Bytes of the world's vertex and index buffers on the GPU (not the atlas).
@@ -702,7 +935,13 @@ impl ShaderPackRenderer {
     pub fn render(&mut self, gpu: &GpuContext, input: &FrameInputs<'_>) -> Result<(), RenderError> {
         let size = (input.resolution.0.max(1), input.resolution.1.max(1));
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
-            self.targets = Some(Targets::new(gpu, size, &self.used, &self.settings));
+            self.targets = Some(Targets::new(
+                gpu,
+                size,
+                &self.used,
+                &self.settings,
+                self.dh_terrain.is_some() || self.dh_water.is_some(),
+            ));
         }
         let mut base = frame(input);
         for e in self.custom.evaluate(&mut base) {
@@ -766,6 +1005,7 @@ impl ShaderPackRenderer {
             quad: &self.quad,
             quad_index: &self.quad_index,
             world: &self.world,
+            far: &self.far,
         };
         // 2. prepare
         for p in &self.prepare {
@@ -795,6 +1035,23 @@ impl ShaderPackRenderer {
                 ctx.sky_pass(&mut encoder, p, vertices, &flipped);
             }
         }
+        // 3b. far terrain (Distant Horizons, M8 task 8): its own depth buffer, copied to
+        //     dhDepthTex1 (and dhDepthTex0 until the far water is drawn)
+        if let Some(dh) = &targets.dh {
+            clear_depth(&mut encoder, &dh.depth);
+            if let Some(p) = &self.dh_terrain {
+                ctx.far_pass(&mut encoder, p, 0, &flipped);
+            }
+            for i in [1, 0] {
+                helper_draw(
+                    &mut encoder,
+                    gpu,
+                    &self.depth_copy,
+                    &dh.depth,
+                    &dh.copies[i].1,
+                );
+            }
+        }
         // 4. opaque terrain
         if let Some(p) = &self.terrain_solid {
             ctx.world_pass(&mut encoder, p, 0, &flipped);
@@ -808,7 +1065,30 @@ impl ShaderPackRenderer {
         for p in &self.deferred {
             ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
         }
-        // 7. translucent terrain
+        // 7. far water (dh_water) → dhDepthTex0, then translucent terrain. The far water is
+        //    tested against the detail area's opaque depth too (merged into the far depth in
+        //    the far projection), so it never covers nearer detail terrain.
+        if let (Some(dh), Some(p)) = (&targets.dh, &self.dh_water) {
+            let near = base.float("near").unwrap_or(0.05);
+            let far_plane = base.float("far").unwrap_or(128.0) * 4.0;
+            let planes = [
+                near,
+                far_plane,
+                base.float("dhNearPlane")
+                    .unwrap_or(crate::uniforms::DH_NEAR),
+                base.float("dhFarPlane").unwrap_or(1.0e4),
+            ];
+            self.dh_merge
+                .draw(&mut encoder, gpu, &targets.depth, &dh.depth, planes);
+            ctx.far_pass(&mut encoder, p, 2, &flipped);
+            helper_draw(
+                &mut encoder,
+                gpu,
+                &self.depth_copy,
+                &dh.depth,
+                &dh.copies[0].1,
+            );
+        }
         if let Some(p) = &self.water {
             ctx.world_pass(&mut encoder, p, 2, &flipped);
         }
@@ -894,6 +1174,7 @@ impl ShaderPackRenderer {
             quad: &self.quad,
             quad_index: &self.quad_index,
             world: &self.world,
+            far: &self.far,
         };
         if let Some(p) = &self.shadow_solid {
             ctx.shadow_world_pass(encoder, p, 0);
@@ -1025,7 +1306,7 @@ const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
 
 fn phase_of(role: &str) -> Phase {
     match role {
-        "solid" | "cutout" | "water" => Phase::Gbuffers,
+        "solid" | "cutout" | "water" | "dh_terrain" | "dh_water" => Phase::Gbuffers,
         "shadow_solid" | "shadow_cutout" | "shadow_water" => Phase::Shadow,
         "sky" | "stars" | "sun" | "moon" => Phase::Sky,
         _ => Phase::FullScreen,
@@ -1052,6 +1333,8 @@ fn source_for(name: &str, phase: Phase, watershadow: bool) -> Source {
         "depthtex0" => Source::Depth(0),
         "depthtex1" => Source::Depth(1),
         "depthtex2" => Source::Depth(2),
+        "dhDepthTex0" | "dhDepthTex" => Source::DhDepth(0),
+        "dhDepthTex1" => Source::DhDepth(1),
         "shadowtex0" | "watershadow" => Source::ShadowTex(0),
         "shadowtex1" => Source::ShadowTex(1),
         "shadow" => Source::ShadowTex(usize::from(watershadow)),
@@ -1102,7 +1385,7 @@ fn build_program(
         Source::Buffer(i) => formats.buffers[i].1,
         // Inside the shadow pass shadowcolor is the (filterable) stand-in.
         Source::ShadowColor(i) if phase != Phase::Shadow => formats.shadow_colors[i].1,
-        Source::Depth(_) | Source::ShadowTex(_) => device
+        Source::Depth(_) | Source::DhDepth(_) | Source::ShadowTex(_) => device
             .features()
             .contains(wgpu::Features::FLOAT32_FILTERABLE),
         _ => true,
@@ -1211,7 +1494,12 @@ fn build_program(
                 v.name, v.ty
             )));
         }
-        let a = PackVertex::attribute(v.location).ok_or_else(|| {
+        let attribute = if role.starts_with("dh_") {
+            PackVertex::dh_attribute(v.location)
+        } else {
+            PackVertex::attribute(v.location)
+        };
+        let a = attribute.ok_or_else(|| {
             err(format!(
                 "vertex input {} (location {}) has no data",
                 v.name, v.location
@@ -1258,7 +1546,7 @@ fn build_program(
     let blend = match props.get(&format!("blend.{name}")) {
         Some(v) => parse_blend(v).map_err(err)?,
         // Translucent geometry blends as in the game, in the shadow pass too.
-        None if matches!(role, "water" | "shadow_water") => Some(TRANSLUCENT_BLEND),
+        None if matches!(role, "water" | "shadow_water" | "dh_water") => Some(TRANSLUCENT_BLEND),
         // The game draws stars, sun and moon additively.
         None if matches!(role, "stars" | "sun" | "moon") => Some(ADDITIVE_BLEND),
         None => None,
@@ -1376,9 +1664,9 @@ fn build_program(
         })
     });
     let render_stage = match role {
-        "solid" | "shadow_solid" => 8,
+        "solid" | "shadow_solid" | "dh_terrain" => 8,
         "cutout" | "shadow_cutout" => 10,
-        "water" | "shadow_water" => 17,
+        "water" | "shadow_water" | "dh_water" => 17,
         "sky" => 1,
         "sun" => 4,
         "moon" => 5,
@@ -1519,6 +1807,25 @@ fn helper_draw(
     pass.draw(0..3, 0..1);
 }
 
+/// Clears a depth buffer to 1.
+fn clear_depth(encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("clear depth"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+}
+
 fn copy_depth(
     encoder: &mut wgpu::CommandEncoder,
     gpu: &GpuContext,
@@ -1557,6 +1864,7 @@ struct PassContext<'a> {
     quad: &'a wgpu::Buffer,
     quad_index: &'a wgpu::Buffer,
     world: &'a GpuWorld,
+    far: &'a GpuWorld,
 }
 
 impl PassContext<'_> {
@@ -1612,6 +1920,10 @@ impl PassContext<'_> {
                 },
                 Source::Black => &r.black.view,
                 Source::Depth(i) => &self.targets.depth_copies[i].1,
+                Source::DhDepth(i) => match &self.targets.dh {
+                    Some(dh) if phase_of(p.role) != Phase::Shadow => &dh.copies[i].1,
+                    _ => &r.shadow_depth.view,
+                },
                 Source::Buffer(i) => match &self.targets.buffers[i] {
                     Some(b) => {
                         let mut side = usize::from(flipped[i]);
@@ -1734,18 +2046,54 @@ impl PassContext<'_> {
         pass: usize,
         flipped: &[bool; BUFFERS],
     ) {
-        let (Some(index), batches) = (&self.world.index, &self.world.passes[pass]) else {
+        let kind = DrawKind::Terrain {
+            mesh_origin: self.world.origin,
+        };
+        self.draw_world(
+            encoder,
+            p,
+            self.world,
+            pass,
+            flipped,
+            &self.targets.depth,
+            kind,
+        );
+    }
+
+    /// Draws far terrain with a Distant Horizons program into the far terrain's own depth
+    /// buffer (`dh_terrain`: pass 0, `dh_water`: pass 2).
+    fn far_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        pass: usize,
+        flipped: &[bool; BUFFERS],
+    ) {
+        let Some(dh) = &self.targets.dh else { return };
+        let kind = DrawKind::Distant {
+            mesh_origin: self.far.origin,
+        };
+        self.draw_world(encoder, p, self.far, pass, flipped, &dh.depth, kind);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_world(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        world: &GpuWorld,
+        pass: usize,
+        flipped: &[bool; BUFFERS],
+        depth: &wgpu::TextureView,
+        kind: DrawKind,
+    ) {
+        let (Some(index), batches) = (&world.index, &world.passes[pass]) else {
             return;
         };
         if batches.is_empty() {
             return;
         }
-        self.upload_uniforms(
-            p,
-            DrawKind::Terrain {
-                mesh_origin: self.world.origin,
-            },
-        );
+        self.upload_uniforms(p, kind);
         // gbuffers write the side being read.
         let mut writes = [None; BUFFERS];
         for &(_, b) in &p.outputs {
@@ -1757,7 +2105,7 @@ impl PassContext<'_> {
             label: Some(&p.name),
             color_attachments: &attachments,
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.targets.depth,
+                view: depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,

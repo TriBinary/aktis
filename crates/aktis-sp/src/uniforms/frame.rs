@@ -113,6 +113,23 @@ pub struct FrameInputs<'a> {
     /// The pack's `shadowIntervalSize`: the shadow camera's centre moves in steps of this
     /// many blocks (Iris default 2; 0 = follows the camera exactly).
     pub shadow_interval: f32,
+    /// Far terrain's radius in blocks (`dhRenderDistance`, M8 task 8); 0 without far terrain.
+    pub far_distance: f32,
+    /// The `far` uniform instead of `render_distance`, the projection unchanged (M8 task 8):
+    /// with far terrain, the distance from the camera to the detail area's nearest edge, so
+    /// packs that hide far terrain within `far` (it overlaps the game's loaded chunks) never
+    /// hide far terrain that is really there. `None` keeps `render_distance`.
+    pub far_uniform: Option<f32>,
+}
+
+/// `dhNearPlane`: the near plane of Distant Horizons' projection, in blocks. Far terrain never
+/// comes closer than the detail area's edge, so a chunk keeps the depth precise far away.
+pub const DH_NEAR: f32 = 16.0;
+
+/// `dhFarPlane` for far terrain out to `far_distance` blocks: past the far square's corners
+/// (√2 × the radius) with room for the tallest terrain.
+pub fn dh_far_plane(far_distance: f32) -> f32 {
+    far_distance * 1.5 + 512.0
 }
 
 /// What a draw call renders, for the `gl_*` / Iris core matrices.
@@ -128,6 +145,12 @@ pub enum DrawKind {
     /// A full-screen pass: a quad from (0, 0) to (1, 1) (`ftransform()` maps it to the
     /// screen), texture coordinates 0..1.
     FullScreen,
+    /// Far terrain (Distant Horizons programs): like [`DrawKind::Terrain`], projected with
+    /// `dhProjection`.
+    Distant {
+        /// The mesh origin (world block position).
+        mesh_origin: IVec3,
+    },
     /// Terrain drawn into the shadow map: like [`DrawKind::Terrain`], seen through
     /// `shadowModelView` / `shadowProjection`.
     Shadow {
@@ -219,7 +242,22 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     u.set("playerLookVector", Value::Vec3(forward));
     u.set("playerBodyVector", Value::Vec3(forward));
     u.set("near", Value::Float(NEAR));
-    u.set("far", Value::Float(far));
+    u.set(
+        "far",
+        Value::Float(input.far_uniform.map_or(far, |f| f.clamp(16.0, far))),
+    );
+    // Distant Horizons (M8 task 8): the far terrain's own projection, same field of view.
+    let far_distance = input.far_distance.max(0.0);
+    let dh_far = dh_far_plane(far_distance);
+    let dh_proj = |c: &Camera| {
+        glam::camera::rh::proj::opengl::perspective(c.fov_y.to_radians(), aspect, DH_NEAR, dh_far)
+    };
+    u.set("dhNearPlane", Value::Float(DH_NEAR));
+    u.set("dhFarPlane", Value::Float(dh_far));
+    u.set("dhRenderDistance", Value::Int(far_distance.round() as i32));
+    u.set("dhProjection", mat(dh_proj(cam)));
+    u.set("dhProjectionInverse", mat(dh_proj(cam).inverse()));
+    u.set("dhPreviousProjection", mat(dh_proj(prev_cam)));
     u.set("viewWidth", Value::Float(w as f32));
     u.set("viewHeight", Value::Float(h as f32));
     u.set("aspectRatio", Value::Float(aspect));
@@ -392,6 +430,10 @@ pub(crate) fn draw_matrices(u: &mut Uniforms, kind: DrawKind) {
             // camera rotation alone. The difference is taken in f64 to stay exact.
             let offset = (mesh_origin.as_dvec3() - camera.as_dvec3()).as_vec3();
             (view, proj, offset)
+        }
+        DrawKind::Distant { mesh_origin } => {
+            let offset = (mesh_origin.as_dvec3() - camera.as_dvec3()).as_vec3();
+            (view, get("dhProjection"), offset)
         }
         DrawKind::Shadow { mesh_origin } => {
             let offset = (mesh_origin.as_dvec3() - camera.as_dvec3()).as_vec3();
@@ -569,6 +611,8 @@ mod tests {
             atlas_size: (896, 832),
             shadow_distance: 160.0,
             shadow_interval: 2.0,
+            far_distance: 0.0,
+            far_uniform: None,
         }
     }
 

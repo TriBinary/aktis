@@ -96,6 +96,15 @@ impl ShaderPackEngine {
         self.warm = 0;
     }
 
+    /// Horizontal distance from `p` to the nearest edge of the detail area (the world's
+    /// selection), 0 outside it; `None` without a world.
+    fn distance_to_detail_edge(&self, p: glam::Vec3) -> Option<f32> {
+        let sel = self.grid.as_ref()?.selection();
+        let (lo, hi) = (sel.min.as_vec3(), sel.max.as_vec3() + glam::Vec3::ONE);
+        let d = (p.x - lo.x).min(hi.x - p.x).min(p.z - lo.z).min(hi.z - p.z);
+        Some(d.max(0.0))
+    }
+
     /// Changes how many frames a still view needs (at least 1).
     pub fn set_warm_up_frames(&mut self, frames: u32) {
         self.warm_up_frames = frames.max(1);
@@ -108,6 +117,7 @@ impl RenderEngine for ShaderPackEngine {
     }
 
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
+        let edge = self.distance_to_detail_edge(input.scene.camera.position);
         let Some(renderer) = self.renderer.as_mut() else {
             return Err(RenderError::MissingInput("no shader pack built"));
         };
@@ -141,6 +151,8 @@ impl RenderEngine for ShaderPackEngine {
                 atlas_size: renderer.atlas_size(),
                 shadow_distance: renderer.shadow_distance(),
                 shadow_interval: renderer.shadow_interval(),
+                far_distance: renderer.far_distance(),
+                far_uniform: edge.filter(|_| renderer.far_distance() > 0.0),
             },
         )?;
         if self.size != Some(input.resolution) {

@@ -98,6 +98,20 @@ impl PackVertex {
         self.mid_block.map(f32::from)
     }
 
+    /// The attribute at a shader location for a Distant Horizons program (`dh_*`, M8 task
+    /// 8): as [`Self::attribute`], plus location 5 = the `entity` bytes, which hold the far
+    /// vertex's material + 1 (`dhMaterialId`, see [`crate::compile::DH_MATERIAL_INPUT`]).
+    pub fn dh_attribute(location: u32) -> Option<wgpu::VertexAttribute> {
+        if location == 5 {
+            return Some(wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Unorm16x2,
+                offset: 28,
+                shader_location: 5,
+            });
+        }
+        Self::attribute(location)
+    }
+
     /// The attribute at a shader location, if the buffer has one there.
     pub fn attribute(location: u32) -> Option<wgpu::VertexAttribute> {
         Self::ATTRIBUTES
@@ -316,6 +330,179 @@ fn quad_vertices(
             mid_block: PackVertex::mid_block_bits(mid.extend(-1.0)),
         }
     })
+}
+
+/// Far terrain for a pack's `dh_terrain` / `dh_water` programs (M8 task 8): the preview's far
+/// quads ([`aktis_render::lod::FarMesh`]) as pack vertices.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FarPackMesh {
+    /// Opaque quads (`dh_terrain`).
+    pub solid: Vec<PackVertex>,
+    /// Water surfaces and sides (`dh_water`).
+    pub water: Vec<PackVertex>,
+}
+
+impl FarPackMesh {
+    /// Builds pack vertices for every far quad, positions relative to `origin` (the detail
+    /// mesh's): colour = the column's (sRGB, alpha on water), normal and tangent from the
+    /// face, lightmap = full sky light and the block's own light, `mc_Entity` and
+    /// `dhMaterialId` (the same bytes) = its `DH_BLOCK_*` material ([`dh_material`]).
+    pub fn build(
+        mesh: &aktis_render::lod::FarMesh,
+        states: &aktis_world::BlockStates,
+        origin: IVec3,
+    ) -> Self {
+        let mut out = Self::default();
+        for tile in &mesh.tiles {
+            let offset = tile.offset(origin);
+            for (verts, ids, water, dest) in [
+                (&tile.opaque, &tile.opaque_states, false, &mut out.solid),
+                (&tile.water, &tile.water_states, true, &mut out.water),
+            ] {
+                dest.reserve(verts.len());
+                for (quad, &id) in verts.as_chunks::<4>().0.iter().zip(ids) {
+                    let state = states.get(id);
+                    let light = aktis_render::mesh::light_level(&state.name, &state.properties);
+                    let material = dh_material(state, light, water);
+                    for v in quad {
+                        dest.push(far_vertex(v, offset, material, light));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Bytes of both lists (their capacity).
+    pub fn heap_bytes(&self) -> u64 {
+        ((self.solid.capacity() + self.water.capacity()) * std::mem::size_of::<PackVertex>()) as u64
+    }
+}
+
+/// One far vertex as a pack vertex (`offset` = the tile corner relative to the mesh origin,
+/// with the far vertex's y bias folded in).
+fn far_vertex(
+    v: &aktis_render::lod::FarVertex,
+    offset: Vec3,
+    material: i32,
+    light: u8,
+) -> PackVertex {
+    use aktis_render::lod::SURFACE_FLAG;
+    let mut p = offset
+        + Vec3::new(
+            f32::from(v.pos[0]),
+            f32::from(v.pos[1]),
+            f32::from(v.pos[2]),
+        );
+    if v.pos[3] & SURFACE_FLAG != 0 {
+        p.y -= 114.0 / 1024.0;
+    }
+    let (n, t): ([i8; 3], [i8; 3]) = match v.pos[3] & 7 {
+        0 => ([0, -127, 0], [127, 0, 0]),
+        1 => ([0, 127, 0], [127, 0, 0]),
+        2 => ([0, 0, -127], [-127, 0, 0]),
+        3 => ([0, 0, 127], [127, 0, 0]),
+        4 => ([-127, 0, 0], [0, 0, 127]),
+        _ => ([127, 0, 0], [0, 0, -127]),
+    };
+    PackVertex {
+        position: p.to_array(),
+        color: v.color,
+        uv: [0, 0],
+        lightmap: [f16_bits(f32::from(light) * 16.0), f16_bits(240.0)],
+        normal: [n[0], n[1], n[2], 0],
+        entity: PackVertex::entity_bits(material, -1),
+        mid_uv: [0, 0],
+        tangent: [t[0], t[1], t[2], 127],
+        mid_block: [0; 4],
+    }
+}
+
+/// The Distant Horizons material (`DH_BLOCK_*` id) of a block, from its name, its light
+/// (`light` ≥ 8: illuminated) and whether it's water. A best guess for blocks Distant Horizons
+/// would classify by their game data.
+pub fn dh_material(state: &BlockState, light: u8, water: bool) -> i32 {
+    const UNKNOWN: i32 = 0;
+    const LEAVES: i32 = 1;
+    const STONE: i32 = 2;
+    const WOOD: i32 = 3;
+    const METAL: i32 = 4;
+    const DIRT: i32 = 5;
+    const LAVA: i32 = 6;
+    const DEEPSLATE: i32 = 7;
+    const SNOW: i32 = 8;
+    const SAND: i32 = 9;
+    const TERRACOTTA: i32 = 10;
+    const NETHER_STONE: i32 = 11;
+    const WATER: i32 = 12;
+    const GRASS: i32 = 13;
+    const ILLUMINATED: i32 = 15;
+    let id = state.name.strip_prefix("minecraft:").unwrap_or(&state.name);
+    let has = |s: &str| id.contains(s);
+    if id == "lava" {
+        return LAVA;
+    }
+    if water || id == "water" || id == "bubble_column" {
+        return WATER;
+    }
+    if light >= 8 {
+        return ILLUMINATED;
+    }
+    if state.properties.get("snowy").map(String::as_str) == Some("true")
+        || has("snow")
+        || has("ice")
+    {
+        return SNOW;
+    }
+    if has("leaves") || has("wart_block") {
+        LEAVES
+    } else if has("log") || has("wood") || has("planks") || has("stem") || has("hyphae") {
+        WOOD
+    } else if has("deepslate") {
+        DEEPSLATE
+    } else if has("terracotta") {
+        TERRACOTTA
+    } else if has("sand") || id == "gravel" || id == "suspicious_gravel" {
+        SAND
+    } else if has("nether")
+        || has("basalt")
+        || has("blackstone")
+        || has("soul")
+        || id == "magma_block"
+    {
+        NETHER_STONE
+    } else if id == "grass_block"
+        || has("moss")
+        || id == "short_grass"
+        || id == "tall_grass"
+        || has("fern")
+    {
+        GRASS
+    } else if has("dirt")
+        || id == "podzol"
+        || id == "mycelium"
+        || has("mud")
+        || id == "farmland"
+        || id == "clay"
+    {
+        DIRT
+    } else if has("iron") || has("gold") || has("copper") || id == "anvil" || has("chain") {
+        METAL
+    } else if has("stone")
+        || has("cobble")
+        || has("granite")
+        || has("diorite")
+        || has("andesite")
+        || has("tuff")
+        || has("calcite")
+        || has("ore")
+        || has("brick")
+        || id == "bedrock"
+    {
+        STONE
+    } else {
+        UNKNOWN
+    }
 }
 
 /// Tangent along +u in the quad's plane, w = ±1 handedness (bitangent = w · n × t).

@@ -176,10 +176,22 @@ pub struct Targets {
     pub depth: wgpu::TextureView,
     /// Samplable copies: depthtex0, depthtex1, depthtex2 (`R32Float`).
     pub depth_copies: [(wgpu::Texture, wgpu::TextureView); 3],
+    /// Far terrain's depth buffer and its samplable copies, when the pack draws far terrain
+    /// (M8 task 8).
+    pub dh: Option<DhTargets>,
     /// The final pass's output (`Rgba8Unorm`, bottom-up as in GL).
     pub final_target: (wgpu::Texture, wgpu::TextureView),
     /// The image shown and exported (`Rgba8Unorm`, top-down).
     pub output: (wgpu::Texture, wgpu::TextureView),
+}
+
+/// Far terrain's depth targets (Distant Horizons programs).
+#[derive(Debug)]
+pub struct DhTargets {
+    /// The depth buffer `dh_terrain` and `dh_water` draw into (`Depth32Float`).
+    pub depth: wgpu::TextureView,
+    /// Samplable copies: dhDepthTex0 (with water), dhDepthTex1 (before water), `R32Float`.
+    pub copies: [(wgpu::Texture, wgpu::TextureView); 2],
 }
 
 /// Depth buffer format.
@@ -196,6 +208,7 @@ impl Targets {
         size: (u32, u32),
         used: &[bool; BUFFERS],
         settings: &[BufferSettings; BUFFERS],
+        dh: bool,
     ) -> Self {
         let device = &gpu.device;
         let features = device.features();
@@ -241,11 +254,23 @@ impl Targets {
         );
         let depth_copies =
             std::array::from_fn(|i| texture(&format!("depthtex{i}"), DEPTH_COPY_FORMAT, rt));
+        let dh = dh.then(|| DhTargets {
+            depth: texture(
+                "shader-pack far depth",
+                DEPTH_FORMAT,
+                rt - wgpu::TextureUsages::COPY_DST,
+            )
+            .1,
+            copies: std::array::from_fn(|i| {
+                texture(&format!("dhDepthTex{i}"), DEPTH_COPY_FORMAT, rt)
+            }),
+        });
         Self {
             size,
             buffers,
             depth,
             depth_copies,
+            dh,
             final_target: texture("shader-pack final", OUTPUT_FORMAT, rt),
             output: texture("shader-pack output", OUTPUT_FORMAT, rt),
         }

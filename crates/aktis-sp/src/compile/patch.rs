@@ -258,7 +258,13 @@ const KNOWN_ATTRIBUTES: &[(&str, u32)] = &[
     ("at_tangent", 8),
     ("at_midBlock", 9),
     ("at_velocity", 10),
+    // Distant Horizons' `dhMaterialId` (M8 task 8): the far vertices' material + 1, as
+    // `Unorm16` at vaUV1's location (no pack vertex fills it otherwise).
+    (DH_MATERIAL_INPUT, 5),
 ];
+
+/// The input that carries `dhMaterialId` (declared when a vertex stage uses the name).
+pub const DH_MATERIAL_INPUT: &str = "aktis_DhMaterial";
 
 /// The value of a vertex input that the pack vertex buffer stores packed
 /// ([`crate::geometry::PackVertex`]), as an expression over `aktis_raw_<name>` of GLSL
@@ -663,6 +669,17 @@ fn declare_iris_core_names(src: &str, stage: Stage, info: &mut StageInfo) {
         }
     }
     if stage == Stage::Vertex {
+        // Iris declares `dhMaterialId` for Distant Horizons programs; Aktis decodes it from
+        // its own input (a define in the prelude, see `emit`).
+        if wanted("dhMaterialId") && !info.inputs.iter().any(|v| v.name == DH_MATERIAL_INPUT) {
+            info.inputs.push(InterfaceVar {
+                name: DH_MATERIAL_INPUT.into(),
+                ty: "float".into(),
+                array: None,
+                location: None,
+            });
+            info.implicit_inputs.push(DH_MATERIAL_INPUT.into());
+        }
         for (name, ty) in IRIS_CORE_ATTRIBUTES {
             if wanted(name) {
                 info.inputs.push(InterfaceVar {
@@ -1398,6 +1415,11 @@ pub fn emit(
                     "layout(location = {}) in {} {};\n",
                     v.location, v.ty, v.name
                 ));
+                if v.name == DH_MATERIAL_INPUT {
+                    p.push_str(&format!(
+                        "#define dhMaterialId int(round({DH_MATERIAL_INPUT} * 65535.0) - 1.0)\n"
+                    ));
+                }
             } else if let Some(value) = packed_input(&v.name, &v.ty) {
                 p.push_str(&format!("#define {} {value}\n", v.name));
             }

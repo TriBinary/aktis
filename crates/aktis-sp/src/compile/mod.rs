@@ -13,7 +13,8 @@ mod lex;
 mod patch;
 
 pub use patch::{
-    ProgramLayout, SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot, VertexInput, packed_input,
+    DH_MATERIAL_INPUT, ProgramLayout, SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot,
+    VertexInput, packed_input,
 };
 
 use shaderc::{

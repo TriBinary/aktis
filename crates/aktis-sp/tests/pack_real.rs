@@ -6,6 +6,8 @@
 //! `AKTIS_TEST_FRAMES` (default 16) sets the warm-up frames. Renders 1280×720 and, with
 //! `AKTIS_TEST_PNG_DIR`, saves `pack_real.png` (look at it: that's the check). Prints the
 //! timings, the pack's errors and the unset uniforms. Run with `--release`.
+//! `AKTIS_TEST_FAR` (default 0) adds far terrain out to that radius (M8 task 8): the pack is
+//! compiled with `DISTANT_HORIZONS` and draws it with its `dh_*` programs.
 
 use std::path::Path;
 use std::time::Instant;
@@ -64,7 +66,21 @@ fn shader_pack_renders_a_real_world() {
     let world = World::open(&save).unwrap();
     let spawn = world.info().spawn.unwrap_or_default();
     let sel = Selection::around(spawn, radius, -64, 319);
-    let (grid, _) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
+    let (mut grid, _) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
+    let far_radius: i32 = env("AKTIS_TEST_FAR")
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(0);
+    let far = (far_radius > radius).then(|| {
+        let area = aktis_world::lod::FarArea {
+            center: (spawn.x.div_euclid(16), spawn.z.div_euclid(16)),
+            detail_radius: radius,
+            far_radius,
+        };
+        world
+            .load_far(Dimension::Overworld, &area, grid.states_mut(), |_, _| {})
+            .unwrap()
+            .0
+    });
     let (entities, _) = world.load_entities(Dimension::Overworld, &sel).unwrap();
     let mut stack = AssetStack::new();
     stack.push(AssetSource::ClientJar(jar.into())).unwrap();
@@ -81,11 +97,28 @@ fn shader_pack_renders_a_real_world() {
 
     // Pack.
     let t = Instant::now();
-    let pack = ShaderPack::open(Path::new(&pack_path), &Environment::default()).unwrap();
+    let env_ = Environment {
+        distant_horizons: far.is_some(),
+        ..Environment::default()
+    };
+    let pack = ShaderPack::open(Path::new(&pack_path), &env_).unwrap();
     let ids = pack.block_ids();
     let pack_mesh = geometry::build(&mesh, &grid, &atlas, &ids);
     let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
     renderer.upload_world(&gpu, &pack_mesh, &atlas);
+    if let (Some(far), true) = (&far, renderer.has_dh_programs()) {
+        let palette = aktis_render::lod::LodPalette::build_for(&assets, grid.states());
+        let far_mesh = geometry::FarPackMesh::build(
+            &aktis_render::lod::mesh_far(&far.with_detail_area(&grid), &palette),
+            grid.states(),
+            mesh.origin,
+        );
+        renderer.upload_far(&gpu, mesh.origin, &far_mesh, far_radius as f32 * 16.0);
+        println!(
+            "far terrain to radius {far_radius}: {:.1} MiB on the GPU",
+            renderer.far_gpu_bytes() as f64 / 1048576.0
+        );
+    }
     renderer.set_celestial(&gpu, &CelestialTextures::load(&stack));
     let t_pack = t.elapsed();
     println!(
@@ -146,6 +179,17 @@ fn shader_pack_renders_a_real_world() {
                     atlas_size: renderer.atlas_size(),
                     shadow_distance: renderer.shadow_distance(),
                     shadow_interval: renderer.shadow_interval(),
+                    far_distance: renderer.far_distance(),
+                    // As the engine: the distance to the detail area's nearest edge.
+                    far_uniform: far.as_ref().map(|_| {
+                        let p = scene.camera.position;
+                        let (lo, hi) = (sel.min.as_vec3(), sel.max.as_vec3() + Vec3::ONE);
+                        (p.x - lo.x)
+                            .min(hi.x - p.x)
+                            .min(p.z - lo.z)
+                            .min(hi.z - p.z)
+                            .max(0.0)
+                    }),
                 },
             )
             .unwrap();
