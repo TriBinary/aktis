@@ -80,15 +80,28 @@ pub struct Budget {
     pub bytes: u64,
     /// Peak bytes per saved chunk ([`peak_per_chunk`] of the costliest engine in use).
     pub per_chunk: u64,
+    /// Peak bytes per far column ([`far_per_column`] of the costliest engine in use).
+    pub per_far_column: u64,
 }
 
 impl Budget {
     /// The budget for setting `gb` (0 = Auto) with `engines` in use (the costliest counts).
-    pub fn new(gb: u32, engines: impl IntoIterator<Item = EngineChoice>) -> Self {
+    pub fn new(gb: u32, engines: impl IntoIterator<Item = EngineChoice> + Clone) -> Self {
         Self {
             bytes: budget_bytes(gb, total_ram()),
-            per_chunk: engines.into_iter().map(peak_per_chunk).max().unwrap_or(0),
+            per_chunk: engines
+                .clone()
+                .into_iter()
+                .map(peak_per_chunk)
+                .max()
+                .unwrap_or(0),
+            per_far_column: engines.into_iter().map(far_per_column).max().unwrap_or(0),
         }
+    }
+
+    /// Estimated peak bytes of the far terrain between `detail_radius` and `far_radius`.
+    pub fn far(&self, rings: &[u64], detail_radius: i32, far_radius: i32) -> u64 {
+        far_columns(rings, detail_radius, far_radius) * self.per_far_column
     }
 
     /// Estimated peak bytes for `chunks` saved chunks.
@@ -100,7 +113,7 @@ impl Budget {
     /// from `rings[d]` = saved chunks `d` chunks from the centre
     /// ([`aktis_world::World::chunk_rings`]; rings past its end have none).
     pub fn total(&self, rings: &[u64], radius: i32, far_radius: i32) -> u64 {
-        self.estimate(detail_chunks(rings, radius)) + far_bytes(rings, radius, far_radius)
+        self.estimate(detail_chunks(rings, radius)) + self.far(rings, radius, far_radius)
     }
 
     /// The largest detail radius up to `requested` whose [`Self::total`] fits, with far
@@ -119,21 +132,31 @@ pub fn detail_chunks(rings: &[u64], radius: i32) -> u64 {
     rings.iter().take(radius.max(-1) as usize + 1).sum()
 }
 
-/// Peak bytes per far column: the column (8 B), the preview's far mesh on the CPU before
-/// upload and on the GPU (about 1.1 quads of 48 B per column, measured on the test saves;
-/// M8 task 6) and the path tracer's packed column on the CPU and the GPU (2 × 8 B; task 7),
-/// rounded up.
-pub const FAR_COLUMN_BYTES: u64 = 176;
+/// Peak bytes per far column for `engine`, rounded up. Every engine keeps the column (8 B);
+/// about 1.1 far quads per column were measured on the test saves (M8 task 6).
+///
+/// | Engine | What else is alive at the peak | B |
+/// |---|---|---|
+/// | Preview | the far mesh on the CPU before upload and on the GPU (2 × ~54 B) | 120 |
+/// | Path Tracer | the preview's, plus its packed column on the CPU and GPU (2 × 8 B; task 7) | 140 |
+/// | Shader Pack | the far mesh (~54 B), its pack vertices on the CPU until upload and on the GPU (2 × ~194 B; task 8) | 460 |
+pub fn far_per_column(engine: EngineChoice) -> u64 {
+    match engine {
+        EngineChoice::Preview => 120,
+        EngineChoice::PathTracer => 140,
+        EngineChoice::ShaderPack => 460,
+    }
+}
 
-/// Estimated peak bytes of the far terrain between `detail_radius` and `far_radius`: each
-/// saved chunk's columns at its ring's level × [`FAR_COLUMN_BYTES`].
-pub fn far_bytes(rings: &[u64], detail_radius: i32, far_radius: i32) -> u64 {
+/// Far columns between `detail_radius` and `far_radius`: each saved chunk's columns at its
+/// ring's level.
+pub fn far_columns(rings: &[u64], detail_radius: i32, far_radius: i32) -> u64 {
     use aktis_world::lod::{level_for_offset, side};
     (detail_radius.max(-1) + 1..=far_radius)
         .map(|d| {
             let chunks = rings.get(d as usize).copied().unwrap_or(0);
             let n = side(level_for_offset(d - detail_radius.max(-1))) as u64;
-            chunks * n * n * FAR_COLUMN_BYTES
+            chunks * n * n
         })
         .sum()
 }
@@ -221,6 +244,7 @@ mod tests {
         let b = Budget {
             bytes: FIXED_BYTES + 100,
             per_chunk: 10,
+            per_far_column: 1,
         };
         // Saved chunks per ring 0..=4: 1, 4, 4 (a sparse ring), 16, 24 → within radius
         // 0..=4: 1, 5, 9, 25, 49.
@@ -248,24 +272,26 @@ mod tests {
     fn far_terrain_counts_its_columns_by_level() {
         // One saved chunk in every ring out to 300.
         let rings = vec![1u64; 301];
-        let col = FAR_COLUMN_BYTES;
+        let far_bytes = |d: i32, f: i32| far_columns(&rings, d, f);
         // Detail radius 8: rings 9..=24 are level 0 (256 columns), 25..=56 level 1 (64).
-        assert_eq!(far_bytes(&rings, 8, 24), 16 * 256 * col);
-        assert_eq!(far_bytes(&rings, 8, 56), (16 * 256 + 32 * 64) * col);
-        assert_eq!(far_bytes(&rings, 8, 8), 0, "no far area");
-        assert_eq!(far_bytes(&rings, 8, 4), 0);
+        assert_eq!(far_bytes(8, 24), 16 * 256);
+        assert_eq!(far_bytes(8, 56), 16 * 256 + 32 * 64);
+        assert_eq!(far_bytes(8, 8), 0, "no far area");
+        assert_eq!(far_bytes(8, 4), 0);
         // Beyond 240 chunks outside: one column per chunk.
-        assert_eq!(
-            far_bytes(&rings, 0, 300) - far_bytes(&rings, 0, 240),
-            60 * col
-        );
+        assert_eq!(far_bytes(0, 300) - far_bytes(0, 240), 60);
         // A smaller detail radius moves the fine rings inwards: more far bytes.
-        assert!(far_bytes(&rings, 4, 56) > far_bytes(&rings, 8, 56));
+        assert!(far_bytes(4, 56) > far_bytes(8, 56));
+        assert!(
+            far_per_column(EngineChoice::ShaderPack) > far_per_column(EngineChoice::PathTracer)
+        );
+        assert!(far_per_column(EngineChoice::PathTracer) > far_per_column(EngineChoice::Preview));
         // The far terrain stays; the detail radius shrinks until both fit (4 detail chunks
         // within radius 3 at 100 kB each).
         let b = Budget {
-            bytes: FIXED_BYTES + 4 * 100_000 + far_bytes(&rings, 3, 40),
+            bytes: FIXED_BYTES + 4 * 100_000 + far_bytes(3, 40) * 170,
             per_chunk: 100_000,
+            per_far_column: 170,
         };
         assert_eq!(b.fit(&rings, 10, 40), 3);
         assert_eq!(b.total(&rings, 3, 40), b.bytes);

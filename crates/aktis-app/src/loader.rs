@@ -694,7 +694,7 @@ pub fn fit(
         radius,
         chunks,
         estimate: budget.total(&rings, radius, far_radius),
-        far_estimate: budget::far_bytes(&rings, radius, far_radius),
+        far_estimate: budget.far(&rings, radius, far_radius),
         budget: budget.bytes,
     })
 }
@@ -1094,6 +1094,9 @@ pub(crate) mod tests {
         let budget = Budget {
             bytes: crate::budget::budget_bytes(4, None),
             per_chunk: crate::budget::peak_per_chunk(crate::project_file::EngineChoice::PathTracer),
+            per_far_column: crate::budget::far_per_column(
+                crate::project_file::EngineChoice::PathTracer,
+            ),
         };
         let t = Instant::now();
         let f = fit(&world, center, requested, 0, budget).unwrap();

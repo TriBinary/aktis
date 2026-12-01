@@ -213,7 +213,13 @@ fn build(
         Some(r) => r,
         None => {
             stage(BuildStage::Reading);
-            let pack = ShaderPack::open(path, &Environment::default())
+            // Far terrain is drawn through the pack's Distant Horizons programs, as Iris does
+            // with Distant Horizons: every program sees `DISTANT_HORIZONS` (M8 task 8).
+            let env = Environment {
+                distant_horizons: world.as_ref().is_some_and(|w| w.far.is_some()),
+                ..Environment::default()
+            };
+            let pack = ShaderPack::open(path, &env)
                 .with_context(|| format!("opening {}", path.display()))?;
             check()?;
             stage(BuildStage::Compiling);
@@ -247,6 +253,7 @@ fn build(
         // mesh as it goes, so the whole world's pack vertices never sit on the CPU.
         let mut world_mesh = mesh_world(&w.grid, &w.assets);
         mesh_entities(&w.entities, &w.assets, &mut world_mesh);
+        let origin = world_mesh.origin;
         check()?;
         stage(BuildStage::Uploading);
         let ids = pack.block_ids();
@@ -271,6 +278,33 @@ fn build(
                 renderer.clear_world();
                 anyhow::bail!("the GPU can't hold this world's shader-pack geometry ({e})");
             }
+        }
+        // Far terrain for the pack's dh_* programs (packs without them show none).
+        if let (Some(far), true) = (&w.far, renderer.has_dh_programs()) {
+            check()?;
+            let t = Instant::now();
+            let palette = aktis_render::lod::LodPalette::build_for(&w.assets, w.grid.states());
+            // Under the detail area too, as Distant Horizons covers the loaded chunks
+            // (packs hide the detail terrain past `far` and the far terrain within it).
+            let far_all = far.with_detail_area(&w.grid);
+            let far_mesh = geometry::FarPackMesh::build(
+                &aktis_render::lod::mesh_far(&far_all, &palette),
+                w.grid.states(),
+                origin,
+            );
+            let distance = far.area().far_radius as f32 * 16.0;
+            if let Err(e) = aktis_render::catch_out_of_memory(&gpu.device, || {
+                renderer.upload_far(gpu, origin, &far_mesh, distance)
+            }) {
+                renderer.clear_far();
+                log::error!("shader pack: the GPU can't hold the far terrain ({e})");
+            }
+            log::info!(
+                "shader pack {}: far terrain, {:.1} MiB on the GPU in {:.2} s",
+                pack.name(),
+                renderer.far_gpu_bytes() as f64 / 1048576.0,
+                t.elapsed().as_secs_f32()
+            );
         }
         renderer.set_celestial(gpu, &w.celestial);
         log::info!(
@@ -329,6 +363,9 @@ pub enum Status {
         compile_seconds: f32,
         /// Seconds building and uploading the world's geometry.
         world_seconds: f32,
+        /// The world has far terrain: `Some(true)` when the pack draws it, `Some(false)` when
+        /// it has no Distant Horizons programs; `None` without far terrain.
+        far: Option<bool>,
     },
     /// The build failed.
     Failed(String),
@@ -346,6 +383,8 @@ pub struct ShaderPacks {
     failed: Option<(BuildKey, String)>,
     /// The next build compiles again even if the pack was built (Reload).
     force: bool,
+    /// The world being built for has far terrain (M8 task 8).
+    world_has_far: bool,
 }
 
 impl ShaderPacks {
@@ -375,9 +414,16 @@ impl ShaderPacks {
         if up_to_date {
             return;
         }
-        // Reuse the compiled pack when only the world changed.
+        // Reuse the compiled pack when only the world changed and it needs no other
+        // `DISTANT_HORIZONS` (defined while the world has far terrain, M8 task 8).
+        let far = world.is_some_and(|(_, w)| w.far.is_some());
+        self.world_has_far = far;
         let reuse = match self.built.take() {
-            Some((old, pack, ..)) if old.0 == key.0 && !self.force => {
+            Some((old, pack, ..))
+                if old.0 == key.0
+                    && !self.force
+                    && pack.macros().contains_key("DISTANT_HORIZONS") == far =>
+            {
                 self.engine.take_renderer().map(|r| (pack, r))
             }
             Some(_) => {
@@ -474,6 +520,7 @@ impl ShaderPacks {
                 programs: r.program_names().len(),
                 compile_seconds: *compile,
                 world_seconds: *world,
+                far: self.world_has_far.then(|| r.has_dh_programs()),
             },
             _ => Status::NoPack,
         }
@@ -611,6 +658,7 @@ pub fn ui(
             programs,
             compile_seconds,
             world_seconds,
+            far,
             ..
         } => {
             let mut s = format!("{programs} programs");
@@ -624,6 +672,18 @@ pub fn ui(
                 "The pack's default options; frames are rendered until temporal effects \
                  settle.",
             );
+            match far {
+                Some(true) => {
+                    ui.weak("Far terrain through the pack's Distant Horizons programs");
+                }
+                Some(false) => {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        "No far terrain: this pack has no Distant Horizons programs.",
+                    );
+                }
+                None => {}
+            }
         }
         Status::Failed(e) => {
             ui.colored_label(egui::Color32::from_rgb(255, 120, 120), e);

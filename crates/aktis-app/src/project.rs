@@ -641,7 +641,7 @@ fn budget_ui(ui: &mut egui::Ui, gb: &mut u32) {
 /// Chunk counts and the memory estimate for `sel`, and the radius a load would use.
 fn estimate_ui(ui: &mut egui::Ui, sel: &SelectionSettings, rings: &[u64], budget: Budget) {
     let saved = budget::detail_chunks(rings, sel.radius);
-    let far = budget::far_bytes(rings, sel.radius, sel.far_radius);
+    let far = budget.far(rings, sel.radius, sel.far_radius);
     let far_text = if far > 0 {
         format!(" (far terrain {})", budget::gb_label(far))
     } else {

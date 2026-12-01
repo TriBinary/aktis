@@ -18,7 +18,7 @@ v10.1.8 renders with shadows and Complementary Reimagined r5.10 renders. The par
 - the engine drives it from the app ("Engine").
 
 Not yet: raw and resource-location custom textures, `shadowcomp` and other compute passes,
-images, Distant Horizons programs, clouds/weather/hand/particles/entity programs (Aktis's
+images, `dh_shadow` (far terrain casts no shadow), clouds/weather/hand/particles/entity programs (Aktis's
 few entities are drawn as terrain), shadow culling and `shadowEntities`, pack options (pack
 defaults only). See "Compatibility table" and "Performance". `PackMesh::heap_bytes()` and
 `ShaderPackRenderer::world_gpu_bytes()` count the pack geometry's memory (M8 task 1:
@@ -26,9 +26,9 @@ defaults only). See "Compatibility table" and "Performance". `PackMesh::heap_byt
 Pack geometry is kept only while the engine
 is in use (M8 task 2a, ADR 0020): `ShaderPackRenderer::clear_world()` frees the vertex and
 index buffers and keeps programs, targets and atlas; the app's build meshes the world itself
-(see [app.md → Shader packs](app.md#shader-packs)). Distant Horizons programs
-(`dh_terrain`, `dh_water`) are planned for M8 task 8 to draw far terrain
-([far-terrain.md](far-terrain.md), ADR 0019).
+(see [app.md → Shader packs](app.md#shader-packs)). Far terrain is drawn through the pack's
+Distant Horizons programs (`dh_terrain`, `dh_water`) as Iris does with Distant Horizons (M8
+task 8, see "Distant Horizons"; [far-terrain.md](far-terrain.md), ADR 0019).
 
 ## Loading (M5 task 2, working)
 
@@ -82,7 +82,8 @@ What Iris 1.11.4 defines, re-implemented (Iris is the behavioural reference, no 
 | `MAX_COLOR_BUFFERS` 16, `MC_MIPMAP_LEVEL` 4, `MC_RENDER_QUALITY` 1.0, `MC_SHADOW_QUALITY` 1.0, `MC_HAND_DEPTH` 0.125 | As Iris |
 | `DH_BLOCK_UNKNOWN` … `DH_BLOCK_ILLUMINATED` | 0–15 |
 | `MC_RENDER_STAGE_<NAME>` | Index in Iris's order: NONE 0, SKY, SUNSET, CUSTOM_SKY, SUN, MOON, STARS 6, VOID, TERRAIN_SOLID 8, TERRAIN_CUTOUT_MIPPED, TERRAIN_CUTOUT, ENTITIES 11, BLOCK_ENTITIES, DESTROY, OUTLINE, DEBUG, HAND_SOLID 16, TERRAIN_TRANSLUCENT 17, TRIPWIRE, PARTICLES, CLOUDS 20, RAIN_SNOW, WORLD_BORDER, HAND_TRANSLUCENT 23 |
-| Not defined | `MC_GL_ARB_*` extensions, mod macros (`DISTANT_HORIZONS`, …), `IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*` (until Aktis does what they promise) |
+| `DISTANT_HORIZONS` | Defined while far terrain is drawn (`Environment::distant_horizons`, M8 task 8), for every program |
+| Not defined | `MC_GL_ARB_*` extensions, mod macros (`DISTANT_HORIZONS_TEXTURES`, …), `IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*` (until Aktis does what they promise) |
 
 ## Compiling (M5 task 3, working)
 
@@ -261,6 +262,33 @@ geometry now pulls atlas UVs 1/16 px into the tile, as the game shrinks its UVs.
 v10.1.8: all 12 programs of its default pipeline build in 1.85 s, and frames run without
 wgpu validation errors (`pack_census.rs` → `runner_builds_the_pack`).
 
+## Distant Horizons (M8 task 8, working)
+
+Far terrain goes through a pack's `dh_terrain` and `dh_water` programs, as Iris feeds them
+from the Distant Horizons mod (Iris and DH as the behavioural reference, no code copied).
+Packs without them show no far terrain (the Render panel says so); the preview and the path
+tracer still do.
+
+| Piece | Rule |
+|---|---|
+| Compile | `Environment { distant_horizons: true }` while the world has far terrain: `DISTANT_HORIZONS` is defined for every program, so the packs' composites, fog, reflections and TAA take their Distant Horizons paths. The app recompiles the pack when that changes (the compiled pack is reused only with the same flag) |
+| Programs | Roles `dh_terrain` (pass 0, gbuffers rules, render stage 8) and `dh_water` (pass 2, blended like `gbuffers_water`, stage 17), from `dh_terrain` / `dh_water` (`dh_water` falls back to `dh_terrain`) |
+| `dhMaterialId` | Used undeclared (as Iris injects it): the patcher declares `aktis_DhMaterial` at location 5 (vaUV1's, which no pack vertex fills) and defines `dhMaterialId` as `int(round(aktis_DhMaterial × 65535) − 1)`. `PackVertex::dh_attribute(5)` reads the vertex's `entity` bytes, which hold the material + 1 (so `mc_Entity.x` is the material too in these programs) |
+| Materials | `geometry::dh_material`: from the block name (leaves, wood, deepslate, terracotta, sand and gravel, nether blocks, grass and moss, dirt and mud, metals, stone-like blocks; snowy blocks, snow and ice: SNOW), water and waterlogged: WATER, lava: LAVA, light ≥ 8: ILLUMINATED, else UNKNOWN; the `DH_BLOCK_*` ids are the standard macros |
+| Vertices | `geometry::FarPackMesh::build(&far_mesh, &states, origin)`: the preview's far quads ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)) as pack vertices: position relative to the mesh origin (water lowered to the source height), the column colour (sRGB, alpha 190 on water), face normal and tangent, no texture coordinates, lightmap = full sky light and the block's own light. The far mesh also covers the detail area at level 0 (`FarTerrain::with_detail_area`, columns scanned from the block grid), as Distant Horizons covers the loaded chunks: packs hide the detail terrain past `far` and the far terrain within it |
+| Uniforms | `dhNearPlane` 16 (far terrain never comes nearer than the detail area, and a near plane of a chunk keeps the far depth precise), `dhFarPlane` = 1.5 × the far radius + 512 blocks, `dhRenderDistance` = the far radius in blocks, `dhProjection` (same field of view), `dhProjectionInverse`, `dhPreviousProjection`; `gl_ProjectionMatrix` in the `dh_*` draws is `dhProjection` (`DrawKind::Distant`) |
+| `far` | While far terrain is drawn: the distance from the camera to the detail area's nearest edge (at most the view distance; the projection is unchanged). Packs such as BSL hide detail terrain beyond `far` and far terrain within it, expecting the game's loaded chunks to be a circle round the player: this keeps the circle inside the detail area, so nothing is missing however far the camera is from the centre. With the camera at the centre it's the view distance as before; near an edge, detail textures show only that far round the camera |
+| Depth | `dh_terrain` and `dh_water` draw into the colour buffers with their own depth buffer (`Targets::dh`), copied to `dhDepthTex1` after `dh_terrain` and to `dhDepthTex0` after `dh_water` (`dhDepthTex` = 0); a stand-in (depth 1) without far terrain. Before `dh_water` the detail area's opaque depth is written into the far depth buffer in the far projection (`dh_depth_merge.wgsl`), so far water never covers nearer detail terrain |
+| Frame | … sky → `dh_terrain` → terrain solid and cutout → depth copies → deferred → depth merge, `dh_water` → `gbuffers_water` → … |
+| API | `ShaderPackRenderer::has_dh_programs()`, `upload_far(gpu, origin, &far_pack_mesh, far_distance)`, `clear_far()` (also by `clear_world`), `far_distance()`, `far_gpu_bytes()` |
+
+`Test`, detail 8, far 128, 1280×720 (release, M5 Max, 2026-12-01): BSL builds 19 programs and
+Complementary 18 with no problems; 164 MiB of far pack vertices (44 B × 4 per quad, the
+detail area included) uploaded in 0.5 s; frames 6.0 → 8.2 ms (BSL) and 8.7 ms
+(Complementary). Both show the far coasts, islands and sea floor out to the horizon under
+their own fog and water; in the app BSL with far radius 128 peaked at 2.3 GB (estimate
+2.6 GB).
+
 ## Complementary bring-up (M6 task 7, working)
 
 Complementary Reimagined r5.10 at its defaults, on Test and Test2 with the overview camera
@@ -272,7 +300,8 @@ night plus a beach view. All of these are checked by eye:
 - its blocky clouds (custom texture, task 6) and stars at night.
 
 No validation errors. The census builds every program of its pipeline (18 draws).
-Only `dh_terrain`/`dh_water` (Distant Horizons) and the disabled `shadowcomp` fail.
+Only `dh_terrain`/`dh_water` (Distant Horizons; they build since M8 task 8 when far terrain
+is drawn) and the disabled `shadowcomp` fail.
 
 One fix was needed: `fogColor`. The first render showed a white haze in the shape of the
 island and trees over the sea. Renders at radius 2, 4 and 8 showed it was the edge of the
@@ -616,6 +645,15 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 `gl_GlobalInvocationID` (all valid in core GLSL).
 
 ## Open questions
+
+- Far terrain casts no shadow in shader packs (`dh_shadow` isn't run), and its materials are
+  guessed from block names. (Default: add `dh_shadow` if a pack's far terrain looks flat.)
+- With far terrain, `far` shrinks to the distance to the detail area's edge; near an edge,
+  packs that hide detail terrain beyond `far` (BSL) show far columns there instead of
+  textured blocks. (Default: keep; it's what avoids holes. Re-centring, task 9, keeps the
+  camera nearer the centre.)
+- Far pack vertices are 4 × 44 B per quad (164 MiB at far radius 128), 4× the preview's.
+  (Default: accept; a smaller far vertex if the budget shrinks detail radii for it.)
 
 - Per-map shadow compare filtering (`shadowHardwareFiltering1`, `shadowtex1Nearest`):
   one setting covers both maps because compares often reach the map through a function

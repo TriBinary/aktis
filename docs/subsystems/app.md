@@ -98,7 +98,7 @@ reopens the last world loaded from the panel.
 | World | Saves of the chosen instance; shows the in-game name and version from `level.dat` |
 | Centre | Spawn (default) or custom block X/Z; "Use camera position" copies the camera's column |
 | Detail radius | 0–128 chunks (default 8): every block is loaded within it (the former Radius) |
-| Far radius | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview and the path tracer (shader packs: task 8). Saved with the app and in project files (`far_radius`) |
+| Far radius | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview, the path tracer and shader packs with Distant Horizons programs. Saved with the app and in project files (`far_radius`) |
 | Memory budget | Auto (half of the RAM, shown in GB) or Custom whole GB (M8 task 3, ADR 0020); saved with the app and in project files (`memory_budget_gb`) |
 | Estimate | "289 chunks, 289 saved · peak ≈ 2.1 GB (far terrain 0.2 GB) of 34 GB": chunks in the square, chunks the save has (region headers out to radius 512, cached per world and centre chunk), and the estimated peak for the engines in use, far terrain included. Over budget, a warning names the detail radius Load will use ("Over the memory budget: Load uses detail radius 21 (1849 saved chunks, ≈ 3.8 GB)") |
 | Y | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
@@ -537,8 +537,9 @@ or `--memory-budget`) and the costliest engine in use (viewport plus the queue's
 reading chunks the loader counts the save's chunks per ring from region headers
 (`World::chunk_rings`, under 1 ms at radius 64) and loads the largest radius up to the
 request whose estimate `FIXED_BYTES + saved chunks × peak_per_chunk(engine)` plus the far
-terrain's (`far_bytes`: each far ring's saved chunks × its level's columns × 176 B, M8 tasks
-6–7) fits; radius 0 always loads, and the far terrain is kept. Reused blocks (Apply) keep their radius. The request keeps the radius asked
+terrain's (`Budget::far`: each far ring's saved chunks × its level's columns × the costliest
+engine's bytes per column, 120 / 140 / 460 B for Preview / Path Tracer / Shader Pack, M8 tasks
+6–8) fits; radius 0 always loads, and the far terrain is kept. Reused blocks (Apply) keep their radius. The request keeps the radius asked
 for (so the panel and queue don't see a change and reload); `WorldInfo.radius` and the
 shader packs' render distance use the radius loaded.
 
@@ -654,7 +655,7 @@ Shown in the Render panel with Shader Pack selected (`shader_pack` module, M5 ta
 | Add pack… | Zip file… or Folder… (native dialog); remembered for this instance and selected |
 | Rescan | Lists `shaderpacks/` again |
 | Reload | Reads and compiles the pack again (after editing it) |
-| Status | Spinner "Reading / Compiling / Building geometry for / Uploading <pack>…", then "16 programs · compiled in 1.7 s · world in 0.1 s" (hover: default options only), or the error |
+| Status | Spinner "Reading / Compiling / Building geometry for / Uploading <pack>…", then "16 programs · compiled in 1.7 s · world in 0.1 s" (hover: default options only), or the error. With far terrain loaded, a line says "Far terrain through the pack's Distant Horizons programs" or warns "No far terrain: this pack has no Distant Horizons programs." (M8 task 8) |
 | Problems (n) | Programs that failed, unsupported passes, custom uniforms that didn't parse |
 
 **Building** (`ShaderPacks`): while the engine is selected and no world load is running,
@@ -662,8 +663,11 @@ each frame compares (pack, world version) with what was built. On a change a wor
 (`aktis-shader-pack`) reads the pack, compiles its programs into a renderer, builds the
 atlas, meshes the kept world (`PackWorld`: block grid, entities, texture array, sun and
 moon textures, kept after every load; the mesh itself isn't kept, ADR 0020), turns the mesh
-into pack vertices, drops it and uploads them. When only the world changed, the compiled
-pack is handed to the worker and reused (geometry only; Ready then reports 0 s compiling).
+into pack vertices, drops it and uploads them. With far terrain (M8 task 8) the pack is
+compiled with `DISTANT_HORIZONS` and, if its `dh_*` programs built, the far terrain (under the
+detail area too) goes up as far pack vertices after the world. When only the world changed,
+the compiled pack is handed to the worker and reused (geometry only; Ready then reports 0 s
+compiling), unless the world's far terrain switches `DISTANT_HORIZONS` on or off.
 A new change drops the running build (it stops at the next step; compiling, once started,
 finishes). A failed build isn't retried until the pack or world changes or Reload. Leaving
 the engine frees the pack's world geometry (`ShaderPacks::release_world`: a running build

@@ -28,8 +28,10 @@ budget (task 3, see "Memory budget and residency"); far-terrain data (task 4,
 with Detail radius and Far radius in the Project panel, `--far-radius` and `far_radius` in
 project files (task 6, see "Preview far terrain"); far terrain in the path tracer (task 7,
 [path-tracer.md → Far terrain](path-tracer.md#far-terrain-far-m8-task-7-working)).
-The rest is `Planned`; each part names the M8 task that builds it. Until task 8 shader packs
-don't draw far terrain.
+far terrain in shader packs through their Distant Horizons programs (task 8,
+[shader-packs.md → Distant Horizons](shader-packs.md#distant-horizons-m8-task-8-working)).
+The rest is `Planned`; each part names the M8 task that builds it. Packs without
+`dh_terrain` show no far terrain (as agreed for task 8).
 
 ## Design
 
@@ -181,7 +183,7 @@ Only chests stay grey (drawn in code, ~0.0003 % of columns).
 |---|---|---|
 | Preview | Task 6 (**working**) | Columns meshed as boxes (see "Preview far terrain"): a top face per column and side walls down to each lower neighbour, flat-shaded with the palette colour and the preview's face brightness, sun and fog. Own 12-byte vertex format (tile-local position, colour, direction), not the 16-byte block vertex, whose positions only reach 16 blocks past a section. Water columns: an opaque top at the floor and a translucent surface at the detail area's water height |
 | Path tracer | Task 7 (**working**) | The heightfield in one storage buffer with max tops per chunk and per 8 × 8 chunks (a max pyramid; the minimum is always the −64 bottom, so it isn't stored), walked after the near quad grid by every ray, shadow rays included (see [path-tracer.md → Far terrain](path-tracer.md#far-terrain-far-m8-task-7-working)). Diffuse with the palette colour; water as a flat surface with the water material's Fresnel and absorption over the floor. No LabPBR maps or block light far away |
-| Shader packs | Task 8 | Packs with `dh_terrain` (and `dh_water`) get the far columns through those programs, as Iris does for Distant Horizons: per-vertex colour, `dhMaterialId` (`DH_BLOCK_*`), and the `dhProjection`, `dhNearPlane`, `dhFarPlane`, `dhRenderDistance` uniforms; `DISTANT_HORIZONS` is defined for them. Other packs get the columns through `gbuffers_terrain` with a white atlas texel and the colour in the vertex colour |
+| Shader packs | Task 8 (**working**) | Packs with `dh_terrain` (and `dh_water`) get the far columns through those programs, as Iris does for Distant Horizons: `DISTANT_HORIZONS` defined for every program, per-vertex colour, `dhMaterialId` (`DH_BLOCK_*`), the `dh*` uniforms and depth textures, the far columns under the detail area too (see [shader-packs.md → Distant Horizons](shader-packs.md#distant-horizons-m8-task-8-working)). Packs without `dh_terrain` show none (maintainer, task 8: the `gbuffers_terrain` fallback was dropped; the projection's far plane would clip it) |
 
 The shader packs' `far` stays the detail distance; `dhRenderDistance` is the far radius in
 blocks. Fog and the packs' border fog then fade at the far edge instead of the detail edge.
@@ -210,9 +212,10 @@ upload, 43 MiB on the GPU; the frame at 1280×720 takes ~3.0 ms instead of ~2.7 
 peaked at 1.4 GB with the Preview engine (estimate 2.1 GB).
 
 Memory estimate (task 3's budget): each saved chunk of a far ring adds its level's columns
-× 176 B (the column, the CPU mesh before upload and the GPU mesh, 1.05–1.18 quads of 48 B
-per column measured on `Test` and `Test2`; and since task 7 the path tracer's packed
-column, 8 B on the CPU and 8 B on the GPU). The detail radius shrinks for the budget; the far
+× the costliest engine's bytes per column (`budget::far_per_column`): Preview 120 B (the
+column, the CPU mesh before upload and the GPU mesh, 1.05–1.18 quads of 48 B per column
+measured on `Test` and `Test2`), Path Tracer 140 B (plus its packed column, task 7), Shader
+Pack 460 B (the far pack vertices on the CPU until upload and on the GPU, task 8). The detail radius shrinks for the budget; the far
 terrain stays (and grows inwards as the detail radius shrinks).
 
 Screenshots at far radius 128 on `Test` (`preview_real.rs` with `AKTIS_TEST_FAR=128`) were

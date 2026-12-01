@@ -1095,9 +1095,28 @@ optional project-file fields.
       far terrain filling the horizon (more rays hit terrain and bounce). The design's
       "GPU textures with a min/max mip pyramid" became one buffer with max tops (the
       minimum is always the −64 bottom). Tests: 2 unit, 2 GPU, `pt_real.rs` far option.
-- [ ] 8. **Far terrain in shader packs** (sp): `dh_terrain`/`dh_water` with the `dh*`
+- [x] 8. **Far terrain in shader packs** (sp): `dh_terrain`/`dh_water` with the `dh*`
       uniforms when the pack has them, else `gbuffers_terrain`. *Verify:* handmade pack
       test; BSL and Complementary screenshots.
+      *Done (2026-12-01):* choices (maintainer): emulate Iris + Distant Horizons fully;
+      packs without `dh_*` programs show no far terrain. `Environment::distant_horizons`
+      defines `DISTANT_HORIZONS` for every program (the app recompiles when it changes);
+      `dh_terrain` / `dh_water` roles with their own depth buffer (`dhDepthTex1`,
+      `dhDepthTex0`), `dh*` uniforms (`dhNearPlane` 16, `DrawKind::Distant`), the patcher
+      supplies `dhMaterialId` (location 5 over the `entity` bytes), `geometry::dh_material`
+      and `FarPackMesh` from the preview's far quads (which now record a state per quad).
+      Found in the BSL and Complementary screenshots: (1) BSL hides far terrain within `far`
+      and detail terrain beyond it, so with an off-centre camera far terrain went missing —
+      `far` is now the distance to the detail area's nearest edge while far terrain is drawn,
+      and the far mesh also covers the detail area (`FarTerrain::with_detail_area`, columns
+      scanned from the grid), as Distant Horizons does; (2) far water is depth-tested against
+      the detail area through a depth merge in the far projection. `Test` D 8 / far 128:
+      both packs build with no problems, 164 MiB of far vertices, BSL 6.0 → 8.2 ms per frame;
+      app peak 2.3 GB (estimate 2.6 GB with the Shader Pack far column cost, now per engine:
+      120 / 140 / 460 B). Not done: `dh_shadow`. Found on the way (pre-existing since M7,
+      not fixed here): the app's saved state never decodes because the timeline's `in`/`out`
+      are read as RON options. Tests: 1 GPU (handmade DH pack), 2 world, macros and budget
+      cases, `pack_real.rs` far option.
 - [ ] 9. **Re-centring** (app): when the camera leaves the detail area, load the new one in
       the background and swap it in; far terrain stays. *Verify:* unit tests for the
       trigger; flying across the save by hand.

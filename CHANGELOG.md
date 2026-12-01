@@ -7,6 +7,12 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Far terrain in shader packs: packs with Distant Horizons programs (BSL, Complementary)
+  draw the far terrain with `dh_terrain`/`dh_water`, compiled with `DISTANT_HORIZONS` and
+  given the `dh*` uniforms, `dhMaterialId` and DH depth textures, so their fog, water and
+  composites treat it as they do with the Distant Horizons mod. Packs without those programs
+  show no far terrain, and the Render panel says so. Far terrain casts no shadow in shader
+  packs yet.
 - Far terrain in the path tracer: the far columns are traced as a heightfield after the
   detail area, so they show in the path view (with the sun's shadows, sky light and
   bounces, and water that reflects and absorbs) and the albedo view (matching the preview).
@@ -17,7 +23,7 @@ uses [Semantic Versioning](https://semver.org/).
   files, missing = none), the terrain is drawn as coloured block columns that get coarser
   with distance, with water over the sea floor. It meets the detail area without a gap and
   counts towards the memory estimate (radius 128 on the test save: 0.15 s to read, 43 MiB
-  on the GPU). Shader packs don't draw it yet.
+  on the GPU).
 - Far-terrain colours (not drawn yet): `aktis_render::lod::LodPalette` gives every block
   state one colour, the mean of its top texture (tinted), with water, waterlogged plants
   and snowy blocks handled.
