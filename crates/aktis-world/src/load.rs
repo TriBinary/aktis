@@ -387,7 +387,11 @@ fn build_section(b: SectionBuild) -> (IVec3, Section) {
 
 /// Calls `f(position, index)` for the 4096 packed palette indices (layout as [`unpack`])
 /// without allocating. Returns false (calling nothing) if `data` has the wrong length.
-fn for_each_index(data: &[i64], palette_len: usize, mut f: impl FnMut(usize, u16)) -> bool {
+pub(crate) fn for_each_index(
+    data: &[i64],
+    palette_len: usize,
+    mut f: impl FnMut(usize, u16),
+) -> bool {
     let bits = (usize::BITS - (palette_len - 1).leading_zeros()).max(4) as usize;
     let per_long = 64 / bits;
     if data.len() != 4096usize.div_ceil(per_long) {
@@ -449,7 +453,7 @@ struct RawBlockStates {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum PaletteEntry {
+pub(crate) enum PaletteEntry {
     /// `"minecraft:stone"` (list of strings).
     Id(String),
     /// `{"": "minecraft:stone"}` (string wrapped in a mixed list).
@@ -473,10 +477,25 @@ enum PaletteEntry {
 }
 
 impl PaletteEntry {
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         match self {
             Self::Id(id) | Self::Wrapped { id } | Self::New { id, .. } => id,
             Self::Old { name, .. } => name,
+        }
+    }
+
+    /// The block state, leaving the entry as it is.
+    pub(crate) fn to_state(&self) -> BlockState {
+        match self {
+            Self::Id(id) | Self::Wrapped { id } => BlockState::new(id.clone()),
+            Self::New { id, properties } => BlockState {
+                name: id.clone(),
+                properties: properties.clone(),
+            },
+            Self::Old { name, properties } => BlockState {
+                name: name.clone(),
+                properties: properties.clone(),
+            },
         }
     }
 
@@ -511,11 +530,11 @@ pub(crate) mod tests {
         out.into_iter().map(|w| w as i64).collect()
     }
 
-    fn s(v: &str) -> Value {
+    pub(crate) fn s(v: &str) -> Value {
         Value::String(v.into())
     }
 
-    fn section(y: i8, palette: Value, data: Option<Vec<i64>>) -> Value {
+    pub(crate) fn section(y: i8, palette: Value, data: Option<Vec<i64>>) -> Value {
         let mut bs = vec![("palette", palette)];
         if let Some(d) = data {
             bs.push(("data", Value::LongArray(LongArray::new(d))));

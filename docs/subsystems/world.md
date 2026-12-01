@@ -15,8 +15,8 @@ entities (`World::load_entities`). Biomes, block entities
 and other entities (mobs, armor stands) are `Planned`. `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1).
 Parallel chunk reading (M8 task 2b, see "Loading"); `BlockGrid`, `BlockStates` and
 `LightData` compare with `==`. `World::chunk_rings` counts saved chunks per ring from region
-headers (M8 task 3, see "Loading"). M8 (planned): and a far-terrain reader of chunk heightmaps (`lod`), see
-[far-terrain.md](far-terrain.md) and ADR 0019.
+headers (M8 task 3, see "Loading"). Far terrain: `World::load_far` reads one column per
+`2ⁿ × 2ⁿ` blocks from chunk heightmaps (`lod`, M8 task 4), see "Far terrain".
 
 ## Design
 
@@ -33,7 +33,7 @@ headers (M8 task 3, see "Loading"). M8 (planned): and a far-terrain reader of ch
 | Block entities | Planned | Signs, chests, banners, heads… for special rendering. |
 | Entities | Working (M4) | See "Entities" below: paintings, item frames, glow item frames, block and item displays. Mobs, armor stands and players: `Planned` (their geometry is in game code). |
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
-| Far terrain (`lod`) | Planned (M8 task 4) | Columns from `Heightmaps` + the top sections; see [far-terrain.md](far-terrain.md#far-terrain-data-aktis_worldlod-task-4). |
+| Far terrain (`lod`) | Working (M8 task 4) | Columns from `Heightmaps` + the two blocks they point at; see "Far terrain" below. |
 | Version range | Working (26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. Older chunk formats `Planned`. |
 
 ### Loading
@@ -75,6 +75,17 @@ into chunks per radius. It reads only each region file's 4 KiB location table (a
 entry = a saved chunk), so it doesn't know whether a chunk is fully generated. Missing
 region files have no chunks; a short header is logged and counts as empty. 0.7 ms for
 radius 64 on `Test`. The app's memory budget sizes the radius with it.
+
+### Far terrain (`lod.rs`, M8 task 4)
+
+`World::load_far(dim, &FarArea, &mut BlockStates, progress)` returns `(FarTerrain,
+FarStats)`: for every saved, fully generated chunk of the far area, `side(level)²`
+`Column`s (`top`, `state`, `floor`, `floor_state`, 8 bytes) from
+`Heightmaps.MOTION_BLOCKING` and `OCEAN_FLOOR`, reading only the two blocks each column
+points at; chunks without heightmaps are scanned. States are interned into the table passed
+in (the detail grid's), in region order. Regions run in parallel; the whole `Test` save
+takes 0.13 s for 4.8 MiB. Format, levels, measurements and the check against the block
+grid: [far-terrain.md → Far-terrain data](far-terrain.md#far-terrain-data-aktis_worldlod-task-4-working).
 
 ### File format (26.3, data version 5023)
 

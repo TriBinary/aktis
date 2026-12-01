@@ -12,6 +12,7 @@ mod grid;
 mod level;
 mod light;
 mod load;
+pub mod lod;
 mod rings;
 
 use std::collections::BTreeMap;
@@ -251,6 +252,23 @@ impl World {
             .region_dir(dim)
             .ok_or(WorldError::NoDimension(dim.id()))?;
         rings::chunk_rings(&dir, center, radius)
+    }
+
+    /// Reads the far terrain of `area` in `dim` (M8 task 4): one [`lod::Column`] per far
+    /// column of every saved, fully generated chunk, interning the blocks into `states`
+    /// (pass the detail grid's table so ids are shared). `progress(done, total)` is called
+    /// after each group of regions.
+    pub fn load_far(
+        &self,
+        dim: Dimension,
+        area: &lod::FarArea,
+        states: &mut BlockStates,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<(lod::FarTerrain, lod::FarStats), WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        lod::load(&dir, area, states, progress)
     }
 
     /// Reads every block in `selection` of `dim` into a [`BlockGrid`].

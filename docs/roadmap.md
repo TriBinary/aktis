@@ -1037,10 +1037,21 @@ optional project-file fields.
       safely); the panel's look (checked by code, not on screen). Open: switching to a
       costlier engine after a load isn't re-checked. Tests: 4 unit (budget), 1 world, CLI
       and project-file cases, 1 GPU, 1 opt-in real-save.
-- [ ] 4. **Far-terrain data** (world): `aktis_world::lod`: per-column top height, top block
+- [x] 4. **Far-terrain data** (world): `aktis_world::lod`: per-column top height, top block
       and water from `Heightmaps` + the top section, LOD levels 2/4/8/16 blocks per column,
       read in parallel. *Verify:* handmade chunk NBT tests; on the real save the columns
       match the top block of the full `BlockGrid`; time and memory for the whole save.
+      *Done (2026-12-01):* `aktis_world::lod` (`FarArea`, `FarTerrain`, `Column`,
+      `World::load_far`): `MOTION_BLOCKING` / `OCEAN_FLOOR` plus the two blocks each column
+      points at (borrowed NBT data), a block scan for chunks without heightmaps, levels by
+      ring (L0 1–16 … L4 beyond 240 chunks outside the detail area) keeping the highest
+      column, regions in parallel with states interned in region order. Real saves:
+      within radius 15 of spawn every level-0 column matches the block grid (`Test` and
+      `Test2`, 246 016 columns each, 0 mismatches). Whole `Test` save 0.13 s, 4.8 MiB;
+      D 8 / far 64 around spawn 6.4 MiB; far 512 0.22 s (missing region files skipped
+      without per-chunk checks; 1.14 s before). No disk cache needed (threshold 5 s). Not
+      covered: a real save without heightmaps (only the handmade chunk). Tests: 5 unit,
+      2 opt-in real-save.
 - [ ] 5. **Far-terrain colours** (render): mean top-face colour per block state, tinted.
       *Verify:* handmade texture tests.
 - [ ] 6. **Far terrain in the preview** (render, app): LOD rings meshed as block columns

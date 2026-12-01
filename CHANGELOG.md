@@ -7,6 +7,10 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Far-terrain data (not drawn yet): `aktis_world::lod` reads one column (top block and,
+  under water, the ground) per 1–16 blocks square from the chunks' saved heightmaps, in
+  rings that get coarser with distance. The whole 26.3 test save reads in 0.13 s into
+  4.8 MiB; columns match the full block data exactly.
 - Memory budget (Project panel, Auto = half of your RAM, or a number of GB; also
   `memory_budget_gb` in project files and `--memory-budget`): before loading, Aktis counts
   the chunks the save really has around the centre and estimates the load's peak memory for

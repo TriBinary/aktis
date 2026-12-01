@@ -22,7 +22,8 @@ one geometry copy per engine in use (task 2a, see "Memory budget and residency")
 parallel chunk reading (task 2b, [world.md → Loading](world.md#loading)); 44-byte
 shader-pack vertices and a streamed pack upload (task 2c,
 [shader-packs.md → Geometry](shader-packs.md#geometry-m5-task-5-working)); the memory
-budget (task 3, see "Memory budget and residency").
+budget (task 3, see "Memory budget and residency"); far-terrain data (task 4,
+`aktis_world::lod`, see "Far-terrain data").
 The rest is `Planned`; each part names the M8 task that builds it.
 
 ## Design
@@ -67,7 +68,19 @@ column stays roughly the same.
 Far terrain is never drawn inside the detail area, so the two never overlap. At the edge,
 far columns start exactly where the detail area's blocks end.
 
-### Far-terrain data (`aktis_world::lod`, task 4)
+### Far-terrain data (`aktis_world::lod`, task 4, working)
+
+```text
+FarArea { center, detail_radius, far_radius }      far chunks: detail_radius < d ≤ far_radius
+world.load_far(dim, &area, grid.states_mut(), progress) → (FarTerrain, FarStats)
+far.chunks()  → [FarChunk { cx, cz, level }] sorted by (cx, cz)
+far.columns(&chunk) / far.get(cx, cz)  → side(level)² columns, row by row (z · side + x)
+```
+
+`level_for_offset(d − D)` gives the ring's level (table under "Areas"); `detail_radius` −1
+means no detail area. Chunks that are missing, not fully generated or unreadable are gaps
+(counted in `FarStats`). All columns live in one list (8 bytes each, plus 16 bytes per
+chunk), so L4 chunks don't each carry a `Vec`.
 
 One `Column` per far column:
 
@@ -79,7 +92,10 @@ One `Column` per far column:
 | `floor_state` | `BlockId` | The block at `floor` (`AIR` when equal to `top`) |
 
 8 bytes per column. The far area at the defaults (D 8, far 64) is about 1.3 M columns
-(~10 MB); far radius 512 is about 3.4 M columns (~27 MB).
+(~10 MB) on a fully generated map; far radius 512 is about 3.4 M columns (~27 MB). A column
+without blocks (heightmap 0) is `Column::EMPTY` (`top` = `i16::MIN`). A column is wet when
+`floor < top`; when `OCEAN_FLOOR` is 0 or not below the top (only water down to the
+bottom), it's dry: `floor = top`, `floor_state = AIR`.
 
 **Reading** (cheap, without decoding the whole chunk):
 
@@ -90,14 +106,34 @@ One `Column` per far column:
   `Test` save (2026-11-30): all four maps (`WORLD_SURFACE`, `MOTION_BLOCKING`,
   `MOTION_BLOCKING_NO_LEAVES`, `OCEAN_FLOOR`) are present; an ocean chunk reads water top
   62 over a floor at 47–55.
-- The block at `top` and `floor`: decode only the palette and data of the sections that
-  hold them.
-- No `Heightmaps` (older or edited saves): fall back to a full decode of the chunk and scan
-  each column downwards.
-- Regions in parallel (`rayon`, task 2b). Coarser levels keep the **highest** column of
-  each `2ⁿ × 2ⁿ` block (hills and trees keep their silhouette) and its states.
-- A disk cache for far tiles comes only if reading the whole `Test` save takes more than
-  ~5 s (task 4 measures it).
+- `min_y` is the chunk's `yPos` × 16 (lowest section without it); the bits per value
+  follow from the array's length, so other heights work too.
+- The block at `top` and `floor`: the NBT is parsed borrowing the packed data, and only the
+  two entries are read from their sections (the palettes are still parsed).
+- No `Heightmaps` (older or edited saves): the sections are unpacked and each column
+  scanned downwards: `top` = highest non-air block, `floor` = highest block under it that
+  isn't water, lava or a bubble column. This approximates the heightmaps, which also skip
+  plants and other blocks that don't stop motion (counted in `FarStats::from_blocks`).
+- Regions in parallel (`rayon`), each region's chunks one after another (a missing region
+  file costs nothing per chunk). Each chunk collects its few states in a local palette;
+  merging interns them in region order into the caller's `BlockStates`, so ids don't
+  depend on thread timing. Coarser levels keep the **highest** column of each `2ⁿ × 2ⁿ`
+  block (hills and trees keep their silhouette) and its states; ties keep the first.
+- **No disk cache:** the whole `Test` save reads in 0.13 s (threshold 5 s).
+
+Measured (release, M5 Max, 2026-12-01; `lod_real.rs`):
+
+| Save, area | Far chunks read | Columns | Memory | Time |
+|---|---|---|---|---|
+| `Test` whole save (centre −512, 512; no detail; far 64) | 6 820 | 612 k (L0 246 k, L1 364 k, L2 3 k) | 4.8 MiB | 0.13–0.14 s |
+| `Test` around spawn, D 8, far 64 | 6 531 | 823 k (L0 541 k, L1 283 k) | 6.4 MiB | 0.12–0.13 s |
+| `Test` around spawn, D 8, far 512 (1.05 M chunks, mostly empty) | 6 531 | 823 k | 6.4 MiB | 0.22 s (1.14 s before skipping missing region files) |
+
+Checked against the full block grid: within radius 15 of spawn every level-0 column's top
+and floor block equals the grid's block there, and no column's top lies above the grid's
+highest block: `Test` 246 016 columns (117 163 wet), `Test2` 246 016 (21 498 wet),
+0 mismatches. 8–53 % of columns have non-blocking blocks (grass, flowers, snow) above their
+top, as `MOTION_BLOCKING` intends.
 
 Biomes aren't read (as for the detail area); tints are the fixed plains colours.
 

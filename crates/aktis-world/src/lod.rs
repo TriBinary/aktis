@@ -1,0 +1,983 @@
+//! Far terrain (M8 task 4, ADR 0019): one [`Column`] per `2ⁿ × 2ⁿ` blocks of the chunks
+//! around the detail area, read from the chunks' saved heightmaps.
+//!
+//! A far chunk sits in a ring around the detail area; the ring sets its level `n` (0–4, see
+//! [`level_for_offset`]): level `n` keeps `(16 >> n)²` columns per chunk, each the highest
+//! of its `2ⁿ × 2ⁿ` blocks. Reading takes `Heightmaps.MOTION_BLOCKING` and `OCEAN_FLOOR`
+//! from the chunk NBT and reads only the two blocks of each column from their sections'
+//! packed data; chunks saved without heightmaps fall back to scanning their blocks.
+//! Regions are read in parallel; block states are interned in order into the caller's
+//! table (the detail grid's), so ids don't depend on thread timing.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::path::Path;
+
+use rayon::prelude::*;
+use serde::Deserialize;
+
+use crate::load::{PaletteEntry, for_each_index};
+use crate::{AIR, BlockId, BlockState, BlockStates, WorldError};
+
+/// Coarsest level: one column per chunk.
+pub const MAX_LEVEL: u8 = 4;
+
+/// Columns per chunk side at `level`.
+pub fn side(level: u8) -> usize {
+    16 >> level
+}
+
+/// The level of a far chunk `offset` chunks outside the detail area (1 = the first ring).
+/// Each level is twice as coarse and its ring twice as wide as the one inside it:
+/// L0 1–16, L1 17–48, L2 49–112, L3 113–240, L4 beyond.
+pub fn level_for_offset(offset: i32) -> u8 {
+    let mut level = 0;
+    let mut reach = 16;
+    while level < MAX_LEVEL && offset > reach {
+        level += 1;
+        reach += 16 << level;
+    }
+    level
+}
+
+/// A far chunk to read: chunk x, z and its level.
+type ChunkAt = (i32, i32, u8);
+
+/// The far area: chunks whose Chebyshev distance `d` from the centre chunk is
+/// `detail_radius < d ≤ far_radius`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FarArea {
+    /// Centre chunk (x, z), the detail area's.
+    pub center: (i32, i32),
+    /// Detail radius in chunks; −1 = no detail area (the centre chunk is far too).
+    pub detail_radius: i32,
+    /// Far radius in chunks (0 or ≤ `detail_radius` = no far area).
+    pub far_radius: i32,
+}
+
+impl FarArea {
+    /// The level of chunk `(cx, cz)`, or `None` outside the far area.
+    pub fn level(&self, cx: i32, cz: i32) -> Option<u8> {
+        let d = (cx - self.center.0).abs().max((cz - self.center.1).abs());
+        let detail = self.detail_radius.max(-1);
+        (d > detail && d <= self.far_radius).then(|| level_for_offset(d - detail))
+    }
+
+    /// Chunks in the far area.
+    pub fn chunk_count(&self) -> u64 {
+        let square = |r: i32| {
+            let side = 2 * i64::from(r) + 1;
+            if r < 0 { 0 } else { (side * side) as u64 }
+        };
+        square(self.far_radius).saturating_sub(square(self.detail_radius.min(self.far_radius)))
+    }
+
+    /// Far chunks grouped by region file, regions in order.
+    fn chunks_by_region(&self) -> BTreeMap<(i32, i32), Vec<ChunkAt>> {
+        let mut out: BTreeMap<(i32, i32), Vec<ChunkAt>> = BTreeMap::new();
+        let (cx, cz) = self.center;
+        let r = self.far_radius;
+        if r < 0 {
+            return out;
+        }
+        for z in cz - r..=cz + r {
+            for x in cx - r..=cx + r {
+                if let Some(level) = self.level(x, z) {
+                    out.entry((x.div_euclid(32), z.div_euclid(32)))
+                        .or_default()
+                        .push((x, z, level));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// One far column: its top block and, under water, the ground (8 bytes).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Column {
+    /// Highest block that stops motion (`MOTION_BLOCKING`: solid blocks, leaves, water);
+    /// [`Column::EMPTY`]'s for a column without blocks.
+    pub top: i16,
+    /// The block at `top`.
+    pub state: BlockId,
+    /// Top of the ground under water (`OCEAN_FLOOR`), at most `top`; `top` when dry.
+    pub floor: i16,
+    /// The block at `floor`; [`AIR`] when `floor == top`.
+    pub floor_state: BlockId,
+}
+
+impl Column {
+    /// A column without blocks (void).
+    pub const EMPTY: Self = Self {
+        top: i16::MIN,
+        state: AIR,
+        floor: i16::MIN,
+        floor_state: AIR,
+    };
+
+    /// Whether the column has blocks.
+    pub fn is_empty(&self) -> bool {
+        self.top == i16::MIN
+    }
+
+    /// Whether something (water, usually) lies over the ground.
+    pub fn is_wet(&self) -> bool {
+        self.floor < self.top
+    }
+}
+
+/// A far chunk: its position, level and where its columns start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FarChunk {
+    /// Chunk x.
+    pub cx: i32,
+    /// Chunk z.
+    pub cz: i32,
+    /// Level: `side(level)²` columns, row by row (`z · side + x`).
+    pub level: u8,
+    start: u32,
+}
+
+/// The far terrain of a [`FarArea`]: its saved, fully generated chunks (others are gaps),
+/// sorted by `(cx, cz)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FarTerrain {
+    area: FarArea,
+    chunks: Vec<FarChunk>,
+    columns: Vec<Column>,
+}
+
+impl FarTerrain {
+    /// The area it covers.
+    pub fn area(&self) -> &FarArea {
+        &self.area
+    }
+
+    /// Far chunks, sorted by `(cx, cz)`.
+    pub fn chunks(&self) -> &[FarChunk] {
+        &self.chunks
+    }
+
+    /// The columns of `chunk` (`side(level)²`, row by row).
+    pub fn columns(&self, chunk: &FarChunk) -> &[Column] {
+        let n = side(chunk.level) * side(chunk.level);
+        &self.columns[chunk.start as usize..chunk.start as usize + n]
+    }
+
+    /// The chunk at `(cx, cz)` and its columns, if it was read.
+    pub fn get(&self, cx: i32, cz: i32) -> Option<(&FarChunk, &[Column])> {
+        let i = self
+            .chunks
+            .binary_search_by_key(&(cx, cz), |c| (c.cx, c.cz))
+            .ok()?;
+        let c = &self.chunks[i];
+        Some((c, self.columns(c)))
+    }
+
+    /// Columns in all chunks.
+    pub fn column_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// Heap bytes (chunk list and columns, their capacity).
+    pub fn heap_bytes(&self) -> u64 {
+        (self.chunks.capacity() * std::mem::size_of::<FarChunk>()
+            + self.columns.capacity() * std::mem::size_of::<Column>()) as u64
+    }
+}
+
+/// What happened to the far area's chunks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FarStats {
+    /// Chunks read into columns.
+    pub loaded: usize,
+    /// Chunks read by scanning their blocks (saved without heightmaps); also in `loaded`.
+    pub from_blocks: usize,
+    /// Chunks that don't exist.
+    pub missing: usize,
+    /// Chunks skipped because they aren't fully generated.
+    pub not_full: usize,
+    /// Chunks that failed to read or decode (logged).
+    pub failed: usize,
+}
+
+/// One chunk's columns with block states local to the chunk.
+struct ParsedFar {
+    cx: i32,
+    cz: i32,
+    level: u8,
+    palette: Vec<BlockState>,
+    /// Columns whose `state`/`floor_state` index `palette`.
+    columns: Vec<Column>,
+    from_blocks: bool,
+}
+
+enum FarRead {
+    Missing,
+    NotFull,
+    Failed,
+    Parsed(ParsedFar),
+}
+
+/// Regions handed to the thread pool at once (progress is reported after each group).
+const REGION_GROUP: usize = 64;
+
+pub(crate) fn load(
+    region_dir: &Path,
+    area: &FarArea,
+    states: &mut BlockStates,
+    mut progress: impl FnMut(usize, usize),
+) -> Result<(FarTerrain, FarStats), WorldError> {
+    let regions: Vec<_> = area.chunks_by_region().into_iter().collect();
+    let total: usize = regions.iter().map(|(_, c)| c.len()).sum();
+    let mut done = 0;
+    let mut stats = FarStats::default();
+    let mut chunks = Vec::new();
+    let mut columns = Vec::new();
+    for group in regions.chunks(REGION_GROUP) {
+        let read: Vec<Vec<FarRead>> = group
+            .par_iter()
+            .map(|(r, chunks)| read_region(region_dir, *r, chunks))
+            .collect::<Result<_, _>>()?;
+        // In order: intern each chunk's states and append its columns.
+        for chunk in read.into_iter().flatten() {
+            match chunk {
+                FarRead::Missing => stats.missing += 1,
+                FarRead::NotFull => stats.not_full += 1,
+                FarRead::Failed => stats.failed += 1,
+                FarRead::Parsed(p) => {
+                    let ids: Vec<BlockId> = p
+                        .palette
+                        .into_iter()
+                        .map(|s| states.intern(s))
+                        .collect::<Result<_, _>>()?;
+                    let start = u32::try_from(columns.len()).expect("fewer than 4 G columns");
+                    columns.extend(p.columns.into_iter().map(|c| Column {
+                        state: ids[usize::from(c.state)],
+                        floor_state: ids[usize::from(c.floor_state)],
+                        ..c
+                    }));
+                    chunks.push(FarChunk {
+                        cx: p.cx,
+                        cz: p.cz,
+                        level: p.level,
+                        start,
+                    });
+                    stats.loaded += 1;
+                    stats.from_blocks += usize::from(p.from_blocks);
+                }
+            }
+            done += 1;
+        }
+        progress(done, total);
+    }
+    chunks.sort_unstable_by_key(|c| (c.cx, c.cz));
+    chunks.shrink_to_fit();
+    columns.shrink_to_fit();
+    log::info!(
+        "far terrain: {} chunks ({} from blocks, {} missing, {} not fully generated, {} failed), {} columns",
+        stats.loaded,
+        stats.from_blocks,
+        stats.missing,
+        stats.not_full,
+        stats.failed,
+        columns.len()
+    );
+    Ok((
+        FarTerrain {
+            area: *area,
+            chunks,
+            columns,
+        },
+        stats,
+    ))
+}
+
+/// Reads and parses one region's far chunks, one after another (regions run in parallel).
+fn read_region(
+    region_dir: &Path,
+    (rx, rz): (i32, i32),
+    chunks: &[ChunkAt],
+) -> Result<Vec<FarRead>, WorldError> {
+    let path = region_dir.join(format!("r.{rx}.{rz}.mca"));
+    let mut region = match File::open(&path) {
+        Ok(f) => match fastanvil::Region::from_stream(f) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                log::warn!("{}: {e}", path.display());
+                None
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // No region file: every chunk is missing (no per-chunk work for empty space).
+            return Ok(chunks.iter().map(|_| FarRead::Missing).collect());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    Ok(chunks
+        .iter()
+        .map(|&(cx, cz, level)| {
+            let local = (cx.rem_euclid(32) as usize, cz.rem_euclid(32) as usize);
+            match region.as_mut().map(|r| r.read_chunk(local.0, local.1)) {
+                // The file exists but its header is unreadable (logged above).
+                None => FarRead::Failed,
+                Some(Ok(None)) => FarRead::Missing,
+                Some(Err(e)) => {
+                    log::warn!("chunk {cx},{cz} in {}: {e}", path.display());
+                    FarRead::Failed
+                }
+                Some(Ok(Some(bytes))) => match parse_chunk(&bytes, level) {
+                    Ok(Some((palette, columns, from_blocks))) => FarRead::Parsed(ParsedFar {
+                        cx,
+                        cz,
+                        level,
+                        palette,
+                        columns,
+                        from_blocks,
+                    }),
+                    Ok(None) => FarRead::NotFull,
+                    Err(msg) => {
+                        log::warn!("far chunk {cx},{cz}: {msg}");
+                        FarRead::Failed
+                    }
+                },
+            }
+        })
+        .collect())
+}
+
+/// A parsed chunk: local palette, columns at `level`, whether it was read from blocks.
+type ChunkColumns = (Vec<BlockState>, Vec<Column>, bool);
+
+/// Parses one chunk's columns at `level`; `Ok(None)` if it isn't fully generated.
+fn parse_chunk(bytes: &[u8], level: u8) -> Result<Option<ChunkColumns>, String> {
+    let chunk: RawFarChunk<'_> = fastnbt::from_bytes(bytes).map_err(|e| format!("bad NBT: {e}"))?;
+    if chunk.status.as_deref() != Some("minecraft:full") {
+        return Ok(None);
+    }
+    let min_section = chunk
+        .y_pos
+        .or_else(|| chunk.sections.iter().map(|s| i32::from(s.y)).min())
+        .unwrap_or(-4);
+    let mut cols = ChunkReader::new(&chunk.sections);
+    let heights = chunk.heightmaps.as_ref().and_then(|h| {
+        Some((
+            heightmap(h.motion_blocking.as_ref()?)?,
+            heightmap(h.ocean_floor.as_ref()?)?,
+        ))
+    });
+    let from_blocks = heights.is_none();
+    let full: Vec<Column> = match heights {
+        Some((top, floor)) => (0..256)
+            .map(|i| {
+                let (x, z) = (i % 16, i / 16);
+                cols.column_from_heights(x, z, min_section * 16, top[i], floor[i])
+            })
+            .collect::<Result<_, _>>()?,
+        None => (0..256)
+            .map(|i| cols.column_from_blocks(i % 16, i / 16))
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(Some((cols.palette, downsample(&full, level), from_blocks)))
+}
+
+/// Keeps the highest column of each `2ⁿ × 2ⁿ` block (the first one on ties).
+fn downsample(full: &[Column], level: u8) -> Vec<Column> {
+    if level == 0 {
+        return full.to_vec();
+    }
+    let (n, step) = (side(level), 1usize << level);
+    let mut out = Vec::with_capacity(n * n);
+    for bz in 0..n {
+        for bx in 0..n {
+            let mut best = Column::EMPTY;
+            for z in bz * step..(bz + 1) * step {
+                for x in bx * step..(bx + 1) * step {
+                    let c = full[z * 16 + x];
+                    if best.is_empty() || (!c.is_empty() && c.top > best.top) {
+                        best = c;
+                    }
+                }
+            }
+            out.push(best);
+        }
+    }
+    out
+}
+
+/// Decodes a heightmap: 256 values packed without spanning longs; the bits per value
+/// follow from the array's length (9 bits in 37 longs for −64…319). `None` if malformed.
+fn heightmap(data: &fastnbt::borrow::LongArray<'_>) -> Option<[u16; 256]> {
+    let longs: Vec<i64> = data.iter().collect();
+    if longs.is_empty() {
+        return None;
+    }
+    let per_long = 256usize.div_ceil(longs.len());
+    let bits = 64 / per_long;
+    if bits == 0 || 256usize.div_ceil(per_long) != longs.len() {
+        return None;
+    }
+    let mask = (1u64 << bits) - 1;
+    let mut out = [0u16; 256];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = ((longs[i / per_long] as u64 >> ((i % per_long) * bits)) & mask) as u16;
+    }
+    Some(out)
+}
+
+/// Looks up single blocks of a chunk's sections, collecting the states it meets.
+struct ChunkReader<'s, 'a> {
+    sections: BTreeMap<i32, &'s RawFarSection<'a>>,
+    /// Local states met so far, and their (section y, palette index).
+    palette: Vec<BlockState>,
+    seen: BTreeMap<(i32, u16), u16>,
+    /// Each section's packed data, copied out of the NBT once.
+    longs: BTreeMap<i32, Vec<i64>>,
+    /// Unpacked sections (only for chunks without heightmaps).
+    unpacked: BTreeMap<i32, Box<[u16; 4096]>>,
+}
+
+impl<'s, 'a> ChunkReader<'s, 'a> {
+    fn new(sections: &'s [RawFarSection<'a>]) -> Self {
+        Self {
+            sections: sections
+                .iter()
+                .filter(|s| {
+                    s.block_states
+                        .as_ref()
+                        .is_some_and(|b| !b.palette.is_empty())
+                })
+                .map(|s| (i32::from(s.y), s))
+                .collect(),
+            palette: Vec::new(),
+            seen: BTreeMap::new(),
+            longs: BTreeMap::new(),
+            unpacked: BTreeMap::new(),
+        }
+    }
+
+    /// Section `sy`'s packed data (`None` without data).
+    fn longs(&mut self, sy: i32) -> Option<&[i64]> {
+        if !self.longs.contains_key(&sy) {
+            let data = self
+                .sections
+                .get(&sy)?
+                .block_states
+                .as_ref()?
+                .data
+                .as_ref()?;
+            self.longs.insert(sy, data.iter().collect());
+        }
+        self.longs.get(&sy).map(Vec::as_slice)
+    }
+
+    /// Local id of the block at chunk-local `(x, y, z)` (air outside saved sections).
+    fn block(&mut self, x: usize, y: i32, z: usize) -> Result<u16, String> {
+        let sy = y.div_euclid(16);
+        let Some(&sec) = self.sections.get(&sy) else {
+            return Ok(self.local(sy, None));
+        };
+        let sec: &'s RawFarSection<'a> = sec;
+        let bs = sec.block_states.as_ref().expect("filtered");
+        let k = ((y.rem_euclid(16) as usize) << 8) | (z << 4) | x;
+        let index = if bs.palette.len() == 1 {
+            0
+        } else {
+            let data = self
+                .longs(sy)
+                .ok_or_else(|| format!("section {sy} has no data"))?;
+            index_at(data, bs.palette.len(), k)
+                .ok_or_else(|| format!("section {sy} data malformed"))?
+        };
+        let entry = bs
+            .palette
+            .get(usize::from(index))
+            .ok_or_else(|| format!("section {sy} index {index} out of palette"))?;
+        Ok(self.local(sy, Some((index, entry))))
+    }
+
+    /// The local id for palette entry `index` of section `sy` (`None` = air).
+    fn local(&mut self, sy: i32, entry: Option<(u16, &PaletteEntry)>) -> u16 {
+        let key = (sy, entry.map_or(u16::MAX, |(i, _)| i));
+        if let Some(&id) = self.seen.get(&key) {
+            return id;
+        }
+        let state = entry.map_or_else(|| BlockState::new("minecraft:air"), |(_, e)| e.to_state());
+        let id = match self.palette.iter().position(|s| *s == state) {
+            Some(i) => i as u16,
+            None => {
+                self.palette.push(state);
+                (self.palette.len() - 1) as u16
+            }
+        };
+        self.seen.insert(key, id);
+        id
+    }
+
+    /// A column from heightmap values (`0` = no block; else the block's y − `min_y` + 1).
+    fn column_from_heights(
+        &mut self,
+        x: usize,
+        z: usize,
+        min_y: i32,
+        top: u16,
+        floor: u16,
+    ) -> Result<Column, String> {
+        if top == 0 {
+            return Ok(Column::EMPTY);
+        }
+        let top_y = min_y + i32::from(top) - 1;
+        let state = self.block(x, top_y, z)?;
+        let floor_y = min_y + i32::from(floor) - 1;
+        if floor == 0 || floor_y >= top_y {
+            // Dry, or only water down to the bottom: no ground to show under it.
+            return Ok(Column {
+                top: top_y as i16,
+                state,
+                floor: top_y as i16,
+                floor_state: self.local(i32::MIN, None),
+            });
+        }
+        Ok(Column {
+            top: top_y as i16,
+            state,
+            floor: floor_y as i16,
+            floor_state: self.block(x, floor_y, z)?,
+        })
+    }
+
+    /// A column found by scanning the blocks downwards: the highest non-air block, and
+    /// under fluids the highest block that isn't a fluid (an approximation of the
+    /// heightmaps, which also skip plants and other blocks that don't stop motion).
+    fn column_from_blocks(&mut self, x: usize, z: usize) -> Result<Column, String> {
+        let ys: Vec<i32> = self.sections.keys().rev().copied().collect();
+        let mut top: Option<(i32, u16)> = None;
+        for sy in ys {
+            if !self.unpacked.contains_key(&sy) {
+                let len = self.sections[&sy]
+                    .block_states
+                    .as_ref()
+                    .expect("filtered")
+                    .palette
+                    .len();
+                let mut out = Box::new([0u16; 4096]);
+                if len > 1 {
+                    let data = self
+                        .longs(sy)
+                        .ok_or_else(|| format!("section {sy} has no data"))?;
+                    if !for_each_index(data, len, |k, i| out[k] = i) {
+                        return Err(format!("section {sy} data malformed"));
+                    }
+                }
+                self.unpacked.insert(sy, out);
+            }
+            for ly in (0..16).rev() {
+                let index = self.unpacked[&sy][(ly << 8) | (z << 4) | x];
+                let sec: &'s RawFarSection<'a> = self.sections[&sy];
+                let bs = sec.block_states.as_ref().expect("filtered");
+                let entry = bs
+                    .palette
+                    .get(usize::from(index))
+                    .ok_or_else(|| format!("section {sy} index {index} out of palette"))?;
+                let name = entry.name();
+                if is_air(name) {
+                    continue;
+                }
+                let y = sy * 16 + ly as i32;
+                let id = self.local(sy, Some((index, entry)));
+                match top {
+                    None if is_fluid(name) => top = Some((y, id)),
+                    None => {
+                        let air = self.local(i32::MIN, None);
+                        return Ok(Column {
+                            top: y as i16,
+                            state: id,
+                            floor: y as i16,
+                            floor_state: air,
+                        });
+                    }
+                    Some(_) if is_fluid(name) => {}
+                    Some((ty, tid)) => {
+                        return Ok(Column {
+                            top: ty as i16,
+                            state: tid,
+                            floor: y as i16,
+                            floor_state: id,
+                        });
+                    }
+                }
+            }
+        }
+        // Only fluid down to the bottom, or nothing at all.
+        let air = self.local(i32::MIN, None);
+        Ok(match top {
+            Some((ty, tid)) => Column {
+                top: ty as i16,
+                state: tid,
+                floor: ty as i16,
+                floor_state: air,
+            },
+            None => Column::EMPTY,
+        })
+    }
+}
+
+fn is_air(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air"
+    )
+}
+
+fn is_fluid(name: &str) -> bool {
+    matches!(
+        name,
+        "minecraft:water" | "minecraft:lava" | "minecraft:bubble_column"
+    )
+}
+
+/// The palette index at position `k` of a section's packed data (layout as
+/// [`for_each_index`]), or `None` if the data has the wrong length.
+fn index_at(data: &[i64], palette_len: usize, k: usize) -> Option<u16> {
+    let bits = (usize::BITS - (palette_len - 1).leading_zeros()).max(4) as usize;
+    let per_long = 64 / bits;
+    if data.len() != 4096usize.div_ceil(per_long) {
+        return None;
+    }
+    let word = data[k / per_long] as u64;
+    Some(((word >> ((k % per_long) * bits)) & ((1u64 << bits) - 1)) as u16)
+}
+
+#[derive(Deserialize)]
+struct RawFarChunk<'a> {
+    #[serde(rename = "Status")]
+    status: Option<String>,
+    #[serde(rename = "yPos")]
+    y_pos: Option<i32>,
+    #[serde(rename = "Heightmaps", borrow)]
+    heightmaps: Option<RawHeightmaps<'a>>,
+    #[serde(default, borrow)]
+    sections: Vec<RawFarSection<'a>>,
+}
+
+#[derive(Deserialize)]
+struct RawHeightmaps<'a> {
+    #[serde(rename = "MOTION_BLOCKING", borrow)]
+    motion_blocking: Option<fastnbt::borrow::LongArray<'a>>,
+    #[serde(rename = "OCEAN_FLOOR", borrow)]
+    ocean_floor: Option<fastnbt::borrow::LongArray<'a>>,
+}
+
+#[derive(Deserialize)]
+struct RawFarSection<'a> {
+    #[serde(rename = "Y")]
+    y: i8,
+    #[serde(borrow)]
+    block_states: Option<RawFarBlockStates<'a>>,
+}
+
+#[derive(Deserialize)]
+struct RawFarBlockStates<'a> {
+    palette: Vec<PaletteEntry>,
+    #[serde(borrow)]
+    data: Option<fastnbt::borrow::LongArray<'a>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::level::tests::compound;
+    use crate::load::tests::{pack, s, section, write_region};
+    use fastnbt::{LongArray, Value};
+
+    #[test]
+    fn levels_double_outwards() {
+        let levels: Vec<u8> = [1, 16, 17, 48, 49, 112, 113, 240, 241, 10_000]
+            .map(level_for_offset)
+            .to_vec();
+        assert_eq!(levels, [0, 0, 1, 1, 2, 2, 3, 3, 4, 4]);
+        assert_eq!((side(0), side(2), side(MAX_LEVEL)), (16, 4, 1));
+
+        let area = FarArea {
+            center: (10, -5),
+            detail_radius: 8,
+            far_radius: 64,
+        };
+        assert_eq!(area.level(10, -5), None, "detail area");
+        assert_eq!(area.level(18, -5), None, "detail edge");
+        assert_eq!(area.level(19, 3), Some(0), "first far ring");
+        assert_eq!(area.level(10 + 8 + 17, -5), Some(1));
+        assert_eq!(
+            area.level(10 + 64, -5 - 64),
+            Some(2),
+            "far corner, offset 56"
+        );
+        assert_eq!(area.level(10 + 65, -5), None, "beyond the far radius");
+        assert_eq!(area.chunk_count(), 129 * 129 - 17 * 17);
+        let all = FarArea {
+            detail_radius: -1,
+            ..area
+        };
+        assert_eq!(
+            all.level(10, -5),
+            Some(0),
+            "no detail area: the centre is far"
+        );
+        assert_eq!(all.chunk_count(), 129 * 129);
+        let none = FarArea {
+            far_radius: 4,
+            ..area
+        };
+        assert_eq!(none.chunk_count(), 0);
+        assert!(none.chunks_by_region().is_empty());
+    }
+
+    /// Packs 256 heightmap values like the game: `bits` per value, no spanning.
+    fn heights(values: &[u16; 256], bits: usize) -> Vec<i64> {
+        let per_long = 64 / bits;
+        let mut out = vec![0u64; 256usize.div_ceil(per_long)];
+        for (i, &v) in values.iter().enumerate() {
+            out[i / per_long] |= u64::from(v) << ((i % per_long) * bits);
+        }
+        out.into_iter().map(|w| w as i64).collect()
+    }
+
+    #[test]
+    fn heightmaps_decode_with_the_bits_their_length_implies() {
+        let values: [u16; 256] = std::array::from_fn(|i| (i * 2) as u16 % 384);
+        let packed = heights(&values, 9);
+        assert_eq!(packed.len(), 37);
+        let bytes = fastnbt::to_bytes(&compound(vec![(
+            "h",
+            Value::LongArray(LongArray::new(packed)),
+        )]))
+        .unwrap();
+        #[derive(Deserialize)]
+        struct H<'a> {
+            #[serde(borrow)]
+            h: fastnbt::borrow::LongArray<'a>,
+        }
+        let h: H<'_> = fastnbt::from_bytes(&bytes).unwrap();
+        assert_eq!(heightmap(&h.h), Some(values));
+    }
+
+    /// Chunk-local block names of the handmade chunk, `y` absolute:
+    /// - x < 8: stone at y 48–50, water 51–62 (top 62 water, floor 50 stone);
+    /// - x ≥ 8: sand at y 48–55 (dry, top 55), except (15, 15): no blocks;
+    /// - an oak log at (3, 85, 3) above the water.
+    fn block(x: usize, y: i32, z: usize) -> &'static str {
+        if (x, y, z) == (3, 85, 3) {
+            "minecraft:oak_log"
+        } else if (x, z) == (15, 15) {
+            "minecraft:air"
+        } else if x < 8 && (48..=50).contains(&y) {
+            "minecraft:stone"
+        } else if x < 8 && (51..=62).contains(&y) {
+            "minecraft:water"
+        } else if x >= 8 && (48..=55).contains(&y) {
+            "minecraft:sand"
+        } else {
+            "minecraft:air"
+        }
+    }
+
+    /// The handmade chunk's NBT, with or without heightmaps.
+    fn handmade_chunk(with_heightmaps: bool) -> Vec<u8> {
+        let mut sections = Vec::new();
+        for sy in [3i8, 5] {
+            let names = [
+                "minecraft:air",
+                "minecraft:stone",
+                "minecraft:water",
+                "minecraft:sand",
+                "minecraft:oak_log",
+            ];
+            let idx: [u16; 4096] = std::array::from_fn(|k| {
+                let (x, z, y) = (k & 15, (k >> 4) & 15, i32::from(sy) * 16 + (k >> 8) as i32);
+                names.iter().position(|n| *n == block(x, y, z)).unwrap() as u16
+            });
+            let palette = Value::List(names.iter().map(|n| s(n)).collect());
+            sections.push(section(sy, palette, Some(pack(&idx, names.len()))));
+        }
+        // An all-air section on top, as the game saves them.
+        sections.push(section(10, Value::List(vec![s("minecraft:air")]), None));
+        let mut entries = vec![
+            ("Status", s("minecraft:full")),
+            ("DataVersion", Value::Int(5023)),
+            ("yPos", Value::Int(-4)),
+            ("sections", Value::List(sections)),
+        ];
+        if with_heightmaps {
+            let (mut mb, mut of) = ([0u16; 256], [0u16; 256]);
+            for i in 0..256 {
+                let (x, z) = (i % 16, i / 16);
+                let solid = |y: i32| !matches!(block(x, y, z), "minecraft:air");
+                let ground = |y: i32| solid(y) && block(x, y, z) != "minecraft:water";
+                let h = |f: &dyn Fn(i32) -> bool| {
+                    (-64..320)
+                        .rev()
+                        .find(|&y| f(y))
+                        .map_or(0, |y| (y + 65) as u16)
+                };
+                mb[i] = h(&solid);
+                of[i] = h(&ground);
+            }
+            entries.push((
+                "Heightmaps",
+                compound(vec![
+                    (
+                        "MOTION_BLOCKING",
+                        Value::LongArray(LongArray::new(heights(&mb, 9))),
+                    ),
+                    (
+                        "OCEAN_FLOOR",
+                        Value::LongArray(LongArray::new(heights(&of, 9))),
+                    ),
+                    // Present in real saves, not read.
+                    (
+                        "WORLD_SURFACE",
+                        Value::LongArray(LongArray::new(heights(&mb, 9))),
+                    ),
+                ]),
+            ));
+        }
+        fastnbt::to_bytes(&compound(entries)).unwrap()
+    }
+
+    fn handmade_region(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("aktis-lod-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let partial = fastnbt::to_bytes(&compound(vec![
+            ("Status", s("minecraft:features")),
+            ("sections", Value::List(vec![])),
+        ]))
+        .unwrap();
+        write_region(
+            &dir,
+            0,
+            0,
+            &[
+                ((0, 0), handmade_chunk(true)),
+                ((1, 0), handmade_chunk(false)),
+                ((2, 0), partial),
+                ((3, 0), vec![1, 2, 3, 4]),
+            ],
+        );
+        dir
+    }
+
+    fn name(states: &BlockStates, id: BlockId) -> &str {
+        &states.get(id).name
+    }
+
+    #[test]
+    fn columns_come_from_heightmaps_and_from_blocks_alike() {
+        let dir = handmade_region("columns");
+        let area = FarArea {
+            center: (0, 0),
+            detail_radius: -1,
+            far_radius: 4,
+        };
+        let mut states = BlockStates::default();
+        let mut calls = Vec::new();
+        let (far, stats) = load(&dir, &area, &mut states, |d, t| calls.push((d, t))).unwrap();
+        assert_eq!(
+            stats,
+            FarStats {
+                loaded: 2,
+                from_blocks: 1,
+                missing: 81 - 4,
+                not_full: 1,
+                failed: 1,
+            }
+        );
+        assert_eq!(calls.last(), Some(&(81, 81)));
+        assert_eq!(far.chunks().len(), 2);
+        let (a, cols) = far.get(0, 0).unwrap();
+        assert_eq!((a.level, cols.len()), (0, 256));
+        let at = |x: usize, z: usize| cols[z * 16 + x];
+        let wet = at(2, 9);
+        assert_eq!((wet.top, wet.floor), (62, 50));
+        assert_eq!(name(&states, wet.state), "minecraft:water");
+        assert_eq!(name(&states, wet.floor_state), "minecraft:stone");
+        assert!(wet.is_wet());
+        let dry = at(12, 0);
+        assert_eq!((dry.top, dry.floor), (55, 55));
+        assert_eq!(name(&states, dry.state), "minecraft:sand");
+        assert_eq!(dry.floor_state, AIR);
+        let log = at(3, 3);
+        assert_eq!((log.top, log.floor), (85, 85));
+        assert_eq!(name(&states, log.state), "minecraft:oak_log");
+        assert!(at(15, 15).is_empty());
+        // The chunk without heightmaps scans its blocks to the same columns.
+        let (_, scanned) = far.get(1, 0).unwrap();
+        assert_eq!(scanned, cols);
+        assert!(far.get(2, 0).is_none() && far.get(5, 5).is_none());
+        assert_eq!(far.column_count(), 512);
+        assert!(far.heap_bytes() >= 512 * 8);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn coarser_levels_keep_the_highest_column() {
+        let dir = handmade_region("levels");
+        // Chunk (0, 0) is 19 chunks from the centre (offset 16 → L0), chunk (1, 0) 20
+        // (offset 17 → L1); both hold the same blocks.
+        let area = FarArea {
+            center: (-19, 0),
+            detail_radius: 3,
+            far_radius: 21,
+        };
+        let mut states = BlockStates::default();
+        let (far, _) = load(&dir, &area, &mut states, |_, _| {}).unwrap();
+        let (b, cols) = far.get(1, 0).unwrap();
+        assert_eq!((b.level, cols.len()), (1, 64));
+        let at = |bx: usize, bz: usize| cols[bz * 8 + bx];
+        assert_eq!(
+            name(&states, at(1, 1).state),
+            "minecraft:oak_log",
+            "x 2–3, z 2–3"
+        );
+        assert_eq!(
+            (at(0, 0).top, at(0, 0).floor),
+            (62, 50),
+            "water keeps its floor"
+        );
+        assert_eq!(at(7, 7).top, 55, "the empty column loses to sand");
+        let (a, full) = far.get(0, 0).unwrap();
+        assert_eq!(a.level, 0);
+        assert_eq!(
+            downsample(full, 1),
+            cols,
+            "from blocks and from heightmaps agree"
+        );
+        // A level-4 chunk keeps the single highest column: the log.
+        let coarse = downsample(full, MAX_LEVEL);
+        assert_eq!(coarse.len(), 1);
+        assert_eq!(coarse[0].top, 85);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn states_are_interned_in_region_order_whatever_the_threads() {
+        let dir = handmade_region("order");
+        let area = FarArea {
+            center: (0, 0),
+            detail_radius: -1,
+            far_radius: 3,
+        };
+        let first = {
+            let mut st = BlockStates::default();
+            load(&dir, &area, &mut st, |_, _| {}).unwrap();
+            st
+        };
+        for _ in 0..5 {
+            let mut st = BlockStates::default();
+            load(&dir, &area, &mut st, |_, _| {}).unwrap();
+            assert_eq!(st, first);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
