@@ -44,6 +44,7 @@ fn full() -> ProjectFile {
             save: Some(PathBuf::from("/games/26.3/minecraft/saves/Test")),
             center: Some([120, -48]),
             radius: 12,
+            memory_budget_gb: 24,
             y_range: [0, 200],
             max_texture_size: 64,
         },
@@ -170,6 +171,7 @@ keep_frames = false
     let f = ProjectFile::from_toml(text).unwrap();
     assert_eq!(f.world.center, Some([0, 0]));
     assert_eq!(f.world.radius, 8);
+    assert_eq!(f.world.memory_budget_gb, 0, "missing = Auto");
     assert_eq!(f.packs.enabled, [PathBuf::from("/path/to/pbr-pack.zip")]);
     assert_eq!(f.engine.kind, EngineChoice::PathTracer);
     assert_eq!(f.engine.shader_pack, None, "empty path = none");
@@ -185,7 +187,7 @@ keep_frames = false
 #[test]
 fn out_of_range_values_are_clamped() {
     let f = ProjectFile::from_toml(
-        "[project]\nformat = 9\n[world]\nradius = 999\ny_range = [400, -100]\nmax_texture_size = 4\n\
+        "[project]\nformat = 9\n[world]\nradius = 999\nmemory_budget_gb = 99999\ny_range = [400, -100]\nmax_texture_size = 4\n\
          [engine]\nspp = 0\nbounces = 99\n[output]\nwidth = 3\nquality = 80\npath = \"\"\n",
     )
     .unwrap();
@@ -198,6 +200,7 @@ fn out_of_range_values_are_clamped() {
         (128, [WORLD_MIN_Y, WORLD_MAX_Y])
     );
     assert_eq!(f.world.max_texture_size, clamp_texture_size_cap(4));
+    assert_eq!(f.world.memory_budget_gb, crate::budget::MAX_BUDGET_GB);
     assert_eq!(
         (f.engine.spp, f.engine.bounces),
         (SPP_RANGE.0, BOUNCE_RANGE.1)
@@ -237,6 +240,7 @@ fn request_names_what_is_missing() {
         "lowest priority first"
     );
     assert_eq!((request.center, request.radius), (Some((120, -48)), 12));
+    assert_eq!(request.memory_budget_gb, 24);
     assert_eq!(
         (request.min_y, request.max_y, request.max_texture_size),
         (0, 200, 64)

@@ -1018,11 +1018,25 @@ optional project-file fields.
       BSL 29 of 921 600 pixels differ by ≤ 2/255. Tests: 1 unit, 1 compile rule, 1 GPU
       (a pack reads exact packed values); the handmade-pack GPU test also streams the
       world in one-quad batches and must render the same pixels.
-- [ ] 3. **Memory budget** (app, world): load-size estimate from task 1's per-chunk costs,
+- [x] 3. **Memory budget** (app, world): load-size estimate from task 1's per-chunk costs,
       a Memory budget setting (Auto), the detail radius shrinks over budget and the app says
       so; GPU out-of-memory errors caught. *Verify:* unit tests for the estimate; a low
       budget (e.g. 4 GB) on `Test` shrinks radius 64 (the save has only 6 820 full chunks,
       so radius 128 can't exceed the default budget there).
+      *Done (2026-12-01):* choices (maintainer): the control in the Project panel, saved
+      chunks counted from region headers (`World::chunk_rings`, 0.7 ms at radius 64),
+      checked against the load's peak, jobs and CLI (`--memory-budget`) included.
+      `budget.rs`: Auto = 50 % of RAM (`sysinfo`), estimate = 1.66 GiB + saved chunks ×
+      600 / 1 450 / 1 180 KiB (Preview / Path Tracer / Shader Pack), the loader loads the
+      largest radius that fits and says so; `memory_budget_gb` in project files; uploads
+      in wgpu out-of-memory scopes (`aktis_render::catch_out_of_memory`). The first costs
+      (from the benchmark) let BSL peak at 4.78 GB under 4 GB; refitted to the app's peaks
+      at radius 0/16/32. Verified in the app, radius 64 requested on `Test`: 4 GB →
+      radius 20 (BSL, peak 3.51 GB) / 18 (Path Tracer, 3.08 GB); 8 GB → 35 (7.54 GB) /
+      31 (7.22 GB). Not verified: an actual GPU out-of-memory failure (can't be provoked
+      safely); the panel's look (checked by code, not on screen). Open: switching to a
+      costlier engine after a load isn't re-checked. Tests: 4 unit (budget), 1 world, CLI
+      and project-file cases, 1 GPU, 1 opt-in real-save.
 - [ ] 4. **Far-terrain data** (world): `aktis_world::lod`: per-column top height, top block
       and water from `Heightmaps` + the top section, LOD levels 2/4/8/16 blocks per column,
       read in parallel. *Verify:* handmade chunk NBT tests; on the real save the columns

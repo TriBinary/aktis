@@ -21,7 +21,8 @@ the `m8_big_world` benchmark and byte counts per structure (task 1, see "Measure
 one geometry copy per engine in use (task 2a, see "Memory budget and residency");
 parallel chunk reading (task 2b, [world.md → Loading](world.md#loading)); 44-byte
 shader-pack vertices and a streamed pack upload (task 2c,
-[shader-packs.md → Geometry](shader-packs.md#geometry-m5-task-5-working)).
+[shader-packs.md → Geometry](shader-packs.md#geometry-m5-task-5-working)); the memory
+budget (task 3, see "Memory budget and residency").
 The rest is `Planned`; each part names the M8 task that builds it.
 
 ## Design
@@ -136,13 +137,48 @@ What each part holds after a load (task 2a **Working**, details in
 re-mesh plus an upload or a build, at radius 64: Path Tracer ~3 s (mesh 2.1 s, quad grid
 0.7 s, uploads 0.4 s), shader pack ~6 s (meshing included).
 
-**Budget:** Settings → Memory budget, *Auto* = 50 % of system RAM (`sysinfo`), or a number
-of GB. Before a load the app estimates the detail area's bytes from the chunk count (per-
-chunk costs measured in task 1, for the engine in use) plus the far area's. Over budget, the
-detail radius shrinks to the largest that fits, the far terrain stays, and the Project panel
-says so ("Detail radius lowered to 40 to fit the 32 GB memory budget"). GPU allocation
-failures are caught (wgpu error scopes): the engine that failed is disabled with a message,
-as the path tracer already is when it can't hold a world.
+**Budget** (task 3, **Working**; details in
+[app.md → Memory budget](app.md#memory-budget-m8-task-3-adr-0020)): Project panel → Memory
+budget, *Auto* = 50 % of system RAM (`sysinfo`), or a whole number of GB; also
+`memory_budget_gb` in project files and `--memory-budget`. Before a load the app counts the
+save's chunks within each radius from region headers (no chunk is decompressed) and
+estimates the load's **peak** for the costliest engine in use: 1.66 GiB fixed plus a cost per
+saved chunk. Over budget, the detail radius shrinks to the largest that fits, and the app
+says so ("Radius lowered from 64 to 21 to fit the 4.0 GB memory budget."; the Project panel
+warns before Load). The far terrain will add its own estimate (task 6). GPU allocation
+failures are caught (wgpu out-of-memory scopes): the engine that failed is disabled with a
+message.
+
+#### Memory budget measurements (task 3)
+
+The app's peak footprint (`footprint` every 0.5 s, release, `Test` around spawn, 128 px
+textures, BSL, M5 Max 64 GB, 2026-12-01) at fixed radii, unlimited budget:
+
+| Engine | Radius 0 (1 chunk) | Radius 16 (1 089) | Radius 32 (4 225) |
+|---|---|---|---|
+| Preview | 0.98 GB | 2.09 GB | 2.38 GB |
+| Path Tracer | 0.93 GB | 3.29 GB | 7.93 GB |
+| Shader Pack | 1.14 GB | 2.96 GB | 6.76 GB |
+
+Fitted (the estimate covers every point, and the benchmark's 11.5 GiB at radius 64):
+`FIXED_BYTES` 1 700 MiB, per saved chunk Preview 600 KiB, Path Tracer 1 450 KiB, Shader
+Pack 1 180 KiB. The first try, built from the benchmark's per-structure bytes (fixed
+512 MiB, 1 010 KiB per chunk for shader packs), let BSL peak at 4.78 GB under a 4 GB
+budget: the app holds more than the benchmark (window, pack targets and pipelines, the
+world mesh's growth while meshing).
+
+With the fitted costs, radius 64 requested on `Test`:
+
+| Engine | Budget | Radius loaded | Saved chunks | Estimate | Peak measured |
+|---|---|---|---|---|---|
+| Shader Pack | 4 GB | 20 | 1 681 | 3.8 GB | 3.51 GB |
+| Shader Pack | 8 GB | 35 | 5 041 | 7.9 GB | 7.54 GB |
+| Path Tracer | 4 GB | 18 | 1 369 | 3.8 GB | 3.08 GB |
+| Path Tracer | 8 GB | 31 | 3 969 | 7.7 GB | 7.22 GB |
+
+Counting the rings takes 0.7 ms at radius 64. Saved chunks include ones that aren't fully
+generated (`Test` has 11 095 saved, 6 820 full within radius 64), so sparse saves are
+estimated on the safe side.
 
 ### Re-centring (task 9)
 
@@ -160,9 +196,9 @@ terrain.
 |---|---|---|
 | Project panel | Detail radius (was Radius) | 8 chunks (0–128) |
 | Project panel | Far radius | 64 chunks (0 = off, up to 512) |
-| Project panel | Estimate | Chunks and GB for the detail and far areas |
-| Settings | Memory budget | Auto (50 % of RAM) |
-| CLI | `--radius` (detail), `--far-radius` | as above |
+| Project panel | Estimate | Chunks (in the square and saved) and the peak GB for the detail area (task 3); the far area joins in task 6 |
+| Project panel | Memory budget | Auto (50 % of RAM) |
+| CLI | `--radius` (detail), `--far-radius` (planned), `--memory-budget` | as above |
 | Project file | `[world] radius`, `far_radius`, `memory_budget_gb` | see [scene.md → Project file](scene.md#project-file) |
 
 ### Measurements

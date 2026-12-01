@@ -15,7 +15,8 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::animate::{self, CameraOverride};
-use crate::cli::{Args, LARGE_RADIUS};
+use crate::budget::{Budget, Fitted};
+use crate::cli::Args;
 use crate::denoising::{self, DenoiseSettings, Denoising};
 use crate::ffmpeg::{self, Encoder, Ffmpeg};
 use crate::fly::{FlyCamera, MoveKeys};
@@ -38,6 +39,7 @@ use crate::queue::{self, NewJob, QueueStatus, RenderQueue};
 use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
 use crate::timeline_panel::{self, PanelState};
 use crate::viewport::{Engines, FrameKey, Source, Viewport, frame_guide, pixel_size};
+use aktis_render::catch_out_of_memory;
 
 /// eframe storage key for [`Saved`].
 const STORAGE_KEY: &str = "aktis";
@@ -116,7 +118,10 @@ struct Saved {
 /// Summary of the uploaded world, for the project panel.
 struct WorldInfo {
     name: String,
+    /// Radius loaded (lower than the request's when the memory budget lowered it).
     radius: i32,
+    /// What the memory budget did on this load.
+    fitted: Option<Fitted>,
     /// Quads of the meshed world (`None` until a mesh was built for an engine).
     quads: Option<u64>,
     /// Preview draws per frame and GPU memory, while its geometry is on the GPU.
@@ -455,12 +460,6 @@ impl AktisApp {
         }
         let sel = app.project.settings.selection.normalized();
         if let (Some(jar), Some(world)) = (args.jar, args.world) {
-            if args.radius > LARGE_RADIUS {
-                log::warn!(
-                    "radius {} is above {LARGE_RADIUS}; loading may be slow",
-                    args.radius
-                );
-            }
             let request = LoadRequest {
                 jar,
                 packs: args.packs,
@@ -472,6 +471,7 @@ impl AktisApp {
                 center: args.center,
                 min_y: sel.min_y,
                 max_y: sel.max_y,
+                memory_budget_gb: args.memory_budget_gb.unwrap_or(sel.memory_budget_gb),
             };
             app.start_load(request, false, None, None);
         } else if app.project.settings.reopen {
@@ -512,9 +512,13 @@ impl AktisApp {
         self.error = None;
         // Replacing a running load drops (cancels) it.
         self.load = Some(PendingLoad {
-            task: LoadTask::spawn(request.clone(), reuse, self.wanted_residency(), move || {
-                ctx.request_repaint()
-            }),
+            task: LoadTask::spawn(
+                request.clone(),
+                reuse,
+                self.wanted_residency(),
+                Some(Budget::new(request.memory_budget_gb, self.engines_in_use())),
+                move || ctx.request_repaint(),
+            ),
             request,
             from_panel,
             camera,
@@ -545,7 +549,7 @@ impl AktisApp {
             entities: Arc::clone(&w.entities),
             assets: w.assets,
             celestial: w.celestial,
-            render_distance: (pending.request.radius as f32 + 0.5) * 16.0,
+            render_distance: (w.radius as f32 + 0.5) * 16.0,
         });
         if let Some(camera) = &pending.camera {
             self.scene.camera = camera.clone();
@@ -559,12 +563,15 @@ impl AktisApp {
                 center: w.center,
                 grid: w.grid,
                 entities: w.entities,
+                radius: w.radius,
+                fitted: w.fitted.clone(),
             },
             reused: w.reused,
+            fitted: w.fitted,
             textures: TextureInfo::of(pack_world.assets.textures()),
             pack_world,
             name: w.name,
-            radius: pending.request.radius,
+            radius: w.radius,
             quads: None,
             preview: None,
             pt_mib: None,
@@ -589,16 +596,21 @@ impl AktisApp {
 
     /// The geometry the viewport's engine and the queue's current job need (ADR 0020).
     fn wanted_residency(&self) -> Residency {
+        self.engines_in_use()
+            .into_iter()
+            .map(Residency::for_engine)
+            .fold(Residency::default(), Residency::union)
+    }
+
+    /// The engines in use: the viewport's and the queue's current job's (the memory budget
+    /// sizes a load for the costliest).
+    fn engines_in_use(&self) -> Vec<EngineChoice> {
         let job = self
             .job
             .as_ref()
             .map(|j| j.spec().engine)
             .or(self.queue_engine);
-        let mut wanted = Residency::for_engine(self.engine);
-        if let Some(engine) = job {
-            wanted = wanted.union(Residency::for_engine(engine));
-        }
-        wanted
+        std::iter::once(self.engine).chain(job).collect()
     }
 
     /// Whether `engine`'s geometry for the world on screen is on the GPU (shader packs are
@@ -623,8 +635,15 @@ impl AktisApp {
         };
         w.quads = Some(mesh.stats.quads as u64);
         let textures = w.pack_world.assets.textures();
+        // Uploads run in an out-of-memory error scope: a GPU that can't hold the world
+        // disables that engine with a message instead of ending the app (ADR 0020).
+        let device = &self.gpu.device;
         if wanted.preview {
-            match self.preview.upload_world(&self.gpu, mesh, textures) {
+            match catch_out_of_memory(device, || {
+                self.preview.upload_world(&self.gpu, mesh, textures)
+            })
+            .and_then(|r| r)
+            {
                 Ok(()) => {
                     let stats = self.preview.stats();
                     w.preview = Some((stats.draws, stats.gpu_bytes as f64 / 1048576.0));
@@ -632,15 +651,18 @@ impl AktisApp {
                 }
                 Err(e) => {
                     log::error!("upload failed: {e}");
+                    self.preview.clear_world();
                     self.error = Some(format!("Can't show this world: {e}"));
                 }
             }
         }
         if let (true, Some(grid)) = (wanted.path_tracer, quad_grid) {
             // The preview works without the path tracer, so a failure only disables it.
-            match self
-                .path_tracer
-                .upload_world(&self.gpu, grid, mesh.origin, textures)
+            match catch_out_of_memory(device, || {
+                self.path_tracer
+                    .upload_world(&self.gpu, grid, mesh.origin, textures)
+            })
+            .and_then(|r| r)
             {
                 Ok(()) => {
                     w.pt_mib = Some(self.path_tracer.stats().gpu_bytes as f64 / 1048576.0);
@@ -1952,6 +1974,7 @@ impl AktisApp {
                 radius: r.radius,
                 min_y: r.min_y,
                 max_y: r.max_y,
+                memory_budget_gb: r.memory_budget_gb,
             });
             world.max_texture_size = r.max_texture_size;
             let packs = PacksSection {
@@ -2404,7 +2427,11 @@ impl AktisApp {
             request,
             texture_layers: *layers,
         });
-        match self.project.ui(ui, loading, shown_camera_position, shown) {
+        let engines = self.engines_in_use();
+        match self
+            .project
+            .ui(ui, loading, shown_camera_position, shown, &engines)
+        {
             Some(PanelAction::Load(request)) => {
                 self.world_override = None;
                 self.start_load(request, true, None, None);
@@ -2435,7 +2462,15 @@ impl AktisApp {
                 ui.label(&w.name);
                 ui.end_row();
                 ui.label("Radius");
-                ui.label(format!("{} chunks", w.radius));
+                let radius = ui.label(format!("{} chunks", w.radius));
+                if let Some(f) = &w.fitted {
+                    radius.on_hover_text(format!(
+                        "{} saved chunks; estimated peak {} of the {} memory budget",
+                        f.chunks,
+                        crate::budget::gb_label(f.estimate),
+                        crate::budget::gb_label(f.budget)
+                    ));
+                }
                 ui.end_row();
                 ui.label("Quads");
                 ui.label(match w.quads {
@@ -2490,6 +2525,9 @@ impl AktisApp {
                 });
                 ui.end_row();
             });
+            if let Some(m) = w.fitted.as_ref().and_then(Fitted::message) {
+                ui.colored_label(ui.visuals().warn_fg_color, m);
+            }
             for warning in &w.pack_warnings {
                 ui.colored_label(ui.visuals().warn_fg_color, warning);
             }

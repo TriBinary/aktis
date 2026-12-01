@@ -2,6 +2,7 @@
 
 mod animate;
 mod app;
+mod budget;
 mod cli;
 mod denoising;
 mod ffmpeg;

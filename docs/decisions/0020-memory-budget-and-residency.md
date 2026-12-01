@@ -56,6 +56,14 @@ Agreed with the maintainer on 2026-11-30 (M8 plan, all defaults). Details are in
   memory when it's smaller than half of RAM. Error scopes keep that from crashing. A separate
   GPU cap stays an open question.
 
+## Amendments
+
+- **2026-12-01 (task 3, maintainer):** the control lives in the Project panel (the app has
+  no Settings window); saved chunks are counted from region headers rather than assumed
+  from `(2r + 1)²`; the estimate is the load's peak; queued jobs and the command line
+  (`--memory-budget`) follow the budget too. Per-chunk costs are fitted to the app's
+  measured peak footprint (`far-terrain.md` → "Memory budget measurements").
+
 ## Alternatives considered
 
 - **Keep every engine's data resident** (as before): instant engine switches, but it costs

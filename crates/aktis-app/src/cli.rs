@@ -6,13 +6,11 @@ use anyhow::{Context, bail};
 
 /// Default chunk radius around the centre.
 pub const DEFAULT_RADIUS: i32 = 8;
-/// Radii above this load slowly and use a lot of memory; the app warns.
-pub const LARGE_RADIUS: i32 = 32;
 
 /// Usage text printed for `--help` and on bad arguments.
 pub const USAGE: &str = "\
 Usage: aktis [--jar <client.jar> --world <save folder>] [--pack <path>]... [--radius <chunks>]
-             [--center <x>,<z>] [--shaderpack <path>]
+             [--center <x>,<z>] [--memory-budget <GB>] [--shaderpack <path>]
 
   --jar <path>      Minecraft client jar to read block assets from
   --pack <path>     resource pack (zip or folder) on top of the jar; repeat for more,
@@ -20,6 +18,9 @@ Usage: aktis [--jar <client.jar> --world <save folder>] [--pack <path>]... [--ra
   --world <path>    save folder to load (the one containing level.dat)
   --radius <n>      chunk radius around the centre (default 8)
   --center <x>,<z>  block position to centre the selection on (default: world spawn)
+  --memory-budget <GB>
+                    memory a load may use; the radius shrinks to fit (default 0 = Auto,
+                    half of the system RAM)
   --shaderpack <path>
                     render with this shader pack (zip or folder) for this run
   -h, --help        show this help
@@ -38,6 +39,8 @@ pub struct Args {
     pub radius: i32,
     /// Selection centre (block x, z); `None` = world spawn.
     pub center: Option<(i32, i32)>,
+    /// Memory budget in GB (0 = Auto); `None` = the Project panel's.
+    pub memory_budget_gb: Option<u32>,
     /// Shader pack to render with for this run (selects the Shader Pack engine).
     pub shaderpack: Option<PathBuf>,
     /// `--help` was given.
@@ -52,6 +55,7 @@ impl Default for Args {
             world: None,
             radius: DEFAULT_RADIUS,
             center: None,
+            memory_budget_gb: None,
             shaderpack: None,
             help: false,
         }
@@ -87,6 +91,17 @@ impl Args {
                         .ok()
                         .filter(|r| *r >= 0)
                         .with_context(|| format!("--radius: not a chunk count: {v}"))?;
+                }
+                "--memory-budget" => {
+                    let v = value("--memory-budget")?;
+                    out.memory_budget_gb = Some(
+                        v.parse()
+                            .ok()
+                            .filter(|gb| *gb <= crate::budget::MAX_BUDGET_GB)
+                            .with_context(|| {
+                                format!("--memory-budget: not a whole number of GB: {v}")
+                            })?,
+                    );
                 }
                 "--center" => {
                     let v = value("--center")?;
@@ -134,8 +149,11 @@ mod tests {
             "--radius",
             "4",
             "--center=-480,320",
+            "--memory-budget",
+            "16",
         ])
         .unwrap();
+        assert_eq!(a.memory_budget_gb, Some(16));
         assert_eq!(a.jar, Some(PathBuf::from("/a/client.jar")));
         assert_eq!(a.world, Some(PathBuf::from("/b/Test")));
         assert_eq!(a.radius, 4);
@@ -168,6 +186,13 @@ mod tests {
         assert!(parse(&["--jar", "a"]).is_err());
         assert!(parse(&["--bogus"]).is_err());
         assert!(parse(&["--world"]).is_err());
+        assert!(parse(&["--memory-budget", "lots"]).is_err());
+        assert!(parse(&["--memory-budget", "-4"]).is_err());
+        assert!(parse(&["--memory-budget=99999"]).is_err());
+        assert_eq!(
+            parse(&["--memory-budget=0"]).unwrap().memory_budget_gb,
+            Some(0)
+        );
     }
 
     #[test]

@@ -9,9 +9,11 @@ use aktis_world::World;
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{DEFAULT_RADIUS, LARGE_RADIUS};
+use crate::budget::{self, Budget, MAX_BUDGET_GB};
+use crate::cli::DEFAULT_RADIUS;
 use crate::loader::LoadRequest;
 use crate::packs::{self, PackChoice, PacksCache};
+use crate::project_file::EngineChoice;
 use aktis_assets::{
     DEFAULT_MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE_CAP, MIN_TEXTURE_SIZE_CAP, clamp_texture_size_cap,
     texture_array_bytes,
@@ -36,6 +38,8 @@ pub struct SelectionSettings {
     pub min_y: i32,
     /// Highest block row loaded.
     pub max_y: i32,
+    /// Memory budget in GB that may lower the radius (0 = Auto, ADR 0020).
+    pub memory_budget_gb: u32,
 }
 
 impl Default for SelectionSettings {
@@ -45,6 +49,7 @@ impl Default for SelectionSettings {
             radius: DEFAULT_RADIUS,
             min_y: WORLD_MIN_Y,
             max_y: WORLD_MAX_Y,
+            memory_budget_gb: 0,
         }
     }
 }
@@ -61,6 +66,7 @@ impl SelectionSettings {
             radius: self.radius.clamp(0, MAX_RADIUS),
             min_y: a.min(b),
             max_y: a.max(b),
+            memory_budget_gb: self.memory_budget_gb.min(MAX_BUDGET_GB),
         }
     }
 
@@ -142,6 +148,7 @@ impl ProjectSettings {
             center: sel.center,
             min_y: sel.min_y,
             max_y: sel.max_y,
+            memory_budget_gb: sel.memory_budget_gb,
         })
     }
 }
@@ -166,6 +173,9 @@ struct WorldSummary {
     spawn: Option<IVec3>,
 }
 
+/// Save folder and centre chunk the saved-chunk counts belong to.
+type SavedChunksKey = (PathBuf, (i32, i32));
+
 /// Panel state: saved settings plus the scanned instances and saves.
 pub struct ProjectPanel {
     /// Saved choices.
@@ -175,6 +185,9 @@ pub struct ProjectPanel {
     world_summary: Option<Result<WorldSummary, String>>,
     message: Option<String>,
     packs: PacksCache,
+    /// Saved chunks within each radius up to the largest offered, for the memory estimate,
+    /// keyed by save folder and centre chunk (region headers are read once per key).
+    saved_chunks: Option<(SavedChunksKey, Result<Vec<u64>, String>)>,
 }
 
 impl ProjectPanel {
@@ -187,6 +200,7 @@ impl ProjectPanel {
             world_summary: None,
             message: None,
             packs: PacksCache::default(),
+            saved_chunks: None,
         };
         panel.rescan();
         panel
@@ -233,6 +247,22 @@ impl ProjectPanel {
                 })
                 .map_err(|e| e.to_string())
         });
+    }
+
+    /// Saved chunks within each radius 0..=128 around the chunk holding `center` (block x,
+    /// z) of the chosen world, from region headers; cached until the world or centre chunk
+    /// changes.
+    fn saved_chunks(&mut self, center: (i32, i32)) -> Option<&Result<Vec<u64>, String>> {
+        let path = self.settings.world.clone()?;
+        let key = (path, (center.0.div_euclid(16), center.1.div_euclid(16)));
+        if self.saved_chunks.as_ref().is_none_or(|(k, _)| *k != key) {
+            let counted = World::open(&key.0)
+                .and_then(|w| w.chunk_rings(aktis_world::Dimension::Overworld, key.1, MAX_RADIUS))
+                .map(|rings| aktis_world::cumulative(&rings))
+                .map_err(|e| e.to_string());
+            self.saved_chunks = Some((key, counted));
+        }
+        self.saved_chunks.as_ref().map(|(_, c)| c)
     }
 
     /// Whether `dir` is one of the scanned instances' game folders.
@@ -318,6 +348,7 @@ impl ProjectPanel {
         loading: bool,
         camera: glam::Vec3,
         shown: Option<Shown<'_>>,
+        engines: &[EngineChoice],
     ) -> Option<PanelAction> {
         let mut action = None;
 
@@ -511,12 +542,24 @@ impl ProjectPanel {
             ui.label("to");
             ui.add(egui::DragValue::new(&mut sel.max_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
         });
-        ui.weak(format!("{} chunks", sel.chunk_count()));
-        if sel.radius > LARGE_RADIUS {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("Above {LARGE_RADIUS} chunks: slow to load, lots of memory."),
-            );
+        budget_ui(ui, &mut sel.memory_budget_gb);
+        let sel = sel.normalized();
+        let center = sel
+            .center
+            .unwrap_or_else(|| spawn.map_or((0, 0), |s| (s.x, s.z)));
+        let budget = Budget::new(sel.memory_budget_gb, engines.iter().copied());
+        match self.saved_chunks(center) {
+            Some(Ok(per_radius)) => estimate_ui(ui, &sel, per_radius, budget),
+            Some(Err(e)) => {
+                ui.weak(format!("{} chunks", sel.chunk_count()));
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("Can't count the save's chunks: {e}"),
+                );
+            }
+            None => {
+                ui.weak(format!("{} chunks", sel.chunk_count()));
+            }
         }
 
         ui.add_space(6.0);
@@ -535,6 +578,67 @@ impl ProjectPanel {
             }
         }
         action
+    }
+}
+
+/// Memory budget: Auto (half of the RAM) or a number of GB.
+fn budget_ui(ui: &mut egui::Ui, gb: &mut u32) {
+    ui.horizontal(|ui| {
+        ui.label("Memory budget");
+        let mut custom = *gb > 0;
+        let auto = format!(
+            "Auto ({})",
+            budget::gb_label(budget::budget_bytes(0, budget::total_ram()))
+        );
+        if ui
+            .radio_value(&mut custom, false, auto)
+            .on_hover_text("Half of this computer's memory")
+            .clicked()
+        {
+            *gb = 0;
+        }
+        if ui.radio_value(&mut custom, true, "Custom").clicked() && *gb == 0 {
+            // Start from the Auto value, rounded down.
+            *gb = (budget::budget_bytes(0, budget::total_ram()) / 1_000_000_000).max(1) as u32;
+        }
+        if custom {
+            ui.add(
+                egui::DragValue::new(gb)
+                    .range(1..=budget::MAX_BUDGET_GB)
+                    .suffix(" GB"),
+            );
+        }
+    })
+    .response
+    .on_hover_text(
+        "A load that would need more memory at its peak loads a smaller radius instead.",
+    );
+}
+
+/// Chunk counts and the memory estimate for `sel`, and the radius a load would use.
+fn estimate_ui(ui: &mut egui::Ui, sel: &SelectionSettings, per_radius: &[u64], budget: Budget) {
+    let radius = sel.radius.max(0) as usize;
+    let saved = per_radius.get(radius).copied().unwrap_or(0);
+    ui.weak(format!(
+        "{} chunks, {saved} saved · peak ≈ {} of {}",
+        sel.chunk_count(),
+        budget::gb_label(budget.estimate(saved)),
+        budget::gb_label(budget.bytes)
+    ))
+    .on_hover_text(
+        "Estimated memory at the peak of loading for the engine in use (CPU and GPU), \
+         from the chunks the save has. Saved chunks include ones not fully generated.",
+    );
+    let fits = budget.fit_radius(per_radius, sel.radius);
+    if fits < sel.radius {
+        let chunks = per_radius.get(fits as usize).copied().unwrap_or(0);
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!(
+                "Over the memory budget: Load uses radius {fits} ({chunks} saved chunks, ≈ {}).",
+                budget::gb_label(budget.estimate(chunks))
+            ),
+        );
     }
 }
 
@@ -606,6 +710,7 @@ mod tests {
             world_summary: None,
             message: None,
             packs: PacksCache::default(),
+            saved_chunks: None,
         };
         let game = PathBuf::from("/games/26.3/minecraft");
         let inside = game.join("resourcepacks/pbr.zip");
@@ -618,6 +723,7 @@ mod tests {
                 radius: 500,
                 min_y: 100,
                 max_y: 0,
+                memory_budget_gb: 99_999,
             },
             64,
             vec![outside.clone(), inside.clone()],
@@ -632,6 +738,7 @@ mod tests {
                 radius: MAX_RADIUS,
                 min_y: 0,
                 max_y: 100,
+                memory_budget_gb: MAX_BUDGET_GB,
             },
             "normalised"
         );
@@ -662,8 +769,10 @@ mod tests {
             radius: 1000,
             min_y: 400,
             max_y: -100,
+            memory_budget_gb: 16,
         }
         .normalized();
+        assert_eq!(s.memory_budget_gb, 16);
         assert_eq!(s.radius, MAX_RADIUS);
         assert_eq!((s.min_y, s.max_y), (WORLD_MIN_Y, WORLD_MAX_Y));
         assert_eq!(SelectionSettings::default().chunk_count(), 17 * 17);

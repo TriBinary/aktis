@@ -7,6 +7,13 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Memory budget (Project panel, Auto = half of your RAM, or a number of GB; also
+  `memory_budget_gb` in project files and `--memory-budget`): before loading, Aktis counts
+  the chunks the save really has around the centre and estimates the load's peak memory for
+  the engine in use. If it's over the budget, a smaller radius loads and the app says so
+  ("Radius lowered from 64 to 21 to fit the 4.0 GB memory budget."); the panel shows the
+  estimate and warns before Load. Queued jobs follow it too. Running out of GPU memory
+  while uploading a world now disables that engine with a message instead of crashing.
 - Opt-in benchmark `m8_big_world`: time and memory of each load stage (chunks, assets,
   mesh, quad grid, preview, path-tracer and shader-pack uploads) and of freeing them, with
   the macOS process footprint split into malloc and GPU; byte counts
@@ -314,6 +321,7 @@ uses [Semantic Versioning](https://semver.org/).
   pack and saves a PNG. BSL v10.1.8 renders the scene recognizably by day and night.
 
 ### Changed
+- The Project panel's warning above radius 32 is replaced by the memory estimate.
 - Shader packs need much less memory on big worlds: pack vertices are 44 bytes instead of
   52 (`mc_Entity` and `at_midBlock` are stored as integers; packs still read the exact
   values), and the world is turned into pack vertices and uploaded section by section

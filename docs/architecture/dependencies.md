@@ -15,7 +15,7 @@ used.
 | `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. |
 | `naga` | 30 | pt (tests), sp | Used | Shader translation/validation. pt: validates `trace.wgsl` in a unit test (`wgsl-in`), so CI without a GPU catches WGSL errors. sp: `spv-in` (SPIR-V from glslang → module, validated, uniform offsets read back); its tests add `msl-out`/`hlsl-out` (census). Same major version as wgpu. |
 | `bytemuck` | 1 | render, pt, sp | Used | Safe casting of GPU buffer structs (sp: `PackVertex`). |
-| `pollster` | 1 | render, pt (tests), sp, app (tests) | Used | Blocking on wgpu futures in tests; sp: reading the error scope after building a pipeline. |
+| `pollster` | 1 | render, pt (tests), sp, app (tests) | Used | Blocking on wgpu futures in tests; sp: reading the error scope after building a pipeline; render: reading the out-of-memory scope around uploads (`catch_out_of_memory`, M8 task 3). |
 | `shaderc` | 0.10 | sp | Used | GLSL → SPIR-V via glslang for shader packs (ADR 0004, ADR 0014), and its preprocessor with an include callback. Feature `build-from-source`: always builds glslang (~1.5 min the first time on an M5 Max), never a system or Vulkan SDK library; needs CMake, Python 3 and a C++ toolchain for every build of `aktis-sp` and the app. |
 
 ## Data & formats
@@ -49,6 +49,7 @@ used.
 | `rayon` | 1 | world, render, pt | Used | Parallel chunk parsing and section building (world, M8 task 2b); parallel meshing of sections; parallel quad-grid build. |
 | `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |
 | `rfd` | 0.18 | app | Used | Native folder dialog ("Add folder…" in the project panel). |
+| `sysinfo` | 0.40 | app | Used | Total system RAM for the memory budget's Auto setting (M8 task 3, ADR 0020). `default-features = false`, feature `system` only; read once. MIT. Pure Rust (on macOS through `objc2-core-foundation` / `objc2-io-kit` and `libc`; no C build). |
 
 ## Adding a dependency
 

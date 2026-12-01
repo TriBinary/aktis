@@ -117,6 +117,25 @@ pub enum RenderError {
     /// A GPU operation failed (mapping, polling).
     #[error("GPU error: {0}")]
     Gpu(String),
+    /// The GPU ran out of memory for an allocation ([`catch_out_of_memory`]).
+    #[error("out of GPU memory: {0}")]
+    OutOfMemory(String),
+}
+
+/// Runs `f` inside a wgpu out-of-memory error scope: an allocation the GPU can't make
+/// (e.g. a world's vertex buffers) comes back as [`RenderError::OutOfMemory`] instead of
+/// reaching the device's uncaptured-error handler, which would end the app (M8 task 3,
+/// ADR 0020). The scope covers only this thread's calls.
+pub fn catch_out_of_memory<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> T,
+) -> Result<T, RenderError> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let value = f();
+    match pollster::block_on(scope.pop()) {
+        Some(e) => Err(RenderError::OutOfMemory(e.to_string())),
+        None => Ok(value),
+    }
 }
 
 /// An engine's current output image, ready to show in the UI.

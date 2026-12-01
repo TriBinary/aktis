@@ -63,8 +63,11 @@ pub struct WorldSection {
     /// Block `[x, z]` centre; omitted = spawn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub center: Option<[i32; 2]>,
-    /// Chunk radius.
+    /// Chunk radius (the detail radius).
     pub radius: i32,
+    /// Memory budget in GB, 0 = Auto (50 % of RAM); lowers the radius when a load wouldn't
+    /// fit (ADR 0020).
+    pub memory_budget_gb: u32,
     /// Lowest and highest block row.
     pub y_range: [i32; 2],
     /// Texture size cap in pixels.
@@ -80,6 +83,7 @@ impl Default for WorldSection {
             save: None,
             center: None,
             radius: sel.radius,
+            memory_budget_gb: sel.memory_budget_gb,
             y_range: [sel.min_y, sel.max_y],
             max_texture_size: DEFAULT_MAX_TEXTURE_SIZE,
         }
@@ -94,6 +98,7 @@ impl WorldSection {
             radius: self.radius,
             min_y: self.y_range[0],
             max_y: self.y_range[1],
+            memory_budget_gb: self.memory_budget_gb,
         }
         .normalized()
     }
@@ -103,6 +108,7 @@ impl WorldSection {
         let sel = sel.normalized();
         self.center = sel.center.map(|(x, z)| [x, z]);
         self.radius = sel.radius;
+        self.memory_budget_gb = sel.memory_budget_gb;
         self.y_range = [sel.min_y, sel.max_y];
     }
 }
@@ -307,6 +313,7 @@ impl ProjectFile {
             center: sel.center,
             min_y: sel.min_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
             max_y: sel.max_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
+            memory_budget_gb: sel.memory_budget_gb,
         })
     }
 }

@@ -320,3 +320,23 @@ fn draws_the_camera_path_overlay() {
     assert!(!on_line(&rgba, 2), "cleared overlay");
     assert!(near(pixel(&rgba, 64, 2, 2), [135, 184, 255], 3));
 }
+
+/// M8 task 3: uploads inside `catch_out_of_memory` pass their value through when the GPU has
+/// the memory (an actual out-of-memory failure can't be provoked safely in a test).
+#[test]
+fn out_of_memory_scope_passes_successful_uploads_through() {
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let buffer = aktis_render::catch_out_of_memory(&gpu.device, || {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("oom scope test"),
+            size: 1 << 20,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        })
+    })
+    .expect("1 MiB fits");
+    assert_eq!(buffer.size(), 1 << 20);
+}

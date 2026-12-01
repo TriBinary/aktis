@@ -14,7 +14,8 @@ palette decoding into a `BlockGrid` with interned block states, saved block and 
 entities (`World::load_entities`). Biomes, block entities
 and other entities (mobs, armor stands) are `Planned`. `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1).
 Parallel chunk reading (M8 task 2b, see "Loading"); `BlockGrid`, `BlockStates` and
-`LightData` compare with `==`. M8 (planned): and a far-terrain reader of chunk heightmaps (`lod`), see
+`LightData` compare with `==`. `World::chunk_rings` counts saved chunks per ring from region
+headers (M8 task 3, see "Loading"). M8 (planned): and a far-terrain reader of chunk heightmaps (`lod`), see
 [far-terrain.md](far-terrain.md) and ADR 0019.
 
 ## Design
@@ -67,6 +68,13 @@ Parallel chunk reading (M8 task 2b, see "Loading"); `BlockGrid`, `BlockStates` a
   batch). Decompression stays sequential within a region file. That matters for few, big
   regions (radius 8 spans ~2 regions); task 4 revisits it when far terrain reads many
   chunks.
+
+`World::chunk_rings(dim, center_chunk, radius)` (M8 task 3, `rings.rs`) returns the number of
+saved chunks at each Chebyshev distance `0..=radius` from a chunk; `cumulative` turns it
+into chunks per radius. It reads only each region file's 4 KiB location table (a non-zero
+entry = a saved chunk), so it doesn't know whether a chunk is fully generated. Missing
+region files have no chunks; a short header is logged and counts as empty. 0.7 ms for
+radius 64 on `Test`. The app's memory budget sizes the radius with it.
 
 ### File format (26.3, data version 5023)
 

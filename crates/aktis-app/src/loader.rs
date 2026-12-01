@@ -9,6 +9,9 @@
 //! the preview and the path tracer, the quad grid for the path tracer. The shader-pack engine
 //! meshes on its own build thread. When another engine is chosen later, [`MeshTask`] builds
 //! its geometry from the kept blocks without reading the save again.
+//!
+//! With a [`Budget`] (M8 task 3, ADR 0020) the load first counts the save's chunks from region
+//! headers and lowers the radius to the largest whose estimated peak fits ([`fit`]).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +26,8 @@ use aktis_sp::sky::CelestialTextures;
 use aktis_world::{BlockGrid, Dimension, Entity, Selection, World};
 use anyhow::Context;
 use glam::IVec3;
+
+use crate::budget::{self, Budget, Fitted};
 
 /// What to load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,11 +48,13 @@ pub struct LoadRequest {
     pub min_y: i32,
     /// Highest block row to load.
     pub max_y: i32,
+    /// Memory budget in GB, 0 = Auto (ADR 0020): the radius shrinks to fit it.
+    pub memory_budget_gb: u32,
 }
 
 impl LoadRequest {
-    /// Whether `other` reads the same blocks (world and selection), so its block grid can be
-    /// reused; jar and packs may differ.
+    /// Whether `other` reads the same blocks (world, selection and budget), so its block
+    /// grid can be reused; jar and packs may differ.
     pub fn same_blocks(&self, other: &Self) -> bool {
         (
             &self.world,
@@ -55,12 +62,14 @@ impl LoadRequest {
             self.center,
             self.min_y,
             self.max_y,
+            self.memory_budget_gb,
         ) == (
             &other.world,
             other.radius,
             other.center,
             other.min_y,
             other.max_y,
+            other.memory_budget_gb,
         )
     }
 }
@@ -141,6 +150,10 @@ pub struct Reuse {
     pub grid: Arc<BlockGrid>,
     /// The selection's drawable entities (paintings, item frames, displays).
     pub entities: Arc<Vec<Entity>>,
+    /// Chunk radius actually loaded (the request's, or lower to fit the memory budget).
+    pub radius: i32,
+    /// What the memory budget did, if the load checked it.
+    pub fitted: Option<Fitted>,
 }
 
 /// A loaded, meshed world ready for upload.
@@ -153,6 +166,10 @@ pub struct LoadedWorld {
     pub grid: Arc<BlockGrid>,
     /// The selection's drawable entities (kept with the blocks).
     pub entities: Arc<Vec<Entity>>,
+    /// Chunk radius actually loaded (≤ the request's, see `fitted`).
+    pub radius: i32,
+    /// What the memory budget did, if the load checked it.
+    pub fitted: Option<Fitted>,
     /// The blocks came from a [`Reuse`] instead of the save.
     pub reused: bool,
     /// The meshed selection, if the [`Residency`] asked for any (dropped after the uploads).
@@ -213,12 +230,14 @@ impl Drop for LoadTask {
 
 impl LoadTask {
     /// Starts loading on a new thread. With `reuse`, its blocks are used instead of reading
-    /// the save (the caller checks [`LoadRequest::same_blocks`]). `wake` is called after every
+    /// the save (the caller checks [`LoadRequest::same_blocks`]). With `budget`, the radius
+    /// shrinks to the largest whose estimate fits it (ADR 0020). `wake` is called after every
     /// progress message (use it to request a repaint).
     pub fn spawn(
         request: LoadRequest,
         reuse: Option<Reuse>,
         wanted: Residency,
+        budget: Option<Budget>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let (tx, rx) = channel();
@@ -232,7 +251,7 @@ impl LoadTask {
                     let _ = tx.send(m);
                     wake();
                 };
-                let result = load(&request, reuse, wanted, &cancelled, |stage| {
+                let result = load(&request, reuse, wanted, budget, &cancelled, |stage| {
                     send(Message::Stage(stage))
                 })
                 .map(Box::new);
@@ -277,6 +296,7 @@ fn load(
     req: &LoadRequest,
     reuse: Option<Reuse>,
     wanted: Residency,
+    budget: Option<Budget>,
     cancel: &AtomicBool,
     mut stage: impl FnMut(LoadStage),
 ) -> anyhow::Result<LoadedWorld> {
@@ -297,11 +317,12 @@ fn load(
             );
             r
         }
-        None => read_blocks(req, &mut stage)?,
+        None => read_blocks(req, budget, &mut stage)?,
     };
     let chunks_ms = start.elapsed().as_secs_f64() * 1e3;
     let grid = blocks.grid;
     let entities = blocks.entities;
+    let (radius, fitted) = (blocks.radius, blocks.fitted);
 
     check()?;
     stage(LoadStage::Assets);
@@ -352,6 +373,8 @@ fn load(
         center: blocks.center,
         grid,
         entities,
+        radius,
+        fitted,
         reused,
         mesh,
         quad_grid,
@@ -449,7 +472,11 @@ impl MeshTask {
 }
 
 /// Opens the save and reads the request's selection.
-fn read_blocks(req: &LoadRequest, stage: &mut impl FnMut(LoadStage)) -> anyhow::Result<Reuse> {
+fn read_blocks(
+    req: &LoadRequest,
+    budget: Option<Budget>,
+    stage: &mut impl FnMut(LoadStage),
+) -> anyhow::Result<Reuse> {
     let world = World::open(&req.world)
         .with_context(|| format!("opening world {}", req.world.display()))?;
     let info = world.info();
@@ -458,7 +485,23 @@ fn read_blocks(req: &LoadRequest, stage: &mut impl FnMut(LoadStage)) -> anyhow::
         Some((x, z)) => IVec3::new(x, spawn.y, z),
         None => spawn,
     };
-    let selection = Selection::around(center, req.radius, req.min_y, req.max_y);
+    let fitted = budget
+        .map(|b| fit(&world, center, req.radius, b))
+        .transpose()?;
+    if let Some(f) = &fitted {
+        log::info!(
+            "memory estimate: {} saved chunks within radius {} need ~{} of the {} budget",
+            f.chunks,
+            f.radius,
+            budget::gb_label(f.estimate),
+            budget::gb_label(f.budget)
+        );
+        if let Some(m) = f.message() {
+            log::warn!("{m}");
+        }
+    }
+    let radius = fitted.as_ref().map_or(req.radius, |f| f.radius);
+    let selection = Selection::around(center, radius, req.min_y, req.max_y);
     let mut last = Instant::now();
     let (grid, stats) = world
         .load(Dimension::Overworld, &selection, |done, total| {
@@ -497,6 +540,27 @@ fn read_blocks(req: &LoadRequest, stage: &mut impl FnMut(LoadStage)) -> anyhow::
         center,
         grid: Arc::new(grid),
         entities: Arc::new(entities),
+        radius,
+        fitted,
+    })
+}
+
+/// The radius to load for `budget`: the largest up to `requested` whose saved chunks (from
+/// region headers) fit.
+pub fn fit(world: &World, center: IVec3, requested: i32, budget: Budget) -> anyhow::Result<Fitted> {
+    let chunk = (center.x.div_euclid(16), center.z.div_euclid(16));
+    let rings = world
+        .chunk_rings(Dimension::Overworld, chunk, requested.max(0))
+        .context("counting the save's chunks")?;
+    let per_radius = aktis_world::cumulative(&rings);
+    let radius = budget.fit_radius(&per_radius, requested);
+    let chunks = per_radius.get(radius as usize).copied().unwrap_or(0);
+    Ok(Fitted {
+        requested,
+        radius,
+        chunks,
+        estimate: budget.estimate(chunks),
+        budget: budget.bytes,
     })
 }
 
@@ -583,6 +647,8 @@ pub(crate) mod tests {
             center: IVec3::ZERO,
             grid: Arc::new(grid),
             entities: Arc::default(),
+            radius: 0,
+            fitted: None,
         }
     }
 
@@ -597,6 +663,7 @@ pub(crate) mod tests {
             center: Some((0, 0)),
             min_y: -8,
             max_y: 23,
+            memory_budget_gb: 0,
         }
     }
 
@@ -606,7 +673,7 @@ pub(crate) mod tests {
     };
 
     fn run(req: LoadRequest, reuse: Option<Reuse>) -> anyhow::Result<Box<LoadedWorld>> {
-        let mut task = LoadTask::spawn(req, reuse, ALL, || {});
+        let mut task = LoadTask::spawn(req, reuse, ALL, None, || {});
         loop {
             if let LoadPoll::Finished(r) = task.poll() {
                 return r;
@@ -643,7 +710,7 @@ pub(crate) mod tests {
         reuse: Option<Reuse>,
         wanted: Residency,
     ) -> anyhow::Result<Box<LoadedWorld>> {
-        let mut task = LoadTask::spawn(req, reuse, wanted, || {});
+        let mut task = LoadTask::spawn(req, reuse, wanted, None, || {});
         loop {
             if let LoadPoll::Finished(r) = task.poll() {
                 return r;
@@ -832,6 +899,7 @@ pub(crate) mod tests {
             center: None,
             min_y: -64,
             max_y: 319,
+            memory_budget_gb: 0,
         };
         let full = run(req.clone(), None).unwrap();
         let blocks = Reuse {
@@ -839,6 +907,8 @@ pub(crate) mod tests {
             center: full.center,
             grid: Arc::clone(&full.grid),
             entities: Arc::clone(&full.entities),
+            radius: full.radius,
+            fitted: None,
         };
         let rebuilt = run(
             LoadRequest {
@@ -864,5 +934,57 @@ pub(crate) mod tests {
                 rebuilt.mesh.as_ref().unwrap()
             ));
         }
+    }
+
+    /// Opt-in (`AKTIS_TEST_WORLD`, radius `AKTIS_TEST_RADIUS`, default 64): with a 4 GB budget
+    /// and the Path Tracer the radius shrinks to the largest that fits, one more ring
+    /// wouldn't, and the counts match a full ring count. Prints the result.
+    #[test]
+    fn real_world_budget_lowers_the_radius() {
+        let Ok(path) = std::env::var("AKTIS_TEST_WORLD") else {
+            eprintln!("AKTIS_TEST_WORLD not set; skipping");
+            return;
+        };
+        let requested: i32 = std::env::var("AKTIS_TEST_RADIUS")
+            .ok()
+            .and_then(|r| r.parse().ok())
+            .unwrap_or(64);
+        let world = World::open(&path).unwrap();
+        let center = world.info().spawn.unwrap_or(IVec3::new(0, 64, 0));
+        let budget = Budget {
+            bytes: crate::budget::budget_bytes(4, None),
+            per_chunk: crate::budget::peak_per_chunk(crate::project_file::EngineChoice::PathTracer),
+        };
+        let t = Instant::now();
+        let f = fit(&world, center, requested, budget).unwrap();
+        eprintln!("{f:?} in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+        assert!(f.radius <= requested && f.estimate <= f.budget);
+        if f.lowered() {
+            let one_more = fit(
+                &world,
+                center,
+                f.radius + 1,
+                Budget {
+                    bytes: u64::MAX,
+                    ..budget
+                },
+            )
+            .unwrap();
+            assert!(
+                budget.estimate(one_more.chunks) > budget.bytes,
+                "{one_more:?}"
+            );
+        }
+        let all = fit(
+            &world,
+            center,
+            f.radius,
+            Budget {
+                bytes: u64::MAX,
+                ..budget
+            },
+        )
+        .unwrap();
+        assert_eq!(all.chunks, f.chunks);
     }
 }

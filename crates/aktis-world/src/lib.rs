@@ -12,6 +12,7 @@ mod grid;
 mod level;
 mod light;
 mod load;
+mod rings;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
 pub use level::LevelInfo;
 pub use light::{ChunkLight, Light, LightData, Nibbles, SectionLight};
 pub use load::LoadStats;
+pub use rings::cumulative;
 
 /// A block state such as `minecraft:oak_stairs[facing=north,half=bottom]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -233,6 +235,22 @@ impl World {
             Some(dir) => entities::load(&dir, selection),
             None => Ok((Vec::new(), EntityStats::default())),
         }
+    }
+
+    /// Chunks saved around the chunk `center` (chunk x, z), by Chebyshev distance: element
+    /// `d` counts the chunks `d` chunks away, for `d` in `0..=radius`. Reads only region
+    /// headers (4 KiB per region file), so chunks that aren't fully generated count too.
+    /// [`cumulative`] turns it into chunks per radius.
+    pub fn chunk_rings(
+        &self,
+        dim: Dimension,
+        center: (i32, i32),
+        radius: i32,
+    ) -> Result<Vec<u64>, WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        rings::chunk_rings(&dir, center, radius)
     }
 
     /// Reads every block in `selection` of `dim` into a [`BlockGrid`].

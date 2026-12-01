@@ -277,12 +277,13 @@ fn real_world_ten_frame_job() {
         center: None,
         min_y: -64,
         max_y: 319,
+        memory_budget_gb: 0,
     };
     let all = crate::loader::Residency {
         preview: true,
         path_tracer: true,
     };
-    let mut task = crate::loader::LoadTask::spawn(request, None, all, || {});
+    let mut task = crate::loader::LoadTask::spawn(request, None, all, None, || {});
     let mut w = loop {
         match task.poll() {
             crate::loader::LoadPoll::Running => std::thread::sleep(Duration::from_millis(20)),

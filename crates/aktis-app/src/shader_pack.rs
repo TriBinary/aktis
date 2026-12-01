@@ -249,15 +249,27 @@ fn build(
         stage(BuildStage::Uploading);
         let ids = pack.block_ids();
         let builder = geometry::SectionBuilder::new(&w.grid, &atlas, &ids);
-        let mut upload = ShaderPackRenderer::begin_world(gpu, world_mesh.origin);
-        for (i, section) in world_mesh.sections.drain(..).enumerate() {
-            if i % 1024 == 0 {
-                check()?;
+        // A GPU that can't hold the vertices fails the build with a message instead of
+        // ending the app (ADR 0020).
+        let uploaded = aktis_render::catch_out_of_memory(&gpu.device, || {
+            let mut upload = ShaderPackRenderer::begin_world(gpu, world_mesh.origin);
+            for (i, section) in world_mesh.sections.drain(..).enumerate() {
+                if i % 1024 == 0 {
+                    check()?;
+                }
+                upload.push(gpu, &builder.section(&section, world_mesh.origin));
             }
-            upload.push(gpu, &builder.section(&section, world_mesh.origin));
-        }
+            renderer.finish_world(gpu, upload, &atlas);
+            anyhow::Ok(())
+        });
         drop(world_mesh);
-        renderer.finish_world(gpu, upload, &atlas);
+        match uploaded {
+            Ok(result) => result?,
+            Err(e) => {
+                renderer.clear_world();
+                anyhow::bail!("the GPU can't hold this world's shader-pack geometry ({e})");
+            }
+        }
         renderer.set_celestial(gpu, &w.celestial);
         log::info!(
             "shader pack {}: world geometry in {:.2} s",
