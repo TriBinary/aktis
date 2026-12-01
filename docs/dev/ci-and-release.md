@@ -77,8 +77,8 @@ notarization, and Authenticode signing, are planned.
 
 ## How to release
 
-Released so far: none tagged yet; 0.1.0 (beta) is prepared in `CHANGELOG.md` → `## [0.1.0] - 2026-12-01`
-and `Cargo.toml`, waiting for the `v0.1.0` tag.
+Released so far: `v0.1.0` (beta, 2026-12-01). 0.1.1 (beta) is prepared in `CHANGELOG.md` →
+`## [0.1.1] - 2026-12-02` and `Cargo.toml`, waiting for the `v0.1.1` tag.
 
 
 1. On a branch: bump `version` in the root `Cargo.toml` (`[workspace.package]`), move the

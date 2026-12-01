@@ -21,6 +21,7 @@ finishes.
 | Version | Date | Contents | State |
 |---|---|---|---|
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
+| 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
 What's planned next is listed under "After 0.1.0" at the end of this file.
 

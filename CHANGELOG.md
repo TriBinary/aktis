@@ -6,6 +6,13 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-02
+
+Projects and workspaces (M9): Aktis opens on a Home screen of recent projects, and each
+project is an Image or a Video project with its own workspace. Tested by hand on macOS
+(Apple Silicon); Windows is built and tested in CI but not yet smoke-tested by hand.
+Projects from 0.1.0 still open; saving one writes a project folder beside it.
+
 ### Added
 
 - Autosave: while a project has unsaved changes, it is saved every 30 s to

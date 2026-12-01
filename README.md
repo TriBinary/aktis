@@ -10,7 +10,7 @@ two engines:
 
 Runs on **macOS (Apple Silicon)** and **Windows**.
 
-> **Status: beta (0.1.0).** All planned milestones (M1–M8) are done and tested by hand on
+> **Status: beta (0.1.1).** All planned milestones (M1–M9) are done and tested by hand on
 > macOS. Windows is built and tested in CI but not yet smoke-tested by hand. Expect rough
 > edges; see the [changelog](CHANGELOG.md) for known limitations and the
 > [roadmap](docs/roadmap.md) for what's next.
@@ -31,7 +31,10 @@ Runs on **macOS (Apple Silicon)** and **Windows**.
   queue, PNG sequences and MP4/MOV video through your own ffmpeg
 - Big worlds: a memory budget, and far terrain out to 512 chunks in every engine around a
   detail area that follows the camera
-- Project files (`*.aktis.toml`) and a simple UI with sensible defaults
+- A Home screen of recent projects; Image projects (views, background renders, a render
+  history with A/B compare) and Video projects (Animate and Deliver pages, output presets,
+  a render queue per project); canvas presets; project folders with autosave and recovery
+- A simple UI with sensible defaults
 - Not yet: shader-pack options, biome tints, mobs and block entities, headless rendering
 
 ## Requirements
