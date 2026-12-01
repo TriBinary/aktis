@@ -16,22 +16,25 @@ holds). Tasks: [roadmap.md → M8](../roadmap.md#m8-big-worlds-in-progress).
 
 ## Status
 
-**In progress.** M8 design agreed with the maintainer on 2026-11-30 (all defaults). Built:
-the `m8_big_world` benchmark and byte counts per structure (task 1, see "Measurements");
-one geometry copy per engine in use (task 2a, see "Memory budget and residency");
-parallel chunk reading (task 2b, [world.md → Loading](world.md#loading)); 44-byte
-shader-pack vertices and a streamed pack upload (task 2c,
-[shader-packs.md → Geometry](shader-packs.md#geometry-m5-task-5-working)); the memory
-budget (task 3, see "Memory budget and residency"); re-centring (task 9, see "Re-centring"); far-terrain data (task 4,
-`aktis_world::lod`, see "Far-terrain data"); far-terrain colours (task 5,
-`aktis_render::lod::LodPalette`, see "Far-terrain colours"); far terrain in the preview,
-with Detail radius and Far radius in the Project panel, `--far-radius` and `far_radius` in
-project files (task 6, see "Preview far terrain"); far terrain in the path tracer (task 7,
-[path-tracer.md → Far terrain](path-tracer.md#far-terrain-far-m8-task-7-working)).
-far terrain in shader packs through their Distant Horizons programs (task 8,
-[shader-packs.md → Distant Horizons](shader-packs.md#distant-horizons-m8-task-8-working)).
-The rest is `Planned`; each part names the M8 task that builds it. Packs without
-`dh_terrain` show no far terrain (as agreed for task 8).
+**Working** (M8 closed on 2026-12-01). Built, by M8 task:
+
+| Task | What | Where |
+|---|---|---|
+| 1 | `m8_big_world` benchmark, bytes per structure | "Measurements" |
+| 2a | One geometry copy per engine in use | "Memory budget and residency" |
+| 2b | Parallel chunk reading | [world.md → Loading](world.md#loading) |
+| 2c | 44-byte shader-pack vertices, streamed pack upload | [shader-packs.md → Geometry](shader-packs.md#geometry-m5-task-5-working) |
+| 3 | Memory budget and estimate | "Memory budget and residency" |
+| 4 | Far-terrain data (`aktis_world::lod`) | "Far-terrain data" |
+| 5 | Far-terrain colours (`aktis_render::lod::LodPalette`) | "Far-terrain colours" |
+| 6 | Preview far terrain; Detail radius / Far radius, `--far-radius`, `far_radius` | "Preview far terrain", "Settings" |
+| 7 | Path-tracer far terrain | [path-tracer.md → Far terrain](path-tracer.md#far-terrain-far-m8-task-7-working) |
+| 8 | Shader-pack far terrain through Distant Horizons programs | [shader-packs.md → Distant Horizons](shader-packs.md#distant-horizons-m8-task-8-working) |
+| 9 | Re-centring on the camera | "Re-centring" |
+| 10 | Final numbers, smoke-test rows | "M8 results", [testing.md](../dev/testing.md) |
+
+Packs without `dh_terrain` show no far terrain (as agreed for task 8). Not yet checked on
+Windows.
 
 ## Design
 
@@ -60,7 +63,7 @@ detail radius `D`.
 | Detail | `d ≤ D` | Every block (`BlockGrid`), meshed and drawn as today |
 | Far, level `n` (0–4) | `D < d ≤ far radius`, level by the table below | One column per `2ⁿ × 2ⁿ` blocks |
 
-Far levels (planned default, tuned with screenshots in task 6): each level is twice as
+Far levels (kept after the task 6 screenshots): each level is twice as
 coarse and covers a ring twice as wide as the one inside it, so the on-screen size of a
 column stays roughly the same.
 
@@ -72,8 +75,10 @@ column stays roughly the same.
 | L3 | 8 | 4 | … `D` + 240 |
 | L4 | 16 | 1 | … far radius |
 
-Far terrain is never drawn inside the detail area, so the two never overlap. At the edge,
-far columns start exactly where the detail area's blocks end.
+The preview and the path tracer never draw far terrain inside the detail area, so the two
+never overlap; at the edge, far columns start exactly where the detail area's blocks end.
+Shader packs also get far columns under the detail area, because packs hide their
+Distant Horizons terrain only where vanilla terrain covers it (task 8).
 
 ### Far-terrain data (`aktis_world::lod`, task 4, working)
 
@@ -235,7 +240,7 @@ What each part holds after a load (task 2a **Working**, details in
 | Preview vertex buffers | Always | While the Preview or Path Tracer engine is in use (the path tracer shows the preview while moving) |
 | Path tracer quads + quad grid | Always | Only while the Path Tracer engine is in use |
 | Shader-pack geometry | Kept after the first build | Only while the Shader Pack engine is in use (compiled programs kept) |
-| Far columns | — | Planned: CPU (small), plus each engine's far data while that engine is in use |
+| Far columns | — | CPU `FarTerrain` (8 bytes per column, kept for re-meshing and engine switches), plus each engine's far data while that engine is in use (preview far mesh, path-tracer far field, shader-pack far vertices) |
 
 "In use" includes the render queue's current job's engine. Switching engine costs a
 re-mesh plus an upload or a build, at radius 64: Path Tracer ~3 s (mesh 2.1 s, quad grid
@@ -428,6 +433,41 @@ Baseline before the benchmark (the real app, `footprint` sampled each second, sa
 35 % of quads lie below y 0 and 85 % below y 64. At ~1.8 MB per chunk steady (all
 engines), radius 128 on a fully generated map (66 k chunks) would need ~120 GB.
 
+### M8 results
+
+The real app on `Test` (Apple M5 Max 64 GB, macOS, release, auto budget 34 GB,
+`footprint` sampled each second, 2026-12-01). "Estimate" is the budget's peak estimate
+from the log.
+
+**Radius 64, as before M8** (detail 64, far 64, so no far terrain; BSL for Shader Pack):
+
+| Engine | Steady | Peak | Estimate | Before M8 (BSL selected) |
+|---|---|---|---|---|
+| Preview | 2.8 GB | 5.3 GB | 8.6 GB | 14 GB / 20 GB |
+| Path Tracer | 6.4 GB | 11.3 GB | 18 GB | 14 GB / 20 GB |
+| Shader Pack (BSL) | 6.5 GB | 8.2 GB | 15 GB | 14 GB / 20 GB |
+
+The estimates sit well above the peaks because they count every saved chunk (11 095 within
+radius 64) and only 6 820 are fully generated. `m8_big_world` at radius 64 with BSL, two
+runs: Path Tracer steady 5.4 GiB (malloc 2.0, GPU 3.5), peak 11.5 GiB (the path-tracer
+upload); Shader Pack steady 5.3–5.4 GiB; pack build 4.7 s.
+
+**Big world, small detail** (detail 16, far 256):
+
+| Engine | Far data | Steady | Peak | Estimate |
+|---|---|---|---|---|
+| Path Tracer | 967 k columns (7.5 MiB CPU, 156 ms), preview far mesh 43 MiB, path-tracer far field 9.4 MiB | 1.4 GB | 4.1 GB | 3.6 GB |
+| Shader Pack (BSL) | Same columns plus the detail area's, 171 MiB of far vertices in 1.4 s | 2.8 GB | 4.8 GB | 3.7 GB |
+
+Both runs loaded twice: the saved timeline keyed the camera at about (−161, −123), outside
+the spawn-centred detail area, so re-centring fired right after the first load (each load
+under 1 s). The peaks above the estimate likely come from that: the first world's blocks
+stay on the CPU while the second loads. A single load wasn't measured separately.
+
+Far radius 256 over a map of 6 820 generated chunks shows all of it (the rest of the
+square has no region files). The far data costs megabytes where the detail area costs
+gigabytes, so a map can be shown far past what its blocks would fit in.
+
 ## Open questions
 
 - Unseen cave faces (35–50 % of quads) stay in M8: hiding them by light or by a flood fill
@@ -445,5 +485,8 @@ engines), radius 128 on a fully generated map (66 k chunks) would need ~120 GB.
 - Re-centring reloads the whole detail area and far terrain (~0.45 s at detail 8 / far 128),
   though most of it overlaps the old one. (Default: accept; reuse the overlap if flights
   feel slow at large radii.)
+- A world opened without a centre loads around spawn even when the timeline puts the shown
+  camera elsewhere, so re-centring loads it a second time right away (seen in "M8
+  results"). (Default: accept; centre the first load on the shown camera if it matters.)
 - Old project files without `far_radius` load with far terrain off, so M7 renders and queued
   jobs look as before; new projects write 64. (Default: off when missing.)

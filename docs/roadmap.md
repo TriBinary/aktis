@@ -13,7 +13,7 @@ finishes.
 | M5 | Shader packs MVP | Parse pack, GLSL → SPIR-V → native, gbuffers/composite/final; BSL renders | Done |
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Done |
 | M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
-| M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | In progress |
+| M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
 
 ## M0: Scaffold (done)
 
@@ -915,7 +915,7 @@ Out of scope for M7: animated block textures, motion blur, temporal denoising, g
 and Bézier handles, 16-bit PNG/EXR, audio, headless rendering, animating engine settings,
 the world or packs.
 
-## M8: Big worlds (in progress)
+## M8: Big worlds (done)
 
 Goal: open a large map without running out of memory, with far terrain still visible.
 Design: [subsystems/far-terrain.md](subsystems/far-terrain.md), ADRs 0019 and 0020.
@@ -1128,8 +1128,25 @@ optional project-file fields.
       far 128): a re-centre every 80 blocks, 0.38–0.46 s each (opt-in
       `real_world_recentring_flight`). Not verified: flying by hand in the app (for the
       smoke test, task 10). Tests: 1 unit, 1 opt-in real-save.
-- [ ] 10. **Close M8**: numbers, docs pass, smoke-test rows. *Verify:* smoke test on macOS
+- [x] 10. **Close M8**: numbers, docs pass, smoke-test rows. *Verify:* smoke test on macOS
       (and Windows if possible).
+      *Done (2026-12-01):* numbers in `far-terrain.md` → "M8 results". At radius 64 in the
+      app: Preview 2.8 / 5.3 GB, Path Tracer 6.4 / 11.3 GB, BSL 6.5 / 8.2 GB steady / peak
+      (before M8: 14 / 20 GB). At detail 16 / far 256 (967 k far columns): Path Tracer
+      1.4 / 4.1 GB, BSL 2.8 / 4.8 GB. Found while measuring: a world opened without a
+      centre loads around spawn even when the timeline keys the camera elsewhere, so it
+      re-centres and loads twice (both under 1 s); left as an open question. Docs pass:
+      `far-terrain.md` Working (task table; the "planned" leftovers and the far-columns
+      residency row fixed; shader packs' far columns under the detail area noted),
+      `overview.md` (M8 no longer planned). Smoke-test rows 30–35 added. Not run: the
+      smoke rows in the window (the agent can't drive it) and anything on Windows.
+
+M8 closed on 2026-12-01 (maintainer: all defaults). Open: smoke-test rows 30–35 on macOS by
+the maintainer (the agent can't drive the window), including flying by hand for task 9, and
+Windows (DX12/Vulkan) smoke tests for M8 (far terrain in all three engines, the budget's
+RAM query). Open questions in `far-terrain.md`: re-centring reuses no overlap, the first
+load ignores a keyed camera, `dh_shadow` programs aren't run, discrete-GPU memory isn't
+counted on its own.
 
 Out of scope for M8: chunk-by-chunk streaming, hiding unseen cave faces, a disk cache for
 far tiles (unless task 4 needs it), overhangs and caves in far terrain, far entities.
