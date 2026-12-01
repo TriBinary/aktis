@@ -24,6 +24,9 @@ PNG files or a video (your own ffmpeg) through a render queue (see "Render queue
 "Video encoding"). Only the engine in use keeps world geometry (see "Engine geometry"), and
 a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
 
+**Planned (M9, ADR 0022):** a Home screen of recent projects and separate Image and Video
+workspaces replace the single window described below; see "Projects and workspaces".
+
 ## Design
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
@@ -720,6 +723,88 @@ shown again, so long drags never leave it at the edge.
 Keys are ignored while a text field has keyboard focus. The app redraws continuously only
 while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 
+### Projects and workspaces (M9, Planned)
+
+Design for M9 ([roadmap](../roadmap.md#m9-projects--workspaces-in-progress), ADR 0022).
+Nothing here is built yet; the sections above describe the app as it is.
+
+**Screens.** The app starts on **Home**; opening or creating a project enters its
+**workspace**; ⌂ Home leaves it (asking to save). One project is open at a time. The command
+line's `--world` keeps working: it opens an untitled Video project on that world.
+
+**Home**
+
+| Part | Does |
+|---|---|
+| New Image / New Video | Open the New Project dialog on that mode |
+| Open… / drop a file | Open a project folder, or a format-1 `.aktis.toml` |
+| Sidebar | Recent, All, Image, Video filters; Minecraft library (install folders, Rescan, per-instance resource and shader packs: today's Project-panel lists); Settings |
+| Recents | Grid or list of cards: `thumbnail.png`, mode badge, canvas (`3840×2160`; Video adds `1080p · 60 · 0:45`), world name, last opened. Search by name or world, sort by last opened / name / created |
+| Card menu | Open, Reveal in Finder/Explorer, Duplicate, Rename, Remove from recents, Move to Trash (confirmed) |
+| Missing project | Greyed, with Locate… and Remove |
+
+**New Project dialog**
+
+| Control | Image | Video |
+|---|---|---|
+| Presets | Wallpaper 1920×1080, 2560×1440, 3840×2160; Ultrawide 3440×1440; Phone 1170×2532; Square 2048×2048; Portrait 1080×1350; Poster A4 2480×3508 (300 dpi); Thumbnail 1280×720; Custom | 720p, 1080p (default), 1440p, 4K; Vertical 1080×1920; Square 1080×1080; Custom |
+| Width × height | 16 to the GPU's `max_texture_dimension_2d`, any parity; aspect lock 🔗, orientation swap | Same, rounded up to even |
+| Frame rate, duration | — | 24 / 25 / 30 / 60 fps (default 30), duration (default 10 s) |
+| Name, location | Folder `<Name>.aktis/` under the location (default `~/Aktis Projects`, remembered) | Same |
+| World (optional) | Instance and world pickers; empty = choose in the workspace | Same |
+| Start from | Blank, or another project's world, packs, engine and lighting | Same |
+
+**Workspace frame (both modes)**
+
+| Area | Content |
+|---|---|
+| Header | ⌂ Home · name (`•` unsaved) · mode badge · canvas chip `3840 × 2160 ▾` (Video adds `30 fps · 0:10 ▾`) · engine (Preview / Path tracer / Shader pack) · ▶ Render |
+| Left: World | World and selection (today's Project panel minus the install lists), resource packs, shader pack, memory budget |
+| Centre | Viewport showing the canvas frame; Fit / 100 %; Preview scale 25 / 50 / 100 % |
+| Right: Inspector | Tabs Camera (FOV, roll, speed), Light (sun, sky, fog), Render (engine settings, samples, denoise), Post (exposure) |
+
+**Canvas chip:** a popover with the mode's presets, custom width × height, aspect lock and
+orientation swap. A change is one undo step. `camera.fov_y` stays, so a wider canvas shows
+more at the sides. **Preview scale** (app-wide, saved in `app.ron`) replaces Render size:
+the viewport's engines render at that fraction of the canvas, drawn scaled to fit.
+
+**Image workspace**
+
+| Part | Does |
+|---|---|
+| Guides | Off / rule of thirds / golden ratio / centre cross over the canvas frame |
+| Views | Left-panel list of saved camera positions (name, thumbnail); click to jump, rename, delete; saved in the project |
+| ▶ Render Image | Renders the canvas to the Render tab's sample count in the background (the job runner), with progress in the header; Cancel keeps the partial image |
+| Renders filmstrip | Bottom strip of finished renders (`renders/NNNN.png` + `renders/index.toml`: engine, spp, time, view, pinned). Keeps the last 20; pinned ones never drop. Click shows it in the viewport, Esc goes back to live |
+| Compare | Pick A and B, drag a split slider |
+| Export… | Save the selected render as PNG anywhere |
+
+**Video workspace** has two pages, switched in the header:
+
+| Page | Content |
+|---|---|
+| Animate | Viewport with safe areas and the camera path; transport bar under it (⏮, ◀◆, ▶, ◆▶, ⏭, Loop, timecode); ◆ key toggles next to animatable Inspector fields (today's stopwatches); the dope sheet below (today's Timeline tab); Library in the left panel with Orbit… |
+| Deliver | Output presets (PNG sequence, H.264, H.265, ProRes; today's `[output]` settings), destination (default `exports/`), ffmpeg, a preview of the frame at the playhead, and the project's render queue |
+
+**Saving and recovery.** Save writes the project folder (atomically, plus `thumbnail.png`
+from the last render or the viewport). While there are unsaved changes the workspace writes
+`.autosave.toml` every 30 s; ⌂ Home and quitting ask Save / Don't Save / Cancel; opening a
+project whose autosave is newer than its file offers Recover / Discard.
+
+**Saved state after M9.** `app.ron` keeps: the Minecraft library (today's `extra_dirs`,
+`packs`, `shader_packs` lists and `max_texture_size`), the recent-projects list (path, mode,
+name, canvas, world name, last opened; cached so Home doesn't read every project; up to
+50), the last location, Preview scale, path-tracer view and denoise view settings, ffmpeg
+path, panel state. Scene, timeline, output, queue and selection move into the project. Old
+saved state is read once: its lists seed the library, its session is dropped (the open
+project file, if any, joins the recents).
+
+**Modules (planned):** `session.rs` (world, engines, loader, job runner; shared),
+`home/` (screen, recents, new-project dialog), `workspace/common.rs` (header, World panel,
+Inspector, canvas chip), `workspace/image.rs`, `workspace/video.rs` (Animate, Deliver),
+`project_dir.rs` (the folder: create, open, save, thumbnail, autosave), `history_renders.rs`
+(the Image filmstrip).
+
 ## Open questions
 
 - A world load that moves the camera (Load, Open with another world) is an undo step, so
@@ -736,3 +821,11 @@ while the camera moves or turns; the frame rate readout shows "idle" otherwise.
   feel different on each. (Default: tune with a sensitivity setting if it does.)
 - Translations (English + Chinese)? (Default: English first, keep strings in one module so
   i18n can be added later.)
+- M9: the render queue becomes per project (saved as `queue.toml` in the project folder)
+  and runs only while that project is open. (Default: accept; a global queue across
+  projects can come later if needed.)
+- M9: format-1 files open as Video when their timeline has keys, else Image; Save writes
+  a project folder beside the old file and leaves the file alone. (Default: as written.)
+- M9: Preview scale is app-wide, not per project. (Default: app-wide.)
+- M9: on macOS the `.aktis` folder could be a document package (one icon in Finder),
+  which needs a UTI in the app's `Info.plist`. (Default: plain folder first.)

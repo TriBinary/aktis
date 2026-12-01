@@ -8,6 +8,10 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 
 ## Status
 
+**Planned (M9, ADR 0022):** the timeline, playback, Orbit helper and render queue move to
+Video projects only (Animate and Deliver pages); Image projects have none of them. See
+[app.md → Projects and workspaces](app.md#projects-and-workspaces-m9-planned).
+
 **Working** (M7 closed). Design agreed with the maintainer on 2026-11-30 (five interview
 rounds; all defaults except per-property keys, which the maintainer asked for explicitly).
 Built: `camera.roll` in the scene and all three engines (task 1); the timeline model and its

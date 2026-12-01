@@ -14,6 +14,7 @@ finishes.
 | M6 | Shader-pack compatibility | Shadow pass, custom textures, more built-in inputs; Complementary renders | Done |
 | M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
 | M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
+| M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | In progress |
 
 ## Releases
 
@@ -21,7 +22,7 @@ finishes.
 |---|---|---|---|
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is listed under "After 0.1.0" at the end of this file.
+M9 is in progress; other planned work is listed under "After 0.1.0" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -1158,6 +1159,65 @@ counted on its own.
 
 Out of scope for M8: chunk-by-chunk streaming, hiding unseen cave faces, a disk cache for
 far tiles (unless task 4 needs it), overhangs and caves in far terrain, far entities.
+
+## M9: Projects & workspaces (in progress)
+
+Goal: the app opens on a Home screen of recent projects; a project is created as an Image or
+a Video project, each with its own workspace layout and features, and a canvas size chosen
+at creation and changeable in the workspace. Design: ADR 0022 and
+[app.md → Projects and workspaces](subsystems/app.md#projects-and-workspaces-m9-planned);
+format in [scene.md → Project format 2](subsystems/scene.md#project-format-2-m9-planned).
+
+Decisions (maintainer, 2026-12-01, all defaults): a project is a folder `<Name>.aktis/`;
+mode is fixed, switching is "Save a copy as …"; the world is optional in the New Project
+dialog; autosave to a recovery file and ask on quit and on going Home; fixed layouts (no
+`egui_dock`); one project open at a time; the Image render history keeps the last 20 renders
+plus pinned ones; the vertical FOV stays fixed when the canvas changes.
+
+- [x] 1. **Design** (docs): ADR 0022, M9 here, "Projects and workspaces" in `app.md`,
+      "Project format 2" in `scene.md`, glossary. *Verify:* docs read correctly and agree
+      with each other.
+      *Done:* 2026-12-01. Choices made while writing (flagged, open questions in
+      `app.md`): the render queue becomes per project and is saved in the project folder;
+      format-1 files open with mode Video when their timeline has keys, else Image; a
+      saved format-1 file becomes a folder beside it, the old file left alone; Preview
+      scale is app-wide.
+- [ ] 2. **Project format 2** (app, scene): `[project] mode`, `[canvas]`, format 2,
+      reading format 1 (migration table in `scene.md`), the project folder (create, open,
+      atomic save, `thumbnail.png`), the recent-projects list and the Minecraft library in
+      `app.ron`. *Verify:* round-trip and migration unit tests; old saved state seeds the
+      library.
+- [ ] 3. **App shell** (app): `Screen` (Home / Workspace), a shared `Session` (world,
+      engines, loader, job runner), `app.rs` split into `home/` and `workspace/{common,
+      image,video}`; today's layout becomes the Video workspace. *Verify:* no visible
+      change in a Video project; all tests pass.
+- [ ] 4. **Home screen** (app): New Image / New Video / Open…, recents grid and list with
+      thumbnail, mode badge, canvas, world and date; search, mode filter, sort; card menu
+      (Open, Reveal, Duplicate, Rename, Remove from recents, Move to Trash); missing
+      projects greyed with Locate…; drag and drop; the Minecraft library settings.
+      *Verify:* unit tests for the recents list (order, cap, missing); smoke-test rows.
+- [ ] 5. **New Project dialog** (app): mode tabs, per-mode presets, width × height with
+      aspect lock and orientation swap, fps and duration (Video), name and location,
+      optional instance and world, "Start from" another project. *Verify:* unit tests for
+      presets, even sides and names; smoke-test rows.
+- [ ] 6. **Canvas** (app): header canvas chip and popover (presets, custom, lock, swap) as an
+      undo step, fixed vertical FOV, Preview scale replacing Render size, frame guide and
+      composition guides. *Verify:* tests for resize rules and undo; smoke-test rows.
+- [ ] 7. **Video workspace** (app): Animate page (transport bar under the viewport, ◆ key
+      toggles in the Inspector, dope sheet, Library with Orbit…), Deliver page (output
+      presets, destination, the per-project render queue, ffmpeg). *Verify:* existing
+      timeline and queue tests; smoke-test rows for playback and a queued video.
+- [ ] 8. **Image workspace** (app): Inspector, Views (camera bookmarks), Render Image to a
+      target sample count in the background, Renders filmstrip (keep 20, pin), A/B compare
+      slider, Export PNG. *Verify:* unit tests for the history (cap, pins, index file);
+      smoke-test rows.
+- [ ] 9. **Autosave and recovery** (app): `.autosave.toml` every 30 s while dirty, Save /
+      Don't Save / Cancel on Home and quit, recovery offer on open. *Verify:* unit tests
+      for dirty tracking and recovery choice; smoke-test rows.
+
+Out of scope for M9: dockable panels, several open projects, Image variants (one view at
+several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit,
+project templates, JPEG/EXR export.
 
 ## After 0.1.0 (planned)
 

@@ -28,3 +28,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0019](0019-far-terrain-heightfield.md) | Far terrain is a column heightfield in LOD rings, read from chunk heightmaps and drawn by every engine | Accepted |
 | [0020](0020-memory-budget-and-residency.md) | A memory budget sizes the detail area, and only the engine in use holds its geometry | Accepted |
 | [0021](0021-release-packaging.md) | Releases ship as a `.dmg` with an ad-hoc-signed `Aktis.app` and an Inno Setup installer `.exe` | Accepted |
+| [0022](0022-projects-and-workspaces.md) | The app opens on a Home screen of projects; each project is an Image or a Video project with its own workspace | Accepted |
