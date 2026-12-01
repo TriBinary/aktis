@@ -118,7 +118,7 @@ crates/
   aktis-sp/             shader-pack engine (OptiFine/Iris pipeline)
   aktis-app/            egui desktop app, binary name `aktis`
 docs/                   documentation system (index: docs/README.md)
-scripts/                build/release helpers (OIDN download and bundling, ADR 0011)
+scripts/                build/release helpers (OIDN download and bundling, ADR 0011; .dmg and installer packaging, ADR 0021)
 .github/                CI, release workflow, templates
 ```
 

@@ -43,9 +43,21 @@ Runs on **macOS (Apple Silicon)** and **Windows**.
 
 ## Download
 
-Prebuilt archives for macOS (Apple Silicon and Intel) and Windows x64 are attached to each
-[GitHub release](https://github.com/TriBinary/aktis/releases). They aren't signed yet: on
-macOS, right-click → Open the first time.
+Each [GitHub release](https://github.com/TriBinary/aktis/releases) has:
+
+| Platform | File | How to install |
+|---|---|---|
+| macOS Apple Silicon | `aktis-<version>-macos-arm64.dmg` | Open it, drag **Aktis** to **Applications** |
+| macOS Intel | `aktis-<version>-macos-x64.dmg` | Same |
+| Windows x64 | `aktis-<version>-windows-x64-setup.exe` | Run the installer (no administrator rights needed) |
+| Windows x64, portable | `aktis-<version>-windows-x64.zip` | Unzip anywhere, run `aktis.exe` |
+
+They aren't signed with a developer certificate yet, so the first launch shows a warning:
+
+- **macOS:** "Apple could not verify…". Click **Done**, then open System Settings →
+  Privacy & Security and click **Open Anyway** next to Aktis.
+- **Windows:** SmartScreen's "Windows protected your PC". Click **More info** →
+  **Run anyway**.
 
 ## Building from source
 

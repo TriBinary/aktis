@@ -27,3 +27,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0018](0018-animation-tracks-and-frame-output.md) | Animation is per-property keyframe tracks evaluated in aktis-scene; frames go to disk and the user's own ffmpeg encodes them | Accepted |
 | [0019](0019-far-terrain-heightfield.md) | Far terrain is a column heightfield in LOD rings, read from chunk heightmaps and drawn by every engine | Accepted |
 | [0020](0020-memory-budget-and-residency.md) | A memory budget sizes the detail area, and only the engine in use holds its geometry | Accepted |
+| [0021](0021-release-packaging.md) | Releases ship as a `.dmg` with an ad-hoc-signed `Aktis.app` and an Inno Setup installer `.exe` | Accepted |

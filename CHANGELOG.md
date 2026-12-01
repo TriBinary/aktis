@@ -6,6 +6,14 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Releases: macOS downloads are now a `.dmg` with an `Aktis.app` to drag into
+  Applications (Apple Silicon and Intel), instead of a `.tar.gz`. Windows gets an
+  installer, `aktis-<version>-windows-x64-setup.exe`, that installs per user, with no
+  administrator prompt, and adds a Start menu shortcut and an uninstaller. The
+  portable `.zip` stays. Packages are still not signed with a developer certificate.
+
 ### Fixed
 
 - Path Tracer: the trace shader failed to compile on Windows (DX12/FXC: "array

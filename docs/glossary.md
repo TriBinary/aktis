@@ -121,3 +121,5 @@
 | **Output resolution** | The fixed pixel size images are rendered at (`[output]` width × height), independent of the viewport; jobs always use it, the viewport too with Render size = Output. |
 | **Render job** | One animation (frames in to out) or still rendered offscreen at the output resolution to PNG files, from a snapshot of the project taken when it starts. |
 | **Render size** | Whether the viewport's engines render at the output resolution (shown scaled to fit) or at the viewport's own pixel size. |
+| **App bundle** | macOS app folder `Aktis.app` (`Contents/Info.plist`, `MacOS/`, `Resources/`) that Finder shows as one app; releases ship it in a `.dmg` (ADR 0021). |
+| **Ad-hoc signature** | A code signature with no certificate (`codesign --sign -`). Apple Silicon needs one to run code, but Gatekeeper still warns because it names no developer (ADR 0021). |

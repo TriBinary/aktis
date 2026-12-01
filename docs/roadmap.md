@@ -1167,7 +1167,7 @@ subsystem docs' open questions, roughly by how often they came up:
 | Area | Item | From |
 |---|---|---|
 | Platforms | Windows (DX12/Vulkan) smoke tests by hand for M3–M8 | M3–M8 closes |
-| Platforms | Signed and notarized macOS builds, a `.app` bundle | [ci-and-release.md](dev/ci-and-release.md) |
+| Platforms | Signed and notarized macOS builds, Authenticode-signed Windows installer, an app icon | [ci-and-release.md](dev/ci-and-release.md) |
 | World | Biome tints, block entities (chests, signs, …), mobs and armor stands | M1, [world.md](subsystems/world.md), [assets.md](subsystems/assets.md) |
 | Shader packs | Pack options UI, compute passes, raw/resource-location custom textures, `dh_shadow`, cloud/weather/entity programs | [shader-packs.md](subsystems/shader-packs.md) |
 | Path tracer | 16-bit PNG/EXR output, motion blur, temporal denoising | M2, M7 |
