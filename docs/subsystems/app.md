@@ -98,7 +98,7 @@ reopens the last world loaded from the panel.
 | World | Saves of the chosen instance; shows the in-game name and version from `level.dat` |
 | Centre | Spawn (default) or custom block X/Z; "Use camera position" copies the camera's column |
 | Detail radius | 0–128 chunks (default 8): every block is loaded within it (the former Radius) |
-| Far radius | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview so far. Saved with the app and in project files (`far_radius`) |
+| Far radius | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview and the path tracer (shader packs: task 8). Saved with the app and in project files (`far_radius`) |
 | Memory budget | Auto (half of the RAM, shown in GB) or Custom whole GB (M8 task 3, ADR 0020); saved with the app and in project files (`memory_budget_gb`) |
 | Estimate | "289 chunks, 289 saved · peak ≈ 2.1 GB (far terrain 0.2 GB) of 34 GB": chunks in the square, chunks the save has (region headers out to radius 512, cached per world and centre chunk), and the estimated peak for the engines in use, far terrain included. Over budget, a warning names the detail radius Load will use ("Over the memory budget: Load uses detail radius 21 (1849 saved chunks, ≈ 3.8 GB)") |
 | Y | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
@@ -506,8 +506,9 @@ circle; the path overlay shows it after Create.
 
 Only the engines in use keep world geometry on the GPU; the CPU keeps the blocks, entities,
 far terrain and assets (`PackWorld`), not the mesh. The far terrain's preview mesh goes with
-the preview geometry (built by the load or a `MeshTask`, uploaded with `upload_far`; a GPU
-out-of-memory failure there drops only the far terrain, with a message).
+the preview geometry and its path-tracer field (`build_far_field`, M8 task 7) with the
+path-tracer data (both built by the load or a `MeshTask`, uploaded with `upload_far`; a GPU
+out-of-memory failure there drops only that engine's far terrain, with a message).
 
 | Engine in use | Preview geometry | Path-tracer data | Shader-pack geometry |
 |---|---|---|---|
@@ -536,8 +537,8 @@ or `--memory-budget`) and the costliest engine in use (viewport plus the queue's
 reading chunks the loader counts the save's chunks per ring from region headers
 (`World::chunk_rings`, under 1 ms at radius 64) and loads the largest radius up to the
 request whose estimate `FIXED_BYTES + saved chunks × peak_per_chunk(engine)` plus the far
-terrain's (`far_bytes`: each far ring's saved chunks × its level's columns × 160 B, M8 task
-6) fits; radius 0 always loads, and the far terrain is kept. Reused blocks (Apply) keep their radius. The request keeps the radius asked
+terrain's (`far_bytes`: each far ring's saved chunks × its level's columns × 176 B, M8 tasks
+6–7) fits; radius 0 always loads, and the far terrain is kept. Reused blocks (Apply) keep their radius. The request keeps the radius asked
 for (so the panel and queue don't see a change and reload); `WorldInfo.radius` and the
 shader packs' render distance use the radius loaded.
 

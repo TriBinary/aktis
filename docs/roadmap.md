@@ -1080,9 +1080,21 @@ optional project-file fields.
       839 k quads in 218 ms, 43 MiB GPU, frame 2.7 → 3.0 ms; app peak 1.4 GB (estimate
       2.1 GB). Not done: path tracer / shader packs (tasks 7, 8). Tests: 5 mesh, 1 GPU,
       budget/CLI/project-file cases, `preview_real.rs` far options.
-- [ ] 7. **Far terrain in the path tracer** (pt): heightfield traced beyond the near grid
+- [x] 7. **Far terrain in the path tracer** (pt): heightfield traced beyond the near grid
       (min/max mip walk), sun shadows. *Verify:* GPU test: albedo matches the preview;
       ms per pass.
+      *Done (2026-12-01):* `aktis_pt::far::FarField` (one `u32` storage buffer: max tops
+      per 8 × 8 chunks and per chunk, chunk entries, 8-byte columns; binding 14, the 8th
+      storage buffer) with a CPU reference walk checked against brute force (800 random
+      rays); `trace_far` / `trace_scene` in `trace.wgsl` for every ray; far hits carry a
+      made-up flat quad (`FLAT_BIT`, `FAR_WATER_BIT`) so materials, water, shadows and the
+      views work unchanged. GPU: albedo matches the preview on a generated ring (0.05 % of
+      pixels differ); a far wall shadows the detail floor. App: the field is built with the
+      path-tracer geometry and uploaded after it; the estimate's far column cost 160 →
+      176 B. `Test` D 8 / far 128: 6.8 MiB; path view 2 bounces 6.5 → 12.0 ms/spp with
+      far terrain filling the horizon (more rays hit terrain and bounce). The design's
+      "GPU textures with a min/max mip pyramid" became one buffer with max tops (the
+      minimum is always the −64 bottom). Tests: 2 unit, 2 GPU, `pt_real.rs` far option.
 - [ ] 8. **Far terrain in shader packs** (sp): `dh_terrain`/`dh_water` with the `dh*`
       uniforms when the pack has them, else `gbuffers_terrain`. *Verify:* handmade pack
       test; BSL and Complementary screenshots.

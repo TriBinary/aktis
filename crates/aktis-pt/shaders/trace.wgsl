@@ -9,6 +9,8 @@
 //   bricks      one u32 per 8³ brick: offset into brick_data, or EMPTY_BRICK
 //   brick_data  per filled brick: 16 mask words, start offsets of occupied cells, end offset
 //   lists       quad indices per cell
+//   far         far terrain (aktis_pt::far::FarField, M8 task 7): group and chunk max tops,
+//               chunk entries, columns; walked by trace_far after the quad grid
 
 struct Frame {
     // xyz = eye relative to the mesh origin, w = tan(fov_y / 2).
@@ -54,6 +56,14 @@ struct Frame {
     fog: vec4<f32>,
     // rgb = fog scattering colour (albedo).
     fog_color: vec4<f32>,
+    // Far terrain (aktis_pt::far::FarField): x, z = mesh-relative corner of its chunk grid,
+    // y = offset from a stored height to a mesh-relative y, w = highest top (mesh-relative).
+    far_min: vec4<f32>,
+    // xy = chunk grid size, zw = group grid size (x = 0: no far terrain).
+    far_dims: vec4<u32>,
+    // x = chunk table offset, y = column offset (u32s), z = water texel (sRGB rgba8),
+    // w = water tint (sRGB rgb).
+    far_misc: vec4<u32>,
 }
 
 struct Quad {
@@ -102,6 +112,8 @@ struct LightEntry {
 }
 @group(0) @binding(13) var<storage, read> lights: array<LightEntry>;
 
+@group(0) @binding(14) var<storage, read> far: array<u32>;
+
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
 const MASK_WORDS: u32 = 16u;
@@ -126,6 +138,17 @@ const PASS_TRANSLUCENT: u32 = 2u;
 // aktis_pt::accel::TRIANGLE_BIT: the quad is the triangle alpha + beta <= 1 of its
 // parallelogram.
 const TRIANGLE_BIT: u32 = 0x40000u;
+// Far-terrain quads (made up by trace_far, never in the buffer): no texture, their texel
+// colour (sRGB rgba8) in uv_origin; FAR_WATER_BIT marks a far water surface.
+const FLAT_BIT: u32 = 0x80000u;
+const FAR_WATER_BIT: u32 = 0x100000u;
+// Hit.quad of a far hit (the quad is Hit.fq).
+const FAR_QUAD: u32 = 0xffffffffu;
+const FAR_BIAS: f32 = 2048.0;
+const FAR_GROUP: i32 = 8;
+const FAR_WALL_BOTTOM: f32 = -64.0;
+const FAR_WATER_DROP: f32 = 114.0 / 1024.0;
+const FAR_HEIGHT_EPS: f32 = 1e-3;
 
 struct Hit {
     found: bool,
@@ -136,10 +159,24 @@ struct Hit {
     front: bool,
     // Mip level the hit was sampled at.
     lod: f32,
+    // The face of a far hit (quad == FAR_QUAD).
+    fq: Quad,
+}
+
+fn no_quad() -> Quad {
+    return Quad(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0u, 0u, 0u, 0u, 0u);
 }
 
 fn no_hit() -> Hit {
-    return Hit(false, 0u, BIG, vec2<f32>(0.0), vec2<f32>(0.0), true, 0.0);
+    return Hit(false, 0u, BIG, vec2<f32>(0.0), vec2<f32>(0.0), true, 0.0, no_quad());
+}
+
+// The quad a hit is on: from the buffer, or the far face it carries.
+fn hit_quad(h: Hit) -> Quad {
+    if h.quad == FAR_QUAD {
+        return h.fq;
+    }
+    return quads[h.quad];
 }
 
 fn tie_epsilon(t: f32) -> f32 {
@@ -173,12 +210,16 @@ fn hit_lod(q: Quad, t: f32, dir: vec3<f32>) -> f32 {
 }
 
 fn sample_quad(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
+    if (q.layer & FLAT_BIT) != 0u {
+        let c = unpack4x8unorm(q.uv_origin);
+        return vec4<f32>(srgb_to_linear(c.rgb), c.a);
+    }
     return textureSampleLevel(blocks, blocks_sampler, uv, q.layer & 0xffffu, lod);
 }
 
 // LabPBR `_n` texel (normal x/y, AO, height) of a quad, or the default without maps.
 fn sample_normal_map(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
-    if frame.config.z == 0u {
+    if frame.config.z == 0u || (q.layer & FLAT_BIT) != 0u {
         return DEFAULT_NORMAL;
     }
     return textureSampleLevel(normal_maps, blocks_sampler, uv, q.layer & 0xffffu, lod);
@@ -186,7 +227,7 @@ fn sample_normal_map(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
 
 // LabPBR `_s` texel (smoothness, F0/metal, porosity/SSS, emission), or the default.
 fn sample_specular_map(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
-    if frame.config.z == 0u {
+    if frame.config.z == 0u || (q.layer & FLAT_BIT) != 0u {
         return DEFAULT_SPECULAR;
     }
     return textureSampleLevel(specular_maps, blocks_sampler, uv, q.layer & 0xffffu, lod);
@@ -255,7 +296,7 @@ fn consider(qi: u32, ro: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: 
         lod = hit_lod(q, t, d);
     }
     if accept(q, uv, lod) {
-        *best = Hit(true, qi, t, ab, uv, front, lod);
+        *best = Hit(true, qi, t, ab, uv, front, lod, no_quad());
     }
 }
 
@@ -383,6 +424,256 @@ fn trace(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) ->
     return best;
 }
 
+// ---- Far terrain (port of aktis_pt::far::FarField::trace; keep the two in step) ----
+
+struct Dda2 {
+    cell: vec2<i32>,
+    step: vec2<i32>,
+    t_next: vec2<f32>,
+    t_delta: vec2<f32>,
+    t: f32,
+    // Axis crossed to enter `cell`: 0 = x, 1 = z, -1 = from inside or above.
+    axis: i32,
+}
+
+fn dda2_new(p: vec3<f32>, d: vec3<f32>, t: f32, size: f32, lo: vec2<i32>, hi: vec2<i32>,
+            axis: i32) -> Dda2 {
+    let at = p.xz + d.xz * t;
+    let dxz = d.xz;
+    let cell = clamp(vec2<i32>(floor(at / size)), lo, hi);
+    let pos = dxz > vec2<f32>(0.0);
+    let moving = dxz != vec2<f32>(0.0);
+    let step = select(select(vec2<i32>(0), vec2<i32>(-1), dxz < vec2<f32>(0.0)), vec2<i32>(1),
+        pos);
+    let boundary = (vec2<f32>(cell) + select(vec2<f32>(0.0), vec2<f32>(1.0), pos)) * size;
+    let safe_d = select(vec2<f32>(1.0), dxz, moving);
+    let t_next = select(vec2<f32>(BIG), (boundary - p.xz) / safe_d, moving);
+    let t_delta = select(vec2<f32>(BIG), vec2<f32>(size) / abs(safe_d), moving);
+    return Dda2(cell, step, t_next, t_delta, t, axis);
+}
+
+fn dda2_exit(dda: Dda2) -> f32 {
+    return min(dda.t_next.x, dda.t_next.y);
+}
+
+fn dda2_step(dda: ptr<function, Dda2>, lo: vec2<i32>, hi: vec2<i32>) -> bool {
+    var k = 1;
+    if (*dda).t_next.x <= (*dda).t_next.y {
+        k = 0;
+    }
+    (*dda).cell[k] += (*dda).step[k];
+    (*dda).t = (*dda).t_next[k];
+    (*dda).t_next[k] += (*dda).t_delta[k];
+    (*dda).axis = k;
+    let c = (*dda).cell[k];
+    return c >= lo[k] && c <= hi[k];
+}
+
+fn far_height(stored: u32) -> f32 {
+    return f32(stored) + frame.far_min.y;
+}
+
+// The far face of a hit: a cell's top or side, or a water surface (see the Quad layout).
+fn far_quad(dir: u32, x: vec2<f32>, z: vec2<f32>, y: vec2<f32>, texel: u32, water: bool)
+    -> Quad {
+    let sx = x.y - x.x;
+    let sz = z.y - z.x;
+    let h = y.y - y.x;
+    var o = vec3<f32>(x.x, y.x, z.x);
+    var a = vec3<f32>(0.0, 0.0, sz);
+    var b = vec3<f32>(sx, 0.0, 0.0);
+    switch dir {
+        case 4u: { a = vec3<f32>(0.0, 0.0, sz); b = vec3<f32>(0.0, h, 0.0); }
+        case 5u: { o.x = x.y; a = vec3<f32>(0.0, h, 0.0); b = vec3<f32>(0.0, 0.0, sz); }
+        case 2u: { a = vec3<f32>(0.0, h, 0.0); b = vec3<f32>(sx, 0.0, 0.0); }
+        case 3u: { o.z = z.y; a = vec3<f32>(sx, 0.0, 0.0); b = vec3<f32>(0.0, h, 0.0); }
+        default: {}
+    }
+    var layer = FLAT_BIT;
+    var tint = 0xffffffu;
+    if water {
+        layer = FLAT_BIT | FAR_WATER_BIT | (PASS_TRANSLUCENT << 16u);
+        tint = frame.far_misc.w & 0xffffffu;
+    }
+    let color = tint | ((dir | 8u) << 24u);
+    return Quad(o.x, o.y, o.z, a.x, a.y, a.z, b.x, b.y, b.z, texel, 0u, 0u, layer, color);
+}
+
+// The nearest hit inside one far cell between the walk's entry (cell.t) and `exit`.
+fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f32,
+            t_min: f32, both: bool, best: ptr<function, Hit>) {
+    let i = frame.far_misc.y + 2u * index;
+    let packed = far[i];
+    let top_s = packed & 0xffffu;
+    if top_s == 0u {
+        return;
+    }
+    let top = far_height(top_s);
+    let water_s = packed >> 16u;
+    let texel = far[i + 1u];
+    let enter = cell.t;
+    let y_enter = p.y + d.y * enter;
+    let corner = frame.far_min.xz;
+    let x = vec2<f32>(f32(cell.cell.x) * s, f32(cell.cell.x + 1) * s) + corner.x;
+    let z = vec2<f32>(f32(cell.cell.y) * s, f32(cell.cell.y + 1) * s) + corner.y;
+    let bottom = FAR_WALL_BOTTOM + FAR_BIAS + frame.far_min.y;
+    var t = BIG;
+    var dir = 0u;
+    var y = vec2<f32>(0.0);
+    var water = false;
+    var front = true;
+    if cell.axis >= 0 && y_enter <= top && y_enter >= bottom {
+        let k = select(2, 0, cell.axis == 0);
+        let positive = d[k] > 0.0;
+        if cell.axis == 0 {
+            dir = select(5u, 4u, positive);
+        } else {
+            dir = select(3u, 2u, positive);
+        }
+        t = enter;
+        y = vec2<f32>(bottom, top);
+    }
+    if d.y < 0.0 && y_enter >= top - FAR_HEIGHT_EPS {
+        let tt = (top - p.y) / d.y;
+        if tt < t {
+            t = tt;
+            dir = 1u;
+            y = vec2<f32>(top, top);
+        }
+    }
+    if water_s != 0u && d.y != 0.0 {
+        let w = far_height(water_s) - FAR_WATER_DROP;
+        let down = d.y < 0.0 && y_enter >= w - FAR_HEIGHT_EPS;
+        let up = both && d.y > 0.0 && y_enter < w && y_enter >= top;
+        if down || up {
+            let tw = (w - p.y) / d.y;
+            if tw < t {
+                t = tw;
+                dir = 1u;
+                y = vec2<f32>(w, w);
+                water = true;
+                front = down;
+            }
+        }
+    }
+    if t < t_min || t > exit || t >= (*best).t {
+        return;
+    }
+    let tex = select(texel, frame.far_misc.z, water);
+    let q = far_quad(dir, x, z, y, tex, water);
+    // Barycentric position on the face (as `consider`).
+    let n = cross(quad_a(q), quad_b(q));
+    let rel = p + vec3<f32>(corner.x, 0.0, corner.y) + d * t - quad_origin(q);
+    let nn = dot(n, n);
+    let ab = vec2<f32>(dot(cross(rel, quad_b(q)), n) / nn, dot(cross(quad_a(q), rel), n) / nn);
+    *best = Hit(true, FAR_QUAD, t, ab, vec2<f32>(0.0), front, 0.0, q);
+}
+
+// Nearest far hit with t_min ≤ t ≤ t_max (both: water surfaces from below count too).
+fn trace_far(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
+    var best = no_hit();
+    if frame.far_dims.x == 0u {
+        return best;
+    }
+    let corner = frame.far_min.xz;
+    let p = origin - vec3<f32>(corner.x, 0.0, corner.y);
+    let size = vec2<f32>(frame.far_dims.xy) * 16.0;
+    var t0 = t_min;
+    var t1 = t_max;
+    var axis = -1;
+    for (var k = 0; k < 2; k++) {
+        let dk = select(d.z, d.x, k == 0);
+        let pk = select(p.z, p.x, k == 0);
+        if dk == 0.0 {
+            if pk < 0.0 || pk > size[k] {
+                return best;
+            }
+            continue;
+        }
+        let a = (0.0 - pk) / dk;
+        let b = (size[k] - pk) / dk;
+        let enter = min(a, b);
+        if enter > t0 {
+            t0 = enter;
+            axis = k;
+        }
+        t1 = min(t1, max(a, b));
+    }
+    let max_y = frame.far_min.w;
+    if d.y > 0.0 {
+        t1 = min(t1, (max_y - p.y) / d.y);
+    } else if p.y > max_y {
+        if d.y == 0.0 {
+            return best;
+        }
+        let enter = (max_y - p.y) / d.y;
+        if enter > t0 {
+            t0 = enter;
+            axis = -1;
+        }
+    }
+    if t0 > t1 {
+        return best;
+    }
+    let ng = vec2<i32>(frame.far_dims.zw);
+    let nc = vec2<i32>(frame.far_dims.xy);
+    let g_hi = ng - vec2<i32>(1);
+    var groups = dda2_new(p, d, t0, f32(FAR_GROUP * 16), vec2<i32>(0), g_hi, axis);
+    loop {
+        let g_exit = min(dda2_exit(groups), t1);
+        let gmax = far[u32(groups.cell.y * ng.x + groups.cell.x)];
+        let g_low = min(p.y + d.y * groups.t, p.y + d.y * g_exit) - FAR_HEIGHT_EPS;
+        if gmax != 0u && g_low <= far_height(gmax) {
+            let lo = groups.cell * FAR_GROUP;
+            let hi = min(lo + vec2<i32>(FAR_GROUP - 1), nc - vec2<i32>(1));
+            var chunks = dda2_new(p, d, groups.t, 16.0, lo, hi, groups.axis);
+            loop {
+                let c_exit = min(dda2_exit(chunks), g_exit);
+                let e = frame.far_misc.x + 2u * u32(chunks.cell.y * nc.x + chunks.cell.x);
+                let start = far[e];
+                let info = far[e + 1u];
+                let c_low = min(p.y + d.y * chunks.t, p.y + d.y * c_exit) - FAR_HEIGHT_EPS;
+                if start != 0xffffffffu && c_low <= far_height(info >> 16u) {
+                    let n = 16 >> (info & 7u);
+                    let s = 16.0 / f32(n);
+                    let clo = chunks.cell * n;
+                    let chi = clo + vec2<i32>(n - 1);
+                    var cells = dda2_new(p, d, chunks.t, s, clo, chi, chunks.axis);
+                    loop {
+                        let exit = min(dda2_exit(cells), c_exit);
+                        let ij = cells.cell - clo;
+                        far_cell(cells, start + u32(ij.y * n + ij.x), s, p, d, exit, t_min,
+                            both, &best);
+                        if best.found {
+                            return best;
+                        }
+                        if exit >= c_exit || !dda2_step(&cells, clo, chi) {
+                            break;
+                        }
+                    }
+                }
+                if c_exit >= g_exit || !dda2_step(&chunks, lo, hi) {
+                    break;
+                }
+            }
+        }
+        if g_exit >= t1 || !dda2_step(&groups, vec2<i32>(0), g_hi) {
+            return best;
+        }
+    }
+    return best;
+}
+
+// Nearest hit of the quad grid or the far terrain (the far walk only up to the near hit).
+fn trace_scene(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
+    let near = trace(origin, d, t_min, t_max, both);
+    let f = trace_far(origin, d, t_min, select(t_max, near.t, near.found), both);
+    if f.found {
+        return f;
+    }
+    return near;
+}
+
 fn direction_normal(dir: u32) -> vec3<f32> {
     switch dir {
         case 0u: { return vec3<f32>(0.0, -1.0, 0.0); }
@@ -449,11 +740,11 @@ fn albedo(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     var transmit = 1.0;
     var t_min = 0.0;
     for (var layer = 0; layer < 8; layer++) {
-        let h = trace(origin, d, t_min, BIG, false);
+        let h = trace_scene(origin, d, t_min, BIG, false);
         if !h.found {
             return color + transmit * frame.sky.rgb;
         }
-        let q = quads[h.quad];
+        let q = hit_quad(h);
         let c = albedo_shade(q, h);
         if ((q.layer >> 16u) & 3u) != PASS_TRANSLUCENT {
             return color + transmit * c.rgb;
@@ -468,11 +759,11 @@ fn albedo(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
 // Map debug views: the stored `_n` or `_s` texel (RGB) of the first front-facing surface,
 // black where nothing is hit.
 fn map_view(origin: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
-    let h = trace(origin, d, 0.0, BIG, false);
+    let h = trace_scene(origin, d, 0.0, BIG, false);
     if !h.found {
         return vec3<f32>(0.0);
     }
-    let q = quads[h.quad];
+    let q = hit_quad(h);
     if frame.size.w == VIEW_NORMAL_MAP {
         return sample_normal_map(q, h.uv, h.lod).rgb;
     }
@@ -982,8 +1273,11 @@ struct Medium {
 // Water surface quads: the water texture's layer (`frame.lights.y` = layer + 1, 0 without
 // water) in the translucent pass.
 fn is_water(q: Quad) -> bool {
+    if (q.layer & FAR_WATER_BIT) != 0u {
+        return true;
+    }
     return frame.lights.y != 0u && (q.layer & 0xffffu) == frame.lights.y - 1u
-        && is_translucent(q);
+        && is_translucent(q) && (q.layer & FLAT_BIT) == 0u;
 }
 
 // Absorption coefficient of the water behind quad `q`: −ln(tint) / WATER_ABSORPTION_DISTANCE.
@@ -1016,11 +1310,11 @@ fn camera_medium(origin: vec3<f32>) -> Medium {
     }
     var t_min = 0.0;
     for (var i = 0u; i < MAX_PASS_THROUGH; i++) {
-        let h = trace(origin, vec3<f32>(0.0, 1.0, 0.0), t_min, BIG, true);
+        let h = trace_scene(origin, vec3<f32>(0.0, 1.0, 0.0), t_min, BIG, true);
         if !h.found {
             return m;
         }
-        let q = quads[h.quad];
+        let q = hit_quad(h);
         if is_water(q) {
             if !h.front {
                 m = Medium(true, water_sigma(q));
@@ -1052,7 +1346,7 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Mediu
     var m = medium;
     var last = 0.0;
     for (var i = 0u; i < MAX_PASS_THROUGH; i++) {
-        let h = trace(origin, dir, t_min, t_max, true);
+        let h = trace_scene(origin, dir, t_min, t_max, true);
         if !h.found {
             if m.inside {
                 if t_max >= BIG {
@@ -1070,7 +1364,7 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Mediu
         } else if fog_on() {
             t *= exp(-fog_depth(origin.y + dir.y * last, dir.y, h.t - last));
         }
-        let q = quads[h.quad];
+        let q = hit_quad(h);
         if is_water(q) {
             let nq = normalize(cross(quad_a(q), quad_b(q)));
             let entering = dot(dir, nq) < 0.0;
@@ -1267,7 +1561,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
     feature_albedo = vec3<f32>(1.0);
     feature_normal = vec3<f32>(0.0);
     loop {
-        let h = trace(ro, rd, 0.0, BIG, true);
+        let h = trace_scene(ro, rd, 0.0, BIG, true);
         if medium.inside {
             // Absorbed along the way (all of it if the ray leaves the world under water).
             throughput *= exp(-medium.sigma * select(BIG, h.t, h.found));
@@ -1345,7 +1639,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             radiance += throughput * sky;
             break;
         }
-        let q = quads[h.quad];
+        let q = hit_quad(h);
         if is_water(q) && passes < MAX_PASS_THROUGH {
             passes++;
             var nf = normalize(cross(quad_a(q), quad_b(q)));

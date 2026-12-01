@@ -119,10 +119,11 @@ pub fn detail_chunks(rings: &[u64], radius: i32) -> u64 {
     rings.iter().take(radius.max(-1) as usize + 1).sum()
 }
 
-/// Peak bytes per far column (M8 task 6): the column (8 B), the preview's far mesh on the
-/// CPU before upload and on the GPU (about 1.1 quads of 48 B per column, measured on the
-/// test saves), rounded up.
-pub const FAR_COLUMN_BYTES: u64 = 160;
+/// Peak bytes per far column: the column (8 B), the preview's far mesh on the CPU before
+/// upload and on the GPU (about 1.1 quads of 48 B per column, measured on the test saves;
+/// M8 task 6) and the path tracer's packed column on the CPU and the GPU (2 × 8 B; task 7),
+/// rounded up.
+pub const FAR_COLUMN_BYTES: u64 = 176;
 
 /// Estimated peak bytes of the far terrain between `detail_radius` and `far_radius`: each
 /// saved chunk's columns at its ring's level × [`FAR_COLUMN_BYTES`].

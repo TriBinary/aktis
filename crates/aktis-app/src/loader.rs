@@ -13,7 +13,8 @@
 //! With a [`Budget`] (M8 task 3, ADR 0020) the load first counts the save's chunks from region
 //! headers and lowers the radius to the largest whose estimated peak fits ([`fit`]).
 //! With a far radius (M8 task 6) it then reads the far terrain beyond the detail radius
-//! into the grid's block-state table and, for the preview, meshes it ([`build_far_mesh`]).
+//! into the grid's block-state table and, for the preview, meshes it ([`build_far_mesh`]);
+//! for the path tracer it packs it ([`build_far_field`], M8 task 7).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use std::time::Instant;
 
 use aktis_assets::AssetStack;
 use aktis_pt::accel::QuadGrid;
+use aktis_pt::far::FarField;
 use aktis_render::lod::{FarMesh, LodPalette, mesh_far};
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
 use aktis_sp::sky::CelestialTextures;
@@ -184,6 +186,8 @@ pub struct LoadedWorld {
     pub far: Option<Arc<FarTerrain>>,
     /// The far terrain meshed for the preview, if the preview was asked for.
     pub far_mesh: Option<FarMesh>,
+    /// The far terrain packed for the path tracer, if it was asked for (M8 task 7).
+    pub far_field: Option<FarField>,
     /// The blocks came from a [`Reuse`] instead of the save.
     pub reused: bool,
     /// The meshed selection, if the [`Residency`] asked for any (dropped after the uploads).
@@ -384,6 +388,10 @@ fn load(
     } else {
         None
     };
+    let far_field = match (&mesh, wanted.path_tracer) {
+        (Some(mesh), true) => build_far_field(far.as_deref(), &grid, &assets, mesh.origin),
+        _ => None,
+    };
     log::info!(
         "load stages: {} {chunks_ms:.0} ms, assets {assets_ms:.0} ms, meshing {mesh_ms:.0} ms, \
          quad grid {grid_ms:.0} ms",
@@ -398,6 +406,7 @@ fn load(
         fitted,
         far,
         far_mesh,
+        far_field,
         reused,
         mesh,
         quad_grid,
@@ -429,6 +438,26 @@ pub fn build_far_mesh(
     Some(mesh)
 }
 
+/// Packs far terrain for the path tracer with colours from `assets`, positions relative to
+/// the detail mesh's `origin` (`None` without far terrain).
+pub fn build_far_field(
+    far: Option<&FarTerrain>,
+    grid: &BlockGrid,
+    assets: &MeshAssets,
+    origin: IVec3,
+) -> Option<FarField> {
+    let far = far?;
+    let t = Instant::now();
+    let palette = LodPalette::build_for(assets, grid.states());
+    let field = FarField::build(far, &palette, origin, aktis_render::mesh::WATER);
+    log::info!(
+        "far field for the path tracer: {:.1} MiB in {:.0} ms",
+        field.bytes() as f64 / 1048576.0,
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    Some(field)
+}
+
 /// Meshes blocks and entities (the same for every engine).
 pub fn build_mesh(grid: &BlockGrid, entities: &[Entity], assets: &MeshAssets) -> WorldMesh {
     let mut mesh = mesh_world(grid, assets);
@@ -446,6 +475,8 @@ pub struct EngineGeometry {
     pub quad_grid: Option<QuadGrid>,
     /// The far terrain's preview mesh, if the world has far terrain.
     pub far_mesh: Option<FarMesh>,
+    /// The far terrain for the path tracer, if it's wanted and the world has far terrain.
+    pub far_field: Option<FarField>,
 }
 
 /// Builds engine geometry from a kept world on a worker thread (ADR 0020), e.g. when the
@@ -483,6 +514,16 @@ impl MeshTask {
                 let t = Instant::now();
                 let mesh = build_mesh(&world.grid, &world.entities, &world.assets);
                 let far_mesh = build_far_mesh(world.far.as_deref(), &world.grid, &world.assets);
+                let far_field = if wanted.path_tracer {
+                    build_far_field(
+                        world.far.as_deref(),
+                        &world.grid,
+                        &world.assets,
+                        mesh.origin,
+                    )
+                } else {
+                    None
+                };
                 drop(world);
                 if cancelled.load(Ordering::Relaxed) {
                     return;
@@ -500,6 +541,7 @@ impl MeshTask {
                     mesh,
                     quad_grid,
                     far_mesh,
+                    far_field,
                 });
                 wake();
             })

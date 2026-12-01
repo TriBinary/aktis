@@ -26,9 +26,10 @@ budget (task 3, see "Memory budget and residency"); far-terrain data (task 4,
 `aktis_world::lod`, see "Far-terrain data"); far-terrain colours (task 5,
 `aktis_render::lod::LodPalette`, see "Far-terrain colours"); far terrain in the preview,
 with Detail radius and Far radius in the Project panel, `--far-radius` and `far_radius` in
-project files (task 6, see "Preview far terrain").
-The rest is `Planned`; each part names the M8 task that builds it. Until tasks 7 and 8 the
-path tracer and shader packs don't draw far terrain (the path tracer's moving preview does).
+project files (task 6, see "Preview far terrain"); far terrain in the path tracer (task 7,
+[path-tracer.md → Far terrain](path-tracer.md#far-terrain-far-m8-task-7-working)).
+The rest is `Planned`; each part names the M8 task that builds it. Until task 8 shader packs
+don't draw far terrain.
 
 ## Design
 
@@ -179,7 +180,7 @@ Only chests stay grey (drawn in code, ~0.0003 % of columns).
 | Engine | Far terrain (task) | How |
 |---|---|---|
 | Preview | Task 6 (**working**) | Columns meshed as boxes (see "Preview far terrain"): a top face per column and side walls down to each lower neighbour, flat-shaded with the palette colour and the preview's face brightness, sun and fog. Own 12-byte vertex format (tile-local position, colour, direction), not the 16-byte block vertex, whose positions only reach 16 blocks past a section. Water columns: an opaque top at the floor and a translucent surface at the detail area's water height |
-| Path tracer | Task 7 | The heightfield as GPU textures (heights, colours) with a min/max mip pyramid, walked after a ray leaves the near quad grid (and for shadow rays). Diffuse with the palette colour; water as a flat surface with the water material's Fresnel reflection over the floor colour. No LabPBR maps or block light far away |
+| Path tracer | Task 7 (**working**) | The heightfield in one storage buffer with max tops per chunk and per 8 × 8 chunks (a max pyramid; the minimum is always the −64 bottom, so it isn't stored), walked after the near quad grid by every ray, shadow rays included (see [path-tracer.md → Far terrain](path-tracer.md#far-terrain-far-m8-task-7-working)). Diffuse with the palette colour; water as a flat surface with the water material's Fresnel and absorption over the floor. No LabPBR maps or block light far away |
 | Shader packs | Task 8 | Packs with `dh_terrain` (and `dh_water`) get the far columns through those programs, as Iris does for Distant Horizons: per-vertex colour, `dhMaterialId` (`DH_BLOCK_*`), and the `dhProjection`, `dhNearPlane`, `dhFarPlane`, `dhRenderDistance` uniforms; `DISTANT_HORIZONS` is defined for them. Other packs get the columns through `gbuffers_terrain` with a white atlas texel and the colour in the vertex colour |
 
 The shader packs' `far` stays the detail distance; `dhRenderDistance` is the far radius in
@@ -209,8 +210,9 @@ upload, 43 MiB on the GPU; the frame at 1280×720 takes ~3.0 ms instead of ~2.7 
 peaked at 1.4 GB with the Preview engine (estimate 2.1 GB).
 
 Memory estimate (task 3's budget): each saved chunk of a far ring adds its level's columns
-× 160 B (the column, the CPU mesh before upload and the GPU mesh; 1.05–1.18 quads of 48 B
-per column measured on `Test` and `Test2`). The detail radius shrinks for the budget; the far
+× 176 B (the column, the CPU mesh before upload and the GPU mesh, 1.05–1.18 quads of 48 B
+per column measured on `Test` and `Test2`; and since task 7 the path tracer's packed
+column, 8 B on the CPU and 8 B on the GPU). The detail radius shrinks for the budget; the far
 terrain stays (and grows inwards as the detail radius shrinks).
 
 Screenshots at far radius 128 on `Test` (`preview_real.rs` with `AKTIS_TEST_FAR=128`) were

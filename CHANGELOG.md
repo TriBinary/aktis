@@ -7,12 +7,17 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Far terrain in the path tracer: the far columns are traced as a heightfield after the
+  detail area, so they show in the path view (with the sun's shadows, sky light and
+  bounces, and water that reflects and absorbs) and the albedo view (matching the preview).
+  Radius 128 on the test save adds 6.8 MiB on the GPU; the path view takes about twice as
+  long per sample when far terrain fills the view.
 - Far terrain in the preview: beyond the detail radius, out to the new **Far radius**
   (Project panel, default 64 chunks, up to 512; `--far-radius`; `far_radius` in project
   files, missing = none), the terrain is drawn as coloured block columns that get coarser
   with distance, with water over the sea floor. It meets the detail area without a gap and
   counts towards the memory estimate (radius 128 on the test save: 0.15 s to read, 43 MiB
-  on the GPU). The path tracer and shader packs don't draw it yet.
+  on the GPU). Shader packs don't draw it yet.
 - Far-terrain colours (not drawn yet): `aktis_render::lod::LodPalette` gives every block
   state one colour, the mean of its top texture (tinted), with water, waterlogged plants
   and snowy blocks handled.

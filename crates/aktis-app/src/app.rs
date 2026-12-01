@@ -596,7 +596,12 @@ impl AktisApp {
                 preview: true,
                 path_tracer: w.quad_grid.is_some(),
             };
-            self.upload_geometry(wanted, &mesh, w.quad_grid.as_ref(), w.far_mesh.as_ref());
+            self.upload_geometry(
+                wanted,
+                &mesh,
+                w.quad_grid.as_ref(),
+                (w.far_mesh.as_ref(), w.far_field.as_ref()),
+            );
         }
     }
 
@@ -635,7 +640,10 @@ impl AktisApp {
         wanted: Residency,
         mesh: &aktis_render::mesh::WorldMesh,
         quad_grid: Option<&aktis_pt::accel::QuadGrid>,
-        far_mesh: Option<&aktis_render::lod::FarMesh>,
+        (far_mesh, far_field): (
+            Option<&aktis_render::lod::FarMesh>,
+            Option<&aktis_pt::far::FarField>,
+        ),
     ) {
         let Some(w) = &mut self.world else {
             return;
@@ -684,6 +692,19 @@ impl AktisApp {
             .and_then(|r| r)
             {
                 Ok(()) => {
+                    // Far terrain (M8 task 7); without memory for it the near world still
+                    // renders.
+                    if let Some(field) = far_field
+                        && let Err(e) = catch_out_of_memory(device, || {
+                            self.path_tracer.upload_far(&self.gpu, field)
+                        })
+                        .and_then(|r| r)
+                    {
+                        log::error!("path tracer far terrain upload failed: {e}");
+                        self.path_tracer.clear_far();
+                        self.error =
+                            Some(format!("The path tracer can't show the far terrain: {e}"));
+                    }
                     w.pt_mib = Some(self.path_tracer.stats().gpu_bytes as f64 / 1048576.0);
                     w.resident.path_tracer = true;
                 }
@@ -725,7 +746,7 @@ impl AktisApp {
                     wanted,
                     &geometry.mesh,
                     geometry.quad_grid.as_ref(),
-                    geometry.far_mesh.as_ref(),
+                    (geometry.far_mesh.as_ref(), geometry.far_field.as_ref()),
                 );
             }
         }
@@ -2526,7 +2547,7 @@ impl AktisApp {
                             far.column_count() as f64 / 1e6
                         ),
                     })
-                    .on_hover_text("Drawn by the preview (and the path tracer while moving); the path tracer and shader packs don't draw it yet");
+                    .on_hover_text("Drawn by the preview and the path tracer; shader packs don't draw it yet");
                     ui.end_row();
                 }
                 ui.label("Path tracer");
