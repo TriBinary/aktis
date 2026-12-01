@@ -27,6 +27,7 @@ impl AktisApp {
             },
             scene: self.scene.clone(),
             timeline: self.timeline.clone(),
+            canvas: self.canvas,
             output: self.output.clone(),
             views: self.views.clone(),
         }
@@ -240,9 +241,10 @@ impl AktisApp {
         }
         self.scene = file.scene.clone();
         self.timeline = file.timeline.clone();
+        self.canvas = file.canvas;
         self.camera_override = CameraOverride::default();
         self.playhead = animate::snap(&self.timeline, self.timeline.in_point);
-        self.history.reset(&self.scene, &self.timeline);
+        self.history.reset(&self.scene, &self.timeline, self.canvas);
         self.playback.pause();
         self.output = file.output.clone();
         self.engine = file.engine.kind;

@@ -1,6 +1,6 @@
-//! Output settings for rendered frames (`[output]` in a project file). Stored and saved
-//! since M7 task 3; used by the output resolution (task 8), render queue (task 9) and video
-//! encoding (task 10). See `docs/subsystems/animation.md` → "Output".
+//! A project's canvas (`[canvas]`, M9) and a Video project's output settings (`[output]`:
+//! format, quality, destination; M7), plus the viewport's Preview scale. See
+//! `docs/subsystems/app.md` → "Canvas" and `docs/subsystems/animation.md` → "Output".
 
 use std::path::PathBuf;
 
@@ -8,12 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::project_file::ProjectMode;
 
-/// Resolution presets offered in the Output section (anything else is "Custom").
-pub const PRESETS: [(u32, u32); 4] = [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)];
-/// Smallest output side in pixels.
+/// Smallest canvas side in pixels.
 pub const MIN_SIDE: u32 = 16;
-/// Largest output side accepted from a file (the GPU may allow less; see
-/// [`OutputSettings::fitted`]).
+/// Largest canvas side accepted (the GPU may allow less; see [`Canvas::fitted`]).
 pub const MAX_SIDE: u32 = 16384;
 
 /// `side` clamped to [`MIN_SIDE`]–[`MAX_SIDE`] and rounded up to even (H.264 and H.265
@@ -27,14 +24,158 @@ pub fn image_side(side: u32) -> u32 {
     side.clamp(MIN_SIDE, MAX_SIDE)
 }
 
-/// What size the viewport's engines render at (saved with the app, not in projects).
+/// A canvas side clamped for `mode`: [`image_side`] or [`even_side`] (Video).
+pub fn mode_side(mode: ProjectMode, side: u32) -> u32 {
+    match mode {
+        ProjectMode::Image => image_side(side),
+        ProjectMode::Video => even_side(side),
+    }
+}
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// The fraction of the canvas the viewport's engines render at (saved with the app, not in
+/// projects). Renders and jobs always use the whole canvas.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RenderSize {
-    /// The output resolution, shown scaled to fit the viewport (what Save PNG saves).
+pub enum PreviewScale {
+    /// 25 %.
+    Quarter,
+    /// 50 %.
+    Half,
+    /// 100 %: the canvas size.
     #[default]
-    Output,
-    /// The viewport's own pixel size (no frame guide).
-    Viewport,
+    Full,
+}
+
+impl PreviewScale {
+    /// Every scale, smallest first.
+    pub const ALL: [Self; 3] = [Self::Quarter, Self::Half, Self::Full];
+
+    /// "25 %", "50 %", "100 %".
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Quarter => "25 %",
+            Self::Half => "50 %",
+            Self::Full => "100 %",
+        }
+    }
+
+    /// The fraction.
+    pub fn factor(self) -> f64 {
+        match self {
+            Self::Quarter => 0.25,
+            Self::Half => 0.5,
+            Self::Full => 1.0,
+        }
+    }
+}
+
+/// A project's image size in pixels (`[canvas]`). The camera's vertical field of view
+/// (`camera.fov_y`) stays put when it changes, so a wider canvas shows more at the sides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Canvas {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        Self {
+            width: 1920,
+            height: 1080,
+        }
+    }
+}
+
+impl Canvas {
+    /// A canvas of `width` × `height`.
+    pub fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
+    }
+
+    /// The sides clamped for `mode`: 16–16 384, and for Video rounded up to even (H.264 and
+    /// H.265 need even sides); an Image canvas keeps odd sides.
+    pub fn clamped_for(self, mode: ProjectMode) -> Self {
+        Self::new(mode_side(mode, self.width), mode_side(mode, self.height))
+    }
+
+    /// `(width, height)`.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// A new width (clamped for `mode`); with `lock` the height follows to keep the aspect.
+    pub fn with_width(self, width: u32, lock: bool, mode: ProjectMode) -> Self {
+        let width = mode_side(mode, width);
+        let height = if lock && self.width > 0 {
+            let h = (f64::from(self.height) * f64::from(width) / f64::from(self.width)).round();
+            mode_side(mode, h as u32)
+        } else {
+            self.height
+        };
+        Self::new(width, height)
+    }
+
+    /// A new height (clamped for `mode`); with `lock` the width follows to keep the aspect.
+    pub fn with_height(self, height: u32, lock: bool, mode: ProjectMode) -> Self {
+        let height = mode_side(mode, height);
+        let width = if lock && self.height > 0 {
+            let w = (f64::from(self.width) * f64::from(height) / f64::from(self.height)).round();
+            mode_side(mode, w as u32)
+        } else {
+            self.width
+        };
+        Self::new(width, height)
+    }
+
+    /// Landscape ↔ portrait.
+    pub fn swapped(self) -> Self {
+        Self::new(self.height, self.width)
+    }
+
+    /// "16:9", "4:5", or a decimal ("2.39:1") when the reduced ratio has a term over 32.
+    pub fn aspect_label(&self) -> String {
+        let g = gcd(self.width, self.height).max(1);
+        let (w, h) = (self.width / g, self.height / g);
+        if w <= 32 && h <= 32 {
+            format!("{w}:{h}")
+        } else {
+            format!(
+                "{:.2}:1",
+                f64::from(self.width) / f64::from(self.height.max(1))
+            )
+        }
+    }
+
+    /// The size rendered on a device whose textures are at most `max_dimension` per side:
+    /// the canvas, or when a side is larger, the largest even size with the same aspect that
+    /// fits.
+    pub fn fitted(&self, max_dimension: u32) -> (u32, u32) {
+        let max = max_dimension.max(MIN_SIDE);
+        let (w, h) = (self.width.max(1), self.height.max(1));
+        if w <= max && h <= max {
+            return (w, h);
+        }
+        let scale = f64::from(max) / f64::from(w.max(h));
+        let side = |v: u32| {
+            let scaled = (f64::from(v) * scale).floor() as u32 & !1;
+            scaled.clamp(MIN_SIDE.min(max), max)
+        };
+        (side(w), side(h))
+    }
+
+    /// The viewport's render size: [`Self::fitted`] scaled by `scale`, each side at least 1.
+    pub fn preview_size(&self, scale: PreviewScale, max_dimension: u32) -> (u32, u32) {
+        let (w, h) = self.fitted(max_dimension);
+        let f = scale.factor();
+        let side = |v: u32| ((f64::from(v) * f).round() as u32).max(1);
+        (side(w), side(h))
+    }
 }
 
 /// What a job writes.
@@ -94,14 +235,10 @@ impl OutputFormat {
     }
 }
 
-/// Resolution, format and destination of rendered frames.
+/// Format and destination of rendered frames (the size is the [`Canvas`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputSettings {
-    /// Width in pixels.
-    pub width: u32,
-    /// Height in pixels.
-    pub height: u32,
     /// What to write.
     pub format: OutputFormat,
     /// CRF for H.264/H.265 (0–51); ignored for PNG and ProRes.
@@ -116,8 +253,6 @@ pub struct OutputSettings {
 impl Default for OutputSettings {
     fn default() -> Self {
         Self {
-            width: 1920,
-            height: 1080,
             format: OutputFormat::default(),
             quality: OutputFormat::default().default_quality(),
             path: None,
@@ -127,52 +262,11 @@ impl Default for OutputSettings {
 }
 
 impl OutputSettings {
-    /// Values clamped into range (hand-edited files): sides 16–16384 and even, CRF 0–51,
-    /// an empty path read as none.
+    /// Values clamped into range (hand-edited files): CRF 0–51, an empty path read as none.
     pub fn clamped(mut self) -> Self {
-        self.width = even_side(self.width);
-        self.height = even_side(self.height);
         self.quality = self.quality.min(51);
         self.path = self.path.filter(|p| !p.as_os_str().is_empty());
         self
-    }
-
-    /// [`Self::clamped`] for a project of `mode`: an Image canvas keeps odd sides (no
-    /// video codec needs them even), a Video canvas is rounded up to even.
-    pub fn clamped_for(self, mode: ProjectMode) -> Self {
-        match mode {
-            ProjectMode::Video => self.clamped(),
-            ProjectMode::Image => {
-                let (width, height) = (image_side(self.width), image_side(self.height));
-                Self {
-                    width,
-                    height,
-                    ..self.clamped()
-                }
-            }
-        }
-    }
-
-    /// `(width, height)`.
-    pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
-    /// The size rendered on a device whose textures are at most `max_dimension` per side:
-    /// the output size, or when a side is larger, the largest even size with the same
-    /// aspect that fits.
-    pub fn fitted(&self, max_dimension: u32) -> (u32, u32) {
-        let max = max_dimension.max(MIN_SIDE);
-        let (w, h) = (self.width.max(1), self.height.max(1));
-        if w <= max && h <= max {
-            return (w, h);
-        }
-        let scale = f64::from(max) / f64::from(w.max(h));
-        let side = |v: u32| {
-            let scaled = (f64::from(v) * scale).floor() as u32 & !1;
-            scaled.clamp(MIN_SIDE.min(max), max)
-        };
-        (side(w), side(h))
     }
 }
 
@@ -186,53 +280,50 @@ mod tests {
         assert_eq!(even_side(1920), 1920);
         assert_eq!(even_side(3), MIN_SIDE);
         assert_eq!(even_side(99_999), MAX_SIDE);
+        let c = Canvas::new(1001, 17).clamped_for(ProjectMode::Video);
+        assert_eq!(c.size(), (1002, 18));
         let s = OutputSettings {
-            width: 1001,
-            height: 17,
+            quality: 80,
+            path: Some(PathBuf::new()),
             ..OutputSettings::default()
         }
         .clamped();
-        assert_eq!(s.size(), (1002, 18));
-    }
-
-    #[test]
-    fn fitted_keeps_the_aspect_within_the_device_limit() {
-        let s = OutputSettings {
-            width: 16384,
-            height: 9216,
-            ..OutputSettings::default()
-        };
-        assert_eq!(s.fitted(16384), (16384, 9216));
-        assert_eq!(s.fitted(8192), (8192, 4608));
-        let portrait = OutputSettings {
-            width: 4000,
-            height: 10000,
-            ..OutputSettings::default()
-        };
-        let (w, h) = portrait.fitted(8192);
-        assert_eq!(h, 8192);
-        assert_eq!(w, 3276, "4000 × 0.8192 = 3276.8 → even 3276");
-        assert_eq!(OutputSettings::default().fitted(8192), (1920, 1080));
+        assert_eq!((s.quality, s.path), (51, None));
     }
 
     #[test]
     fn image_canvases_keep_odd_sides() {
-        let s = OutputSettings {
-            width: 1001,
-            height: 3,
-            ..OutputSettings::default()
-        };
-        assert_eq!(
-            s.clone().clamped_for(ProjectMode::Image).size(),
-            (1001, MIN_SIDE)
-        );
-        assert_eq!(s.clamped_for(ProjectMode::Video).size(), (1002, MIN_SIDE));
+        let c = Canvas::new(1001, 3);
+        assert_eq!(c.clamped_for(ProjectMode::Image).size(), (1001, MIN_SIDE));
+        assert_eq!(c.clamped_for(ProjectMode::Video).size(), (1002, MIN_SIDE));
     }
 
     #[test]
-    fn presets_are_even() {
-        for (w, h) in PRESETS {
-            assert_eq!((even_side(w), even_side(h)), (w, h));
-        }
+    fn fitted_keeps_the_aspect_within_the_device_limit() {
+        let c = Canvas::new(16384, 9216);
+        assert_eq!(c.fitted(16384), (16384, 9216));
+        assert_eq!(c.fitted(8192), (8192, 4608));
+        let portrait = Canvas::new(4000, 10000);
+        let (w, h) = portrait.fitted(8192);
+        assert_eq!(h, 8192);
+        assert_eq!(w, 3276, "4000 × 0.8192 = 3276.8 → even 3276");
+        assert_eq!(Canvas::default().fitted(8192), (1920, 1080));
+    }
+
+    #[test]
+    fn preview_scale_shrinks_the_fitted_size() {
+        let c = Canvas::new(3840, 2160);
+        assert_eq!(c.preview_size(PreviewScale::Full, 8192), (3840, 2160));
+        assert_eq!(c.preview_size(PreviewScale::Half, 8192), (1920, 1080));
+        assert_eq!(c.preview_size(PreviewScale::Quarter, 8192), (960, 540));
+        assert_eq!(
+            c.preview_size(PreviewScale::Half, 1920),
+            (960, 540),
+            "after fitting"
+        );
+        assert_eq!(
+            Canvas::new(17, 17).preview_size(PreviewScale::Quarter, 8192),
+            (4, 4)
+        );
     }
 }

@@ -13,7 +13,7 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
 use crate::loader::LoadRequest;
-use crate::output::{OutputFormat, OutputSettings};
+use crate::output::{Canvas, OutputSettings};
 use crate::project::{SelectionSettings, WORLD_MAX_Y, WORLD_MIN_Y};
 use crate::pt_panel::{BOUNCE_RANGE, SPP_RANGE};
 use aktis_assets::{DEFAULT_MAX_TEXTURE_SIZE, clamp_texture_size_cap};
@@ -121,21 +121,14 @@ struct HeaderOut {
     mode: ProjectMode,
 }
 
-/// `[canvas]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-struct Canvas {
-    width: u32,
-    height: u32,
-}
-
-/// `[output]` as written in format 2: the size moved to `[canvas]`.
-#[derive(Serialize)]
-struct OutputOut<'a> {
-    format: OutputFormat,
-    quality: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    path: &'a Option<PathBuf>,
-    keep_frames: bool,
+/// `[output]` as read: format 1 (and a format-2 file without `[canvas]`) has the size here.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawOutput {
+    width: Option<u32>,
+    height: Option<u32>,
+    #[serde(flatten)]
+    settings: OutputSettings,
 }
 
 impl Default for Header {
@@ -275,8 +268,9 @@ pub struct ProjectFile {
     pub scene: Scene,
     /// `[timeline]` (Video projects; default in Image projects).
     pub timeline: Timeline,
-    /// `[output]`; its width and height are the `[canvas]`. Image projects keep only the
-    /// size (the rest is default).
+    /// `[canvas]`.
+    pub canvas: Canvas,
+    /// `[output]` (Video projects; default in Image projects).
     pub output: OutputSettings,
     /// `[[views]]` (Image projects; empty in Video projects).
     pub views: Vec<View>,
@@ -293,7 +287,7 @@ struct RawFile {
     packs: PacksSection,
     engine: EngineSection,
     timeline: Timeline,
-    output: OutputSettings,
+    output: RawOutput,
     #[serde(flatten)]
     scene: Scene,
 }
@@ -313,7 +307,7 @@ struct Head<'a> {
 /// Writing form of a Video project's `[output]`.
 #[derive(Serialize)]
 struct VideoTail<'a> {
-    output: OutputOut<'a>,
+    output: &'a OutputSettings,
 }
 
 /// Writing form of an Image project's views.
@@ -395,23 +389,18 @@ impl ProjectFile {
         engine.spp = engine.spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
         engine.bounces = engine.bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
         engine.shader_pack = non_empty(engine.shader_pack);
-        let mut output = raw.output;
-        if format >= 2
-            && let Some(canvas) = raw.canvas
-        {
-            output.width = canvas.width;
-            output.height = canvas.height;
+        let from_output = Canvas {
+            width: raw.output.width.unwrap_or(Canvas::default().width),
+            height: raw.output.height.unwrap_or(Canvas::default().height),
+        };
+        let canvas = match raw.canvas {
+            Some(canvas) if format >= 2 => canvas,
+            _ => from_output,
         }
+        .clamped_for(mode);
         let (timeline, output, views) = match mode {
-            ProjectMode::Video => (raw.timeline, output.clamped(), Vec::new()),
-            ProjectMode::Image => {
-                let canvas = OutputSettings {
-                    width: output.width,
-                    height: output.height,
-                    ..OutputSettings::default()
-                };
-                (Timeline::default(), canvas.clamped_for(mode), raw.views)
-            }
+            ProjectMode::Video => (raw.timeline, raw.output.settings.clamped(), Vec::new()),
+            ProjectMode::Image => (Timeline::default(), OutputSettings::default(), raw.views),
         };
         Ok(Self {
             header: Header { format: FORMAT },
@@ -428,27 +417,25 @@ impl ProjectFile {
             engine,
             scene: raw.scene,
             timeline,
+            canvas,
             output,
             views,
         })
     }
 
-    /// The file as it would read back: an Image project drops its timeline and every
-    /// output setting but the size, a Video project its views. The app compares projects in
+    /// The file as it would read back: an Image project drops its timeline and output
+    /// settings, a Video project its views; the canvas is clamped for the mode. The app compares projects in
     /// this form, so what a project's mode doesn't keep never counts as a change.
     pub fn normalized(mut self) -> Self {
         match self.mode {
             ProjectMode::Video => self.views.clear(),
             ProjectMode::Image => {
                 self.timeline = Timeline::default();
-                self.output = OutputSettings {
-                    width: self.output.width,
-                    height: self.output.height,
-                    ..OutputSettings::default()
-                };
+                self.output = OutputSettings::default();
             }
         }
-        self.output = self.output.clamped_for(self.mode);
+        self.output = self.output.clamped();
+        self.canvas = self.canvas.clamped_for(self.mode);
         self
     }
 
@@ -459,10 +446,7 @@ impl ProjectFile {
                 format: FORMAT,
                 mode: self.mode,
             },
-            canvas: Canvas {
-                width: self.output.width,
-                height: self.output.height,
-            },
+            canvas: self.canvas,
             world: &self.world,
             packs: &self.packs,
             engine: &self.engine,
@@ -471,12 +455,7 @@ impl ProjectFile {
         let body = match self.mode {
             ProjectMode::Video => {
                 let tail = toml::to_string_pretty(&VideoTail {
-                    output: OutputOut {
-                        format: self.output.format,
-                        quality: self.output.quality,
-                        path: &self.output.path,
-                        keep_frames: self.output.keep_frames,
-                    },
+                    output: &self.output,
                 })?;
                 format!(
                     "{}\n\n{}\n{}",

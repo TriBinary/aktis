@@ -147,7 +147,7 @@ pub fn spec_from(
             JobKind::Animation => p.timeline.frame_range(),
             JobKind::Still => still_frame..still_frame + 1,
         },
-        size: p.output.fitted(max_dimension),
+        size: p.canvas.fitted(max_dimension),
         target,
         skip_existing,
     }
@@ -215,7 +215,7 @@ impl RenderQueue {
             project: text,
             still_frame,
             engine: spec.engine,
-            size: project.output.size(),
+            size: project.canvas.size(),
             frames: spec.frames,
             target,
             video: video.filter(|_| kind == JobKind::Animation),

@@ -1,5 +1,5 @@
 use super::*;
-use crate::output::OutputFormat;
+use crate::output::{Canvas, OutputFormat};
 use aktis_scene::timeline::{Interp, Key, Property, Value};
 use glam::Vec3;
 
@@ -66,9 +66,8 @@ fn full() -> ProjectFile {
         },
         scene,
         timeline,
+        canvas: Canvas::new(2560, 1440),
         output: OutputSettings {
-            width: 2560,
-            height: 1440,
             format: OutputFormat::Mp4H265,
             quality: 20,
             path: Some(PathBuf::from("/movies/flyover.mp4")),
@@ -83,11 +82,8 @@ fn image() -> ProjectFile {
     let mut f = full();
     f.mode = ProjectMode::Image;
     f.timeline = Timeline::default();
-    f.output = OutputSettings {
-        width: 2481,
-        height: 3507,
-        ..OutputSettings::default()
-    };
+    f.canvas = Canvas::new(2481, 3507);
+    f.output = OutputSettings::default();
     f.views = vec![
         View {
             name: "Gate".to_owned(),
@@ -194,13 +190,13 @@ fn format_one_files_migrate() {
     let still = "[project]\nformat = 1\n[timeline]\nfps = 24\n[output]\nwidth = 1280\nheight = 720\nformat = \"png\"\npath = \"/out\"\n";
     let f = ProjectFile::from_toml(still).unwrap();
     assert_eq!(f.mode, ProjectMode::Image);
-    assert_eq!(f.output.size(), (1280, 720));
+    assert_eq!(f.canvas.size(), (1280, 720));
     assert_eq!(f.output.path, None, "Image projects keep only the size");
     assert_eq!(f.timeline, Timeline::default());
 
     // No [project] at all reads as format 1.
     let f = ProjectFile::from_toml("[output]\nwidth = 640\nheight = 480\n").unwrap();
-    assert_eq!((f.mode, f.output.size()), (ProjectMode::Image, (640, 480)));
+    assert_eq!((f.mode, f.canvas.size()), (ProjectMode::Image, (640, 480)));
 
     // Format 2: a missing or unknown mode opens as video; a missing [canvas] falls back
     // to [output]'s size.
@@ -211,7 +207,7 @@ fn format_one_files_migrate() {
         let f = ProjectFile::from_toml(&format!("{head}[output]\nwidth = 800\nheight = 600\n"))
             .unwrap();
         assert_eq!(
-            (f.mode, f.output.size()),
+            (f.mode, f.canvas.size()),
             (ProjectMode::Video, (800, 600)),
             "{head}"
         );
@@ -220,7 +216,7 @@ fn format_one_files_migrate() {
         "[project]\nformat = 2\nmode = \"image\"\n[canvas]\nwidth = 3\nheight = 99999\n",
     )
     .unwrap();
-    assert_eq!(f.output.size(), (16, 16384), "clamped");
+    assert_eq!(f.canvas.size(), (16, 16384), "clamped");
 }
 
 #[test]
@@ -339,7 +335,7 @@ fn out_of_range_values_are_clamped() {
         (SPP_RANGE.0, BOUNCE_RANGE.1)
     );
     assert_eq!(
-        (f.output.width, f.output.quality, f.output.path),
+        (f.canvas.width, f.output.quality, f.output.path),
         (16, 51, None)
     );
     assert!(ProjectFile::from_toml("[world\n").is_err());

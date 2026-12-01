@@ -66,7 +66,7 @@ impl RecentProject {
             path,
             name: project_dir::display_name(Some(file)),
             mode: project.mode,
-            canvas: project.output.size(),
+            canvas: project.canvas.size(),
             fps: video.then_some(project.timeline.fps),
             duration: video.then_some(project.timeline.duration),
             world: project

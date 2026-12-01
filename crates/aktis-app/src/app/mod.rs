@@ -31,7 +31,7 @@ use crate::loader::{
     residency_plan,
 };
 use crate::orbit::Orbit;
-use crate::output::{self, OutputFormat, OutputSettings, RenderSize};
+use crate::output::{Canvas, OutputFormat, OutputSettings, PreviewScale};
 use crate::playback::{self, Playback};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
 use crate::project_dir;
@@ -43,7 +43,7 @@ use crate::queue::{self, NewJob, QueueStatus, RenderQueue};
 use crate::recent::{self, Library, RecentProject, Recents};
 use crate::shader_pack::{self, PackWorld, SavedShaderPacks, ShaderPackChoice, ShaderPacks};
 use crate::timeline_panel::{self, PanelState};
-use crate::viewport::{Engines, FrameKey, Source, Viewport, frame_guide, pixel_size};
+use crate::viewport::{Composition, Engines, FrameKey, Guides, Source, Viewport, frame_guide};
 use aktis_render::catch_out_of_memory;
 
 mod home;
@@ -139,6 +139,9 @@ struct Saved {
     timeline: Timeline,
     /// Output settings (also in the project file).
     output: OutputSettings,
+    /// The canvas (also in the project file); `None` in saved state from before M9 task 6,
+    /// which takes the open project file's.
+    canvas: Option<Canvas>,
     /// The open project file (a project folder's `project.aktis.toml`, or a format-1
     /// file); `None` = untitled.
     project_path: Option<PathBuf>,
@@ -148,8 +151,10 @@ struct Saved {
     playhead: f64,
     /// Bottom panel: open, tab, collapsed groups, zoom.
     timeline_panel: PanelState,
-    /// What size the viewport renders at.
-    render_size: RenderSize,
+    /// What fraction of the canvas the viewport renders at.
+    preview_scale: PreviewScale,
+    /// Guides drawn over the viewport's image.
+    guides: Guides,
     /// The render queue.
     queue: RenderQueue,
     /// The ffmpeg chosen with "Choose…"; `None` = search automatically.
@@ -359,8 +364,10 @@ pub struct AktisApp {
     denoise_settings: DenoiseSettings,
     /// The keyframe timeline (M7; edited from task 5 on).
     timeline: Timeline,
-    /// Output resolution, format and destination (M7; used from task 8 on).
+    /// Output format and destination (M7).
     output: OutputSettings,
+    /// The canvas: the size renders and the viewport's frame have (M9).
+    canvas: Canvas,
     /// The open project file (a project folder's `project.aktis.toml`, or a format-1
     /// file); `None` = untitled.
     project_path: Option<PathBuf>,
@@ -389,9 +396,13 @@ pub struct AktisApp {
     camera_override: CameraOverride,
     /// Bottom panel state.
     timeline_panel: PanelState,
-    /// What size the viewport renders at (saved with the app).
-    render_size: RenderSize,
-    /// Undo/redo of the base scene and the timeline (not saved).
+    /// What fraction of the canvas the viewport renders at (saved with the app).
+    preview_scale: PreviewScale,
+    /// Composition guides and safe areas over the viewport (saved with the app).
+    guides: Guides,
+    /// The canvas popover's aspect lock (not saved).
+    canvas_lock: bool,
+    /// Undo/redo of the base scene, the timeline and the canvas (not saved).
     history: History,
     /// Timeline playback.
     playback: Playback,
@@ -455,7 +466,12 @@ impl AktisApp {
             .unwrap_or_default();
         saved.seed_library();
         let preview = PreviewRenderer::new(&gpu);
-        let history = History::new(&saved.scene, &saved.timeline);
+        let saved_canvas = saved.canvas;
+        let history = History::new(
+            &saved.scene,
+            &saved.timeline,
+            saved_canvas.unwrap_or_default(),
+        );
         let mut path_tracer = PathTracer::new(&gpu);
         path_tracer.settings = saved.path_tracer.to_settings();
         let mut app = Self {
@@ -497,6 +513,7 @@ impl AktisApp {
             denoise_settings: saved.denoise,
             timeline: saved.timeline,
             output: saved.output,
+            canvas: saved_canvas.unwrap_or_default(),
             project_baseline: None,
             project_path: saved.project_path,
             mode: saved.mode,
@@ -509,7 +526,9 @@ impl AktisApp {
             playhead: saved.playhead,
             camera_override: CameraOverride::default(),
             timeline_panel: saved.timeline_panel,
-            render_size: saved.render_size,
+            preview_scale: saved.preview_scale,
+            guides: saved.guides,
+            canvas_lock: false,
             history,
             playback: Playback::default(),
             last_tick: None,
@@ -540,7 +559,14 @@ impl AktisApp {
         // changes from the last run).
         if let Some(path) = &app.project_path {
             match ProjectFile::read(path) {
-                Ok(file) => app.project_baseline = Some(file),
+                Ok(file) => {
+                    if saved_canvas.is_none() {
+                        // Saved before the canvas had its own field: the file has it.
+                        app.canvas = file.canvas;
+                        app.history.reset(&app.scene, &app.timeline, app.canvas);
+                    }
+                    app.project_baseline = Some(file);
+                }
                 Err(e) => {
                     log::warn!("last project: {e:#}");
                     app.project_notes.push((
@@ -741,11 +767,13 @@ impl eframe::App for AktisApp {
             shader_packs: self.shader_pack_choices.clone(),
             timeline: self.timeline.clone(),
             output: self.output.clone(),
+            canvas: Some(self.canvas),
             project_path: self.project_path.clone(),
             world_override: self.world_override.clone(),
             playhead: self.playhead,
             timeline_panel: self.timeline_panel.clone(),
-            render_size: self.render_size,
+            preview_scale: self.preview_scale,
+            guides: self.guides,
             queue: self.queue.clone(),
             ffmpeg_path: self.ffmpeg_choice.clone(),
         };

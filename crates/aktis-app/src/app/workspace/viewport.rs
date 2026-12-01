@@ -1,4 +1,5 @@
-//! The viewport: engines drawn at the render size, overlays, frame guide, Key camera.
+//! The viewport: engines drawn at the canvas times the Preview scale, overlays, frame guide,
+//! composition guides and safe areas, Key camera.
 
 use super::*;
 
@@ -87,13 +88,9 @@ impl AktisApp {
 
         // Render and show.
         let max_dim = self.session.gpu.device.limits().max_texture_dimension_2d;
-        let size = match self.render_size {
-            RenderSize::Output => self.output.fitted(max_dim),
-            RenderSize::Viewport => pixel_size(rect, ctx.pixels_per_point(), max_dim),
-        };
-        let fit = self.render_size == RenderSize::Output;
+        let size = self.canvas.preview_size(self.preview_scale, max_dim);
         let (image_rect, smooth) =
-            crate::viewport::display(rect, ctx.pixels_per_point(), size, fit);
+            crate::viewport::display(rect, ctx.pixels_per_point(), size, true);
         let shown_scene = self.shown_scene();
         let exposure = shown_scene.camera.exposure;
         let overlay = self.path_overlay();
@@ -142,9 +139,13 @@ impl AktisApp {
                 if let Some(id) = shown.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
                     ui.painter().image(id, image_rect, uv, egui::Color32::WHITE);
-                    if fit {
-                        paint_frame_guide(ui.painter(), rect, size);
-                    }
+                    paint_frame_guide(ui.painter(), rect, size);
+                    paint_guides(
+                        ui.painter(),
+                        image_rect,
+                        self.guides,
+                        self.mode == ProjectMode::Video,
+                    );
                 }
                 if shown.wants_redraw {
                     ctx.request_repaint();
@@ -311,6 +312,33 @@ impl AktisApp {
 /// Draws `text` on a dark translucent box anchored at `pos`.
 /// Darkens the viewport outside the output frame and outlines it (screen only; never in
 /// saved images).
+/// Composition lines and (Video) safe areas over the canvas `frame`.
+pub(in crate::app) fn paint_guides(
+    painter: &egui::Painter,
+    frame: egui::Rect,
+    guides: Guides,
+    video: bool,
+) {
+    let line = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(110));
+    for [a, b] in crate::viewport::guide_lines(frame, guides.composition) {
+        painter.line_segment([a, b], line);
+    }
+    if video && guides.safe_areas {
+        let safe = egui::Stroke::new(
+            1.0,
+            egui::Color32::from_rgba_unmultiplied(255, 220, 120, 120),
+        );
+        for fraction in crate::viewport::SAFE_AREAS {
+            painter.rect_stroke(
+                crate::viewport::safe_rect(frame, fraction),
+                0.0,
+                safe,
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
 pub(in crate::app) fn paint_frame_guide(
     painter: &egui::Painter,
     rect: egui::Rect,

@@ -8,6 +8,13 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Workspace header: ⌂ Home, the project's name, an IMAGE/VIDEO badge and a canvas chip.
+  Click the chip to change the canvas: the mode's presets, a custom size with aspect lock
+  and swap. Each change can be undone, and the vertical field of view stays the same.
+- Viewport section: Preview scale (25 / 50 / 100 % of the canvas, for a faster viewport)
+  and composition guides (rule of thirds, golden ratio, centre cross), plus safe areas for
+  videos.
+
 - Projects are now saved as project folders, `<Name>.aktis/`, holding
   `project.aktis.toml` and a `thumbnail.png` of the view. File › Open… picks a project
   folder; File › Open Project File… opens a `.toml` file. This is the first step towards a
@@ -27,6 +34,11 @@ uses [Semantic Versioning](https://semver.org/).
   straight into the workspace.
 
 ### Changed
+
+- The Output section's resolution became the canvas, set from the header. Render size is
+  replaced by Preview scale; rendering at the viewport's own pixel size is gone. Save PNG
+  saves the canvas at the Preview scale. The Output section (format, quality, ffmpeg) now
+  shows only in Video projects.
 
 - Saving a project from 0.1.0 (a single `name.aktis.toml` file) writes a `name.aktis/`
   folder beside it; the old file is left unchanged. Old files with keys open as Video

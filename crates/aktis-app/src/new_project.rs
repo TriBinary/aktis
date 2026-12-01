@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use aktis_scene::Scene;
 use aktis_scene::timeline::{DEFAULT_DURATION, DEFAULT_FPS, FPS_CHOICES, Timeline};
 
-use crate::output::{OutputSettings, even_side, image_side};
+use crate::output::{Canvas, mode_side};
 use crate::project::SelectionSettings;
 use crate::project_dir;
 use crate::project_file::{PacksSection, ProjectFile, ProjectMode, WorldSection};
@@ -76,10 +76,7 @@ pub fn default_canvas(mode: ProjectMode) -> (u32, u32) {
 
 /// A side clamped for `mode`: 16 to 16 384, rounded up to even for Video.
 pub fn side(mode: ProjectMode, v: u32) -> u32 {
-    match mode {
-        ProjectMode::Image => image_side(v),
-        ProjectMode::Video => even_side(v),
-    }
+    mode_side(mode, v)
 }
 
 /// What the dialog holds.
@@ -155,43 +152,35 @@ impl NewProject {
         self.height = p.height;
     }
 
+    fn canvas(&self) -> Canvas {
+        Canvas::new(self.width, self.height)
+    }
+
+    fn set_canvas(&mut self, c: Canvas) {
+        (self.width, self.height) = c.size();
+    }
+
     /// Sets the width (clamped for the mode); with the aspect locked the height follows.
     pub fn set_width(&mut self, width: u32) {
-        let width = side(self.mode, width);
-        if self.lock_aspect && self.width > 0 {
-            let h = (f64::from(self.height) * f64::from(width) / f64::from(self.width)).round();
-            self.height = side(self.mode, h as u32);
-        }
-        self.width = width;
+        self.set_canvas(self.canvas().with_width(width, self.lock_aspect, self.mode));
     }
 
     /// Sets the height (clamped for the mode); with the aspect locked the width follows.
     pub fn set_height(&mut self, height: u32) {
-        let height = side(self.mode, height);
-        if self.lock_aspect && self.height > 0 {
-            let w = (f64::from(self.width) * f64::from(height) / f64::from(self.height)).round();
-            self.width = side(self.mode, w as u32);
-        }
-        self.height = height;
+        self.set_canvas(
+            self.canvas()
+                .with_height(height, self.lock_aspect, self.mode),
+        );
     }
 
     /// Landscape ↔ portrait.
     pub fn swap(&mut self) {
-        std::mem::swap(&mut self.width, &mut self.height);
+        self.set_canvas(self.canvas().swapped());
     }
 
     /// "16:9", "4:5", or "2.39:1" when the reduced ratio is long.
     pub fn aspect_label(&self) -> String {
-        let g = gcd(self.width, self.height).max(1);
-        let (w, h) = (self.width / g, self.height / g);
-        if w <= 32 && h <= 32 {
-            format!("{w}:{h}")
-        } else {
-            format!(
-                "{:.2}:1",
-                f64::from(self.width) / f64::from(self.height.max(1))
-            )
-        }
+        self.canvas().aspect_label()
     }
 
     /// The project folder Create makes.
@@ -252,11 +241,7 @@ impl NewProject {
                 file.packs = PacksSection::default();
             }
         }
-        file.output = OutputSettings {
-            width: side(self.mode, self.width),
-            height: side(self.mode, self.height),
-            ..OutputSettings::default()
-        };
+        file.canvas = Canvas::new(side(self.mode, self.width), side(self.mode, self.height));
         if self.mode == ProjectMode::Video {
             let duration = self.duration.clamp(DURATION_RANGE.0, DURATION_RANGE.1);
             file.timeline = Timeline {
@@ -319,10 +304,6 @@ pub fn default_location() -> PathBuf {
     std::env::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join("Aktis Projects")
-}
-
-fn gcd(a: u32, b: u32) -> u32 {
-    if b == 0 { a } else { gcd(b, a % b) }
 }
 
 #[cfg(test)]
@@ -423,7 +404,7 @@ mod tests {
         d.height = 1920;
         let blank = d.build(None, None);
         assert_eq!(blank.mode, ProjectMode::Video);
-        assert_eq!(blank.output.size(), (1080, 1920));
+        assert_eq!(blank.canvas.size(), (1080, 1920));
         assert_eq!(
             (
                 blank.timeline.fps,

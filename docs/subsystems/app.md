@@ -20,7 +20,8 @@ bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Un
 step through scene and timeline edits (see "Undo and redo"). The timeline plays in real
 time (K), the preview draws the camera path, and a frame guide shows the output's aspect
 (see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper"). The viewport renders at the
-output resolution (see "Output"). The Render queue tab renders an animation or a still to
+canvas size times the Preview scale, and the header's canvas chip changes the canvas (see
+"Canvas"). The Render queue tab renders an animation or a still to
 PNG files or a video (your own ffmpeg) through a render queue (see "Render queue" and
 "Video encoding"). Only the engine in use keeps world geometry (see "Engine geometry"), and
 a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
@@ -67,12 +68,13 @@ workspaces that replace the single workspace window described below are Planned.
 | `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: menu bar, bottom panel, Project panel, settings panel, viewport), the menu bar and project notes, fly camera, undo/redo |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
-| `app/workspace/viewport.rs` | The viewport: engines at the render size, overlays, frame guide, Key camera, the job's view |
+| `app/workspace/header.rs` | The header under the menu bar: ⌂ Home, name and `•`, mode badge, the canvas chip and its popover, Video's fps and length |
+| `app/workspace/viewport.rs` | The viewport: engines at the canvas times the Preview scale, overlays, frame guide, composition guides and safe areas, Key camera, the job's view |
 | `app/workspace/video.rs` | Video parts: playback, the Orbit helper, the bottom panel, the render queue, jobs and encoding |
 | `project_dir.rs` | Project folders (M9): finding a picked project (`locate`: folder, its file, or a format-1 file), folder names, Save into a folder (refuses unrelated folders), a format-1 file's folder, the shown name, `thumbnail.png` (box-filtered to 512 px) |
 | `recent.rs` | The recent-projects list (`Recents`, up to 50, most recent first) and the Minecraft `Library` (install folders, resource and shader pack lists), both in `app.ron` |
 | `project_file.rs` | `ProjectFile`: the project file format (format 2: mode, canvas, views; reading format 1; sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
-| `output.rs` | `OutputSettings` / `OutputFormat` (`[output]`), resolution presets, even sides, fitting to the GPU limit, `RenderSize` |
+| `output.rs` | `Canvas` (`[canvas]`: sides clamped per mode, lock-aware resizing, swap, aspect label, fitting to the GPU limit, the preview size), `PreviewScale`, `OutputSettings` / `OutputFormat` (`[output]`) |
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
 | `orbit.rs` | The Orbit helper's values and key generation |
@@ -197,7 +199,9 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `world_override` | The open project's `[world]` and `[packs]` when its world couldn't be loaded |
 | `playhead` | Playhead time in seconds (snapped to a frame on start) |
 | `timeline_panel` | Bottom panel open/collapsed, tab, collapsed groups, zoom (`view`), Loop |
-| `render_size` | `Output` or `Viewport` (see "Output") |
+| `canvas` | The open project's canvas (M9 task 6; missing in older state, which takes the open project file's) |
+| `preview_scale` | `Quarter`, `Half` or `Full` (see "Canvas"); replaces `render_size`, which is ignored |
+| `guides` | `composition` (`Off`, `Thirds`, `Golden`, `Centre`) and `safe_areas` (see "Canvas") |
 | `ffmpeg_path` | The ffmpeg chosen with "Choose…"; missing = search automatically |
 | `queue` | The render queue: jobs (project snapshot as TOML, kind, target, status…) and the next id (see "Render queue") |
 
@@ -339,11 +343,12 @@ An Edit menu next to File (M7 task 5c):
 | Undo | Cmd/Ctrl-Z | Goes back one step; greyed out when there is none |
 | Redo | Shift-Cmd/Ctrl-Z | Goes forward one step; greyed out when there is none |
 
-- **What a step holds:** the base scene and the whole timeline (keys, stopwatches, modes,
-  fps, duration, in/out). Not the playhead (clamped to the duration after a step), the
-  selection (keys that are gone drop out of it), engine, output or world settings.
-- **When a step is made** (`history.rs`): once per frame the app compares the scene and
-  timeline with the last recorded state. A difference becomes one step when it is
+- **What a step holds:** the base scene, the whole timeline (keys, stopwatches, modes,
+  fps, duration, in/out) and the canvas (M9 task 6). Not the playhead (clamped to the
+  duration after a step), the selection (keys that are gone drop out of it), engine, output
+  or world settings.
+- **When a step is made** (`history.rs`): once per frame the app compares the scene,
+  timeline and canvas with the last recorded state. A difference becomes one step when it is
   *settled*: no mouse button held and no text field being typed in. So a key drag, a
   slider pull or a frame scrub is one step, and every edit site is covered without its own
   record call. Undo while an edit isn't recorded yet undoes that edit.
@@ -381,32 +386,46 @@ M7 task 6; design in [animation.md](animation.md#playback).
   line, hidden behind blocks), a 7-px dot per position key and the key at the playhead in
   blue (`aktis_render::path_overlay`). Not when the preview stands in for the path tracer.
   Save PNG renders the preview again without it.
-- **Frame guide:** with Render size = Output, when the output's aspect differs from the
-  viewport's by more than 0.5 %, the area outside the fitted image is darkened and the
-  image outlined (egui paint, never in saved images), for every engine. Not shown with
-  Render size = Viewport.
+- **Frame guide:** when the canvas's aspect differs from the viewport's by more than 0.5 %,
+  the area outside the fitted image is darkened and the image outlined (egui paint, never
+  in saved images), for every engine.
 
-### Output
+### Canvas
 
-An Output section in the right panel under Render (M7 task 8):
+The project's image size (`[canvas]`, M9 task 6; before that the Output section's
+resolution, M7 task 8). Renders and jobs always use the whole canvas; the viewport shows it
+fitted, with the frame guide around it.
+
+**Canvas chip** in the header (`3840 × 2160 ▾`): a popover (stays open until a click
+outside; greyed while a job runs):
 
 | Control | Does |
 |---|---|
-| Render size: **Output** (default) / Viewport | Output: the viewport's engines render at the output resolution and the image is drawn scaled to fit the viewport, keeping its aspect (frame guide around it). Viewport: they render at the viewport's pixel size, as before M7. Saved in `app.ron`, not in projects |
-| Resolution | 1280 × 720, 1920 × 1080 (default), 2560 × 1440, 3840 × 2160, Custom |
-| Custom width × height | 16 to the GPU's `max_texture_dimension_2d`; rounded up to even (H.264/H.265 need even sides) |
+| Presets | The mode's presets, as in the New Project dialog |
+| Width × height | 16–16 384 px; Video rounds up to even (H.264/H.265 need even sides), Image keeps odd sides |
+| 🔗 | Keep the aspect: the other side follows (not saved) |
+| ⟲ | Swap width and height |
+| Notes | "Aspect 16:9"; past the GPU's `max_texture_dimension_2d`, "renders at …" (the largest even size with the same aspect, `Canvas::fitted`); "The vertical field of view stays: a wider canvas shows more at the sides." |
 
-- **Larger than the GPU allows:** a note says so and the engines render at the largest even
-  size with the same aspect (`OutputSettings::fitted`).
+- **Undo:** a canvas change is one step (a drag or a typed value counts once; see "Undo and
+  redo"). `camera.fov_y` is vertical, so it never changes with the canvas.
+- **Viewport section** in the right panel (replaces the Output section's Render size):
+
+  | Control | Does |
+  |---|---|
+  | Preview scale | 25 % / 50 % / 100 % (default): the viewport's engines render at that fraction of the fitted canvas (`Canvas::preview_size`), shown scaled to fit; smaller is faster. Saved in `app.ron`, not in projects. The old Render size = Viewport (rendering at the panel's own pixel size) is gone |
+  | Guides | Off (default) / Rule of thirds / Golden ratio (0.382, 0.618) / Centre cross: 1-px lines over the canvas frame |
+  | Safe areas | Video only: action safe 93 % and title safe 90 % (EBU R 95), drawn in amber |
+
+  Guides are egui paint, never in saved images; saved as `guides` in `app.ron`.
+- **Output section** (Video projects only): format, quality, Keep frames and ffmpeg (see
+  "Video encoding").
 - **Display** (`viewport::display`): the image is drawn at 1:1 with nearest filtering when
   its pixels match the screen, else scaled with linear filtering.
-- The path tracer accumulates, and the denoiser runs, at the output size; it is slower than
-  a small viewport at large sizes. The preview's path overlay is drawn into the image, so it
-  scales with it; the text overlays stay on the viewport.
-- **Save PNG…** saves what is shown, so at the output resolution with Render size = Output
-  (the design's "render at output resolution" option became this setting; decided with the
-  maintainer while planning task 8, because rendering a path-traced still inside the click
-  would freeze the app).
+- The path tracer accumulates, and the denoiser runs, at the preview size. The preview's
+  path overlay is drawn into the image, so it scales with it; the text overlays stay on the
+  viewport.
+- **Save PNG…** saves what is shown: the canvas at 100 %, smaller at 25 % or 50 %.
 
 ### Render queue
 
@@ -632,9 +651,8 @@ with the reason. Builds without the feature skip it.
 
 ### Viewport
 
-- Each frame the render resolution is the output resolution (Render size = Output, fitted
-  to `max_texture_dimension_2d`) or the viewport size in physical pixels (`rect ×
-  pixels_per_point`, clamped to `max_texture_dimension_2d`); see "Output".
+- Each frame the render resolution is the canvas fitted to `max_texture_dimension_2d`,
+  times the Preview scale; see "Canvas".
 - **Scheduling** (`viewport::Scheduler`, pure logic, unit tested). The frame key
   (`FrameKey`) is scene, size, world version, the playhead's frame clock and the preview's
   path overlay. Playback counts as the camera moving:
@@ -695,8 +713,8 @@ with the reason. Builds without the feature skip it.
   shown. While a job runs the app repaints every 30 ms to pick up the result. The overlay
   adds "· denoised". Saved as `denoise` (see "Saved state").
 - **Save PNG…** (Render panel): native save dialog (`rfd`); saves the selected engine's
-  current image at the render size: the output resolution, or the viewport's pixel size
-  with Render size = Viewport (the preview without the path overlay) (the path tracer's image as far as it has
+  current image at the viewport's render size, the canvas times the Preview scale (the
+  preview without the path overlay; the path tracer's image as far as it has
   converged, tonemapped). With Denoise on and "Denoised" selected, the path tracer's image is
   denoised first if it isn't yet (the app waits, a fraction of a second), so the file is the
   denoised image; with "Raw", the raw one. Suggested name: the world name made file-safe plus
@@ -819,8 +837,9 @@ Built so far: project folders, mode, canvas and views in the file, the recent-pr
 and the library in `app.ron` (task 2; see "Project files" and "Saved state"); the app shell
 (task 3): `Screen` (Home / Workspace), the shared `Session`, `app/` split into modules (see
 "Modules"); the Home screen (task 4, see "Home screen"); the New Project dialog (task 5, see
-"New Project dialog"). Until the header (task 6), File ›
-Home leaves the workspace.
+"New Project dialog"); the header with ⌂ Home, name, mode badge and the canvas chip,
+Preview scale, composition guides and safe areas (task 6, see "Canvas"). ⌂ Home in the header (or File › Home)
+leaves the workspace.
 The rest is Planned; the sections above describe the app as it is.
 
 **Screens.** The app starts on **Home**; opening or creating a project enters its
@@ -843,7 +862,8 @@ line's `--world` keeps working: it opens an untitled Video project on that world
 **Canvas chip:** a popover with the mode's presets, custom width × height, aspect lock and
 orientation swap. A change is one undo step. `camera.fov_y` stays, so a wider canvas shows
 more at the sides. **Preview scale** (app-wide, saved in `app.ron`) replaces Render size:
-the viewport's engines render at that fraction of the canvas, drawn scaled to fit.
+the viewport's engines render at that fraction of the canvas, drawn scaled to fit. Built in
+task 6; see "Canvas".
 
 **Image workspace**
 
@@ -876,8 +896,7 @@ path, panel state. Scene, timeline, output, queue and selection move into the pr
 saved state is read once: its lists seed the library, its session is dropped (the open
 project file, if any, joins the recents).
 
-**Modules still planned:** `app/workspace/` gains the header and canvas chip (task 6),
-`image.rs` and the Image filmstrip (task 8), and `video.rs` the Deliver page (task 7);
+**Modules still planned:** `app/workspace/` gains `image.rs` and the Image filmstrip (task 8), and `video.rs` the Deliver page (task 7);
 `project_dir.rs` gains autosave (task 9). Until task 8 an Image project uses the Video
 layout.
 

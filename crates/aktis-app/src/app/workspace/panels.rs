@@ -249,7 +249,8 @@ impl AktisApp {
             self.playhead,
         );
     }
-    /// The Render section (engine, its controls, Save PNG) and the Output section.
+    /// The Render section (engine, its controls, Save PNG), then the Viewport and (Video)
+    /// Output sections.
     pub(in crate::app) fn render_settings_ui(&mut self, ui: &mut egui::Ui, edit: &mut Scene) {
         ui.heading("Render");
         let before = self.engine;
@@ -319,74 +320,45 @@ impl AktisApp {
         ui.separator();
         self.output_ui(ui);
     }
-    /// "Save PNG…": saves the selected engine's current image at viewport size.
-    /// The Output section: render size and output resolution.
+    /// The Viewport section: Preview scale and guides; then (Video) the Output section.
     pub(in crate::app) fn output_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Output");
-        let before = (self.render_size, self.output.size());
+        ui.heading("Viewport");
+        let before = self.preview_scale;
         ui.horizontal(|ui| {
-            ui.label("Render size");
-            ui.selectable_value(&mut self.render_size, RenderSize::Output, "Output")
-                .on_hover_text(
-                    "The engines render at the output resolution, shown scaled to fit the \
-                     viewport; Save PNG saves that size.",
-                );
-            ui.selectable_value(&mut self.render_size, RenderSize::Viewport, "Viewport")
-                .on_hover_text("The engines render at the viewport's own pixel size.");
-        });
-        let preset = output::PRESETS
-            .iter()
-            .position(|&p| p == self.output.size());
-        let label = |size: (u32, u32)| format!("{} × {}", size.0, size.1);
-        let mut custom = preset.is_none();
-        egui::ComboBox::from_id_salt("output_resolution")
-            .selected_text(match preset {
-                Some(i) => label(output::PRESETS[i]),
-                None => "Custom".to_owned(),
-            })
-            .show_ui(ui, |ui| {
-                for p in output::PRESETS {
-                    if ui
-                        .selectable_label(self.output.size() == p, label(p))
-                        .clicked()
-                    {
-                        (self.output.width, self.output.height) = p;
-                        custom = false;
-                    }
-                }
-                if ui.selectable_label(custom, "Custom").clicked() {
-                    custom = true;
-                }
-            });
-        if custom {
-            ui.horizontal(|ui| {
-                let max = self.session.gpu.device.limits().max_texture_dimension_2d;
-                let range = output::MIN_SIDE..=max.min(output::MAX_SIDE);
-                ui.add(egui::DragValue::new(&mut self.output.width).range(range.clone()));
-                ui.label("×");
-                ui.add(egui::DragValue::new(&mut self.output.height).range(range));
-            })
-            .response
-            .on_hover_text("Even numbers (video codecs need them); odd values round up.");
-            self.output.width = output::even_side(self.output.width);
-            self.output.height = output::even_side(self.output.height);
-        }
-        let max = self.session.gpu.device.limits().max_texture_dimension_2d;
-        let fitted = self.output.fitted(max);
-        if fitted != self.output.size() {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!(
-                    "Larger than this GPU allows ({max} px per side): renders at {} × {}.",
-                    fitted.0, fitted.1
-                ),
-            );
-        }
-        if (self.render_size, self.output.size()) != before {
+            ui.label("Preview scale");
+            for scale in PreviewScale::ALL {
+                ui.selectable_value(&mut self.preview_scale, scale, scale.label());
+            }
+        })
+        .response
+        .on_hover_text(
+            "The viewport renders at this fraction of the canvas, shown scaled to fit: \
+             smaller is faster. Renders and jobs always use the whole canvas.",
+        );
+        if self.preview_scale != before {
             self.session.viewport.invalidate();
         }
-        self.format_ui(ui);
+        ui.horizontal(|ui| {
+            ui.label("Guides");
+            egui::ComboBox::from_id_salt("guides")
+                .selected_text(self.guides.composition.label())
+                .show_ui(ui, |ui| {
+                    for c in Composition::ALL {
+                        ui.selectable_value(&mut self.guides.composition, c, c.label());
+                    }
+                });
+            if self.mode == ProjectMode::Video {
+                ui.checkbox(&mut self.guides.safe_areas, "Safe areas")
+                    .on_hover_text("Action safe (93 %) and title safe (90 %)");
+            }
+        });
+        if self.mode == ProjectMode::Video {
+            ui.separator();
+            ui.heading("Output");
+            self.format_ui(ui);
+        }
     }
+
     pub(in crate::app) fn export_ui(&mut self, ui: &mut egui::Ui) {
         let (output, samples) = match self.engine {
             EngineChoice::Preview => (self.session.preview.output(), None),
@@ -409,8 +381,8 @@ impl AktisApp {
             .on_hover_text(
                 "Saves the image shown for the selected engine (path tracer: its current \
                  samples, denoised first when Denoise shows the denoised image; shader \
-                 pack: once its warm-up frames are done) at the render size: the output \
-                 resolution, or the viewport's size (Output section).",
+                 pack: once its warm-up frames are done) at the viewport's size: the canvas \
+                 times the Preview scale (Viewport section).",
             )
             .clicked();
         if clicked && let Some(out) = output {

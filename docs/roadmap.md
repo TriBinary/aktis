@@ -1243,9 +1243,22 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       mode, canvas editing with lock and swap, names and what stops Create, `build` with
       and without Start from); 599 workspace tests pass. Start-up checked; the dialog not
       checked by hand: smoke rows 44–45 open.
-- [ ] 6. **Canvas** (app): header canvas chip and popover (presets, custom, lock, swap) as an
+- [x] 6. **Canvas** (app): header canvas chip and popover (presets, custom, lock, swap) as an
       undo step, fixed vertical FOV, Preview scale replacing Render size, frame guide and
       composition guides. *Verify:* tests for resize rules and undo; smoke-test rows.
+      *Done:* 2026-12-01. `Canvas` split out of `OutputSettings` (`output.rs`; the
+      project file's `canvas` field, queue specs and Recents read it), the header
+      (`app/workspace/header.rs`: ⌂ Home, name, mode badge, canvas chip and popover, Video's
+      fps and length), canvas in the undo history, Preview scale (25/50/100 %) instead of
+      Render size, composition guides and Video safe areas (`viewport.rs`). Choices made
+      while building (flagged): the old Render size = Viewport is gone; Save PNG saves the
+      preview size; the Output section (format, quality, ffmpeg) shows only for Video;
+      safe areas are EBU R 95 (93 % / 90 %); 0.1.0 saved state takes the canvas from the
+      open project file; engine and Render stay in the right panel until tasks 7–8. Tests:
+      3 new (canvas undo keeps the FOV, guide lines and safe rects, preview sizes), the
+      resize rules moved onto `Canvas` with the New Project tests covering them; 600
+      workspace tests pass. Start-up checked; the header and popover not checked by hand:
+      smoke rows 46–47 open.
 - [ ] 7. **Video workspace** (app): Animate page (transport bar under the viewport, ◆ key
       toggles in the Inspector, dope sheet, Library with Orbit…), Deliver page (output
       presets, destination, the per-project render queue, ffmpeg). *Verify:* existing

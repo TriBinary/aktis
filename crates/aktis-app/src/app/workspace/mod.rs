@@ -3,6 +3,7 @@
 //! in task 8.
 
 mod file;
+mod header;
 mod panels;
 mod video;
 mod viewport;
@@ -18,6 +19,7 @@ impl AktisApp {
         self.play_shortcut(ui.ctx());
         self.tick_playback(ui.ctx());
         egui::Panel::top("menu").show(ui, |ui| self.menu_ui(ui));
+        egui::Panel::top("header").show(ui, |ui| self.header_ui(ui));
         if self.timeline_panel.open {
             egui::Panel::bottom("timeline")
                 .resizable(true)
@@ -47,7 +49,8 @@ impl AktisApp {
         // field being typed in.
         let ctx = ui.ctx();
         let settled = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
-        self.history.observe(&self.scene, &self.timeline, settled);
+        self.history
+            .observe(&self.scene, &self.timeline, self.canvas, settled);
     }
 
     /// Right-drag look: hides and grabs the cursor for the drag and turns the camera by raw
@@ -145,9 +148,11 @@ impl AktisApp {
     /// Undo (`redo = false`) or Redo; the camera goes back on the timeline.
     pub(in crate::app) fn undo_redo(&mut self, redo: bool) {
         let changed = if redo {
-            self.history.redo(&mut self.scene, &mut self.timeline)
+            self.history
+                .redo(&mut self.scene, &mut self.timeline, &mut self.canvas)
         } else {
-            self.history.undo(&mut self.scene, &mut self.timeline)
+            self.history
+                .undo(&mut self.scene, &mut self.timeline, &mut self.canvas)
         };
         if changed {
             self.camera_override = CameraOverride::default();
@@ -209,8 +214,12 @@ impl AktisApp {
                     )
                     .clicked()
                 };
-                let can_undo = self.history.can_undo(&self.scene, &self.timeline);
-                let can_redo = self.history.can_redo(&self.scene, &self.timeline);
+                let can_undo = self
+                    .history
+                    .can_undo(&self.scene, &self.timeline, self.canvas);
+                let can_redo = self
+                    .history
+                    .can_redo(&self.scene, &self.timeline, self.canvas);
                 if item(ui, can_undo, "Undo", &SHORTCUT_UNDO) {
                     self.undo_redo(false);
                 }

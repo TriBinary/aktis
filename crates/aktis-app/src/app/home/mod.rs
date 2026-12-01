@@ -302,8 +302,8 @@ impl AktisApp {
                     let mut detail = format!(
                         "{} · {} × {}",
                         self.mode.label(),
-                        self.output.width,
-                        self.output.height
+                        self.canvas.width,
+                        self.canvas.height
                     );
                     if let Some(w) = &self.session.world {
                         detail.push_str(&format!(" · {}", w.name));
