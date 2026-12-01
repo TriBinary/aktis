@@ -1315,8 +1315,8 @@ After task 9 (maintainer, 2026-12-02): `egui`'s `monochrome_emoji_fonts` feature
 on, so the 0.1.0 controls' symbols (pack list ⏶ ⏷ ✕ ⚠, shader-pack ✕) draw again; the
 queue's ▲ ▼, which no bundled font has, became ⏶ ⏷.
 
-M9 tasks 1–9 are built (2026-12-02). Open before closing M9: smoke rows 36–56 by hand on
-macOS and Windows.
+M9 tasks 1–9 are built (2026-12-02). Smoke-test rows 36–56 passed on macOS (maintainer,
+2026-12-02). Open: the same rows on Windows (DX12/Vulkan).
 
 Out of scope for M9: dockable panels, several open projects, Image variants (one view at
 several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit,
