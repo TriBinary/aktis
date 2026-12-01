@@ -462,7 +462,7 @@ written). The latest failure's message shows under the list.
 | Row action | Does |
 |---|---|
 | Pause / Resume | The running job (as in task 9a) |
-| ▲ ▼ | Reorder; the running job and its place stay put |
+| ⏶ ⏷ | Reorder; the running job and its place stay put |
 | Duplicate | A queued copy right below (it resumes over what's on disk) |
 | Run again | Done, Failed or Cancelled → Queued; its run skips frames on disk (then encodes, for a video) |
 | Encode again | Failed or Cancelled video jobs: runs only ffmpeg over the frames on disk (no world load) |

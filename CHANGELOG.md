@@ -78,6 +78,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Symbols in the resource-pack and shader-pack lists (move up/down, forget, warning) and
+  the render queue's reorder buttons showed as empty boxes: egui 0.37's default fonts
+  have no emoji fonts, so they're now enabled.
+
 - Path Tracer: the trace shader failed to compile on Windows (DX12/FXC: "array
   reference cannot be used as an l-value"), so path-traced renders and jobs failed there.
 - Docs: `cargo doc` failed on a link to a private item in `aktis-sp`.

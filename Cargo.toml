@@ -25,7 +25,8 @@ aktis-sp = { path = "crates/aktis-sp" }
 # wgpu must stay on the same major version that eframe uses (egui-wgpu shares the device).
 wgpu = "30"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
-egui = "0.37"
+# monochrome_emoji_fonts: the symbols the UI draws (⏶ ⏷ ✕ ⚠ ▲ ▼); without it they are boxes.
+egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 naga = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"

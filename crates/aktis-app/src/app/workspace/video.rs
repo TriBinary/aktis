@@ -741,14 +741,14 @@ impl AktisApp {
                                 action = Some(Action::Resume);
                             }
                             if ui
-                                .add_enabled(i > 0 && !fixed, egui::Button::new("▲").small())
+                                .add_enabled(i > 0 && !fixed, egui::Button::new("⏶").small())
                                 .on_hover_text("Move up")
                                 .clicked()
                             {
                                 action = Some(Action::Up(id));
                             }
                             if ui
-                                .add_enabled(i < last && !fixed, egui::Button::new("▼").small())
+                                .add_enabled(i < last && !fixed, egui::Button::new("⏷").small())
                                 .on_hover_text("Move down")
                                 .clicked()
                             {

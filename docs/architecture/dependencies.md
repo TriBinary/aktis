@@ -12,7 +12,7 @@ used.
 |---|---|---|---|---|
 | `wgpu` | 30 | render, pt, sp | Used | GPU API over Metal / DX12 / Vulkan. **Must match the wgpu major version used by `eframe`** (egui-wgpu shares the device). sp enables `naga-ir` (`ShaderSource::Naga`: pipelines are built from the compiled naga modules). |
 | `eframe` | 0.37 | app | Used | egui windowing + wgpu integration. Features: `wgpu`, `default_fonts`, `persistence` (+ `x11`, `wayland` on Linux). |
-| `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. |
+| `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. Feature `monochrome_emoji_fonts` (since 2026-12-02): egui 0.37's default fonts no longer include the emoji fonts, so symbols such as ⏶ ⏷ ✕ ⚠ drew as boxes; it adds NotoEmoji and emoji-icon-font (about 0.7 MB of binary). |
 | `naga` | 30 | pt (tests), sp | Used | Shader translation/validation. pt: validates `trace.wgsl` in a unit test (`wgsl-in`), so CI without a GPU catches WGSL errors. sp: `spv-in` (SPIR-V from glslang → module, validated, uniform offsets read back); its tests add `msl-out`/`hlsl-out` (census). Same major version as wgpu. |
 | `bytemuck` | 1 | render, pt, sp | Used | Safe casting of GPU buffer structs (sp: `PackVertex`). |
 | `pollster` | 1 | render, pt (tests), sp, app (tests) | Used | Blocking on wgpu futures in tests; sp: reading the error scope after building a pipeline; render: reading the out-of-memory scope around uploads (`catch_out_of_memory`, M8 task 3). |

@@ -93,5 +93,7 @@ Decided with the maintainer while building:
   file; unsaved changes live in the autosave and are offered for recovery. An untitled
   project autosaves to `untitled.autosave.toml` in the app's settings folder.
 - **Symbols:** the M9 controls use words (Home, Render, Lock, Swap, Delete, Grid, List)
-  instead of symbols, because the default egui fonts in this build have no emoji fonts.
+  instead of symbols. They were found drawing as boxes because egui 0.37's default fonts
+  have no emoji fonts; `egui`'s `monochrome_emoji_fonts` feature now restores the older
+  controls' symbols, and the words stay as the clearer labels.
 

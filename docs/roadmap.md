@@ -1311,6 +1311,10 @@ plus pinned ones; the vertical FOV stays fixed when the canvas changes.
       607 workspace tests pass. Start-up checked (no font warnings on Home); quitting
       and recovery not checked by hand: smoke rows 54–56 open.
 
+After task 9 (maintainer, 2026-12-02): `egui`'s `monochrome_emoji_fonts` feature turned
+on, so the 0.1.0 controls' symbols (pack list ⏶ ⏷ ✕ ⚠, shader-pack ✕) draw again; the
+queue's ▲ ▼, which no bundled font has, became ⏶ ⏷.
+
 M9 tasks 1–9 are built (2026-12-02). Open before closing M9: smoke rows 36–56 by hand on
 macOS and Windows.
 
