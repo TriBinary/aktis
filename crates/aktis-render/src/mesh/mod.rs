@@ -6,9 +6,9 @@
 //! mesh origin. Every quad is 4 consecutive vertices drawn as two triangles `0-1-2, 0-2-3`, so
 //! no index data is stored (see [`quad_indices`]).
 
-mod assets;
+pub(crate) mod assets;
 mod entity;
-mod fluid;
+pub(crate) mod fluid;
 mod light;
 mod tint;
 

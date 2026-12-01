@@ -7,6 +7,9 @@ uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Far-terrain colours (not drawn yet): `aktis_render::lod::LodPalette` gives every block
+  state one colour, the mean of its top texture (tinted), with water, waterlogged plants
+  and snowy blocks handled.
 - Far-terrain data (not drawn yet): `aktis_world::lod` reads one column (top block and,
   under water, the ground) per 1–16 blocks square from the chunks' saved heightmaps, in
   rings that get coarser with distance. The whole 26.3 test save reads in 0.13 s into

@@ -23,7 +23,8 @@ parallel chunk reading (task 2b, [world.md → Loading](world.md#loading)); 44-b
 shader-pack vertices and a streamed pack upload (task 2c,
 [shader-packs.md → Geometry](shader-packs.md#geometry-m5-task-5-working)); the memory
 budget (task 3, see "Memory budget and residency"); far-terrain data (task 4,
-`aktis_world::lod`, see "Far-terrain data").
+`aktis_world::lod`, see "Far-terrain data"); far-terrain colours (task 5,
+`aktis_render::lod::LodPalette`, see "Far-terrain colours").
 The rest is `Planned`; each part names the M8 task that builds it.
 
 ## Design
@@ -137,12 +138,38 @@ top, as `MOTION_BLOCKING` intends.
 
 Biomes aren't read (as for the detail area); tints are the fixed plains colours.
 
-### Far-terrain colours (`aktis_render`, task 5)
+### Far-terrain colours (`aktis_render::lod`, task 5, working)
 
-`LodPalette`: one linear RGB colour per block state, the mean of its model's up-facing
-texture (first weighted choice, coverage-weighted alpha), multiplied by the state's tint.
-Water uses the water texture's mean times the water tint. States without an up face (or
-without a model) use the mean of all their faces, else a neutral grey.
+`LodPalette::build_for(&mesh_assets, &states)`: one linear RGB colour per block state
+(`color(id)`), from the same `MeshAssets` the detail area meshes with:
+
+| State | Colour |
+|---|---|
+| A model with up-facing quads | Mean of the **topmost** up-facing quads' textures (first weighted choice of each part; a carpet or slab top wins over what's under it), coverage-weighted by alpha, averaged in linear space, × the state's tint on tinted quads |
+| `snowy=true` (grass block, podzol, mycelium) | The snow texture's mean, else `LodPalette::SNOW`: their top is hidden under a snow layer, which doesn't stop motion, so the heightmap points at the block below it |
+| No up-facing quad, waterlogged (seagrass, kelp) | Water |
+| No up-facing quad otherwise (torches, signs) | The same mean over all its quads |
+| Water, lava (no model geometry) | The still texture's mean × the fluid's tint (water: plains blue) |
+| No model, no usable texture, air | `LodPalette::GREY` (sRGB 128) |
+
+Means use the full texture (not the quad's UV rectangle) at mip 0, skipping the
+missing-texture layer, once per layer. Biomes aren't read (as for the detail area), so
+tints are the fixed plains colours. Building takes 0.1–0.2 ms for the ~80–200 states of the
+test saves' far terrain.
+
+Real saves (`lod_palette_real.rs`, 26.3 jar, far radius 32 around spawn), sRGB of the most
+common column blocks:
+
+| `Test` | | `Test2` | |
+|---|---|---|---|
+| water 35 % | `#29509F` | ice 28 % | `#92B8FE` |
+| grass block 20 % | `#526D30` | snowy grass block 26 % | `#F9FEFE` (snow; `#959595` before the snow rule) |
+| sand 16 % | `#DBD0A4` | water 9 % | `#29509F` |
+| gravel 15 % | `#858180` | spruce leaves 13 % | `#2E4C2E` |
+| dirt 4 % | `#8A6346` | snow block 4 % | `#F9FEFE` |
+| oak / birch leaves 4 % | `#426217` / `#3F5428` | stone 0.5 % | `#7E7E7E` |
+
+Only chests stay grey (drawn in code, ~0.0003 % of columns).
 
 ### Engines
 

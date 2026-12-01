@@ -13,8 +13,10 @@ preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RG
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
 `RenderError::OutOfMemory` instead of letting the uncaptured-error handler end the app. `WorldMesh::heap_bytes()` / `SectionMesh::heap_bytes()` / `MeshData::heap_bytes()` count
 the mesh's memory (M8 task 1); meshing trims each section's lists to their length
-(`shrink_to_fit`, M8 task 2a: 100 → 70 bytes per quad, no slack). M8 (planned): far-terrain colours
-(`LodPalette`) and the preview's far-terrain meshes, see [far-terrain.md](far-terrain.md).
+(`shrink_to_fit`, M8 task 2a: 100 → 70 bytes per quad, no slack). Far-terrain colours: `lod::LodPalette` (M8 task 5), one linear colour per block
+state from the meshing assets, see
+[far-terrain.md → Far-terrain colours](far-terrain.md#far-terrain-colours-aktis_renderlod-task-5-working).
+M8 (planned): the preview's far-terrain meshes.
 
 ## Design
 

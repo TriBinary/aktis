@@ -160,6 +160,11 @@ impl MeshAssets {
         self.fluid_layers[kind as usize]
     }
 
+    /// Number of block states (entries).
+    pub(crate) fn state_count(&self) -> usize {
+        self.entries.len()
+    }
+
     pub(crate) fn entry(&self, id: BlockId) -> &Entry {
         &self.entries[usize::from(id)]
     }

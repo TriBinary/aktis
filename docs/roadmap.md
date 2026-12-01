@@ -1052,8 +1052,16 @@ optional project-file fields.
       without per-chunk checks; 1.14 s before). No disk cache needed (threshold 5 s). Not
       covered: a real save without heightmaps (only the handmade chunk). Tests: 5 unit,
       2 opt-in real-save.
-- [ ] 5. **Far-terrain colours** (render): mean top-face colour per block state, tinted.
+- [x] 5. **Far-terrain colours** (render): mean top-face colour per block state, tinted.
       *Verify:* handmade texture tests.
+      *Done (2026-12-01):* `aktis_render::lod::LodPalette` (`build_for(&MeshAssets,
+      &BlockStates)`): topmost up-facing quads' coverage-weighted linear mean × tint;
+      fluids from their still texture × tint; waterlogged plants without an up face use
+      water; models without an up face use all faces; grey without a model or texture.
+      Found on `Test2`: snowy grass came out grey (its top is the untinted grass texture,
+      hidden in game by a snow layer the heightmap skips), so `snowy=true` states use the
+      snow colour. Real saves: grass `#526D30`, water `#29509F`, sand `#DBD0A4`, snow
+      `#F9FEFE`; only chests stay grey. Tests: 2 unit, 1 opt-in real-save.
 - [ ] 6. **Far terrain in the preview** (render, app): LOD rings meshed as block columns
       beyond the detail radius, no overlap or gap at the edge; Project panel Detail radius
       + Far radius, `--far-radius`. *Verify:* GPU test on a generated world (no gap at the
