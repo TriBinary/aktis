@@ -30,7 +30,8 @@ Packaging is described in ADR 0021.
 Every package carries the binary, `README.md`, `CHANGELOG.md`, the licences, and the
 Intel Open Image Denoise runtime (`scripts/bundle-oidn.sh`, ADR 0011): the OIDN core and
 CPU device libraries (plus the Metal device on macOS), TBB, and OIDN's licence and
-third-party notices in `licenses/oidn/`. This adds ~53 MB per package. The release job
+third-party notices in `licenses/oidn/`. This adds ~53 MB per package. The SIL OFL texts
+of the bundled fonts (ADR 0023) go in `licenses/fonts/`. The release job
 fetches the pinned OIDN package with `scripts/fetch-oidn.sh` and sets
 `AKTIS_OIDN_RELEASE=1` so macOS binaries only search `@executable_path`. A
 `SHA256SUMS.txt` file is attached as well.
@@ -44,7 +45,8 @@ Aktis.app/Contents/
   Info.plist        io.github.tribinary.aktis, macOS 11.0+, version from the tag,
                     CFBundleIconFile = Aktis
   MacOS/            aktis + the OIDN/TBB dylibs (found through @executable_path)
-  Resources/        Aktis.icns, README, CHANGELOG, licences, licenses/oidn/
+  Resources/        Aktis.icns, README, CHANGELOG, licences, licenses/oidn/,
+                    licenses/fonts/
 ```
 
 The script signs the dylibs and then the bundle **ad hoc** (`codesign --sign -`, no

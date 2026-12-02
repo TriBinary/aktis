@@ -49,6 +49,9 @@ cp "$bin" "$app/Contents/MacOS/aktis"
 "$root/scripts/bundle-oidn.sh" "$oidn" "$app/Contents/MacOS"
 # Contents/MacOS holds code only (codesign treats every file there as code).
 mv "$app/Contents/MacOS/licenses" "$app/Contents/Resources/licenses"
+# The bundled fonts' SIL OFL texts (ADR 0023).
+mkdir -p "$app/Contents/Resources/licenses/fonts"
+cp "$root"/crates/aktis-app/assets/fonts/OFL-*.txt "$app/Contents/Resources/licenses/fonts/"
 cp "$root/crates/aktis-app/assets/icon/aktis.icns" "$app/Contents/Resources/Aktis.icns"
 cp "$root/README.md" "$root/CHANGELOG.md" "$root/LICENSE-MIT" "$root/LICENSE-APACHE" \
   "$app/Contents/Resources/"

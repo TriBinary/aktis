@@ -1,7 +1,8 @@
 # Bundled fonts
 
 All under the SIL Open Font License 1.1 (the `OFL-*.txt` files here). Compiled into the app
-by `src/theme.rs` (ADR 0023). Source: the Google Fonts repository,
+by `src/theme.rs` (ADR 0023); release packages copy the `OFL-*.txt` files to
+`licenses/fonts/`. Source: the Google Fonts repository,
 `github.com/google/fonts`, `ofl/` folder, as of 2026-12-02.
 
 | File | Source file | Used for |

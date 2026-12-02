@@ -26,7 +26,8 @@ Graphite was chosen, with a lowercase Noto Serif Display banner and a dark theme
   Serif Display Light cut to Basic Latin, Latin-1 and Greek (71 KB) for the banner. They
   live in `crates/aktis-app/assets/fonts/` with their licences and are compiled in with
   `include_bytes!`. Each font file carries its copyright and licence in its name table,
-  which OFL accepts for fonts embedded in a binary. egui's own fonts stay as fallbacks.
+  which OFL accepts for fonts embedded in a binary; release packages also carry the
+  licence texts in `licenses/fonts/`. egui's own fonts stay as fallbacks.
 - **Layout.** Home has no sidebar: banner, Projects / Minecraft tabs, one action bar. The
   workspace's menu bar and header become one 38 pt bar. Panels are label/value rows with
   small dim section titles instead of headings and group frames.

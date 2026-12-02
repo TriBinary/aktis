@@ -64,6 +64,7 @@ used.
 
 All live in `crates/aktis-app/assets/fonts/` with their licence texts and a README giving
 sources and the subset commands; they are embedded in the binary with `include_bytes!`.
+Release packages also carry the `OFL-*.txt` texts in `licenses/fonts/`.
 
 ## Adding a dependency
 

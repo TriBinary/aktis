@@ -16,7 +16,8 @@ uses [Semantic Versioning](https://semver.org/).
   PNG.
 - Bundled fonts (SIL OFL 1.1, in `crates/aktis-app/assets/fonts/` with their licences):
   Inter for the UI, JetBrains Mono for numbers, and a Greek/Latin subset of Noto Serif
-  Display Light for the banner.
+  Display Light for the banner. Release packages carry their licence texts in
+  `licenses/fonts/`.
 
 ### Fixed
 
