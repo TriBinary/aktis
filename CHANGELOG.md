@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The Aktis logo is now the app icon on both platforms: in the macOS `Aktis.app` bundle
+  (Finder, Dock, Launchpad) and the `.dmg`, on `aktis.exe` (Explorer, taskbar, Start menu
+  shortcuts), on the Windows installer, and as the window icon at run time (before, the window
+  showed egui's default icon). The logo also heads the README. The icons live in
+  `crates/aktis-app/assets/icon/`; `scripts/make-icons.sh` regenerates them from the master
+  PNG.
+
 ### Fixed
 
 - CI's docs build (`cargo doc` with `-D warnings`) failed on two doc comments in `aktis-app`

@@ -29,6 +29,7 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleDisplayName</key><string>Aktis</string>
   <key>CFBundleExecutable</key><string>aktis</string>
+  <key>CFBundleIconFile</key><string>Aktis</string>
   <key>CFBundleIdentifier</key><string>io.github.tribinary.aktis</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Aktis</string>
@@ -48,6 +49,7 @@ cp "$bin" "$app/Contents/MacOS/aktis"
 "$root/scripts/bundle-oidn.sh" "$oidn" "$app/Contents/MacOS"
 # Contents/MacOS holds code only (codesign treats every file there as code).
 mv "$app/Contents/MacOS/licenses" "$app/Contents/Resources/licenses"
+cp "$root/crates/aktis-app/assets/icon/aktis.icns" "$app/Contents/Resources/Aktis.icns"
 cp "$root/README.md" "$root/CHANGELOG.md" "$root/LICENSE-MIT" "$root/LICENSE-APACHE" \
   "$app/Contents/Resources/"
 

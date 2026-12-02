@@ -58,6 +58,8 @@ rfd = "0.18"
 trash = "5"
 # Total system RAM for the memory budget's Auto setting (ADR 0020); only the memory part.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+# Build-time only, Windows hosts: embeds the app icon and version info in aktis.exe.
+winresource = "0.1"
 
 # shaderc: GLSL -> SPIR-V for shader packs (aktis-sp, ADR 0004). Always builds glslang from
 # source (no system/Vulkan SDK library); needs CMake, Python 3 and a C++ toolchain.

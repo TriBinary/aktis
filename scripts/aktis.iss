@@ -40,6 +40,8 @@ OutputBaseFilename={#OutputBaseFilename}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; The installer's own icon; aktis.exe carries the same one as a resource (build.rs).
+SetupIconFile={#SourcePath}\..\crates\aktis-app\assets\icon\aktis.ico
 UninstallDisplayIcon={app}\aktis.exe
 UninstallDisplayName=Aktis
 

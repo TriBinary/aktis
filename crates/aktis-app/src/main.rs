@@ -32,6 +32,17 @@ use std::sync::Arc;
 
 use eframe::egui_wgpu::{self, wgpu};
 
+/// The window, taskbar and Dock icon. eframe shows its own default icon unless one is set,
+/// and on macOS the runtime icon replaces the bundle's `.icns` in the Dock, so both use the
+/// Aktis logo: Apple's icon grid on macOS, the cropped tile elsewhere (`scripts/make-icons.sh`).
+fn app_icon() -> egui::IconData {
+    #[cfg(target_os = "macos")]
+    let png = include_bytes!("../assets/icon/aktis-256.png");
+    #[cfg(not(target_os = "macos"))]
+    let png = include_bytes!("../assets/icon/aktis-tile-256.png");
+    eframe::icon_data::from_png_bytes(png).expect("embedded app icon is a valid PNG")
+}
+
 fn main() -> anyhow::Result<()> {
     env_logger::init();
     let args = match cli::Args::parse(std::env::args().skip(1)) {
@@ -61,7 +72,8 @@ fn main() -> anyhow::Result<()> {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Aktis")
-            .with_inner_size([1280.0, 800.0]),
+            .with_inner_size([1280.0, 800.0])
+            .with_icon(app_icon()),
         ..Default::default()
     };
     // Ask for everything the adapter supports: the block texture array needs ~1 250 layers,
@@ -89,4 +101,20 @@ fn main() -> anyhow::Result<()> {
         Box::new(move |cc| Ok(Box::new(app::AktisApp::new(cc, args)?))),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn embedded_icons_decode() {
+        for png in [
+            &include_bytes!("../assets/icon/aktis-256.png")[..],
+            &include_bytes!("../assets/icon/aktis-tile-256.png")[..],
+        ] {
+            let icon = eframe::icon_data::from_png_bytes(png).unwrap();
+            assert_eq!((icon.width, icon.height), (256, 256));
+        }
+        // The runtime pick for this platform works too.
+        assert_eq!(super::app_icon().width, 256);
+    }
 }

@@ -44,8 +44,9 @@ runs on GitHub-hosted runners, and no Rust dependencies should be added just for
 - First launch still warns (Gatekeeper, SmartScreen) until real signing arrives. Then the
   same scripts gain a Developer ID identity, the hardened runtime and `notarytool` on macOS
   (the bundled dylibs must be signed with the same identity), and `signtool` on Windows.
-- No app icon yet: the bundle and the installer use generic icons. Adding one means an
-  `.icns` (`CFBundleIconFile`) and an `.ico` (`SetupIconFile`, plus a resource in the `.exe`).
+- App icon (added after this decision, unreleased): the bundle has `Aktis.icns`
+  (`CFBundleIconFile`), the installer `SetupIconFile = aktis.ico`, and `aktis.exe` an icon
+  resource from `build.rs`. See `docs/dev/ci-and-release.md` → "App icon".
 - `aktis.exe` is a console-subsystem binary, so starting it from the Start menu also opens a
   console window. Fixing that is a code change in `aktis-app` (it has a CLI) and isn't part of
   this decision.

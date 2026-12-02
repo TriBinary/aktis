@@ -1,3 +1,5 @@
+<p align="center"><img src="crates/aktis-app/assets/icon/aktis.png" alt="Aktis logo" width="128"></p>
+
 # Aktis
 
 **GPU render studio for Minecraft Java Edition worlds.**

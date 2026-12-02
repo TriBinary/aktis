@@ -9,6 +9,7 @@
 | Windows | 10/11 | Visual Studio Build Tools (C++ workload) |
 | Minecraft Java Edition | any recent | Needed at runtime for vanilla assets |
 | CMake + Python 3 | any recent | For `shaderc` (glslang built from source), a dependency of `aktis-sp` and so of every build of the app since M5 task 3; the first build takes ~1.5 min longer |
+| Python 3 + Pillow | any recent | Only to regenerate the app icons (`scripts/make-icons.sh`, macOS; see `ci-and-release.md` → "App icon") |
 | Intel Open Image Denoise | 2.5.1 | Optional: only for the `denoise` feature (see "Denoiser" below); `curl` and `tar`/`unzip` to fetch it |
 
 IDE: RustRover (JetBrains) or any editor with rust-analyzer.

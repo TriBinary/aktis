@@ -659,6 +659,15 @@ the device gets **`adapter.limits()`**: the block texture array can need more th
 default 256 layers (up to ~1 250 for every 26.3 texture; Metal and DX12 allow 2 048). The app
 shares eframe's device and queue with the engines through `GpuContext`.
 
+### App icon
+
+`main.rs` sets the window icon (`ViewportBuilder::with_icon`) from a PNG embedded with
+`include_bytes!`: `assets/icon/aktis-256.png` on macOS, `aktis-tile-256.png` elsewhere.
+Without it eframe shows egui's default icon, and on macOS that would also replace the bundle's
+`.icns` in the Dock. On Windows, `build.rs` embeds `assets/icon/aktis.ico` and version info in
+`aktis.exe` (`winresource`, Windows hosts only). How the files are made and packaged:
+`docs/dev/ci-and-release.md` → "App icon".
+
 ### Start-up
 
 The app opens on Home (M9 task 4). A world on the command line (`--jar` and `--world`)

@@ -51,6 +51,7 @@ used.
 | `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |
 | `rfd` | 0.18 | app | Used | Native folder dialog ("Add folder…" in the project panel). |
 | `trash` | 5 | app | Used | Move to Trash / Recycle Bin for projects on the Home screen (M9 task 4). MIT. macOS asks Finder through `osascript` (the default; keeps "Put Back"), Windows uses the shell's `IFileOperation`; default features. |
+| `winresource` | 0.1 | app (build, Windows hosts) | Used | Embeds `aktis.ico` and version info in `aktis.exe` from `build.rs`. MIT. Needs the Windows SDK's `rc.exe` (MSVC toolchains have it); a build-dependency only on `cfg(windows)` hosts, so macOS builds never compile it. |
 | `sysinfo` | 0.40 | app | Used | Total system RAM for the memory budget's Auto setting (M8 task 3, ADR 0020). `default-features = false`, feature `system` only; read once. MIT. Pure Rust (on macOS through `objc2-core-foundation` / `objc2-io-kit` and `libc`; no C build). |
 
 ## Adding a dependency

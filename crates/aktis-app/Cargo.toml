@@ -37,6 +37,9 @@ serde_json.workspace = true
 ron.workspace = true
 pollster.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
 [features]
 # Denoising with Intel Open Image Denoise (ADR 0011); release builds turn it on.
 denoise = ["aktis-pt/denoise"]

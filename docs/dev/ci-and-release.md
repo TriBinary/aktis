@@ -41,9 +41,10 @@ The disk image holds `Aktis.app` and a link to `/Applications`:
 
 ```
 Aktis.app/Contents/
-  Info.plist        io.github.tribinary.aktis, macOS 11.0+, version from the tag
+  Info.plist        io.github.tribinary.aktis, macOS 11.0+, version from the tag,
+                    CFBundleIconFile = Aktis
   MacOS/            aktis + the OIDN/TBB dylibs (found through @executable_path)
-  Resources/        README, CHANGELOG, licences, licenses/oidn/
+  Resources/        Aktis.icns, README, CHANGELOG, licences, licenses/oidn/
 ```
 
 The script signs the dylibs and then the bundle **ad hoc** (`codesign --sign -`, no
@@ -66,6 +67,26 @@ installer. The runner gets Inno Setup through `choco upgrade innosetup` (the scr
 - adds a Start menu shortcut, an optional desktop shortcut and an uninstaller
   (Settings → Apps);
 - upgrades in place, because the `AppId` in `aktis.iss` stays the same. **Never change it.**
+
+The installer's own icon is `SetupIconFile` (`aktis.ico`); `aktis.exe` carries the same icon
+as a Windows resource, which `crates/aktis-app/build.rs` embeds with `winresource` (MSVC's
+`rc.exe`, present on the runner). Shortcuts and the uninstaller entry take it from the `.exe`.
+
+### App icon
+
+The icons are committed in `crates/aktis-app/assets/icon/`, generated from the 1024×1024
+master `aktis.png` (Apple's icon grid: an 824 px tile with a transparent margin):
+
+| File | Used by |
+|---|---|
+| `aktis.png` | Master; the README logo |
+| `aktis.icns` | `Aktis.app` (`package-macos.sh`), 16–1024 px |
+| `aktis.ico` | `aktis.exe` resource and the installer; the tile cropped to a 4% margin (Windows icons don't use Apple's margin), 16–256 px |
+| `aktis-256.png` | Window/Dock icon at run time on macOS (it replaces the bundle icon in the Dock while running) |
+| `aktis-tile-256.png` | Window/taskbar icon at run time on Windows and Linux |
+
+After changing the master, run `scripts/make-icons.sh` (macOS: `sips`, `iconutil`, and
+Python 3 with Pillow) and commit the outputs. CI and release builds only read them.
 
 ### Signing
 
