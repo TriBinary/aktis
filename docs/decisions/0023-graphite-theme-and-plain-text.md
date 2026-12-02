@@ -10,7 +10,8 @@ a separate menu bar and header, a Home sidebar, and long explanations under cont
 tooltips. The maintainer asked for a full restyle, sharp, clean and plain, with the Greek
 word ἀκτίς ("ray") as the banner on Home, and for all wording to be as short as possible,
 now and in future work. Three directions were mocked up (Graphite, Paper, Instrument);
-Graphite was chosen, with a lowercase Noto Serif Display banner and a dark theme only.
+Graphite was chosen, with an all-capitals GFS Didot banner and a dark theme only. (A
+lowercase Noto Serif Display banner was tried first and dropped.)
 
 ## Decision
 
@@ -22,12 +23,14 @@ Graphite was chosen, with a lowercase Noto Serif Display banner and a dark theme
   rules and outlines, no shadows. The main action of a screen is the one filled button.
   Dark only.
 - **Bundled fonts, SIL OFL 1.1.** Inter (variable; weights 400 and 600 through egui 0.37's
-  variation coordinates) for the UI, JetBrains Mono (variable, 400) for numbers, and Noto
-  Serif Display Light cut to Basic Latin, Latin-1 and Greek (71 KB) for the banner. They
+  variation coordinates) for the UI, JetBrains Mono (variable, 400) for numbers, and GFS
+  Didot cut to Basic Latin, Latin-1 and Greek (103 KB) for the banner. They
   live in `crates/aktis-app/assets/fonts/` with their licences and are compiled in with
   `include_bytes!`. Each font file carries its copyright and licence in its name table,
   which OFL accepts for fonts embedded in a binary; release packages also carry the
   licence texts in `licenses/fonts/`. egui's own fonts stay as fallbacks.
+- **Banner.** ΑΚΤΙΣ: ἀκτίς in capitals, which by Greek convention drop the accent and the
+  breathing. GFS Didot, spaced at 0.12 of the size; 96 pt on Home, 20 pt in the bar.
 - **Layout.** Home has no sidebar: banner, Projects / Minecraft tabs, one action bar. The
   workspace's menu bar and header become one 38 pt bar. Panels are label/value rows with
   small dim section titles instead of headings and group frames.

@@ -143,4 +143,4 @@
 | **Transport bar** | Play controls and key navigation under a Video project's viewport (M9 task 7). |
 | **Output preset** | A named format and quality on the Deliver page: Web, Small, Archive, Edit, Frames. |
 | **Graphite** | The app's only theme (ADR 0023): dark, flat, square, one off-white accent; defined in `aktis-app/src/theme.rs`. |
-| **Banner** | The Greek word ἀκτίς ("ray") in Noto Serif Display at the top of Home, and small in the workspace bar. |
+| **Banner** | ΑΚΤΙΣ, the Greek word ἀκτίς ("ray") in capitals, set in GFS Didot at the top of Home, and small in the workspace bar. |

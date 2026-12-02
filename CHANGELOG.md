@@ -15,8 +15,8 @@ uses [Semantic Versioning](https://semver.org/).
   `crates/aktis-app/assets/icon/`; `scripts/make-icons.sh` regenerates them from the master
   PNG.
 - Bundled fonts (SIL OFL 1.1, in `crates/aktis-app/assets/fonts/` with their licences):
-  Inter for the UI, JetBrains Mono for numbers, and a Greek/Latin subset of Noto Serif
-  Display Light for the banner. Release packages carry their licence texts in
+  Inter for the UI, JetBrains Mono for numbers, and a Greek/Latin subset of GFS Didot for
+  the banner. Release packages carry their licence texts in
   `licenses/fonts/`.
 
 ### Fixed
@@ -32,9 +32,9 @@ uses [Semantic Versioning](https://semver.org/).
 - New look, "Graphite" (ADR 0023): a dark, flat, square theme with one accent (off-white
   ink on near-black), thin rules instead of boxes, and a fixed type scale. There is no light
   theme any more.
-- Home shows the Greek banner "ἀκτίς" in Noto Serif Display, with tabs below it instead of a
+- Home shows the Greek banner "ΑΚΤΙΣ" in GFS Didot capitals, with tabs below it instead of a
   side menu. Project cards fill the row width; Grid/List and sort sit beside the search.
-- The workspace has one 38 pt bar: the ἀκτίς mark (back to Home), menus, project name,
+- The workspace has one 38 pt bar: the ΑΚΤΙΣ mark (back to Home), menus, project name,
   canvas and fps, then Render and the engine switch on the right.
 - Panels use label/value rows, segmented controls for small choices and primary buttons
   for the main action. All UI text is shorter: no explanatory lines, short tooltips, short

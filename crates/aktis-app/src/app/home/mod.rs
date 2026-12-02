@@ -1,4 +1,4 @@
-//! The Home screen (M9 task 4, ADR 0022; restyled in ADR 0023): the ἀκτίς banner with the
+//! The Home screen (M9 task 4, ADR 0022; restyled in ADR 0023): the ΑΚΤΙΣ banner with the
 //! Projects and Minecraft tabs, New image / New video / Open, the recent projects as a grid or
 //! list with thumbnails, search, a mode filter and sort, each project's menu
 //! (Open, Reveal, Duplicate, Rename, Remove from recents, Move to Trash, Locate…), dropping

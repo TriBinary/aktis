@@ -36,7 +36,7 @@ the Inspector, the Animate and Deliver pages and a per-project render queue (tas
 A/B compare (task 8, see "Image workspace"). See "Projects and workspaces".
 
 **Restyle (ADR 0023), done:** the Graphite theme (see "Theme"): bundled Inter, JetBrains
-Mono and a Noto Serif Display banner (ἀκτίς on Home), square corners, 1 pt rules, one
+Mono and a GFS Didot banner (ΑΚΤΙΣ on Home), square corners, 1 pt rules, one
 white accent; Home without a sidebar; the menu bar and header merged into one bar; panels
 as label/value rows; all UI text cut down (see "UI text").
 
@@ -44,7 +44,7 @@ as label/value rows; all UI text cut down (see "UI text").
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
   in the central panel.
-- **Layout:** top = one 38 pt bar (the ἀκτίς mark for Home, File, Edit, name, mode, canvas
+- **Layout:** top = one 38 pt bar (the ΑΚΤΙΣ mark for Home, File, Edit, name, mode, canvas
   chip, engine, page and Render; see "Workspace bar"), with the project notes under it when
   there are any; left = Project panel (World, Resource packs, Area); centre = viewport
   (overlay: frame rate, engine, samples); right = the Inspector (Camera, Light, Render, Post
@@ -80,7 +80,7 @@ The Graphite theme (ADR 0023). Dark only; every colour, font and shared widget c
 | Headings, `theme::strong` | Inter 600 | 15 pt |
 | Small | Inter | 11 pt |
 | Numbers (`theme::num`), monospace | JetBrains Mono (variable, 400) | 12 pt |
-| Banner | Noto Serif Display Light (Greek and Latin subset) | 96 pt on Home, 20 pt in the bar |
+| Banner | GFS Didot (Greek and Latin subset), capitals, letter spacing 0.12 × size | 96 pt on Home, 20 pt in the bar |
 
 The fonts are bundled from `crates/aktis-app/assets/fonts/` (SIL OFL 1.1; how they were
 made is in that folder's `README.md`); egui's own fonts stay behind them as fallbacks.
@@ -129,7 +129,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: the bar, notes, bottom panel, Project panel, Inspector, viewport), the File and Edit menus and project notes, fly camera, undo/redo |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
-| `app/workspace/header.rs` | The workspace bar: the ἀκτίς mark (Home), File and Edit, name and `•`, mode, the canvas chip and its popover, Video's fps and length, the engine choice, and Render (Video: Animate / Deliver too) |
+| `app/workspace/header.rs` | The workspace bar: the ΑΚΤΙΣ mark (Home), File and Edit, name and `•`, mode, the canvas chip and its popover, Video's fps and length, the engine choice, and Render (Video: Animate / Deliver too) |
 | `app/workspace/inspector.rs` | The Inspector (right panel): Camera, Light, Render, Post tabs; ◆ key toggles in Video projects |
 | `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
 | `app/recovery.rs` | The autosave tick, the quit question (Save / Don't Save / Cancel), the recovery question (Recover / Discard), an untitled reset at start-up |
@@ -878,7 +878,7 @@ A Video project's workspace (ADR 0022). The bar (see "Workspace bar") holds the 
 **Render** (opens Deliver). The page isn't saved; projects open on Animate.
 
 **Workspace bar** (both modes; `header.rs`, ADR 0023): one row of 38 pt replaces the menu
-bar and the header. Left to right: the ἀκτίς mark (Home), File, Edit, the project name
+bar and the header. Left to right: the ΑΚΤΙΣ mark (Home), File, Edit, the project name
 (`•` when unsaved), the mode, the canvas chip `1920 × 1080`, Video's `30 fps · 0:10`; on
 the right the engine (Preview / Path tracer / Shader pack, a segmented control; choosing one
 shows the Inspector's Render tab), then Video's Animate / Deliver and Render, or Image's
@@ -978,8 +978,8 @@ drawn fitted to A's size.
 
 ### Home screen (M9 task 4)
 
-The start screen (ADR 0022; restyled in ADR 0023). Top: the banner ἀκτίς (Greek for
-"ray") in Noto Serif Display Light, with the Projects and Minecraft tabs on the right and a
+The start screen (ADR 0022; restyled in ADR 0023). Top: the banner ΑΚΤΙΣ (ἀκτίς, Greek for
+"ray", in capitals) in GFS Didot, with the Projects and Minecraft tabs on the right and a
 rule under both. Projects: **New image** (the primary button), New video, Open (a project
 folder, Cmd/Ctrl-O), Open file (a `.toml`), and on the right search, the mode filter (All /
 Image / Video), sort (Recent / Name) and Grid / List. There is no sidebar.
@@ -1054,7 +1054,7 @@ line's `--world` keeps working: it opens an untitled Video project on that world
 
 | Area | Content |
 |---|---|
-| Bar | ἀκτίς (Home) · File · Edit · name (`•` unsaved) · mode · canvas chip `3840 × 2160` (Video adds `30 fps · 0:10`) · engine (Preview / Path tracer / Shader pack) · Video: Animate / Deliver, Render (built: tasks 6–7; one bar since ADR 0023) |
+| Bar | ΑΚΤΙΣ (Home) · File · Edit · name (`•` unsaved) · mode · canvas chip `3840 × 2160` (Video adds `30 fps · 0:10`) · engine (Preview / Path tracer / Shader pack) · Video: Animate / Deliver, Render (built: tasks 6–7; one bar since ADR 0023) |
 | Left: World | World and selection (today's Project panel minus the install lists), resource packs, shader pack, memory budget |
 | Centre | Viewport showing the canvas frame; Fit / 100 %; Preview scale 25 / 50 / 100 % |
 | Right: Inspector | Tabs Camera (FOV, roll, speed), Light (sun, sky, fog), Render (engine settings, samples, denoise), Post (exposure) (built: task 7, see "Video workspace") |

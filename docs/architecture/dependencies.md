@@ -60,7 +60,7 @@ used.
 |---|---|---|---|
 | Inter (variable) | SIL OFL 1.1 | app | UI text (`theme.rs`, ADR 0023). |
 | JetBrains Mono (variable) | SIL OFL 1.1 | app | Numbers and monospace. |
-| Noto Serif Display Light, Greek/Latin subset | SIL OFL 1.1 | app | The ἀκτίς banner. Subset with fontTools; name table (with licence) kept. |
+| GFS Didot, Greek/Latin subset | SIL OFL 1.1 | app | The ΑΚΤΙΣ banner. Subset with fontTools; name table (with licence) kept. |
 
 All live in `crates/aktis-app/assets/fonts/` with their licence texts and a README giving
 sources and the subset commands; they are embedded in the binary with `include_bytes!`.

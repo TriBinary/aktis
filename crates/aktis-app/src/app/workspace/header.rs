@@ -1,4 +1,4 @@
-//! The workspace bar (M9 tasks 6–7, ADR 0022; one bar since ADR 0023): the ἀκτίς mark (Home),
+//! The workspace bar (M9 tasks 6–7, ADR 0022; one bar since ADR 0023): the ΑΚΤΙΣ mark (Home),
 //! the File and Edit menus, the project's name and mode, the canvas chip whose popover
 //! changes the canvas (presets, custom size, aspect lock, swap), the engine, and in Video
 //! projects the Animate / Deliver pages and Render.

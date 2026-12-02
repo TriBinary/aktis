@@ -34,17 +34,18 @@ pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
 /// Warnings, and keyframes on the timeline.
 pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb0, 0x4a);
 
-/// The banner word on the Home screen: "ray" in Greek.
-pub const BANNER: &str = "ἀκτίς";
+/// The banner word on the Home screen: "ray" in Greek, in capitals (which drop the accent
+/// and breathing of ἀκτίς).
+pub const BANNER: &str = "ΑΚΤΙΣ";
 
-/// The banner's font family (Noto Serif Display Light, Greek and Latin only).
+/// The banner's font family (GFS Didot, Greek and Latin only).
 pub const BANNER_FAMILY: &str = "banner";
 /// Inter at weight 600, for headings and strong text.
 pub const STRONG_FAMILY: &str = "strong";
 
 const INTER: &[u8] = include_bytes!("../assets/fonts/Inter-Variable.ttf");
 const MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf");
-const BANNER_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSerifDisplay-Light-GreekLatin.ttf");
+const BANNER_FONT: &[u8] = include_bytes!("../assets/fonts/GFSDidot-Regular-GreekLatin.ttf");
 
 /// Installs the fonts and the dark Graphite style. The app has no light theme.
 pub fn install(ctx: &egui::Context) {
@@ -90,7 +91,7 @@ fn install_fonts(ctx: &egui::Context) {
         }],
     ));
     ctx.add_font(FontInsert::new(
-        "Noto Serif Display Light",
+        "GFS Didot",
         FontData::from_static(BANNER_FONT),
         vec![InsertFontFamily {
             family: FontFamily::Name(BANNER_FAMILY.into()),
@@ -195,8 +196,12 @@ pub fn banner(size: f32) -> RichText {
     RichText::new(BANNER)
         .family(FontFamily::Name(BANNER_FAMILY.into()))
         .size(size)
+        .extra_letter_spacing(size * BANNER_TRACKING)
         .color(INK)
 }
+
+/// Letter spacing of the banner, as a fraction of its size: capitals read better spaced out.
+const BANNER_TRACKING: f32 = 0.12;
 
 /// Text in the strong (SemiBold) face.
 pub fn strong(text: impl Into<String>) -> RichText {
