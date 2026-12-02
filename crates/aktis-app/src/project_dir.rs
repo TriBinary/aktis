@@ -270,7 +270,7 @@ pub fn stem(path: &Path) -> String {
 }
 
 /// Copies the project at `path` (a project folder or a format-1 file) beside it as
-/// "<name> copy" (then "<name> copy 2" …). A folder is copied whole, except its autosave.
+/// `"<name> copy"` (then `"<name> copy 2"` …). A folder is copied whole, except its autosave.
 /// Returns the copy's path.
 pub fn duplicate(path: &Path) -> anyhow::Result<PathBuf> {
     let parent = path.parent().unwrap_or(Path::new("."));

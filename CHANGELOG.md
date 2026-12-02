@@ -6,6 +6,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- CI's docs build (`cargo doc` with `-D warnings`) failed on two doc comments in `aktis-app`
+  whose `<stem>` / `<name>` placeholders rustdoc read as unclosed HTML tags. They are now
+  in code spans.
+
 ## [0.1.1] - 2026-12-02
 
 Projects and workspaces (M9): Aktis opens on a Home screen of recent projects, and each

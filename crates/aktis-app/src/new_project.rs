@@ -288,7 +288,7 @@ pub fn world_sections(
     (world, packs)
 }
 
-/// `stem`, or "<stem> 2", "<stem> 3" … whichever has no project folder in `location`.
+/// `stem`, or `"<stem> 2"`, `"<stem> 3"` … whichever has no project folder in `location`.
 pub fn free_name(location: &Path, stem: &str) -> String {
     if !project_dir::folder_path(location, stem).exists() {
         return stem.to_owned();
