@@ -280,31 +280,31 @@ pub const OUTPUT_PRESETS: [OutputPreset; 5] = [
         label: "Web",
         format: OutputFormat::Mp4H264,
         quality: 18,
-        hint: "H.264, CRF 18: looks lossless, plays everywhere",
+        hint: "H.264 · CRF 18",
     },
     OutputPreset {
         label: "Small",
         format: OutputFormat::Mp4H264,
         quality: 28,
-        hint: "H.264, CRF 28: small files for sharing",
+        hint: "H.264 · CRF 28",
     },
     OutputPreset {
         label: "Archive",
         format: OutputFormat::Mp4H265,
         quality: 22,
-        hint: "H.265, CRF 22: high quality at about half the size of H.264",
+        hint: "H.265 · CRF 22",
     },
     OutputPreset {
         label: "Edit",
         format: OutputFormat::MovProres,
         quality: 18,
-        hint: "ProRes 422 HQ: for editing software",
+        hint: "ProRes 422 HQ",
     },
     OutputPreset {
         label: "Frames",
         format: OutputFormat::Png,
         quality: 18,
-        hint: "A numbered PNG sequence",
+        hint: "Numbered PNG files",
     },
 ];
 

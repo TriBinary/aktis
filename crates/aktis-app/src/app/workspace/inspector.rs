@@ -52,9 +52,9 @@ impl Keys<'_> {
         let on = self.timeline.track(p).is_some_and(|t| t.enabled);
         let here = on && animate::key_here(self.timeline, p, self.playhead).is_some();
         let hover = match (on, here) {
-            (true, true) => "Remove the key at the playhead",
-            (true, false) => "Add a key at the playhead",
-            (false, _) => "Animate this value: adds a key at the playhead",
+            (true, true) => "Remove key",
+            (true, false) => "Add key",
+            (false, _) => "Animate",
         };
         if icon(ui, Icon::Key(here), true)
             .on_hover_text(hover)
@@ -65,28 +65,47 @@ impl Keys<'_> {
     }
 }
 
+impl Keys<'_> {
+    /// Leaves the ◆ column empty, so a row without a key lines up with the rows that have one.
+    fn spacer(&self, ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+        ui.horizontal(|ui| {
+            if self.video {
+                ui.allocate_exact_size(egui::vec2(KEY_SIZE, KEY_SIZE), egui::Sense::hover());
+            }
+            add(ui);
+        });
+    }
+}
+
+/// Side of a ◆ button (points), as `timeline_panel::icon` draws it.
+const KEY_SIZE: f32 = 16.0;
+
 impl AktisApp {
     /// The right panel: tab bar, then the chosen tab.
     pub(in crate::app) fn inspector_ui(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            for tab in InspectorTab::ALL {
-                ui.selectable_value(&mut self.inspector_tab, tab, tab.label());
-            }
-        });
-        ui.separator();
+        let tabs: Vec<(InspectorTab, &str)> =
+            InspectorTab::ALL.iter().map(|t| (*t, t.label())).collect();
+        theme::tabs(ui, &mut self.inspector_tab, &tabs);
         let job = self.job_active();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if self.inspector_tab == InspectorTab::Render {
-                ui.add_enabled_ui(!job, |ui| self.render_settings_ui(ui));
-                if job {
-                    ui.weak("Locked while the render job holds the engines.");
-                }
-                ui.separator();
-                self.output_ui(ui);
-            } else {
-                self.scene_tab_ui(ui);
-            }
-        });
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(12, 4))
+                    .show(ui, |ui| {
+                        if self.inspector_tab == InspectorTab::Render {
+                            if job {
+                                ui.add_space(6.0);
+                                ui.weak("Rendering");
+                            }
+                            ui.add_enabled_ui(!job, |ui| self.render_settings_ui(ui));
+                            theme::rule(ui);
+                            self.output_ui(ui);
+                        } else {
+                            self.scene_tab_ui(ui);
+                        }
+                    });
+            });
     }
 
     /// Camera, Light and Post: they edit the shown scene; changes go to keys or the base
@@ -103,92 +122,120 @@ impl AktisApp {
         match self.inspector_tab {
             InspectorTab::Camera => {
                 let cam = &mut edit.camera;
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraPosition);
-                    ui.label(format!(
-                        "Position {:.1}, {:.1}, {:.1}",
-                        cam.position.x, cam.position.y, cam.position.z
-                    ));
+                    theme::row(ui, "Position", |ui| {
+                        ui.label(theme::num(format!(
+                            "{:.1}  {:.1}  {:.1}",
+                            cam.position.x, cam.position.y, cam.position.z
+                        )));
+                    });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraYaw);
+                    theme::row(ui, "Yaw", |ui| {
+                        ui.label(theme::num(format!("{:.1}°", cam.yaw)))
+                    });
+                });
+                ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraPitch);
-                    ui.label(format!("Yaw {:.1}°, pitch {:.1}°", cam.yaw, cam.pitch));
+                    theme::row(ui, "Pitch", |ui| {
+                        ui.label(theme::num(format!("{:.1}°", cam.pitch)))
+                    });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraRoll);
-                    ui.add(egui::Slider::new(&mut cam.roll, -180.0..=180.0).text("Roll (°)"))
-                        .on_hover_text(
-                            "Tilts the camera around its view direction; positive turns it \
-                             clockwise. 0 = level. The fly camera keeps the roll.",
-                        );
+                    theme::row(ui, "Roll", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut cam.roll, -180.0..=180.0).suffix("°"),
+                        )
+                    });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraFovY);
-                    ui.add(egui::Slider::new(&mut cam.fov_y, 30.0..=110.0).text("FOV"))
-                        .on_hover_text("Vertical field of view: it stays when the canvas changes.");
+                    theme::row(ui, "FOV", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut cam.fov_y, 30.0..=110.0).suffix("°"),
+                        )
+                    });
                 });
-                ui.add(
-                    egui::Slider::new(&mut self.fly.speed, 0.5..=500.0)
-                        .logarithmic(true)
-                        .text("Speed"),
-                );
-                ui.separator();
-                ui.collapsing("Controls", |ui| {
-                    ui.label("W A S D: move");
-                    ui.label("Space / Shift: up / down");
-                    ui.label("Ctrl: move faster");
-                    ui.label("Right-drag: look around");
-                    ui.label("Scroll: change speed");
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "Fly speed", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut self.fly.speed, 0.5..=500.0).logarithmic(true),
+                        )
+                    });
+                });
+                theme::rule(ui);
+                ui.collapsing(egui::RichText::new("Controls").color(theme::DIM), |ui| {
+                    for (key, what) in [
+                        ("W A S D", "Move"),
+                        ("Space / Shift", "Up / down"),
+                        ("Ctrl", "Faster"),
+                        ("Right-drag", "Look"),
+                        ("Scroll", "Speed"),
+                    ] {
+                        theme::row(ui, key, |ui| ui.label(what));
+                    }
                 });
             }
             InspectorTab::Light => {
-                ui.heading("Sun");
+                theme::section(ui, "Sun");
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SunAltitude);
-                    ui.add(
-                        egui::Slider::new(&mut edit.sun.altitude, -10.0..=90.0).text("Altitude"),
-                    );
+                    theme::row(ui, "Altitude", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut edit.sun.altitude, -10.0..=90.0).suffix("°"),
+                        )
+                    });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SunAzimuth);
-                    ui.add(egui::Slider::new(&mut edit.sun.azimuth, 0.0..=360.0).text("Azimuth"));
+                    theme::row(ui, "Azimuth", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut edit.sun.azimuth, 0.0..=360.0).suffix("°"),
+                        )
+                    });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SunAngularDiameter);
-                    ui.add(
-                        egui::Slider::new(&mut edit.sun.angular_diameter, 0.0..=10.0)
-                            .text("Size (°)"),
-                    )
-                    .on_hover_text(
-                        "Apparent sun diameter: 0.53° is the real sun; larger = softer \
-                         shadows. Path tracer only.",
-                    );
+                    theme::row(ui, "Size", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut edit.sun.angular_diameter, 0.0..=10.0)
+                                .suffix("°"),
+                        )
+                        .on_hover_text("0.53° is the real sun. Path tracer only")
+                    });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SkyTurbidity);
-                    ui.add(egui::Slider::new(&mut edit.sky.turbidity, 1.7..=10.0).text("Haze"))
-                        .on_hover_text(
-                            "Atmospheric turbidity: 2 very clear, 3 clear, 6 hazy. Path tracer \
-                             only.",
-                        );
+                    theme::row(ui, "Haze", |ui| {
+                        theme::slider(ui, egui::Slider::new(&mut edit.sky.turbidity, 1.7..=10.0))
+                            .on_hover_text("2 clear, 6 hazy. Path tracer only")
+                    });
                 });
-                ui.separator();
-                ui.heading("Fog");
+                theme::rule(ui);
+                theme::section(ui, "Fog");
                 fog_ui(ui, &mut edit.fog, &mut |ui, p| keys.button(ui, p));
             }
             InspectorTab::Post => {
+                theme::section(ui, "Exposure");
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraExposure);
-                    ui.add(
-                        egui::Slider::new(&mut edit.camera.exposure, -6.0..=6.0)
-                            .step_by(0.1)
-                            .text("Exposure (EV)"),
-                    )
-                    .on_hover_text(
-                        "Brightness in stops before tonemapping: +1 doubles it. The preview \
-                         ignores it.",
-                    );
+                    theme::row(ui, "EV", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut edit.camera.exposure, -6.0..=6.0).step_by(0.1),
+                        )
+                        .on_hover_text("Stops before tonemapping. Not in the preview")
+                    });
                 });
             }
             InspectorTab::Render => {}

@@ -2,6 +2,7 @@
 //! materials, progress and Pause / Continue / Restart, plus the saved form of the settings and a clock that
 //! measures render time.
 
+use crate::theme;
 use std::time::Duration;
 
 use aktis_pt::{PathTracerSettings, PtView};
@@ -149,12 +150,9 @@ pub fn view_label(view: PtView) -> &'static str {
 /// Hover text of the PBR checkbox: what it does, or why it is disabled.
 pub fn pbr_hover_text(has_maps: bool) -> &'static str {
     if has_maps {
-        "Use the packs' LabPBR maps in the path-traced view: normal maps, specular \
-         reflections, metals and emission. Off renders the vanilla way (diffuse only). \
-         Switching starts over; no reload needed."
+        "LabPBR normals, reflections, metals and emission"
     } else {
-        "The loaded packs have no LabPBR maps (`_n` / `_s` textures), so there is nothing \
-         to switch."
+        "No LabPBR maps in the loaded packs"
     }
 }
 
@@ -171,47 +169,51 @@ pub fn ui(
     let mut action = PanelAction::default();
     let before = settings.clone();
 
-    egui::ComboBox::from_label("View")
-        .selected_text(view_label(settings.view))
-        .show_ui(ui, |ui| {
-            for v in [
-                PtView::Path,
-                PtView::Albedo,
-                PtView::NormalMap,
-                PtView::SpecularMap,
-                PtView::AlbedoAov,
-                PtView::NormalAov,
-            ] {
-                ui.selectable_value(&mut settings.view, v, view_label(v));
-            }
-        })
-        .response
-        .on_hover_text(
-            "Normal map and Specular map show the LabPBR texels of the first surface as \
-             stored (normal x, y, AO / smoothness, F0 or metal, porosity or SSS); surfaces \
-             without maps show the defaults. Albedo AOV and Normal AOV show what the \
-             denoiser gets: the first surface's colour and its normal (x, y, z as RGB).",
-        );
+    theme::row(ui, "View", |ui| {
+        egui::ComboBox::from_id_salt("pt_view")
+            .selected_text(view_label(settings.view))
+            .show_ui(ui, |ui| {
+                for v in [
+                    PtView::Path,
+                    PtView::Albedo,
+                    PtView::NormalMap,
+                    PtView::SpecularMap,
+                    PtView::AlbedoAov,
+                    PtView::NormalAov,
+                ] {
+                    ui.selectable_value(&mut settings.view, v, view_label(v));
+                }
+            })
+            .response
+            .on_hover_text("Maps and AOVs show the first surface");
+    });
     let path = settings.view == PtView::Path;
-    ui.add_enabled(
-        settings.view.is_progressive(),
-        egui::Slider::new(&mut settings.target_spp, SPP_RANGE.0..=4096)
-            .logarithmic(true)
-            .clamping(egui::SliderClamping::Never)
-            .text("Samples"),
-    )
-    .on_hover_text("Samples per pixel before the image counts as finished. Raising it continues the current image.");
-    ui.add_enabled(
-        path,
-        egui::Slider::new(&mut settings.max_bounces, BOUNCE_RANGE.0..=16)
-            .clamping(egui::SliderClamping::Never)
-            .text("Bounces"),
-    )
-    .on_hover_text(
-        "Diffuse bounces after the first hit (0 = direct light only). Changing it starts over.",
-    );
+    theme::row(ui, "Samples", |ui| {
+        ui.add_enabled_ui(settings.view.is_progressive(), |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut settings.target_spp, SPP_RANGE.0..=4096)
+                    .logarithmic(true)
+                    .clamping(egui::SliderClamping::Never),
+            )
+            .on_hover_text("Per pixel")
+        });
+    });
+    theme::row(ui, "Bounces", |ui| {
+        ui.add_enabled_ui(path, |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut settings.max_bounces, BOUNCE_RANGE.0..=16)
+                    .clamping(egui::SliderClamping::Never),
+            )
+            .on_hover_text("0 = direct light only")
+        });
+    });
     let mut pbr = settings.pbr && has_maps;
-    let response = ui.add_enabled(has_maps, egui::Checkbox::new(&mut pbr, "PBR materials"));
+    let response = theme::row(ui, "", |ui| {
+        ui.add_enabled(has_maps, egui::Checkbox::new(&mut pbr, "PBR materials"))
+    })
+    .inner;
     if has_maps {
         response.on_hover_text(pbr_hover_text(true));
         settings.pbr = pbr;
@@ -227,7 +229,14 @@ pub fn ui(
         if *paused {
             text += " · paused";
         }
-        ui.add(egui::ProgressBar::new(fraction.min(1.0)).text(text));
+        ui.add_space(4.0);
+        ui.add(
+            egui::ProgressBar::new(fraction.min(1.0))
+                .desired_height(4.0)
+                .fill(theme::INK)
+                .corner_radius(0.0),
+        );
+        ui.label(theme::num(text).color(theme::DIM));
         ui.horizontal(|ui| {
             let label = if *paused { "Resume" } else { "Pause" };
             if ui
@@ -236,17 +245,13 @@ pub fn ui(
             {
                 *paused = !*paused;
             }
-            if ui
-                .button("Restart")
-                .on_hover_text("Discard the samples and start again")
-                .clicked()
-            {
+            if ui.button("Restart").clicked() {
                 action.restart = true;
                 *paused = false;
             }
             if ui
-                .add_enabled(p.is_done(), egui::Button::new("Continue ×2"))
-                .on_hover_text("Double the sample target and keep refining this image")
+                .add_enabled(p.is_done(), egui::Button::new("×2"))
+                .on_hover_text("Double the samples")
                 .clicked()
             {
                 settings.target_spp = (settings.target_spp.saturating_mul(2)).min(SPP_RANGE.1);
@@ -318,8 +323,8 @@ mod tests {
 
     #[test]
     fn pbr_hover_text_explains_a_disabled_checkbox() {
-        assert!(pbr_hover_text(true).contains("no reload"));
-        assert!(pbr_hover_text(false).contains("no LabPBR maps"));
+        assert!(pbr_hover_text(true).contains("LabPBR"));
+        assert!(pbr_hover_text(false).contains("No LabPBR maps"));
     }
 
     #[test]

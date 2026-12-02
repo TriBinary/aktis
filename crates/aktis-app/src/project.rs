@@ -1,6 +1,7 @@
 //! Project panel: pick a Minecraft instance and a world, set the selection, and load it.
 //! Choices are saved with eframe's storage (see `docs/subsystems/app.md` → "Project panel").
 
+use crate::theme;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -388,32 +389,33 @@ impl ProjectPanel {
     ) -> Option<PanelAction> {
         let mut action = None;
 
-        ui.label("Minecraft");
+        theme::section(ui, "World");
         let current = self
             .chosen_instance()
-            .map_or_else(|| "Choose…".to_owned(), instance_label);
+            .map_or_else(|| "Choose".to_owned(), instance_label);
         let mut picked = None;
-        egui::ComboBox::from_id_salt("instance")
-            .selected_text(current)
-            .width(ui.available_width() - 8.0)
-            .show_ui(ui, |ui| {
-                for inst in &self.instances {
-                    let selected = Some(&inst.game_dir) == self.settings.instance.as_ref();
-                    let resp = ui.add_enabled(
-                        inst.has_client_jar(),
-                        egui::Button::selectable(selected, instance_label(inst)),
-                    );
-                    let resp = resp.on_disabled_hover_text(
-                        "No client jar yet: launch this version once in the launcher",
-                    );
-                    if resp.clicked() {
-                        picked = Some(inst.game_dir.clone());
+        theme::row(ui, "Instance", |ui| {
+            egui::ComboBox::from_id_salt("instance")
+                .selected_text(current)
+                .width(ui.available_width())
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for inst in &self.instances {
+                        let selected = Some(&inst.game_dir) == self.settings.instance.as_ref();
+                        let resp = ui.add_enabled(
+                            inst.has_client_jar(),
+                            egui::Button::selectable(selected, instance_label(inst)),
+                        );
+                        let resp = resp.on_disabled_hover_text("No client jar");
+                        if resp.clicked() {
+                            picked = Some(inst.game_dir.clone());
+                        }
                     }
-                }
-                if self.instances.is_empty() {
-                    ui.label("No installs found. Add a folder.");
-                }
-            });
+                    if self.instances.is_empty() {
+                        ui.weak("None found");
+                    }
+                });
+        });
         if let Some(dir) = picked
             && self.settings.instance.as_ref() != Some(&dir)
         {
@@ -421,10 +423,10 @@ impl ProjectPanel {
             self.settings.world = None;
             self.refresh_saves();
         }
-        ui.horizontal(|ui| {
+        theme::row(ui, "", |ui| {
             if ui
-                .button("Add folder…")
-                .on_hover_text("A vanilla .minecraft folder, a Prism Launcher data folder or one Prism instance")
+                .small_button("Add folder")
+                .on_hover_text(".minecraft, a Prism data folder or one Prism instance")
                 .clicked()
                 && let Some(dir) = rfd::FileDialog::new()
                     .set_title("Choose a Minecraft or Prism Launcher folder")
@@ -432,37 +434,39 @@ impl ProjectPanel {
             {
                 self.add_folder(dir);
             }
-            if ui.button("Rescan").clicked() {
+            if ui.small_button("Rescan").clicked() {
                 self.rescan();
             }
         });
         if let Some(m) = &self.message {
-            ui.colored_label(ui.visuals().warn_fg_color, m);
+            theme::warn(ui, m);
         }
 
-        ui.add_space(6.0);
-        ui.label("World");
         let current = self
             .settings
             .world
             .as_deref()
-            .map_or_else(|| "Choose…".to_owned(), folder_name);
+            .map_or_else(|| "Choose".to_owned(), folder_name);
         let mut picked = None;
-        ui.add_enabled_ui(self.chosen_instance().is_some(), |ui| {
-            egui::ComboBox::from_id_salt("world")
-                .selected_text(current)
-                .width(ui.available_width() - 8.0)
-                .show_ui(ui, |ui| {
-                    for save in &self.saves {
-                        let selected = Some(&save.path) == self.settings.world.as_ref();
-                        if ui.selectable_label(selected, &save.name).clicked() {
-                            picked = Some(save.path.clone());
+        let enabled = self.chosen_instance().is_some();
+        theme::row(ui, "Save", |ui| {
+            ui.add_enabled_ui(enabled, |ui| {
+                egui::ComboBox::from_id_salt("world")
+                    .selected_text(current)
+                    .width(ui.available_width())
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for save in &self.saves {
+                            let selected = Some(&save.path) == self.settings.world.as_ref();
+                            if ui.selectable_label(selected, &save.name).clicked() {
+                                picked = Some(save.path.clone());
+                            }
                         }
-                    }
-                    if self.saves.is_empty() {
-                        ui.label("No saves in this instance.");
-                    }
-                });
+                        if self.saves.is_empty() {
+                            ui.weak("No saves");
+                        }
+                    });
+            });
         });
         if let Some(path) = picked
             && self.settings.world.as_ref() != Some(&path)
@@ -473,27 +477,30 @@ impl ProjectPanel {
         }
         let spawn = match &self.world_summary {
             Some(Ok(w)) if Some(&w.path) == self.settings.world.as_ref() => {
-                ui.weak(format!(
-                    "{} · {}",
-                    w.name,
-                    w.version.as_deref().unwrap_or("unknown version")
-                ));
+                theme::row(ui, "", |ui| {
+                    ui.weak(format!(
+                        "{} · {}",
+                        w.name,
+                        w.version.as_deref().unwrap_or("?")
+                    ))
+                });
                 w.spawn
             }
             Some(Err(e)) => {
-                ui.colored_label(ui.visuals().error_fg_color, e);
+                theme::error(ui, e);
                 None
             }
             _ => None,
         };
 
-        ui.add_space(6.0);
         if let Some(instance) = self.chosen_instance().cloned() {
+            theme::rule(ui);
             let this_world = shown.filter(|s| {
                 s.request.jar == instance.client_jar
                     && Some(&s.request.world) == self.settings.world.as_ref()
             });
-            egui::CollapsingHeader::new("Resource packs")
+            egui::CollapsingHeader::new(egui::RichText::new("Resource packs").color(theme::DIM))
+                .id_salt("resource_packs")
                 .default_open(true)
                 .show(ui, |ui| {
                     let choice = self
@@ -517,79 +524,64 @@ impl ProjectPanel {
                         let pending = &wanted != s.request;
                         if ui
                             .add_enabled(pending && !loading, egui::Button::new("Apply"))
-                            .on_hover_text("Reload the world with these packs and texture size")
-                            .on_disabled_hover_text(if pending {
-                                "Wait for the current load to finish"
-                            } else {
-                                "The world already uses these settings"
-                            })
                             .clicked()
                         {
                             action = Some(PanelAction::Apply(wanted));
                         }
-                    } else {
-                        ui.weak("Used on the next Load.");
                     }
                 });
-            ui.add_space(6.0);
         }
-        ui.label("Selection");
+        theme::rule(ui);
+        theme::section(ui, "Area");
         let sel = &mut self.settings.selection;
         let mut custom = sel.center.is_some();
-        ui.horizontal(|ui| {
-            ui.label("Centre");
-            if ui.radio_value(&mut custom, false, "Spawn").clicked() {
-                sel.center = None;
-            }
-            if ui.radio_value(&mut custom, true, "Custom").clicked() && sel.center.is_none() {
-                let s = spawn.unwrap_or_default();
-                sel.center = Some((s.x, s.z));
+        theme::row(ui, "Centre", |ui| {
+            if theme::segmented(ui, &mut custom, &[(false, "Spawn"), (true, "Custom")]) {
+                sel.center = if custom {
+                    let s = spawn.unwrap_or_default();
+                    Some((s.x, s.z))
+                } else {
+                    None
+                };
             }
         });
         match &mut sel.center {
             Some((x, z)) => {
-                ui.horizontal(|ui| {
-                    ui.label("X");
+                theme::row(ui, "X  Z", |ui| {
                     ui.add(egui::DragValue::new(x).speed(4));
-                    ui.label("Z");
                     ui.add(egui::DragValue::new(z).speed(4));
                 });
-                if ui.button("Use camera position").clicked() {
-                    sel.center = Some((camera.x.floor() as i32, camera.z.floor() as i32));
-                }
+                theme::row(ui, "", |ui| {
+                    if ui.small_button("From camera").clicked() {
+                        sel.center = Some((camera.x.floor() as i32, camera.z.floor() as i32));
+                    }
+                });
             }
             None => {
                 if let Some(s) = spawn {
-                    ui.weak(format!("Spawn at {}, {}", s.x, s.z));
+                    theme::row(ui, "", |ui| ui.weak(format!("{}, {}", s.x, s.z)));
                 }
             }
         }
-        ui.horizontal(|ui| {
-            ui.label("Detail radius");
+        theme::row(ui, "Radius", |ui| {
             ui.add(
                 egui::DragValue::new(&mut sel.radius)
                     .range(0..=MAX_RADIUS)
                     .suffix(" chunks"),
             )
-            .on_hover_text("Every block is loaded within this radius");
+            .on_hover_text("Full detail")
         });
-        ui.horizontal(|ui| {
-            ui.label("Far radius");
+        theme::row(ui, "Far", |ui| {
             ui.add(
                 egui::DragValue::new(&mut sel.far_radius)
                     .range(0..=MAX_FAR_RADIUS)
                     .suffix(" chunks"),
             )
-            .on_hover_text(
-                "Beyond the detail radius, out to this radius, the terrain is loaded as \
-                 coloured columns that get coarser with distance (0 = none). Drawn by the \
-                 preview so far.",
-            );
+            .on_hover_text("Coarse terrain beyond the radius. 0 = off")
         });
-        ui.horizontal(|ui| {
-            ui.label("Y");
+        theme::row(ui, "Height", |ui| {
             ui.add(egui::DragValue::new(&mut sel.min_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
-            ui.label("to");
+            ui.weak("to");
             ui.add(egui::DragValue::new(&mut sel.max_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
         });
         budget_ui(ui, &mut sel.memory_budget_gb);
@@ -602,10 +594,7 @@ impl ProjectPanel {
             Some(Ok(rings)) => estimate_ui(ui, &sel, rings, budget),
             Some(Err(e)) => {
                 ui.weak(format!("{} chunks", sel.chunk_count()));
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    format!("Can't count the save's chunks: {e}"),
-                );
+                theme::warn(ui, format!("Can't count chunks: {e}"));
             }
             None => {
                 ui.weak(format!("{} chunks", sel.chunk_count()));
@@ -619,9 +608,13 @@ impl ProjectPanel {
             }
         } else {
             let request = self.settings.request(&self.instances);
+            let width = ui.available_width();
             if ui
-                .add_enabled(request.is_some(), egui::Button::new("Load"))
-                .on_disabled_hover_text("Choose a Minecraft instance and a world first")
+                .add_enabled(
+                    request.is_some(),
+                    theme::primary("Load").min_size(egui::vec2(width, 26.0)),
+                )
+                .on_disabled_hover_text("Choose an instance and a save")
                 .clicked()
             {
                 action = request.map(PanelAction::Load);
@@ -633,36 +626,32 @@ impl ProjectPanel {
 
 /// Memory budget: Auto (half of the RAM) or a number of GB.
 fn budget_ui(ui: &mut egui::Ui, gb: &mut u32) {
-    ui.horizontal(|ui| {
-        ui.label("Memory budget");
+    theme::row(ui, "Memory", |ui| {
         let mut custom = *gb > 0;
         let auto = format!(
-            "Auto ({})",
+            "Auto {}",
             budget::gb_label(budget::budget_bytes(0, budget::total_ram()))
         );
-        if ui
-            .radio_value(&mut custom, false, auto)
-            .on_hover_text("Half of this computer's memory")
-            .clicked()
-        {
-            *gb = 0;
+        if theme::segmented(ui, &mut custom, &[(false, &auto), (true, "Custom")]) {
+            *gb = if custom {
+                // Start from the Auto value, rounded down.
+                (budget::budget_bytes(0, budget::total_ram()) / 1_000_000_000).max(1) as u32
+            } else {
+                0
+            };
         }
-        if ui.radio_value(&mut custom, true, "Custom").clicked() && *gb == 0 {
-            // Start from the Auto value, rounded down.
-            *gb = (budget::budget_bytes(0, budget::total_ram()) / 1_000_000_000).max(1) as u32;
-        }
-        if custom {
+    })
+    .response
+    .on_hover_text("Larger loads shrink the radius to fit");
+    if *gb > 0 {
+        theme::row(ui, "", |ui| {
             ui.add(
                 egui::DragValue::new(gb)
                     .range(1..=budget::MAX_BUDGET_GB)
                     .suffix(" GB"),
-            );
-        }
-    })
-    .response
-    .on_hover_text(
-        "A load that would need more memory at its peak loads a smaller radius instead.",
-    );
+            )
+        });
+    }
 }
 
 /// Chunk counts and the memory estimate for `sel`, and the radius a load would use.
@@ -674,23 +663,24 @@ fn estimate_ui(ui: &mut egui::Ui, sel: &SelectionSettings, rings: &[u64], budget
     } else {
         String::new()
     };
-    ui.weak(format!(
-        "{} chunks, {saved} saved · peak ≈ {}{far_text} of {}",
-        sel.chunk_count(),
-        budget::gb_label(budget.total(rings, sel.radius, sel.far_radius)),
-        budget::gb_label(budget.bytes)
-    ))
-    .on_hover_text(
-        "Estimated memory at the peak of loading for the engine in use (CPU and GPU), \
-         from the chunks the save has. Saved chunks include ones not fully generated.",
-    );
+    theme::row(ui, "", |ui| {
+        ui.weak(format!(
+            "{} chunks · ≈ {}",
+            sel.chunk_count(),
+            budget::gb_label(budget.total(rings, sel.radius, sel.far_radius)),
+        ))
+        .on_hover_text(format!(
+            "{saved} saved chunks · peak{far_text} of {} budget",
+            budget::gb_label(budget.bytes)
+        ))
+    });
     let fits = budget.fit(rings, sel.radius, sel.far_radius);
     if fits < sel.radius {
         let chunks = budget::detail_chunks(rings, fits);
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
+        theme::warn(
+            ui,
             format!(
-                "Over the memory budget: Load uses detail radius {fits} ({chunks} saved chunks, ≈ {}).",
+                "Over budget: loads radius {fits} ({chunks} chunks, ≈ {})",
                 budget::gb_label(budget.total(rings, fits, sel.far_radius))
             ),
         );
@@ -701,8 +691,7 @@ fn estimate_ui(ui: &mut egui::Ui, sel: &SelectionSettings, rings: &[u64], budget
 /// Returns the clamped size.
 fn texture_size_ui(ui: &mut egui::Ui, size: &mut u32, layers: Option<u32>) -> u32 {
     *size = clamp_texture_size_cap(*size);
-    ui.horizontal(|ui| {
-        ui.label("Max texture size");
+    theme::row(ui, "Textures", |ui| {
         egui::ComboBox::from_id_salt("max_texture_size")
             .selected_text(format!("{size} px"))
             .show_ui(ui, |ui| {
@@ -714,21 +703,16 @@ fn texture_size_ui(ui: &mut egui::Ui, size: &mut u32, layers: Option<u32>) -> u3
             });
     })
     .response
-    .on_hover_text(
-        "Larger textures (from high-resolution packs) are scaled down to this size. \
-         Every texture layer uses the largest size in the world, up to this cap.",
-    );
+    .on_hover_text("Larger textures are scaled down to this");
     if let Some(layers) = layers {
         let mib = texture_array_bytes(layers, *size) as f64 / f64::from(1 << 20);
-        ui.weak(format!(
-            "Up to {mib:.0} MiB per texture map ({layers} layers)"
-        ));
+        theme::row(ui, "", |ui| {
+            ui.weak(format!("≤ {mib:.0} MiB per map"))
+                .on_hover_text(format!("{layers} layers"))
+        });
     }
     if *size > LARGE_TEXTURE_SIZE {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            format!("Above {LARGE_TEXTURE_SIZE} px: lots of GPU memory."),
-        );
+        theme::warn(ui, "Uses a lot of GPU memory");
     }
     *size
 }

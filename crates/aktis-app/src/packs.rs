@@ -2,6 +2,7 @@
 //! which order, and the pack details shown next to them. See `docs/subsystems/app.md` →
 //! "Resource packs".
 
+use crate::theme;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -197,11 +198,11 @@ pub fn ui(
     cache: &mut PacksCache,
 ) {
     cache.refresh(instance);
-    let warn = ui.visuals().warn_fg_color;
+    let warn = theme::WARN;
 
-    ui.label("Enabled (top wins)");
+    ui.label(egui::RichText::new("On (top wins)").color(theme::DIM));
     if choice.enabled.is_empty() {
-        ui.weak("None: vanilla textures");
+        ui.weak("Vanilla");
     }
     let mut op: Option<Op> = None;
     let count = choice.enabled.len();
@@ -210,14 +211,12 @@ pub fn ui(
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(i > 0, egui::Button::new("⏶").small())
-                .on_hover_text("Higher priority")
                 .clicked()
             {
                 op = Some(Op::Up(i));
             }
             if ui
                 .add_enabled(i + 1 < count, egui::Button::new("⏷").small())
-                .on_hover_text("Lower priority")
                 .clicked()
             {
                 op = Some(Op::Down(i));
@@ -230,26 +229,18 @@ pub fn ui(
     }
 
     ui.add_space(4.0);
-    ui.label("Available");
+    ui.label(egui::RichText::new("Available").color(theme::DIM));
     let available = choice.available(&cache.found);
     if available.is_empty() {
-        ui.weak("No other packs in resourcepacks/");
+        ui.weak("None");
     }
     for path in &available {
         let info = cache.info(path).clone();
         ui.horizontal(|ui| {
-            if ui
-                .small_button("+")
-                .on_hover_text("Enable on top")
-                .clicked()
-            {
+            if ui.small_button("+").on_hover_text("Turn on").clicked() {
                 op = Some(Op::Enable(path.clone()));
             }
-            if choice.added.contains(path)
-                && ui
-                    .small_button("✕")
-                    .on_hover_text("Forget this added pack")
-                    .clicked()
+            if choice.added.contains(path) && ui.small_button("✕").on_hover_text("Forget").clicked()
             {
                 op = Some(Op::Forget(path.clone()));
             }
@@ -258,15 +249,15 @@ pub fn ui(
     }
 
     ui.horizontal(|ui| {
-        ui.menu_button("Add pack…", |ui| {
+        ui.menu_button("Add", |ui| {
             let picked = if ui.button("Zip file…").clicked() {
                 rfd::FileDialog::new()
-                    .set_title("Choose a resource pack")
+                    .set_title("Resource pack")
                     .add_filter("Resource pack", &["zip"])
                     .pick_file()
             } else if ui.button("Folder…").clicked() {
                 rfd::FileDialog::new()
-                    .set_title("Choose an unpacked resource pack folder")
+                    .set_title("Resource pack folder")
                     .pick_folder()
             } else {
                 None
@@ -276,11 +267,7 @@ pub fn ui(
                 ui.close();
             }
         });
-        if ui
-            .button("Rescan")
-            .on_hover_text("Re-read resourcepacks/ and pack details")
-            .clicked()
-        {
+        if ui.button("Rescan").clicked() {
             cache.clear();
         }
     });

@@ -3,6 +3,7 @@
 //! geometry, uploading), and the Render panel section. See `docs/subsystems/app.md` →
 //! "Shader packs".
 
+use crate::theme;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -571,8 +572,10 @@ pub fn ui(
 ) -> PanelAction {
     let mut action = PanelAction::default();
     if let Some(p) = override_pack {
-        ui.label(format!("Pack: {}", pack_name(p)))
-            .on_hover_text(format!("{}\nFrom the command line", p.display()));
+        theme::row(ui, "Pack", |ui| {
+            ui.label(pack_name(p))
+                .on_hover_text(format!("{}\nFrom command line", p.display()))
+        });
     } else {
         let available = choice.available(found.as_deref().unwrap_or_default());
         let current = choice
@@ -580,46 +583,52 @@ pub fn ui(
             .as_deref()
             .map_or_else(|| "None".to_owned(), pack_name);
         let mut forget = None;
-        egui::ComboBox::from_label("Pack")
-            .selected_text(current)
-            .width(180.0)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut choice.selected, None, "None");
-                for p in &available {
-                    ui.horizontal(|ui| {
-                        ui.selectable_value(&mut choice.selected, Some(p.clone()), pack_name(p))
+        theme::row(ui, "Pack", |ui| {
+            egui::ComboBox::from_id_salt("shader_pack")
+                .selected_text(current)
+                .width(ui.available_width())
+                .truncate()
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice.selected, None, "None");
+                    for p in &available {
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut choice.selected,
+                                Some(p.clone()),
+                                pack_name(p),
+                            )
                             .on_hover_text(p.display().to_string());
-                        if choice.added.contains(p)
-                            && ui
-                                .small_button("✕")
-                                .on_hover_text("Forget this added pack")
-                                .clicked()
-                        {
-                            forget = Some(p.clone());
-                        }
-                    });
-                }
-            });
+                            if choice.added.contains(p)
+                                && ui.small_button("✕").on_hover_text("Forget").clicked()
+                            {
+                                forget = Some(p.clone());
+                            }
+                        });
+                    }
+                });
+        });
         if let Some(p) = forget {
             choice.forget(&p);
         }
         if available.is_empty() {
-            ui.weak(if found.is_some() {
-                "No packs in shaderpacks/"
-            } else {
-                "Choose an instance, or add a pack"
+            theme::row(ui, "", |ui| {
+                ui.weak(if found.is_some() {
+                    "No packs in shaderpacks/"
+                } else {
+                    "No instance"
+                })
             });
         }
-        ui.horizontal(|ui| {
-            ui.menu_button("Add pack…", |ui| {
+        theme::row(ui, "", |ui| {
+            ui.menu_button("Add", |ui| {
                 let picked = if ui.button("Zip file…").clicked() {
                     rfd::FileDialog::new()
-                        .set_title("Choose a shader pack")
+                        .set_title("Shader pack")
                         .add_filter("Shader pack", &["zip"])
                         .pick_file()
                 } else if ui.button("Folder…").clicked() {
                     rfd::FileDialog::new()
-                        .set_title("Choose an unpacked shader pack folder")
+                        .set_title("Shader pack folder")
                         .pick_folder()
                 } else {
                     None
@@ -629,20 +638,24 @@ pub fn ui(
                     ui.close();
                 }
             });
+            if ui.button("Rescan").clicked() {
+                *found = None;
+            }
+            let has_pack = choice.selected.is_some();
             if ui
-                .button("Rescan")
-                .on_hover_text("Re-read the instance's shaderpacks/ folder")
+                .add_enabled(has_pack, egui::Button::new("Reload"))
+                .on_hover_text("Compile again")
                 .clicked()
             {
-                *found = None;
+                action.reload = true;
             }
         });
     }
-    let has_pack = override_pack.is_some() || choice.selected.is_some();
-    if ui
-        .add_enabled(has_pack, egui::Button::new("Reload"))
-        .on_hover_text("Read and compile the pack again (after editing its files)")
-        .clicked()
+    if override_pack.is_some()
+        && theme::row(ui, "", |ui| ui.button("Reload"))
+            .inner
+            .on_hover_text("Compile again")
+            .clicked()
     {
         action.reload = true;
     }
@@ -651,7 +664,7 @@ pub fn ui(
         Status::Working(stage, name) => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(format!("{} {name}…", stage.label()));
+                ui.weak(format!("{} {name}", stage.label()));
             });
         }
         Status::Ready {
@@ -663,40 +676,36 @@ pub fn ui(
         } => {
             let mut s = format!("{programs} programs");
             if *compile_seconds > 0.0 {
-                s.push_str(&format!(" · compiled in {compile_seconds:.1} s"));
+                s.push_str(&format!(" · {compile_seconds:.1} s"));
             }
             if *world_seconds > 0.0 {
-                s.push_str(&format!(" · world in {world_seconds:.1} s"));
+                s.push_str(&format!(" · world {world_seconds:.1} s"));
             }
-            ui.weak(s).on_hover_text(
-                "The pack's default options; frames are rendered until temporal effects \
-                 settle.",
-            );
+            ui.weak(s).on_hover_text("Default pack options");
             match far {
                 Some(true) => {
-                    ui.weak("Far terrain through the pack's Distant Horizons programs");
+                    ui.weak("Far terrain: Distant Horizons");
                 }
                 Some(false) => {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        "No far terrain: this pack has no Distant Horizons programs.",
-                    );
+                    theme::warn(ui, "No far terrain: no Distant Horizons programs");
                 }
                 None => {}
             }
         }
         Status::Failed(e) => {
-            ui.colored_label(egui::Color32::from_rgb(255, 120, 120), e);
+            theme::error(ui, e);
         }
     }
     if !errors.is_empty() {
-        egui::CollapsingHeader::new(format!("Problems ({})", errors.len()))
-            .id_salt("shader pack problems")
-            .show(ui, |ui| {
-                for e in errors {
-                    ui.label(egui::RichText::new(e).small().monospace());
-                }
-            });
+        egui::CollapsingHeader::new(
+            egui::RichText::new(format!("Problems ({})", errors.len())).color(theme::WARN),
+        )
+        .id_salt("shader pack problems")
+        .show(ui, |ui| {
+            for e in errors {
+                ui.label(egui::RichText::new(e).small().monospace());
+            }
+        });
     }
     action
 }

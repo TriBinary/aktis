@@ -288,11 +288,7 @@ impl AktisApp {
                     log::error!("path tracer upload failed: {e}");
                     self.session.path_tracer.clear_world();
                     w.pt_failed = true;
-                    self.error = Some(
-                        "The path tracer can't hold this world (see the log); the preview \
-                         still works."
-                            .to_owned(),
-                    );
+                    self.error = Some("Too large for the path tracer (see log)".to_owned());
                 }
             }
         }

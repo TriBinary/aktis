@@ -17,15 +17,22 @@ pub(in crate::app) use inspector::InspectorTab;
 use super::*;
 
 impl AktisApp {
-    /// The workspace: menu bar and header, then the page. Video › Animate: timeline, transport
+    /// The workspace: the bar (and notes under it), then the page. Video › Animate: timeline, transport
     /// bar, Project panel with Camera moves, Inspector, viewport. Video › Deliver: see
     /// `deliver.rs`. Image: see `image.rs`.
     pub(in crate::app) fn workspace_ui(&mut self, ui: &mut egui::Ui) {
         self.edit_shortcuts(ui.ctx());
         self.play_shortcut(ui.ctx());
         self.tick_playback(ui.ctx());
-        egui::Panel::top("menu").show(ui, |ui| self.menu_ui(ui));
-        egui::Panel::top("header").show(ui, |ui| self.header_ui(ui));
+        egui::Panel::top("bar")
+            .exact_size(header::BAR_HEIGHT)
+            .frame(theme::bar_frame(egui::Margin::symmetric(12, 0)))
+            .show(ui, |ui| self.header_ui(ui));
+        if !self.project_notes.is_empty() {
+            egui::Panel::top("notes")
+                .frame(theme::bar_frame(egui::Margin::symmetric(12, 6)))
+                .show(ui, |ui| self.notes_ui(ui));
+        }
         match (self.mode, self.video_page) {
             (ProjectMode::Image, _) => self.image_ui(ui),
             (ProjectMode::Video, VideoPage::Deliver) => self.deliver_ui(ui),
@@ -57,17 +64,23 @@ impl AktisApp {
         egui::Panel::bottom("transport")
             .resizable(false)
             .show(ui, |ui| self.transport_ui(ui));
-        egui::Panel::left("project").show(ui, |ui| {
-            let job = self.job_active();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
-                ui.separator();
-                self.camera_moves_ui(ui);
+        egui::Panel::left("project")
+            .default_size(theme::SIDE_WIDTH)
+            .frame(theme::side_frame())
+            .show(ui, |ui| {
+                let job = self.job_active();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
+                    theme::rule(ui);
+                    self.camera_moves_ui(ui);
+                });
             });
-        });
-        egui::Panel::right("settings").show(ui, |ui| {
-            self.inspector_ui(ui);
-        });
+        egui::Panel::right("settings")
+            .default_size(theme::INSPECTOR_WIDTH)
+            .frame(theme::bar_frame(egui::Margin::ZERO))
+            .show(ui, |ui| {
+                self.inspector_ui(ui);
+            });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.viewport_ui(ui));
@@ -182,20 +195,19 @@ impl AktisApp {
             );
         }
     }
-    /// The menu bar and the project notes under it.
-    pub(in crate::app) fn menu_ui(&mut self, ui: &mut egui::Ui) {
+    /// The File and Edit menus.
+    pub(in crate::app) fn menus_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        egui::MenuBar::new().ui(ui, |ui| {
+        // Plain menu buttons, frameless like a menu bar's: a `MenuBar` would take the
+        // whole row of the workspace bar.
+        ui.scope(|ui| {
+            ui.visuals_mut().button_frame = false;
             ui.menu_button("File", |ui| {
                 let item = |ui: &mut egui::Ui, label: &str, shortcut: &egui::KeyboardShortcut| {
                     ui.add(egui::Button::new(label).shortcut_text(ctx.format_shortcut(shortcut)))
                         .clicked()
                 };
-                if ui
-                    .button("Home")
-                    .on_hover_text("Shows the recent projects; this project stays open.")
-                    .clicked()
-                {
+                if ui.button("Home").clicked() {
                     self.screen = Screen::Home;
                 }
                 ui.separator();
@@ -205,14 +217,7 @@ impl AktisApp {
                 if item(ui, "Open…", &SHORTCUT_OPEN) {
                     self.request_replace(ReplaceProject::Open);
                 }
-                if ui
-                    .button("Open Project File…")
-                    .on_hover_text(
-                        "Opens a project file: an older single-file project (.aktis.toml), \
-                         or the project.aktis.toml inside a project folder.",
-                    )
-                    .clicked()
-                {
+                if ui.button("Open File…").clicked() {
                     self.request_replace(ReplaceProject::OpenFile);
                 }
                 ui.separator();
@@ -248,23 +253,26 @@ impl AktisApp {
                 }
             });
         });
-        self.notes_ui(ui);
     }
 
     /// The project notes (missing world, read or write errors) with Dismiss.
     pub(in crate::app) fn notes_ui(&mut self, ui: &mut egui::Ui) {
         let mut dismiss = false;
         if !self.project_notes.is_empty() {
-            for (error, text) in &self.project_notes {
-                let color = if *error {
-                    egui::Color32::from_rgb(255, 120, 120)
-                } else {
-                    ui.visuals().warn_fg_color
-                };
-                ui.colored_label(color, text);
-            }
-            dismiss = ui.small_button("Dismiss").clicked();
-            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    for (error, text) in &self.project_notes {
+                        if *error {
+                            theme::error(ui, text);
+                        } else {
+                            theme::warn(ui, text);
+                        }
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    dismiss = ui.small_button("Dismiss").clicked();
+                });
+            });
         }
         if dismiss {
             self.project_notes.clear();

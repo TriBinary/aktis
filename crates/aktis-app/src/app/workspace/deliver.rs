@@ -12,12 +12,14 @@ impl AktisApp {
             .resizable(true)
             .default_size(260.0)
             .min_size(120.0)
+            .frame(theme::bar_frame(egui::Margin::symmetric(12, 8)))
             .show(ui, |ui| self.queue_ui(ui));
         egui::Panel::bottom("deliver_transport")
             .resizable(false)
             .show(ui, |ui| self.transport_ui(ui));
         egui::Panel::left("deliver_output")
             .default_size(300.0)
+            .frame(theme::side_frame())
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let job = self.job_active();
@@ -31,7 +33,7 @@ impl AktisApp {
 
     /// Presets, format details and ffmpeg, destination, what a render covers.
     fn output_settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Output");
+        theme::section(ui, "Output");
         for p in OUTPUT_PRESETS {
             let enabled = !p.format.is_video() || self.ffmpeg.is_ok();
             let r = ui
@@ -40,7 +42,7 @@ impl AktisApp {
                     egui::Button::selectable(p.matches(&self.output), p.label),
                 )
                 .on_hover_text(p.hint)
-                .on_disabled_hover_text("Needs ffmpeg (see below)");
+                .on_disabled_hover_text("Needs ffmpeg");
             if r.clicked() {
                 self.output.format = p.format;
                 self.output.quality = p.quality;
@@ -52,8 +54,8 @@ impl AktisApp {
         ui.add_space(6.0);
         self.format_ui(ui);
 
-        ui.separator();
-        ui.strong("Destination");
+        theme::rule(ui);
+        theme::section(ui, "Destination");
         let root = self
             .project_path
             .as_deref()
@@ -69,50 +71,52 @@ impl AktisApp {
         ) {
             Some(dest) => {
                 ui.label(dest.display().to_string());
-                if self.output.path.is_none() {
-                    ui.weak("The project's exports folder (default)");
-                }
             }
             None => {
-                ui.weak("Save the project to render into its exports folder, or choose a place.");
+                ui.weak("Save the project, or choose a place");
             }
         }
         ui.horizontal(|ui| {
-            if ui.button("Choose…").clicked() {
+            if ui.button("Choose").clicked() {
                 self.choose_destination(&name);
             }
             if self.output.path.is_some()
                 && root.is_some()
                 && ui
                     .button("Default")
-                    .on_hover_text("Back to the project's exports folder")
+                    .on_hover_text("exports/ in the project")
                     .clicked()
             {
                 self.output.path = None;
             }
         });
 
-        ui.separator();
-        ui.strong("A render covers");
+        theme::rule(ui);
+        theme::section(ui, "Render");
         let frames = self.timeline.frame_range();
         let (w, h) = self.canvas.size();
-        ui.label(format!(
-            "Frames {}–{} ({}) at {} fps",
-            frames.start,
-            frames.end.saturating_sub(1),
-            frames.len(),
-            self.timeline.fps
-        ));
-        ui.label(format!("{w} × {h} px"));
-        ui.label(match self.engine {
-            EngineChoice::Preview => "Preview".to_owned(),
-            EngineChoice::PathTracer => format!(
-                "Path tracer, {} spp",
-                self.session.path_tracer.settings.target_spp
-            ),
-            EngineChoice::ShaderPack => "Shader pack".to_owned(),
+        theme::row(ui, "Frames", |ui| {
+            ui.label(theme::num(format!(
+                "{}–{} ({})",
+                frames.start,
+                frames.end.saturating_sub(1),
+                frames.len()
+            )))
         });
-        ui.weak("Add animation… or Add still… below queues a snapshot of the project.");
+        theme::row(ui, "Rate", |ui| {
+            ui.label(theme::num(format!("{} fps", self.timeline.fps)))
+        });
+        theme::row(ui, "Size", |ui| ui.label(theme::num(format!("{w} × {h}"))));
+        theme::row(ui, "Engine", |ui| {
+            ui.label(match self.engine {
+                EngineChoice::Preview => "Preview".to_owned(),
+                EngineChoice::PathTracer => format!(
+                    "Path tracer · {} spp",
+                    self.session.path_tracer.settings.target_spp
+                ),
+                EngineChoice::ShaderPack => "Shader pack".to_owned(),
+            })
+        });
     }
 
     /// Asks where animation jobs write: a video file, or a folder for a PNG sequence.

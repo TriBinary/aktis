@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::theme;
+
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{GpuContext, RenderEngine};
@@ -492,6 +494,7 @@ impl AktisApp {
     /// Creates the app on eframe's wgpu device, restores saved choices and starts loading:
     /// the world from `args` if given, else the last session's world.
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> anyhow::Result<Self> {
+        crate::theme::install(&cc.egui_ctx);
         let render_state = cc
             .wgpu_render_state
             .clone()
@@ -627,9 +630,7 @@ impl AktisApp {
                     log::warn!("last project: {e:#}");
                     app.project_notes.push((
                         false,
-                        format!(
-                            "The project file can't be read any more ({e:#}); Save writes it again."
-                        ),
+                        format!("Project file unreadable ({e:#}). Save writes it again"),
                     ));
                 }
             }
@@ -691,10 +692,10 @@ impl AktisApp {
         let modal = egui::Modal::new(egui::Id::unique("quit_while_rendering")).show(ctx, |ui| {
             ui.set_max_width(380.0);
             ui.heading("Stop rendering and quit?");
-            ui.label("The render queue is running. Its job resumes on the next Start, skipping the frames already written.");
+            ui.weak("The job resumes on the next Start");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Quit").clicked() {
+                if ui.add(theme::primary("Quit")).clicked() {
                     answer = Some(true);
                 }
                 if ui.button("Cancel").clicked() {

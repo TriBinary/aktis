@@ -128,16 +128,23 @@ impl AktisApp {
             .resizable(true)
             .default_size(150.0)
             .min_size(90.0)
+            .frame(theme::bar_frame(egui::Margin::symmetric(12, 8)))
             .show(ui, |ui| self.filmstrip_ui(ui));
-        egui::Panel::left("project").show(ui, |ui| {
-            let job = self.job_active();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
-                ui.separator();
-                self.views_ui(ui);
+        egui::Panel::left("project")
+            .default_size(theme::SIDE_WIDTH)
+            .frame(theme::side_frame())
+            .show(ui, |ui| {
+                let job = self.job_active();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
+                    theme::rule(ui);
+                    self.views_ui(ui);
+                });
             });
-        });
-        egui::Panel::right("settings").show(ui, |ui| self.inspector_ui(ui));
+        egui::Panel::right("settings")
+            .default_size(theme::INSPECTOR_WIDTH)
+            .frame(theme::bar_frame(egui::Margin::ZERO))
+            .show(ui, |ui| self.inspector_ui(ui));
         let showing = self.image.showing.clone();
         let busy = self.engines_busy();
         egui::CentralPanel::default()
@@ -154,24 +161,12 @@ impl AktisApp {
     pub(in crate::app) fn render_image_controls(&mut self, ui: &mut egui::Ui) {
         if self.image.render.is_none() {
             let busy = self.job_active();
-            if ui
-                .add_enabled(!busy, egui::Button::new("Render Image"))
-                .on_hover_text(
-                    "Renders the canvas with the selected engine (path tracer: to the Render \
-                     tab's samples) in the background; the result joins the Renders strip.",
-                )
-                .on_disabled_hover_text("A render is running")
-                .clicked()
-            {
+            if ui.add_enabled(!busy, theme::primary("Render")).clicked() {
                 self.render_image();
             }
             return;
         }
-        if ui
-            .button("Cancel")
-            .on_hover_text("Stop and throw the image away")
-            .clicked()
-        {
+        if ui.button("Cancel").on_hover_text("Discard").clicked() {
             self.cancel_queue();
             self.image_job_ended(None, &JobStatus::Cancelled);
             return;
@@ -184,7 +179,7 @@ impl AktisApp {
         if pt
             && ui
                 .button("Stop")
-                .on_hover_text("Stop now and keep the image as far as it got")
+                .on_hover_text("Keep what's done")
                 .clicked()
         {
             self.stop_render();
@@ -195,12 +190,12 @@ impl AktisApp {
             && self.session.job.is_some()
             && let Some(p) = self.session.path_tracer.progress()
         {
-            text = format!("Rendering {} / {} spp", p.samples, p.target);
+            text = format!("{} / {} spp", p.samples, p.target);
         } else if self.session.job.is_none() {
-            text = "Preparing…".to_owned();
+            text = "Preparing".to_owned();
         }
+        ui.label(theme::num(text).color(theme::DIM));
         ui.spinner();
-        ui.label(text);
     }
 
     /// ▶ Render Image: queues a still of the canvas into `renders/` and starts it. An untitled
@@ -340,7 +335,7 @@ impl AktisApp {
 
     /// Views: saved cameras; click to go there.
     fn views_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Views");
+        theme::section(ui, "Views");
         let current = self.current_view();
         let mut go = None;
         let mut delete = None;
@@ -358,31 +353,30 @@ impl AktisApp {
                     return;
                 }
                 let on = current.as_deref() == Some(v.name.as_str());
-                if ui
-                    .selectable_label(on, &v.name)
-                    .on_hover_text("Move the camera here")
-                    .clicked()
-                {
+                if ui.selectable_label(on, &v.name).clicked() {
                     go = Some(i);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Delete").on_hover_text("Delete").clicked() {
+                    if ui
+                        .small_button(egui::RichText::new("✕").color(theme::DIM))
+                        .on_hover_text("Delete")
+                        .clicked()
+                    {
                         delete = Some(i);
                     }
-                    if ui.small_button("Rename").clicked() {
+                    if ui
+                        .small_button(egui::RichText::new("Rename").color(theme::DIM))
+                        .clicked()
+                    {
                         self.image.rename = Some((i, v.name.clone()));
                     }
                 });
             });
         }
         if self.views.is_empty() {
-            ui.weak("Save camera positions to come back to them.");
+            ui.weak("None");
         }
-        if ui
-            .button("Save view")
-            .on_hover_text("Saves the camera (position, direction, roll, FOV)")
-            .clicked()
-        {
+        if ui.button("Save view").clicked() {
             let c = &self.scene.camera;
             let n = (1..)
                 .find(|n| !self.views.iter().any(|v| v.name == format!("View {n}")))
@@ -428,33 +422,35 @@ impl AktisApp {
             Showing::Live => None,
         };
         ui.horizontal(|ui| {
-            ui.strong("Renders");
+            ui.label(egui::RichText::new("Renders").color(theme::DIM));
             if ui
                 .selectable_label(self.image.showing == Showing::Live, "Live")
-                .on_hover_text("The engine's live view (Esc)")
+                .on_hover_text("Esc")
                 .clicked()
             {
                 self.image.showing = Showing::Live;
             }
             if ui
                 .add_enabled(shown_file.is_some(), egui::Button::new("Export…"))
-                .on_hover_text("Save the shown render as a PNG anywhere")
                 .clicked()
                 && let Some(f) = &shown_file
             {
                 self.export_render(f);
             }
-            ui.weak(format!(
-                "Keeps the last {} (pinned ones too) · right-click a render to compare",
-                render_history::KEEP
-            ));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.weak(format!(
+                    "Last {} kept · right-click to compare",
+                    render_history::KEEP
+                ));
+            });
         });
+        ui.add_space(4.0);
         let Some(root) = self.image.root.clone() else {
-            ui.weak("Save the project to keep renders in its folder.");
+            ui.weak("Save the project to keep renders");
             return;
         };
         if self.image.history.renders.is_empty() {
-            ui.weak("Render Image puts finished renders here.");
+            ui.weak("No renders");
             return;
         }
         egui::ScrollArea::horizontal().show(ui, |ui| {
@@ -491,18 +487,14 @@ impl AktisApp {
                             if ui
                                 .add_enabled(
                                     shown_file.is_some() && !selected,
-                                    egui::Button::new("Compare with the shown render"),
+                                    egui::Button::new("Compare"),
                                 )
                                 .clicked()
                             {
                                 action = Some(StripAction::Compare(r.file.clone()));
                                 ui.close();
                             }
-                            let pin = if r.pinned {
-                                "Unpin"
-                            } else {
-                                "Pin (always keep)"
-                            };
+                            let pin = if r.pinned { "Unpin" } else { "Pin" };
                             if ui.button(pin).clicked() {
                                 action = Some(StripAction::Pin(r.file.clone(), !r.pinned));
                                 ui.close();

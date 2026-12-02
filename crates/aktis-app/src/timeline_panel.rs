@@ -3,6 +3,7 @@
 //! left, a time ruler and key diamonds on the right. Editing rules live in
 //! [`crate::animate`]; see `docs/subsystems/app.md` → "Timeline panel".
 
+use crate::theme;
 use aktis_scene::Scene;
 use aktis_scene::timeline::{FPS_CHOICES, Interp, Property, Timeline, Value};
 use egui::{Align, Color32, Layout, Pos2, Rect, Sense, Stroke, UiBuilder, Vec2, pos2, vec2};
@@ -20,9 +21,9 @@ const NAME_W: f32 = 112.0;
 /// Groups in UI order.
 const GROUPS: [&str; 4] = ["Camera", "Sun", "Sky", "Fog"];
 /// Key colour on an enabled track.
-const KEY_COLOR: Color32 = Color32::from_rgb(255, 200, 70);
+const KEY_COLOR: Color32 = theme::WARN;
 /// Playhead colour.
-const PLAYHEAD_COLOR: Color32 = Color32::from_rgb(90, 160, 255);
+const PLAYHEAD_COLOR: Color32 = theme::INK;
 
 /// Which tab is shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,8 +144,9 @@ pub fn tab_bar(ui: &mut egui::Ui, state: &mut PanelState, with_queue: bool) {
         } else {
             &[(Tab::Timeline, "Timeline")]
         };
+        ui.spacing_mut().item_spacing.x = 16.0;
         for &(tab, name) in tabs {
-            if ui.selectable_label(state.tab == tab, name).clicked() {
+            if theme::nav_tab(ui, state.tab == tab && state.open, name).clicked() {
                 state.tab = tab;
                 state.open = true;
             }
@@ -214,7 +216,7 @@ fn header(
             *playhead = animate::snap(timeline, *playhead);
         }
         let step = 1.0 / f64::from(timeline.fps);
-        ui.label("Duration");
+        ui.weak("Duration");
         let old_duration = timeline.duration;
         ui.add(
             egui::DragValue::new(&mut timeline.duration)
@@ -226,7 +228,7 @@ fn header(
         if timeline.duration != old_duration && timeline.out_point == old_duration {
             timeline.out_point = timeline.duration;
         }
-        ui.label("In");
+        ui.weak("In");
         ui.add(
             egui::DragValue::new(&mut timeline.in_point)
                 .range(0.0..=timeline.out_point)
@@ -234,7 +236,7 @@ fn header(
                 .suffix(" s")
                 .max_decimals(3),
         );
-        ui.label("Out");
+        ui.weak("Out");
         ui.add(
             egui::DragValue::new(&mut timeline.out_point)
                 .range(timeline.in_point..=timeline.duration)
@@ -250,7 +252,7 @@ fn header(
         }
         ui.separator();
         ui.button("Orbit…")
-            .on_hover_text("Camera keys around a circle, looking at its centre")
+            .on_hover_text("Circle around a point")
             .clicked()
     })
     .inner
@@ -266,7 +268,7 @@ fn play_controls(
 ) {
     play_controls_core(ui, timeline, playhead, playback);
     ui.toggle_value(&mut state.looping, "Loop")
-        .on_hover_text("Play from out back to in");
+        .on_hover_text("Play backwards");
     ui.separator();
     ui.monospace(animate::format_time(*playhead, timeline.fps));
     let last = timeline.frame_at(timeline.duration);
@@ -302,7 +304,7 @@ pub fn transport(
             .last()
             .map_or(timeline.out_point, |f| timeline.frame_time(f));
         if icon(ui, Icon::ToStart, true)
-            .on_hover_text("To the in point")
+            .on_hover_text("To in")
             .clicked()
         {
             *playhead = start;
@@ -325,14 +327,14 @@ pub fn transport(
             *playhead = t.clamp(0.0, timeline.duration);
         }
         if icon(ui, Icon::ToEnd, true)
-            .on_hover_text("To the last frame before out")
+            .on_hover_text("To out")
             .clicked()
         {
             *playhead = end;
         }
         ui.separator();
         ui.toggle_value(&mut state.looping, "Loop")
-            .on_hover_text("Play from out back to in");
+            .on_hover_text("Play backwards");
         ui.separator();
         ui.monospace(animate::format_time(*playhead, timeline.fps));
         let last = timeline.frame_at(timeline.duration);
@@ -449,7 +451,7 @@ fn dope_sheet(
                                 state.collapsed.push(group.to_owned());
                             }
                         }
-                        ui.strong(group);
+                        ui.label(theme::strong(group.to_string()));
                     },
                 );
                 key_area_hovered |= ui.rect_contains_pointer(right);
@@ -555,11 +557,7 @@ fn property_controls(
     let on = timeline.track(p).is_some_and(|t| t.enabled);
     let has_keys = timeline.track(p).is_some_and(|t| !t.keys.is_empty());
     if stopwatch(ui, on)
-        .on_hover_text(if on {
-            "Animated: changes set a key at the playhead. Click to stop animating."
-        } else {
-            "Click to animate this value (adds a key at the playhead)."
-        })
+        .on_hover_text(if on { "Stop animating" } else { "Animate" })
         .clicked()
     {
         if !on {
@@ -585,7 +583,7 @@ fn property_controls(
         value_fields(ui, timeline, playhead, shown, edited, p);
     })
     .response
-    .on_disabled_hover_text("Look at sets this.");
+    .on_disabled_hover_text("Set by Look at");
 
     // ◀ ◆ ▶ at the right edge of the column.
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -600,11 +598,7 @@ fn property_controls(
         }
         let here = animate::key_here(timeline, p, *playhead).is_some();
         if icon(ui, Icon::Key(here), on)
-            .on_hover_text(if here {
-                "Remove the key here"
-            } else {
-                "Add a key here"
-            })
+            .on_hover_text(if here { "Remove key" } else { "Add key" })
             .clicked()
         {
             animate::toggle_key_here(timeline, p, shown, *playhead);
@@ -708,10 +702,10 @@ fn confirm_off(
             "Delete {n} key{} of {group} › {name}?",
             if n == 1 { "" } else { "s" }
         ));
-        ui.label("The value at the playhead is kept.");
+        ui.weak("The value at the playhead stays");
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button("Delete keys").clicked() {
+            if ui.add(theme::primary("Delete keys")).clicked() {
                 animate::stopwatch_off(timeline, base, p, shown);
                 close = true;
             }
@@ -733,7 +727,7 @@ fn property_marks(timeline: &Timeline, p: Property) -> Vec<Mark> {
     let color = if track.enabled {
         KEY_COLOR
     } else {
-        Color32::DARK_GRAY
+        theme::FAINT
     };
     track
         .keys
@@ -764,7 +758,7 @@ fn group_marks(timeline: &Timeline, props: &[Property]) -> Vec<Mark> {
             _ => marks.push(Mark {
                 time: key.1,
                 interp: Interp::Linear,
-                color: Color32::GRAY,
+                color: theme::DIM,
                 radius: 4.0,
                 keys: vec![key],
                 constant_speed: false,
@@ -881,13 +875,13 @@ fn key_menu(ui: &mut egui::Ui, state: &mut PanelState, timeline: &mut Timeline, 
         }
     })
     .response
-    .on_disabled_hover_text("Constant speed: the camera moves evenly along the whole path.");
+    .on_disabled_hover_text("Off with Constant speed");
     if mark.keys.iter().any(|k| k.0 == Property::CameraPosition) {
         ui.separator();
         let track = timeline.track_mut(Property::CameraPosition);
         if ui
             .checkbox(&mut track.constant_speed, "Constant speed")
-            .on_hover_text("Spread the time between the first and last key evenly over the path.")
+            .on_hover_text("Even speed along the whole path")
             .changed()
         {
             ui.close();
@@ -1156,7 +1150,7 @@ fn paint_key(
     }
     let c = pos2(x, row.center().y);
     let painter = ui.painter_at(row.expand2(vec2(r, 0.0)));
-    let outline = Stroke::new(1.0, Color32::from_black_alpha(160));
+    let outline = Stroke::new(1.0, theme::BG);
     match interp {
         Interp::Step => {
             painter.rect_filled(Rect::from_center_size(c, Vec2::splat(r * 1.6)), 0.0, color);
@@ -1206,7 +1200,7 @@ fn paint_row_background(
 
 /// Darkens time before `in` and after `out` (and beyond the duration).
 fn shade_outside(painter: &egui::Painter, row: Rect, axis: &TimeAxis, timeline: &Timeline) {
-    let dark = Color32::from_black_alpha(90);
+    let dark = theme::BG.gamma_multiply(0.6);
     let x_in = axis.x(timeline.in_point).clamp(row.left(), row.right());
     let x_out = axis.x(timeline.out_point).clamp(row.left(), row.right());
     painter.rect_filled(
@@ -1268,14 +1262,14 @@ fn paint_ruler(ui: &egui::Ui, ruler: Rect, axis: &TimeAxis, timeline: &Timeline,
             pos2(x + 3.0, ruler.top() + 2.0),
             egui::Align2::LEFT_TOP,
             label,
-            egui::FontId::proportional(11.0),
-            text,
+            egui::FontId::monospace(10.0),
+            weak,
         );
     }
     let x = axis.x(playhead);
     painter.line_segment(
         [pos2(x, ruler.top()), pos2(x, ruler.bottom())],
-        Stroke::new(1.5, PLAYHEAD_COLOR),
+        Stroke::new(1.0, PLAYHEAD_COLOR),
     );
     painter.add(egui::Shape::convex_polygon(
         vec![

@@ -4,6 +4,7 @@
 //!
 //! Only builds with the `denoise` feature show the controls ([`denoise::AVAILABLE`]).
 
+use crate::theme;
 use std::time::Duration;
 
 use aktis_pt::denoise::{self, DenoisedImage, Denoiser, Stamp};
@@ -259,44 +260,43 @@ pub fn ui(
     if !denoise::AVAILABLE {
         return action;
     }
-    ui.checkbox(&mut settings.enabled, "Denoise").on_hover_text(
-        "Clean up the path-traced image with Intel Open Image Denoise (on the CPU, \
-             about 0.15 s for 1280×720). Uses the first surface's colour and normal to keep \
-             edges and textures.",
-    );
+    theme::rule(ui);
+    theme::section(ui, "Denoise");
+    theme::row(ui, "", |ui| {
+        ui.checkbox(&mut settings.enabled, "On")
+            .on_hover_text("Intel Open Image Denoise, on the CPU");
+    });
     ui.add_enabled_ui(settings.enabled, |ui| {
-        ui.checkbox(&mut settings.auto, "When finished")
-            .on_hover_text("Denoise automatically when the sample target is reached.");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut settings.show_denoised, true, "Denoised");
-            ui.selectable_value(&mut settings.show_denoised, false, "Raw");
-        })
-        .response
-        .on_hover_text(
-            "Show the denoised image or the raw samples. Save PNG… saves what is shown.",
-        );
-        action.now = ui
-            .add_enabled(can_now, egui::Button::new("Denoise now"))
-            .on_hover_text("Denoise the current image (when finished or paused).")
-            .on_disabled_hover_text("Available when the image is finished or paused.")
-            .clicked();
-        match status {
-            DenoiseStatus::Idle => {}
-            DenoiseStatus::Running => {
-                ui.horizontal(|ui| {
+        theme::row(ui, "", |ui| {
+            ui.checkbox(&mut settings.auto, "When finished")
+        });
+        theme::row(ui, "Show", |ui| {
+            theme::segmented(
+                ui,
+                &mut settings.show_denoised,
+                &[(true, "Denoised"), (false, "Raw")],
+            )
+        });
+        theme::row(ui, "", |ui| {
+            action.now = ui
+                .add_enabled(can_now, egui::Button::new("Denoise now"))
+                .on_disabled_hover_text("When finished or paused")
+                .clicked();
+            match status {
+                DenoiseStatus::Idle => {}
+                DenoiseStatus::Running => {
                     ui.spinner();
-                    ui.label("Denoising…");
-                });
+                }
+                DenoiseStatus::Done(t) => {
+                    ui.label(
+                        theme::num(format!("{:.0} ms", t.as_secs_f64() * 1e3)).color(theme::DIM),
+                    );
+                }
+                DenoiseStatus::Failed(_) => {}
             }
-            DenoiseStatus::Done(t) => {
-                ui.weak(format!("Denoised in {:.0} ms", t.as_secs_f64() * 1e3));
-            }
-            DenoiseStatus::Failed(e) => {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    format!("Denoising failed: {e}"),
-                );
-            }
+        });
+        if let DenoiseStatus::Failed(e) = status {
+            theme::error(ui, format!("Denoise failed: {e}"));
         }
     });
     action

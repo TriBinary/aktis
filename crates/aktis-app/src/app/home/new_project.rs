@@ -53,37 +53,32 @@ impl AktisApp {
             ui.set_width(620.0);
             ui.heading("New project");
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let v = &mut dialog.values;
-                for mode in [ProjectMode::Image, ProjectMode::Video] {
-                    if ui
-                        .selectable_label(v.mode == mode, mode.label())
-                        .on_hover_text(match mode {
-                            ProjectMode::Image => "Stills: views and a render history",
-                            ProjectMode::Video => "Animations: timeline, render queue and video",
-                        })
-                        .clicked()
-                    {
-                        v.set_mode(mode);
-                    }
-                }
-            });
-            ui.separator();
+            ui.add_space(4.0);
+            let v = &mut dialog.values;
+            let mut mode = v.mode;
+            if theme::segmented(
+                ui,
+                &mut mode,
+                &[(ProjectMode::Image, "Image"), (ProjectMode::Video, "Video")],
+            ) {
+                v.set_mode(mode);
+            }
+            theme::rule(ui);
             ui.columns(2, |cols| {
                 presets_ui(&mut cols[0], &mut dialog.values);
                 self.fields_ui(&mut cols[1], &mut dialog, max);
             });
-            ui.separator();
+            theme::rule(ui);
             let problem = dialog.values.problem();
             if let Some(p) = &problem {
-                ui.colored_label(ui.visuals().warn_fg_color, p);
+                theme::warn(ui, p);
             } else {
-                ui.weak(format!("Creates {}", dialog.values.target().display()));
+                ui.weak(dialog.values.target().display().to_string());
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(problem.is_none(), egui::Button::new("Create"))
+                    .add_enabled(problem.is_none(), theme::primary("Create"))
                     .clicked()
                 {
                     answer = Some(true);
@@ -121,7 +116,7 @@ impl AktisApp {
                 ui.horizontal(|ui| {
                     ui.label(folder_label(&v.location))
                         .on_hover_text(v.location.display().to_string());
-                    if ui.small_button("Choose…").clicked()
+                    if ui.small_button("Choose").clicked()
                         && let Some(dir) = rfd::FileDialog::new()
                             .set_title("Where to save the project")
                             .set_directory(&v.location)
@@ -149,9 +144,8 @@ impl AktisApp {
                     {
                         v.set_height(h);
                     }
-                    ui.toggle_value(&mut v.lock_aspect, "Lock")
-                        .on_hover_text("Keep the aspect ratio");
-                    if ui.small_button("Swap").on_hover_text("Swap width and height").clicked() {
+                    ui.toggle_value(&mut v.lock_aspect, "Lock");
+                    if ui.small_button("Swap").clicked() {
                         v.swap();
                     }
                 });
@@ -159,17 +153,9 @@ impl AktisApp {
 
                 ui.label("");
                 ui.vertical(|ui| {
-                    ui.weak(format!("Aspect {}", v.aspect_label()));
-                    if v.mode == ProjectMode::Video {
-                        ui.weak("Video sizes are rounded up to even (codecs need it).");
-                    }
+                    ui.weak(v.aspect_label());
                     if v.width > max || v.height > max {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            format!(
-                                "Larger than this GPU's {max} px: renders use the largest size with the same aspect."
-                            ),
-                        );
+                        theme::warn(ui, format!("Over the GPU limit of {max} px: scaled down"));
                     }
                 });
                 ui.end_row();
@@ -177,10 +163,12 @@ impl AktisApp {
                 if v.mode == ProjectMode::Video {
                     ui.label("Frame rate");
                     ui.horizontal(|ui| {
-                        for fps in FPS_CHOICES {
-                            ui.selectable_value(&mut v.fps, fps, format!("{fps}"));
-                        }
-                        ui.label("fps");
+                        let options: Vec<(u32, String)> =
+                            FPS_CHOICES.iter().map(|f| (*f, f.to_string())).collect();
+                        let options: Vec<(u32, &str)> =
+                            options.iter().map(|(f, s)| (*f, s.as_str())).collect();
+                        theme::segmented(ui, &mut v.fps, &options);
+                        ui.weak("fps");
                     });
                     ui.end_row();
 
@@ -195,8 +183,7 @@ impl AktisApp {
                     ui.end_row();
                 }
             });
-        ui.add_space(6.0);
-        ui.strong("World (optional)");
+        theme::section(ui, "World");
         self.world_pickers_ui(ui, dialog);
         ui.add_space(6.0);
         self.start_from_ui(ui, dialog);
@@ -209,18 +196,12 @@ impl AktisApp {
             .instance
             .as_ref()
             .and_then(|dir| instances.iter().find(|i| &i.game_dir == dir))
-            .map_or_else(
-                || "None: choose later".to_owned(),
-                crate::project::instance_label,
-            );
+            .map_or_else(|| "None".to_owned(), crate::project::instance_label);
         egui::ComboBox::from_id_salt("new_project_instance")
             .selected_text(label)
             .width(260.0)
             .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(v.instance.is_none(), "None: choose later")
-                    .clicked()
-                {
+                if ui.selectable_label(v.instance.is_none(), "None").clicked() {
                     v.instance = None;
                     v.world = None;
                 }
@@ -231,10 +212,7 @@ impl AktisApp {
                         enabled,
                         egui::Button::selectable(selected, crate::project::instance_label(i)),
                     );
-                    if r.on_disabled_hover_text("Launch this version once in Minecraft")
-                        .clicked()
-                        && !selected
-                    {
+                    if r.on_disabled_hover_text("No client jar").clicked() && !selected {
                         v.instance = Some(i.game_dir.clone());
                         v.world = None;
                     }
@@ -256,13 +234,13 @@ impl AktisApp {
             .world
             .as_ref()
             .and_then(|w| saves.iter().find(|s| &s.path == w))
-            .map_or("Choose a world", |s| s.name.as_str());
+            .map_or("Choose", |s| s.name.as_str());
         egui::ComboBox::from_id_salt("new_project_world")
             .selected_text(label)
             .width(260.0)
             .show_ui(ui, |ui| {
                 if saves.is_empty() {
-                    ui.weak("No worlds in this instance");
+                    ui.weak("No worlds");
                 }
                 for s in saves {
                     ui.selectable_value(&mut v.world, Some(s.path.clone()), &s.name);
@@ -307,10 +285,7 @@ impl AktisApp {
                     }
                 })
                 .response
-                .on_hover_text(
-                    "Takes the world, packs, engine settings and lighting (sun, sky, fog) of \
-                     another project; not its camera, timeline or views",
-                );
+                .on_hover_text("World, packs, engine and lighting; not camera, timeline or views");
         });
         if let Some(path) = picked {
             v.start_from = path.clone();
@@ -326,7 +301,7 @@ impl AktisApp {
             }
         }
         if let Some(Err(e)) = &dialog.base {
-            ui.colored_label(ui.visuals().warn_fg_color, e);
+            theme::warn(ui, e);
         }
     }
 
@@ -380,11 +355,8 @@ impl AktisApp {
                 let no_world = file.world.save.is_none();
                 self.apply_project(file, Some(path), shown);
                 if no_world {
-                    self.project_notes = vec![(
-                        false,
-                        "New project without a world: choose one in the Project panel and press Load."
-                            .to_owned(),
-                    )];
+                    self.project_notes =
+                        vec![(false, "No world: choose one and press Load".to_owned())];
                 }
                 self.screen = Screen::Workspace;
             }
@@ -398,7 +370,7 @@ impl AktisApp {
 
 /// The left column: the mode's presets, then Custom.
 fn presets_ui(ui: &mut egui::Ui, v: &mut NewProject) {
-    ui.strong("Presets");
+    ui.label(egui::RichText::new("Presets").color(theme::DIM));
     let current = v.preset();
     for p in new_project::presets(v.mode) {
         let text = format!("{}  {} × {}", p.label, p.width, p.height);
@@ -406,8 +378,7 @@ fn presets_ui(ui: &mut egui::Ui, v: &mut NewProject) {
             v.set_preset(*p);
         }
     }
-    ui.add_enabled(false, egui::Button::selectable(current.is_none(), "Custom"))
-        .on_disabled_hover_text("Type any size on the right");
+    ui.add_enabled(false, egui::Button::selectable(current.is_none(), "Custom"));
 }
 
 /// A folder's name, or its whole path when it has none.

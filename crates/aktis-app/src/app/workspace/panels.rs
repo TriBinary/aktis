@@ -34,8 +34,8 @@ impl AktisApp {
             self.session.shader_packs.reload();
         }
     }
+    /// The left panel's world section and, once loaded, its details.
     pub(in crate::app) fn project_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Project");
         let shown_camera_position = self.shown_scene().camera.position;
         let loading = self.session.load.is_some();
         let shown = self
@@ -76,114 +76,111 @@ impl AktisApp {
         }
 
         if let Some(w) = &self.session.world {
-            ui.separator();
-            ui.heading("Loaded");
-            egui::Grid::new("world_info").num_columns(2).show(ui, |ui| {
-                ui.label("Name");
-                ui.label(&w.name);
-                ui.end_row();
-                ui.label("Centre");
+            theme::rule(ui);
+            ui.collapsing(egui::RichText::new("Loaded").color(theme::DIM), |ui| {
+                let info = |ui: &mut egui::Ui, label: &str, value: String| {
+                    theme::row(ui, label, |ui| ui.label(value)).inner
+                };
+                info(ui, "Name", w.name.clone());
                 let c = w.blocks.center;
                 if w.request.center.is_none() || w.auto_centre {
-                    ui.label(format!("{}, {} (follows the camera)", c.x, c.z)).on_hover_text(
-                        "When the camera goes more than half the detail radius from the centre, \
-                         a new detail area loads around it (not during playback or render jobs, \
-                         or with a custom Centre)",
-                    );
+                    info(ui, "Centre", format!("{}, {} (follows)", c.x, c.z))
+                        .on_hover_text("Reloads around the camera when it moves far");
                 } else {
-                    ui.label(format!("{}, {}", c.x, c.z));
+                    info(ui, "Centre", format!("{}, {}", c.x, c.z));
                 }
-                ui.end_row();
-                ui.label("Detail radius");
-                let radius = ui.label(format!("{} chunks", w.radius));
+                let radius = info(ui, "Radius", format!("{} chunks", w.radius));
                 if let Some(f) = &w.fitted {
                     radius.on_hover_text(format!(
-                        "{} saved chunks; estimated peak {} of the {} memory budget",
+                        "{} chunks · peak {} of {}",
                         f.chunks,
                         crate::budget::gb_label(f.estimate),
                         crate::budget::gb_label(f.budget)
                     ));
                 }
-                ui.end_row();
-                ui.label("Quads");
-                ui.label(match w.quads {
-                    Some(q) => format!("{:.2} M", q as f64 / 1e6),
-                    None => "—".to_owned(),
-                });
-                ui.end_row();
-                ui.label("Preview");
-                ui.label(match w.preview {
-                    Some((draws, mib)) => format!("{mib:.0} MiB · {draws} draws"),
-                    None => "not loaded".to_owned(),
-                })
-                .on_hover_text("GPU memory of the preview's geometry (far terrain included); only kept for the Preview and Path Tracer engines");
-                ui.end_row();
+                info(
+                    ui,
+                    "Quads",
+                    match w.quads {
+                        Some(q) => format!("{:.2} M", q as f64 / 1e6),
+                        None => "—".to_owned(),
+                    },
+                );
+                info(
+                    ui,
+                    "Preview",
+                    match w.preview {
+                        Some((draws, mib)) => format!("{mib:.0} MiB · {draws} draws"),
+                        None => "—".to_owned(),
+                    },
+                );
                 if let Some(far) = &w.pack_world.far {
-                    ui.label("Far terrain");
-                    ui.label(match w.far_quads {
-                        Some(q) => format!(
-                            "radius {} · {:.2} M columns · {:.2} M quads",
-                            far.area().far_radius,
-                            far.column_count() as f64 / 1e6,
-                            q as f64 / 1e6
-                        ),
-                        None => format!(
-                            "radius {} · {:.2} M columns",
-                            far.area().far_radius,
-                            far.column_count() as f64 / 1e6
-                        ),
-                    })
-                    .on_hover_text("Drawn by the preview and the path tracer; shader packs don't draw it yet");
-                    ui.end_row();
+                    info(
+                        ui,
+                        "Far",
+                        match w.far_quads {
+                            Some(q) => {
+                                format!("{} · {:.2} M quads", far.area().far_radius, q as f64 / 1e6)
+                            }
+                            None => format!("{}", far.area().far_radius),
+                        },
+                    )
+                    .on_hover_text(format!(
+                        "{:.2} M columns. Not drawn by shader packs",
+                        far.column_count() as f64 / 1e6
+                    ));
                 }
-                ui.label("Path tracer");
-                ui.label(match (w.pt_mib, w.pt_failed) {
-                    (Some(mib), _) => format!("{mib:.0} MiB"),
-                    (None, true) => "unavailable".to_owned(),
-                    (None, false) => "not loaded".to_owned(),
-                })
-                .on_hover_text("GPU memory of the path tracer's geometry; only kept while it is in use");
-                ui.end_row();
-                ui.label("Shader pack");
-                ui.label(
+                info(
+                    ui,
+                    "Path tracer",
+                    match (w.pt_mib, w.pt_failed) {
+                        (Some(mib), _) => format!("{mib:.0} MiB"),
+                        (None, true) => "unavailable".to_owned(),
+                        (None, false) => "—".to_owned(),
+                    },
+                );
+                info(
+                    ui,
+                    "Shader pack",
                     match self
-                        .session.shader_packs
+                        .session
+                        .shader_packs
                         .engine
                         .renderer()
                         .map(|r| r.world_gpu_bytes())
                         .filter(|&b| b > 0)
                     {
                         Some(b) => format!("{:.0} MiB", b as f64 / 1048576.0),
-                        None => "not loaded".to_owned(),
+                        None => "—".to_owned(),
                     },
-                )
-                .on_hover_text("GPU memory of the shader pack's geometry; only kept while it is in use");
-                ui.end_row();
-                ui.label("Packs");
-                ui.label(match w.packs {
-                    0 => "vanilla".to_owned(),
-                    n => n.to_string(),
-                });
-                ui.end_row();
-                ui.label("Textures");
-                ui.label(w.textures.label());
-                ui.end_row();
-                ui.label("Load time");
-                ui.label(if w.reused {
-                    format!("{:.1} s (blocks reused)", w.load_seconds)
-                } else {
-                    format!("{:.1} s", w.load_seconds)
-                });
-                ui.end_row();
+                );
+                info(
+                    ui,
+                    "Packs",
+                    match w.packs {
+                        0 => "vanilla".to_owned(),
+                        n => n.to_string(),
+                    },
+                );
+                info(ui, "Textures", w.textures.label());
+                info(
+                    ui,
+                    "Load time",
+                    if w.reused {
+                        format!("{:.1} s (reused)", w.load_seconds)
+                    } else {
+                        format!("{:.1} s", w.load_seconds)
+                    },
+                );
             });
             if let Some(m) = w.fitted.as_ref().and_then(Fitted::message) {
-                ui.colored_label(ui.visuals().warn_fg_color, m);
+                theme::warn(ui, m);
             }
             for warning in &w.pack_warnings {
-                ui.colored_label(ui.visuals().warn_fg_color, warning);
+                theme::warn(ui, warning);
             }
             if !w.from_panel {
-                ui.weak("From the command line");
+                ui.weak("From command line");
             }
         }
     }
@@ -191,14 +188,14 @@ impl AktisApp {
     /// The Inspector's Render tab: the engine's controls (the engine is chosen in the header),
     /// Save PNG… (the Viewport section follows it on the tab).
     pub(in crate::app) fn render_settings_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading(match self.engine {
-            EngineChoice::Preview => self.session.preview.name(),
-            EngineChoice::PathTracer => self.session.path_tracer.name(),
-            EngineChoice::ShaderPack => self.session.shader_packs.engine.name(),
-        });
-        if self.engine == EngineChoice::Preview {
-            ui.weak("A quick rasterized view. Choose Path tracer or Shader pack in the header.");
-        }
+        theme::section(
+            ui,
+            match self.engine {
+                EngineChoice::Preview => self.session.preview.name(),
+                EngineChoice::PathTracer => self.session.path_tracer.name(),
+                EngineChoice::ShaderPack => self.session.shader_packs.engine.name(),
+            },
+        );
         let mut changed = false;
         if self.engine == EngineChoice::ShaderPack {
             self.shader_pack_ui(ui);
@@ -241,31 +238,21 @@ impl AktisApp {
             self.session.viewport.invalidate();
         }
         self.export_ui(ui);
-
-        ui.separator();
-        self.output_ui(ui);
     }
     /// The Viewport section: Preview scale and guides (a Video project's output settings are
     /// on Deliver).
     pub(in crate::app) fn output_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Viewport");
-        let before = self.preview_scale;
-        ui.horizontal(|ui| {
-            ui.label("Preview scale");
-            for scale in PreviewScale::ALL {
-                ui.selectable_value(&mut self.preview_scale, scale, scale.label());
-            }
+        theme::section(ui, "Viewport");
+        let options: Vec<(PreviewScale, &str)> =
+            PreviewScale::ALL.iter().map(|s| (*s, s.label())).collect();
+        let changed = theme::row(ui, "Scale", |ui| {
+            theme::segmented(ui, &mut self.preview_scale, &options)
         })
-        .response
-        .on_hover_text(
-            "The viewport renders at this fraction of the canvas, shown scaled to fit: \
-             smaller is faster. Renders and jobs always use the whole canvas.",
-        );
-        if self.preview_scale != before {
+        .inner;
+        if changed {
             self.session.viewport.invalidate();
         }
-        ui.horizontal(|ui| {
-            ui.label("Guides");
+        theme::row(ui, "Guides", |ui| {
             egui::ComboBox::from_id_salt("guides")
                 .selected_text(self.guides.composition.label())
                 .show_ui(ui, |ui| {
@@ -273,11 +260,12 @@ impl AktisApp {
                         ui.selectable_value(&mut self.guides.composition, c, c.label());
                     }
                 });
-            if self.mode == ProjectMode::Video {
-                ui.checkbox(&mut self.guides.safe_areas, "Safe areas")
-                    .on_hover_text("Action safe (93 %) and title safe (90 %)");
-            }
         });
+        if self.mode == ProjectMode::Video {
+            theme::row(ui, "", |ui| {
+                ui.checkbox(&mut self.guides.safe_areas, "Safe areas")
+            });
+        }
     }
 
     pub(in crate::app) fn export_ui(&mut self, ui: &mut egui::Ui) {
@@ -298,13 +286,8 @@ impl AktisApp {
                 .warm_up()
                 .is_some_and(|w| !w.is_done());
         let clicked = ui
-            .add_enabled(output.is_some() && !warming, egui::Button::new("Save PNG…"))
-            .on_hover_text(
-                "Saves the image shown for the selected engine (path tracer: its current \
-                 samples, denoised first when Denoise shows the denoised image; shader \
-                 pack: once its warm-up frames are done) at the viewport's size: the canvas \
-                 times the Preview scale (Viewport section).",
-            )
+            .add_enabled(output.is_some() && !warming, egui::Button::new("Save PNG"))
+            .on_hover_text("The image shown, at the viewport's size")
             .clicked();
         if clicked && let Some(out) = output {
             // Save PNG saves what is shown: with "Denoised" selected, denoise first if needed.
@@ -368,16 +351,15 @@ impl AktisApp {
                 ui.weak(format!("Saved {}", path.display()));
             }
             Some(Err(e)) => {
-                ui.colored_label(egui::Color32::from_rgb(255, 120, 120), e);
+                theme::error(ui, e);
             }
             None => {}
         }
     }
 }
 
-/// The Fog section: height fog settings (`scene.fog`). Changing them restarts the path
-/// tracer like any scene change.
-/// The Fog controls. `key` draws a property's ◆ in front of its row (Video projects).
+/// The Fog controls (`scene.fog`). `key` draws a property's ◆ in front of its row (Video
+/// projects).
 pub(in crate::app) fn fog_ui(
     ui: &mut egui::Ui,
     fog: &mut aktis_scene::Fog,
@@ -385,56 +367,48 @@ pub(in crate::app) fn fog_ui(
 ) {
     ui.horizontal(|ui| {
         key(ui, Property::FogDensity);
-        ui.add(
-            egui::Slider::new(&mut fog.density, 0.0..=0.5)
-                .logarithmic(true)
-                .smallest_positive(0.001)
-                .text("Density"),
-        )
-    })
-    .inner
-    .on_hover_text(
-        "How thick the fog is at the base height (extinction per block); 0 = no fog. The \
-         path tracer scatters light in it (haze, light shafts); the preview fades to it.",
-    );
+        theme::row(ui, "Density", |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut fog.density, 0.0..=0.5)
+                    .logarithmic(true)
+                    .smallest_positive(0.001),
+            )
+            .on_hover_text("Per block at the base height. 0 = off")
+        });
+    });
     ui.add_enabled_ui(fog.density > 0.0, |ui| {
         ui.horizontal(|ui| {
             key(ui, Property::FogHeightFalloff);
-            ui.add(
-                egui::Slider::new(&mut fog.height_falloff, 0.01..=1.0)
-                    .logarithmic(true)
-                    .text("Height falloff"),
-            )
-        })
-        .inner
-        .on_hover_text("How fast the fog thins out going up: 0.1 = to 1/e every 10 blocks.");
+            theme::row(ui, "Falloff", |ui| {
+                theme::slider(
+                    ui,
+                    egui::Slider::new(&mut fog.height_falloff, 0.01..=1.0).logarithmic(true),
+                )
+                .on_hover_text("0.1 = thins to 1/e every 10 blocks")
+            });
+        });
         ui.horizontal(|ui| {
             key(ui, Property::FogBaseHeight);
-            ui.add(egui::Slider::new(&mut fog.base_height, -64.0..=320.0).text("Base height"))
-        })
-        .inner
-        .on_hover_text("World height (y) where the density applies; thicker below, thinner above.");
+            theme::row(ui, "Base height", |ui| {
+                theme::slider(ui, egui::Slider::new(&mut fog.base_height, -64.0..=320.0))
+            });
+        });
         ui.horizontal(|ui| {
             key(ui, Property::FogColor);
-            let mut c = fog.color.to_array();
-            if ui.color_edit_button_rgb(&mut c).changed() {
-                fog.color = Vec3::from(c);
-            }
-            ui.label("Colour");
-        })
-        .response
-        .on_hover_text(
-            "Share of light the fog scatters per colour (the rest it absorbs): white = bright \
-             haze, dark = smoke.",
-        );
+            theme::row(ui, "Colour", |ui| {
+                let mut c = fog.color.to_array();
+                if ui.color_edit_button_rgb(&mut c).changed() {
+                    fog.color = Vec3::from(c);
+                }
+            });
+        });
         ui.horizontal(|ui| {
             key(ui, Property::FogAnisotropy);
-            ui.add(egui::Slider::new(&mut fog.anisotropy, -0.9..=0.9).text("Forward scattering"))
-        })
-        .inner
-        .on_hover_text(
-            "Henyey–Greenstein g: above 0 the fog glows around the sun and shows shafts \
-                 towards it; 0 scatters evenly. Path tracer only.",
-        );
+            theme::row(ui, "Forward", |ui| {
+                theme::slider(ui, egui::Slider::new(&mut fog.anisotropy, -0.9..=0.9))
+                    .on_hover_text("Glow around the sun. Path tracer only")
+            });
+        });
     });
 }

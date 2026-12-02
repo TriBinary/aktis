@@ -82,24 +82,13 @@ impl AktisApp {
         egui::Modal::new(egui::Id::unique("recover_autosave")).show(ctx, |ui| {
             ui.set_max_width(400.0);
             ui.heading("Recover unsaved changes?");
-            ui.label(format!(
-                "{name} has changes autosaved {when} that were never saved (the app quit \
-                 without saving them)."
-            ));
+            ui.weak(format!("{name} · autosaved {when}"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui
-                    .button("Recover")
-                    .on_hover_text("Open the autosaved changes; Save keeps them")
-                    .clicked()
-                {
+                if ui.add(theme::primary("Recover")).clicked() {
                     answer = Some(true);
                 }
-                if ui
-                    .button("Discard")
-                    .on_hover_text("Delete the autosave and keep the project as saved")
-                    .clicked()
-                {
+                if ui.button("Discard").clicked() {
                     answer = Some(false);
                 }
             });
@@ -138,11 +127,10 @@ impl AktisApp {
         let mut answer = None;
         let modal = egui::Modal::new(egui::Id::unique("quit_unsaved")).show(ctx, |ui| {
             ui.set_max_width(380.0);
-            ui.heading(format!("Save changes to {name} before quitting?"));
-            ui.label("Your changes are lost if you don't save them.");
+            ui.heading(format!("Save changes to {name}?"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
+                if ui.add(theme::primary("Save")).clicked() {
                     answer = Some(Some(true));
                 }
                 if ui.button("Don't Save").clicked() {

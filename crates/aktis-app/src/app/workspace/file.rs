@@ -120,10 +120,7 @@ impl AktisApp {
     /// New/Open: asks about unsaved changes first.
     pub(in crate::app) fn request_replace(&mut self, action: ReplaceProject) {
         if self.job_active() {
-            self.project_notes = vec![(
-                false,
-                "Finish or cancel the render job before opening another project.".to_owned(),
-            )];
+            self.project_notes = vec![(false, "A render is running".to_owned())];
             return;
         }
         if self.has_unsaved_changes() {
@@ -142,10 +139,9 @@ impl AktisApp {
         let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
             ui.set_max_width(360.0);
             ui.heading(format!("Save changes to {name}?"));
-            ui.label("Your changes are lost if you don't save them.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
+                if ui.add(theme::primary("Save")).clicked() {
                     answer = Some(true);
                 }
                 if ui.button("Don't Save").clicked() {
@@ -361,10 +357,7 @@ impl AktisApp {
             }
             Err(missing) => {
                 notes.extend(missing);
-                notes.push(
-                    "The scene, timeline and settings are open. Choose a world in the Project panel and press Load."
-                        .to_owned(),
-                );
+                notes.push("Opened without its world: choose one and press Load".to_owned());
                 self.world_override = Some((file.world.clone(), file.packs.clone()));
             }
         }
@@ -396,7 +389,7 @@ impl AktisApp {
                         self.project_notes.push((
                             false,
                             format!(
-                                "Saved as the project folder {}; the old file {} is unchanged.",
+                                "Saved to {}. Old file kept: {}",
                                 root.display(),
                                 path.display()
                             ),

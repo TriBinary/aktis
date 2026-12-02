@@ -175,7 +175,7 @@ impl AktisApp {
             rect.left_top() + egui::vec2(8.0, 8.0),
             egui::Align2::LEFT_TOP,
             &format!(
-                "{}  ·  {}  ·  speed {:.1} blocks/s",
+                "{} · {} · {:.1} b/s",
                 self.frame_rate.label(),
                 match (shown_source, shown_progress) {
                     (Source::Active, _) if self.engine == EngineChoice::ShaderPack => {
@@ -185,7 +185,7 @@ impl AktisApp {
                             self.session.shader_packs.built_name().unwrap_or_default()
                         );
                         if let Some(w) = shown_warm_up.filter(|w| !w.is_done()) {
-                            s.push_str(&format!(" · warming up {} / {}", w.samples, w.target));
+                            s.push_str(&format!(" · warm-up {} / {}", w.samples, w.target));
                         }
                         s
                     }
@@ -209,23 +209,18 @@ impl AktisApp {
             egui::Color32::WHITE,
         );
         let message = if let Some(e) = &self.error {
-            Some((e.clone(), egui::Color32::from_rgb(255, 120, 120)))
+            Some((e.clone(), theme::ERROR))
         } else if let Some(pending) = &self.session.load {
             let text = match pending.task.stage() {
-                LoadStage::Chunks(done, total) => format!("Loading chunks {done} / {total}…"),
-                LoadStage::FarTerrain(done, total) => {
-                    format!("Loading far terrain {done} / {total}…")
-                }
-                LoadStage::Assets => "Loading block models and textures…".to_owned(),
-                LoadStage::Meshing => "Building meshes…".to_owned(),
-                LoadStage::Grid => "Preparing the path tracer…".to_owned(),
+                LoadStage::Chunks(done, total) => format!("Chunks {done} / {total}"),
+                LoadStage::FarTerrain(done, total) => format!("Far terrain {done} / {total}"),
+                LoadStage::Assets => "Models and textures".to_owned(),
+                LoadStage::Meshing => "Meshing".to_owned(),
+                LoadStage::Grid => "Path tracer".to_owned(),
             };
-            Some((text, egui::Color32::WHITE))
+            Some((text, theme::INK))
         } else if self.session.mesh_task.is_some() {
-            Some((
-                "Building the world's geometry for this engine…".to_owned(),
-                egui::Color32::WHITE,
-            ))
+            Some(("Building geometry".to_owned(), theme::INK))
         } else if self.engine == EngineChoice::ShaderPack
             && !self.session.shader_packs.engine.is_ready()
         {
@@ -235,23 +230,15 @@ impl AktisApp {
                         .chosen_shader_pack()
                         .map(|p| crate::packs::pack_name(&p))
                         .unwrap_or_default();
-                    Some((format!("Preparing {name}…"), egui::Color32::WHITE))
+                    Some((format!("Preparing {name}"), theme::INK))
                 }
-                shader_pack::Status::NoPack => Some((
-                    "Choose a shader pack on the Inspector's Render tab.".to_owned(),
-                    egui::Color32::WHITE,
-                )),
-                shader_pack::Status::Failed(_) => Some((
-                    "The shader pack couldn't be built; see the Inspector's Render tab.".to_owned(),
-                    egui::Color32::from_rgb(255, 120, 120),
-                )),
+                shader_pack::Status::NoPack => Some(("No shader pack".to_owned(), theme::DIM)),
+                shader_pack::Status::Failed(_) => {
+                    Some(("Shader pack failed: see Render".to_owned(), theme::ERROR))
+                }
             }
         } else if self.session.world.is_none() {
-            Some((
-                "Choose a Minecraft instance and a world in the Project panel, then press Load."
-                    .to_owned(),
-                egui::Color32::WHITE,
-            ))
+            Some(("No world".to_owned(), theme::DIM))
         } else {
             None
         };
@@ -286,12 +273,8 @@ impl AktisApp {
                     ui.horizontal(|ui| {
                         ui.label("Camera not keyed");
                         clicked = ui
-                            .button("Key camera")
-                            .on_hover_text(
-                                "Sets keys for the camera's position, yaw and pitch at the \
-                                 playhead (position only with Look at). Moving the playhead \
-                                 puts the camera back on the timeline instead.",
-                            )
+                            .add(theme::primary("Key camera"))
+                            .on_hover_text("Keys at the playhead")
                             .clicked();
                     });
                 });
@@ -379,8 +362,12 @@ pub(in crate::app) fn overlay_text(
     text: &str,
     color: egui::Color32,
 ) {
-    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(14.0), color);
+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::monospace(12.0), color);
     let rect = anchor.anchor_size(pos, galley.size());
-    painter.rect_filled(rect.expand(4.0), 4.0, egui::Color32::from_black_alpha(160));
+    painter.rect_filled(
+        rect.expand2(egui::vec2(7.0, 4.0)),
+        0.0,
+        theme::BG.gamma_multiply(0.75),
+    );
     painter.galley(rect.min, galley, color);
 }
