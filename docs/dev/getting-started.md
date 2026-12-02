@@ -39,7 +39,11 @@ cargo run --release -- --jar "$P/libraries/com/mojang/minecraft/26.3/minecraft-2
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
+
+The `cargo doc` step fails on doc-comment mistakes such as a bare `<placeholder>` (read as an
+unclosed HTML tag); put such text in backticks (`CLAUDE.md` §7).
 
 ## Denoiser (optional, feature `denoise`)
 

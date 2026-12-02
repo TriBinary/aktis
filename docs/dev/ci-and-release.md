@@ -4,7 +4,7 @@
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | push to `main`, every PR | `fmt --check`, `clippy -D warnings`, `test` on **macOS (arm64)** and **Windows (x64)**; the same clippy and tests with the `denoise` feature against the pinned OIDN package (job `denoise`, package cached); docs check on PRs. The tests build glslang from source for `shaderc` (CMake and Python come with the runners; `Swatinem/rust-cache` keeps the build) |
+| `ci.yml` | push to `main`, every PR | `fmt --check`, `clippy -D warnings`, `test` and `cargo doc` (`RUSTDOCFLAGS=-D warnings`) on **macOS (arm64)** and **Windows (x64)**; the same clippy and tests with the `denoise` feature against the pinned OIDN package (job `denoise`, package cached); docs check on PRs. The tests build glslang from source for `shaderc` (CMake and Python come with the runners; `Swatinem/rust-cache` keeps the build) |
 | `release.yml` | push of tag `v*.*.*` (**upstream only**); manual run (dry run, any fork) | Builds release binaries with `--features denoise`, packages them with the OIDN runtime (a `.dmg` on macOS, an installer `.exe` and a `.zip` on Windows), creates a GitHub Release with notes taken from `CHANGELOG.md`. A dry run builds and packages every platform as workflow artifacts (`aktis-<version>-dryrun-…`) and publishes nothing |
 
 Forks run CI too (useful before opening a PR), but `release.yml` is skipped unless

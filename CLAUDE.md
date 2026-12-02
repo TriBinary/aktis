@@ -53,7 +53,9 @@ answers the question. If new ambiguity shows up mid-task, stop and ask; don't gu
    cargo fmt --all
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
+   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
    ```
+   CI runs all four; the last one catches broken doc comments that clippy and tests miss.
 5. Update the docs and `CHANGELOG.md` (section 4).
 6. Report: what changed, how you verified it, any open questions or follow-ups, and the commit
    message(s).
@@ -82,6 +84,10 @@ Doc rules:
 - Every subsystem doc keeps a **Status** line (`Planned` / `In progress` / `Working` /
   `Stable`) and an **Open questions** list.
 - Rust public items need `///` doc comments (the workspace lint `missing_docs` enforces this).
+- Doc comments are Markdown, and rustdoc reads `<word>` as an HTML tag (an error in CI's docs
+  build). Put placeholders and generics in code spans: write `` `"<name> copy"` `` and
+  `` `Vec<u8>` ``, not "<name> copy" or Vec<u8>. The same goes for `[x]`, which rustdoc tries
+  to resolve as a link.
 - Keep docs short and concrete; prefer tables and examples to prose.
 - If code and docs disagree, fix whichever is wrong and say so in your report.
 

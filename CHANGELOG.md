@@ -12,6 +12,12 @@ uses [Semantic Versioning](https://semver.org/).
   whose `<stem>` / `<name>` placeholders rustdoc read as unclosed HTML tags. They are now
   in code spans.
 
+### Changed
+
+- The documented local checks (`CLAUDE.md`, `CONTRIBUTING.md`, `docs/dev/`, the PR
+  template) now include CI's `cargo doc` step, and `CLAUDE.md` §7 says to put `<…>`
+  placeholders and generics in doc comments inside backticks.
+
 ## [0.1.1] - 2026-12-02
 
 Projects and workspaces (M9): Aktis opens on a Home screen of recent projects, and each

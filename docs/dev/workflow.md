@@ -17,7 +17,7 @@ git switch -c feat/my-change upstream/main
 
 1. Branch from `upstream/main` (`feat/…`, `fix/…`, `docs/…`).
 2. Change code **and** docs (see the table in `CLAUDE.md` §4), and add a `CHANGELOG.md` entry.
-3. Run fmt, clippy and tests.
+3. Run fmt, clippy, tests and `cargo doc` with `-D warnings` (commands in `CLAUDE.md` §3).
 4. Commit with a Conventional Commit message (see below), push to your fork, open a PR against
    `TriBinary/aktis:main`.
 5. CI must pass, including the docs check.
