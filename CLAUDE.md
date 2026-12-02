@@ -144,6 +144,11 @@ engines never depend on each other.
 - Unit tests live next to the code; cross-crate tests go in `crates/<crate>/tests/`.
 - GPU tests that need a real adapter must skip gracefully when none is available, and treat
   a software adapter (`wgpu::DeviceType::Cpu`, e.g. WARP on Windows CI) as none (CI has no GPU).
+- UI: use the `theme` module's colours and helpers (`row`, `section`, `segmented`,
+  `primary`…), never raw colours or ad-hoc frames.
+- UI text stays plain and short: labels of one or two words, no explanatory lines under
+  controls, tooltips only when a label can't say it, notes as one short sentence. See
+  `docs/subsystems/app.md` → "UI text".
 
 ## 8. Git setup (for context only; never run write commands)
 

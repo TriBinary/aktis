@@ -35,28 +35,85 @@ the Inspector, the Animate and Deliver pages and a per-project render queue (tas
 "Video workspace"); the Image workspace with Views, Render Image, the Renders strip and
 A/B compare (task 8, see "Image workspace"). See "Projects and workspaces".
 
+**Restyle (ADR 0023), done:** the Graphite theme (see "Theme"): bundled Inter, JetBrains
+Mono and a Noto Serif Display banner (ἀκτίς on Home), square corners, 1 pt rules, one
+white accent; Home without a sidebar; the menu bar and header merged into one bar; panels
+as label/value rows; all UI text cut down (see "UI text").
+
 ## Design
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
   in the central panel.
-- **Layout:** top = menu bar (File, Edit) with the project notes, then the header (Home,
-  name, mode, canvas chip, engine; see "Video workspace"); left = Project panel (instance,
-  world, resource packs, selection); centre = viewport (overlay: frame rate, engine,
-  samples); right = the Inspector (Camera, Light, Render, Post tabs); bottom = the Timeline
-  and Render queue tabs before M9. Video projects have the Animate and Deliver pages (see
-  "Video workspace"), Image projects Views, the Renders strip and Render Image (see "Image
+- **Layout:** top = one 38 pt bar (the ἀκτίς mark for Home, File, Edit, name, mode, canvas
+  chip, engine, page and Render; see "Workspace bar"), with the project notes under it when
+  there are any; left = Project panel (World, Resource packs, Area); centre = viewport
+  (overlay: frame rate, engine, samples); right = the Inspector (Camera, Light, Render, Post
+  tabs); bottom = the Timeline. Video projects have the Animate and Deliver pages (see
+  "Video workspace"), Image projects Views, the Renders strip and Render (see "Image
   workspace").
+- **Theme:** the Graphite theme (ADR 0023, `theme.rs`); see "Theme" below.
 - **Simplicity rule:** each panel shows basic settings first; advanced ones go in collapsible
-  "Advanced" sections.
+  sections. Text follows "UI text" below.
 - **Persistence:** window state and the app's choices (the whole session, including the
   timeline) through eframe `persistence` (see "Saved state"); project files
   (project folders, `scene.md` → "Project file") through the File menu (see "Project
   files").
 
+### Theme
+
+The Graphite theme (ADR 0023). Dark only; every colour, font and shared widget comes from
+`theme.rs`, installed once at start-up (`theme::install`).
+
+| Token | Value | Use |
+|---|---|---|
+| `BG` | `#0d0d0e` | Window and Home background |
+| `PANEL` | `#131315` | Panels, bars, popups |
+| `FIELD` | `#18181b` | Text fields, slider rails, empty thumbnails |
+| `RAISED` | `#202024` | Hovered widgets |
+| `LINE` / `LINE_STRONG` | `#27272b` / `#3a3a40` | Rules and panel edges / button and field outlines |
+| `INK` / `DIM` / `FAINT` | `#ecece9` / `#86868c` / `#55555b` | Text / labels and secondary text / disabled marks |
+| `ERROR` / `WARN` | `#f05a5a` / `#e8b04a` | Errors / warnings and timeline keys |
+
+| Type | Font | Size |
+|---|---|---|
+| Body, buttons | Inter (variable, weight 400) | 13 pt |
+| Headings, `theme::strong` | Inter 600 | 15 pt |
+| Small | Inter | 11 pt |
+| Numbers (`theme::num`), monospace | JetBrains Mono (variable, 400) | 12 pt |
+| Banner | Noto Serif Display Light (Greek and Latin subset) | 96 pt on Home, 20 pt in the bar |
+
+The fonts are bundled from `crates/aktis-app/assets/fonts/` (SIL OFL 1.1; how they were
+made is in that folder's `README.md`); egui's own fonts stay behind them as fallbacks.
+
+Style: square corners everywhere, 1 pt strokes, no shadows, outlined buttons, sliders with a
+2 pt rail and a rectangular handle. Shared widgets:
+
+| Widget | Look |
+|---|---|
+| `primary` | The main action: filled white, dark text (New image, Continue, Load, Render, Create, Save) |
+| `segmented` | Joined choices, the chosen one inverted (engine, Animate / Deliver, Grid / List, mode filter, Spawn / Custom) |
+| `tabs` | Full-width text tabs with a 2 pt underline (Inspector) |
+| `nav_tab` | A text link with a 1 pt underline (Home's Projects / Minecraft, the timeline tab) |
+| `section` / `rule` | A small dim section title / a 1 pt rule; replace headings and group frames |
+| `row` | A dim label in an 88 pt column, then the control (Project panel, Inspector, Deliver) |
+| `slider` | A slider sized to the rest of its row |
+
+### UI text
+
+Every label, button, tooltip and message keeps to these rules (ADR 0023):
+
+- Labels name things; they don't explain them. No hint paragraphs under controls.
+- Sentence case: "New image", "Save view". No trailing period on labels, tooltips or notes.
+- Tooltips only where a label can't say it, and then a few words ("Per pixel", "0 = off").
+- Notes and errors say what happened in one line ("A render is running", "No world").
+- Numbers with units, in the monospace face (`1920 × 1080`, `412 spp`, `8 chunks`).
+- Empty states are one or two words: "No projects", "None", "No renders".
+
 ### Modules
 
 | Module | Does |
 |---|---|
+| `theme.rs` | The Graphite theme: colour tokens, bundled fonts, type scale, egui style, shared widgets (see "Theme") |
 | `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `cli.rs` | Hand-parsed command line (no extra dependency) |
 | `loader.rs` | `LoadTask`: opens the world, with a `Budget` lowers the radius to fit it (`fit`: saved chunks from region headers), reads the far terrain beyond the detail radius into the grid's block-state table and, for the preview, meshes it (`build_far_mesh`; M8 task 6), reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and, only for the engines in use (`Residency`), meshes blocks and entities and builds the quad grid on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels. `MeshTask` builds an engine's geometry later from the kept world; `residency_plan` decides what to free and build (see "Engine geometry") |
@@ -65,14 +122,14 @@ A/B compare (task 8, see "Image workspace"). See "Projects and workspaces".
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
 | `app/mod.rs` | `AktisApp` (since M9 task 3): the `Session`, the `Screen` shown (Home or Workspace), the open project's state; start-up, saved state (`Saved`), the quit dialog, the per-frame order (loads, residency, shader packs, queue, then the screen) |
 | `app/session.rs` | `Session` methods: starting and polling loads, re-centring, uploading and freeing engine geometry, shader-pack builds, reading back the shown image |
-| `app/home/mod.rs` | The Home screen (see "Home screen"): navigation, the bar (New Image / New Video / Open… / Open File…, search, sort, grid or list), the Continue card, recents as cards or rows with thumbnails (decoded with `image`, a few per frame, reloaded when `thumbnail.png` changes), each project's menu and its actions (Rename and Move to Trash dialogs, Locate…), dropping a project on the window; `HomePrefs` (saved) |
+| `app/home/mod.rs` | The Home screen (see "Home screen"): the banner with Projects / Minecraft, the bar (New image / New video / Open / Open file, search, mode filter, sort, grid or list), the Continue card, recents as cards or rows with thumbnails (decoded with `image`, a few per frame, reloaded when `thumbnail.png` changes), each project's menu and its actions (Rename and Move to Trash dialogs, Locate…), dropping a project on the window; `HomePrefs` (saved) |
 | `app/home/new_project.rs` | The New Project dialog (see "New Project dialog") and Create; its values and rules are in `new_project.rs` |
 | `new_project.rs` | `NewProject`: per-mode presets, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
 | `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), each instance with its client jar and the resource and shader packs added to it (Forget) |
-| `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: menu bar, bottom panel, Project panel, settings panel, viewport), the menu bar and project notes, fly camera, undo/redo |
+| `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: the bar, notes, bottom panel, Project panel, Inspector, viewport), the File and Edit menus and project notes, fly camera, undo/redo |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
-| `app/workspace/header.rs` | The header under the menu bar: Home, name and `•`, mode badge, the canvas chip and its popover, Video's fps and length, the engine choice, and in Video projects Animate / Deliver and Render |
+| `app/workspace/header.rs` | The workspace bar: the ἀκτίς mark (Home), File and Edit, name and `•`, mode, the canvas chip and its popover, Video's fps and length, the engine choice, and Render (Video: Animate / Deliver too) |
 | `app/workspace/inspector.rs` | The Inspector (right panel): Camera, Light, Render, Post tabs; ◆ key toggles in Video projects |
 | `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
 | `app/recovery.rs` | The autosave tick, the quit question (Save / Don't Save / Cancel), the recovery question (Recover / Discard), an untitled reset at start-up |
@@ -124,16 +181,16 @@ reopens the last world loaded from the panel.
 
 | Control | Does |
 |---|---|
-| Minecraft | Instances from `install::discover()` plus added folders; versions without a client jar are greyed out ("launch this version once") |
-| Add folder… | Native folder dialog (`rfd`); accepts a vanilla root, a Prism data folder or one Prism instance; remembered |
+| Instance | Instances from `install::discover()` plus added folders; versions without a client jar are greyed out ("No client jar") |
+| Add folder | Native folder dialog (`rfd`); accepts a vanilla root, a Prism data folder or one Prism instance; remembered |
 | Rescan | Re-reads install folders and saves |
-| World | Saves of the chosen instance; shows the in-game name and version from `level.dat` |
-| Centre | Spawn (default) or custom block X/Z; "Use camera position" copies the camera's column |
-| Detail radius | 0–128 chunks (default 8): every block is loaded within it (the former Radius) |
-| Far radius | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview, the path tracer and shader packs with Distant Horizons programs. Saved with the app and in project files (`far_radius`) |
-| Memory budget | Auto (half of the RAM, shown in GB) or Custom whole GB (M8 task 3, ADR 0020); saved with the app and in project files (`memory_budget_gb`) |
-| Estimate | "289 chunks, 289 saved · peak ≈ 2.1 GB (far terrain 0.2 GB) of 34 GB": chunks in the square, chunks the save has (region headers out to radius 512, cached per world and centre chunk), and the estimated peak for the engines in use, far terrain included. Over budget, a warning names the detail radius Load will use ("Over the memory budget: Load uses detail radius 21 (1849 saved chunks, ≈ 3.8 GB)") |
-| Y | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
+| Save | Saves of the chosen instance; shows the in-game name and version from `level.dat` |
+| Centre | Spawn (default) or Custom block X/Z; "From camera" copies the camera's column |
+| Radius | 0–128 chunks (default 8): every block is loaded within it (the former Radius) |
+| Far | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview, the path tracer and shader packs with Distant Horizons programs. Saved with the app and in project files (`far_radius`) |
+| Memory | Auto (half of the RAM, shown in GB) or Custom whole GB (M8 task 3, ADR 0020); saved with the app and in project files (`memory_budget_gb`) |
+| Estimate | "289 chunks · ≈ 2.1 GB": chunks in the square and the estimated peak for the engines in use, far terrain included; the tooltip adds the chunks the save has (region headers out to radius 512, cached per world and centre chunk) and the budget. Over budget, a warning names the radius Load will use ("Over budget: loads radius 21 (1849 chunks, ≈ 3.8 GB)") |
+| Height | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
 | Resource packs | See "Resource packs" below |
 | Load / Cancel | Starts a background load with the instance's enabled packs; Cancel stops it at the next stage (a chunk read finishes first) |
 
@@ -162,7 +219,7 @@ saved per instance (`project.packs`, keyed by game folder).
 |---|---|
 | Enabled (top wins) | Enabled packs, highest priority first, like the game's pack screen. ⏶/⏷ move a pack, − disables it. "None: vanilla textures" when empty |
 | Available | The instance's `resourcepacks/` (zips and folders with `pack.mcmeta`) plus added packs, sorted by name; + enables a pack on top; ✕ forgets an added pack |
-| Add pack… | Zip file… or Folder… (native dialog); the pack is remembered for this instance and enabled on top |
+| Add | Zip file… or Folder… (native dialog); the pack is remembered for this instance and enabled on top |
 | Rescan | Re-reads `resourcepacks/` and every pack's `pack.mcmeta` |
 | Max texture size | 16–512 px (default 128; `project.max_texture_size`, for all instances and also for command-line loads). Textures larger than this are scaled down (ADR 0009). With a world on screen it shows "Up to N MiB per texture map" for its layer count; warns above 256 px |
 | Apply | Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled packs or the texture size differ from what it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and texture size and keeps the camera, without reading chunks again (see below) |
@@ -238,7 +295,7 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
 | Home | — | Shows the Home screen (see "Home screen"); the project stays open, with its world, and Continue returns to it |
 | New… | Cmd/Ctrl-N | Opens the New Project dialog on the open project's mode (see "New Project dialog"); Home's New Image / New Video open it on that mode |
 | Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder") |
-| Open Project File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
+| Open File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
 | Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
 | Save As… | Shift-Cmd/Ctrl-S | Asks for a name and place, then writes the folder `<name>.aktis` there (a `.toml` or `.aktis.toml` ending is dropped). An existing project folder is overwritten (the dialog asks first); an existing folder that isn't empty and isn't a project folder is refused |
 
@@ -764,7 +821,7 @@ Shown on the Inspector's Render tab (the Render panel before M9 task 7) with Sha
 | Control | Does |
 |---|---|
 | Pack | None, or a pack from the chosen instance's `shaderpacks/` (`aktis_sp::find_packs`: zips and folders with `shaders/`) plus added packs; ✕ forgets an added pack. Saved per instance. With `--shaderpack` it shows that pack instead |
-| Add pack… | Zip file… or Folder… (native dialog); remembered for this instance and selected |
+| Add | Zip file… or Folder… (native dialog); remembered for this instance and selected |
 | Rescan | Lists `shaderpacks/` again |
 | Reload | Reads and compiles the pack again (after editing it) |
 | Status | Spinner "Reading / Compiling / Building geometry for / Uploading <pack>…", then "16 programs · compiled in 1.7 s · world in 0.1 s" (hover: default options only), or the error. With far terrain loaded, a line says "Far terrain through the pack's Distant Horizons programs" or warns "No far terrain: this pack has no Distant Horizons programs." (M8 task 8) |
@@ -816,10 +873,16 @@ while the camera moves or turns; the frame rate readout shows "idle" otherwise.
 
 ### Video workspace (M9 task 7)
 
-A Video project's workspace (ADR 0022). The header holds Home, the name, the VIDEO badge,
-the canvas chip, fps and length, the engine (Preview / Path tracer / Shader pack; choosing
-one shows the Inspector's Render tab), and on the right **Animate** / **Deliver** and
+A Video project's workspace (ADR 0022). The bar (see "Workspace bar") holds the mode
+"Video", fps and length, and on the right the engine, **Animate** / **Deliver** and
 **Render** (opens Deliver). The page isn't saved; projects open on Animate.
+
+**Workspace bar** (both modes; `header.rs`, ADR 0023): one row of 38 pt replaces the menu
+bar and the header. Left to right: the ἀκτίς mark (Home), File, Edit, the project name
+(`•` when unsaved), the mode, the canvas chip `1920 × 1080`, Video's `30 fps · 0:10`; on
+the right the engine (Preview / Path tracer / Shader pack, a segmented control; choosing one
+shows the Inspector's Render tab), then Video's Animate / Deliver and Render, or Image's
+Render. Project notes (missing world, errors) show in a strip under the bar, with Dismiss.
 
 **Animate**
 
@@ -835,9 +898,9 @@ one shows the Inspector's Render tab), and on the right **Animate** / **Deliver*
 
 | Tab | Content |
 |---|---|
-| Camera | Position and yaw/pitch readout, Roll, FOV (vertical; stays when the canvas changes), fly speed, the Controls help |
+| Camera | Position, yaw and pitch readouts, Roll, FOV (vertical; stays when the canvas changes), Fly speed, the Controls help |
 | Light | Sun altitude, azimuth and size, Haze (sky turbidity), then Fog (density, height falloff, base height, colour, forward scattering) |
-| Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG…, the Viewport section (see "Canvas"). Locked while a job runs |
+| Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls) |
 
 In Video projects a **◆** stands in front of each animatable field (position, yaw, pitch,
@@ -852,9 +915,9 @@ animated yet it turns its stopwatch on with a key at the playhead
 |---|---|
 | Left: Output | Presets: **Web** (H.264, CRF 18), **Small** (H.264, CRF 28), **Archive** (H.265, CRF 22), **Edit** (ProRes 422 HQ), **Frames** (PNG sequence); Custom shows when the settings match none. Video presets are greyed without ffmpeg. Below: format, quality, Keep frames, ffmpeg (see "Video encoding") |
 | Left: Destination | The file or folder animation jobs write: by default `<project>/exports/<name>.mp4` (`.mov` for ProRes; a folder `exports/<name>/` for frames), created when a job is added. **Choose…** picks a video file or a frames folder (`[output] path`); **Default** goes back to the exports folder. A chosen file adapts to the format (`fly.mp4` → `fly.mov`, or the folder `fly/` for frames). An untitled project without a chosen place asks when a job is added, as before |
-| Left: A render covers | Frames in to out at the fps, the canvas size, the engine (and spp) |
+| Left: Render | Frames in to out, the fps, the canvas size, the engine (and spp) |
 | Centre | The frame at the playhead, with the transport bar under it |
-| Bottom | The render queue (see "Render queue"): Add animation… (no dialog when there is a destination), Add still…, Start, Cancel, Clear finished, the job list |
+| Bottom | The render queue (see "Render queue"): Add animation (no dialog when there is a destination), Add still, Start, Cancel, Clear finished, the job list |
 
 ### Autosave and recovery (M9 task 9)
 
@@ -873,8 +936,8 @@ the tick, the quit and recovery dialogs.
 
 ### Image workspace (M9 task 8)
 
-An Image project's workspace (ADR 0022). The header holds Home, the name, the IMAGE badge,
-the canvas chip, the engine and on the right **Render Image**. There is no timeline,
+An Image project's workspace (ADR 0022). The bar (see "Workspace bar") holds the mode
+"Image", and on the right the engine and **Render**. There is no timeline,
 playback, render queue or Output section; the Inspector has no ◆.
 
 | Area | Content |
@@ -891,19 +954,19 @@ elsewhere ends it); **Delete** removes it. The view the camera is exactly on is 
 name goes into renders made from it. Views are part of the project's unsaved changes (not of
 undo). Planned: a small picture per view.
 
-**Render Image** renders the canvas with the header's engine: the path tracer to the
+**Render** renders the canvas with the bar's engine: the path tracer to the
 Render tab's samples (with denoise as set there), the preview and shader packs one frame.
 It runs as a still job through the render queue machinery (hidden in Image projects:
 loading the project's world and building its pack as needed), into `renders/NNNN.png` in the
-project folder; an untitled project is saved first. While it runs the header shows
-"Rendering 120 / 256 spp" (or "Preparing…") with **Stop** (path tracer: saves the image as
+project folder; an untitled project is saved first. While it runs the bar shows
+"120 / 256 spp" (or "Preparing") and a spinner with **Stop** (path tracer: saves the image as
 far as it got, marked "stopped") and **Cancel** (throws it away), and the viewport shows the
 render as it accumulates. A finished render joins the strip and is shown.
 
 **Renders strip** (`render_history.rs`): newest first, with a thumbnail (decoded once,
 192 px), "#4 · 256 spp" and "pinned". Click shows the render fitted in the centre with its
 details ("#4 · Path tracer · 256 spp · 1920 × 1080 · 12 s · Gate"); **Live** or Esc goes
-back to the engine. Right-click: **Compare with the shown render**, **Pin (always keep)** /
+back to the engine. Right-click: **Compare** (with the shown render), **Pin** (always keep) /
 Unpin, **Move to Trash**. **Export…** copies the shown render to a PNG anywhere
 (suggested "<project> 0004.png"). The last 20 unpinned renders are kept; older ones are
 deleted when a new one arrives; pinned ones never drop. `renders/index.toml` lists them;
@@ -915,18 +978,20 @@ drawn fitted to A's size.
 
 ### Home screen (M9 task 4)
 
-The start screen (ADR 0022). Left: navigation (All projects, Image, Video, Minecraft). Top:
-New Image, New Video, Open… (a project folder, Cmd/Ctrl-O), Open File… (a `.toml`), and on
-the right search, sort and grid/list.
+The start screen (ADR 0022; restyled in ADR 0023). Top: the banner ἀκτίς (Greek for
+"ray") in Noto Serif Display Light, with the Projects and Minecraft tabs on the right and a
+rule under both. Projects: **New image** (the primary button), New video, Open (a project
+folder, Cmd/Ctrl-O), Open file (a `.toml`), and on the right search, the mode filter (All /
+Image / Video), sort (Recent / Name) and Grid / List. There is no sidebar.
 
 | Part | Does |
 |---|---|
-| Continue | Card for the open project (name, mode, canvas, world or "loading…", "unsaved changes"), shown when it has a file, a world or a load; Continue shows its workspace |
-| Recents | `recent` from `app.ron`, filtered by the mode in the navigation and the search (name or world, ignoring case), sorted by Last opened (default) or Name. Grid: cards with a 16:9 thumbnail (or the mode's name), name, "(open)", mode and canvas (Video adds `30 fps · 0:10`), world and date ("3 h ago", "Yesterday", then the date). List: one row each with a small thumbnail. Click opens (asking to save first, as Open does) |
-| Project menu | … on the card or row, or right-click: Open, Reveal (Finder `open -R`, Explorer `/select,`, Linux opens the folder), Duplicate ("<name> copy", "<name> copy 2" …; a folder is copied whole except `.autosave.toml`, and the copy goes first in Recents), Rename… (a dialog; refuses a taken name; the open project keeps working under its new path), Remove from Recents, Move to Trash… / Move to Recycle Bin… (confirmed; greyed for the open project; `trash` crate) |
-| Missing project | Greyed, "Missing" with Locate…: a folder (or a `.toml` for an older file) is picked and the entry points there, keeping its place and date |
-| Drop | Dropping a project folder or `.aktis.toml` file anywhere on the window opens it (asking to save first); a hint covers the window while files hover |
-| Minecraft | Installs found and folders added (Add folder…, Rescan, Remove), and per instance its game folder, client jar (or "launch this version once") and the resource and shader packs added from outside its own folders, each with Forget. Choosing worlds and enabling packs stays in the workspace's Project panel for now |
+| Continue | A strip for the open project (thumbnail, name, mode, canvas, world or "loading", "unsaved"), shown when it has a file, a world or a load; Continue (or the thumbnail) shows its workspace |
+| Recents | `recent` from `app.ron`, filtered by the mode filter and the search (name or world, ignoring case), sorted by Recent (last opened, default) or Name. Grid: borderless cards that share the row's width (at least 200 pt each) with an outlined 16:9 thumbnail (an empty box without one; white outline for the open project), name with its age ("3 h ago", "Yesterday", then the date; "open" for the open project) and ⋯, then mode and canvas (Video adds `30 fps · 0:10`). List: one row each with a small thumbnail, mode and canvas, world and age. Click opens (asking to save first, as Open does). Empty: "No projects", or "No matches" |
+| Project menu | ⋯ on the card or row, or right-click: Open, Reveal (Finder `open -R`, Explorer `/select,`, Linux opens the folder), Duplicate (`"<name> copy"`, `"<name> copy 2"` …; a folder is copied whole except `.autosave.toml`, and the copy goes first in Recents), Rename… (a dialog; refuses a taken name; the open project keeps working under its new path), Remove from recent, Move to Trash… / Move to Recycle Bin… (confirmed; greyed for the open project; `trash` crate) |
+| Missing project | Greyed, "Missing" with Locate: a folder (or a `.toml` for an older file) is picked and the entry points there, keeping its place and date |
+| Drop | Dropping a project folder or `.aktis.toml` file anywhere on the window opens it (asking to save first); "Drop to open" covers the window while files hover |
+| Minecraft | Installs found and folders added (Add folder, Rescan, Remove), and per instance its game folder, a warning when it has no client jar, and the resource and shader packs added from outside its own folders, each with Forget. Choosing worlds and enabling packs stays in the workspace's Project panel for now |
 | Notes | Errors (a failed rename, trash, open or locate) show at the top, with Dismiss |
 
 Saved: `home` in `app.ron` (grid or list, sort). The page, search and filter aren't saved.
@@ -989,7 +1054,7 @@ line's `--world` keeps working: it opens an untitled Video project on that world
 
 | Area | Content |
 |---|---|
-| Header | Home · name (`•` unsaved) · mode badge · canvas chip `3840 × 2160` (Video adds `30 fps · 0:10`) · engine (Preview / Path tracer / Shader pack) · Video: Animate / Deliver, Render (built: tasks 6–7) |
+| Bar | ἀκτίς (Home) · File · Edit · name (`•` unsaved) · mode · canvas chip `3840 × 2160` (Video adds `30 fps · 0:10`) · engine (Preview / Path tracer / Shader pack) · Video: Animate / Deliver, Render (built: tasks 6–7; one bar since ADR 0023) |
 | Left: World | World and selection (today's Project panel minus the install lists), resource packs, shader pack, memory budget |
 | Centre | Viewport showing the canvas frame; Fit / 100 %; Preview scale 25 / 50 / 100 % |
 | Right: Inspector | Tabs Camera (FOV, roll, speed), Light (sun, sky, fog), Render (engine settings, samples, denoise), Post (exposure) (built: task 7, see "Video workspace") |
@@ -1024,6 +1089,7 @@ project file, if any, joins the recents).
 
 ## Open questions
 
+- ADR 0023: a light Graphite theme, if users ask for one. (Default: dark only.)
 - A world load that moves the camera (Load, Open with another world) is an undo step, so
   Undo can put the camera back in the old world's coordinates. (Default: keep it; revisit
   if it surprises in use.)

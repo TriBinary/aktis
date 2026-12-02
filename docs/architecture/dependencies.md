@@ -54,6 +54,17 @@ used.
 | `winresource` | 0.1 | app (build, Windows hosts) | Used | Embeds `aktis.ico` and version info in `aktis.exe` from `build.rs`. MIT. Needs the Windows SDK's `rc.exe` (MSVC toolchains have it); a build-dependency only on `cfg(windows)` hosts, so macOS builds never compile it. |
 | `sysinfo` | 0.40 | app | Used | Total system RAM for the memory budget's Auto setting (M8 task 3, ADR 0020). `default-features = false`, feature `system` only; read once. MIT. Pure Rust (on macOS through `objc2-core-foundation` / `objc2-io-kit` and `libc`; no C build). |
 
+## Bundled assets
+
+| Asset | Licence | Used by | Notes |
+|---|---|---|---|
+| Inter (variable) | SIL OFL 1.1 | app | UI text (`theme.rs`, ADR 0023). |
+| JetBrains Mono (variable) | SIL OFL 1.1 | app | Numbers and monospace. |
+| Noto Serif Display Light, Greek/Latin subset | SIL OFL 1.1 | app | The ἀκτίς banner. Subset with fontTools; name table (with licence) kept. |
+
+All live in `crates/aktis-app/assets/fonts/` with their licence texts and a README giving
+sources and the subset commands; they are embedded in the binary with `include_bytes!`.
+
 ## Adding a dependency
 
 1. Add it to `[workspace.dependencies]` with minimal features.

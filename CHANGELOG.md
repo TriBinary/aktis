@@ -14,8 +14,13 @@ uses [Semantic Versioning](https://semver.org/).
   showed egui's default icon). The logo also heads the README. The icons live in
   `crates/aktis-app/assets/icon/`; `scripts/make-icons.sh` regenerates them from the master
   PNG.
+- Bundled fonts (SIL OFL 1.1, in `crates/aktis-app/assets/fonts/` with their licences):
+  Inter for the UI, JetBrains Mono for numbers, and a Greek/Latin subset of Noto Serif
+  Display Light for the banner.
 
 ### Fixed
+
+- The Inspector's Render tab showed the Viewport section twice. It now shows it once.
 
 - CI's docs build (`cargo doc` with `-D warnings`) failed on two doc comments in `aktis-app`
   whose `<stem>` / `<name>` placeholders rustdoc read as unclosed HTML tags. They are now
@@ -23,6 +28,16 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- New look, "Graphite" (ADR 0023): a dark, flat, square theme with one accent (off-white
+  ink on near-black), thin rules instead of boxes, and a fixed type scale. There is no light
+  theme any more.
+- Home shows the Greek banner "ἀκτίς" in Noto Serif Display, with tabs below it instead of a
+  side menu. Project cards fill the row width; Grid/List and sort sit beside the search.
+- The workspace has one 38 pt bar: the ἀκτίς mark (back to Home), menus, project name,
+  canvas and fps, then Render and the engine switch on the right.
+- Panels use label/value rows, segmented controls for small choices and primary buttons
+  for the main action. All UI text is shorter: no explanatory lines, short tooltips, short
+  notes and dialogs.
 - The documented local checks (`CLAUDE.md`, `CONTRIBUTING.md`, `docs/dev/`, the PR
   template) now include CI's `cargo doc` step, and `CLAUDE.md` §7 says to put `<…>`
   placeholders and generics in doc comments inside backticks.
