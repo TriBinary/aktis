@@ -54,7 +54,7 @@ struct Frame {
     // Height fog (aktis_render::fog::FogModel): x = extinction per block at the base height
     // (0 = no fog), y = height falloff per block, z = base height (mesh-relative), w = HG g.
     fog: vec4<f32>,
-    // rgb = fog scattering colour (albedo).
+    // rgb = fog scattering colour (albedo), w = number of fog layers (M12 task 9, 0–4).
     fog_color: vec4<f32>,
     // Far terrain (aktis_pt::far::FarField): x, z = mesh-relative corner of its chunk grid,
     // y = offset from a stored height to a mesh-relative y, w = highest top (mesh-relative).
@@ -76,6 +76,36 @@ struct Frame {
     projection: vec4<f32>,
     // Motion blur (M11): x = camera snapshots across the shutter (0 = none, else 2..8).
     motion: vec4<u32>,
+    // Sky (M12): x = model (0 Preetham from perez/zenith, 1 Nishita from the sky texture,
+    // 2 an equirectangular sky map in the sky texture: solid, gradient, image); y = 1:
+    // transparent background (camera rays that reach the sky add nothing and get alpha 0);
+    // z = 1: importance-sample the image sky from `sky_cdf` (M12 task 2).
+    sky_mode: vec4<u32>,
+    // x = sky light intensity (sky.intensity); what the camera sees directly (bounce 0, also
+    // through glass and water) as a multiple of the lighting: y = sky (sky.seen_intensity),
+    // z = sun disk (sun.seen_intensity, 0 with the disc hidden) (M12 task 6).
+    sky_scale: vec4<f32>,
+    // World → sky map frame, as three rows (image skies; identity otherwise) (M12 task 2).
+    sky_rot: array<vec4<f32>, 3>,
+    // Directional light (M12 task 10): xyz = unit direction towards it (the sun, or the moon
+    // opposite it once the sun is at or below the horizon), w = 1 when it is the moon.
+    // `sun_light` and `sun_disk` hold its irradiance and uniform disk radiance.
+    light: vec4<f32>,
+    // The moon seen directly: rgb = radiance of a white texel of its texture (binding 19),
+    // w = tan of its angular radius (the sprite's half width).
+    moon: vec4<f32>,
+    // Night sky: rgb = glow added to the Preetham and Nishita skies (before the sky
+    // intensity), w = star brightness as seen (0: none).
+    night: vec4<f32>,
+    // Cloud layer (M12 task 8, aktis_render::sky::clouds::CloudLayer): x = mesh-relative y of
+    // the boxes' bottoms, y = box height, z = column width, w = 1 when on.
+    clouds: vec4<f32>,
+    // xy = mesh-relative x, z of texel (0, 0)'s corner, z = reach round the camera, w = the
+    // chance a ray stops at a box (CLOUD_ALPHA).
+    cloud_grid: vec4<f32>,
+    // Fog layers (M12 task 9, aktis_render::fog::LayerModel): x = mesh-relative height of the
+    // middle, y = thickness, z = density; the first `fog_color.w` are used.
+    fog_layers: array<vec4<f32>, 4>,
     // Snapshot i: eye (mesh-relative), forward, right, up at 4i..4i+3 (xyz).
     shutter: array<vec4<f32>, 32>,
 }
@@ -163,6 +193,20 @@ struct LightEntry {
 // 0..LENS_MASK are each row's conditional CDF, the last row the row marginal. 1×1 when
 // the lens is round.
 @group(0) @binding(15) var lens_cdf: texture_2d<f32>;
+// Sky texture (M12): the Nishita table (aktis_render::sky::nishita, elevation × azimuth from
+// the sun) or a world equirectangular sky map (aktis_render::sky::EnvMap); a 1×1 stand-in
+// for Preetham. The sampler repeats across and clamps top and bottom.
+@group(0) @binding(16) var sky_map: texture_2d<f32>;
+@group(0) @binding(17) var sky_sampler: sampler;
+// Image sky importance sampling (M12 task 2): `R32Float`, w × (h + 1): rows 0..h-1 hold each
+// row's cumulative distribution (the last texel 1), row h the distribution over rows
+// (`aktis_render::sky::EnvCdf`). 1×1 when unused.
+@group(0) @binding(18) var sky_cdf: texture_2d<f32>;
+// The moon's texture for this phase (M12 task 10), `Rgba8UnormSrgb`, read with `textureLoad`
+// (pixel art, nearest texel); black or transparent around the moon.
+@group(0) @binding(19) var moon_tex: texture_2d<f32>;
+// The cloud map (M12 task 8): `R8Unorm`, 1 = cloud, repeating; 1×1 clear without one.
+@group(0) @binding(20) var cloud_map: texture_2d<f32>;
 
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
@@ -1069,8 +1113,217 @@ fn xyy_to_linear_srgb(c: vec3<f32>) -> vec3<f32> {
     ), vec3<f32>(0.0));
 }
 
-// Preetham sky radiance in unit direction `dir` (no sun disk).
+// Texture coordinates of unit `dir` in the Nishita table for a sun in unit direction `sun`
+// (mirror of aktis_render::sky::nishita::lut_coords): columns = sqrt(elevation / 90°),
+// rows = azimuth from the sun 0–180°, texel centres at the ends.
+fn nishita_uv(dir: vec3<f32>, sun: vec3<f32>) -> vec2<f32> {
+    let size = vec2<f32>(textureDimensions(sky_map));
+    let elevation = asin(clamp(dir.y, 0.0, 1.0));
+    let x = sqrt(elevation / (0.5 * PI)) * (size.x - 1.0);
+    let c = abs(dir.x * sun.z - dir.z * sun.x);
+    let d = dir.x * sun.x + dir.z * sun.z;
+    var azimuth = 0.0;
+    if c > 1e-9 || abs(d) > 1e-9 {
+        azimuth = atan2(c, d);
+    }
+    let y = azimuth / PI * (size.y - 1.0);
+    return (vec2<f32>(x, y) + vec2<f32>(0.5)) / size;
+}
+
+// Texture coordinates of unit `dir` in a world equirectangular map (mirror of
+// aktis_render::sky::equirect_uv: centre column north, u growing east, v = 0 up).
+fn equirect_uv(dir: vec3<f32>) -> vec2<f32> {
+    var u = 0.5;
+    if abs(dir.x) > 1e-9 || abs(dir.z) > 1e-9 {
+        u = 0.5 + atan2(dir.x, -dir.z) / (2.0 * PI);
+    }
+    return vec2<f32>(u, acos(clamp(dir.y, -1.0, 1.0)) / PI);
+}
+
+// Unit direction of map coordinates (inverse of `equirect_uv`).
+fn equirect_dir(uv: vec2<f32>) -> vec3<f32> {
+    let phi = (uv.x - 0.5) * 2.0 * PI;
+    let theta = uv.y * PI;
+    return vec3<f32>(sin(theta) * sin(phi), cos(theta), -sin(theta) * cos(phi));
+}
+
+// World direction → the sky map's frame (`frame.sky_rot`, orthogonal).
+fn to_sky_map(d: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(frame.sky_rot[0].xyz, d), dot(frame.sky_rot[1].xyz, d),
+        dot(frame.sky_rot[2].xyz, d));
+}
+
+// Sky map frame → world (the transpose).
+fn from_sky_map(m: vec3<f32>) -> vec3<f32> {
+    return m.x * frame.sky_rot[0].xyz + m.y * frame.sky_rot[1].xyz + m.z * frame.sky_rot[2].xyz;
+}
+
+// Whether image-sky light is sampled directly (next to the sun and the glowing blocks).
+fn env_sampling() -> bool {
+    return frame.sky_mode.z != 0u;
+}
+
+fn cdf_at(x: u32, row: u32) -> f32 {
+    return textureLoad(sky_cdf, vec2<i32>(i32(x), i32(row)), 0).r;
+}
+
+// Probability of texel `x` of `row` (the CDF step up to it).
+fn cdf_step(x: u32, row: u32) -> f32 {
+    var lo = 0.0;
+    if x > 0u {
+        lo = cdf_at(x - 1u, row);
+    }
+    return cdf_at(x, row) - lo;
+}
+
+// First index in 0..n whose cumulative value exceeds `u` (mirror of `EnvCdf::find`).
+fn cdf_find(row: u32, n: u32, u: f32) -> u32 {
+    var lo = 0u;
+    var hi = n - 1u;
+    loop {
+        if lo >= hi {
+            break;
+        }
+        let mid = (lo + hi) / 2u;
+        if cdf_at(mid, row) > u {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
+        }
+    }
+    return lo;
+}
+
+// Density per steradian of the table's texel (x, y) at map row coordinate `v`.
+fn env_texel_pdf(x: u32, y: u32, v: f32) -> f32 {
+    let dims = textureDimensions(sky_cdf);
+    let w = dims.x;
+    let h = dims.y - 1u;
+    let s = sin(v * PI);
+    if s <= 0.0 {
+        return 0.0;
+    }
+    let p = cdf_step(y, h) * cdf_step(x, y);
+    return p * f32(w * h) / (2.0 * PI * PI * s);
+}
+
+// A world direction towards the image sky, picked by its brightness, with its density per
+// steradian in w (mirror of `EnvCdf::sample`).
+fn sample_env() -> vec4<f32> {
+    let dims = textureDimensions(sky_cdf);
+    let w = dims.x;
+    let h = dims.y - 1u;
+    let y = cdf_find(h, h, rand());
+    let x = cdf_find(y, w, rand());
+    let uv = vec2<f32>((f32(x) + rand()) / f32(w), (f32(y) + rand()) / f32(h));
+    return vec4<f32>(from_sky_map(equirect_dir(uv)), env_texel_pdf(x, y, uv.y));
+}
+
+// Density per steradian with which `sample_env` picks world direction `dir` (mirror of
+// `EnvCdf::pdf`).
+fn env_pdf(dir: vec3<f32>) -> f32 {
+    let dims = textureDimensions(sky_cdf);
+    let w = dims.x;
+    let h = dims.y - 1u;
+    let uv = equirect_uv(to_sky_map(dir));
+    let x = min(u32(uv.x * f32(w)), w - 1u);
+    let y = min(u32(uv.y * f32(h)), h - 1u);
+    return env_texel_pdf(x, y, uv.y);
+}
+
+// Sky radiance in unit direction `dir` (no sun disk), × the sky intensity: the Preetham
+// formula, the Nishita table or a sky map.
 fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
+    if frame.sky_mode.x == 2u {
+        return textureSampleLevel(sky_map, sky_sampler, equirect_uv(to_sky_map(dir)), 0.0).rgb
+            * frame.sky_scale.x;
+    }
+    // The atmospheres get the night glow (0 by day, M12 task 10).
+    if frame.sky_mode.x == 1u {
+        let uv = nishita_uv(dir, frame.sun.xyz);
+        return (textureSampleLevel(sky_map, sky_sampler, uv, 0.0).rgb + frame.night.rgb)
+            * frame.sky_scale.x;
+    }
+    return (preetham_radiance(dir) + frame.night.rgb) * frame.sky_scale.x;
+}
+
+// ---- Night sky (M12 task 10; mirror of aktis_render::sky::moon) ----
+
+// The moon's texture seen in unit direction `dir` (linear, premultiplied by its alpha), 0
+// outside its square sprite. The sprite faces the viewer with its top towards the zenith.
+fn moon_seen(dir: vec3<f32>) -> vec3<f32> {
+    let l = frame.light.xyz;
+    let c = dot(dir, l);
+    if c <= 0.0 || frame.moon.w <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    // Sprite axes: right (horizontal) and up, both perpendicular to the moon direction.
+    var right = cross(l, vec3<f32>(0.0, 1.0, 0.0));
+    if dot(right, right) < 1e-8 {
+        right = vec3<f32>(1.0, 0.0, 0.0);
+    }
+    right = normalize(right);
+    let up = cross(right, l);
+    // Gnomonic coordinates on the plane tangent to the sky at the moon, -1..1 across it.
+    let p = dir / c;
+    let xy = vec2<f32>(dot(p, right), dot(p, up)) / frame.moon.w;
+    if abs(xy.x) >= 1.0 || abs(xy.y) >= 1.0 {
+        return vec3<f32>(0.0);
+    }
+    let size = textureDimensions(moon_tex);
+    let uv = vec2<f32>(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
+    let texel = min(vec2<u32>(uv * vec2<f32>(size)), size - vec2<u32>(1u));
+    let t = textureLoad(moon_tex, texel, 0);
+    return t.rgb * t.a * frame.moon.rgb;
+}
+
+// Hash of three integers to 0..1 (for the stars).
+fn hash3(c: vec3<i32>) -> f32 {
+    let h = pcg_hash(bitcast<u32>(c.x) ^ pcg_hash(bitcast<u32>(c.y) ^ pcg_hash(bitcast<u32>(c.z))));
+    return f32(h) / 4294967295.0;
+}
+
+// Cells per unit along each axis of the star grid: about 0.19° per cell on the sky.
+const STAR_CELLS: f32 = 300.0;
+// Chance that a cell the sphere passes through holds a star (a few thousand above the
+// horizon).
+const STAR_CHANCE: f32 = 0.004;
+// Angular radius of a star, in cells (each sits in its cell's middle 60 %, so it never spills
+// into a neighbour).
+const STAR_RADIUS: f32 = 0.18;
+// Peak radiance of the brightest star at Stars 1 (aktis_render::sky::moon::STAR_RADIANCE).
+const STAR_RADIANCE: f32 = 0.03;
+
+// Procedural stars seen in unit direction `dir`, × the night's star brightness: the sphere is
+// cut by a 3D grid; a hashed few of its cells hold a small round star of random brightness
+// and a slight colour. They fade towards the horizon and are fixed to the world.
+fn stars_seen(dir: vec3<f32>) -> vec3<f32> {
+    if frame.night.w <= 0.0 || dir.y <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let g = dir * STAR_CELLS;
+    let cell = vec3<i32>(floor(g));
+    if hash3(cell) >= STAR_CHANCE {
+        return vec3<f32>(0.0);
+    }
+    let jitter = vec3<f32>(hash3(cell + vec3<i32>(17, 0, 0)), hash3(cell + vec3<i32>(0, 31, 0)),
+        hash3(cell + vec3<i32>(0, 0, 47)));
+    let star = normalize(vec3<f32>(cell) + vec3<f32>(0.2) + 0.6 * jitter);
+    let r = STAR_RADIUS / STAR_CELLS;
+    let d = length(dir - star);
+    if d >= r {
+        return vec3<f32>(0.0);
+    }
+    let shade = hash3(cell + vec3<i32>(5, 9, 13));
+    let brightness = pow(hash3(cell + vec3<i32>(3, 7, 11)), 3.0);
+    // From slightly orange to slightly blue.
+    let tint = mix(vec3<f32>(1.0, 0.85, 0.7), vec3<f32>(0.75, 0.85, 1.0), shade);
+    let horizon = smoothstep(0.0, 0.15, dir.y);
+    return tint * (brightness * STAR_RADIANCE * frame.night.w * horizon);
+}
+
+// Preetham sky radiance in unit direction `dir` (no sun disk, sky intensity not applied).
+fn preetham_radiance(dir: vec3<f32>) -> vec3<f32> {
     let d = above_horizon(dir);
     let gamma = acos(clamp(dot(d, frame.sun.xyz), -1.0, 1.0));
     let cg = cos(gamma);
@@ -1084,7 +1337,7 @@ fn sky_radiance(dir: vec3<f32>) -> vec3<f32> {
 // a point sun).
 fn sample_sun_dir() -> vec3<f32> {
     let cos_radius = frame.sun_light.w;
-    let s = frame.sun.xyz;
+    let s = frame.light.xyz;
     if cos_radius >= 1.0 {
         return s;
     }
@@ -1410,17 +1663,22 @@ fn is_translucent(q: Quad) -> bool {
 // ---- Fog (mirror of aktis_render::fog, ADR 0013) ----
 
 fn fog_on() -> bool {
-    return frame.fog.x > 0.0;
+    return frame.fog.x > 0.0 || frame.fog_color.w > 0.0;
 }
 
-// Extinction per block at height `y`: density · e^(−k (y − base)).
+// Number of fog layers in use (M12 task 9).
+fn fog_layer_count() -> u32 {
+    return u32(frame.fog_color.w);
+}
+
+// Extinction per block at height `y` of the height fog: density · e^(−k (y − base)).
 fn fog_extinction(y: f32) -> f32 {
     return frame.fog.x * exp(clamp(-frame.fog.y * (y - frame.fog.z), -80.0, 80.0));
 }
 
-// Optical depth along `t` blocks from height `y0` with vertical direction `dy`; `t` ≥ BIG/2
-// means to infinity (finite only going up; BIG otherwise).
-fn fog_depth(y0: f32, dy: f32, t: f32) -> f32 {
+// The height fog's optical depth along `t` blocks from height `y0` with vertical direction
+// `dy`; `t` ≥ BIG/2 means to infinity (finite only going up; BIG otherwise).
+fn fog_height_depth(y0: f32, dy: f32, t: f32) -> f32 {
     let s0 = fog_extinction(y0);
     if s0 <= 0.0 {
         return 0.0;
@@ -1439,23 +1697,103 @@ fn fog_depth(y0: f32, dy: f32, t: f32) -> f32 {
     return s0 * (1.0 - exp(clamp(-x, -80.0, 80.0))) / a;
 }
 
+// erfc, Abramowitz & Stegun 7.1.26 (mirror of aktis_render::fog::erfc).
+fn erfc(x: f32) -> f32 {
+    let z = abs(x);
+    let t = 1.0 / (1.0 + 0.3275911 * z);
+    let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027
+        + t * 1.061405429))));
+    let r = poly * exp(-z * z);
+    return select(2.0 - r, r, x >= 0.0);
+}
+
+// erf(b) − erf(a) without cancellation near ±1 (mirror of aktis_render::fog::erf_diff).
+fn erf_diff(a: f32, b: f32) -> f32 {
+    if a >= 0.0 && b >= 0.0 {
+        return erfc(a) - erfc(b);
+    }
+    if a <= 0.0 && b <= 0.0 {
+        return erfc(-b) - erfc(-a);
+    }
+    return erfc(a) - erfc(b);
+}
+
+// Extinction of layer `l` (height, thickness, density) at height `y`.
+fn fog_layer_extinction(l: vec4<f32>, y: f32) -> f32 {
+    let u = (y - l.x) / l.y;
+    return l.z * exp(-min(u * u, 80.0));
+}
+
+// Optical depth of layer `l` (mirror of LayerModel::optical_depth); `t` ≥ BIG/2 = infinity.
+fn fog_layer_depth(l: vec4<f32>, y0: f32, dy: f32, t: f32) -> f32 {
+    let w = l.y;
+    let u0 = (y0 - l.x) / w;
+    if t >= 0.5 * BIG {
+        if abs(dy) < 1e-8 {
+            return select(0.0, BIG, fog_layer_extinction(l, y0) > 0.0);
+        }
+        let rest = select(erfc(-u0), erfc(u0), dy > 0.0);
+        return l.z * w / abs(dy) * 0.8862269 * rest;
+    }
+    if abs(dy * t) < 0.01 * w {
+        let mid = fog_layer_extinction(l, y0 + 0.5 * dy * t);
+        return t / 6.0 * (fog_layer_extinction(l, y0) + 4.0 * mid
+            + fog_layer_extinction(l, y0 + dy * t));
+    }
+    let u1 = (y0 + dy * t - l.x) / w;
+    return max(l.z * w / dy * 0.8862269 * erf_diff(u0, u1), 0.0);
+}
+
+// Optical depth of all the fog (height fog and layers) along `t` blocks from height `y0` with
+// vertical direction `dy`; `t` ≥ BIG/2 means to infinity.
+fn fog_depth(y0: f32, dy: f32, t: f32) -> f32 {
+    var d = fog_height_depth(y0, dy, t);
+    for (var i = 0u; i < fog_layer_count(); i++) {
+        d += fog_layer_depth(frame.fog_layers[i], y0, dy, t);
+    }
+    return min(d, BIG);
+}
+
 // Free-flight distance for uniform `u` (P(t > s) = fog transmittance over s); BIG if the
-// ray gets through the fog (only going up).
+// ray gets through the fog. The height fog alone: closed form (as before layers); with
+// layers: doubling then bisection on fog_depth (mirror of FogModel::sample_distance).
 fn fog_sample_distance(y0: f32, dy: f32, u: f32) -> f32 {
-    let s0 = fog_extinction(y0);
-    if s0 <= 0.0 {
-        return BIG;
-    }
     let tau = -log(max(1.0 - u, 1e-12));
-    let a = frame.fog.y * dy;
-    if abs(a) < 1e-6 {
-        return tau / s0;
+    if fog_layer_count() == 0u {
+        let s0 = fog_extinction(y0);
+        if s0 <= 0.0 {
+            return BIG;
+        }
+        let a = frame.fog.y * dy;
+        if abs(a) < 1e-6 {
+            return tau / s0;
+        }
+        let x = tau * a / s0;
+        if x >= 1.0 {
+            return BIG;
+        }
+        return -log(1.0 - x) / a;
     }
-    let x = tau * a / s0;
-    if x >= 1.0 {
+    if fog_depth(y0, dy, BIG) <= tau {
         return BIG;
     }
-    return -log(1.0 - x) / a;
+    var hi = 1.0;
+    for (var i = 0u; i < 64u; i++) {
+        if fog_depth(y0, dy, hi) >= tau {
+            break;
+        }
+        hi *= 2.0;
+    }
+    var lo = 0.0;
+    for (var i = 0u; i < 32u; i++) {
+        let mid = 0.5 * (lo + hi);
+        if fog_depth(y0, dy, mid) < tau {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return 0.5 * (lo + hi);
 }
 
 // Henyey–Greenstein phase function for the cosine between travel and scattered direction.
@@ -1554,6 +1892,129 @@ fn camera_medium(origin: vec3<f32>) -> Medium {
     return m;
 }
 
+// ---- Clouds (M12 task 8; mirror of aktis_render::sky::clouds::CloudLayer::march) ----
+
+// Albedo of the cloud boxes' white diffuse surface (CLOUD_ALBEDO).
+const CLOUD_ALBEDO: f32 = 0.9;
+// Most columns one ray walks (MAX_STEPS).
+const CLOUD_STEPS: u32 = 512u;
+
+fn clouds_on() -> bool {
+    return frame.clouds.w > 0.5;
+}
+
+// Whether column `c` (texel coordinates, unwrapped) holds a box: cloud in the repeating map
+// and its centre within reach of the camera.
+fn cloud_is_box(c: vec2<i32>) -> bool {
+    let centre = frame.cloud_grid.xy + (vec2<f32>(c) + vec2<f32>(0.5)) * frame.clouds.z;
+    if distance(centre, frame.eye.xz) > frame.cloud_grid.z {
+        return false;
+    }
+    let size = vec2<i32>(textureDimensions(cloud_map));
+    let w = ((c % size) + size) % size;
+    return textureLoad(cloud_map, vec2<u32>(w), 0).r > 0.5;
+}
+
+struct CloudHit {
+    // Distance to the box the ray stopped at (< 0: none).
+    t: f32,
+    // The face it entered, facing the ray.
+    n: vec3<f32>,
+    // Shadow mode: the light let through, (1 − alpha) per box entered.
+    trans: f32,
+}
+
+// Walks `ro + t·rd` (t < t_max) through the cloud layer's columns. Path rays (`shadow`
+// false) stop at a box they enter with probability alpha (else pass through it); shadow rays
+// multiply (1 − alpha) per box instead (the smooth expected value).
+fn cloud_march(ro: vec3<f32>, rd: vec3<f32>, t_max: f32, shadow: bool) -> CloudHit {
+    var out = CloudHit(-1.0, vec3<f32>(0.0), 1.0);
+    let y0 = frame.clouds.x;
+    let y1 = y0 + frame.clouds.y;
+    let cell = frame.clouds.z;
+    var t0 = 0.0;
+    var t1 = t_max;
+    if abs(rd.y) < 1e-8 {
+        if ro.y < y0 || ro.y > y1 {
+            return out;
+        }
+    } else {
+        let ta = (y0 - ro.y) / rd.y;
+        let tb = (y1 - ro.y) / rd.y;
+        t0 = max(t0, min(ta, tb));
+        t1 = min(t1, max(ta, tb));
+    }
+    let along = length(rd.xz);
+    if along > 1e-8 {
+        let start = distance(ro.xz, frame.eye.xz);
+        t1 = min(t1, (frame.cloud_grid.z + start + 2.0 * cell) / along);
+    }
+    if t0 >= t1 {
+        return out;
+    }
+    let from_outside = t0 > 0.0;
+    var normal = vec3<f32>(0.0, -sign(rd.y), 0.0);
+    let p = ro + rd * t0;
+    let local = (p.xz - frame.cloud_grid.xy) / cell;
+    var column = vec2<i32>(floor(local));
+    let step = vec2<i32>(sign(rd.xz));
+    var t_next = vec2<f32>(BIG);
+    var delta = vec2<f32>(BIG);
+    if step.x != 0 {
+        t_next.x = t0 + (f32(column.x + select(0, 1, step.x > 0)) - local.x) * cell / rd.x;
+        delta.x = cell / abs(rd.x);
+    }
+    if step.y != 0 {
+        t_next.y = t0 + (f32(column.y + select(0, 1, step.y > 0)) - local.y) * cell / rd.z;
+        delta.y = cell / abs(rd.z);
+    }
+    var t = t0;
+    var inside = !from_outside && cloud_is_box(column);
+    for (var i = 0u; i < CLOUD_STEPS; i++) {
+        let solid = cloud_is_box(column);
+        if solid && !inside {
+            if shadow {
+                out.trans *= 1.0 - frame.cloud_grid.w;
+                if out.trans < 1e-4 {
+                    out.trans = 0.0;
+                    return out;
+                }
+            } else if rand() < frame.cloud_grid.w {
+                out.t = t;
+                out.n = normal;
+                return out;
+            }
+        }
+        inside = solid;
+        if t_next.x < t_next.y {
+            t = t_next.x;
+            if t >= t1 {
+                break;
+            }
+            column.x += step.x;
+            t_next.x += delta.x;
+            normal = vec3<f32>(-f32(step.x), 0.0, 0.0);
+        } else {
+            t = t_next.y;
+            if t >= t1 {
+                break;
+            }
+            column.y += step.y;
+            t_next.y += delta.y;
+            normal = vec3<f32>(0.0, 0.0, -f32(step.y));
+        }
+    }
+    return out;
+}
+
+// Light the clouds let through along a shadow ray (1 without clouds).
+fn cloud_transmittance(ro: vec3<f32>, rd: vec3<f32>, t_max: f32) -> f32 {
+    if !clouds_on() {
+        return 1.0;
+    }
+    return cloud_march(ro, rd, t_max, true).trans;
+}
+
 // Fraction of light (per channel) that reaches `origin` from direction `dir` unblocked,
 // starting in `medium`: 0 at the first opaque or cutout surface; each translucent layer lets
 // (1 − alpha) × its colour through (the expected value of the path rays' random choice, so
@@ -1578,9 +2039,13 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Mediu
                     return vec3<f32>(0.0);
                 }
                 t *= exp(-m.sigma * (t_max - last));
-            } else if fog_on() {
-                t *= exp(-fog_depth(origin.y + dir.y * last, dir.y,
-                    select(t_max - last, BIG, t_max >= BIG)));
+            } else {
+                if fog_on() {
+                    t *= exp(-fog_depth(origin.y + dir.y * last, dir.y,
+                        select(t_max - last, BIG, t_max >= BIG)));
+                }
+                // Above the world: the cloud layer's shadow (M12 task 8).
+                t *= cloud_transmittance(origin, dir, t_max);
             }
             return t;
         }
@@ -1715,6 +2180,9 @@ fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: M
 // Denoiser features of the current path sample (see path_radiance).
 var<private> feature_albedo: vec3<f32>;
 var<private> feature_normal: vec3<f32>;
+// Coverage of the current path sample (M12 task 5): 0 when the camera ray reached the sky
+// without scattering (transparent background), else 1. Accumulated in the normal feature's w.
+var<private> path_alpha: f32;
 
 // Reflectance at normal incidence, for the albedo feature: the diffuse colour, or a
 // conductor's F0 (OIDN's advice for metals).
@@ -1785,17 +2253,27 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
     var refracted = false;
     feature_albedo = vec3<f32>(1.0);
     feature_normal = vec3<f32>(0.0);
+    path_alpha = 1.0;
     loop {
         let h = trace_scene(ro, rd, 0.0, BIG, true);
         if medium.inside {
             // Absorbed along the way (all of it if the ray leaves the world under water).
             throughput *= exp(-medium.sigma * select(BIG, h.t, h.found));
         }
+        // A cloud box before the next surface (M12 task 8): the ray may stop there.
+        var surface_t = select(BIG, h.t, h.found);
+        var cloud = CloudHit(-1.0, vec3<f32>(0.0), 1.0);
+        if clouds_on() && !medium.inside {
+            cloud = cloud_march(ro, rd, surface_t, false);
+            if cloud.t >= 0.0 {
+                surface_t = cloud.t;
+            }
+        }
         // Fog in the air: a free-flight distance shorter than the next surface is a scattering
         // event (a "bounce" in the fog: HG phase function instead of a BRDF).
         if fog_on() && !medium.inside {
             let ts = fog_sample_distance(ro.y, rd.y, rand());
-            if ts < select(BIG, h.t, h.found) {
+            if ts < surface_t {
                 let p = ro + rd * ts;
                 throughput *= frame.fog_color.rgb;
                 if !recorded {
@@ -1815,6 +2293,19 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                         w = power_heuristic(sun_pdf, ph);
                     }
                     radiance += throughput * ph * sun * transmittance(p, l, medium) * w;
+                }
+                if env_sampling() {
+                    // Image sky light, weighted against the phase-sampled bounce.
+                    let es = sample_env();
+                    if es.w > 0.0 {
+                        let ph = hg_phase(dot(rd, es.xyz), g);
+                        var w = 1.0;
+                        if bounce < frame.config.x {
+                            w = power_heuristic(es.w, ph);
+                        }
+                        radiance += throughput * ph * sky_radiance(es.xyz)
+                            * transmittance(p, es.xyz, medium) * (w / es.w);
+                    }
                 }
                 if frame.lights.x > 0u {
                     let last = bounce == frame.config.x;
@@ -1843,14 +2334,102 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 continue;
             }
         }
+        if cloud.t >= 0.0 {
+            // A cloud box's white diffuse surface: Lambert with the sun, image-sky and glowing
+            // quad samples a surface gets, then a cosine-sampled bounce.
+            let n = cloud.n;
+            let p = ro + rd * cloud.t + n * RAY_OFFSET;
+            let albedo = vec3<f32>(CLOUD_ALBEDO);
+            if !recorded {
+                recorded = true;
+                feature_albedo = clamp(throughput * albedo, vec3<f32>(0.0), vec3<f32>(1.0));
+                feature_normal = n;
+                if features_only {
+                    break;
+                }
+            }
+            if has_sun {
+                let l = sample_sun_dir();
+                let c = dot(n, l);
+                if c > 0.0 {
+                    var w = 1.0;
+                    if use_pbr && sun_pdf > 0.0 {
+                        w = power_heuristic(sun_pdf, c / PI);
+                    }
+                    radiance += throughput * albedo / PI * c * sun * transmittance(p, l, medium)
+                        * w;
+                }
+            }
+            if env_sampling() {
+                let es = sample_env();
+                let c = dot(n, es.xyz);
+                if es.w > 0.0 && c > 0.0 {
+                    var w = 1.0;
+                    if bounce < frame.config.x {
+                        w = power_heuristic(es.w, c / PI);
+                    }
+                    radiance += throughput * albedo / PI * c * sky_radiance(es.xyz)
+                        * transmittance(p, es.xyz, medium) * (w / es.w);
+                }
+            }
+            if frame.lights.x > 0u {
+                let last = bounce == frame.config.x;
+                radiance += throughput * sample_lights(p, n, n, -rd, lambert(albedo), use_pbr,
+                    last, medium, false);
+            }
+            if bounce == frame.config.x {
+                break;
+            }
+            let nd = cosine_dir(n);
+            last_pdf = max(dot(n, nd), 0.0) / PI;
+            throughput *= albedo;
+            if bounce + 1u >= frame.config.y {
+                let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05,
+                    0.95);
+                if rand() >= survive {
+                    break;
+                }
+                throughput /= survive;
+            }
+            ro = p;
+            rd = nd;
+            seg_t = 0.0;
+            spec_chain = false;
+            refracted = false;
+            bounce++;
+            continue;
+        }
         if !h.found {
             if !recorded {
                 feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
             }
+            if bounce == 0u && frame.sky_mode.y != 0u {
+                // Transparent background: nothing behind, alpha 0 (fog scattering before
+                // this point made it 1, so the mean is 1 − the fog's transmittance).
+                path_alpha = 0.0;
+                break;
+            }
             var sky = sky_radiance(rd);
-            let in_disk = dot(rd, frame.sun.xyz) >= frame.sun_light.w;
-            if bounce == 0u && in_disk {
-                sky += frame.sun_disk.rgb;
+            if env_sampling() && bounce > 0u {
+                // Also reached by the image sky's light samples: weighted against them. After
+                // water since the last bounce: reflected, no sample takes that path (counts);
+                // refracted, the unbent samples counted it (as for the sun disk).
+                if spec_chain {
+                    sky *= select(1.0, 0.0, refracted);
+                } else {
+                    sky *= power_heuristic(last_pdf, env_pdf(rd));
+                }
+            }
+            let in_disk = dot(rd, frame.light.xyz) >= frame.sun_light.w;
+            if bounce == 0u {
+                // Seen directly (M12 task 6): the seen multipliers, not the lighting ones.
+                // At night the moon's texture and the stars (M12 task 10).
+                sky *= frame.sky_scale.y;
+                if frame.light.w > 0.5 {
+                    sky += moon_seen(rd) + stars_seen(rd);
+                } else if in_disk {
+                    sky += frame.sun_disk.rgb * frame.sky_scale.z;
+                }
             } else if spec_chain {
                 // Reflected off water after a bounce: no shadow ray takes that path, count it.
                 // Refracted: the shadow rays (unbent) counted it already.
@@ -1971,6 +2550,27 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 }
             }
         }
+        if env_sampling() {
+            // Image sky light (M12 task 2), weighted against the BRDF-sampled bounce (full
+            // weight at the last vertex, which doesn't bounce).
+            let es = sample_env();
+            let l = es.xyz;
+            let n_dot_l = dot(n, l);
+            if es.w > 0.0 && n_dot_l > 0.0 && dot(ng, l) > 0.0 {
+                var f = albedo * (n_dot_l / PI);
+                var bp = n_dot_l / PI;
+                if use_pbr {
+                    f = brdf_eval(mat, n, v, l);
+                    bp = brdf_pdf(mat, n, v, l);
+                }
+                var w = 1.0;
+                if bounce < frame.config.x {
+                    w = power_heuristic(es.w, bp);
+                }
+                radiance += throughput * f * sky_radiance(l) * transmittance(p, l, medium)
+                    * (w / es.w);
+            }
+        }
         if frame.lights.x > 0u {
             let last = bounce == frame.config.x;
             radiance += throughput * sample_lights(p, n, ng, v, mat, use_pbr, last, medium, false);
@@ -2068,14 +2668,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(ray.dir != vec3<f32>(0.0)) {
         l = path_radiance(ray.origin, ray.dir, feature_view);
     } else {
-        // Outside a fisheye's 360° circle: black, with empty denoiser features.
+        // Outside a fisheye's 360° circle: black, with empty denoiser features (and
+        // transparent with a transparent background).
         feature_albedo = vec3<f32>(0.0);
         feature_normal = vec3<f32>(0.0);
+        path_alpha = select(1.0, 0.0, frame.sky_mode.y != 0u);
     }
 
-    // Denoiser features, accumulated like the radiance (same jitter, so the same pixel filter).
+    // Denoiser features, accumulated like the radiance (same jitter, so the same pixel filter);
+    // the normal's w sums the coverage.
     var albedo_sum = vec4<f32>(feature_albedo, 1.0);
-    var normal_sum = vec4<f32>(feature_normal, 0.0);
+    var normal_sum = vec4<f32>(feature_normal, path_alpha);
     if frame.size.z > 0u {
         albedo_sum += features[2u * index];
         normal_sum += features[2u * index + 1u];
@@ -2101,7 +2704,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         sum += accum[index];
     }
     accum[index] = sum;
-    let mean = sum.rgb / sum.a;
+    // Mean colour; with a transparent background it is premultiplied by the coverage, so
+    // un-premultiply before tonemapping (`aktis_pt::color::display_rgba`).
+    var mean = sum.rgb / sum.a;
+    var alpha = 1.0;
+    if frame.sky_mode.y != 0u {
+        alpha = normal_sum.w / albedo_sum.a;
+        mean = select(vec3<f32>(0.0), mean / alpha, alpha > 0.0);
+    }
     let shown = linear_to_srgb(aces(mean * frame.params.x));
-    textureStore(output, vec2<i32>(gid.xy), vec4<f32>(shown, 1.0));
+    textureStore(output, vec2<i32>(gid.xy), vec4<f32>(shown, alpha));
 }

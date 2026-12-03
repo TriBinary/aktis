@@ -15,10 +15,14 @@ impl AktisApp {
             pt: &mut self.session.path_tracer,
             sp: &mut self.session.shader_packs.engine,
         };
+        let transparent = job.spec().scene.sky.transparent;
         if let Some(out) = engines.output(job.spec().engine) {
             let size = out.size;
             let (image_rect, smooth) =
                 crate::viewport::display(rect, ui.ctx().pixels_per_point(), size, true);
+            if transparent {
+                paint_checkerboard(ui.painter(), image_rect);
+            }
             let id = self
                 .session
                 .viewport
@@ -51,6 +55,7 @@ impl AktisApp {
     }
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) {
         self.sync_aperture_mask();
+        self.sync_sky_map();
         if self.engines_busy() {
             return self.job_viewport_ui(ui);
         }
@@ -94,6 +99,7 @@ impl AktisApp {
             crate::viewport::display(rect, ctx.pixels_per_point(), size, true);
         let shown_scene = self.shown_scene();
         let exposure = shown_scene.camera.exposure;
+        let transparent = shown_scene.sky.transparent;
         let overlay = self.path_overlay();
         self.session.preview.set_overlay(overlay.clone());
         let engines = Engines {
@@ -151,6 +157,9 @@ impl AktisApp {
                 }
                 if let Some(id) = shown.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    if transparent {
+                        paint_checkerboard(ui.painter(), image_rect);
+                    }
                     ui.painter().image(id, image_rect, uv, egui::Color32::WHITE);
                     paint_frame_guide(ui.painter(), rect, size);
                     paint_guides(
@@ -391,6 +400,26 @@ pub(in crate::app) fn paint_guides(
             );
         }
     }
+}
+
+/// A checkerboard behind an image with a transparent background (M12), in screen-sized
+/// squares of the theme's field colours.
+pub(in crate::app) fn paint_checkerboard(painter: &egui::Painter, rect: egui::Rect) {
+    const CELL: f32 = 10.0;
+    painter.rect_filled(rect, 0.0, theme::FIELD);
+    let mut mesh = egui::Mesh::default();
+    let (cols, rows) = (
+        (rect.width() / CELL).ceil() as u32,
+        (rect.height() / CELL).ceil() as u32,
+    );
+    for row in 0..rows {
+        for col in (row % 2..cols).step_by(2) {
+            let min = rect.min + egui::vec2(col as f32 * CELL, row as f32 * CELL);
+            let cell = egui::Rect::from_min_size(min, egui::vec2(CELL, CELL)).intersect(rect);
+            mesh.add_colored_rect(cell, theme::RAISED);
+        }
+    }
+    painter.add(mesh);
 }
 
 pub(in crate::app) fn paint_frame_guide(

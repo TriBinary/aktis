@@ -197,7 +197,7 @@ task 9b), not from the header.
 
 | Left (property list) | Right (keys) |
 |---|---|
-| Groups Camera / Sun / Sky / Fog, collapsible | Time ruler with frame ticks, in/out shading, the playhead |
+| Groups Camera / Sun / Sky / Clouds / Fog, collapsible (Clouds: height and offsets, M12) | Time ruler with frame ticks, in/out shading, the playhead |
 | Per property: **stopwatch** (turns the track on; turning it off asks before it deletes the keys), the value at the playhead (drag or type), ◀ ◆ ▶ (previous key, add/remove key here, next key) | A diamond per key; its shape shows the mode (step ■, linear ◆, smooth ●, ease ⧗) |
 | Group rows show a combined key row (keys of any child) | Horizontal scroll = pan, Cmd/Ctrl + scroll = zoom (vertical scroll scrolls the property list, which doesn't fit the panel; decided while building task 5a) |
 
@@ -329,7 +329,7 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
   never links ffmpeg; it runs it as a separate process. It runs `ffmpeg -version` and
   `ffmpeg -encoders` to check it. Without ffmpeg (a `cargo run` build with none installed),
   video formats are greyed out with a hint on how to install it, and PNG sequences still
-  work. A format the ffmpeg has no encoder for is greyed out ("Not in this ffmpeg").
+  work. A format the ffmpeg has no encoder for is greyed out ("Not in this ffmpeg"); with a transparent background (M12) so are H.264 and H.265 ("No transparency").
 - **Frames first:** video jobs always write PNG frames to `<name>_frames/` next to the
   output file, then run ffmpeg once over the sequence as a child process
   (`std::process::Command`, no shell). Afterwards the frames are deleted unless Keep frames
@@ -347,6 +347,7 @@ Each preset uses the first encoder the ffmpeg has, in this order (`ffmpeg::Codec
 | | `hevc_videotoolbox` | `-c:v hevc_videotoolbox -b:v <rate> -allow_sw 1 -profile:v main -pix_fmt yuv420p -tag:v hvc1 -movflags +faststart` |
 | | `hevc_mf` | `-c:v hevc_mf -b:v <rate> -pix_fmt nv12 -tag:v hvc1 -movflags +faststart` |
 | MOV ProRes 422 HQ | `prores_ks` (every build) | `-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le` |
+| | with a transparent background (M12, `EncodeInput::alpha`) | `-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -alpha_bits 16` (ProRes 4444 with alpha) |
 
 `<rate>` (`ffmpeg::bitrate_kbps`): the system encoders have no CRF, so the Quality (CRF)
 setting becomes a bitrate. It is 0.1 bit per pixel at CRF 23, doubling every 6 steps lower

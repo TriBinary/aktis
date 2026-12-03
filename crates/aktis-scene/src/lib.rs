@@ -4,6 +4,7 @@
 //! they never own it. Every field is a value that a future animation system can
 //! interpolate over time (see `docs/subsystems/scene.md`).
 
+pub mod solar;
 pub mod timeline;
 
 use glam::Vec3;
@@ -36,6 +37,10 @@ pub struct Scene {
     pub sky: Sky,
     /// Atmospheric fog.
     pub fog: Fog,
+    /// Game-style cloud layer (M12 task 8, `[clouds]`).
+    pub clouds: Clouds,
+    /// Moon and stars (M12 task 10, `[night]`).
+    pub night: Night,
 }
 
 /// Camera placement and lens.
@@ -193,30 +198,337 @@ impl ApertureShape {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sun {
-    /// Azimuth in degrees.
+    /// Azimuth in degrees ([`SunMode::Manual`]; see [`Sun::position`]).
     pub azimuth: f32,
-    /// Altitude above the horizon in degrees.
+    /// Altitude above the horizon in degrees ([`SunMode::Manual`]).
     pub altitude: f32,
+    /// Where the position comes from (M12): the two angles, or a place, date and time.
+    /// Not animatable.
+    pub mode: SunMode,
+    /// [`SunMode::Time`]: degrees north (negative: south).
+    pub latitude: f32,
+    /// [`SunMode::Time`]: degrees east (negative: west); its 15° zone sets the clock.
+    pub longitude: f32,
+    /// [`SunMode::Time`]: `YYYY-MM-DD`; an invalid date reads as [`DEFAULT_DATE`].
+    pub date: String,
+    /// [`SunMode::Time`]: hours of the day (0–24) in the longitude's zone; animatable.
+    pub time: f32,
     /// Radiance multiplier.
     pub intensity: f32,
     /// Apparent diameter of the sun disk in degrees (the real sun: 0.53). Larger values give
     /// softer shadows; `0` = a point light with perfectly hard shadows.
     pub angular_diameter: f32,
+    /// How bright the sun disk looks to the camera, as a multiple of what its light gives
+    /// (M12): `1` = as bright as it lights the scene. Doesn't change the lighting.
+    pub seen_intensity: f32,
+    /// Whether the camera sees the sun disk (M12). Hidden, it still lights the scene. Not
+    /// animatable.
+    pub draw_disc: bool,
 }
+
+/// Where the sun's position comes from (M12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SunMode {
+    /// [`Sun::altitude`] and [`Sun::azimuth`] as set.
+    #[default]
+    Manual,
+    /// From [`Sun::latitude`], [`Sun::longitude`], [`Sun::date`] and [`Sun::time`]
+    /// ([`solar::position`]).
+    Time,
+}
+
+/// The date a [`SunMode::Time`] sun uses when [`Sun::date`] isn't one.
+pub const DEFAULT_DATE: &str = "2026-06-21";
 
 /// Sky appearance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sky {
-    /// Radiance multiplier for sky light.
+    /// Which sky to draw (M12). Files without it use [`SkyKind::Preetham`]; new projects
+    /// start with [`SkyKind::Nishita`]. Not animatable.
+    pub model: SkyKind,
+    /// Radiance multiplier for sky light (what lights the scene).
     pub intensity: f32,
-    /// Atmospheric turbidity for the analytic sky (Preetham): 2 = very clear, 3 = clear
-    /// (default), 6 = hazy, 10 = very hazy. Clamped to 1.7–10.
+    /// How bright the sky looks to the camera, as a multiple of its lighting (M12): `1` =
+    /// as it lights the scene. Doesn't change the lighting.
+    pub seen_intensity: f32,
+    /// Atmospheric turbidity, the Haze slider: 2 = very clear, 3 = clear (default),
+    /// 6 = hazy, 10 = very hazy. Clamped to 1.7–10. Preetham uses it directly; Nishita
+    /// scales its aerosol (Mie) density by `(turbidity − 1) / 2`.
     pub turbidity: f32,
+    /// [`SkyKind::Solid`]: the sky's colour (linear RGB radiance, × the intensities).
+    pub color: Vec3,
+    /// [`SkyKind::Gradient`]: colours by elevation, linear between stops (2–8 kept; sorted
+    /// by elevation when read). Not animatable.
+    pub gradient: Vec<GradientStop>,
+    /// Transparent background (M12): camera rays that reach the sky get alpha 0 (bounces
+    /// still see the sky, so it keeps lighting the scene). Path tracer and preview; PNG and
+    /// ProRes 4444 keep the alpha. Not animatable.
+    pub transparent: bool,
+    /// [`SkyKind::Hdri`], [`SkyKind::Skybox`]: the images and how they sit round the world
+    /// (`[sky.map]`).
+    pub map: SkyMap,
+}
+
+/// A game-style cloud layer (M12 task 8): the pack's `environment/clouds.png` laid flat,
+/// each opaque texel a box `size` × `size` blocks across and `size / 3` high, translucent
+/// white, repeating up to [`CLOUD_RANGE`] blocks round the camera. Path tracer (lit, casting
+/// shadows) and preview (flat boxes behind the world). Off in new projects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clouds {
+    /// Draw them. Not animatable.
+    pub enabled: bool,
+    /// World y of the boxes' bottoms.
+    pub height: f32,
+    /// Blocks per texel across (12 in the game); the boxes are a third as high. At least
+    /// [`MIN_CLOUD_SIZE`]. Not animatable.
+    pub size: f32,
+    /// World x of the texture's corner: keying it makes the clouds drift.
+    pub offset_x: f32,
+    /// World z of the texture's corner.
+    pub offset_z: f32,
+}
+
+impl Default for Clouds {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            height: 192.0,
+            size: 12.0,
+            offset_x: 0.0,
+            offset_z: 0.0,
+        }
+    }
+}
+
+impl Clouds {
+    /// Blocks per texel across, at least [`MIN_CLOUD_SIZE`].
+    pub fn cell_size(&self) -> f32 {
+        if self.size.is_finite() {
+            self.size.max(MIN_CLOUD_SIZE)
+        } else {
+            12.0
+        }
+    }
+
+    /// Height of a box: a third of [`Clouds::cell_size`] (4 blocks in the game).
+    pub fn thickness(&self) -> f32 {
+        self.cell_size() / 3.0
+    }
+}
+
+/// Smallest [`Clouds::size`].
+pub const MIN_CLOUD_SIZE: f32 = 1.0;
+
+/// How far round the camera (horizontally, in blocks) the clouds reach.
+pub const CLOUD_RANGE: f32 = 2048.0;
+
+/// The night sky (M12 task 10): the moon, opposite the sun, lights the scene once the sun
+/// is below the horizon; stars fade in as the sun goes from −6° to −12°. Path tracer only
+/// (shader packs get `moonPhase`). Not animatable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Night {
+    /// Moonlight as a multiple of the default (a full moon gives 1/400 of the sun's
+    /// light). Also scales the faint night-sky glow. `0` = no moon.
+    pub moon: f32,
+    /// Star brightness as a multiple of the default. `0` = no stars.
+    pub stars: f32,
+    /// Moon phase with [`SunMode::Manual`], Minecraft's numbering: 0 full, 1 waning
+    /// gibbous, 2 last quarter, 3 waning crescent, 4 new, 5 waxing crescent, 6 first
+    /// quarter, 7 waxing gibbous. [`SunMode::Time`] takes it from the date instead (see
+    /// [`Scene::moon_phase`]).
+    pub phase: u8,
+}
+
+impl Default for Night {
+    fn default() -> Self {
+        Self {
+            moon: 1.0,
+            stars: 1.0,
+            phase: 0,
+        }
+    }
+}
+
+/// Number of moon phases ([`Night::phase`] is below it).
+pub const MOON_PHASES: u8 = 8;
+
+/// An image sky (M12): the file and its orientation. Only `yaw` is animatable.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkyMap {
+    /// The image (`.hdr`, `.exr`; or a PNG), relative to the project folder (imported
+    /// maps live in `sky/`) or absolute. Empty = none.
+    pub path: String,
+    /// How the image maps to directions.
+    pub projection: MapProjection,
+    /// [`SkyKind::Skybox`]: the six face images (paths like [`SkyMap::path`]), in
+    /// [`SKYBOX_FACES`] order. Each is seen from inside the cube with the sky's up at the
+    /// top (the up and down faces continue the north face: up's bottom edge meets north's
+    /// top).
+    pub faces: [String; 6],
+    /// Degrees the map turns clockwise seen from above: 90 puts its centre in the east.
+    pub yaw: f32,
+    /// Degrees the map's centre tilts up.
+    pub pitch: f32,
+    /// Degrees the map rolls about its centre's direction.
+    pub roll: f32,
+    /// Mirror the map left to right.
+    pub mirror: bool,
+}
+
+impl Default for SkyMap {
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            projection: MapProjection::Equirectangular,
+            faces: Default::default(),
+            yaw: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            mirror: false,
+        }
+    }
+}
+
+/// The skybox faces in [`SkyMap::faces`] order: `(direction it faces, name)`; the names are
+/// the file names "Choose folder…" looks for, with `right left top bottom front back` as
+/// another set in the same order.
+pub const SKYBOX_FACES: [(&str, &str); 6] = [
+    ("east (+x)", "px"),
+    ("west (−x)", "nx"),
+    ("up (+y)", "py"),
+    ("down (−y)", "ny"),
+    ("south (+z)", "pz"),
+    ("north (−z)", "nz"),
+];
+
+/// How an image sky maps to directions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapProjection {
+    /// Longitude across (centre column = the map's centre direction, east to its right),
+    /// latitude down (top row straight up): a 2:1 panorama.
+    #[default]
+    Equirectangular,
+    /// A light probe: the whole sphere in a disc, the centre looking at the map's centre
+    /// direction, the rim straight behind; the distance from the centre grows with the
+    /// angle (Debevec's angular map).
+    Angular,
+}
+
+/// One colour of a gradient sky.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GradientStop {
+    /// Degrees above the horizon, −90 (straight down) to 90 (straight up).
+    pub elevation: f32,
+    /// Linear RGB radiance.
+    pub color: Vec3,
+}
+
+impl Default for GradientStop {
+    fn default() -> Self {
+        Self {
+            elevation: 0.0,
+            color: Vec3::ONE,
+        }
+    }
+}
+
+/// Fewest stops a gradient sky keeps.
+pub const MIN_GRADIENT_STOPS: usize = 2;
+/// Most stops a gradient sky keeps.
+pub const MAX_GRADIENT_STOPS: usize = 8;
+
+/// The gradient a new gradient sky starts with: a pale horizon under a blue zenith.
+pub fn default_gradient() -> Vec<GradientStop> {
+    vec![
+        GradientStop {
+            elevation: 0.0,
+            color: Vec3::new(0.45, 0.55, 0.65),
+        },
+        GradientStop {
+            elevation: 90.0,
+            color: Vec3::new(0.1, 0.25, 0.6),
+        },
+    ]
+}
+
+impl Sky {
+    /// The gradient's stops, sorted by elevation (clamped to ±90°), at most
+    /// [`MAX_GRADIENT_STOPS`]; fewer than [`MIN_GRADIENT_STOPS`] give the default
+    /// gradient. Engines read the gradient through this.
+    pub fn gradient_stops(&self) -> Vec<GradientStop> {
+        let mut stops: Vec<GradientStop> = self
+            .gradient
+            .iter()
+            .filter(|s| s.elevation.is_finite() && s.color.is_finite())
+            .map(|s| GradientStop {
+                elevation: s.elevation.clamp(-90.0, 90.0),
+                color: s.color.max(Vec3::ZERO),
+            })
+            .take(MAX_GRADIENT_STOPS)
+            .collect();
+        if stops.len() < MIN_GRADIENT_STOPS {
+            return default_gradient();
+        }
+        stops.sort_by(|a, b| a.elevation.total_cmp(&b.elevation));
+        stops
+    }
+}
+
+/// The sky model (M12; see `docs/subsystems/path-tracer.md` → "Sky and sun").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkyKind {
+    /// Preetham et al. 1999, the analytic daylight sky (the default for files from before
+    /// M12): fades to black by 6° below the horizon.
+    #[default]
+    Preetham,
+    /// Nishita-style single scattering through a Rayleigh, Mie and ozone atmosphere: real
+    /// twilight colours.
+    Nishita,
+    /// One colour everywhere ([`Sky::color`]).
+    Solid,
+    /// Colours by elevation ([`Sky::gradient`]).
+    Gradient,
+    /// A high-dynamic-range image ([`Sky::map`]: an equirectangular or angular map).
+    Hdri,
+    /// Six face images of a cube round the world ([`SkyMap::faces`]).
+    Skybox,
+}
+
+impl SkyKind {
+    /// Every sky model, in UI order.
+    pub const ALL: [SkyKind; 6] = [
+        SkyKind::Nishita,
+        SkyKind::Preetham,
+        SkyKind::Hdri,
+        SkyKind::Skybox,
+        SkyKind::Solid,
+        SkyKind::Gradient,
+    ];
+
+    /// Whether the sky is an image ([`Sky::map`]).
+    pub fn is_image(self) -> bool {
+        matches!(self, SkyKind::Hdri | SkyKind::Skybox)
+    }
+
+    /// Whether the sky comes from the atmosphere models (Preetham, Nishita), which have a
+    /// night with moon and stars, rather than from a colour or an image.
+    pub fn is_atmosphere(self) -> bool {
+        matches!(self, SkyKind::Preetham | SkyKind::Nishita)
+    }
 }
 
 /// Atmospheric height fog: extinction `density · e^(−height_falloff · (y − base_height))` per
-/// block, thinning out above `base_height` and thickening below it.
+/// block, thinning out above `base_height` and thickening below it, plus up to
+/// [`MAX_FOG_LAYERS`] horizontal [`FogLayer`]s (M12 task 9) with the same colour and
+/// anisotropy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fog {
@@ -234,7 +546,42 @@ pub struct Fog {
     /// Henyey–Greenstein anisotropy −0.95…0.95: > 0 scatters forward (bright halo around the
     /// sun and light shafts towards it), 0 evenly, < 0 back.
     pub anisotropy: f32,
+    /// Horizontal layers added to the height fog (`[[fog.layers]]`, M12 task 9); only the
+    /// first [`MAX_FOG_LAYERS`] count. Not animatable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<FogLayer>,
 }
+
+/// A horizontal fog layer (M12 task 9): extinction `density · e^(−((y − height) /
+/// thickness)²)` per block, densest at `height` and falling to 1/e at `thickness` above and
+/// below it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FogLayer {
+    /// World y of the layer's middle.
+    pub height: f32,
+    /// Blocks from the middle to where the density is 1/e of it (at least
+    /// [`MIN_FOG_LAYER_THICKNESS`]).
+    pub thickness: f32,
+    /// Extinction per block in the middle.
+    pub density: f32,
+}
+
+impl Default for FogLayer {
+    fn default() -> Self {
+        Self {
+            height: 64.0,
+            thickness: 4.0,
+            density: 0.05,
+        }
+    }
+}
+
+/// Most fog layers the engines use.
+pub const MAX_FOG_LAYERS: usize = 4;
+
+/// Smallest [`FogLayer::thickness`].
+pub const MIN_FOG_LAYER_THICKNESS: f32 = 0.5;
 
 impl Camera {
     /// Unit view direction. Minecraft convention: yaw 0 looks south (+Z), 90 west (−X),
@@ -271,10 +618,32 @@ impl Camera {
 }
 
 impl Sun {
-    /// Unit vector pointing towards the sun. Azimuth is measured clockwise from north
-    /// (0 = north/−Z, 90 = east/+X); altitude is the angle above the horizon.
+    /// `(azimuth, altitude)` in degrees: as set, or from the place, date and time
+    /// ([`SunMode::Time`]). Engines read this (or [`Sun::direction`]), never the two fields.
+    pub fn position(&self) -> (f32, f32) {
+        match self.mode {
+            SunMode::Manual => (self.azimuth, self.altitude),
+            SunMode::Time => {
+                let date = solar::parse_date(&self.date)
+                    .or_else(|| solar::parse_date(DEFAULT_DATE))
+                    .expect("the default date parses");
+                let (az, alt) = solar::position(
+                    f64::from(self.latitude.clamp(-90.0, 90.0)),
+                    f64::from(self.longitude),
+                    date,
+                    f64::from(self.time),
+                );
+                (az as f32, alt as f32)
+            }
+        }
+    }
+
+    /// Unit vector pointing towards the sun ([`Sun::position`]). Azimuth is measured
+    /// clockwise from north (0 = north/−Z, 90 = east/+X); altitude is the angle above the
+    /// horizon.
     pub fn direction(&self) -> Vec3 {
-        let (az, alt) = (self.azimuth.to_radians(), self.altitude.to_radians());
+        let (azimuth, altitude) = self.position();
+        let (az, alt) = (azimuth.to_radians(), altitude.to_radians());
         Vec3::new(az.sin() * alt.cos(), alt.sin(), -az.cos() * alt.cos())
     }
 }
@@ -306,8 +675,15 @@ impl Default for Sun {
         Self {
             azimuth: 135.0,
             altitude: 45.0,
+            mode: SunMode::Manual,
+            latitude: 45.0,
+            longitude: 0.0,
+            date: DEFAULT_DATE.to_owned(),
+            time: 12.0,
             intensity: 1.0,
             angular_diameter: 0.53,
+            seen_intensity: 1.0,
+            draw_disc: true,
         }
     }
 }
@@ -315,8 +691,14 @@ impl Default for Sun {
 impl Default for Sky {
     fn default() -> Self {
         Self {
+            model: SkyKind::Preetham,
             intensity: 1.0,
+            seen_intensity: 1.0,
             turbidity: 3.0,
+            color: Vec3::new(0.15, 0.3, 0.6),
+            gradient: default_gradient(),
+            transparent: false,
+            map: SkyMap::default(),
         }
     }
 }
@@ -329,6 +711,7 @@ impl Default for Fog {
             base_height: 63.0,
             color: Vec3::ONE,
             anisotropy: 0.6,
+            layers: Vec::new(),
         }
     }
 }
@@ -354,6 +737,25 @@ impl Scene {
     pub fn to_toml(&self) -> Result<String, SceneError> {
         Ok(toml::to_string_pretty(self)?)
     }
+
+    /// The moon phase, 0–7 (0 full, 4 new; see [`Night::phase`]): [`Night::phase`] with
+    /// [`SunMode::Manual`], from the date and time ([`solar::moon_phase`]) with
+    /// [`SunMode::Time`].
+    pub fn moon_phase(&self) -> u8 {
+        match self.sun.mode {
+            SunMode::Manual => self.night.phase % MOON_PHASES,
+            SunMode::Time => {
+                let date = solar::parse_date(&self.sun.date)
+                    .or_else(|| solar::parse_date(DEFAULT_DATE))
+                    .expect("the default date parses");
+                solar::moon_phase(
+                    f64::from(self.sun.longitude),
+                    date,
+                    f64::from(self.sun.time),
+                )
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -372,6 +774,7 @@ mod tests {
                 base_height: 70.0,
                 color: Vec3::new(0.9, 0.8, 0.7),
                 anisotropy: -0.3,
+                layers: Vec::new(),
             },
             ..Scene::default()
         };
@@ -392,6 +795,34 @@ mod tests {
             }
         );
         assert_eq!(Scene::from_toml("").unwrap().fog.density, 0.0);
+    }
+
+    #[test]
+    fn fog_layers_round_trip_and_are_left_out_when_empty() {
+        let mut scene = Scene::default();
+        assert!(
+            !scene.to_toml().unwrap().contains("layers"),
+            "no empty list written"
+        );
+        scene.fog.layers = vec![
+            FogLayer::default(),
+            FogLayer {
+                height: 90.0,
+                thickness: 10.0,
+                density: 0.01,
+            },
+        ];
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("[[fog.layers]]"), "{text}");
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        let s = Scene::from_toml("[[fog.layers]]\nheight = 70.0\n").unwrap();
+        assert_eq!(
+            s.fog.layers,
+            vec![FogLayer {
+                height: 70.0,
+                ..FogLayer::default()
+            }]
+        );
     }
 
     #[test]
@@ -447,6 +878,161 @@ mod tests {
             (20.0, 0.53)
         );
         assert_eq!((scene.sky.intensity, scene.sky.turbidity), (0.5, 3.0));
+        assert_eq!(scene.sky.model, SkyKind::Preetham, "files from before M12");
+        assert_eq!(
+            (
+                scene.sun.seen_intensity,
+                scene.sun.draw_disc,
+                scene.sky.seen_intensity
+            ),
+            (1.0, true, 1.0)
+        );
+    }
+
+    #[test]
+    fn gradient_round_trips_and_is_cleaned_up() {
+        let mut scene = Scene::default();
+        scene.sky.model = SkyKind::Gradient;
+        scene.sky.gradient = vec![
+            GradientStop {
+                elevation: 45.0,
+                color: Vec3::new(0.1, 0.2, 0.3),
+            },
+            GradientStop {
+                elevation: -20.0,
+                color: Vec3::new(0.5, 0.4, 0.3),
+            },
+        ];
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("[[sky.gradient]]"), "{text}");
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        let stops = scene.sky.gradient_stops();
+        assert_eq!(stops[0].elevation, -20.0, "sorted");
+        scene.sky.gradient.truncate(1);
+        assert_eq!(
+            scene.sky.gradient_stops(),
+            default_gradient(),
+            "too few stops"
+        );
+        scene.sky.gradient = vec![GradientStop::default(); 12];
+        scene.sky.gradient[3].elevation = 400.0;
+        let stops = scene.sky.gradient_stops();
+        assert_eq!(stops.len(), MAX_GRADIENT_STOPS);
+        assert_eq!(stops.last().unwrap().elevation, 90.0, "clamped");
+    }
+
+    #[test]
+    fn sun_from_time_round_trips_and_drives_the_direction() {
+        let mut scene = Scene::default();
+        assert_eq!(scene.sun.position(), (135.0, 45.0), "manual by default");
+        scene.sun.mode = SunMode::Time;
+        scene.sun.latitude = 51.48;
+        scene.sun.longitude = 0.0;
+        scene.sun.date = "2026-06-21".to_owned();
+        scene.sun.time = 12.0;
+        let (az, alt) = scene.sun.position();
+        assert!(
+            (alt - 61.96).abs() < 0.2 && (az - 180.0).abs() < 2.0,
+            "{az} {alt}"
+        );
+        let d = scene.sun.direction();
+        assert!((d.y - alt.to_radians().sin()).abs() < 1e-5 && d.z > 0.9 * alt.to_radians().cos());
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("mode = \"time\"") && text.contains("date = \"2026-06-21\""));
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        // A broken date falls back to the default one.
+        scene.sun.date = "June".to_owned();
+        let fallback = scene.sun.position();
+        scene.sun.date = DEFAULT_DATE.to_owned();
+        assert_eq!(fallback, scene.sun.position());
+        let old = Scene::from_toml("[sun]\naltitude = 10.0\n").unwrap();
+        assert_eq!(old.sun.mode, SunMode::Manual);
+    }
+
+    #[test]
+    fn clouds_round_trip_and_stay_off_in_old_files() {
+        let mut scene = Scene::default();
+        assert!(!scene.clouds.enabled, "off by default");
+        assert_eq!(scene.clouds.thickness(), 4.0);
+        scene.clouds = Clouds {
+            enabled: true,
+            height: 150.0,
+            size: 6.0,
+            offset_x: 30.0,
+            offset_z: -7.5,
+        };
+        let text = scene.to_toml().unwrap();
+        assert!(
+            text.contains("[clouds]") && text.contains("enabled = true"),
+            "{text}"
+        );
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        scene.clouds.size = 0.0;
+        assert_eq!(scene.clouds.cell_size(), MIN_CLOUD_SIZE);
+        let old = Scene::from_toml("[sky]\nintensity = 1.0\n").unwrap();
+        assert_eq!(old.clouds, Clouds::default());
+    }
+
+    #[test]
+    fn night_round_trips_and_the_phase_follows_the_mode() {
+        let mut scene = Scene::default();
+        assert_eq!(scene.night, Night::default());
+        assert_eq!(scene.moon_phase(), 0, "full moon by default");
+        scene.night = Night {
+            moon: 2.0,
+            stars: 0.5,
+            phase: 6,
+        };
+        let text = scene.to_toml().unwrap();
+        assert!(
+            text.contains("[night]") && text.contains("phase = 6"),
+            "{text}"
+        );
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        assert_eq!(scene.moon_phase(), 6);
+        // From time: the date decides (2024-01-25 was a full moon, the 11th a new one).
+        scene.sun.mode = SunMode::Time;
+        scene.sun.date = "2024-01-25".to_owned();
+        assert_eq!(scene.moon_phase(), 0);
+        scene.sun.date = "2024-01-11".to_owned();
+        assert_eq!(scene.moon_phase(), 4);
+        let old = Scene::from_toml("[sun]\naltitude = 10.0\n").unwrap();
+        assert_eq!(old.night, Night::default());
+    }
+
+    #[test]
+    fn sky_model_round_trips() {
+        let mut scene = Scene::default();
+        scene.sky.model = SkyKind::Nishita;
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("model = \"nishita\""), "{text}");
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        scene.sky.transparent = true;
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("transparent = true"), "{text}");
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        let old = Scene::from_toml("[sky]\nintensity = 1.0\n").unwrap();
+        assert!(!old.sky.transparent, "old files keep their sky");
+        assert_eq!(old.sky.map, SkyMap::default());
+        scene.sky.model = SkyKind::Hdri;
+        scene.sky.map = SkyMap {
+            path: "sky/studio.exr".to_owned(),
+            projection: MapProjection::Angular,
+            yaw: 90.0,
+            pitch: -5.0,
+            roll: 2.5,
+            mirror: true,
+            ..SkyMap::default()
+        };
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("[sky.map]"), "{text}");
+        assert!(text.contains("projection = \"angular\""), "{text}");
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        scene.sky.model = SkyKind::Skybox;
+        scene.sky.map.faces = ["px", "nx", "py", "ny", "pz", "nz"].map(|f| format!("sky/{f}.png"));
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("model = \"skybox\""), "{text}");
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
     }
 
     #[test]

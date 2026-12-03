@@ -22,7 +22,10 @@ draw them; see [far-terrain.md → Preview far terrain](far-terrain.md#preview-f
 Water corners ignore cells past the selection's sides (they counted as open air and made
 boundary water dip). Biome tints (M10 tasks 3–5): `BiomeTinting` blends grass, foliage, dry
 foliage and water colours per block; the far palette tints per column biome; unknown blocks
-are marked or hidden (`UnknownBlocks`). See "Biome tints" below.
+are marked or hidden (`UnknownBlocks`). See "Biome tints" below. Skies (M12, ADR 0026):
+`sky` holds the daylight models (Preetham, moved from `aktis-pt`, and the baked Nishita
+table), equirectangular helpers and the `Rgba16Float` sky texture upload; the preview draws
+the non-Preetham skies behind the world (`sky::background`). See "Skies" below.
 
 ## Design
 
@@ -124,7 +127,11 @@ are marked or hidden (`UnknownBlocks`). See "Biome tints" below.
   heights relative to the mesh origin (falloff ≥ 0.01, |g| ≤ 0.95, albedo clamped).
   `extinction(y)`, `optical_depth(y0, dy, t)` (closed form; infinite `t` finite only going
   up), `transmittance`, `sample_distance(y0, dy, u)` (exact free-flight sampling, `None`
-  when the ray gets through), `hg_phase`, `hg_sample_cos`. CPU reference for the fog in
+  when the ray gets through), `hg_phase`, `hg_sample_cos`. Fog layers (M12 task 9):
+  `LayerModel` per `scene.fog.layers` entry (at most `MAX_FOG_LAYERS` = 4, thickness ≥ 0.5,
+  empty ones dropped) adds `d · e^(−((y − h)/w)²)`; `extinction` and `optical_depth` sum the
+  height fog and the layers (layer depth closed form via `erf_diff`, A&S 7.1.26 `erfc`), and
+  `sample_distance` bisects the summed depth when there are layers. CPU reference for the fog in
   `preview.wgsl` and the path tracer's `trace.wgsl` (ADR 0013).
 - **Readback:** `readback::read_rgba8(gpu, texture)` copies an RGBA8 texture into tightly
   packed bytes; `readback::read_buffer(gpu, buffer)` copies a whole buffer (needs
@@ -298,11 +305,26 @@ textures to the one texture array.
 | Camera | `CameraRig::view_proj()` (see Camera above): view relative to the mesh origin, `glam::camera::rh` (`directx` projection = wgpu's 0..1 depth) |
 | Textures | One 2D array (`Rgba8UnormSrgb`, all mips), nearest mag/min, linear between mips, repeat. Upload fails with `DeviceLimit` if layers/size exceed the device limits. |
 | Geometry | Per pass, sections packed into vertex buffers of ≤ 128 MiB (and ≤ `max_buffer_size`); one shared `u32` quad index buffer; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section). |
-| Passes | Opaque (no blend) → cutout (`discard` if alpha < 0.5) → translucent (alpha blend, no depth write). Back faces culled (CCW front). |
+| Passes | Opaque (no blend) → cutout (`discard` if alpha < 0.5) → translucent (alpha blend, no depth write; alpha composited "over" (`OVER`: one + one − source alpha), so it stays 1 over the world and builds up over a transparent background). Back faces culled (CCW front). |
 | Lighting | Shaded faces: per-face brightness (up 1.0, down 0.5, N/S 0.8, W/E 0.6) × (0.6 + 0.4 × sun diffuse × intensity). Unshaded faces: 1.0. Emission raises the factor to at least light/15. Tint converted sRGB → linear. No shadows or AO. |
-| Fog | With `fog.density` > 0 each fragment fades to `fog.color × sky colour` by the fog's transmittance between the eye and the fragment (`mix(fog, c, e^−τ)`, same optical depth as `aktis_render::fog`); the cleared sky behind isn't fogged. Frame uniform: `eye`, `fog`, `fog_color` (binding 0 visible to the fragment stage) |
-| Sky | Clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity` |
+| Fog | With `fog.density` > 0 or fog layers (M12 task 9; `fog.w` = layer count, `fog_layers` in the frame uniform) each fragment fades to `fog.color × sky colour` by the fog's transmittance between the eye and the fragment (`mix(fog, c, e^−τ)`, same optical depth as `aktis_render::fog`); the cleared sky behind isn't fogged. Frame uniform: `eye`, `fog`, `fog_color` (binding 0 visible to the fragment stage) |
+| Sky | Preetham: clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity`, as before M12. Other models: the sky background pass (see "Skies") draws first in the same pass. `sky.transparent` (M12 task 5): clears to (0, 0, 0, 0) and draws no background; fog fades fragments only, so the sky stays at alpha 0 |
 | Path overlay | `set_overlay(Option<PathOverlay>)` (world-space points, key points, highlighted key): drawn last in the same pass by `shaders/path_overlay.wgsl` — a `LineStrip` (1 px) and instanced 7-px screen-space squares, depth-tested (`GreaterEqual`) without depth writes, colours linear (line and keys orange-yellow, highlight blue). Uploaded relative to the mesh origin when it or the origin changes. The app sets it only for the screen |
+
+### Skies (`sky`, M12)
+
+Path-tracer details (formulas, units) are in [path-tracer.md → Sky and sun](path-tracer.md#sky-and-sun-aktis_rendersky-working).
+
+| Piece | Detail |
+|---|---|
+| `SkyModel` | Per-frame sky and sun constants for `scene`; `radiance(dir)` (× sky intensity, no sun disk), `sun_disk_radiance()`, `irradiance(normal, steps)`; what the camera sees (M12 task 6): `seen_radiance(dir)`, `seen_sun_disk_radiance()` (× `sky_seen`, `sun_seen`; the preview background uses `sky_seen`). Night (task 10): `light_dir`, `light_irradiance`, `light_disk_radiance()` (the sun, or the moon once the sun is at or below the horizon), `moon: Option<MoonView>` (phase, seen radiance), `night_glow` (added by `radiance` for Preetham and Nishita), `stars` |
+| `clouds` | The cloud layer (M12 task 8): `CloudLayer::new(&clouds, map_size, origin)` (mesh-relative bottom, thickness, column width, texel corner moved by whole repeats near the origin, reach), `is_box`, `march` (2D DDA over the columns inside the slab, calling back at every box entered), `first_hit`, `transmittance` ((1 − `CLOUD_ALPHA`) per box); the path tracer's and the background's shaders mirror it. `CLOUD_ALPHA` 0.8, `CLOUD_ALBEDO` 0.9 |
+| `moon` | The night sky's constants (M12 task 10): `MOON_RATIO` (1/400), the moon's fade (sun 0° → −6°) and the stars' (−6° → −12°), `NIGHT_GLOW`, `STAR_RADIANCE`, `fade`, `illuminated_fraction(phase)`, `drawn_moon(phase, size)` (the moon drawn when no texture was found) |
+| `nishita` | `NishitaLut::bake(turbidity, altitude)` (CPU, `f64`, rows in parallel with rayon); `NishitaCache::get` rebakes only for a new altitude or haze; `lut_coords` is the lookup the shaders mirror |
+| `env` | `EnvMap` (size, linear texels, a unique `id` engines re-upload on): `solid`, `gradient(stops)`, `sample(dir)` (the shaders' bilinear lookup), `resized`; `gradient_color(stops, elevation)`. `SkyCache::map_for(sky)` keeps the solid or gradient map until its colours change (task 4). Image skies (task 2): `load_map(path, projection)` / `from_texels` (errors: `SkyMapError`), skyboxes (task 3) `load_skybox(paths)` / `from_faces`, `skybox_uv`, `angular_uv`, `map_rotation(&SkyMap)`, `EnvCdf` (`build`, `sample`, `pdf`; the shader's mirror), `luminance`. `SkyCache::set_image` holds the app's loaded map and builds its table; `SkyModel` then has `env`, `rotation`, `cdf` (Preetham until a map is set) |
+| Equirect | `equirect_dir(u, v)` / `equirect_uv(dir)`: world maps, centre column north (−z), `u` growing east, `v` 0 up; `bake_equirect(model, size)` |
+| Textures | `SKY_TEXTURE_FORMAT` = `Rgba16Float`; `upload_rgb(gpu, label, size, texels)`; `f16_bits` (round to nearest even, clamped to ±65 504); `sampler` (linear; repeat in `u`, clamp in `v`) |
+| Preview background | `background::SkyBackground` (image sky via `PreviewRenderer::set_sky_image`): for non-Preetham skies, a 256 × 128 world equirect map baked from `SkyModel::radiance` when the sky changes (model, sun direction, haze, intensity, seen, sky map id, map rotation, night glow); it shows the night glow but not the moon or the stars; the cloud layer (`PreviewRenderer::set_cloud_map`, task 8) on top: the first box each pixel's ray enters (`cloud_face`, from the camera's eye, so orthographic views place them approximately) in the preview's flat face shading (top 1, bottom 0.5, north/south 0.8, west/east 0.6, × (0.6 + 0.4 sun diffuse)) at alpha 0.8 over the sky, also over the flat Preetham colour (the pass then runs for Preetham too, `eye.w` = 1); the world draws over it, so clouds are always behind; a full-screen triangle (`shaders/sky_background.wgsl`) at depth 0, no depth test or writes, unprojects two points per pixel (works for orthographic cameras), samples the map (repeat round the horizon) and shows `ACES(L × 2^exposure)`, like the path tracer. The preview's fog still fades towards the flat sky colour |
 
 Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU, upload
 15 ms, ~2.9 ms per 1280×720 frame (M5 Max, Metal, release).
@@ -327,6 +349,9 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   accept.)
 - The biome blend is per block, not per vertex as the game does (a vertex there averages
   the blocks around its corner), so a gradient steps once per block. (Default: accept.)
+- The preview's fog fades towards the flat sky colour, also with the new skies, so fogged
+  terrain doesn't blend into a Nishita horizon. (Default: accept; fade to the background's
+  horizon colour later.)
 - Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
   order. (Default: accept for M1.)
 - Output colour pipeline: decided for M2 (linear `f32` accumulation, exposure + ACES fit,

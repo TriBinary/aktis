@@ -347,6 +347,7 @@ fn m7_frame_times() {
                 start_number: 1,
                 frames,
                 output: output.clone(),
+                alpha: false,
             };
             let t = Instant::now();
             crate::ffmpeg::Encoder::spawn(&ffmpeg.path, &input)

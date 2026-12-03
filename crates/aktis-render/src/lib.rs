@@ -14,6 +14,7 @@ pub mod mesh;
 pub mod path_overlay;
 pub mod preview;
 pub mod readback;
+pub mod sky;
 pub mod textures;
 
 use aktis_scene::{Camera, Scene};

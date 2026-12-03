@@ -8,6 +8,40 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Physical sky: a new sky model with real sunsets and twilight (sunlight scattered by air,
+  haze and ozone). Light › Sky › Model switches between Physical and Preetham; Haze works
+  with both. New projects start with Physical, older projects keep Preetham. The preview
+  shows the Physical sky behind the world too. ADR 0026.
+- Seen brightness: Light › Sun and Sky get Intensity and Seen sliders. Seen changes only how
+  bright the sun disc and the sky look to the camera, not the light they give; Sun › Disc
+  hides the disc while it keeps lighting the scene. Both can be keyed.
+- Clouds: Light › Clouds lays the resource pack's `clouds.png` over the world as game-style
+  boxes. The path tracer lights them and they cast shadows; the preview shows them behind the
+  world. Height and offset can be keyed, so the clouds can drift. Off in new projects.
+- Moon and stars: once the sun sets, the moon (opposite it, with the resource pack's phase
+  texture) lights the scene dimly and stars come out in the path tracer. Light › Night sets
+  the moon's brightness, its phase (or the date's, with a sun from time) and the stars.
+  Shader packs get the moon phase too.
+- Fog layers: Light › Fog › Add layer puts a band of fog at a chosen height (thickness and
+  density per layer, up to 4) on top of the height fog, for mist in valleys or a cloud
+  deck. The path tracer and the preview show them.
+- Sun from time: Light › Sun › Position › Time places the sun from a latitude, longitude,
+  date and time of day. Time can be keyed, so a day can pass in an animation.
+- Skybox skies: Light › Sky › Model › Skybox takes six face images (pick a folder with
+  `px`…`nz` or `right`…`back` files, or each face). They light the scene like an HDRI and
+  turn with the same controls.
+- HDRI skies: Light › Sky › Model › HDRI lights the scene with an `.hdr`, `.exr` or `.png`
+  panorama or light probe, copied into the project's `sky/` folder. Yaw (keyable), Pitch,
+  Roll and Mirror turn it. Bright parts are sampled directly, so small light sources in the
+  image render with little noise. The preview shows it too. Saved as `[sky.map]`.
+- Colour and gradient skies: Light › Sky › Model has Colour (one colour everywhere) and
+  Gradient (colours by height above the horizon, 2–8 stops edited in the panel). Both light
+  the scene and show in the preview. Saved as `sky.color` and `[[sky.gradient]]`.
+- Transparent background: Light › Sky › Transparent leaves the sky out of the image (it
+  still lights the scene). PNGs keep the alpha, fog is partly see-through, and the denoiser
+  keeps it; videos use ProRes 4444 with alpha (H.264 and H.265 have none). The viewport
+  shows a checkerboard behind the image. Path tracer and preview; shader packs ignore it.
+
 - Depth of field in the path tracer: the Camera tab's new Lens section sets the Aperture
   (lens radius in blocks; 0 keeps everything sharp, as before) and the Focus distance. Both
   can be keyed in Video projects, and saved views keep them. Saved as `camera.aperture` and

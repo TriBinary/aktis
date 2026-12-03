@@ -22,7 +22,7 @@ use aktis_render::{
     EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, SHUTTER_SAMPLES,
     readback,
 };
-use aktis_scene::{ApertureShape, Projection};
+use aktis_scene::{ApertureShape, Projection, SkyKind};
 use glam::IVec3;
 use wgpu::util::DeviceExt;
 
@@ -32,7 +32,7 @@ use crate::denoise::{DenoiseInput, DenoisedImage, Stamp};
 use crate::far::FarField;
 use crate::lens::{LensMask, MASK_SIZE};
 use crate::lights::{LightEntry, LightList};
-use crate::sky::SkyModel;
+use crate::sky::{SkyCache, SkyModel};
 use crate::{PathTracerSettings, PtView};
 
 /// Format of the output texture: sRGB-encoded values in a non-sRGB format (storage textures
@@ -166,6 +166,15 @@ struct FrameUniform {
     lens: [f32; 4],
     projection: [f32; 4],
     motion: [u32; 4],
+    sky_mode: [u32; 4],
+    sky_scale: [f32; 4],
+    sky_rot: [[f32; 4]; 3],
+    light: [f32; 4],
+    moon: [f32; 4],
+    night: [f32; 4],
+    clouds: [f32; 4],
+    cloud_grid: [f32; 4],
+    fog_layers: [[f32; 4]; aktis_scene::MAX_FOG_LAYERS],
     shutter: [[f32; 4]; 4 * SHUTTER_SAMPLES],
 }
 
@@ -281,6 +290,103 @@ pub struct PathTracer {
     lens: (wgpu::Texture, wgpu::TextureView, Option<LensKey>),
     /// The user's aperture mask ([`PathTracer::set_aperture_mask`]) and its generation.
     user_mask: Option<(LensMask, u64)>,
+    /// The sky texture (binding 16: the Nishita table) and what it holds (`None`: the 1×1
+    /// stand-in).
+    sky_texture: (wgpu::Texture, wgpu::TextureView, Option<SkyTextureKey>),
+    /// The image sky's importance-sampling table (binding 18) and the map id it belongs to.
+    sky_cdf: (wgpu::Texture, wgpu::TextureView, Option<u64>),
+    /// Importance-sample image skies (on; tests turn it off to compare noise).
+    env_sampling: bool,
+    /// Binding 17.
+    sky_sampler: wgpu::Sampler,
+    /// The last baked Nishita table and sky map.
+    sky_cache: SkyCache,
+    /// The last pass's `sky.transparent`: the display pass reads the alpha then (M12).
+    transparent: bool,
+    /// The moon's phase textures ([`PathTracer::set_moon_phases`]) and their generation.
+    moon_phases: (Option<std::sync::Arc<aktis_assets::MoonPhases>>, u64),
+    /// The moon texture (binding 19) and (generation, phase) it holds.
+    moon_texture: (wgpu::Texture, wgpu::TextureView, Option<(u64, u8)>),
+    /// The cloud map ([`PathTracer::set_cloud_map`], M12 task 8) and its texture (binding
+    /// 20; 1×1 clear without a map).
+    clouds: Option<std::sync::Arc<aktis_assets::CloudMap>>,
+    cloud_texture: (wgpu::Texture, wgpu::TextureView),
+}
+
+/// An `R8Unorm` texture of `map`'s cells (read with `textureLoad`).
+fn cloud_texture(
+    gpu: &GpuContext,
+    map: &aktis_assets::CloudMap,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = gpu.device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: Some("aktis pt clouds"),
+            size: wgpu::Extent3d {
+                width: map.size.0,
+                height: map.size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &map.cells,
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
+}
+
+/// Texels of the moon drawn when no phase textures were set.
+const DRAWN_MOON_SIZE: u32 = 32;
+
+/// An `Rgba8UnormSrgb` image texture of `size` from RGBA8 `texels` (read with
+/// `textureLoad`); an empty image becomes one black texel.
+fn rgba_texture(
+    gpu: &GpuContext,
+    label: &str,
+    size: (u32, u32),
+    texels: &[u8],
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let (size, texels) = if size.0 == 0 || size.1 == 0 {
+        ((1, 1), &[0u8, 0, 0, 255][..])
+    } else {
+        (size, texels)
+    };
+    let texture = gpu.device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        texels,
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
+}
+
+/// What the sky texture holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SkyTextureKey {
+    /// The Nishita table for (turbidity, sun altitude).
+    Nishita(f32, f32),
+    /// The sky map with this id.
+    Map(u64),
 }
 
 /// Which mask the lens texture holds.
@@ -297,10 +403,20 @@ fn lens_texture(
     size: (u32, u32),
     texels: &[f32],
 ) -> (wgpu::Texture, wgpu::TextureView) {
+    cdf_texture(gpu, "aktis pt lens cdf", size, texels)
+}
+
+/// An `R32Float` table texture (read with `textureLoad`).
+fn cdf_texture(
+    gpu: &GpuContext,
+    label: &str,
+    size: (u32, u32),
+    texels: &[f32],
+) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = gpu.device.create_texture_with_data(
         &gpu.queue,
         &wgpu::TextureDescriptor {
-            label: Some("aktis pt lens cdf"),
+            label: Some(label),
             size: wgpu::Extent3d {
                 width: size.0,
                 height: size.1,
@@ -441,6 +557,52 @@ impl PathTracer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 16,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 17,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 18,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 19,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 20,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -513,7 +675,144 @@ impl PathTracer {
                 (t, v, None)
             },
             user_mask: None,
+            sky_texture: {
+                let (t, v) = aktis_render::sky::upload_rgb(
+                    gpu,
+                    "aktis pt sky (none)",
+                    (1, 1),
+                    &[glam::Vec3::ZERO],
+                );
+                (t, v, None)
+            },
+            sky_cdf: {
+                let (t, v) = cdf_texture(gpu, "aktis pt sky cdf (none)", (1, 1), &[1.0]);
+                (t, v, None)
+            },
+            env_sampling: true,
+            sky_sampler: aktis_render::sky::sampler(device),
+            sky_cache: SkyCache::default(),
+            transparent: false,
+            moon_phases: (None, 0),
+            moon_texture: {
+                let (t, v) = rgba_texture(gpu, "aktis pt moon (none)", (0, 0), &[]);
+                (t, v, None)
+            },
+            clouds: None,
+            cloud_texture: cloud_texture(gpu, &aktis_assets::CloudMap::default()),
         }
+    }
+
+    /// Sets the cloud map, read by the app from the asset stack
+    /// ([`aktis_assets::CloudMap::load`], M12 task 8); without one there are no clouds.
+    /// Restarts the accumulation.
+    pub fn set_cloud_map(
+        &mut self,
+        gpu: &GpuContext,
+        map: Option<std::sync::Arc<aktis_assets::CloudMap>>,
+    ) {
+        let empty = aktis_assets::CloudMap::default();
+        self.cloud_texture = cloud_texture(gpu, map.as_deref().unwrap_or(&empty));
+        self.clouds = map;
+        self.restart();
+    }
+
+    /// Makes the moon texture (binding 19) hold `phase`: the set phase textures, or a drawn
+    /// moon without them.
+    fn prepare_moon(&mut self, gpu: &GpuContext, phase: u8) {
+        let key = (self.moon_phases.1, phase);
+        if self.moon_texture.2 == Some(key) {
+            return;
+        }
+        let drawn;
+        let image = match &self.moon_phases.0 {
+            Some(phases) => phases.phase(phase),
+            None => {
+                drawn = aktis_render::sky::moon::drawn_moon(phase, DRAWN_MOON_SIZE);
+                &drawn
+            }
+        };
+        let (t, v) = rgba_texture(gpu, "aktis pt moon", image.dimensions(), image.as_raw());
+        self.moon_texture = (t, v, Some(key));
+    }
+
+    /// Sets the moon's phase textures, read by the app from the asset stack
+    /// ([`aktis_assets::MoonPhases::load`], M12 task 10); `None` draws a plain moon.
+    /// Restarts the accumulation.
+    pub fn set_moon_phases(&mut self, phases: Option<std::sync::Arc<aktis_assets::MoonPhases>>) {
+        self.moon_phases = (phases, self.moon_phases.1 + 1);
+        self.restart();
+    }
+
+    /// Makes the sky texture hold what `model` needs (the Nishita table or a sky map);
+    /// returns the shader's sky mode (0 Preetham, 1 Nishita, 2 sky map).
+    /// Makes the sky texture (and an image sky's sampling table) hold `model`'s sky; returns
+    /// `sky_mode` (x = model, z = 1: importance-sample the image sky).
+    fn prepare_sky(&mut self, gpu: &GpuContext, model: &SkyModel) -> [u32; 2] {
+        if let Some(map) = &model.env {
+            let key = SkyTextureKey::Map(map.id);
+            if self.sky_texture.2 != Some(key) {
+                // Wider than the device allows: box-filtered down (M12 task 2).
+                let max = gpu.device.limits().max_texture_dimension_2d;
+                let fitted;
+                let map = if map.size.0 > max || map.size.1 > max {
+                    let h = (u64::from(map.size.1) * u64::from(max) / u64::from(map.size.0))
+                        .clamp(1, u64::from(max));
+                    fitted = map.resized((max, h as u32));
+                    &fitted
+                } else {
+                    map.as_ref()
+                };
+                let (t, v) =
+                    aktis_render::sky::upload_rgb(gpu, "aktis pt sky map", map.size, &map.texels);
+                self.sky_texture = (t, v, Some(key));
+            }
+            let sampled = match &model.cdf {
+                Some(cdf) if self.env_sampling => {
+                    if self.sky_cdf.2 != Some(cdf.map) {
+                        let size = (cdf.size.0, cdf.size.1 + 1);
+                        let (t, v) = cdf_texture(gpu, "aktis pt sky cdf", size, &cdf.data);
+                        self.sky_cdf = (t, v, Some(cdf.map));
+                    }
+                    1
+                }
+                _ => 0,
+            };
+            return [2, sampled];
+        }
+        match (model.kind, &model.nishita) {
+            (SkyKind::Nishita, Some(lut)) => {
+                let key = SkyTextureKey::Nishita(lut.turbidity, lut.altitude);
+                if self.sky_texture.2 != Some(key) {
+                    let (t, v) = aktis_render::sky::upload_rgb(
+                        gpu,
+                        "aktis pt nishita sky",
+                        (
+                            aktis_render::sky::nishita::LUT_WIDTH as u32,
+                            aktis_render::sky::nishita::LUT_HEIGHT as u32,
+                        ),
+                        &lut.texels,
+                    );
+                    self.sky_texture = (t, v, Some(key));
+                }
+                [1, 0]
+            }
+            _ => [0, 0],
+        }
+    }
+
+    /// Sets the image sky's map, loaded by the app from `sky.map` (M12 task 2); `None` until
+    /// it loads (an image sky then renders the Preetham sky). Restarts the accumulation.
+    pub fn set_sky_image(&mut self, map: Option<std::sync::Arc<aktis_render::sky::EnvMap>>) {
+        self.sky_cache.set_image(map);
+        self.restart();
+    }
+
+    /// Turns the image sky's importance sampling off or on (on by default); for tests that
+    /// compare noise. Restarts the accumulation.
+    #[doc(hidden)]
+    pub fn set_env_sampling(&mut self, on: bool) {
+        self.env_sampling = on;
+        self.restart();
     }
 
     /// Uploads a quad grid and its texture array, replacing any previous world, and restarts
@@ -864,7 +1163,7 @@ impl PathTracer {
     /// Tonemaps `image` (`vec4` per pixel: rgb sum, count) into the output texture.
     fn display(&self, gpu: &GpuContext, target: &Target, image: &wgpu::Buffer, exposure: f32) {
         let uniform = DisplayUniform {
-            size: [target.size.0, target.size.1, 0, 0],
+            size: [target.size.0, target.size.1, u32::from(self.transparent), 0],
             params: [exposure.exp2(), 0.0, 0.0, 0.0],
         };
         let uniform = gpu
@@ -889,6 +1188,10 @@ impl PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&target.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: target.features.as_entire_binding(),
                 },
             ],
         });
@@ -1069,6 +1372,7 @@ fn display_pipeline(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::Bind
                 },
                 count: None,
             },
+            storage_entry(3),
         ],
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1104,6 +1408,12 @@ impl RenderEngine for PathTracer {
         self.ensure_target(gpu, input.resolution)?;
         let shaped_lens = input.scene.camera.aperture > 0.0
             && self.prepare_lens(gpu, input.scene.camera.aperture_shape);
+        let model = SkyModel::with_cache(input.scene, &mut self.sky_cache);
+        self.transparent = input.scene.sky.transparent;
+        let sky_mode = self.prepare_sky(gpu, &model);
+        if let Some(moon) = &model.moon {
+            self.prepare_moon(gpu, moon.phase);
+        }
         let target = self.target.as_ref().expect("target just created");
         let world = self.world.as_ref().unwrap_or(&self.empty);
 
@@ -1120,9 +1430,11 @@ impl RenderEngine for PathTracer {
             PtView::NormalAov => VIEW_NORMAL_AOV,
         };
         let sky = SKY_SRGB.map(|c| srgb_to_linear(c) * scene.sky.intensity.max(0.0));
-        let model = SkyModel::new(scene);
         let g = world.grid_min.as_vec3();
         let fog = FogModel::new(&scene.fog, world.origin.y);
+        let cloud_layer = self.clouds.as_ref().and_then(|map| {
+            aktis_render::sky::clouds::CloudLayer::new(&scene.clouds, map.size, world.origin)
+        });
         let frame = FrameUniform {
             eye: rig.eye.extend(rig.tan_half_fov).to_array(),
             forward: rig.forward.extend(rig.aspect).to_array(),
@@ -1145,8 +1457,11 @@ impl RenderEngine for PathTracer {
                 u32::from(world.has_pbr),
                 u32::from(world.has_pbr && self.settings.pbr),
             ],
-            sun_light: model.sun_irradiance.extend(model.sun_cos_radius).to_array(),
-            sun_disk: model.sun_disk_radiance().extend(0.0).to_array(),
+            sun_light: model
+                .light_irradiance
+                .extend(model.sun_cos_radius)
+                .to_array(),
+            sun_disk: model.light_disk_radiance().extend(0.0).to_array(),
             perez: model.perez.map(|p| p.extend(0.0).to_array()),
             zenith: model.zenith.extend(0.0).to_array(),
             lights: [
@@ -1166,7 +1481,7 @@ impl RenderEngine for PathTracer {
                 fog.base,
                 fog.g,
             ],
-            fog_color: fog.albedo.extend(0.0).to_array(),
+            fog_color: fog.albedo.extend(fog.layer_count as f32).to_array(),
             far_min: self.far.as_ref().map_or([0.0; 4], |f| {
                 [f.corner[0], f.height_offset, f.corner[1], f.max_y]
             }),
@@ -1179,6 +1494,36 @@ impl RenderEngine for PathTracer {
                 rig.eye_separation,
             ],
             motion: [shutter_count, 0, 0, 0],
+            sky_mode: [
+                sky_mode[0],
+                u32::from(input.scene.sky.transparent),
+                sky_mode[1],
+                0,
+            ],
+            sky_scale: [model.intensity, model.sky_seen, model.sun_seen, 0.0],
+            sky_rot: {
+                let r = model.rotation.transpose(); // rows of world → map
+                [r.x_axis, r.y_axis, r.z_axis].map(|row| row.extend(0.0).to_array())
+            },
+            light: model
+                .light_dir
+                .extend(if model.moon.is_some() { 1.0 } else { 0.0 })
+                .to_array(),
+            moon: model.moon.map_or([0.0; 4], |m| {
+                let radius = model.sun_cos_radius.clamp(-1.0, 1.0).acos();
+                m.seen_radiance.extend(radius.tan()).to_array()
+            }),
+            night: model.night_glow.extend(model.stars).to_array(),
+            fog_layers: fog.layers.map(|l| [l.height, l.thickness, l.density, 0.0]),
+            clouds: cloud_layer.map_or([0.0; 4], |c| [c.bottom, c.thickness, c.cell, 1.0]),
+            cloud_grid: cloud_layer.map_or([0.0; 4], |c| {
+                [
+                    c.corner.x,
+                    c.corner.y,
+                    c.range,
+                    aktis_render::sky::clouds::CLOUD_ALPHA,
+                ]
+            }),
             shutter,
             projection: [
                 match rig.projection {
@@ -1267,6 +1612,26 @@ impl RenderEngine for PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 15,
                     resource: wgpu::BindingResource::TextureView(&self.lens.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::TextureView(&self.sky_texture.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: wgpu::BindingResource::Sampler(&self.sky_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::TextureView(&self.sky_cdf.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: wgpu::BindingResource::TextureView(&self.moon_texture.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: wgpu::BindingResource::TextureView(&self.cloud_texture.1),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,

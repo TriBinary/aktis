@@ -7,7 +7,7 @@ use glam::Vec3;
 /// Irradiance of the sun at intensity 1, at the zenith through a clear (turbidity 3)
 /// atmosphere, on a surface facing it (green channel). With this value a white diffuse
 /// surface facing such a sun reflects radiance 1. See [`crate::sky`] for colour and altitude.
-pub const SUN_IRRADIANCE: f32 = std::f32::consts::PI;
+pub use aktis_render::sky::SUN_IRRADIANCE;
 /// Radiance of an emissive surface at light level 15, times its albedo (level `l` gives
 /// `l / 15` of it). Mirrors `EMISSION_RADIANCE` in `trace.wgsl`.
 pub const EMISSION_RADIANCE: f32 = 4.0;
@@ -55,6 +55,20 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 pub fn display(radiance: Vec3, exposure: f32) -> [u8; 3] {
     let c = linear_to_srgb(aces(radiance * exposure.exp2())) * 255.0;
     [c.x, c.y, c.z].map(|v| v.round() as u8)
+}
+
+/// The 8-bit RGBA the path tracer displays with a transparent background (M12): `premultiplied`
+/// is the mean radiance including the sky's zero contribution, `alpha` the mean coverage. The
+/// colour is un-premultiplied before tonemapping; alpha is stored linearly.
+pub fn display_rgba(premultiplied: Vec3, alpha: f32, exposure: f32) -> [u8; 4] {
+    let a = alpha.clamp(0.0, 1.0);
+    let color = if a > 0.0 {
+        premultiplied / a
+    } else {
+        Vec3::ZERO
+    };
+    let [r, g, b] = display(color, exposure);
+    [r, g, b, (a * 255.0).round() as u8]
 }
 
 #[cfg(test)]

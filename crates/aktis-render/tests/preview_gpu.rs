@@ -170,6 +170,18 @@ fn renders_a_red_cube_against_the_sky() {
     assert!(near(center, [184, 0, 0], 12), "center {center:?}");
     // Sky colour (sRGB 0.53, 0.72, 1.0).
     assert!(near(corner, [135, 184, 255], 3), "corner {corner:?}");
+    assert_eq!((center[3], corner[3]), (255, 255));
+
+    // Transparent background (M12): the sky clears to alpha 0, the cube stays as it was,
+    // also with a Nishita sky (no background pass).
+    scene.sky.transparent = true;
+    scene.sky.model = aktis_scene::SkyKind::Nishita;
+    preview
+        .render(&gpu, &FrameInput::still(&scene, (64, 64)))
+        .unwrap();
+    let clear = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+    assert_eq!(pixel(&clear, 64, 32, 32), center);
+    assert_eq!(pixel(&clear, 64, 0, 0), [0, 0, 0, 0]);
 }
 
 /// A face drawn twice at the same depth, like the grass block's side overlay: the second
@@ -578,4 +590,112 @@ fn grass_takes_its_biomes_colour() {
     eprintln!("biome a {a:?}, biome b {b:?}");
     assert!(a[0] > a[2] + 60, "reddish in a: {a:?}");
     assert!(b[2] > b[0] + 60, "bluish in b: {b:?}");
+}
+
+/// M12: the Nishita sky behind the world in the preview, looked up in its baked map and
+/// shown like the path tracer (ACES, sRGB).
+#[test]
+fn draws_the_nishita_sky_behind_the_world() {
+    let Some(gpu) = gpu() else { return };
+    let mut preview = PreviewRenderer::new(&gpu);
+    let mut scene = Scene::default();
+    scene.sky.model = aktis_scene::SkyKind::Nishita;
+    scene.sun.azimuth = 200.0;
+    scene.sun.altitude = 20.0;
+    scene.camera.yaw = 30.0;
+    scene.camera.pitch = -20.0;
+    scene.camera.fov_y = 60.0;
+    let size = (32, 32);
+    preview
+        .render(&gpu, &FrameInput::still(&scene, size))
+        .unwrap();
+    let rgba = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+    let model = aktis_render::sky::SkyModel::new(&scene);
+    let rig = aktis_render::camera::CameraRig::new(&scene.camera, IVec3::ZERO, size);
+    let shown = |l: Vec3| -> [u8; 3] {
+        let x = l.max(Vec3::ZERO);
+        let t =
+            (x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)).clamp(Vec3::ZERO, Vec3::ONE);
+        let s = |c: f32| {
+            let v = if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            (v * 255.0).round() as u8
+        };
+        [s(t.x), s(t.y), s(t.z)]
+    };
+    for (x, y) in [(16, 16), (2, 3), (29, 28)] {
+        let dir = rig.ray_dir(glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5));
+        let want = shown(model.radiance(dir));
+        let got = pixel(&rgba, size.0, x, y);
+        assert!(
+            near(got, want, 4),
+            "pixel {x},{y}: {got:?} vs {want:?} (not the flat sky {:?})",
+            [135, 184, 255]
+        );
+    }
+}
+
+#[test]
+fn draws_the_cloud_layer_over_the_flat_sky() {
+    let Some(gpu) = gpu() else { return };
+    let mut preview = PreviewRenderer::new(&gpu);
+    // A 2 × 1 map: column x 0–12 cloud, 12–24 clear, repeating; bottoms at y = 100.
+    preview.set_cloud_map(
+        &gpu,
+        Some(std::sync::Arc::new(aktis_assets::CloudMap {
+            size: (2, 1),
+            cells: vec![255, 0],
+        })),
+    );
+    let mut scene = Scene::default();
+    assert_eq!(scene.sky.model, aktis_scene::SkyKind::Preetham);
+    scene.clouds.enabled = true;
+    scene.clouds.height = 100.0;
+    scene.camera.pitch = -90.0; // straight up
+    scene.camera.fov_y = 10.0;
+    let size = (16, 16);
+    let centre = |preview: &mut PreviewRenderer, scene: &Scene| {
+        preview
+            .render(&gpu, &FrameInput::still(scene, size))
+            .unwrap();
+        let rgba = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+        pixel(&rgba, size.0, 8, 8)
+    };
+    let flat = [135, 184, 255];
+    // Under the cloud: its underside (0.5 × 0.6 with the sun above) at alpha 0.8 over the sky.
+    scene.camera.position = Vec3::new(6.0, 0.0, 6.0);
+    let s = |c: f32| {
+        let v = if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (v * 255.0).round() as u8
+    };
+    let lin = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let want = flat.map(|c| s(lin(c) * 0.2 + 0.3 * 0.8));
+    let under = centre(&mut preview, &scene);
+    assert!(
+        near(under, want, 3),
+        "under the cloud {under:?}, want {want:?}"
+    );
+    // One column east: clear.
+    scene.camera.position.x = 18.0;
+    let clear = centre(&mut preview, &scene);
+    assert!(near(clear, flat, 2), "between clouds {clear:?}");
+    // Off: the flat sky everywhere.
+    scene.camera.position.x = 6.0;
+    scene.clouds.enabled = false;
+    let off = centre(&mut preview, &scene);
+    assert!(near(off, flat, 2), "clouds off {off:?}");
 }

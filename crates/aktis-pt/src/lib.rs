@@ -13,8 +13,10 @@ pub mod far;
 pub mod lens;
 pub mod lights;
 pub mod shading;
-pub mod sky;
 pub mod water;
+
+/// The daylight skies, shared with the preview (moved to `aktis-render` in M12).
+pub use aktis_render::sky;
 
 pub use engine::{Features, MAX_PIXELS_PER_DISPATCH, PathTracer, PtStats, band_rows};
 

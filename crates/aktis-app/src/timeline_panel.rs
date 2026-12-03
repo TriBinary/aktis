@@ -19,7 +19,7 @@ const LEFT_W: f32 = 480.0;
 /// Width of a property name.
 const NAME_W: f32 = 112.0;
 /// Groups in UI order.
-const GROUPS: [&str; 4] = ["Camera", "Sun", "Sky", "Fog"];
+const GROUPS: [&str; 5] = ["Camera", "Sun", "Sky", "Clouds", "Fog"];
 /// Key colour on an enabled track.
 const KEY_COLOR: Color32 = theme::WARN;
 /// Playhead colour.

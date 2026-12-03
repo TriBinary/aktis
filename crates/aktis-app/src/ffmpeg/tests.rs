@@ -10,6 +10,7 @@ fn input(codec: Codec) -> EncodeInput {
         start_number: 31,
         frames: 300,
         output: PathBuf::from("/out/fly.mp4"),
+        alpha: false,
     }
 }
 
@@ -97,6 +98,27 @@ fn h265_and_prores_presets() {
     assert!(!prores.contains(&"-movflags".to_owned()));
     assert!(prores.contains(&"bt709".to_owned()));
     assert_eq!(prores.last().unwrap(), "/out/fly.mov");
+
+    // A transparent background (M12): ProRes 4444 with alpha.
+    let alpha = strings(&encode_args(&EncodeInput {
+        output: "/out/fly.mov".into(),
+        alpha: true,
+        ..input(Codec::ProresKs)
+    }));
+    let at = alpha.iter().position(|a| a == "-c:v").unwrap();
+    assert_eq!(
+        &alpha[at..at + 8],
+        [
+            "-c:v",
+            "prores_ks",
+            "-profile:v",
+            "4",
+            "-pix_fmt",
+            "yuva444p10le",
+            "-alpha_bits",
+            "16"
+        ]
+    );
 }
 
 #[test]
@@ -206,17 +228,24 @@ fn unavailable_formats_say_why() {
     };
     let found = Ok(ffmpeg);
     let missing: Result<Ffmpeg, String> = Err("ffmpeg not found".into());
-    assert_eq!(unavailable(&found, OutputFormat::Mp4H264), None);
-    assert_eq!(unavailable(&found, OutputFormat::Png), None);
+    assert_eq!(unavailable(&found, OutputFormat::Mp4H264, false), None);
+    assert_eq!(unavailable(&found, OutputFormat::Png, false), None);
     assert_eq!(
-        unavailable(&found, OutputFormat::Mp4H265),
+        unavailable(&found, OutputFormat::Mp4H265, false),
         Some("Not in this ffmpeg")
     );
     assert_eq!(
-        unavailable(&missing, OutputFormat::MovProres),
+        unavailable(&missing, OutputFormat::MovProres, false),
         Some("Needs ffmpeg")
     );
-    assert_eq!(unavailable(&missing, OutputFormat::Png), None);
+    assert_eq!(unavailable(&missing, OutputFormat::Png, false), None);
+    // A transparent background: only PNG and ProRes keep the alpha.
+    assert_eq!(
+        unavailable(&found, OutputFormat::Mp4H264, true),
+        Some("No transparency")
+    );
+    assert_eq!(unavailable(&found, OutputFormat::MovProres, true), None);
+    assert_eq!(unavailable(&found, OutputFormat::Png, true), None);
 }
 
 #[test]
@@ -325,6 +354,7 @@ fn encodes_a_short_sequence_with_each_preset() {
             start_number: 5,
             frames: 10,
             output: output.clone(),
+            alpha: false,
         };
         let result = Encoder::spawn(&ffmpeg.path, &input).unwrap().wait();
         match result {
@@ -366,6 +396,7 @@ fn encodes_a_short_sequence_with_each_preset() {
         start_number: 1,
         frames: 3,
         output: dir.join("bad.mp4"),
+        alpha: false,
     };
     let err = Encoder::spawn(&ffmpeg.path, &bad)
         .unwrap()

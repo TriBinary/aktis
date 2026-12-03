@@ -13,12 +13,15 @@ struct Frame {
     sun: vec4<f32>,
     // xyz = eye relative to the mesh origin.
     eye: vec4<f32>,
-    // Height fog (aktis_render::fog): x = density (0 = none), y = falloff, z = base height.
+    // Height fog (aktis_render::fog): x = density (0 = none), y = falloff, z = base height,
+    // w = number of fog layers (M12 task 9).
     fog: vec4<f32>,
     // rgb = colour the fog fades to.
     fog_color: vec4<f32>,
     // xyz = unit view direction, w = 1 for an orthographic camera (M11), 0 for perspective.
     forward: vec4<f32>,
+    // Fog layers (aktis_render::fog::LayerModel): height, thickness, density.
+    fog_layers: array<vec4<f32>, 4>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -96,9 +99,49 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return out;
 }
 
-// Optical depth of the height fog between the ray's start and `world` (mirror of
-// aktis_render::fog::FogModel::optical_depth): the eye, or for an orthographic camera the
-// point on its plane straight behind `world`.
+// erfc, Abramowitz & Stegun 7.1.26 (mirror of aktis_render::fog::erfc).
+fn erfc(x: f32) -> f32 {
+    let z = abs(x);
+    let t = 1.0 / (1.0 + 0.3275911 * z);
+    let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027
+        + t * 1.061405429))));
+    let r = poly * exp(-z * z);
+    return select(2.0 - r, r, x >= 0.0);
+}
+
+// erf(b) − erf(a) (mirror of aktis_render::fog::erf_diff).
+fn erf_diff(a: f32, b: f32) -> f32 {
+    if a <= 0.0 && b <= 0.0 {
+        return erfc(-b) - erfc(-a);
+    }
+    return erfc(a) - erfc(b);
+}
+
+fn fog_layer_extinction(l: vec4<f32>, y: f32) -> f32 {
+    let u = (y - l.x) / l.y;
+    return l.z * exp(-min(u * u, 80.0));
+}
+
+// Optical depth of fog layer `l` along `t` blocks (mirror of LayerModel::optical_depth).
+fn fog_layer_depth(l: vec4<f32>, y0: f32, dy: f32, t: f32) -> f32 {
+    let w = l.y;
+    if abs(dy * t) < 0.01 * w {
+        let mid = fog_layer_extinction(l, y0 + 0.5 * dy * t);
+        return t / 6.0 * (fog_layer_extinction(l, y0) + 4.0 * mid
+            + fog_layer_extinction(l, y0 + dy * t));
+    }
+    let u0 = (y0 - l.x) / w;
+    let u1 = (y0 + dy * t - l.x) / w;
+    return max(l.z * w / dy * 0.8862269 * erf_diff(u0, u1), 0.0);
+}
+
+fn fog_on() -> bool {
+    return frame.fog.x > 0.0 || frame.fog.w > 0.0;
+}
+
+// Optical depth of the fog (height fog and layers) between the ray's start and `world`
+// (mirror of aktis_render::fog::FogModel::optical_depth): the eye, or for an orthographic
+// camera the point on its plane straight behind `world`.
 fn fog_depth(world: vec3<f32>) -> f32 {
     var start = frame.eye.xyz;
     if frame.forward.w > 0.5 {
@@ -106,21 +149,28 @@ fn fog_depth(world: vec3<f32>) -> f32 {
     }
     let v = world - start;
     let t = length(v);
-    if frame.fog.x <= 0.0 || t <= 0.0 {
+    if !fog_on() || t <= 0.0 {
         return 0.0;
     }
     let dy = v.y / t;
+    var d = 0.0;
+    for (var i = 0u; i < u32(frame.fog.w); i++) {
+        d += fog_layer_depth(frame.fog_layers[i], start.y, dy, t);
+    }
+    if frame.fog.x <= 0.0 {
+        return d;
+    }
     let s0 = frame.fog.x * exp(clamp(-frame.fog.y * (start.y - frame.fog.z), -80.0, 80.0));
     let x = frame.fog.y * dy * t;
     if abs(x) < 1e-4 {
-        return s0 * t * (1.0 - 0.5 * x);
+        return d + s0 * t * (1.0 - 0.5 * x);
     }
-    return s0 * (1.0 - exp(clamp(-x, -80.0, 80.0))) / (frame.fog.y * dy);
+    return d + s0 * (1.0 - exp(clamp(-x, -80.0, 80.0))) / (frame.fog.y * dy);
 }
 
 // Fades `c` towards the fog colour by the fog's transmittance (unchanged without fog).
 fn apply_fog(c: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
-    if frame.fog.x <= 0.0 {
+    if !fog_on() {
         return c;
     }
     return mix(frame.fog_color.rgb, c, exp(-fog_depth(world)));

@@ -17,7 +17,7 @@ finishes.
 | M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | Done |
 | M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | Done |
 | M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Done |
-| M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Planned |
+| M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | In progress |
 | M13 | Water | Waves, water plane, clarity and colour, caustics, murky water | Planned |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Planned |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Planned |
@@ -37,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M12–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M13–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -1563,7 +1563,170 @@ preview and shader packs, which draw a perspective stand-in (answer 2), depth of
 lens shift for the wide and VR projections, and motion blur of anything but the camera
 (answer 14).
 
-## Planned milestones (M12–M23)
+## M12: Sky & atmosphere (in progress)
+
+Goal: a physically based sky with real twilight, image-based skies, clouds and richer fog.
+
+Decisions:
+1. New default sky: keep Preetham, or switch to Nishita for new projects. [Nishita for new
+   projects; old files keep Preetham]
+2. Nishita on the GPU: bake a sky lookup texture when the sun moves. [Yes, 256×128,
+   rebuilt on sun change]
+3. HDRI formats: `.hdr` (Radiance) and `.exr`. [Both; needs an image dependency check]
+4. Clouds: from the pack's `environment/clouds.png` as flat boxes like the game, or volumetric
+   noise. [Game-style boxes, volumetric later]
+5. Night sky: moon from the pack's moon phases texture and procedural stars. [Yes]
+
+Answers (maintainer, 2026-12-03, all defaults):
+
+1. New projects get Nishita (shown as "Physical"); files without `sky.model` keep Preetham.
+2. A 256×128 lookup table (elevation × azimuth from the sun), baked on the **CPU** (the
+   function the CPU tests use, a few ms) whenever the sun's altitude or the haze changes,
+   sampled on the GPU.
+3. `.hdr` and `.exr`, through the `image` crate's `hdr` and `exr` features.
+4. Game-style cloud boxes from `environment/clouds.png`; volumetric later.
+5. Moon from the pack's moon-phase texture, procedural stars.
+6. See 2.
+7. Nishita reuses Haze (`sky.turbidity`, Mie density × `(turbidity − 1)/2`) and Sky
+   intensity; its sun colour comes from its own transmittance, scaled so an overhead
+   turbidity-3 sun is still π.
+8. File format: `[sky] model = "preetham" | "nishita" | "hdri" | "skybox" | "solid" |
+   "gradient"` with sub-tables, plus `[clouds]`, `[[fog.layers]]` and `[night]`; every field
+   optional, project format stays 2. One ADR for the sky models (ADR 0026).
+9. Path tracer: everything. Preview: the chosen sky as its background (Nishita table, maps,
+   gradient), clouds as simple boxes, layered fog in its plain fade. Shader packs keep their
+   own sky and clouds; they get the sun/moon direction, `moonPhase` and `worldTime`.
+10. Sky maps are copied into a project `sky/` folder, stored as `Rgba16Float`, downscaled
+    to the device's largest texture.
+11. Skybox: six pickers plus "Choose folder…" finding `px/nx/py/ny/pz/nz` or
+    `right/left/top/bottom/front/back`.
+12. Transparent background: only camera rays that miss get alpha 0 (bounces still see the
+    sky); alpha = 1 − transmittance with fog; the denoiser keeps the alpha; checkerboard in
+    the viewport; Video: PNG sequences and ProRes 4444 only, disabled with a note for
+    H.264/H.265.
+13. Sun position Manual | From time: latitude, longitude, date as plain fields, Time (hours)
+    keyable and driving altitude and azimuth.
+14. Moon opposite the sun; phase 0–7 (from the date in From time); full-moon brightness
+    ~1/400 of the sun (artistic) with a Moon brightness slider; a faint night-sky glow.
+15. Procedural stars fading in as the sun goes from −6° to −12°; one Stars slider.
+16. Clouds off in new projects; height 192, 12×12×4 blocks per texel, translucent white,
+    tiled to ~2048 blocks; height and X/Z offset keyable.
+17. `sun.seen_intensity`, `sky.seen_intensity` (default 1) and `sun.draw_disc` (default
+    true), for every sky model.
+18. Gradient editor: 2–8 stops over elevation −90°…90°, linear colours, not keyable.
+19. Keyable: time of day, cloud offset and height, HDRI yaw, seen and lighting intensities;
+    model and paths step.
+20. The Light tab gets sections Sun, Sky, Clouds, Night, Fog.
+21. Order 1, 6, 4, 5, 2, 3, 7, 10, 8, 9; one commit message per task, all in one run.
+
+- [x] 1. **Nishita sky** (scene, pt, render, sp) *(Chunky: NishitaSky; [path-tracer.md](subsystems/path-tracer.md#open-questions) "Preetham twilight")*:
+      single-scattering Rayleigh + Mie atmosphere, sky model choice in the Sky tab. *Verify:*
+      CPU tests: zenith bluer than horizon at noon, reddened horizon at sunset, dark at −10°.
+      *Done:* the sky models moved to `aktis_render::sky` (shared with the preview);
+      `sky::nishita` bakes the table (Rayleigh, Mie, ozone; 48 view × 8 light steps, rows in
+      parallel); `NishitaCache` rebakes only on a new altitude or haze. The path tracer
+      samples it from binding 16 (`sky_mode.x` = 1); the preview draws it behind the world
+      (`sky::background`; Preetham keeps the flat clear colour). Light tab: Sky › Model
+      (Physical, Preetham). CPU tests as asked (at −10° the horizon below the sun keeps a
+      glow under 0.5 % of noon); GPU tests: path tracer and preview against the CPU table.
+- [x] 2. **HDRI skymaps** (scene, pt, app) *(Chunky: SKYMAP_EQUIRECTANGULAR /
+      SKYMAP_ANGULAR; path-tracer.md "HDR skymaps later")*: equirectangular and angular
+      (light probe) maps with yaw, pitch, roll and mirror; importance sampling from a 2D CDF
+      (Chunky samples them uniformly). *Verify:* a small handmade HDR with one bright spot
+      lights the scene from that direction; noise lower than uniform sampling at equal spp.
+      *Done:* `sky.model = "hdri"` with `[sky.map]` (path, projection, yaw keyable, pitch,
+      roll, mirror); `image` gains `hdr` and `exr`. Maps load on the CPU
+      (`sky::env::load_map`, angular → equirectangular) and stay in their own frame, turned
+      by a world → map matrix; `EnvCdf` importance sampling with MIS at surfaces and in fog
+      (binding 18). Light › Sky: Image (copied into `sky/`), Projection, Yaw, Pitch, Roll,
+      Mirror; the preview shows it too. Tests: rotation, angular mapping, loading HDR/EXR/PNG,
+      the CDF (∫pdf = 1, samples follow brightness), the import; GPU: the map seen directly
+      against the CPU (turned and mirrored), a bright spot's shadow, 16× lower error at 16
+      spp than BRDF sampling and the same image without it.
+- [x] 3. **Skybox** (scene, pt) *(Chunky: SKYBOX)*: six face images. *Verify:* face
+      orientation test.
+      *Done:* `sky.model = "skybox"` with `sky.map.faces` (east, west, up, down, south,
+      north; seen from inside, up and down continuing the north face). Faces convert on
+      load to the image sky's equirectangular map (`sky::env::from_faces`), so rotation,
+      importance sampling and the preview carry over. Light › Sky: Folder › Choose…
+      (px…nz or right…back) and six face pickers. Tests: each face lands where it faces
+      with its marker in the right corner, face corners meet, unequal faces are refused;
+      finding faces by either naming.
+- [x] 4. **Solid and gradient skies** (scene, pt, render, app) *(Chunky: SOLID_COLOR,
+      GRADIENT, GradientEditor)*: a colour or a gradient by elevation with a gradient editor.
+      *Verify:* unit tests for the gradient lookup.
+      *Done:* `sky.model` `solid` / `gradient` with `sky.color` and `[[sky.gradient]]`;
+      `sky::env::EnvMap` (world equirectangular sky maps, also the base for tasks 2 and 3),
+      sampled by the path tracer as `sky_mode.x` = 2 and drawn by the preview's background
+      pass. Light › Sky: Colour button or a gradient editor (strip, stop rows, Add stop).
+      Unit tests: gradient lookup, map sampling and wrap, the cache; GPU: path tracer
+      against the CPU map.
+- [x] 5. **Transparent background** (pt, render, app) *(Chunky: transparentSky)*: primary
+      rays that miss write alpha 0; PNG export with alpha; the denoiser keeps the alpha.
+      *Verify:* exported PNG has alpha 0 over sky and 1 over blocks.
+      *Done:* `sky.transparent`; the path tracer gives camera rays that reach the sky
+      coverage 0 (fog: 1 − transmittance), sums it in the normal feature's w and
+      un-premultiplies before tonemapping; the display pass reads the same alpha, so
+      denoised images keep it. The preview clears to alpha 0 (translucent faces now
+      composite alpha "over"). Light › Sky › Transparent; a checkerboard behind the
+      viewport image; H.264/H.265 greyed out, ProRes as 4444 with alpha. Shader packs
+      ignore it. GPU tests: path tracer (alpha 0/255, lit floor unchanged, PNG, denoised,
+      fog) and preview.
+- [x] 6. **Separate seen and lighting brightness** (scene, pt) *(Chunky: Sun
+      apparentBrightness, Sky apparentSkyLightModifier, drawTexture)*: sun and sky each get a
+      "seen" and a "lighting" intensity, and the sun disc can be hidden. *Verify:* changing
+      seen brightness leaves lit surfaces unchanged.
+      *Done:* `sun.seen_intensity`, `sun.draw_disc`, `sky.seen_intensity` (multiples of
+      the lighting, so 1 = today); tracks `sun.seen_intensity`, `sky.seen_intensity`. The
+      path tracer applies them to rays that haven't bounced (`sky_scale.yz`), the preview
+      background to its sky. Light tab: Sun Intensity, Seen, Disc; Sky Intensity, Seen.
+      GPU test: a lit floor stays byte-identical with the sky ×3, the disc ×5 and the disc
+      hidden, while the sky brightens and the disc goes.
+- [x] 7. **Sun from date, time and place** (scene, app): latitude, date and time of day give
+      azimuth and altitude; animatable time of day. *Verify:* solar-position unit tests
+      against published values.
+      *Done:* `sun.mode = "time"` with `latitude`, `longitude`, `date`, `time` (keyable);
+      `aktis_scene::solar` (Meeus's low-accuracy formulas, clock in the longitude's 15°
+      zone) behind `Sun::position()`, which every engine now reads. Light › Sun: Position
+      Manual | Time. Tests: Meeus's Julian day examples, example 25.a's declination and
+      28.b's equation of time, solstice noon at Greenwich, an equinox day at the equator,
+      Sydney in December, date parsing.
+- [x] 8. **Clouds** (scene, assets, pt, render) *(Chunky: Clouds, CloudMaterial)*: game-style
+      cloud layer from `clouds.png` with height, size and offset (animatable, so they drift).
+      *Verify:* cloud shadow lands where the sun predicts.
+      *Done:* `[clouds]` (`enabled`, `height`, `size`, `offset_x`, `offset_z`; tracks for the
+      height and offsets); `aktis_assets::CloudMap`; `aktis_render::sky::clouds::CloudLayer`
+      (2D DDA through the slab's columns, CPU mirror). Path tracer: binding 20, boxes stop
+      rays with probability 0.8 as white Lambert surfaces, shadow rays × 0.2 per box. Preview:
+      flat-shaded boxes in the background pass (also with Preetham). Light › Clouds; a
+      Clouds group in the dope sheet. Tests: the march against brute force, faces, repeats,
+      the range; GPU: a 3 × 3 box's shadow exactly where the CPU march predicts (12 cells at
+      ~half brightness, all others lit), clouds off unchanged, the underside seen from
+      below; the preview draws the box over the flat sky.
+- [x] 9. **Layered fog** (scene, pt, render) *(Chunky: FogLayer, LAYERED)*: a list of
+      horizontal layers (height, thickness, density) added to the existing height fog.
+      *Verify:* extinction unit tests; empty list equals today.
+      *Done:* `[[fog.layers]]` (`height`, `thickness`, `density`; at most 4, left out when
+      empty); `fog::LayerModel` adds Gaussian bands, optical depth closed form via erf,
+      free flight by bisection only when layers exist. Path tracer and preview fade; Fog
+      panel Layer rows and Add layer (not keyed). Tests: erfc, layer depth against numeric
+      integration, empty list identical to before, sampling inverts the depth; GPU: a sky seen
+      through black layers within 0.7 % of `L e^(−τ)`, the preview's fade through layers.
+- [x] 10. **Moon and stars** (scene, assets, pt) *(path-tracer.md "night lighting")*: moon
+      disc with phase lighting the scene at night, star field. *Verify:* sun below −6° and
+      moon up gives a dim, moon-lit scene.
+      *Done:* `[night]` (`moon`, `stars`, `phase`); `Scene::moon_phase` (from the date with a
+      sun from time, `solar::moon_phase`). Below the horizon the moon, opposite the sun,
+      takes the directional light (1/400 of the sun × lit fraction, fading in by −6°);
+      `aktis_assets::MoonPhases` reads the pack's phase textures (26.x files or the old
+      grid), drawn as a sprite (binding 19; a drawn moon without them); Preetham and
+      Nishita get a faint night glow and hashed stars (−6° to −12°). Shader packs get
+      `moonPhase`. Light › Night: Moon, Phase, Stars. Tests: published moon phases, the
+      model's handover and scaling, the loader; GPU: at −30° the floor is near black at EV
+      0 and matches the moonlight at EV 8 with a shadow away from the moon; the moon shows
+      its phase; stars only at night.
+
+## Planned milestones (M13–M23)
 
 Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
 and the subsystem docs' open questions, plus features studied in
@@ -1584,53 +1747,6 @@ Rules for building them:
   file-format or engine-architecture choices.
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M12: Sky & atmosphere (planned)
-
-Goal: a physically based sky with real twilight, image-based skies, clouds and richer fog.
-
-Decisions:
-1. New default sky: keep Preetham, or switch to Nishita for new projects. [Nishita for new
-   projects; old files keep Preetham]
-2. Nishita on the GPU: bake a sky lookup texture when the sun moves. [Yes, 256×128,
-   rebuilt on sun change]
-3. HDRI formats: `.hdr` (Radiance) and `.exr`. [Both; needs an image dependency check]
-4. Clouds: from the pack's `environment/clouds.png` as flat boxes like the game, or volumetric
-   noise. [Game-style boxes, volumetric later]
-5. Night sky: moon from the pack's moon phases texture and procedural stars. [Yes]
-
-- [ ] 1. **Nishita sky** (scene, pt, render, sp) *(Chunky: NishitaSky; [path-tracer.md](subsystems/path-tracer.md#open-questions) "Preetham twilight")*:
-      single-scattering Rayleigh + Mie atmosphere, sky model choice in the Sky tab. *Verify:*
-      CPU tests: zenith bluer than horizon at noon, reddened horizon at sunset, dark at −10°.
-- [ ] 2. **HDRI skymaps** (scene, pt, app) *(Chunky: SKYMAP_EQUIRECTANGULAR /
-      SKYMAP_ANGULAR; path-tracer.md "HDR skymaps later")*: equirectangular and angular
-      (light probe) maps with yaw, pitch, roll and mirror; importance sampling from a 2D CDF
-      (Chunky samples them uniformly). *Verify:* a small handmade HDR with one bright spot
-      lights the scene from that direction; noise lower than uniform sampling at equal spp.
-- [ ] 3. **Skybox** (scene, pt) *(Chunky: SKYBOX)*: six face images. *Verify:* face
-      orientation test.
-- [ ] 4. **Solid and gradient skies** (scene, pt, render, app) *(Chunky: SOLID_COLOR,
-      GRADIENT, GradientEditor)*: a colour or a gradient by elevation with a gradient editor.
-      *Verify:* unit tests for the gradient lookup.
-- [ ] 5. **Transparent background** (pt, render, app) *(Chunky: transparentSky)*: primary
-      rays that miss write alpha 0; PNG export with alpha; the denoiser keeps the alpha.
-      *Verify:* exported PNG has alpha 0 over sky and 1 over blocks.
-- [ ] 6. **Separate seen and lighting brightness** (scene, pt) *(Chunky: Sun
-      apparentBrightness, Sky apparentSkyLightModifier, drawTexture)*: sun and sky each get a
-      "seen" and a "lighting" intensity, and the sun disc can be hidden. *Verify:* changing
-      seen brightness leaves lit surfaces unchanged.
-- [ ] 7. **Sun from date, time and place** (scene, app): latitude, date and time of day give
-      azimuth and altitude; animatable time of day. *Verify:* solar-position unit tests
-      against published values.
-- [ ] 8. **Clouds** (scene, assets, pt, render) *(Chunky: Clouds, CloudMaterial)*: game-style
-      cloud layer from `clouds.png` with height, size and offset (animatable, so they drift).
-      *Verify:* cloud shadow lands where the sun predicts.
-- [ ] 9. **Layered fog** (scene, pt, render) *(Chunky: FogLayer, LAYERED)*: a list of
-      horizontal layers (height, thickness, density) added to the existing height fog.
-      *Verify:* extinction unit tests; empty list equals today.
-- [ ] 10. **Moon and stars** (scene, assets, pt) *(path-tracer.md "night lighting")*: moon
-      disc with phase lighting the scene at night, star field. *Verify:* sun below −6° and
-      moon up gives a dim, moon-lit scene.
 
 ### M13: Water (planned)
 

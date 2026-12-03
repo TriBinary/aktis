@@ -190,6 +190,19 @@ pub fn route_edit(
     keyed
 }
 
+/// Copies the fields of `after` that no [`Property`] covers (sky model, file paths, on/off
+/// switches: never keyed, so the shown scene and the base agree on them) into `base`,
+/// keeping `base`'s property values. Call before [`route_edit`].
+pub fn route_unkeyed(base: &mut Scene, after: &Scene) {
+    let mut merged = after.clone();
+    for p in Property::ALL {
+        if let Some(v) = p.get(base) {
+            p.set(&mut merged, v);
+        }
+    }
+    *base = merged;
+}
+
 /// Applies a fly-camera move (`shown` camera before the move → `flown`): values the
 /// timeline animates go to the override (cleared again where they match the timeline);
 /// the rest go to the base, as without a timeline. `evaluated` is the timeline's camera at
@@ -463,10 +476,17 @@ pub fn label(property: Property) -> (&'static str, &'static str) {
         Property::CameraLookAt => ("Camera", "Look at"),
         Property::SunAzimuth => ("Sun", "Azimuth"),
         Property::SunAltitude => ("Sun", "Altitude"),
+        Property::SunTime => ("Sun", "Time"),
         Property::SunIntensity => ("Sun", "Intensity"),
         Property::SunAngularDiameter => ("Sun", "Size"),
+        Property::SunSeenIntensity => ("Sun", "Seen"),
         Property::SkyIntensity => ("Sky", "Intensity"),
+        Property::SkySeenIntensity => ("Sky", "Seen"),
+        Property::SkyMapYaw => ("Sky", "Map yaw"),
         Property::SkyTurbidity => ("Sky", "Haze"),
+        Property::CloudHeight => ("Clouds", "Height"),
+        Property::CloudOffsetX => ("Clouds", "Offset X"),
+        Property::CloudOffsetZ => ("Clouds", "Offset Z"),
         Property::FogDensity => ("Fog", "Density"),
         Property::FogHeightFalloff => ("Fog", "Height falloff"),
         Property::FogBaseHeight => ("Fog", "Base height"),
@@ -499,6 +519,13 @@ pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
         Property::FogDensity => (0.001, 0.0..=f64::MAX),
         Property::FogHeightFalloff => (0.005, 0.01..=f64::MAX),
         Property::FogColor => (0.005, 0.0..=1.0),
+        Property::SunSeenIntensity => (0.01, 0.0..=f64::MAX),
+        Property::SkySeenIntensity => (0.01, 0.0..=f64::MAX),
+        Property::SkyMapYaw => (0.5, any),
+        Property::SunTime => (0.05, 0.0..=24.0),
+        Property::CloudHeight => (0.5, any),
+        Property::CloudOffsetX => (0.5, any),
+        Property::CloudOffsetZ => (0.5, any),
         Property::FogAnisotropy => (0.01, -0.95..=0.95),
     }
 }

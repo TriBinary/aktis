@@ -332,7 +332,7 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     // Sun, moon, time.
     let sun = &input.scene.sun;
     let sun_dir = sun.direction();
-    let angle = sun_angle(sun_dir, sun.altitude);
+    let angle = sun_angle(sun_dir, sun.position().1);
     let day = angle < 0.5;
     let to_view = |d: Vec3| (view * Vec4::from((d * 100.0, 0.0))).truncate();
     u.set("sunAngle", Value::Float(angle));
@@ -350,7 +350,7 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
         Value::Int(((angle * 24000.0).round() as i32).rem_euclid(24000)),
     );
     u.set("worldDay", Value::Int(0));
-    u.set("moonPhase", Value::Int(0));
+    u.set("moonPhase", Value::Int(i32::from(input.scene.moon_phase())));
 
     // Shadow camera (as Iris, re-implemented): 100 blocks towards the light from a centre
     // near the player, looking back along the light, an ortho box of ±shadowDistance. The
@@ -930,6 +930,13 @@ mod tests {
         assert!((u.float("shadowAngle").unwrap() - 0.125).abs() < 1e-6);
         // At night the shadow light is the moon (opposite the sun).
         assert_eq!(u.get("shadowLightPosition"), u.get("moonPosition"));
+        // The moon phase follows the scene (M12 task 10).
+        assert_eq!(u.get("moonPhase"), Some(&Value::Int(0)));
+        scene.night.phase = 5;
+        assert_eq!(
+            frame(&inputs(&scene)).get("moonPhase"),
+            Some(&Value::Int(5))
+        );
     }
 
     #[test]

@@ -32,7 +32,7 @@
 | **Mip / mip level** | Pre-shrunk copy of a texture (½, ¼ … size) used when it is drawn small, to avoid shimmering. |
 | **BRDF** | How a surface reflects light from one direction into another; Aktis uses GGX specular + Fresnel-weighted Lambert diffuse (`aktis_pt::brdf`, ADR 0010). |
 | **GGX** | Microfacet distribution for rough specular reflection (Trowbridge–Reitz); its alpha is LabPBR's roughness. |
-| **MIS** | Multiple importance sampling: combining two ways of finding a light (here: sampling the sun disk or a glowing quad, and sampling the BRDF) with weights, so each path counts once and sharp highlights stay low-noise. |
+| **MIS** | Multiple importance sampling: combining two ways of finding a light (here: sampling the sun disk, a glowing quad or an image sky, and sampling the BRDF) with weights, so each path counts once and sharp highlights stay low-noise. |
 | **Tangent frame** | Per-quad directions of increasing texture u (T) and v (B) plus the face normal (N); places a normal-map normal on the surface (`aktis_pt::shading`). |
 | **Shading normal** | The normal used for lighting, from the normal map; the geometric normal (the face's own) still decides ray offsets and what is above the surface. |
 | **F0** | Reflectance of a surface seen straight on; LabPBR `_s` green stores it for dielectrics (0–229) or picks a metal (230–255). |
@@ -72,14 +72,19 @@
 | **VideoToolbox / Media Foundation** | The video encoding APIs built into macOS and Windows. The ffmpeg that releases ship encodes H.264/H.265 through them (`h264_videotoolbox`, `h264_mf`, …) instead of x264/x265 (ADR 0024). |
 | **Next event estimation (NEE)** | Sampling a light directly (a shadow ray to the sun, or to a point on a glowing quad) at every hit instead of waiting for a random bounce to find it. |
 | **Fresnel** | How much light a smooth surface reflects at a given angle (the rest is transmitted); grows towards grazing angles, 2 % for water at normal incidence. |
+| **Moon phase** | Which part of the moon is lit, 0–7 in Minecraft's numbering (0 full, 4 new); `night.phase`, or from the date with a sun from time (`Scene::moon_phase`). |
 | **Medium / Beer–Lambert** | What a ray travels through (air or water); inside an absorbing medium light falls off as `exp(−σ · distance)` per colour channel. |
 | **Height fog** | Fog whose density falls off exponentially with height above a base level (`scene.fog`); thick in valleys, thin on hilltops. |
+| **Fog layer** | A horizontal band of fog (`scene.fog.layers`, M12): densest at its height and thinning as a Gaussian above and below, added to the height fog. |
 | **Free-flight sampling** | Choosing where a ray first interacts with a medium, with probability equal to the light that gets that far (the transmittance). |
 | **Henyey–Greenstein (HG)** | A phase function: how a medium scatters light by angle; g > 0 mostly forward (glow around the sun), 0 evenly. |
 | **Alias table** | A table that picks one of n items with given probabilities in constant time (Vose's method); the path tracer picks glowing quads by power with it (ADR 0012). |
 | **Russian roulette** | Ending low-contribution paths at random and boosting the survivors, so results stay unbiased while paths stay short. |
 | **Exposure (EV)** | Brightness scale in stops: radiance × 2^EV before tonemapping. |
 | **Tonemap (ACES fit)** | Curve mapping unbounded radiance to 0–1 display values with a filmic shoulder. |
+| **Nishita sky** | Physically based sky (Nishita et al. 1993): sunlight scattered once by air (Rayleigh), aerosols (Mie) and absorbed by ozone, integrated through a spherical atmosphere. Shown as "Physical"; gives real twilight. Baked into a lookup table (M12). |
+| **HDRI / light probe** | A high-dynamic-range image of the whole surroundings (`.hdr`, `.exr`), used as a sky that lights the scene (M12). Stored as an equirectangular panorama or as a light probe (angular map: the whole sphere in a disc). |
+| **Importance sampling (sky)** | Picking light directions in proportion to the sky image's brightness (a 2D CDF), so small bright parts such as a sun in an HDRI are found by shadow rays instead of by chance (M12). |
 | **Preetham sky** | Analytic clear-sky model (Preetham, Shirley, Smits 1999): sky colour from sun position and turbidity. |
 | **Turbidity** | Haze of the atmosphere (2 very clear … 10 very hazy): a whiter sky and dimmer, redder sun. |
 | **Air mass** | How much atmosphere sunlight crosses relative to an overhead sun (≈38 at the horizon). |

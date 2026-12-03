@@ -42,7 +42,7 @@ ron = "0.12"
 
 # --- Minecraft formats ---
 zip = { version = "9", default-features = false, features = ["deflate"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "hdr", "exr"] }
 fastanvil = "0.32"
 fastnbt = "2"
 flate2 = "1"

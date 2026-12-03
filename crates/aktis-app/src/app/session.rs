@@ -115,6 +115,12 @@ impl AktisApp {
         self.session.preview.clear_world();
         self.session.path_tracer.clear_world();
         self.session.shader_packs.release_world();
+        self.session.path_tracer.set_moon_phases(w.moon.clone());
+        let gpu = &self.session.gpu;
+        self.session
+            .path_tracer
+            .set_cloud_map(gpu, w.clouds.clone());
+        self.session.preview.set_cloud_map(gpu, w.clouds.clone());
         let pack_world = Arc::new(PackWorld {
             grid: Arc::clone(&w.grid),
             entities: Arc::clone(&w.entities),

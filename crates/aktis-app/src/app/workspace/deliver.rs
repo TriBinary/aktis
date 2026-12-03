@@ -35,7 +35,8 @@ impl AktisApp {
     fn output_settings_ui(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Output");
         for p in OUTPUT_PRESETS {
-            let why = crate::ffmpeg::unavailable(&self.ffmpeg, p.format);
+            let why =
+                crate::ffmpeg::unavailable(&self.ffmpeg, p.format, self.scene.sky.transparent);
             let r = ui
                 .add_enabled(
                     why.is_none(),

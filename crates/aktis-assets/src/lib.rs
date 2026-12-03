@@ -9,9 +9,11 @@
 //! - Read painting variants from the jar's data registry.
 //! - Biome colours: colormaps and the biome files of the jar and a save's datapacks.
 //! - Load PBR maps following the LabPBR convention (`_n` normal, `_s` specular).
+//! - Read the moon's phase textures and the cloud map for the sky.
 
 mod biome;
 mod blockstate;
+mod celestial;
 pub mod install;
 mod item;
 mod location;
@@ -27,6 +29,7 @@ pub use blockstate::{
     BlockStateDef, Condition, ModelRef, MultipartCase, PropTest, Properties, Selected,
     WeightedModels, position_seed,
 };
+pub use celestial::{CLOUDS_TEXTURE, CloudMap, MOON_PHASE_FILES, MoonPhases};
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use item::{
     DisplayContext, DisplayTransforms, ItemDefinition, ItemModel, ItemModelRef, ItemSelection,

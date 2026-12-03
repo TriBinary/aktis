@@ -32,3 +32,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0023](0023-graphite-theme-and-plain-text.md) | The Graphite theme: one theme module, bundled OFL fonts, the ΑΚΤΙΣ banner, and plain UI text | Accepted |
 | [0024](0024-everything-built-in.md) | Every feature is built in: the denoiser is a default feature and releases ship an LGPL ffmpeg | Accepted |
 | [0025](0025-camera-model.md) | The camera is flat optional `[camera]` fields plus one projection enum; numbers are tracks; thin-lens rays come from the shared rig; motion blur passes camera snapshots | Accepted |
+| [0026](0026-sky-models.md) | Sky models: one `sky.model` enum, sky code shared in aktis-render, Nishita as a CPU-baked half-float table, a preview background pass for the new skies | Accepted |

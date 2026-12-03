@@ -33,9 +33,15 @@ impl Ffmpeg {
     }
 }
 
-/// Why `format` can't be chosen with `ffmpeg` (a short hover text), `None` if it can.
-pub fn unavailable(ffmpeg: &Result<Ffmpeg, String>, format: OutputFormat) -> Option<&'static str> {
+/// Why `format` can't be chosen with `ffmpeg` (a short hover text), `None` if it can. With a
+/// `transparent` background only formats that keep the alpha can (M12).
+pub fn unavailable(
+    ffmpeg: &Result<Ffmpeg, String>,
+    format: OutputFormat,
+    transparent: bool,
+) -> Option<&'static str> {
     match ffmpeg {
+        _ if transparent && !format.keeps_alpha() => Some("No transparency"),
         _ if !format.is_video() => None,
         Err(_) => Some("Needs ffmpeg"),
         Ok(f) if f.codec(format).is_none() => Some("Not in this ffmpeg"),
@@ -59,7 +65,8 @@ pub enum Codec {
     /// H.265 with Windows' Media Foundation (needs a hardware HEVC encoder or Microsoft's HEVC
     /// extension): a bitrate.
     HevcMediaFoundation,
-    /// ProRes 422 HQ with ffmpeg's own encoder (every build).
+    /// ProRes 422 HQ with ffmpeg's own encoder (every build); ProRes 4444 with alpha for a
+    /// transparent background ([`EncodeInput::alpha`], M12).
     ProresKs,
 }
 
@@ -285,6 +292,9 @@ pub struct EncodeInput {
     pub frames: u32,
     /// The video file.
     pub output: PathBuf,
+    /// Keep the frames' alpha (a transparent background, M12): ProRes becomes 4444 with
+    /// alpha; other codecs drop it.
+    pub alpha: bool,
 }
 
 /// BT.709 conversion and tags, so players show the PNGs' colours.
@@ -358,6 +368,16 @@ pub fn encode_args(input: &EncodeInput) -> Vec<OsString> {
         Codec::H264MediaFoundation | Codec::HevcMediaFoundation => {
             push(&["-c:v", c, "-b:v", &rate, "-pix_fmt", "nv12"]);
         }
+        Codec::ProresKs if input.alpha => push(&[
+            "-c:v",
+            c,
+            "-profile:v",
+            "4",
+            "-pix_fmt",
+            "yuva444p10le",
+            "-alpha_bits",
+            "16",
+        ]),
         Codec::ProresKs => push(&["-c:v", c, "-profile:v", "3", "-pix_fmt", "yuv422p10le"]),
     }
     if input.codec.is_hevc() {

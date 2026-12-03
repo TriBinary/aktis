@@ -28,6 +28,7 @@ mod queue;
 mod recent;
 mod render_history;
 mod shader_pack;
+mod sky_map;
 mod theme;
 mod timeline_panel;
 mod viewport;

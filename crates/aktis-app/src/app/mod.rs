@@ -392,6 +392,9 @@ pub struct AktisApp {
     focus_pick: bool,
     /// The aperture image the path tracer holds (resolved path; `None`: none).
     aperture_mask_loaded: Option<PathBuf>,
+    /// The image sky the engines hold: its file (or six skybox faces) and projection
+    /// (M12 tasks 2, 3).
+    sky_map_loaded: Option<(Vec<PathBuf>, aktis_scene::MapProjection)>,
     /// Result of the last "Save PNG…": the file written, or an error message.
     export_status: Option<Result<PathBuf, String>>,
     /// The path tracer is paused (keeps its image, adds no samples).
@@ -569,6 +572,7 @@ impl AktisApp {
             look_anchor: None,
             focus_pick: false,
             aperture_mask_loaded: None,
+            sky_map_loaded: None,
             export_status: None,
             pt_paused: false,
             pt_clock: ProgressClock::default(),

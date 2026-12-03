@@ -234,7 +234,10 @@ fn format_one_files_migrate() {
         .replace("format = 2\nmode = \"video\"", "format = 1")
         .replace("[canvas]\nwidth = 2560\nheight = 1440\n", "")
         .replace("[output]\n", "[output]\nwidth = 2560\nheight = 1440\n");
-    assert!(!v1.contains("[canvas]") && !v1.contains("mode"), "{v1}");
+    assert!(
+        !v1.contains("[canvas]") && !v1.contains("format = 1\nmode ="),
+        "{v1}"
+    );
     assert_eq!(ProjectFile::from_toml(&v1).unwrap(), full(), "{v1}");
 
     // Without keys: an Image project keeping the size (even then, as format 1 wrote it).

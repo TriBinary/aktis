@@ -258,6 +258,7 @@ impl AktisApp {
             start_number: u64::from(spec.frames.start) + 1,
             frames: spec.frame_count(),
             output: video,
+            alpha: spec.scene.sky.transparent,
         };
         match Encoder::spawn(&ffmpeg, &input) {
             Ok(encoder) => {
@@ -1045,7 +1046,7 @@ impl AktisApp {
                 .selected_text(self.output.format.label())
                 .show_ui(ui, |ui| {
                     for f in OutputFormat::ALL {
-                        let why = ffmpeg::unavailable(&self.ffmpeg, f);
+                        let why = ffmpeg::unavailable(&self.ffmpeg, f, self.scene.sky.transparent);
                         ui.add_enabled_ui(why.is_none(), |ui| {
                             ui.selectable_value(&mut self.output.format, f, f.label())
                         })
@@ -1058,6 +1059,9 @@ impl AktisApp {
         });
         if self.output.format != before {
             self.output.quality = self.output.format.default_quality();
+        }
+        if self.scene.sky.transparent && !self.output.format.keeps_alpha() {
+            theme::row(ui, "", |ui| theme::warn(ui, "Drops transparency"));
         }
         if self.output.format.has_quality() {
             theme::row(ui, "CRF", |ui| {

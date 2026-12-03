@@ -4,7 +4,7 @@
 // as the path view in `trace.wgsl` and `aktis_pt::color` (ADR 0008); keep them in step.
 
 struct Display {
-    // xy = image size in pixels.
+    // xy = image size in pixels; z = 1: transparent background (alpha from the features).
     size: vec4<u32>,
     // x = exposure scale (2^EV).
     params: vec4<f32>,
@@ -13,6 +13,8 @@ struct Display {
 @group(0) @binding(0) var<uniform> display: Display;
 @group(0) @binding(1) var<storage, read> image: array<vec4<f32>>;
 @group(0) @binding(2) var output: texture_storage_2d<rgba8unorm, write>;
+// The path tracer's feature sums (albedo + count, normal + coverage per pixel): the alpha.
+@group(0) @binding(3) var<storage, read> features: array<vec4<f32>>;
 
 fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let x = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -33,8 +35,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= display.size.x || id.y >= display.size.y {
         return;
     }
-    let v = image[id.y * display.size.x + id.x];
-    let mean = v.rgb / max(v.a, 1.0);
+    let index = id.y * display.size.x + id.x;
+    let v = image[index];
+    var mean = v.rgb / max(v.a, 1.0);
+    var alpha = 1.0;
+    if display.size.z != 0u {
+        // Premultiplied colour (also when denoised): un-premultiply, keep the raw coverage.
+        alpha = features[2u * index + 1u].w / max(features[2u * index].a, 1.0);
+        mean = select(vec3<f32>(0.0), mean / alpha, alpha > 0.0);
+    }
     let shown = linear_to_srgb(aces(mean * display.params.x));
-    textureStore(output, vec2<i32>(id.xy), vec4<f32>(shown, 1.0));
+    textureStore(output, vec2<i32>(id.xy), vec4<f32>(shown, alpha));
 }

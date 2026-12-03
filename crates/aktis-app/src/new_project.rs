@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-use aktis_scene::Scene;
 use aktis_scene::timeline::{DEFAULT_DURATION, DEFAULT_FPS, FPS_CHOICES, Timeline};
+use aktis_scene::{Scene, SkyKind};
 
 use crate::output::{Canvas, mode_side};
 use crate::project::SelectionSettings;
@@ -216,6 +216,8 @@ impl NewProject {
             mode: self.mode,
             ..ProjectFile::default()
         };
+        // New projects get the physical sky (M12); files without a model keep Preetham.
+        file.scene.sky.model = SkyKind::Nishita;
         if let Some(base) = base {
             file.world = base.world.clone();
             file.packs = base.packs.clone();
@@ -417,6 +419,11 @@ mod tests {
             (60, 4.0, 4.0)
         );
         assert_eq!(blank.world, WorldSection::default());
+        assert_eq!(
+            blank.scene.sky.model,
+            SkyKind::Nishita,
+            "new projects: physical sky"
+        );
 
         // Start from another project: its world, packs, engine and lighting, not its camera,
         // timeline or views.
@@ -438,6 +445,11 @@ mod tests {
         assert_eq!(from.world, WorldSection::default(), "None chosen: no world");
         assert_eq!(from.engine.spp, 4096);
         assert_eq!(from.scene.sun.altitude, 5.0);
+        assert_eq!(
+            from.scene.sky.model,
+            SkyKind::Preetham,
+            "the base's sky, as its other lighting"
+        );
         assert_eq!(from.scene.camera, Scene::default().camera);
         assert_eq!(from.timeline, Timeline::default());
 

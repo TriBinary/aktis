@@ -234,6 +234,11 @@ impl OutputFormat {
         self != Self::Png
     }
 
+    /// Whether it keeps a transparent background's alpha (M12): PNG and ProRes (as 4444).
+    pub fn keeps_alpha(self) -> bool {
+        matches!(self, Self::Png | Self::MovProres)
+    }
+
     /// Whether it has a quality (CRF) setting.
     pub fn has_quality(self) -> bool {
         matches!(self, Self::Mp4H264 | Self::Mp4H265)

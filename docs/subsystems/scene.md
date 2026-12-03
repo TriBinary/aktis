@@ -8,7 +8,7 @@ renderers read and that a future animation system can interpolate.
 ## Status
 
 **Working** for the current fields (defaults, TOML round-trip, missing fields fall back to
-defaults). Height fog (M4): both engines read `[fog]`. `camera.roll` (M7): all three engines
+defaults). Height fog (M4): both engines read `[fog]`; fog layers (M12, `[[fog.layers]]`): the path tracer and the preview, not shader packs. `camera.roll` (M7): all three engines
 apply it; `Camera::basis()` gives the rolled image axes. The timeline (M7): the `timeline`
 module reads, writes and evaluates `[timeline]` (`Timeline::scene_at`). Project files (M7):
 read and written by `aktis-app` (`project_file.rs`); see "Project file".
@@ -22,7 +22,29 @@ shape (task 3): `camera.aperture_shape` and `camera.aperture_mask`. Lens shift (
 three engines. Wide projections (task 6): `fisheye`, `stereographic`, `equirectangular`,
 `panoramic_slot`, path tracer only (`Projection::is_raster` is false: the preview and
 shader packs draw a perspective stand-in). VR stereo (task 7): `ods_left`, `ods_right`,
-`ods_stacked` and `camera.eye_separation`, path tracer only.
+`ods_stacked` and `camera.eye_separation`, path tracer only. Sky model (M12 task 1, ADR
+0026): `sky.model` (`preetham` | `nishita` | `solid` | `gradient`); files without it keep
+Preetham, new projects write `nishita`. Solid and gradient skies (task 4): `sky.color` and
+`[[sky.gradient]]` stops (`Sky::gradient_stops()` cleans them up: elevations clamped to
+±90°, at most 8, sorted, the default gradient when fewer than 2 remain). Transparent
+background (task 5): `sky.transparent`, default false. Sun from time (task 7):
+`sun.mode`, `latitude`, `longitude`, `date`, `time` (track `SunTime`, not wrapping);
+`Sun::position()` resolves the mode to `(azimuth, altitude)` with `solar::position`
+(Meeus's low-accuracy apparent longitude, declination and equation of time; UTC offset
+`round(longitude / 15)`; no refraction) and `direction()` uses it. Engines read
+`position()`/`direction()`, never the two fields. Image skies (task 2): `[sky.map]`
+(`SkyMap`, `MapProjection`); `sky.map.yaw` is the track `SkyMapYaw` (wraps like the
+azimuth). Skyboxes (task 3): `sky.map.faces` in `SKYBOX_FACES` order (east +x, west −x,
+up, down, south +z, north −z), each seen from inside with up at the top; the up face's
+bottom edge meets the north face's top, the down face's top meets its bottom; yaw, pitch,
+roll and mirror turn it like an HDRI. Seen brightness (task 6): `sun.seen_intensity`, `sun.draw_disc`,
+`sky.seen_intensity`; the two intensities are tracks. Clouds (task 8): `[clouds]` (`Clouds`; `cell_size()` ≥ 1, `thickness()` = a third of
+it, `CLOUD_RANGE` = 2048); `clouds.height`, `offset_x`, `offset_z` are the tracks
+`CloudHeight`, `CloudOffsetX`, `CloudOffsetZ`. Night (task 10): `[night]` (`Night`:
+`moon`, `stars`, `phase`; not animatable); `Scene::moon_phase()` gives `night.phase` with a
+manual sun and `solar::moon_phase` (the mean lunar month from a new moon on 2000-01-06
+18:14 UT, cut into eight phases centred on the named ones, Minecraft's numbering) with a sun
+from time.
 
 ## Design
 
@@ -63,14 +85,53 @@ aperture_shape = "circle"  # circle | hexagon | pentagon | star | gaussian | mas
 aperture_mask = ""     # mask only: PNG path relative to the project folder ("lens/x.png") or absolute
 
 [sun]
-azimuth = 135.0
+azimuth = 135.0           # manual position: compass bearing (0 north, 90 east)
 altitude = 45.0
+mode = "manual"           # | "time": from latitude, longitude, date, time (M12); not animatable
+latitude = 45.0           # time: degrees north
+longitude = 0.0           # time: degrees east; its 15° zone sets the clock
+date = "2026-06-21"       # time: YYYY-MM-DD (an invalid date reads as 2026-06-21)
+time = 12.0               # time: hours 0–24 in the zone; animatable
 intensity = 1.0
 angular_diameter = 0.53   # degrees; 0 = point light (hard shadows); path tracer only
+seen_intensity = 1.0      # disk as the camera sees it, × its lighting (M12); path tracer only
+draw_disc = true          # false hides the disk from the camera; it still lights (M12)
 
 [sky]
-intensity = 1.0
-turbidity = 3.0           # haze for the Preetham sky: 2 very clear … 10 very hazy (1.7–10)
+model = "nishita"         # preetham (files without it) | nishita (new projects) | hdri | skybox | solid | gradient (M12); not animatable
+color = [0.15, 0.3, 0.6]  # solid sky: linear RGB radiance (before intensity)
+transparent = false       # camera rays that reach the sky get alpha 0; the sky still lights (M12); not animatable
+intensity = 1.0           # sky light on the scene
+seen_intensity = 1.0      # sky as the camera sees it, × its lighting (M12)
+turbidity = 3.0           # haze: 2 very clear … 10 very hazy (1.7–10); Nishita: Mie × (t − 1)/2
+
+[sky.map]                 # image sky (model = "hdri" or "skybox", M12)
+path = "sky/studio.hdr"   # hdri: .hdr, .exr (linear) or .png (sRGB); relative to the project folder or absolute
+projection = "equirectangular"  # hdri: | "angular" (light probe)
+faces = ["sky/px.png", "sky/nx.png", "sky/py.png", "sky/ny.png", "sky/pz.png", "sky/nz.png"]  # skybox: east, west, up, down, south, north
+yaw = 0.0                 # degrees clockwise from above: 90 puts the map's centre east; animatable
+pitch = 0.0               # degrees the centre tilts up
+roll = 0.0                # degrees about the centre
+mirror = false            # left to right
+
+[[sky.gradient]]          # gradient sky: 2–8 stops, linear between them, flat beyond the ends
+elevation = 0.0           # degrees, −90 (down) … 90 (up)
+color = [0.45, 0.55, 0.65]
+[[sky.gradient]]
+elevation = 90.0
+color = [0.1, 0.25, 0.6]
+
+[clouds]                  # the pack's clouds.png as boxes (M12); off in new projects
+enabled = false           # not animatable
+height = 192.0            # world y of the boxes' bottoms; animatable
+size = 12.0               # blocks per texel across (≥ 1); boxes are a third as high; not animatable
+offset_x = 0.0            # world x, z of the texture's corner; animatable, so the clouds drift
+offset_z = 0.0
+
+[night]                   # moon and stars (M12); path tracer only; not animatable
+moon = 1.0                # moonlight × this (a full moon is 1/400 of the sun); also the night glow
+stars = 1.0               # star brightness; they fade in as the sun goes from −6° to −12°
+phase = 0                 # 0 full, 1 waning gibbous, 2 last quarter, 3 waning crescent, 4 new, 5 waxing crescent, 6 first quarter, 7 waxing gibbous; a sun from time uses the date instead
 
 [fog]
 density = 0.0             # extinction per block at base_height; 0 = no fog
@@ -78,9 +139,16 @@ height_falloff = 0.1      # per block: 1/e every 10 blocks upwards (min 0.01)
 base_height = 63.0        # world y of `density`
 color = [1.0, 1.0, 1.0]   # scattering colour (linear, 0–1): white haze … black smoke
 anisotropy = 0.6          # Henyey–Greenstein g (−0.95…0.95), path tracer only
+
+[[fog.layers]]            # layered fog (M12); up to 4, added to the height fog; not animatable
+height = 64.0             # world y of the layer's middle
+thickness = 4.0           # blocks from the middle to 1/e of its density (min 0.5)
+density = 0.05            # extinction per block in the middle
 ```
 
-Fog extinction at height y: `density · e^(−height_falloff · (y − base_height))`. Files from
+Fog extinction at height y: `density · e^(−height_falloff · (y − base_height))`, plus
+`density · e^(−((y − height)/thickness)²)` for each layer. An empty list is left out of the
+file and renders as before. Files from
 before M4 have only `density` (always 0 then) and load with the other defaults.
 
 Breaking changes to this format need a CHANGELOG entry and a migration note here.

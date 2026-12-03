@@ -382,3 +382,16 @@ fn key_navigation_across_every_property() {
     assert_eq!(next_any_key(&tl, 5.0), None);
     assert_eq!(next_any_key(&tl, 0.0), Some(2.0));
 }
+
+#[test]
+fn unkeyed_fields_go_to_the_base_and_keyed_ones_stay() {
+    let mut base = Scene::default();
+    base.sun.altitude = 30.0;
+    // Shown at the playhead: the timeline moved the sun; the user switched the sky model.
+    let mut after = base.clone();
+    after.sun.altitude = 12.0;
+    after.sky.model = aktis_scene::SkyKind::Nishita;
+    route_unkeyed(&mut base, &after);
+    assert_eq!(base.sky.model, aktis_scene::SkyKind::Nishita);
+    assert_eq!(base.sun.altitude, 30.0, "properties are route_edit's job");
+}

@@ -383,6 +383,7 @@ pub(in crate::app) fn fog_ui(
     ui: &mut egui::Ui,
     fog: &mut aktis_scene::Fog,
     key: &mut dyn FnMut(&mut egui::Ui, Property),
+    key_width: f32,
 ) {
     ui.horizontal(|ui| {
         key(ui, Property::FogDensity);
@@ -413,6 +414,9 @@ pub(in crate::app) fn fog_ui(
                 theme::slider(ui, egui::Slider::new(&mut fog.base_height, -64.0..=320.0))
             });
         });
+    });
+    fog_layers_ui(ui, &mut fog.layers, key_width);
+    ui.add_enabled_ui(fog.density > 0.0 || !fog.layers.is_empty(), |ui| {
         ui.horizontal(|ui| {
             key(ui, Property::FogColor);
             theme::row(ui, "Colour", |ui| {
@@ -430,4 +434,59 @@ pub(in crate::app) fn fog_ui(
             });
         });
     });
+}
+
+/// Rows for the fog layers (M12 task 9): height, thickness and density per layer, with
+/// remove and add buttons. Not keyed: layers are not animated. `key_width` is the width of
+/// the ◆ column the keyed rows start with (0 when there is none), left empty here.
+fn fog_layers_ui(ui: &mut egui::Ui, layers: &mut Vec<aktis_scene::FogLayer>, key_width: f32) {
+    let gap = |ui: &mut egui::Ui| {
+        if key_width > 0.0 {
+            ui.allocate_exact_size(egui::vec2(key_width, key_width), egui::Sense::hover());
+        }
+    };
+    layers.truncate(aktis_scene::MAX_FOG_LAYERS);
+    let mut remove = None;
+    for (i, layer) in layers.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            gap(ui);
+            theme::row(ui, &format!("Layer {}", i + 1), |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut layer.height)
+                        .range(-64.0..=320.0)
+                        .speed(0.5),
+                )
+                .on_hover_text("Height");
+                ui.add(
+                    egui::DragValue::new(&mut layer.thickness)
+                        .range(aktis_scene::MIN_FOG_LAYER_THICKNESS..=64.0)
+                        .speed(0.1),
+                )
+                .on_hover_text("Thickness");
+                ui.add(
+                    egui::DragValue::new(&mut layer.density)
+                        .range(0.0..=1.0)
+                        .speed(0.001)
+                        .max_decimals(3),
+                )
+                .on_hover_text("Density");
+                if ui.button("−").on_hover_text("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = remove {
+        layers.remove(i);
+    }
+    if layers.len() < aktis_scene::MAX_FOG_LAYERS {
+        ui.horizontal(|ui| {
+            gap(ui);
+            theme::row(ui, "", |ui| {
+                if ui.button("Add layer").clicked() {
+                    layers.push(aktis_scene::FogLayer::default());
+                }
+            });
+        });
+    }
 }

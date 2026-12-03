@@ -15,7 +15,8 @@ blockstate parsing/model selection (`BlockStateDef`) and block model resolution 
 `ModelBaker::bake_item`: display transforms, extruded `builtin/generated` sprites), painting
 variants (`PaintingVariant`), the block
 texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its layers, and
-biome colours (`BiomeColors`, M10 task 2). Pack overlays, special blocks and special item
+biome colours (`BiomeColors`, M10 task 2), the moon's phase textures (`MoonPhases`, M12 task
+10) and the cloud map (`CloudMap`, M12 task 8). Pack overlays, special blocks and special item
 renderers are `Planned`.
 
 ## Design
@@ -288,6 +289,24 @@ each, rows top to bottom; one `write_texture` per mip level.
 26.3 numbers: 1 249 referenced textures → 1 250 layers at **64 px** (because of
 `block/straw_bed.png`; everything else is 16 or 32 px), 7 mips, 26 MiB, built in ~40–75 ms.
 Vanilla has no LabPBR maps, so no PBR arrays are built.
+
+### Moon phases (`celestial.rs`, M12 task 10)
+
+`MoonPhases::load(stack)` reads the moon's eight phase images (RGBA8, sRGB) for the path
+tracer's night sky, top of the stack first like every texture:
+
+| Source | Layout |
+|---|---|
+| 26.x | `textures/environment/celestial/moon/<name>.png`, `MOON_PHASE_FILES` in phase order: `full_moon`, `waning_gibbous`, `third_quarter`, `waning_crescent`, `new_moon`, `waxing_crescent`, `first_quarter`, `waxing_gibbous` (all eight needed) |
+| Older | `textures/environment/moon_phases.png`: a 4 × 2 grid, phase 0 top left, row by row (`MoonPhases::from_grid`) |
+
+`None` (logged) when neither is complete; the path tracer then draws a plain moon. The shader
+packs read the sun and full moon separately (`aktis_sp::sky::CelestialTextures`).
+
+`CloudMap::load(stack)` (M12 task 8) reads `textures/environment/clouds.png`
+(`CLOUDS_TEXTURE`) into one byte per texel (255 where alpha ≥ 128); `is_cloud(x, z)`
+repeats it both ways. `None` without the file (no clouds); `CloudMap::default()` is one
+clear texel.
 
 ### LabPBR maps
 

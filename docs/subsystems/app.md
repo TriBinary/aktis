@@ -668,7 +668,7 @@ before):
 
 | Control | Does |
 |---|---|
-| Format | PNG sequence, MP4 H.264 (default), MP4 H.265, MOV ProRes 422 HQ. Video formats are greyed out without ffmpeg ("Needs ffmpeg") or when the ffmpeg has no encoder for them ("Not in this ffmpeg"). Animation jobs only; stills are always PNG. Changing it resets the quality to the codec's default |
+| Format | PNG sequence, MP4 H.264 (default), MP4 H.265, MOV ProRes 422 HQ. Video formats are greyed out without ffmpeg ("Needs ffmpeg") or when the ffmpeg has no encoder for them ("Not in this ffmpeg"). With a transparent background (M12) H.264 and H.265 are greyed out ("No transparency", `OutputFormat::keeps_alpha`), a format already chosen shows "Drops transparency", and ProRes encodes as 4444 with alpha. Animation jobs only; stills are always PNG. Changing it resets the quality to the codec's default |
 | Quality (CRF) | H.264/H.265 only: 0–51 (18 / 22). The bundled ffmpeg's system encoders get a bitrate derived from it |
 | Keep frames | Video only: keep the PNG frames after encoding |
 | ffmpeg line | "9.1" (path on hover; in releases the bundled one), or "Not found" with how to install it (Homebrew / winget; only `cargo run` builds without one get there). **Choose…** picks the executable (saved as `ffmpeg_path` in `app.ron`), **Automatic** searches again |
@@ -843,12 +843,51 @@ with the reason. Builds without the feature skip it.
 - Overlays: frame rate, the engine whose image is on screen (with samples, see below) ("Preview" also while it stands
   in for the path tracer) and speed (top left); loading progress, errors or the no-world hint
   (centre).
-- Sun panel: Altitude, Azimuth, **Size** (`sun.angular_diameter`, 0–10°) and **Haze**
-  (`sky.turbidity`, 1.7–10); the last two only affect the path tracer.
+- Sun panel: **Position** (M12 task 7: Manual | Time, not keyed), then Altitude and Azimuth
+  (Manual) or **Latitude**, **Longitude** (sets the zone), **Date** (year, month, day
+  drag values), **Time** (◆ keyable, shown as `HH:MM`, typed as `h:mm` or hours) and the
+  position they give as read-only Altitude and Azimuth (Time); **Size** (`sun.angular_diameter`, 0–10°; path tracer
+  only), **Intensity** (`sun.intensity`, 0–4), **Seen** (`sun.seen_intensity`, 0–4, how
+  bright the disc looks; M12) and **Disc** (`sun.draw_disc`, a checkbox; not keyed). Sky
+  panel (M12): **Model** (Physical = Nishita, Preetham, HDRI, Colour, Gradient; not keyed, so
+  it edits the base scene through `animate::route_unkeyed`), then per model: for HDRI
+  (task 2) **Image** (file name and **Choose…**: an HDR, EXR or PNG copied into the project's
+  `sky/` folder by `sky_map::import`, numbered when another file has the name, saving an
+  untitled project first), **Projection** (Panorama = equirectangular, Probe = angular),
+  **Yaw** (◆ keyable, 0–360°), **Pitch**, **Roll**, **Mirror**; for Skybox (task 3)
+  **Folder** › Choose… (`sky_map::find_faces`: `px nx py ny pz nz` or `right left top
+  bottom front back`, any case, any accepted extension; all six imported into `sky/`) and
+  one row per face (East, West, Up, Down, South, North) with its file name and Choose…,
+  then the same Yaw, Pitch, Roll, Mirror; the app loads the file (or the six faces)
+  (`sky_map::load`, on the UI thread) into both the path tracer and the preview whenever
+  the shown scene's path, projection or project folder changes (`sync_sky_map`; a load error
+  goes to the project notes); otherwise **Haze**
+  (`sky.turbidity`, 1.7–10; Physical and Preetham), **Colour** (`sky.color`, a colour
+  button) or the gradient editor (`gradient_ui`: a strip from straight down to straight up
+  showing the cleaned-up stops, one row per stop with elevation, colour and −, and Add stop
+  halfway into the widest gap; 2–8 stops, rows keep their stored order while editing, not
+  keyed), then **Intensity** (`sky.intensity`, 0–4), **Seen** (`sky.seen_intensity`, 0–4)
+  and **Transparent** (`sky.transparent`, a checkbox, M12 task 5; not keyed): the viewport
+  (and a job's frame) then shows the image over a checkerboard (`paint_checkerboard`, 10 px
+  squares in the theme's field colours). The texture is drawn as egui draws any image
+  (premultiplied blending), so partly covered edges look slightly bright in the viewport
+  only; saved files are right.
+- Clouds panel (`clouds_ui`, M12 task 8): **Clouds** (`clouds.enabled`, a checkbox; not
+  keyed), and when on **Height** (−64…512, keyable), **Size** (blocks per texel, 1–48; not
+  keyed) and **Offset X** / **Offset Z** (drag values in blocks, keyable: key two offsets
+  to make them drift). The loader reads the cloud map with the world (`LoadedWorld::clouds`)
+  and hands it to both engines. The dope sheet has a Clouds group.
+- Night panel (`night_ui`, M12 task 10; none keyed): **Moon** (`night.moon`, 0–4),
+  **Phase** (`night.phase`, a 0–7 slider showing the phase's name; with Position › Time the
+  date's phase, read only) and **Stars** (`night.stars`, 0–4). The loader reads the moon's
+  phase textures with the world (`LoadedWorld::moon`) and hands them to the path tracer.
 - Fog panel (`fog_ui`): Density (0–0.5, logarithmic; 0 = off), and when on: Height falloff
   (0.01–1), Base height (y −64…320), Colour (linear RGB picker), Forward scattering
-  (anisotropy −0.9…0.9, path tracer only). Part of the scene: saved, and changing it starts
-  the path tracer over.
+  (anisotropy −0.9…0.9, path tracer only). Between Base height and Colour, the fog layers
+  (`fog_layers_ui`, M12 task 9; not keyed): a **Layer n** row each with Height, Thickness
+  and Density drag values and "−", then **Add layer** while there are fewer than 4. Colour
+  and Forward are enabled with density > 0 or any layer. Part of the scene: saved, and
+  changing it starts the path tracer over.
 - Engine selector (the header since M9 task 7; the Render panel before): Preview, Path
   Tracer or Shader Pack (see "Shader packs").
   Switching engine forgets the current images so the new one renders at once.
@@ -990,7 +1029,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 | Tab | Content |
 |---|---|
 | Camera | Position, yaw and pitch readouts, Roll, **Projection** (M11 tasks 5–6: Perspective, Orthographic, Fisheye, Stereographic, 360° (equirectangular), Panoramic (slot), VR left, VR right, VR both (M11 task 7: omni-directional stereo, both = left eye on top); tooltip "Fisheye, panoramas and VR: path tracer only", the preview and shader packs show a perspective stand-in; not keyed, so it edits the base scene; choosing 360° or one VR eye sets the canvas to 2:1 and VR both to 1:1, `Canvas::with_ratio` from `Projection::canvas_ratio`, keeping the width, even sides in Video, and a note under it says "Canvas set to 2:1" (or 1:1), or warns "Canvas isn't 2:1" with **Fix** if the canvas was changed since; with a VR projection, **Eye gap**: eye separation in blocks, 0–1, ◆ keyable), FOV (vertical; stays when the canvas changes; up to 110° for perspective, 360° fisheye, 300° stereographic, 150° panoramic; none for 360°) or **Height** (orthographic view height in blocks, 0.1–1024, logarithmic, ◆ keyable) instead, **Isometric** (M11 task 5): NE, NW, SE, SW buttons turn the camera into an orthographic view from that corner (`iso::preset`: yaw 45/315/135/225°, pitch 35.26° = atan(1/√2), roll 0), keeping the first block on the view axis (or the focus point) in the middle and putting the camera 256 blocks back from it, Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
-| Light | Sun altitude, azimuth and size, Haze (sky turbidity), then Fog (density, height falloff, base height, colour, forward scattering) |
+| Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), then Fog (density, height falloff, base height, layers, colour, forward scattering). New projects start with the Physical sky (M12) |
 | Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls) |
 
@@ -1004,7 +1043,7 @@ animated yet it turns its stopwatch on with a key at the playhead
 
 | Area | Content |
 |---|---|
-| Left: Output | Presets: **Web** (H.264, CRF 18), **Small** (H.264, CRF 28), **Archive** (H.265, CRF 22), **Edit** (ProRes 422 HQ), **Frames** (PNG sequence); Custom shows when the settings match none. Video presets are greyed without ffmpeg. Below: format, quality, Keep frames, ffmpeg (see "Video encoding") |
+| Left: Output | Presets: **Web** (H.264, CRF 18), **Small** (H.264, CRF 28), **Archive** (H.265, CRF 22), **Edit** (ProRes 422 HQ), **Frames** (PNG sequence); Custom shows when the settings match none. Video presets are greyed without ffmpeg, and H.264/H.265 ones with a transparent background. Below: format, quality, Keep frames, ffmpeg (see "Video encoding") |
 | Left: Destination | The file or folder animation jobs write: by default `<project>/exports/<name>.mp4` (`.mov` for ProRes; a folder `exports/<name>/` for frames), created when a job is added. **Choose…** picks a video file or a frames folder (`[output] path`); **Default** goes back to the exports folder. A chosen file adapts to the format (`fly.mp4` → `fly.mov`, or the folder `fly/` for frames). An untitled project without a chosen place asks when a job is added, as before |
 | Left: Render | Frames in to out, the fps, the canvas size, the engine (and spp) |
 | Centre | The frame at the playhead, with the transport bar under it |

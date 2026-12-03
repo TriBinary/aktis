@@ -200,6 +200,10 @@ pub struct LoadedWorld {
     pub assets: MeshAssets,
     /// Sun and moon textures for shader packs (from the jar and resource packs).
     pub celestial: CelestialTextures,
+    /// The moon's phase textures for the path tracer (M12 task 10); `None` if not found.
+    pub moon: Option<Arc<aktis_assets::MoonPhases>>,
+    /// The cloud map for both engines (M12 task 8); `None` if not found.
+    pub clouds: Option<Arc<aktis_assets::CloudMap>>,
     /// Resource packs actually used (some may have been left out, see `pack_warnings`).
     pub packs_used: usize,
     /// Problems with resource packs, for the user (also logged).
@@ -370,6 +374,8 @@ fn load(
         );
     }
     let celestial = CelestialTextures::load(&stack);
+    let moon = aktis_assets::MoonPhases::load(&stack).map(Arc::new);
+    let clouds = aktis_assets::CloudMap::load(&stack).map(Arc::new);
     let assets_ms = t.elapsed().as_secs_f64() * 1e3;
 
     let (mut mesh_ms, mut grid_ms) = (0.0, 0.0);
@@ -422,6 +428,8 @@ fn load(
         quad_grid,
         assets,
         celestial,
+        moon,
+        clouds,
         packs_used,
         pack_warnings: warnings.iter().map(ToString::to_string).collect(),
         seconds: start.elapsed().as_secs_f32(),

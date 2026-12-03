@@ -19,7 +19,7 @@ use aktis_scene::{Projection, Scene};
 use aktis_world::{
     Billboard, BlockDisplay, BlockGrid, BlockState, Display, Entity, EntityKind, Selection,
 };
-use glam::{IVec3, Vec3};
+use glam::{IVec3, Vec2, Vec3};
 
 fn gpu() -> Option<GpuContext> {
     let instance = wgpu::Instance::default();
@@ -955,6 +955,245 @@ fn camera_sees_the_sun_disk_but_bounces_do_not_double_count_it() {
     assert!(
         near3(p, want, 3),
         "floor under a big sun {p:?}, want {want:?}"
+    );
+}
+
+// ---- Night (M12 task 10) ----
+
+#[test]
+fn moonlight_lights_the_night_dimly_from_the_moon() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(300, 64, -40);
+    // The sun 30° below the western horizon: the moon is 30° up in the east, so the
+    // block's shadow covers the floor cell to its west.
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(0, 1, 0)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 64;
+    let mut scene = Scene::default();
+    scene.sun.azimuth = 270.0;
+    scene.sun.altitude = -30.0;
+    let size = (96, 96);
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 14.0, 0.5),
+        true,
+        40.0,
+    );
+    let sky = SkyModel::new(&scene);
+    assert!(
+        sky.moon.is_some() && sky.light_dir.x > 0.8,
+        "the moon is east"
+    );
+
+    // Dim: at the day's exposure the night is close to black.
+    passes(&gpu, &mut pt, &scene, size, 16);
+    let dark = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    assert!(dark[..3].iter().all(|&c| c < 25), "night at EV 0 {dark:?}");
+
+    // Eight stops up: moon-lit floor, shadow west of the block.
+    scene.camera.exposure = 8.0;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, size, 64);
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let rig = aktis_render::camera::CameraRig::new(&scene.camera, mesh.origin, size);
+    let at = |local: Vec3| {
+        let p = rig
+            .project(base.as_vec3() + local - mesh.origin.as_vec3())
+            .unwrap();
+        pixel(&rgba, size.0, p.x as u32, p.y as u32)
+    };
+    let shadow = at(Vec3::new(-0.5, 1.0, 0.5));
+    let open = at(Vec3::new(-0.5, 1.0, 3.5));
+    eprintln!("moonlit: shadow {shadow:?}, open {open:?}");
+    assert!(
+        u32::from(shadow[0]) * 2 < u32::from(open[0]),
+        "moon shadow {shadow:?} vs open floor {open:?}"
+    );
+    // Open floor: albedo × (moon · sin 30° + the night glow) / π.
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let e = sky.light_irradiance * sky.light_dir.y + sky.irradiance(Vec3::Y, 64);
+    let want = display(e * albedo / std::f32::consts::PI, 8.0);
+    assert!(near3(open, want, 8), "open floor {open:?}, want {want:?}");
+
+    // A new moon leaves only the glow: much darker.
+    scene.night.phase = 4;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, size, 64);
+    let new_moon = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    assert!(
+        u32::from(new_moon[0]) * 2 < u32::from(open[0]),
+        "new moon {new_moon:?} vs full {open:?}"
+    );
+}
+
+#[test]
+fn the_moon_shows_its_phase_and_stars_come_out_at_night() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(0, 64, 0);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 4;
+    // The moon overhead (sun straight down), large enough to fill the middle of the image;
+    // no texture set, so the drawn moon.
+    let mut scene = Scene::default();
+    scene.sun.altitude = -90.0;
+    scene.sun.angular_diameter = 20.0;
+    scene.camera.exposure = 6.0;
+    scene.night.stars = 0.0;
+    let eye = base.as_vec3() + Vec3::new(0.5, 6.0, 0.5);
+    vertical_camera(&mut scene, eye, false, 30.0);
+    let size = (64, 64);
+    let shot = |pt: &mut PathTracer, scene: &Scene| {
+        pt.reset();
+        passes(&gpu, pt, scene, size, 4);
+        readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap()
+    };
+    let full = shot(&mut pt, &scene);
+    let (left, middle, right) = (
+        pixel(&full, 64, 26, 32),
+        pixel(&full, 64, 32, 32),
+        pixel(&full, 64, 38, 32),
+    );
+    let corner = pixel(&full, 64, 2, 2);
+    eprintln!("full moon: {left:?} {middle:?} {right:?}, sky {corner:?}");
+    assert!(
+        middle[0] > 200 && left[0] > 200 && right[0] > 200,
+        "lit disc"
+    );
+    assert!(corner[0] < 40, "night sky beside it {corner:?}");
+    // First quarter: lit on the right only (the drawn moon has the texture's phases).
+    scene.night.phase = 6;
+    let quarter = shot(&mut pt, &scene);
+    let (l, r) = (pixel(&quarter, 64, 26, 32), pixel(&quarter, 64, 38, 32));
+    eprintln!("first quarter: {l:?} {r:?}");
+    assert!(l[0] < 40 && r[0] > 200, "first quarter {l:?} {r:?}");
+    // Hidden with the sun's disc.
+    scene.sun.draw_disc = false;
+    let hidden = shot(&mut pt, &scene);
+    assert!(pixel(&hidden, 64, 38, 32)[0] < 40, "disc hidden");
+
+    // Stars: looking up at a dark sky (no moon, so no glow either).
+    scene.night.moon = 0.0;
+    scene.camera.exposure = 10.0;
+    scene.camera.fov_y = 90.0;
+    let count = |rgba: &[u8]| rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 60).count();
+    let starless = shot(&mut pt, &scene);
+    scene.night.stars = 1.0;
+    let starry = shot(&mut pt, &scene);
+    scene.sun.altitude = 30.0; // by day there are none
+    scene.camera.exposure = 0.0;
+    let day = shot(&mut pt, &scene);
+    let mut day_sky = scene.clone();
+    day_sky.night.stars = 0.0;
+    let day_without = shot(&mut pt, &day_sky);
+    eprintln!(
+        "bright pixels: starless {}, starry {}",
+        count(&starless),
+        count(&starry)
+    );
+    assert_eq!(count(&starless), 0, "no stars at Stars 0");
+    assert!(count(&starry) >= 3, "stars at night");
+    assert_eq!(day, day_without, "stars don't show by day");
+}
+
+// ---- Clouds (M12 task 8) ----
+
+#[test]
+fn cloud_shadow_lands_where_the_sun_predicts() {
+    use aktis_assets::CloudMap;
+    use aktis_render::sky::clouds::CloudLayer;
+    use std::sync::Arc;
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-200, 64, 500);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 64;
+    // One cloudy texel in an 8 × 8 map: a 3 × 3 × 1 box near the floor's centre, its bottom
+    // 5 blocks above the floor; the sun 45° up in the east puts its shadow 5–6 blocks west.
+    let mut cells = vec![0u8; 64];
+    cells[0] = 255;
+    let map = Arc::new(CloudMap {
+        size: (8, 8),
+        cells,
+    });
+    let mut scene = Scene::default();
+    scene.sun.azimuth = 90.0;
+    scene.sun.altitude = 45.0;
+    scene.sky.intensity = 0.2;
+    scene.clouds.size = 3.0;
+    scene.clouds.height = base.y as f32 + 6.0;
+    // Corners a quarter block off the floor's grid, so no sampled cell centre sits on the
+    // shadow's edge.
+    scene.clouds.offset_x = base.x as f32 - 1.25;
+    scene.clouds.offset_z = base.z as f32 - 1.25;
+    let size = (96, 96);
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(-2.0, 4.5, 0.5),
+        true,
+        120.0,
+    );
+    let shoot = |pt: &mut PathTracer, scene: &Scene| {
+        pt.reset();
+        passes(&gpu, pt, scene, size, 64);
+        readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap()
+    };
+    // Clouds off: the same image with or without a map (no random numbers drawn).
+    let plain = shoot(&mut pt, &scene);
+    pt.set_cloud_map(&gpu, Some(map.clone()));
+    assert_eq!(plain, shoot(&mut pt, &scene), "clouds off change nothing");
+
+    scene.clouds.enabled = true;
+    let rgba = shoot(&mut pt, &scene);
+    let layer = CloudLayer::new(&scene.clouds, map.size, mesh.origin).unwrap();
+    let rig = aktis_render::camera::CameraRig::new(&scene.camera, mesh.origin, size);
+    let sun = scene.sun.direction();
+    let eye = Vec2::new(rig.eye.x, rig.eye.z);
+    let mut shaded = Vec::new();
+    let mut lit = Vec::new();
+    for x in -7..4 {
+        for z in -3..4 {
+            let world = base.as_vec3() + Vec3::new(x as f32 + 0.5, 1.0, z as f32 + 0.5);
+            let local = world - mesh.origin.as_vec3();
+            let tr = layer.transmittance(&map, eye, local, sun, 1e9);
+            let Some(p) = rig.project(local) else {
+                continue;
+            };
+            let v = pixel(&rgba, size.0, p.x as u32, p.y as u32)[0];
+            if tr < 0.5 {
+                shaded.push((x, z, v));
+            } else {
+                lit.push((x, z, v));
+            }
+        }
+    }
+    eprintln!("cloud shadow {shaded:?}\nlit {lit:?}");
+    assert!(shaded.len() >= 4, "the predicted shadow is on the floor");
+    assert!(shaded.iter().all(|s| s.0 < -2), "west of the cloud");
+    let brightest_shade = shaded.iter().map(|s| s.2).max().unwrap();
+    let darkest_lit = lit.iter().map(|s| s.2).min().unwrap();
+    assert!(
+        u32::from(brightest_shade) + 20 < u32::from(darkest_lit),
+        "every predicted shadow cell {brightest_shade} is darker than every lit one {darkest_lit}"
+    );
+    // Looking up from below: the cloud's underside, lit by the sky and the floor, is seen
+    // against the sky.
+    let mut up = scene.clone();
+    vertical_camera(
+        &mut up,
+        base.as_vec3() + Vec3::new(0.0, 3.0, 0.0),
+        false,
+        60.0,
+    );
+    let below = shoot(&mut pt, &up);
+    up.clouds.enabled = false;
+    let sky = shoot(&mut pt, &up);
+    assert!(
+        differing(&below, &sky, 8) > 0.05,
+        "the cloud shows from below"
     );
 }
 
@@ -2434,6 +2673,49 @@ fn black_fog_absorbs_like_a_known_slab() {
 }
 
 #[test]
+fn black_fog_layers_absorb_as_their_optical_depth_says() {
+    use aktis_scene::FogLayer;
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(650, 64, -600);
+    let (_pack, mesh, assets, mut scene) = fog_wall(base, "glow");
+    // Looking straight up at a uniform sky through two black layers (no height fog): the
+    // sky dims by e^(−τ), τ from the layers' erf optical depth (M12 task 9).
+    scene.sky.model = aktis_scene::SkyKind::Solid;
+    scene.sky.color = Vec3::splat(0.5);
+    scene.sky.intensity = 1.0;
+    scene.camera.pitch = -90.0;
+    scene.fog.density = 0.0;
+    scene.fog.color = Vec3::ZERO;
+    let eye = scene.camera.position.y;
+    scene.fog.layers = vec![
+        FogLayer {
+            height: eye + 8.0,
+            thickness: 3.0,
+            density: 0.15,
+        },
+        FogLayer {
+            height: eye + 20.0,
+            thickness: 2.0,
+            density: 0.1,
+        },
+    ];
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let got = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 256));
+    let fog = aktis_render::fog::FogModel::new(&scene.fog, mesh.origin.y);
+    let t = fog.transmittance(eye - mesh.origin.y as f32, 1.0, f32::INFINITY);
+    let want = 0.5 * t;
+    eprintln!("black fog layers: {got} (want {want}, T = {t})");
+    assert!(t > 0.2 && t < 0.6, "a test that sees the layers: T = {t}");
+    for c in 0..3 {
+        assert!((got[c] - want).abs() <= 0.02 * want, "{got} vs {want}");
+    }
+    // Without layers: the plain sky.
+    scene.fog.layers.clear();
+    let clear = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 4));
+    assert!((clear.x - 0.5).abs() < 1e-3, "{clear}");
+}
+
+#[test]
 fn sunlit_fog_scatters_by_the_phase_function_and_is_shadowed_by_the_fog() {
     let Some(gpu) = gpu() else { return };
     let base = IVec3::new(700, 64, -600);
@@ -2515,6 +2797,58 @@ fn preview_fades_to_the_fog_colour() {
     let want = fog_rgb.lerp(p(&clear), t);
     let got = p(&foggy);
     eprintln!("preview fog: {got} (want {want}, T = {t})");
+    assert!((got - want).abs().max_element() < 0.01, "{got} vs {want}");
+}
+
+#[test]
+fn preview_fades_through_fog_layers_too() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(850, 64, -600);
+    let blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (1..=6).map(move |y| ("stone", IVec3::new(x, y, 6))))
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 2.0;
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    render(&gpu, &mut preview, &scene, (8, 8));
+    let clear = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+
+    // A layer only (no height fog), 1 block below the camera's height; a cyan fog colour,
+    // far from the grey stone.
+    scene.fog.color = Vec3::new(0.0, 1.0, 1.0);
+    scene.fog.layers = vec![aktis_scene::FogLayer {
+        height: scene.camera.position.y - 1.0,
+        thickness: 2.0,
+        density: 0.3,
+    }];
+    render(&gpu, &mut preview, &scene, (8, 8));
+    let foggy = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+
+    let fog = aktis_render::fog::FogModel::new(&scene.fog, mesh.origin.y);
+    let y = scene.camera.position.y - mesh.origin.y as f32;
+    let t = fog.transmittance(y, 0.0, 5.5);
+    let sky = aktis_pt::color::SKY_SRGB.map(srgb_to_linear);
+    let fog_rgb = fog.albedo * Vec3::from(sky);
+    let p = |px: &[u8]| {
+        let c = pixel(px, 8, 4, 4);
+        Vec3::new(
+            srgb_to_linear(f32::from(c[0]) / 255.0),
+            srgb_to_linear(f32::from(c[1]) / 255.0),
+            srgb_to_linear(f32::from(c[2]) / 255.0),
+        )
+    };
+    let want = fog_rgb.lerp(p(&clear), t);
+    let got = p(&foggy);
+    eprintln!("preview fog layer: {got} (want {want}, T = {t})");
+    assert!(t < 0.6, "the layer shows: T = {t}");
     assert!((got - want).abs().max_element() < 0.01, "{got} vs {want}");
 }
 
@@ -3120,4 +3454,229 @@ fn bokeh_takes_the_aperture_shape() {
             &want_circle
         ) > 0.8
     );
+}
+
+/// M12 task 6: the seen multipliers change only what the camera sees directly: a lit floor
+/// stays byte for byte the same, the sky above it brightens, and a hidden disc still lights.
+#[test]
+fn seen_brightness_leaves_lit_surfaces_unchanged() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(300, 64, -40);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let size = (48, 48);
+    let mut scene = Scene::default();
+    // Level camera just above the floor: sky in the top half, floor in the bottom rows.
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.0, 0.5);
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    scene.sun.azimuth = 180.0; // south, in front of the camera (yaw 0 looks south)
+    scene.sun.altitude = 20.0;
+    scene.sun.angular_diameter = 5.0;
+    let mut render_with = |scene: &Scene| {
+        pt.reset();
+        passes(&gpu, &mut pt, scene, size, 16);
+        readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap()
+    };
+    let plain = render_with(&scene);
+    scene.sky.seen_intensity = 3.0;
+    scene.sun.seen_intensity = 5.0;
+    let seen = render_with(&scene);
+    scene.sun.draw_disc = false;
+    let hidden = render_with(&scene);
+    let row = |img: &[u8], y: u32| {
+        img[(y * size.0 * 4) as usize..((y + 1) * size.0 * 4) as usize].to_vec()
+    };
+    for y in 40..48 {
+        assert_eq!(row(&plain, y), row(&seen, y), "floor row {y} changed");
+        assert_eq!(
+            row(&plain, y),
+            row(&hidden, y),
+            "floor row {y}: a hidden disc still lights"
+        );
+    }
+    let top = |img: &[u8]| mean_rgb(&img[..(size.0 * 4 * 8) as usize]);
+    let (a, b) = (top(&plain), top(&seen));
+    assert!(b[2] > a[2] + 20, "sky looks brighter: {a:?} → {b:?}");
+    // The disc (20° up, straight ahead, 5° wide): bright with it, gone without.
+    let rig = aktis_render::camera::CameraRig::new(&scene.camera, mesh.origin, size);
+    let sun = scene.sun.direction();
+    let at = rig
+        .project(rig.eye + sun * 1000.0)
+        .expect("the sun is in view");
+    let (x, y) = (at.x as u32, at.y as u32);
+    let p = |img: &[u8]| pixel(img, size.0, x, y);
+    assert!(
+        p(&seen)[0] > p(&hidden)[0],
+        "disc {:?} vs hidden {:?}",
+        p(&seen),
+        p(&hidden)
+    );
+}
+
+#[test]
+fn transparent_background_gives_alpha_0_over_the_sky_and_keeps_it_when_denoised() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-300, 64, 500);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let size = (48, 48);
+    let mut scene = Scene::default();
+    // Level camera above the floor: sky in the top rows, floor in the bottom rows.
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.0, 0.5);
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    let render_with = |pt: &mut PathTracer, scene: &Scene| {
+        pt.reset();
+        passes(&gpu, pt, scene, size, 16);
+        readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap()
+    };
+    let opaque = render_with(&mut pt, &scene);
+    assert!(opaque.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    scene.sky.transparent = true;
+    let clear = render_with(&mut pt, &scene);
+    let alpha = |img: &[u8], rows: std::ops::Range<u32>| -> Vec<u8> {
+        rows.flat_map(|y| (0..size.0).map(move |x| (x, y)))
+            .map(|(x, y)| pixel(img, size.0, x, y)[3])
+            .collect()
+    };
+    assert!(alpha(&clear, 0..8).iter().all(|&a| a == 0), "sky");
+    assert!(alpha(&clear, 40..48).iter().all(|&a| a == 255), "floor");
+    // Lit surfaces keep their colour: the sky still lights them.
+    let row =
+        |img: &[u8], y: u32| img[(y * size.0 * 4) as usize..][..(size.0 * 4) as usize].to_vec();
+    for y in 40..48 {
+        assert_eq!(row(&opaque, y), row(&clear, y), "floor row {y}");
+    }
+    // The PNG keeps the alpha.
+    let out = pt.output().unwrap();
+    let path = std::env::temp_dir().join(format!("aktis-pt-alpha-{}.png", std::process::id()));
+    aktis_render::export::save_png(&gpu, &out.texture, &path).unwrap();
+    let saved = image::open(&path).unwrap().to_rgba8();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(saved.into_raw(), clear);
+    // A denoised image (the input colour itself) keeps the raw alpha.
+    let input = pt.denoise_input(&gpu).unwrap().unwrap();
+    let image = aktis_pt::denoise::DenoisedImage {
+        size,
+        color: input.color.clone(),
+        stamp: input.stamp,
+        elapsed: std::time::Duration::ZERO,
+    };
+    assert!(
+        pt.show_denoised(&gpu, &image, scene.camera.exposure)
+            .unwrap()
+    );
+    let denoised = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    for (a, b) in clear
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(denoised.as_chunks::<4>().0)
+    {
+        assert_eq!(a[3], b[3], "alpha kept");
+        assert!((0..3).all(|c| (i32::from(a[c]) - i32::from(b[c])).abs() <= 1));
+    }
+    // Fog: the sky shows through partly (alpha = 1 − transmittance), never fully.
+    scene.fog.density = 0.02;
+    scene.fog.base_height = base.y as f32 + 3.0;
+    scene.fog.height_falloff = 0.01;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, size, 64);
+    let foggy = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let horizon = alpha(&foggy, 22..26);
+    let mean = horizon.iter().map(|&a| f32::from(a)).sum::<f32>() / horizon.len() as f32;
+    assert!(
+        mean > 100.0,
+        "fog towards the horizon is nearly opaque: {mean}"
+    );
+    let top = alpha(&foggy, 0..2);
+    let top_mean = top.iter().map(|&a| f32::from(a)).sum::<f32>() / top.len() as f32;
+    assert!(
+        top_mean > 0.0 && top_mean < mean,
+        "less fog upwards: {top_mean} vs {mean}"
+    );
+}
+
+/// A map-frame equirectangular sky map: `dim` everywhere but a bright cap round `dir`.
+fn spot_sky(size: (u32, u32), dir: Vec3, cos: f32, bright: f32, dim: f32) -> aktis_pt::sky::EnvMap {
+    let texels = (0..size.1)
+        .flat_map(|y| (0..size.0).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let d = aktis_pt::sky::equirect_dir(
+                (x as f32 + 0.5) / size.0 as f32,
+                (y as f32 + 0.5) / size.1 as f32,
+            );
+            Vec3::splat(if d.dot(dir) > cos { bright } else { dim })
+        })
+        .collect();
+    aktis_pt::sky::EnvMap::new(size, texels)
+}
+
+#[test]
+fn hdri_spot_lights_from_its_direction_with_less_noise_when_importance_sampled() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(700, 64, -700);
+    let pillar = [1, 2, 3].map(|y| IVec3::new(0, y, 0));
+    let (mesh, assets) = floor(&pack, base, &pillar);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 4096;
+    let size = (48, 48);
+    let mut scene = Scene::default();
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 14.0, 0.5),
+        true,
+        50.0,
+    );
+    scene.sun.intensity = 0.0;
+    scene.sky.model = aktis_scene::SkyKind::Hdri;
+    // The spot sits 45° up in the map's centre direction; yaw 90 turns it east.
+    scene.sky.map.yaw = 90.0;
+    let up45 = Vec3::new(0.0, 1.0, -1.0).normalize();
+    pt.set_sky_image(Some(std::sync::Arc::new(spot_sky(
+        (256, 128),
+        up45,
+        0.995,
+        150.0,
+        0.02,
+    ))));
+    let mean = |pt: &mut PathTracer, n: u32| {
+        pt.reset();
+        passes(&gpu, pt, &scene, size, n);
+        pt.denoise_input(&gpu).unwrap().unwrap().color
+    };
+    let reference = mean(&mut pt, 2048);
+    // The pillar's shadow falls west, away from the spot; east of it the floor is lit.
+    let rig = aktis_render::camera::CameraRig::new(&scene.camera, mesh.origin, size);
+    let at = |dx: f32| {
+        let p = (base - mesh.origin).as_vec3() + Vec3::new(0.5 + dx, 1.0, 0.5);
+        let px = rig.project(p).unwrap();
+        reference[(px.y as u32 * size.0 + px.x as u32) as usize][1]
+    };
+    let (west, east) = (at(-2.0), at(2.0));
+    assert!(east > 5.0 * west, "lit east {east} vs shadowed west {west}");
+    // Equal samples: importance sampling is much closer to the reference than finding the
+    // spot by bounces alone.
+    let rms = |img: &[[f32; 3]]| {
+        let sum: f64 = img
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| f64::from((a[1] - b[1]).powi(2)))
+            .sum();
+        (sum / img.len() as f64).sqrt()
+    };
+    let sampled = rms(&mean(&mut pt, 16));
+    pt.set_env_sampling(false);
+    let bounced = rms(&mean(&mut pt, 16));
+    eprintln!("rms at 16 spp: importance-sampled {sampled:.4}, BRDF only {bounced:.4}");
+    assert!(sampled * 3.0 < bounced, "{sampled} vs {bounced}");
+    // Without importance sampling it converges to the same image (MIS keeps it unbiased).
+    let slow = mean(&mut pt, 4096);
+    let total = |img: &[[f32; 3]]| img.iter().map(|c| f64::from(c[1])).sum::<f64>();
+    let (a, b) = (total(&reference), total(&slow));
+    assert!((a - b).abs() < 0.03 * a, "same mean: {a} vs {b}");
 }

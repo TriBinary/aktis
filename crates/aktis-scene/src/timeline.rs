@@ -57,14 +57,28 @@ pub enum Property {
     SunAzimuth,
     /// `sun.altitude` (degrees).
     SunAltitude,
+    /// `sun.time` (M12): hours of the day for a sun from time.
+    SunTime,
     /// `sun.intensity`.
     SunIntensity,
     /// `sun.angular_diameter` (degrees).
     SunAngularDiameter,
+    /// `sun.seen_intensity` (how bright the disk looks).
+    SunSeenIntensity,
     /// `sky.intensity`.
     SkyIntensity,
+    /// `sky.seen_intensity` (how bright the sky looks).
+    SkySeenIntensity,
+    /// `sky.map.yaw` (M12): the image sky turned clockwise, degrees.
+    SkyMapYaw,
     /// `sky.turbidity`.
     SkyTurbidity,
+    /// `clouds.height` (M12): world y of the cloud boxes.
+    CloudHeight,
+    /// `clouds.offset_x` (M12): drifts the clouds east.
+    CloudOffsetX,
+    /// `clouds.offset_z` (M12): drifts the clouds south.
+    CloudOffsetZ,
     /// `fog.density`.
     FogDensity,
     /// `fog.height_falloff`.
@@ -88,7 +102,7 @@ pub enum ValueKind {
 
 impl Property {
     /// Every property, in UI order (Camera, Sun, Sky, Fog).
-    pub const ALL: [Property; 24] = [
+    pub const ALL: [Property; 31] = [
         Property::CameraPosition,
         Property::CameraYaw,
         Property::CameraPitch,
@@ -104,10 +118,17 @@ impl Property {
         Property::CameraLookAt,
         Property::SunAzimuth,
         Property::SunAltitude,
+        Property::SunTime,
         Property::SunIntensity,
         Property::SunAngularDiameter,
+        Property::SunSeenIntensity,
         Property::SkyIntensity,
+        Property::SkySeenIntensity,
+        Property::SkyMapYaw,
         Property::SkyTurbidity,
+        Property::CloudHeight,
+        Property::CloudOffsetX,
+        Property::CloudOffsetZ,
         Property::FogDensity,
         Property::FogHeightFalloff,
         Property::FogBaseHeight,
@@ -133,10 +154,17 @@ impl Property {
             Property::CameraLookAt => "camera.look_at",
             Property::SunAzimuth => "sun.azimuth",
             Property::SunAltitude => "sun.altitude",
+            Property::SunTime => "sun.time",
             Property::SunIntensity => "sun.intensity",
             Property::SunAngularDiameter => "sun.angular_diameter",
+            Property::SunSeenIntensity => "sun.seen_intensity",
             Property::SkyIntensity => "sky.intensity",
+            Property::SkySeenIntensity => "sky.seen_intensity",
+            Property::SkyMapYaw => "sky.map.yaw",
             Property::SkyTurbidity => "sky.turbidity",
+            Property::CloudHeight => "clouds.height",
+            Property::CloudOffsetX => "clouds.offset_x",
+            Property::CloudOffsetZ => "clouds.offset_z",
             Property::FogDensity => "fog.density",
             Property::FogHeightFalloff => "fog.height_falloff",
             Property::FogBaseHeight => "fog.base_height",
@@ -164,7 +192,7 @@ impl Property {
     pub fn wraps(self) -> bool {
         matches!(
             self,
-            Property::CameraYaw | Property::CameraRoll | Property::SunAzimuth
+            Property::CameraYaw | Property::CameraRoll | Property::SunAzimuth | Property::SkyMapYaw
         )
     }
 
@@ -187,10 +215,17 @@ impl Property {
             Property::CameraLookAt => return None,
             Property::SunAzimuth => s(scene.sun.azimuth),
             Property::SunAltitude => s(scene.sun.altitude),
+            Property::SunTime => s(scene.sun.time),
             Property::SunIntensity => s(scene.sun.intensity),
             Property::SunAngularDiameter => s(scene.sun.angular_diameter),
+            Property::SunSeenIntensity => s(scene.sun.seen_intensity),
             Property::SkyIntensity => s(scene.sky.intensity),
+            Property::SkySeenIntensity => s(scene.sky.seen_intensity),
+            Property::SkyMapYaw => s(scene.sky.map.yaw),
             Property::SkyTurbidity => s(scene.sky.turbidity),
+            Property::CloudHeight => s(scene.clouds.height),
+            Property::CloudOffsetX => s(scene.clouds.offset_x),
+            Property::CloudOffsetZ => s(scene.clouds.offset_z),
             Property::FogDensity => s(scene.fog.density),
             Property::FogHeightFalloff => s(scene.fog.height_falloff),
             Property::FogBaseHeight => s(scene.fog.base_height),
@@ -224,10 +259,17 @@ impl Property {
             (Property::CameraEyeSeparation, _) => &mut scene.camera.eye_separation,
             (Property::SunAzimuth, _) => &mut scene.sun.azimuth,
             (Property::SunAltitude, _) => &mut scene.sun.altitude,
+            (Property::SunTime, _) => &mut scene.sun.time,
             (Property::SunIntensity, _) => &mut scene.sun.intensity,
             (Property::SunAngularDiameter, _) => &mut scene.sun.angular_diameter,
+            (Property::SunSeenIntensity, _) => &mut scene.sun.seen_intensity,
             (Property::SkyIntensity, _) => &mut scene.sky.intensity,
+            (Property::SkySeenIntensity, _) => &mut scene.sky.seen_intensity,
+            (Property::SkyMapYaw, _) => &mut scene.sky.map.yaw,
             (Property::SkyTurbidity, _) => &mut scene.sky.turbidity,
+            (Property::CloudHeight, _) => &mut scene.clouds.height,
+            (Property::CloudOffsetX, _) => &mut scene.clouds.offset_x,
+            (Property::CloudOffsetZ, _) => &mut scene.clouds.offset_z,
             (Property::FogDensity, _) => &mut scene.fog.density,
             (Property::FogHeightFalloff, _) => &mut scene.fog.height_falloff,
             (Property::FogBaseHeight, _) => &mut scene.fog.base_height,
@@ -608,7 +650,7 @@ fn wrap180(x: f64) -> f64 {
 
 fn normalise_angle(p: Property, y: f64) -> f64 {
     match p {
-        Property::CameraYaw | Property::SunAzimuth => y.rem_euclid(360.0),
+        Property::CameraYaw | Property::SunAzimuth | Property::SkyMapYaw => y.rem_euclid(360.0),
         Property::CameraRoll => wrap180(y),
         _ => y,
     }

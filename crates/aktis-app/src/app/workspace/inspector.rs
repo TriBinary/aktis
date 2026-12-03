@@ -2,7 +2,9 @@
 //! tabs. In Video projects each animatable field has a ◆ in front of it: it adds or removes
 //! the key at the playhead, turning the value's animation on first when it's off.
 
-use aktis_scene::{ApertureShape, Projection};
+use aktis_scene::{
+    ApertureShape, GradientStop, MapProjection, Projection, Sky, SkyKind, Sun, SunMode,
+};
 
 use crate::iso;
 use aktis_scene::timeline::Property;
@@ -169,6 +171,9 @@ impl AktisApp {
         let shown_before = self.shown_scene();
         let mut edit = shown_before.clone();
         let mut lens_pick = false;
+        // Sky image to choose: the HDRI (None) or a skybox face; or the skybox folder.
+        let mut sky_pick: Option<Option<usize>> = None;
+        let mut skybox_folder = false;
         let mut iso_pick = None;
         let mut panorama_canvas = false;
         let mut keys = Keys {
@@ -403,24 +408,37 @@ impl AktisApp {
             }
             InspectorTab::Light => {
                 theme::section(ui, "Sun");
-                ui.horizontal(|ui| {
-                    keys.button(ui, Property::SunAltitude);
-                    theme::row(ui, "Altitude", |ui| {
-                        theme::slider(
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "Position", |ui| {
+                        theme::segmented(
                             ui,
-                            egui::Slider::new(&mut edit.sun.altitude, -10.0..=90.0).suffix("°"),
+                            &mut edit.sun.mode,
+                            &[(SunMode::Manual, "Manual"), (SunMode::Time, "Time")],
                         )
                     });
                 });
-                ui.horizontal(|ui| {
-                    keys.button(ui, Property::SunAzimuth);
-                    theme::row(ui, "Azimuth", |ui| {
-                        theme::slider(
-                            ui,
-                            egui::Slider::new(&mut edit.sun.azimuth, 0.0..=360.0).suffix("°"),
-                        )
+                if edit.sun.mode == SunMode::Manual {
+                    ui.horizontal(|ui| {
+                        keys.button(ui, Property::SunAltitude);
+                        theme::row(ui, "Altitude", |ui| {
+                            theme::slider(
+                                ui,
+                                egui::Slider::new(&mut edit.sun.altitude, -10.0..=90.0).suffix("°"),
+                            )
+                        });
                     });
-                });
+                    ui.horizontal(|ui| {
+                        keys.button(ui, Property::SunAzimuth);
+                        theme::row(ui, "Azimuth", |ui| {
+                            theme::slider(
+                                ui,
+                                egui::Slider::new(&mut edit.sun.azimuth, 0.0..=360.0).suffix("°"),
+                            )
+                        });
+                    });
+                } else {
+                    sun_time_ui(ui, &mut edit.sun, &mut keys);
+                }
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SunAngularDiameter);
                     theme::row(ui, "Size", |ui| {
@@ -433,15 +451,185 @@ impl AktisApp {
                     });
                 });
                 ui.horizontal(|ui| {
-                    keys.button(ui, Property::SkyTurbidity);
-                    theme::row(ui, "Haze", |ui| {
-                        theme::slider(ui, egui::Slider::new(&mut edit.sky.turbidity, 1.7..=10.0))
-                            .on_hover_text("2 clear, 6 hazy. Path tracer only")
+                    keys.button(ui, Property::SunIntensity);
+                    theme::row(ui, "Intensity", |ui| {
+                        theme::slider(ui, egui::Slider::new(&mut edit.sun.intensity, 0.0..=4.0))
+                    });
+                });
+                ui.horizontal(|ui| {
+                    keys.button(ui, Property::SunSeenIntensity);
+                    theme::row(ui, "Seen", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut edit.sun.seen_intensity, 0.0..=4.0),
+                        )
+                        .on_hover_text("How bright the disc looks. Path tracer only")
+                    });
+                });
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "Disc", |ui| {
+                        ui.checkbox(&mut edit.sun.draw_disc, "")
+                            .on_hover_text("Hidden, the sun still lights the scene")
                     });
                 });
                 theme::rule(ui);
+                theme::section(ui, "Sky");
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "Model", |ui| {
+                        egui::ComboBox::from_id_salt("sky_model")
+                            .selected_text(sky_label(edit.sky.model))
+                            .show_ui(ui, |ui| {
+                                for k in SkyKind::ALL {
+                                    ui.selectable_value(&mut edit.sky.model, k, sky_label(k));
+                                }
+                            })
+                            .response
+                    });
+                });
+                match edit.sky.model {
+                    SkyKind::Preetham | SkyKind::Nishita => {
+                        ui.horizontal(|ui| {
+                            keys.button(ui, Property::SkyTurbidity);
+                            theme::row(ui, "Haze", |ui| {
+                                theme::slider(
+                                    ui,
+                                    egui::Slider::new(&mut edit.sky.turbidity, 1.7..=10.0),
+                                )
+                                .on_hover_text("2 clear, 6 hazy")
+                            });
+                        });
+                    }
+                    SkyKind::Solid => keys.spacer(ui, |ui| {
+                        theme::row(ui, "Colour", |ui| {
+                            let mut c = edit.sky.color.to_array();
+                            if ui.color_edit_button_rgb(&mut c).changed() {
+                                edit.sky.color = glam::Vec3::from(c);
+                            }
+                        });
+                    }),
+                    SkyKind::Gradient => gradient_ui(ui, &mut edit.sky.gradient, &keys),
+                    SkyKind::Hdri | SkyKind::Skybox => {
+                        let map = &mut edit.sky.map;
+                        let file_row = |ui: &mut egui::Ui, label: &str, path: &str| {
+                            let mut clicked = false;
+                            keys.spacer(ui, |ui| {
+                                theme::row(ui, label, |ui| {
+                                    let name = std::path::Path::new(path)
+                                        .file_name()
+                                        .map_or("None".into(), |n| {
+                                            n.to_string_lossy().into_owned()
+                                        });
+                                    ui.label(name);
+                                    clicked = ui.button("Choose…").clicked();
+                                });
+                            });
+                            clicked
+                        };
+                        if edit.sky.model == SkyKind::Hdri {
+                            if file_row(ui, "Image", &map.path) {
+                                sky_pick = Some(None);
+                            }
+                            keys.spacer(ui, |ui| {
+                                theme::row(ui, "Projection", |ui| {
+                                    theme::segmented(
+                                        ui,
+                                        &mut map.projection,
+                                        &[
+                                            (MapProjection::Equirectangular, "Panorama"),
+                                            (MapProjection::Angular, "Probe"),
+                                        ],
+                                    )
+                                });
+                            });
+                        } else {
+                            keys.spacer(ui, |ui| {
+                                theme::row(ui, "Folder", |ui| {
+                                    if ui
+                                        .button("Choose…")
+                                        .on_hover_text("px…nz or right…back images")
+                                        .clicked()
+                                    {
+                                        skybox_folder = true;
+                                    }
+                                });
+                            });
+                            for (i, label) in ["East", "West", "Up", "Down", "South", "North"]
+                                .into_iter()
+                                .enumerate()
+                            {
+                                if file_row(ui, label, &map.faces[i]) {
+                                    sky_pick = Some(Some(i));
+                                }
+                            }
+                        }
+                        ui.horizontal(|ui| {
+                            keys.button(ui, Property::SkyMapYaw);
+                            theme::row(ui, "Yaw", |ui| {
+                                theme::slider(
+                                    ui,
+                                    egui::Slider::new(&mut map.yaw, 0.0..=360.0).suffix("°"),
+                                )
+                            });
+                        });
+                        keys.spacer(ui, |ui| {
+                            theme::row(ui, "Pitch", |ui| {
+                                theme::slider(
+                                    ui,
+                                    egui::Slider::new(&mut map.pitch, -90.0..=90.0).suffix("°"),
+                                )
+                            });
+                        });
+                        keys.spacer(ui, |ui| {
+                            theme::row(ui, "Roll", |ui| {
+                                theme::slider(
+                                    ui,
+                                    egui::Slider::new(&mut map.roll, -180.0..=180.0).suffix("°"),
+                                )
+                            });
+                        });
+                        keys.spacer(ui, |ui| {
+                            theme::row(ui, "Mirror", |ui| ui.checkbox(&mut map.mirror, ""));
+                        });
+                    }
+                }
+                ui.horizontal(|ui| {
+                    keys.button(ui, Property::SkyIntensity);
+                    theme::row(ui, "Intensity", |ui| {
+                        theme::slider(ui, egui::Slider::new(&mut edit.sky.intensity, 0.0..=4.0))
+                    });
+                });
+                ui.horizontal(|ui| {
+                    keys.button(ui, Property::SkySeenIntensity);
+                    theme::row(ui, "Seen", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut edit.sky.seen_intensity, 0.0..=4.0),
+                        )
+                        .on_hover_text("How bright the sky looks behind the world")
+                    });
+                });
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "Transparent", |ui| {
+                        ui.checkbox(&mut edit.sky.transparent, "").on_hover_text(
+                            "No sky behind the world; it still lights. PNG and ProRes",
+                        )
+                    });
+                });
+                theme::rule(ui);
+                theme::section(ui, "Clouds");
+                clouds_ui(ui, &mut edit.clouds, &mut keys);
+                theme::rule(ui);
+                theme::section(ui, "Night");
+                night_ui(ui, &mut edit, &mut keys);
+                theme::rule(ui);
                 theme::section(ui, "Fog");
-                fog_ui(ui, &mut edit.fog, &mut |ui, p| keys.button(ui, p));
+                let key_width = if keys.video { KEY_SIZE } else { 0.0 };
+                fog_ui(
+                    ui,
+                    &mut edit.fog,
+                    &mut |ui, p| keys.button(ui, p),
+                    key_width,
+                );
             }
             InspectorTab::Post => {
                 theme::section(ui, "Exposure");
@@ -480,9 +668,7 @@ impl AktisApp {
         if edit.camera.aperture_shape != shown_before.camera.aperture_shape {
             self.scene.camera.aperture_shape = edit.camera.aperture_shape;
         }
-        if lens_pick {
-            self.choose_aperture_mask();
-        }
+        animate::route_unkeyed(&mut self.scene, &edit);
         animate::route_edit(
             &mut self.timeline,
             &mut self.scene,
@@ -490,6 +676,16 @@ impl AktisApp {
             &edit,
             self.playhead,
         );
+        // After the edit is routed, so the chosen file isn't overwritten by the edit's.
+        if lens_pick {
+            self.choose_aperture_mask();
+        }
+        if let Some(face) = sky_pick {
+            self.choose_sky_map(face);
+        }
+        if skybox_folder {
+            self.choose_skybox_folder();
+        }
         for p in clicked {
             let shown = self.shown_scene();
             if self.timeline.track(p).is_some_and(|t| t.enabled) {
@@ -499,6 +695,266 @@ impl AktisApp {
             }
         }
     }
+}
+
+/// Light › Clouds (M12 task 8): on/off and size (not keyed), height and offset (keyable,
+/// so they drift).
+fn clouds_ui(ui: &mut egui::Ui, clouds: &mut aktis_scene::Clouds, keys: &mut Keys<'_>) {
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Clouds", |ui| {
+            ui.checkbox(&mut clouds.enabled, "")
+                .on_hover_text("The pack's clouds.png as boxes")
+        });
+    });
+    if !clouds.enabled {
+        return;
+    }
+    ui.horizontal(|ui| {
+        keys.button(ui, Property::CloudHeight);
+        theme::row(ui, "Height", |ui| {
+            theme::slider(ui, egui::Slider::new(&mut clouds.height, -64.0..=512.0))
+        });
+    });
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Size", |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut clouds.size, aktis_scene::MIN_CLOUD_SIZE..=48.0),
+            )
+            .on_hover_text("Blocks per texel; 12 in the game")
+        });
+    });
+    for (property, label, value) in [
+        (Property::CloudOffsetX, "Offset X", &mut clouds.offset_x),
+        (Property::CloudOffsetZ, "Offset Z", &mut clouds.offset_z),
+    ] {
+        ui.horizontal(|ui| {
+            keys.button(ui, property);
+            theme::row(ui, label, |ui| {
+                ui.add(egui::DragValue::new(value).speed(0.5).suffix(" blocks"))
+            });
+        });
+    }
+}
+
+/// Names of the moon phases, 0–7 (Minecraft's numbering, as `aktis_scene::Night::phase`).
+const MOON_PHASE_NAMES: [&str; 8] = [
+    "Full",
+    "Waning gibbous",
+    "Last quarter",
+    "Waning crescent",
+    "New",
+    "Waxing crescent",
+    "First quarter",
+    "Waxing gibbous",
+];
+
+/// Light › Night (M12 task 10): moon brightness, its phase (set, or from the date with a
+/// sun from time) and the stars. Path tracer only, not keyable.
+fn night_ui(ui: &mut egui::Ui, scene: &mut Scene, keys: &mut Keys<'_>) {
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Moon", |ui| {
+            theme::slider(ui, egui::Slider::new(&mut scene.night.moon, 0.0..=4.0))
+                .on_hover_text("Lights the scene once the sun has set. Path tracer only")
+        });
+    });
+    if scene.sun.mode == SunMode::Manual {
+        keys.spacer(ui, |ui| {
+            theme::row(ui, "Phase", |ui| {
+                theme::slider(
+                    ui,
+                    egui::Slider::new(&mut scene.night.phase, 0..=7)
+                        .custom_formatter(|v, _| MOON_PHASE_NAMES[(v as usize).min(7)].to_owned()),
+                )
+            });
+        });
+    } else {
+        let phase = MOON_PHASE_NAMES[usize::from(scene.moon_phase())];
+        keys.spacer(ui, |ui| {
+            theme::row(ui, "Phase", |ui| ui.label(theme::num(phase)));
+        });
+    }
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Stars", |ui| {
+            theme::slider(ui, egui::Slider::new(&mut scene.night.stars, 0.0..=4.0))
+        });
+    });
+}
+
+/// Light › Sun with Position › Time: place, date and the keyable time, then the position
+/// they give (read only).
+fn sun_time_ui(ui: &mut egui::Ui, sun: &mut Sun, keys: &mut Keys<'_>) {
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Latitude", |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut sun.latitude, -90.0..=90.0).suffix("°"),
+            )
+            .on_hover_text("North positive")
+        });
+    });
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Longitude", |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut sun.longitude, -180.0..=180.0).suffix("°"),
+            )
+            .on_hover_text("East positive; sets the time zone")
+        });
+    });
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Date", |ui| {
+            let (mut y, mut m, mut d) = aktis_scene::solar::parse_date(&sun.date)
+                .or_else(|| aktis_scene::solar::parse_date(aktis_scene::DEFAULT_DATE))
+                .expect("the default date parses");
+            let mut changed = ui
+                .add(egui::DragValue::new(&mut y).range(1..=9999).speed(0.2))
+                .changed();
+            changed |= ui
+                .add(egui::DragValue::new(&mut m).range(1..=12).speed(0.1))
+                .changed();
+            let last = aktis_scene::solar::days_in_month(y, m);
+            changed |= ui
+                .add(egui::DragValue::new(&mut d).range(1..=last).speed(0.2))
+                .changed();
+            if changed {
+                sun.date = format!("{y:04}-{m:02}-{:02}", d.min(last));
+            }
+        });
+    });
+    ui.horizontal(|ui| {
+        keys.button(ui, Property::SunTime);
+        theme::row(ui, "Time", |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut sun.time, 0.0..=24.0)
+                    .custom_formatter(|h, _| {
+                        let minutes = (h * 60.0).round() as i64;
+                        format!("{:02}:{:02}", minutes / 60, minutes % 60)
+                    })
+                    .custom_parser(|text| {
+                        let (h, m) = text.split_once(':').unwrap_or((text, "0"));
+                        Some(h.trim().parse::<f64>().ok()? + m.trim().parse::<f64>().ok()? / 60.0)
+                    }),
+            )
+        });
+    });
+    let (azimuth, altitude) = sun.position();
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Altitude", |ui| {
+            ui.label(theme::num(format!("{altitude:.1}°")))
+        });
+    });
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Azimuth", |ui| {
+            ui.label(theme::num(format!("{azimuth:.1}°")))
+        });
+    });
+}
+
+/// The Sky › Model menu's name for a sky model.
+fn sky_label(kind: SkyKind) -> &'static str {
+    match kind {
+        SkyKind::Nishita => "Physical",
+        SkyKind::Preetham => "Preetham",
+        SkyKind::Solid => "Colour",
+        SkyKind::Gradient => "Gradient",
+        SkyKind::Hdri => "HDRI",
+        SkyKind::Skybox => "Skybox",
+    }
+}
+
+/// The gradient sky's editor: a strip from straight down (left) to straight up (right),
+/// then one row per stop (elevation, colour, remove) and an Add button.
+fn gradient_ui(ui: &mut egui::Ui, gradient: &mut Vec<GradientStop>, keys: &Keys<'_>) {
+    // Rows keep the stored order (sorting mid-drag would swap rows under the pointer);
+    // the strip shows the cleaned-up stops the renderer uses.
+    let mut stops = std::mem::take(gradient);
+    if stops.len() < aktis_scene::MIN_GRADIENT_STOPS {
+        stops = Sky::default().gradient;
+    }
+    stops.truncate(aktis_scene::MAX_GRADIENT_STOPS);
+    let shown = Sky {
+        gradient: stops.clone(),
+        ..Sky::default()
+    }
+    .gradient_stops();
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Gradient", |ui| {
+            let width = ui.available_width().max(40.0);
+            let (rect, response) =
+                ui.allocate_exact_size(egui::vec2(width, 14.0), egui::Sense::hover());
+            let mut mesh = egui::Mesh::default();
+            const STEPS: usize = 48;
+            for i in 0..=STEPS {
+                let f = i as f32 / STEPS as f32;
+                let c = aktis_render::sky::env::gradient_color(&shown, f * 180.0 - 90.0);
+                let color = egui::Color32::from(egui::Rgba::from_rgb(c.x, c.y, c.z));
+                let x = rect.left() + f * rect.width();
+                mesh.colored_vertex(egui::pos2(x, rect.top()), color);
+                mesh.colored_vertex(egui::pos2(x, rect.bottom()), color);
+                if i > 0 {
+                    let k = (2 * i) as u32;
+                    mesh.add_triangle(k - 2, k - 1, k);
+                    mesh.add_triangle(k - 1, k, k + 1);
+                }
+            }
+            ui.painter().add(mesh);
+            ui.painter().rect_stroke(
+                rect,
+                2.0,
+                egui::Stroke::new(1.0, theme::LINE),
+                egui::StrokeKind::Inside,
+            );
+            response.on_hover_text("Down to up")
+        });
+    });
+    let mut remove = None;
+    let can_remove = stops.len() > aktis_scene::MIN_GRADIENT_STOPS;
+    for (i, stop) in stops.iter_mut().enumerate() {
+        keys.spacer(ui, |ui| {
+            theme::row(ui, &format!("Stop {}", i + 1), |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut stop.elevation)
+                        .range(-90.0..=90.0)
+                        .speed(0.5)
+                        .suffix("°"),
+                );
+                let mut c = stop.color.to_array();
+                if ui.color_edit_button_rgb(&mut c).changed() {
+                    stop.color = glam::Vec3::from(c);
+                }
+                if ui
+                    .add_enabled(can_remove, egui::Button::new("−"))
+                    .on_hover_text("Remove")
+                    .clicked()
+                {
+                    remove = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = remove {
+        stops.remove(i);
+    }
+    if stops.len() < aktis_scene::MAX_GRADIENT_STOPS {
+        keys.spacer(ui, |ui| {
+            theme::row(ui, "", |ui| {
+                if ui.button("Add stop").clicked() {
+                    // Halfway into the widest gap, coloured as the sky is there.
+                    let (a, b) = shown
+                        .windows(2)
+                        .map(|w| (w[0].elevation, w[1].elevation))
+                        .max_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0)))
+                        .unwrap_or((0.0, 90.0));
+                    let elevation = (a + b) / 2.0;
+                    let color = aktis_render::sky::env::gradient_color(&shown, elevation);
+                    stops.push(GradientStop { elevation, color });
+                }
+            });
+        });
+    }
+    *gradient = stops;
 }
 
 /// The Projection menu's name for a projection.
@@ -587,5 +1043,108 @@ impl AktisApp {
         });
         self.session.path_tracer.set_aperture_mask(mask);
         self.aperture_mask_loaded = wanted;
+    }
+
+    /// Skybox › Folder › Choose…: finds the six faces in a folder, copies them into the
+    /// project's `sky/` folder (saving an untitled project first) and sets them.
+    fn choose_skybox_folder(&mut self) {
+        let Some(folder) = rfd::FileDialog::new()
+            .set_title("Skybox folder")
+            .pick_folder()
+        else {
+            return;
+        };
+        let faces = match crate::sky_map::find_faces(&folder) {
+            Ok(f) => f,
+            Err(e) => {
+                self.project_notes = vec![(true, format!("Skybox: {e}"))];
+                return;
+            }
+        };
+        if self.project_root().is_none() && !self.save_project() {
+            return;
+        }
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        let mut imported = Vec::with_capacity(6);
+        for face in &faces {
+            match crate::sky_map::import(&root, face) {
+                Ok(rel) => imported.push(rel),
+                Err(e) => {
+                    self.project_notes = vec![(true, format!("Skybox: {e}"))];
+                    return;
+                }
+            }
+        }
+        self.scene.sky.map.faces = imported.try_into().expect("six faces");
+    }
+
+    /// Sky › Image (or a skybox face) › Choose…: copies an HDR, EXR or PNG into the
+    /// project's `sky/` folder (saving an untitled project first) and sets it as the image
+    /// sky (`face` = `None`) or as skybox face `face`.
+    fn choose_sky_map(&mut self, face: Option<usize>) {
+        let Some(picked) = rfd::FileDialog::new()
+            .set_title("Sky image")
+            .add_filter("HDR, EXR or PNG", &crate::sky_map::EXTENSIONS)
+            .pick_file()
+        else {
+            return;
+        };
+        if self.project_root().is_none() && !self.save_project() {
+            return;
+        }
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        match (crate::sky_map::import(&root, &picked), face) {
+            (Ok(rel), Some(i)) => self.scene.sky.map.faces[i] = rel,
+            (Ok(rel), None) => self.scene.sky.map.path = rel,
+            (Err(e), _) => self.project_notes = vec![(true, format!("Sky image: {e}"))],
+        }
+    }
+
+    /// Keeps the engines' image sky in step with the shown scene's `sky.map` (read again
+    /// when the file, its projection or the project folder changes; only for an image sky).
+    pub(in crate::app) fn sync_sky_map(&mut self) {
+        let scene = self.shown_scene();
+        let root = self.project_root();
+        let resolve = |p: &str| crate::sky_map::resolve(p, root.as_deref());
+        let wanted = match scene.sky.model {
+            SkyKind::Hdri => {
+                resolve(&scene.sky.map.path).map(|p| (vec![p], scene.sky.map.projection))
+            }
+            SkyKind::Skybox => scene
+                .sky
+                .map
+                .faces
+                .iter()
+                .map(|f| resolve(f))
+                .collect::<Option<Vec<_>>>()
+                .map(|faces| (faces, MapProjection::Equirectangular)),
+            // Keep a loaded map while another sky is chosen, so switching back is instant.
+            _ => return,
+        };
+        if wanted == self.sky_map_loaded {
+            return;
+        }
+        let map = wanted.as_ref().and_then(|(paths, projection)| {
+            let loaded = if paths.len() == 6 {
+                crate::sky_map::load_skybox(paths)
+            } else {
+                crate::sky_map::load(&paths[0], *projection)
+            };
+            match loaded {
+                Ok(m) => Some(m),
+                Err(e) => {
+                    log::warn!("sky image: {e}");
+                    self.project_notes = vec![(true, format!("Sky image: {e}"))];
+                    None
+                }
+            }
+        });
+        self.session.path_tracer.set_sky_image(map.clone());
+        self.session.preview.set_sky_image(map);
+        self.sky_map_loaded = wanted;
     }
 }

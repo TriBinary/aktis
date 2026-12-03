@@ -20,6 +20,22 @@ use crate::fog::FogModel;
 use crate::lod::{FarMesh, FarVertex};
 use crate::mesh::{MeshData, Vertex, WorldMesh, quad_indices};
 use crate::path_overlay::{OverlayRenderer, PathOverlay};
+use crate::sky::background::SkyBackground;
+
+/// Blending for translucent faces: colour mixed by alpha, alpha composited "over" (stays 1
+/// over the world, and builds up from 0 over a transparent background, M12).
+const OVER: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::One,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
 use crate::textures;
 use crate::{EngineOutput, FrameInput, GpuContext, RenderEngine, RenderError};
 
@@ -103,6 +119,8 @@ pub struct PreviewRenderer {
     generations: u64,
     /// Camera-path overlay drawn after the world ([`Self::set_overlay`]).
     overlay: OverlayRenderer,
+    /// The sky behind the world for the M12 sky models (Preetham keeps the clear colour).
+    background: SkyBackground,
 }
 
 impl std::fmt::Debug for PreviewRenderer {
@@ -122,13 +140,16 @@ struct FrameUniform {
     sun: [f32; 4],
     /// xyz = eye relative to the mesh origin.
     eye: [f32; 4],
-    /// Height fog ([`crate::fog::FogModel`]): density (0 = none), falloff, base, unused.
+    /// Height fog ([`crate::fog::FogModel`]): density (0 = none), falloff, base, number of
+    /// layers.
     fog: [f32; 4],
     /// rgb = colour the fog fades to: its scattering colour × the sky colour.
     fog_color: [f32; 4],
     /// xyz = unit view direction, w = 1 for an orthographic camera (fog starts on its
     /// plane), 0 for perspective.
     forward: [f32; 4],
+    /// Fog layers (M12 task 9): height, thickness, density; `fog.w` of them used.
+    fog_layers: [[f32; 4]; aktis_scene::MAX_FOG_LAYERS],
 }
 
 impl PreviewRenderer {
@@ -289,11 +310,7 @@ impl PreviewRenderer {
         };
         let far_pipelines = [
             far_pipeline("aktis preview far terrain", None, true),
-            far_pipeline(
-                "aktis preview far water",
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-                false,
-            ),
+            far_pipeline("aktis preview far water", Some(OVER), false),
         ];
         let pipelines = [
             pipeline("aktis preview opaque", "fs_opaque", None, true),
@@ -301,7 +318,7 @@ impl PreviewRenderer {
             pipeline(
                 "aktis preview translucent",
                 "fs_translucent",
-                Some(wgpu::BlendState::ALPHA_BLENDING),
+                Some(OVER),
                 false,
             ),
         ];
@@ -335,6 +352,7 @@ impl PreviewRenderer {
             target: None,
             generations: 0,
             overlay: OverlayRenderer::new(gpu, OUTPUT_FORMAT, DEPTH_FORMAT),
+            background: SkyBackground::new(gpu, OUTPUT_FORMAT, DEPTH_FORMAT),
         }
     }
 
@@ -550,6 +568,22 @@ impl PreviewRenderer {
         });
     }
 
+    /// Sets the image sky's map, loaded by the app from `sky.map` (M12); `None` until it
+    /// loads (an image sky then shows the flat Preetham colour).
+    pub fn set_sky_image(&mut self, map: Option<std::sync::Arc<crate::sky::EnvMap>>) {
+        self.background.set_image(map);
+    }
+
+    /// Sets the cloud map (M12 task 8, [`aktis_assets::CloudMap::load`]); the background
+    /// pass draws the cloud layer from it when `clouds.enabled`. `None`: no clouds.
+    pub fn set_cloud_map(
+        &mut self,
+        gpu: &GpuContext,
+        map: Option<std::sync::Arc<aktis_assets::CloudMap>>,
+    ) {
+        self.background.set_clouds(gpu, map);
+    }
+
     /// Drops the far terrain.
     pub fn clear_far(&mut self) {
         self.far = None;
@@ -648,8 +682,9 @@ impl RenderEngine for PreviewRenderer {
                 if fog.enabled() { fog.density } else { 0.0 },
                 fog.falloff,
                 fog.base,
-                0.0,
+                fog.layer_count as f32,
             ],
+            fog_layers: fog.layers.map(|l| [l.height, l.thickness, l.density, 0.0]),
             fog_color: (fog.albedo * glam::Vec3::from(sky_linear))
                 .extend(0.0)
                 .to_array(),
@@ -663,9 +698,23 @@ impl RenderEngine for PreviewRenderer {
         let overlay = self
             .overlay
             .prepare(gpu, origin, rig.view_proj(), target.size);
+        let transparent = input.scene.sky.transparent;
+        // A transparent background (M12) clears to alpha 0 and draws no sky.
+        let background = !transparent
+            && self.background.prepare(
+                gpu,
+                input.scene,
+                rig.view_proj(),
+                rig.eye,
+                origin,
+                sky_linear,
+            );
 
-        let sky =
-            SKY_SRGB.map(|c| srgb_to_linear(c) * f64::from(input.scene.sky.intensity.max(0.0)));
+        let sky = if transparent {
+            [0.0; 3]
+        } else {
+            SKY_SRGB.map(|c| srgb_to_linear(c) * f64::from(input.scene.sky.intensity.max(0.0)))
+        };
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -683,7 +732,7 @@ impl RenderEngine for PreviewRenderer {
                             r: sky[0],
                             g: sky[1],
                             b: sky[2],
-                            a: 1.0,
+                            a: if transparent { 0.0 } else { 1.0 },
                         }),
                         store: wgpu::StoreOp::Store,
                     },
@@ -700,6 +749,9 @@ impl RenderEngine for PreviewRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if background {
+                self.background.draw(&mut pass);
+            }
             pass.set_bind_group(0, &self.bind_group, &[]);
             let draw = |pass: &mut wgpu::RenderPass<'_>,
                         pipeline: &wgpu::RenderPipeline,
