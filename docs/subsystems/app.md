@@ -988,7 +988,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 
 | Tab | Content |
 |---|---|
-| Camera | Position, yaw and pitch readouts, Roll, FOV (vertical; stays when the canvas changes), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
+| Camera | Position, yaw and pitch readouts, Roll, FOV (vertical; stays when the canvas changes), Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
 | Light | Sun altitude, azimuth and size, Haze (sky turbidity), then Fog (density, height falloff, base height, colour, forward scattering) |
 | Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls) |
@@ -1038,7 +1038,7 @@ playback, render queue or Output section; the Inspector has no ◆.
 | Bottom | The **Renders** strip |
 
 **Views:** saved cameras (position, yaw, pitch, roll, FOV, and since M11 aperture, focus
-distance, aperture shape and image; `View::of`, `apply`, `matches`) as `[[views]]` in the
+distance, lens shift, aperture shape and image; `View::of`, `apply`, `matches`) as `[[views]]` in the
 project.
 **Save view** adds "View 1", "View 2" … from the current camera; clicking a name moves the
 camera there (and shows the live view); **Rename** edits the name in place (Enter or a click

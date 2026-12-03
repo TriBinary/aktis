@@ -29,6 +29,8 @@ pub struct CameraRig {
     pub aspect: f32,
     /// Image size in pixels (each side at least 1).
     pub size: (u32, u32),
+    /// Lens shift in image heights (`Camera::shift_x`, `shift_y`; y up).
+    pub shift: Vec2,
     /// Lens radius in blocks (thin lens, `Camera::aperture`); `0` = pinhole.
     pub aperture: f32,
     /// Distance along [`CameraRig::forward`] of the plane in focus, at least
@@ -50,6 +52,7 @@ impl CameraRig {
             tan_half_fov: (camera.fov_y.to_radians() * 0.5).tan(),
             aspect: size.0 as f32 / size.1 as f32,
             size,
+            shift: Vec2::new(camera.shift_x, camera.shift_y),
             aperture: camera.aperture.max(0.0),
             focus_distance: camera.focus_distance.max(MIN_FOCUS_DISTANCE),
         }
@@ -63,11 +66,12 @@ impl CameraRig {
     /// Projection with reverse-Z and an infinite far plane; wgpu clip space (depth 0..1,
     /// NDC Y up).
     pub fn proj(&self) -> Mat4 {
-        glam::camera::rh::proj::directx::perspective_infinite_reverse(
-            2.0 * self.tan_half_fov.atan(),
-            self.aspect,
-            NEAR,
-        )
+        shift_matrix(self.shift, self.aspect)
+            * glam::camera::rh::proj::directx::perspective_infinite_reverse(
+                2.0 * self.tan_half_fov.atan(),
+                self.aspect,
+                NEAR,
+            )
     }
 
     /// `proj × view`.
@@ -82,9 +86,10 @@ impl CameraRig {
             2.0 * pixel.x / self.size.0 as f32 - 1.0,
             1.0 - 2.0 * pixel.y / self.size.1 as f32,
         );
-        (self.forward
-            + self.right * (ndc.x * self.tan_half_fov * self.aspect)
-            + self.up * (ndc.y * self.tan_half_fov))
+        // A shift of one image height moves the window by 2·tan(fov/2) at unit distance.
+        let x = ndc.x * self.aspect + 2.0 * self.shift.x;
+        let y = ndc.y + 2.0 * self.shift.y;
+        (self.forward + self.right * (x * self.tan_half_fov) + self.up * (y * self.tan_half_fov))
             .normalize()
     }
 
@@ -120,6 +125,17 @@ impl CameraRig {
     }
 }
 
+/// Clip-space shear for a lens shift of `shift` image heights (y up) at `aspect`: put it
+/// left of any perspective projection (wgpu or GL, both have `w = −z`) to move the image
+/// window off-axis. The identity for no shift. Shared by the preview, the path tracer's
+/// rays ([`CameraRig::ray_dir`]) and the shader packs' `gbufferProjection`.
+pub fn shift_matrix(shift: Vec2, aspect: f32) -> Mat4 {
+    let mut m = Mat4::IDENTITY;
+    m.w_axis.x = -2.0 * shift.x / aspect;
+    m.w_axis.y = -2.0 * shift.y;
+    m
+}
+
 /// Maps a uniform sample in `[0, 1)²` onto the unit disk, keeping areas (Shirley and
 /// Chiu's concentric mapping). The path tracer's WGSL mirror has the same name.
 pub fn concentric_disk(u: Vec2) -> Vec2 {
@@ -145,7 +161,13 @@ mod tests {
     }
 
     fn rolled(yaw: f32, pitch: f32, roll: f32, size: (u32, u32)) -> CameraRig {
+        shifted(yaw, pitch, roll, Vec2::ZERO, size)
+    }
+
+    fn shifted(yaw: f32, pitch: f32, roll: f32, shift: Vec2, size: (u32, u32)) -> CameraRig {
         let camera = Camera {
+            shift_x: shift.x,
+            shift_y: shift.y,
             position: Vec3::new(1000.5, 70.0, -2000.25),
             yaw,
             pitch,
@@ -205,6 +227,65 @@ mod tests {
         }
         assert!((concentric_disk(Vec2::new(1.0, 0.5)).length() - 1.0).abs() < 1e-6);
         assert!((concentric_disk(Vec2::new(0.0, 0.0)).length() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shifted_rays_land_on_their_pixel_and_keep_verticals() {
+        for shift in [
+            Vec2::new(0.0, 0.5),
+            Vec2::new(-0.3, 0.2),
+            Vec2::new(1.0, -0.75),
+        ] {
+            let r = shifted(30.0, 0.0, 0.0, shift, (1280, 720));
+            for px in [
+                Vec2::new(0.5, 0.5),
+                Vec2::new(1279.5, 719.5),
+                Vec2::new(321.25, 500.75),
+            ] {
+                for t in [1.0, 37.0, 900.0] {
+                    let p = r.eye + r.ray_dir(px) * t;
+                    let back = r.project(p).expect("in front");
+                    assert!(
+                        back.abs_diff_eq(px, 5e-2),
+                        "shift {shift} {px} {t} → {back}"
+                    );
+                }
+            }
+            // A level camera keeps a vertical line vertical in the image.
+            let base = r.eye + r.forward * 20.0 + r.right * 3.0;
+            let (a, b) = (
+                r.project(base).unwrap(),
+                r.project(base + Vec3::Y * 15.0).unwrap(),
+            );
+            assert!((a.x - b.x).abs() < 1e-2, "shift {shift}: {a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn shift_moves_the_frame_by_image_heights() {
+        let still = rig(0.0, 0.0, (1280, 720));
+        let up = shifted(0.0, 0.0, 0.0, Vec2::new(0.0, 0.5), (1280, 720));
+        let ahead = still.eye + still.forward * 10.0;
+        // Up by half an image height: the point straight ahead drops to the bottom edge.
+        assert!(
+            up.project(ahead)
+                .unwrap()
+                .abs_diff_eq(Vec2::new(640.0, 720.0), 1e-2)
+        );
+        let right = shifted(0.0, 0.0, 0.0, Vec2::new(0.25, 0.0), (1280, 720));
+        // Right by a quarter of the height (180 px): it moves 180 px left.
+        assert!(
+            right
+                .project(ahead)
+                .unwrap()
+                .abs_diff_eq(Vec2::new(460.0, 360.0), 1e-2)
+        );
+        assert_eq!(shift_matrix(Vec2::ZERO, 1.7), Mat4::IDENTITY);
+        assert_eq!(
+            still.proj(),
+            rig(0.0, 0.0, (1280, 720)).proj(),
+            "shift 0 is unchanged"
+        );
     }
 
     #[test]

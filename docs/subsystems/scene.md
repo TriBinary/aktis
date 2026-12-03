@@ -16,8 +16,9 @@ Project format 2 (M9 task 2: project folders, Image/Video mode, canvas, views): 
 written by `aktis-app` (`project_file.rs`, `project_dir.rs`); format-1 files still open. See
 "Project format 2". Camera lens (M11 task 1, ADR 0025): `camera.aperture` and
 `camera.focus_distance`, read by the path tracer; files without them are pinhole. Aperture
-shape (task 3): `camera.aperture_shape` and `camera.aperture_mask`. M11's other camera fields
-(projection, shift…) are `Planned`.
+shape (task 3): `camera.aperture_shape` and `camera.aperture_mask`. Lens shift (task 4):
+`camera.shift_x`, `camera.shift_y`, read by all three engines. M11's other camera fields
+(projection…) are `Planned`.
 
 ## Design
 
@@ -46,6 +47,8 @@ fov_y = 70.0
 exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
 aperture = 0.0      # lens radius in blocks; 0 = pinhole (all sharp); path tracer only
 focus_distance = 16.0  # blocks along the view direction in focus (min 0.05); path tracer only
+shift_x = 0.0       # lens shift in image heights, + = frame right; all engines
+shift_y = 0.0       # + = frame up (a level camera sees higher, verticals stay vertical)
 aperture_shape = "circle"  # circle | hexagon | pentagon | star | gaussian | mask; not animatable
 aperture_mask = ""     # mask only: PNG path relative to the project folder ("lens/x.png") or absolute
 
@@ -233,6 +236,8 @@ roll = 0.0
 fov_y = 70.0
 aperture = 0.0                   # M11; missing = 0 (pinhole)
 focus_distance = 16.0            # M11; missing = 16
+shift_x = 0.0                    # M11; missing = 0
+shift_y = 0.0
 aperture_shape = "circle"        # M11; missing = circle
 aperture_mask = ""               # M11; missing = none
 

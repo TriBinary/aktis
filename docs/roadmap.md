@@ -1534,9 +1534,12 @@ Answers (maintainer, 2026-12-03, all defaults):
       *Done:* `aktis_pt::lens::LensMask` (shapes rasterized in code, 2D CDF texture at
       binding 15), `camera.aperture_shape` / `aperture_mask`, Shape and Image in the Camera
       tab, images copied into `lens/`; GPU test `bokeh_takes_the_aperture_shape`.
-- [ ] 4. **Lens shift** (scene, pt, render) *(Chunky: ShiftProjector)*: horizontal and
+- [x] 4. **Lens shift** (scene, pt, render) *(Chunky: ShiftProjector)*: horizontal and
       vertical shift, so tall buildings keep vertical lines; in all engines (it's an
       off-axis projection). *Verify:* camera-matrix unit tests; shift 0 unchanged.
+      *Done:* `camera.shift_x` / `shift_y` (tracks), `CameraRig` shift and
+      `camera::shift_matrix` (preview, path tracer, shader packs incl. `dhProjection`);
+      Shift X/Y in the Camera tab; rig, shader-pack and GPU tests.
 - [ ] 5. **Orthographic projection** (scene, pt, render, sp) *(Chunky: ParallelProjector)*:
       view width in blocks; isometric presets (NE, NW, SE, SW at 30°) in the Camera tab.
       *Verify:* parallel edges stay parallel in a GPU test; presets give the expected angles.

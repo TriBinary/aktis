@@ -216,6 +216,19 @@ impl AktisApp {
                         )
                     });
                 });
+                for (property, label, value) in [
+                    (Property::CameraShiftX, "Shift X", &mut cam.shift_x),
+                    (Property::CameraShiftY, "Shift Y", &mut cam.shift_y),
+                ] {
+                    ui.horizontal(|ui| {
+                        keys.button(ui, property);
+                        theme::row(ui, label, |ui| {
+                            theme::slider(ui, egui::Slider::new(value, -1.0..=1.0)).on_hover_text(
+                                "Moves the frame in image heights; lines stay straight",
+                            )
+                        });
+                    });
+                }
                 let world = self
                     .session
                     .world

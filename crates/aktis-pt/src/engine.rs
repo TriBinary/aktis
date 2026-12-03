@@ -1093,8 +1093,8 @@ impl RenderEngine for PathTracer {
         let frame = FrameUniform {
             eye: rig.eye.extend(rig.tan_half_fov).to_array(),
             forward: rig.forward.extend(rig.aspect).to_array(),
-            right: rig.right.extend(0.0).to_array(),
-            up: rig.up.extend(0.0).to_array(),
+            right: rig.right.extend(rig.shift.x).to_array(),
+            up: rig.up.extend(rig.shift.y).to_array(),
             grid_min: g.extend(0.0).to_array(),
             dims: [
                 world.dims[0],

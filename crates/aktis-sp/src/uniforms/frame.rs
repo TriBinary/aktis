@@ -235,13 +235,20 @@ pub const FRAME_TIME_WRAP: f32 = 3600.0;
 fn camera_matrices(cam: &Camera, aspect: f32, far: f32) -> (Mat4, Mat4) {
     let (forward, _, up) = cam.basis();
     let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, forward, up);
-    let proj = glam::camera::rh::proj::opengl::perspective(
-        cam.fov_y.to_radians(),
-        aspect,
-        NEAR,
-        far * 4.0,
-    );
+    let proj = lens_shift(cam, aspect)
+        * glam::camera::rh::proj::opengl::perspective(
+            cam.fov_y.to_radians(),
+            aspect,
+            NEAR,
+            far * 4.0,
+        );
     (view, proj)
+}
+
+/// The camera's lens shift as a clip-space shear (M11; identity without a shift), shared
+/// with the preview and the path tracer.
+fn lens_shift(cam: &Camera, aspect: f32) -> Mat4 {
+    aktis_render::camera::shift_matrix(glam::Vec2::new(cam.shift_x, cam.shift_y), aspect)
 }
 
 /// The built-in uniforms of a frame.
@@ -292,7 +299,13 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     let far_distance = input.far_distance.max(0.0);
     let dh_far = dh_far_plane(far_distance);
     let dh_proj = |c: &Camera| {
-        glam::camera::rh::proj::opengl::perspective(c.fov_y.to_radians(), aspect, DH_NEAR, dh_far)
+        lens_shift(c, aspect)
+            * glam::camera::rh::proj::opengl::perspective(
+                c.fov_y.to_radians(),
+                aspect,
+                DH_NEAR,
+                dh_far,
+            )
     };
     u.set("dhNearPlane", Value::Float(DH_NEAR));
     u.set("dhFarPlane", Value::Float(dh_far));
@@ -779,6 +792,31 @@ mod tests {
             u.get("cameraPosition"),
             Some(&Value::Vec3(scene.camera.position))
         );
+    }
+
+    #[test]
+    fn lens_shift_matches_the_shared_camera() {
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(10.5, 70.0, 20.0);
+        scene.camera.yaw = 40.0;
+        scene.camera.shift_x = 0.2;
+        scene.camera.shift_y = 0.4;
+        let input = inputs(&scene);
+        let u = frame(&input);
+        let rig = aktis_render::camera::CameraRig::new(&scene.camera, IVec3::ZERO, (1280, 720));
+        let pvm = m4(&u, "gbufferProjection") * m4(&u, "gbufferModelView");
+        for p in [Vec3::new(30.0, 75.0, 40.0), Vec3::new(5.0, 60.0, 50.0)] {
+            let clip = pvm * (p - scene.camera.position).extend(1.0);
+            let ndc = clip.xy() / clip.w;
+            let px = glam::Vec2::new((ndc.x + 1.0) * 640.0, (1.0 - ndc.y) * 360.0);
+            let want = rig.project(p).expect("in front");
+            assert!(px.abs_diff_eq(want, 0.05), "{px} vs {want}");
+        }
+        // The far terrain's projection shifts the same way.
+        let dh = m4(&u, "dhProjection") * m4(&u, "gbufferModelView");
+        let clip = dh * (Vec3::new(30.0, 75.0, 40.0) - scene.camera.position).extend(1.0);
+        let gb = pvm * (Vec3::new(30.0, 75.0, 40.0) - scene.camera.position).extend(1.0);
+        assert!((clip.xy() / clip.w).abs_diff_eq(gb.xy() / gb.w, 1e-4));
     }
 
     #[test]

@@ -53,6 +53,12 @@ pub struct Camera {
     /// Distance in blocks along the view direction that is in focus when
     /// [`Camera::aperture`] is above 0. Path tracer only.
     pub focus_distance: f32,
+    /// Horizontal lens shift in image heights (positive moves the frame right, the view
+    /// direction stays): an off-axis projection, in every engine. `0` = centred.
+    pub shift_x: f32,
+    /// Vertical lens shift in image heights (positive moves the frame up, so a level camera
+    /// sees higher up a tall building without tilting its verticals).
+    pub shift_y: f32,
     /// Shape of the lens opening, which the blur of bright points (bokeh) takes; the
     /// aperture is its outer radius. Not animatable.
     pub aperture_shape: ApertureShape,
@@ -194,6 +200,8 @@ impl Default for Camera {
             exposure: 0.0,
             aperture: 0.0,
             focus_distance: DEFAULT_FOCUS_DISTANCE,
+            shift_x: 0.0,
+            shift_y: 0.0,
             aperture_shape: ApertureShape::Circle,
             aperture_mask: String::new(),
         }
@@ -334,6 +342,7 @@ mod tests {
             "files from before M11 are pinhole"
         );
         assert_eq!(scene.camera.aperture_shape, ApertureShape::Circle);
+        assert_eq!((scene.camera.shift_x, scene.camera.shift_y), (0.0, 0.0));
         assert!(scene.camera.aperture_mask.is_empty());
         assert_eq!(
             (scene.sun.altitude, scene.sun.angular_diameter),
@@ -347,6 +356,8 @@ mod tests {
         let mut scene = Scene::default();
         scene.camera.aperture = 0.25;
         scene.camera.focus_distance = 42.5;
+        scene.camera.shift_x = -0.25;
+        scene.camera.shift_y = 0.4;
         scene.camera.aperture_shape = ApertureShape::Mask;
         scene.camera.aperture_mask = "lens/bokeh.png".to_owned();
         let back = Scene::from_toml(&scene.to_toml().unwrap()).unwrap();

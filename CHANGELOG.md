@@ -12,6 +12,9 @@ uses [Semantic Versioning](https://semver.org/).
   (lens radius in blocks; 0 keeps everything sharp, as before) and the Focus distance. Both
   can be keyed in Video projects, and saved views keep them. Saved as `camera.aperture` and
   `camera.focus_distance`; older projects open unchanged. ADR 0025.
+- Lens shift: Shift X and Shift Y in the Camera tab move the frame without turning the
+  camera, so tall buildings keep straight vertical lines. Works in every engine and can be
+  keyed.
 - Aperture shapes: the Camera tab's Shape sets how out-of-focus lights look (bokeh):
   Circle, Hexagon, Pentagon, Star, Soft, or Image, a greyscale PNG of your own that is
   copied into the project's `lens/` folder. Path tracer only.

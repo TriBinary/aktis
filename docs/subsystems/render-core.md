@@ -59,7 +59,13 @@ are marked or hidden (`UnknownBlocks`). See "Biome tints" below.
   (roll included; at roll 0 `right` is parallel to the ground), `view()` (looks along
   `forward` with the rig's `up`), `proj()`
   (reverse-Z, infinite far, near `NEAR` = 0.05, wgpu clip space), `view_proj()`,
-  `ray_dir(pixel)` (primary ray for the path tracer) and `project(point)`. Thin lens (M11,
+  `ray_dir(pixel)` (primary ray for the path tracer) and `project(point)`. Lens shift (M11
+  task 4): `shift` (image heights, y up) moves the window off-axis: `ray_dir` adds
+  `2·shift·tan(fov/2)` along `right` and `up`, and `proj()` is `shift_matrix(shift, aspect)`
+  × the perspective (a clip-space shear, `x −= 2·shift.x/aspect·w`, `y −= 2·shift.y·w`), which
+  the shader packs reuse; the identity at shift 0. Unit tests: shifted rays still project
+  onto their pixel, a level camera keeps verticals vertical, the frame moves by the
+  documented amount. Standard off-axis projection; Chunky's `ShiftProjector` wasn't read. Thin lens (M11,
   ADR 0025): `aperture` and `focus_distance` (clamped to ≥ 0 and ≥ `MIN_FOCUS_DISTANCE`),
   `lens_ray(pixel, lens_point)` → `(origin, dir)` from a point on the unit lens (× aperture;
   `concentric_disk(sample)` for a round lens, a lens mask's sample for other shapes, M11

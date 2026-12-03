@@ -17,9 +17,9 @@ struct Frame {
     eye: vec4<f32>,
     // xyz = unit forward, w = aspect (width / height).
     forward: vec4<f32>,
-    // xyz = unit right.
+    // xyz = unit right, w = horizontal lens shift (image heights, M11).
     right: vec4<f32>,
-    // xyz = unit up.
+    // xyz = unit up, w = vertical lens shift (image heights).
     up: vec4<f32>,
     // xyz = mesh-origin position of grid cell (0, 0, 0).
     grid_min: vec4<f32>,
@@ -742,8 +742,11 @@ fn primary_dir(pixel: vec2<f32>) -> vec3<f32> {
     let size = vec2<f32>(frame.size.xy);
     let ndc = vec2<f32>(2.0 * pixel.x / size.x - 1.0, 1.0 - 2.0 * pixel.y / size.y);
     let tan_half = frame.eye.w;
-    return normalize(frame.forward.xyz + frame.right.xyz * (ndc.x * tan_half * frame.forward.w)
-        + frame.up.xyz * (ndc.y * tan_half));
+    // Lens shift (CameraRig::ray_dir mirror): one image height = 2·tan(fov/2).
+    let x = ndc.x * frame.forward.w + 2.0 * frame.right.w;
+    let y = ndc.y + 2.0 * frame.up.w;
+    return normalize(frame.forward.xyz + frame.right.xyz * (x * tan_half)
+        + frame.up.xyz * (y * tan_half));
 }
 
 // Shirley–Chiu concentric map of [0, 1)² onto the unit disk (aktis_render::camera mirror).

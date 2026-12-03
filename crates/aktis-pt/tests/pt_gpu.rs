@@ -314,6 +314,35 @@ fn rolled_camera_matches_the_preview_and_turns_the_image() {
 }
 
 #[test]
+fn lens_shift_matches_the_preview_and_moves_the_frame() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(-9_000, 64, 4_000);
+    let (mesh, assets) = world(&pack, base, &[("stone", IVec3::ZERO)]);
+    // Facing south at the cube's height, the cube straight ahead.
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, -4.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    let size = (64, 64);
+    let (_, centred) = both(&gpu, &mesh, &assets, &scene, size);
+    scene.camera.shift_y = 0.25;
+    let (preview, traced) = both(&gpu, &mesh, &assets, &scene, size);
+    let d = differing(&preview, &traced, 2);
+    eprintln!("shifted: {:.3} % differ", d * 100.0);
+    assert!(d < 0.01, "{:.3} % of pixels differ", d * 100.0);
+    // Up by a quarter of the height: the image content moves 16 px down.
+    let mut moved = vec![0u8; centred.len()];
+    for y in 16..64usize {
+        let (src, dst) = ((y - 16) * 64 * 4, y * 64 * 4);
+        moved[dst..dst + 64 * 4].copy_from_slice(&centred[src..src + 64 * 4]);
+    }
+    let d = differing(&moved[16 * 64 * 4..], &traced[16 * 64 * 4..], 2);
+    eprintln!("moved: {:.3} % differ", d * 100.0);
+    assert!(d < 0.01, "{:.3} % of pixels differ", d * 100.0);
+}
+
+#[test]
 fn overlay_cutout_and_translucent_match_the_preview() {
     let Some(gpu) = gpu() else { return };
     let pack = Pack::new("mixed");

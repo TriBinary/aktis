@@ -97,6 +97,8 @@ fn image() -> ProjectFile {
             fov_y: 50.0,
             aperture: 0.2,
             focus_distance: 30.0,
+            shift_x: 0.0,
+            shift_y: 0.3,
             aperture_shape: aktis_scene::ApertureShape::Star,
             aperture_mask: String::new(),
         },
