@@ -91,7 +91,7 @@ enum StripAction {
 
 impl AktisApp {
     /// The open project's folder, if it has one.
-    fn project_root(&self) -> Option<PathBuf> {
+    pub(in crate::app) fn project_root(&self) -> Option<PathBuf> {
         self.project_path
             .as_deref()
             .and_then(project_dir::root_of)

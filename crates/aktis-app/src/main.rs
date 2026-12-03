@@ -12,6 +12,7 @@ mod focus;
 mod history;
 mod job;
 mod job_runner;
+mod lens;
 mod loader;
 mod new_project;
 mod orbit;

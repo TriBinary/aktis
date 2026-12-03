@@ -50,6 +50,7 @@ impl AktisApp {
         );
     }
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) {
+        self.sync_aperture_mask();
         if self.engines_busy() {
             return self.job_viewport_ui(ui);
         }

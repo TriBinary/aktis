@@ -65,7 +65,7 @@ struct Frame {
     // w = unused (each column carries its biome's water tint, M10).
     far_misc: vec4<u32>,
     // Thin lens (M11): x = lens radius in blocks (0 = pinhole), y = focus distance along
-    // forward (blocks).
+    // forward (blocks), z = 1 to sample the lens mask (binding 15), 0 for a round lens.
     lens: vec4<f32>,
 }
 
@@ -116,6 +116,10 @@ struct LightEntry {
 @group(0) @binding(13) var<storage, read> lights: array<LightEntry>;
 
 @group(0) @binding(14) var<storage, read> far: array<u32>;
+// Lens mask CDF (aktis_pt::lens): LENS_MASK columns × LENS_MASK + 1 rows of f32; rows
+// 0..LENS_MASK are each row's conditional CDF, the last row the row marginal. 1×1 when
+// the lens is round.
+@group(0) @binding(15) var lens_cdf: texture_2d<f32>;
 
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
@@ -760,6 +764,41 @@ fn concentric_disk(u: vec2<f32>) -> vec2<f32> {
     return r * vec2<f32>(cos(theta), sin(theta));
 }
 
+const LENS_MASK: i32 = 256;
+
+// First index in a CDF row of the lens texture whose value exceeds u, and where u falls
+// in that bin (aktis_pt::lens::search mirror).
+fn lens_search(row: i32, u: f32) -> vec2<f32> {
+    var lo = 0;
+    var hi = LENS_MASK - 1;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if textureLoad(lens_cdf, vec2<i32>(mid, row), 0).r > u {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    var before = 0.0;
+    if lo > 0 {
+        before = textureLoad(lens_cdf, vec2<i32>(lo - 1, row), 0).r;
+    }
+    let width = textureLoad(lens_cdf, vec2<i32>(lo, row), 0).r - before;
+    var f = 0.5;
+    if width > 0.0 {
+        f = clamp((u - before) / width, 0.0, 0.999999);
+    }
+    return vec2<f32>(f32(lo), f);
+}
+
+// A point on the unit lens with density proportional to the mask (LensMask::sample mirror).
+fn sample_lens_mask(u: vec2<f32>) -> vec2<f32> {
+    let y = lens_search(LENS_MASK, u.y);
+    let x = lens_search(i32(y.x), u.x);
+    let n = f32(LENS_MASK);
+    return vec2<f32>((x.x + x.y) / n * 2.0 - 1.0, 1.0 - (y.x + y.y) / n * 2.0);
+}
+
 struct Ray {
     origin: vec3<f32>,
     dir: vec3<f32>,
@@ -773,7 +812,12 @@ fn camera_ray(pixel: vec2<f32>) -> Ray {
         return Ray(frame.eye.xyz, dir);
     }
     let focus = frame.eye.xyz + dir * (frame.lens.y / dot(dir, frame.forward.xyz));
-    let disk = concentric_disk(vec2<f32>(rand(), rand())) * frame.lens.x;
+    let u = vec2<f32>(rand(), rand());
+    var unit = concentric_disk(u);
+    if frame.lens.z > 0.5 {
+        unit = sample_lens_mask(u);
+    }
+    let disk = unit * frame.lens.x;
     let origin = frame.eye.xyz + frame.right.xyz * disk.x + frame.up.xyz * disk.y;
     return Ray(origin, normalize(focus - origin));
 }

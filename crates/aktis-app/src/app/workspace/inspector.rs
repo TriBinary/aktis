@@ -2,6 +2,7 @@
 //! tabs. In Video projects each animatable field has a ◆ in front of it: it adds or removes
 //! the key at the playhead, turning the value's animation on first when it's off.
 
+use aktis_scene::ApertureShape;
 use aktis_scene::timeline::Property;
 
 use super::panels::fog_ui;
@@ -165,6 +166,7 @@ impl AktisApp {
     fn scene_tab_ui(&mut self, ui: &mut egui::Ui) {
         let shown_before = self.shown_scene();
         let mut edit = shown_before.clone();
+        let mut lens_pick = false;
         let mut keys = Keys {
             video: self.mode == ProjectMode::Video,
             timeline: &self.timeline,
@@ -272,6 +274,33 @@ impl AktisApp {
                         self.focus_pick = !self.focus_pick;
                     }
                 });
+                let cam = &mut edit.camera;
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "Shape", |ui| {
+                        egui::ComboBox::from_id_salt("aperture_shape")
+                            .selected_text(shape_label(cam.aperture_shape))
+                            .show_ui(ui, |ui| {
+                                for s in ApertureShape::ALL {
+                                    ui.selectable_value(&mut cam.aperture_shape, s, shape_label(s));
+                                }
+                            })
+                            .response
+                            .on_hover_text("Shape of the blur of bright points. Path tracer only")
+                    });
+                });
+                if cam.aperture_shape == ApertureShape::Mask {
+                    keys.spacer(ui, |ui| {
+                        theme::row(ui, "Image", |ui| {
+                            let name = std::path::Path::new(&cam.aperture_mask)
+                                .file_name()
+                                .map_or("None".into(), |n| n.to_string_lossy().into_owned());
+                            ui.label(name);
+                            if ui.button("Choose…").clicked() {
+                                lens_pick = true;
+                            }
+                        });
+                    });
+                }
                 theme::rule(ui);
                 ui.collapsing(egui::RichText::new("Controls").color(theme::DIM), |ui| {
                     for (key, what) in [
@@ -343,6 +372,13 @@ impl AktisApp {
             InspectorTab::Render => {}
         }
         let clicked = keys.clicked;
+        // Shape and mask aren't keyed: they go to the base scene.
+        if edit.camera.aperture_shape != shown_before.camera.aperture_shape {
+            self.scene.camera.aperture_shape = edit.camera.aperture_shape;
+        }
+        if lens_pick {
+            self.choose_aperture_mask();
+        }
         animate::route_edit(
             &mut self.timeline,
             &mut self.scene,
@@ -358,5 +394,63 @@ impl AktisApp {
                 animate::stopwatch_on(&mut self.timeline, p, &shown, self.playhead);
             }
         }
+    }
+}
+
+/// The Shape menu's name for an aperture shape.
+fn shape_label(shape: ApertureShape) -> &'static str {
+    match shape {
+        ApertureShape::Circle => "Circle",
+        ApertureShape::Hexagon => "Hexagon",
+        ApertureShape::Pentagon => "Pentagon",
+        ApertureShape::Star => "Star",
+        ApertureShape::Gaussian => "Soft",
+        ApertureShape::Mask => "Image",
+    }
+}
+
+impl AktisApp {
+    /// Image › Choose…: copies a PNG into the project's `lens/` folder (saving an untitled
+    /// project first) and makes it the aperture mask.
+    fn choose_aperture_mask(&mut self) {
+        let Some(picked) = rfd::FileDialog::new()
+            .set_title("Aperture image")
+            .add_filter("PNG image", &["png"])
+            .pick_file()
+        else {
+            return;
+        };
+        if self.project_root().is_none() && !self.save_project() {
+            return;
+        }
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        match crate::lens::import(&root, &picked) {
+            Ok(rel) => self.scene.camera.aperture_mask = rel,
+            Err(e) => self.project_notes = vec![(true, format!("Aperture image: {e}"))],
+        }
+    }
+
+    /// Keeps the path tracer's aperture mask in step with the shown camera's
+    /// `aperture_mask` (read again when the path or the project folder changes).
+    pub(in crate::app) fn sync_aperture_mask(&mut self) {
+        let wanted = crate::lens::resolve(
+            &self.shown_scene().camera.aperture_mask,
+            self.project_root().as_deref(),
+        );
+        if wanted == self.aperture_mask_loaded {
+            return;
+        }
+        let mask = wanted.as_deref().and_then(|p| match crate::lens::load(p) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                log::warn!("aperture image: {e}");
+                self.project_notes = vec![(true, format!("Aperture image: {e}"))];
+                None
+            }
+        });
+        self.session.path_tracer.set_aperture_mask(mask);
+        self.aperture_mask_loaded = wanted;
     }
 }

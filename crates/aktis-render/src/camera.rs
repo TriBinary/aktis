@@ -89,18 +89,18 @@ impl CameraRig {
     }
 
     /// Primary ray through `pixel` for a thin lens: `(origin, unit direction)`, origin
-    /// relative to the world origin. `lens` is a uniform sample in `[0, 1)²`, mapped onto
-    /// the lens disk (radius [`CameraRig::aperture`], in the `right`/`up` plane) with
-    /// Shirley's concentric mapping. Every ray through one pixel meets on the focus plane,
-    /// so that plane stays sharp. With aperture 0 this is `(eye, ray_dir(pixel))`. The path
-    /// tracer's `camera_ray` in `trace.wgsl` mirrors it.
+    /// relative to the world origin. `lens` is a point on the unit lens (x right, y up,
+    /// within the shape's unit radius: [`concentric_disk`] for a circle, a lens mask's
+    /// sample otherwise), scaled by [`CameraRig::aperture`]. Every ray through one pixel
+    /// meets on the focus plane, so that plane stays sharp. With aperture 0 this is
+    /// `(eye, ray_dir(pixel))`. The path tracer's `camera_ray` in `trace.wgsl` mirrors it.
     pub fn lens_ray(&self, pixel: Vec2, lens: Vec2) -> (Vec3, Vec3) {
         let dir = self.ray_dir(pixel);
         if self.aperture <= 0.0 {
             return (self.eye, dir);
         }
         let focus = self.eye + dir * (self.focus_distance / dir.dot(self.forward));
-        let disk = concentric_disk(lens) * self.aperture;
+        let disk = lens * self.aperture;
         let origin = self.eye + self.right * disk.x + self.up * disk.y;
         (origin, (focus - origin).normalize())
     }
@@ -175,7 +175,7 @@ mod tests {
                 Vec2::new(0.99, 0.5),
                 Vec2::new(0.3, 0.2),
             ] {
-                let (o, d) = r.lens_ray(px, lens);
+                let (o, d) = r.lens_ray(px, concentric_disk(lens));
                 let off = o - r.eye;
                 assert!(off.length() <= 0.5 + 1e-5, "inside the lens");
                 assert!(off.dot(r.forward).abs() < 1e-5, "on the lens plane");

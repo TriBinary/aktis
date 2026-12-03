@@ -10,6 +10,7 @@ pub mod color;
 pub mod denoise;
 mod engine;
 pub mod far;
+pub mod lens;
 pub mod lights;
 pub mod shading;
 pub mod sky;

@@ -1527,10 +1527,13 @@ Answers (maintainer, 2026-12-03, all defaults):
       traversal on a fixture.
       *Done:* `BlockGrid::pick` (block DDA, answer 13) and `focus::pick_focus`; Pick in the
       Camera tab, crosshair, Esc cancels; unit tests on handmade grids.
-- [ ] 3. **Aperture shapes** (scene, pt) *(Chunky: ApertureShape)*: circle, hexagon, pentagon,
+- [x] 3. **Aperture shapes** (scene, pt) *(Chunky: ApertureShape)*: circle, hexagon, pentagon,
       star, gaussian, or a user-picked mask image, sampled by importance. Shapes are generated
       in code, not taken from Chunky's images. *Verify:* the bokeh of a point light takes the
       chosen shape.
+      *Done:* `aktis_pt::lens::LensMask` (shapes rasterized in code, 2D CDF texture at
+      binding 15), `camera.aperture_shape` / `aperture_mask`, Shape and Image in the Camera
+      tab, images copied into `lens/`; GPU test `bokeh_takes_the_aperture_shape`.
 - [ ] 4. **Lens shift** (scene, pt, render) *(Chunky: ShiftProjector)*: horizontal and
       vertical shift, so tall buildings keep vertical lines; in all engines (it's an
       off-axis projection). *Verify:* camera-matrix unit tests; shift 0 unchanged.

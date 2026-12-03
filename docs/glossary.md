@@ -153,3 +153,4 @@
 | **Banner** | ΑΚΤΙΣ, the Greek word ἀκτίς ("ray") in capitals, set in GFS Didot at the top of Home, and small in the workspace bar. |
 | **Depth of field (DoF)** | Blur of what lies off the focus plane, from a camera lens with an opening; the path tracer's thin lens (M11, ADR 0025). |
 | **Thin lens / aperture / focus distance** | Lens model whose rays start on a disk of radius *aperture* (blocks) round the eye and meet on the plane *focus distance* blocks ahead; aperture 0 = pinhole. |
+| **Bokeh / aperture shape / lens mask** | The look of out-of-focus bright points, which take the lens opening's shape; a lens mask is a 256² weight image of that opening, importance-sampled by the path tracer (M11). |

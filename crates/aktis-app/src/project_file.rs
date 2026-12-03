@@ -74,6 +74,10 @@ pub struct View {
     pub aperture: f32,
     /// Focus distance in blocks (M11).
     pub focus_distance: f32,
+    /// Aperture shape (M11; missing = circle).
+    pub aperture_shape: aktis_scene::ApertureShape,
+    /// Aperture image, as in `scene.camera.aperture_mask` (M11; missing = none).
+    pub aperture_mask: String,
 }
 
 impl View {
@@ -88,6 +92,8 @@ impl View {
             fov_y: camera.fov_y,
             aperture: camera.aperture,
             focus_distance: camera.focus_distance,
+            aperture_shape: camera.aperture_shape,
+            aperture_mask: camera.aperture_mask.clone(),
         }
     }
 
@@ -100,6 +106,8 @@ impl View {
         camera.fov_y = self.fov_y;
         camera.aperture = self.aperture;
         camera.focus_distance = self.focus_distance;
+        camera.aperture_shape = self.aperture_shape;
+        camera.aperture_mask = self.aperture_mask.clone();
     }
 
     /// Whether `camera` is on this view.

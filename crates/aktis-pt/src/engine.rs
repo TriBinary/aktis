@@ -21,6 +21,7 @@ use aktis_render::textures::{self, GpuTextures};
 use aktis_render::{
     EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, readback,
 };
+use aktis_scene::ApertureShape;
 use glam::IVec3;
 use wgpu::util::DeviceExt;
 
@@ -28,6 +29,7 @@ use crate::accel::{EMPTY_BRICK, PASS_TRANSLUCENT, Quad, QuadGrid};
 use crate::color::{SKY_SRGB, srgb_to_linear};
 use crate::denoise::{DenoiseInput, DenoisedImage, Stamp};
 use crate::far::FarField;
+use crate::lens::{LensMask, MASK_SIZE};
 use crate::lights::{LightEntry, LightList};
 use crate::sky::SkyModel;
 use crate::{PathTracerSettings, PtView};
@@ -243,6 +245,47 @@ pub struct PathTracer {
     /// Accumulations started so far (part of [`Stamp`]).
     accumulation: u64,
     shown: Shown,
+    /// The lens CDF texture (binding 15) and the mask it holds (`None`: the 1×1 stand-in).
+    lens: (wgpu::Texture, wgpu::TextureView, Option<LensKey>),
+    /// The user's aperture mask ([`PathTracer::set_aperture_mask`]) and its generation.
+    user_mask: Option<(LensMask, u64)>,
+}
+
+/// Which mask the lens texture holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LensKey {
+    Shape(ApertureShape),
+    /// The user's mask of this generation.
+    User(u64),
+}
+
+/// The lens CDF texture: `R32Float`, `MASK_SIZE` × `MASK_SIZE + 1` (or 1×1 when unused).
+fn lens_texture(
+    gpu: &GpuContext,
+    size: (u32, u32),
+    texels: &[f32],
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = gpu.device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: Some("aktis pt lens cdf"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytemuck::cast_slice(texels),
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
 }
 
 impl std::fmt::Debug for PathTracer {
@@ -356,6 +399,16 @@ impl PathTracer {
                 storage_entry_rw(12, true),
                 storage_entry(13),
                 storage_entry(14),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 15,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -423,6 +476,11 @@ impl PathTracer {
             empty_light: <LightEntry as bytemuck::Zeroable>::zeroed(),
             accumulation: 0,
             shown: Shown::Raw,
+            lens: {
+                let (t, v) = lens_texture(gpu, (1, 1), &[1.0]);
+                (t, v, None)
+            },
+            user_mask: None,
         }
     }
 
@@ -585,6 +643,40 @@ impl PathTracer {
         });
         self.restart();
         Ok(())
+    }
+
+    /// Sets the image mask used when the camera's aperture shape is
+    /// [`ApertureShape::Mask`] (`None`: such a lens is a circle). Restarts the image.
+    pub fn set_aperture_mask(&mut self, mask: Option<LensMask>) {
+        let generation = self.user_mask.as_ref().map_or(0, |(_, g)| g + 1);
+        self.user_mask = mask.map(|m| (m, generation));
+        self.restart();
+    }
+
+    /// Makes the lens texture hold `shape`'s mask; returns whether the shader should sample
+    /// it (false: a circle, or a missing user mask).
+    fn prepare_lens(&mut self, gpu: &GpuContext, shape: ApertureShape) -> bool {
+        let key = match shape {
+            ApertureShape::Circle => return false,
+            ApertureShape::Mask => match &self.user_mask {
+                Some((_, g)) => LensKey::User(*g),
+                None => return false,
+            },
+            s => LensKey::Shape(s),
+        };
+        if self.lens.2 != Some(key) {
+            let mask = match key {
+                LensKey::User(_) => self.user_mask.as_ref().map(|(m, _)| m.clone()),
+                LensKey::Shape(s) => LensMask::shape(s),
+            };
+            let Some(mask) = mask else {
+                return false;
+            };
+            let size = (MASK_SIZE as u32, MASK_SIZE as u32 + 1);
+            let (t, v) = lens_texture(gpu, size, &mask.cdf_texels());
+            self.lens = (t, v, Some(key));
+        }
+        true
     }
 
     /// Drops the far terrain.
@@ -978,6 +1070,8 @@ impl RenderEngine for PathTracer {
 
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
         self.ensure_target(gpu, input.resolution)?;
+        let shaped_lens = input.scene.camera.aperture > 0.0
+            && self.prepare_lens(gpu, input.scene.camera.aperture_shape);
         let target = self.target.as_ref().expect("target just created");
         let world = self.world.as_ref().unwrap_or(&self.empty);
 
@@ -1045,7 +1139,12 @@ impl RenderEngine for PathTracer {
             }),
             far_dims: self.far.as_ref().map_or([0; 4], |f| f.dims),
             far_misc: self.far.as_ref().map_or([0; 4], |f| f.misc),
-            lens: [rig.aperture, rig.focus_distance, 0.0, 0.0],
+            lens: [
+                rig.aperture,
+                rig.focus_distance,
+                if shaped_lens { 1.0 } else { 0.0 },
+                0.0,
+            ],
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -1113,6 +1212,10 @@ impl RenderEngine for PathTracer {
                         .as_ref()
                         .map_or(&self.empty_far, |f| &f.buffer)
                         .as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: wgpu::BindingResource::TextureView(&self.lens.1),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,

@@ -2715,3 +2715,140 @@ fn depth_of_field_keeps_the_focus_plane_sharp_and_blurs_behind() {
     assert!(near_dof > 0.8 * near_sharp, "the focus plane stays sharp");
     assert!(far_dof < 0.5 * far_sharp, "behind the focus plane blurs");
 }
+
+/// Pixels above half the image's (3×3 box-blurred) maximum.
+fn bright_mask(values: &[f32], size: u32) -> Vec<bool> {
+    let n = size as i32;
+    let at = |x: i32, y: i32| values[(y.clamp(0, n - 1) * n + x.clamp(0, n - 1)) as usize];
+    let blurred: Vec<f32> = (0..n * n)
+        .map(|i| {
+            let (x, y) = (i % n, i / n);
+            let mut s = 0.0;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    s += at(x + dx, y + dy);
+                }
+            }
+            s / 9.0
+        })
+        .collect();
+    let max = blurred.iter().copied().fold(0.0, f32::max);
+    blurred.iter().map(|&v| v > 0.5 * max).collect()
+}
+
+/// Intersection over union of two masks.
+fn iou(a: &[bool], b: &[bool]) -> f32 {
+    let both = a.iter().zip(b).filter(|(x, y)| **x && **y).count();
+    let either = a.iter().zip(b).filter(|(x, y)| **x || **y).count();
+    both as f32 / either.max(1) as f32
+}
+
+#[test]
+fn bokeh_takes_the_aperture_shape() {
+    use aktis_pt::lens::LensMask;
+    use aktis_render::camera::concentric_disk;
+    use aktis_scene::ApertureShape;
+    use glam::Vec2;
+
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(-3_000, 64, 700);
+    // One glowing block 30 blocks south of the camera, in a black sky.
+    let (mesh, assets) = world(&pack, base, &[("glow", IVec3::new(0, 0, 30))]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 40.0;
+    scene.camera.aperture = 0.6;
+    scene.camera.focus_distance = 4.0;
+    let n = 128u32;
+
+    // Expected: a pixel sees the block's front face (29.5 blocks ahead) through lens point
+    // u when it lies u × K pixels from the block's image (K = aperture × (1 − F/D) / pixel
+    // size at F), so the bokeh is the lens shape, upright, convolved with the block's image.
+    let pixel_at = |t: f32| 2.0 * (20f32).to_radians().tan() * t / n as f32;
+    let (focus, depth) = (4.0, 29.5);
+    let k = 0.6 * (1.0 - focus / depth) / pixel_at(focus);
+    let half = 0.5 / pixel_at(depth);
+    let expected = |lens: &dyn Fn(Vec2) -> Vec2| -> Vec<bool> {
+        let points: Vec<Vec2> = (0..64 * 64)
+            .map(|i| {
+                lens(Vec2::new(
+                    ((i % 64) as f32 + 0.5) / 64.0,
+                    ((i / 64) as f32 + 0.5) / 64.0,
+                ))
+            })
+            .collect();
+        let centre = n as f32 / 2.0;
+        let cover: Vec<f32> = (0..n * n)
+            .map(|i| {
+                let p = Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5);
+                points
+                    .iter()
+                    .filter(|u| {
+                        let at = Vec2::new(centre + u.x * k, centre - u.y * k);
+                        (p - at).abs().max_element() <= half
+                    })
+                    .count() as f32
+            })
+            .collect();
+        bright_mask(&cover, n)
+    };
+    let star_mask = LensMask::shape(ApertureShape::Star).unwrap();
+    let want_star = expected(&|u| star_mask.sample(u));
+    let want_circle = expected(&|u| concentric_disk(u));
+
+    let shot = |pt: &mut PathTracer, scene: &mut Scene, shape: ApertureShape| {
+        scene.camera.aperture_shape = shape;
+        let img = linear_image(&gpu, pt, scene, (n, n), 1024);
+        let luma: Vec<f32> = img.iter().map(|c| c[0] + c[1] + c[2]).collect();
+        bright_mask(&luma, n)
+    };
+    let star = shot(&mut pt, &mut scene, ApertureShape::Star);
+    let circle = shot(&mut pt, &mut scene, ApertureShape::Circle);
+    let (star_ok, star_vs_circle) = (iou(&star, &want_star), iou(&star, &want_circle));
+    let (circle_ok, circle_vs_star) = (iou(&circle, &want_circle), iou(&circle, &want_star));
+    eprintln!(
+        "IoU star {star_ok:.2} (vs circle {star_vs_circle:.2}), \
+         circle {circle_ok:.2} (vs star {circle_vs_star:.2})"
+    );
+    assert!(
+        star_ok > 0.8 && circle_ok > 0.8,
+        "each bokeh matches its shape"
+    );
+    assert!(
+        star_vs_circle < star_ok - 0.15,
+        "the star's bokeh isn't round"
+    );
+    assert!(
+        circle_vs_star < circle_ok - 0.15,
+        "the circle's bokeh isn't a star"
+    );
+
+    // A user mask that is open only in its left half gives a half bokeh on the left.
+    let mut luma = vec![0u8; 256 * 256];
+    for y in 0..256 {
+        for x in 0..128 {
+            luma[y * 256 + x] = 255;
+        }
+    }
+    let half_mask = LensMask::from_luma(&luma).unwrap();
+    let want_half = expected(&|u| half_mask.sample(u));
+    pt.set_aperture_mask(Some(half_mask));
+    let half_shot = shot(&mut pt, &mut scene, ApertureShape::Mask);
+    let half_ok = iou(&half_shot, &want_half);
+    eprintln!("IoU half mask {half_ok:.2}");
+    assert!(half_ok > 0.8, "the user's mask shapes the bokeh");
+    // Without a mask, the Mask shape falls back to a circle.
+    pt.set_aperture_mask(None);
+    assert!(
+        iou(
+            &shot(&mut pt, &mut scene, ApertureShape::Mask),
+            &want_circle
+        ) > 0.8
+    );
+}

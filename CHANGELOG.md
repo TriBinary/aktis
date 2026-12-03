@@ -12,6 +12,9 @@ uses [Semantic Versioning](https://semver.org/).
   (lens radius in blocks; 0 keeps everything sharp, as before) and the Focus distance. Both
   can be keyed in Video projects, and saved views keep them. Saved as `camera.aperture` and
   `camera.focus_distance`; older projects open unchanged. ADR 0025.
+- Aperture shapes: the Camera tab's Shape sets how out-of-focus lights look (bokeh):
+  Circle, Hexagon, Pentagon, Star, Soft, or Image, a greyscale PNG of your own that is
+  copied into the project's `lens/` folder. Path tracer only.
 - Click to focus: Pick in the Camera tab, then click a block in the viewport to set the
   Focus distance (Esc cancels). It picks whole blocks, so on slabs or plants it can be up
   to a block off.

@@ -53,6 +53,44 @@ pub struct Camera {
     /// Distance in blocks along the view direction that is in focus when
     /// [`Camera::aperture`] is above 0. Path tracer only.
     pub focus_distance: f32,
+    /// Shape of the lens opening, which the blur of bright points (bokeh) takes; the
+    /// aperture is its outer radius. Not animatable.
+    pub aperture_shape: ApertureShape,
+    /// Greyscale PNG used when [`Camera::aperture_shape`] is
+    /// [`ApertureShape::Mask`]: a path relative to the project folder (`lens/…`), or
+    /// absolute. Empty = none (the lens is then a circle).
+    pub aperture_mask: String,
+}
+
+/// Shape of the lens opening (M11; ADR 0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApertureShape {
+    /// A round opening (the default).
+    #[default]
+    Circle,
+    /// A regular hexagon with flat top and bottom.
+    Hexagon,
+    /// A regular pentagon with a corner at the top.
+    Pentagon,
+    /// A five-pointed star with a point at the top.
+    Star,
+    /// A soft round opening, densest in the middle (a Gaussian, σ = 0.4 radius).
+    Gaussian,
+    /// A user-picked greyscale image ([`Camera::aperture_mask`]).
+    Mask,
+}
+
+impl ApertureShape {
+    /// Every shape, in UI order.
+    pub const ALL: [ApertureShape; 6] = [
+        ApertureShape::Circle,
+        ApertureShape::Hexagon,
+        ApertureShape::Pentagon,
+        ApertureShape::Star,
+        ApertureShape::Gaussian,
+        ApertureShape::Mask,
+    ];
 }
 
 /// Sun direction and strength.
@@ -156,6 +194,8 @@ impl Default for Camera {
             exposure: 0.0,
             aperture: 0.0,
             focus_distance: DEFAULT_FOCUS_DISTANCE,
+            aperture_shape: ApertureShape::Circle,
+            aperture_mask: String::new(),
         }
     }
 }
@@ -293,6 +333,8 @@ mod tests {
             (0.0, DEFAULT_FOCUS_DISTANCE),
             "files from before M11 are pinhole"
         );
+        assert_eq!(scene.camera.aperture_shape, ApertureShape::Circle);
+        assert!(scene.camera.aperture_mask.is_empty());
         assert_eq!(
             (scene.sun.altitude, scene.sun.angular_diameter),
             (20.0, 0.53)
@@ -305,6 +347,8 @@ mod tests {
         let mut scene = Scene::default();
         scene.camera.aperture = 0.25;
         scene.camera.focus_distance = 42.5;
+        scene.camera.aperture_shape = ApertureShape::Mask;
+        scene.camera.aperture_mask = "lens/bokeh.png".to_owned();
         let back = Scene::from_toml(&scene.to_toml().unwrap()).unwrap();
         assert_eq!(back.camera, scene.camera);
     }

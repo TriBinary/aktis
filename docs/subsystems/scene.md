@@ -15,8 +15,9 @@ read and written by `aktis-app` (`project_file.rs`); see "Project file".
 Project format 2 (M9 task 2: project folders, Image/Video mode, canvas, views): read and
 written by `aktis-app` (`project_file.rs`, `project_dir.rs`); format-1 files still open. See
 "Project format 2". Camera lens (M11 task 1, ADR 0025): `camera.aperture` and
-`camera.focus_distance`, read by the path tracer; files without them are pinhole. M11's
-other camera fields (projection, shift, aperture shape…) are `Planned`.
+`camera.focus_distance`, read by the path tracer; files without them are pinhole. Aperture
+shape (task 3): `camera.aperture_shape` and `camera.aperture_mask`. M11's other camera fields
+(projection, shift…) are `Planned`.
 
 ## Design
 
@@ -45,6 +46,8 @@ fov_y = 70.0
 exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
 aperture = 0.0      # lens radius in blocks; 0 = pinhole (all sharp); path tracer only
 focus_distance = 16.0  # blocks along the view direction in focus (min 0.05); path tracer only
+aperture_shape = "circle"  # circle | hexagon | pentagon | star | gaussian | mask; not animatable
+aperture_mask = ""     # mask only: PNG path relative to the project folder ("lens/x.png") or absolute
 
 [sun]
 azimuth = 135.0
@@ -203,6 +206,7 @@ A project is a folder:
 Castle.aktis/
   project.aktis.toml   # format 2, below
   thumbnail.png        # longest side 512 px; written on save
+  lens/                # aperture images (M11), copied in by the Camera tab's Image › Choose…
   renders/             # Image only: NNNN.png + index.toml (the Renders strip)
   exports/             # Video only: default output destination (created when a job is added)
   queue.toml           # Video only: the render queue (written when it changes)
@@ -229,6 +233,8 @@ roll = 0.0
 fov_y = 70.0
 aperture = 0.0                   # M11; missing = 0 (pinhole)
 focus_distance = 16.0            # M11; missing = 16
+aperture_shape = "circle"        # M11; missing = circle
+aperture_mask = ""               # M11; missing = none
 
 # Video only: [timeline] as in format 1, and [output] without width/height
 ```

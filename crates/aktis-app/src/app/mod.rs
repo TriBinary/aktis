@@ -390,6 +390,8 @@ pub struct AktisApp {
     look_anchor: Option<egui::Pos2>,
     /// The Camera tab's focus Pick is on: the next click in the viewport sets the focus.
     focus_pick: bool,
+    /// The aperture image the path tracer holds (resolved path; `None`: none).
+    aperture_mask_loaded: Option<PathBuf>,
     /// Result of the last "Save PNG…": the file written, or an error message.
     export_status: Option<Result<PathBuf, String>>,
     /// The path tracer is paused (keeps its image, adds no samples).
@@ -566,6 +568,7 @@ impl AktisApp {
             frame_rate: FrameRate::default(),
             look_anchor: None,
             focus_pick: false,
+            aperture_mask_loaded: None,
             export_status: None,
             pt_paused: false,
             pt_clock: ProgressClock::default(),

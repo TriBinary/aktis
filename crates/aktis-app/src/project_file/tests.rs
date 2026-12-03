@@ -97,6 +97,8 @@ fn image() -> ProjectFile {
             fov_y: 50.0,
             aperture: 0.2,
             focus_distance: 30.0,
+            aperture_shape: aktis_scene::ApertureShape::Star,
+            aperture_mask: String::new(),
         },
         View {
             name: "Tower".to_owned(),
@@ -205,6 +207,8 @@ fn views_keep_the_lens_and_older_views_are_pinhole() {
         (old.aperture, old.focus_distance),
         (0.0, aktis_scene::DEFAULT_FOCUS_DISTANCE)
     );
+    assert_eq!(old.aperture_shape, aktis_scene::ApertureShape::Circle);
+    assert!(old.aperture_mask.is_empty());
 }
 
 #[test]
