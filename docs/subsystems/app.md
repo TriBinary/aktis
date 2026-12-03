@@ -436,7 +436,7 @@ seconds, frame steps).
 | Part | Does |
 |---|---|
 | Ruler | Labelled ticks at least 70 px apart, frame ticks when frames are 6 px apart, in/out shading, the playhead (blue). Click or drag to move the playhead (snapped to frames) |
-| Group rows | Camera, Sun, Sky, Fog with a disclosure arrow (Sun, Sky, Fog start collapsed) and every child's keys as small grey marks |
+| Group rows | Camera, Sun, Sky, Fog, Water (M13) with a disclosure arrow (Sun, Sky, Fog, Water start collapsed) and every child's keys as small grey marks |
 | Property rows | Stopwatch (filled = animated), name, value fields at the playhead (three for position, Look at and fog colour, which also has a colour button), then ◀ ◆ ▶ |
 | Keys | Painted per mode: step ■, linear ◆, smooth ●, ease ⧗; yellow on an enabled track, dark grey on a disabled one |
 | Scrolling | Vertical: the property list. Horizontal: pans time. Cmd/Ctrl + scroll: zooms around the pointer |
@@ -888,6 +888,13 @@ with the reason. Builds without the feature skip it.
   and Density drag values and "−", then **Add layer** while there are fewer than 4. Colour
   and Forward are enabled with density > 0 or any layer. Part of the scene: saved, and
   changing it starts the path tracer over.
+- Water panel (`water_ui`, M13, after Fog): **Waves** (Noise, Tiled, Still), and unless
+  still **Height** (0–0.5, keyed) and **Frequency** (0.05–2, logarithmic, keyed; tooltip
+  "Waves per block"); **Colour** (Biome or Custom, then a keyed colour button with Custom);
+  **Clarity** (0.5–64 blocks, logarithmic, keyed) and **Murk** (0–0.5, logarithmic, keyed),
+  both path tracer only (tooltips); **Plane** (checkbox), then **Level** (drag value, keyed;
+  tooltip "Top water block; 62 = sea level") and **Outside** (tooltip "Only where no
+  terrain is loaded"). New projects start with Noise waves.
 - Engine selector (the header since M9 task 7; the Render panel before): Preview, Path
   Tracer or Shader Pack (see "Shader packs").
   Switching engine forgets the current images so the new one renders at once.
@@ -1029,7 +1036,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 | Tab | Content |
 |---|---|
 | Camera | Position, yaw and pitch readouts, Roll, **Projection** (M11 tasks 5–6: Perspective, Orthographic, Fisheye, Stereographic, 360° (equirectangular), Panoramic (slot), VR left, VR right, VR both (M11 task 7: omni-directional stereo, both = left eye on top); tooltip "Fisheye, panoramas and VR: path tracer only", the preview and shader packs show a perspective stand-in; not keyed, so it edits the base scene; choosing 360° or one VR eye sets the canvas to 2:1 and VR both to 1:1, `Canvas::with_ratio` from `Projection::canvas_ratio`, keeping the width, even sides in Video, and a note under it says "Canvas set to 2:1" (or 1:1), or warns "Canvas isn't 2:1" with **Fix** if the canvas was changed since; with a VR projection, **Eye gap**: eye separation in blocks, 0–1, ◆ keyable), FOV (vertical; stays when the canvas changes; up to 110° for perspective, 360° fisheye, 300° stereographic, 150° panoramic; none for 360°) or **Height** (orthographic view height in blocks, 0.1–1024, logarithmic, ◆ keyable) instead, **Isometric** (M11 task 5): NE, NW, SE, SW buttons turn the camera into an orthographic view from that corner (`iso::preset`: yaw 45/315/135/225°, pitch 35.26° = atan(1/√2), roll 0), keeping the first block on the view axis (or the focus point) in the middle and putting the camera 256 blocks back from it, Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
-| Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), then Fog (density, height falloff, base height, layers, colour, forward scattering). New projects start with the Physical sky (M12) |
+| Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), then Fog (density, height falloff, base height, layers, colour, forward scattering), then Water (waves, height, frequency, colour, clarity, murk, plane; M13). New projects start with the Physical sky (M12) and Noise waves (M13) |
 | Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls) |
 

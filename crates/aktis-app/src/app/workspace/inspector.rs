@@ -630,6 +630,9 @@ impl AktisApp {
                     &mut |ui, p| keys.button(ui, p),
                     key_width,
                 );
+                theme::rule(ui);
+                theme::section(ui, "Water");
+                water_ui(ui, &mut edit.water, &mut keys);
             }
             InspectorTab::Post => {
                 theme::section(ui, "Exposure");
@@ -732,6 +735,120 @@ fn clouds_ui(ui: &mut egui::Ui, clouds: &mut aktis_scene::Clouds, keys: &mut Key
             keys.button(ui, property);
             theme::row(ui, label, |ui| {
                 ui.add(egui::DragValue::new(value).speed(0.5).suffix(" blocks"))
+            });
+        });
+    }
+}
+
+/// Light › Water (M13): waves, colour, clarity, murk and the water plane. Modes and
+/// switches aren't keyed; the values are.
+fn water_ui(ui: &mut egui::Ui, water: &mut aktis_scene::Water, keys: &mut Keys<'_>) {
+    use aktis_scene::{WaterColorMode, WaveMode};
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Waves", |ui| {
+            theme::segmented(
+                ui,
+                &mut water.waves,
+                &[
+                    (WaveMode::Noise, "Noise"),
+                    (WaveMode::Tiled, "Tiled"),
+                    (WaveMode::Still, "Still"),
+                ],
+            )
+        });
+    });
+    if water.waves != WaveMode::Still {
+        ui.horizontal(|ui| {
+            keys.button(ui, Property::WaterWaveHeight);
+            theme::row(ui, "Height", |ui| {
+                theme::slider(
+                    ui,
+                    egui::Slider::new(&mut water.wave_height, 0.0..=0.5).suffix(" blocks"),
+                )
+            });
+        });
+        ui.horizontal(|ui| {
+            keys.button(ui, Property::WaterWaveFrequency);
+            theme::row(ui, "Frequency", |ui| {
+                theme::slider(
+                    ui,
+                    egui::Slider::new(&mut water.wave_frequency, 0.05..=2.0).logarithmic(true),
+                )
+                .on_hover_text("Waves per block")
+            });
+        });
+    }
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Colour", |ui| {
+            theme::segmented(
+                ui,
+                &mut water.color_mode,
+                &[
+                    (WaterColorMode::Biome, "Biome"),
+                    (WaterColorMode::Custom, "Custom"),
+                ],
+            )
+        });
+    });
+    if water.color_mode == WaterColorMode::Custom {
+        ui.horizontal(|ui| {
+            keys.button(ui, Property::WaterColor);
+            theme::row(ui, "Custom", |ui| {
+                let mut c = water.color.to_array();
+                let r = ui.color_edit_button_rgb(&mut c);
+                if r.changed() {
+                    water.color = glam::Vec3::from(c);
+                }
+                r
+            });
+        });
+    }
+    ui.horizontal(|ui| {
+        keys.button(ui, Property::WaterClarity);
+        theme::row(ui, "Clarity", |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut water.clarity, 0.5..=64.0)
+                    .logarithmic(true)
+                    .suffix(" blocks"),
+            )
+            .on_hover_text("Depth that takes on the water colour. Path tracer only")
+        });
+    });
+    ui.horizontal(|ui| {
+        keys.button(ui, Property::WaterMurk);
+        theme::row(ui, "Murk", |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut water.murk, 0.0..=0.5)
+                    .logarithmic(true)
+                    .smallest_positive(0.001),
+            )
+            .on_hover_text("Scattering per block. Path tracer only")
+        });
+    });
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Plane", |ui| {
+            ui.checkbox(&mut water.plane.enabled, "")
+                .on_hover_text("Endless water to the horizon")
+        });
+    });
+    if water.plane.enabled {
+        ui.horizontal(|ui| {
+            keys.button(ui, Property::WaterPlaneHeight);
+            theme::row(ui, "Level", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut water.plane.height)
+                        .range(-64.0..=320.0)
+                        .speed(0.5),
+                )
+                .on_hover_text("Top water block; 62 = sea level")
+            });
+        });
+        keys.spacer(ui, |ui| {
+            theme::row(ui, "Outside", |ui| {
+                ui.checkbox(&mut water.plane.outside_only, "")
+                    .on_hover_text("Only where no terrain is loaded")
             });
         });
     }

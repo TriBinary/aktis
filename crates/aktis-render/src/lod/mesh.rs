@@ -82,6 +82,29 @@ impl FarTile {
 pub struct FarMesh {
     /// Tiles with geometry, sorted by region.
     pub tiles: Vec<FarTile>,
+    /// Which chunks of the far square hold far terrain (the preview's water plane stays out
+    /// of them when it is only outside the loaded terrain, M13 task 2).
+    pub chunks: ChunkMask,
+}
+
+/// One byte per chunk of a square of chunks: 1 where far terrain is loaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChunkMask {
+    /// Chunk x, z of the square's corner.
+    pub corner: (i32, i32),
+    /// Chunks per side (0 = no far terrain).
+    pub side: u32,
+    /// `side × side` bytes, row by row (z), 1 = loaded.
+    pub bytes: Vec<u8>,
+}
+
+impl ChunkMask {
+    /// Whether chunk `(cx, cz)` holds far terrain.
+    pub fn contains(&self, cx: i32, cz: i32) -> bool {
+        let (i, j) = (cx - self.corner.0, cz - self.corner.1);
+        let n = self.side as i32;
+        (0..n).contains(&i) && (0..n).contains(&j) && self.bytes[(j * n + i) as usize] != 0
+    }
 }
 
 impl FarMesh {
@@ -104,6 +127,7 @@ impl FarMesh {
             })
             .sum::<usize>() as u64
             + (self.tiles.capacity() * std::mem::size_of::<FarTile>()) as u64
+            + self.chunks.bytes.capacity() as u64
     }
 }
 
@@ -173,7 +197,24 @@ pub fn mesh_far(far: &FarTerrain, palette: &LodPalette) -> FarMesh {
         t.opaque_states.shrink_to_fit();
         t.water_states.shrink_to_fit();
     }
-    FarMesh { tiles }
+    let r = area.far_radius.max(0);
+    let side = if !far.chunks().is_empty() {
+        (2 * r + 1) as u32
+    } else {
+        0
+    };
+    let mut chunks = ChunkMask {
+        corner: (area.center.0 - r, area.center.1 - r),
+        side,
+        bytes: vec![0; (side * side) as usize],
+    };
+    for chunk in far.chunks() {
+        let (i, j) = (chunk.cx - chunks.corner.0, chunk.cz - chunks.corner.1);
+        if (0..side as i32).contains(&i) && (0..side as i32).contains(&j) {
+            chunks.bytes[(j * side as i32 + i) as usize] = 1;
+        }
+    }
+    FarMesh { tiles, chunks }
 }
 
 fn mesh_chunk(

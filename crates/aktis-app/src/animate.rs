@@ -492,6 +492,12 @@ pub fn label(property: Property) -> (&'static str, &'static str) {
         Property::FogBaseHeight => ("Fog", "Base height"),
         Property::FogColor => ("Fog", "Colour"),
         Property::FogAnisotropy => ("Fog", "Forward scattering"),
+        Property::WaterWaveHeight => ("Water", "Wave height"),
+        Property::WaterWaveFrequency => ("Water", "Frequency"),
+        Property::WaterColor => ("Water", "Colour"),
+        Property::WaterClarity => ("Water", "Clarity"),
+        Property::WaterMurk => ("Water", "Murk"),
+        Property::WaterPlaneHeight => ("Water", "Plane level"),
     }
 }
 
@@ -527,6 +533,15 @@ pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
         Property::CloudOffsetX => (0.5, any),
         Property::CloudOffsetZ => (0.5, any),
         Property::FogAnisotropy => (0.01, -0.95..=0.95),
+        Property::WaterWaveHeight => (0.002, 0.0..=f64::MAX),
+        Property::WaterWaveFrequency => (
+            0.005,
+            f64::from(aktis_scene::MIN_WAVE_FREQUENCY)..=f64::from(aktis_scene::MAX_WAVE_FREQUENCY),
+        ),
+        Property::WaterColor => (0.005, 0.0..=1.0),
+        Property::WaterClarity => (0.1, f64::from(aktis_scene::MIN_WATER_CLARITY)..=f64::MAX),
+        Property::WaterMurk => (0.001, 0.0..=f64::MAX),
+        Property::WaterPlaneHeight => (0.5, any),
     }
 }
 

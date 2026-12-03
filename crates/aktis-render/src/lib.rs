@@ -16,6 +16,7 @@ pub mod preview;
 pub mod readback;
 pub mod sky;
 pub mod textures;
+pub mod water;
 
 use aktis_scene::{Camera, Scene};
 

@@ -175,7 +175,27 @@ struct FrameUniform {
     clouds: [f32; 4],
     cloud_grid: [f32; 4],
     fog_layers: [[f32; 4]; aktis_scene::MAX_FOG_LAYERS],
+    water: [f32; 4],
+    water_color: [f32; 4],
+    water_misc: [u32; 4],
+    waves: [f32; 4],
+    wave_frac: [f32; 4],
+    wave_cell: [i32; 4],
     shutter: [[f32; 4]; 4 * SHUTTER_SAMPLES],
+}
+
+/// The water plane's texel for the albedo view without far terrain (sRGB rgba8: a mid grey
+/// at the far water's opacity, tinted by the plane's colour in the shader).
+const PLANE_TEXEL: u32 = u32::from_le_bytes([160, 160, 160, aktis_render::lod::WATER_ALPHA]);
+
+/// The path tracer's shader: the shared wave functions ([`aktis_render::water::WAVES_WGSL`])
+/// followed by `trace.wgsl`.
+fn trace_source() -> String {
+    format!(
+        "{}\n{}",
+        aktis_render::water::WAVES_WGSL,
+        include_str!("../shaders/trace.wgsl")
+    )
 }
 
 /// Motion blur (M11 task 8): `(count, snapshots)` for the frame uniform from
@@ -239,6 +259,8 @@ struct GpuWorld {
     light_power: f32,
     /// Texture layer of the water surface + 1 when the world has water quads, else 0.
     water: u32,
+    /// Texture layer of flowing water (`block/water_flow`) + 1 when quads use it, else 0.
+    water_flow: u32,
     stats: PtStats,
 }
 
@@ -486,7 +508,7 @@ impl PathTracer {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("aktis path tracer shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/trace.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(trace_source().into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("aktis path tracer bind group layout"),
@@ -650,6 +672,7 @@ impl PathTracer {
             light_count: 0,
             light_power: 0.0,
             water: 0,
+            water_flow: 0,
             stats: PtStats::default(),
         };
         Self {
@@ -863,7 +886,8 @@ impl PathTracer {
             ),
         };
         let light_list = LightList::build(grid.quads());
-        let water = water_layer(grid, textures);
+        let water = water_layer(grid, textures, "minecraft:block/water_still");
+        let water_flow = water_layer(grid, textures, "minecraft:block/water_flow");
         let light_bytes: &[u8] = if light_list.is_empty() {
             bytemuck::bytes_of(&self.empty_light)
         } else {
@@ -912,6 +936,7 @@ impl PathTracer {
             light_count: light_list.len() as u32,
             light_power: light_list.total_power(),
             water,
+            water_flow,
             stats,
         });
         self.restart();
@@ -1019,7 +1044,9 @@ impl PathTracer {
 
     /// Whether the uploaded world has water surfaces (traced as water, ADR 0013).
     pub fn has_water(&self) -> bool {
-        self.world.as_ref().is_some_and(|w| w.water != 0)
+        self.world
+            .as_ref()
+            .is_some_and(|w| w.water != 0 || w.water_flow != 0)
     }
 
     /// Number of emissive quads sampled as lights in the uploaded world (0 without a world).
@@ -1327,10 +1354,11 @@ impl PathTracer {
     }
 }
 
-/// Texture layer + 1 of the water surface (`block/water_still`, translucent pass) if any quad
-/// of `grid` uses it, else 0. The shader treats those quads as water (ADR 0013).
-fn water_layer(grid: &QuadGrid, textures: &TextureArray) -> u32 {
-    let Ok(loc) = ResourceLocation::parse("minecraft:block/water_still") else {
+/// Texture layer + 1 of a water texture (`block/water_still` or `block/water_flow`,
+/// translucent pass) if any quad of `grid` uses it, else 0. The shader treats those quads as
+/// water (ADR 0013).
+fn water_layer(grid: &QuadGrid, textures: &TextureArray, texture: &str) -> u32 {
+    let Ok(loc) = ResourceLocation::parse(texture) else {
         return 0;
     };
     let layer = textures.layer(&loc);
@@ -1435,6 +1463,9 @@ impl RenderEngine for PathTracer {
         let cloud_layer = self.clouds.as_ref().and_then(|map| {
             aktis_render::sky::clouds::CloudLayer::new(&scene.clouds, map.size, world.origin)
         });
+        let water = &scene.water;
+        let wave_uniform =
+            aktis_render::water::Waves::new(water, world.origin, input.clock.time).uniform();
         let frame = FrameUniform {
             eye: rig.eye.extend(rig.tan_half_fov).to_array(),
             forward: rig.forward.extend(rig.aspect).to_array(),
@@ -1515,6 +1546,26 @@ impl RenderEngine for PathTracer {
             }),
             night: model.night_glow.extend(model.stars).to_array(),
             fog_layers: fog.layers.map(|l| [l.height, l.thickness, l.density, 0.0]),
+            water: [
+                water.absorption_distance(),
+                water.scattering(),
+                water.plane.surface_y() - world.origin.y as f32,
+                0.0,
+            ],
+            water_color: water.plane_color().extend(0.0).to_array(),
+            water_misc: [
+                world.water_flow,
+                self.far.as_ref().map_or(PLANE_TEXEL, |f| f.misc[2]),
+                match (water.plane.enabled, water.plane.outside_only) {
+                    (false, _) => 0,
+                    (true, false) => 1,
+                    (true, true) => 2,
+                },
+                u32::from(water.custom_color().is_some()),
+            ],
+            waves: wave_uniform.0,
+            wave_frac: wave_uniform.1,
+            wave_cell: wave_uniform.2,
             clouds: cloud_layer.map_or([0.0; 4], |c| [c.bottom, c.thickness, c.cell, 1.0]),
             cloud_grid: cloud_layer.map_or([0.0; 4], |c| {
                 [
@@ -1697,11 +1748,11 @@ mod tests {
     #[test]
     fn shaders_are_valid_wgsl() {
         for source in [
-            include_str!("../shaders/trace.wgsl"),
-            include_str!("../shaders/display.wgsl"),
+            super::trace_source(),
+            include_str!("../shaders/display.wgsl").to_owned(),
         ] {
-            let module = naga::front::wgsl::parse_str(source)
-                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::empty(),

@@ -41,6 +41,8 @@ pub struct Scene {
     pub clouds: Clouds,
     /// Moon and stars (M12 task 10, `[night]`).
     pub night: Night,
+    /// Waves, colour, clarity, murk and the water plane (M13, `[water]`).
+    pub water: Water,
 }
 
 /// Camera placement and lens.
@@ -583,6 +585,181 @@ pub const MAX_FOG_LAYERS: usize = 4;
 /// Smallest [`FogLayer::thickness`].
 pub const MIN_FOG_LAYER_THICKNESS: f32 = 0.5;
 
+/// Water (M13, `[water]`): the surface's waves, the colour and clarity of the water body,
+/// scattering inside it (murk) and an endless water plane. A file without the table gets
+/// [`Water::default`], the look from before M13 (still water, biome colour, clarity 8);
+/// new projects start with [`WaveMode::Noise`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Water {
+    /// How the surface moves. Not animatable.
+    pub waves: WaveMode,
+    /// Wave height in blocks (the noise's amplitude; it tilts the surface normal, the
+    /// surface itself stays flat). At least 0.
+    pub wave_height: f32,
+    /// Waves per block of the largest wave (the noise frequency): 0.4 ≈ one wave every 2.5
+    /// blocks. Clamped to [`MIN_WAVE_FREQUENCY`]–[`MAX_WAVE_FREQUENCY`].
+    pub wave_frequency: f32,
+    /// Where the water colour comes from. Not animatable.
+    pub color_mode: WaterColorMode,
+    /// [`WaterColorMode::Custom`]: the water colour (linear RGB, 0–1) everywhere.
+    pub color: Vec3,
+    /// Blocks of water after which light is filtered by the water colour once (the
+    /// absorption distance). At least [`MIN_WATER_CLARITY`].
+    pub clarity: f32,
+    /// Scattering per block inside water (murky water, path tracer only); `0` = clear. At
+    /// least 0.
+    pub murk: f32,
+    /// The endless water plane (`[water.plane]`).
+    pub plane: WaterPlane,
+}
+
+/// The endless water plane (M13 task 2): water at a set height out to the horizon.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WaterPlane {
+    /// Draw it. Not animatable.
+    pub enabled: bool,
+    /// World y of the top water block: the surface lies at the height a source block's
+    /// top has, `height + 1 −` [`WATER_SOURCE_DROP`] (vanilla sea level: 62).
+    pub height: f32,
+    /// Only where no terrain is loaded (outside the detail area and the far terrain).
+    /// Not animatable.
+    pub outside_only: bool,
+}
+
+/// How far a water source's top lies below its block top, in blocks: 114/1024, the 1/9 of
+/// the game rounded as the detail mesh stores it.
+pub const WATER_SOURCE_DROP: f32 = 114.0 / 1024.0;
+
+/// Smallest [`Water::wave_frequency`].
+pub const MIN_WAVE_FREQUENCY: f32 = 0.01;
+
+/// Largest [`Water::wave_frequency`].
+pub const MAX_WAVE_FREQUENCY: f32 = 8.0;
+
+/// Smallest [`Water::clarity`].
+pub const MIN_WATER_CLARITY: f32 = 0.1;
+
+/// The game's plains (and ocean) water colour, `#3F76E4`, as linear RGB.
+pub const PLAINS_WATER_LINEAR: Vec3 = Vec3::new(0.049_707, 0.181_164, 0.775_822);
+
+/// How the water surface moves (M13 task 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaveMode {
+    /// A flat surface (the look from before M13; the default for older files).
+    #[default]
+    Still,
+    /// Procedural noise normals that never repeat (new projects).
+    Noise,
+    /// The same noise wrapped to a tile [`WAVE_TILE`] waves across, so it repeats.
+    Tiled,
+}
+
+impl WaveMode {
+    /// Every mode, in UI order.
+    pub const ALL: [WaveMode; 3] = [WaveMode::Noise, WaveMode::Tiled, WaveMode::Still];
+}
+
+/// Waves across one tile of [`WaveMode::Tiled`] (the noise lattice wraps after this many
+/// cells of the largest wave).
+pub const WAVE_TILE: u32 = 8;
+
+/// Where the water colour comes from (M13 task 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaterColorMode {
+    /// Each block's biome water colour, blended like the game's (M10); the water plane takes
+    /// the plains colour.
+    #[default]
+    Biome,
+    /// [`Water::color`] everywhere.
+    Custom,
+}
+
+impl Default for Water {
+    fn default() -> Self {
+        Self {
+            waves: WaveMode::Still,
+            wave_height: 0.1,
+            wave_frequency: 0.4,
+            color_mode: WaterColorMode::Biome,
+            color: PLAINS_WATER_LINEAR,
+            clarity: 8.0,
+            murk: 0.0,
+            plane: WaterPlane::default(),
+        }
+    }
+}
+
+impl Default for WaterPlane {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            height: 62.0,
+            outside_only: true,
+        }
+    }
+}
+
+impl Water {
+    /// The wave height to use: 0 for [`WaveMode::Still`], else [`Water::wave_height`] made
+    /// finite and at least 0.
+    pub fn wave_amplitude(&self) -> f32 {
+        if self.waves == WaveMode::Still || !self.wave_height.is_finite() {
+            0.0
+        } else {
+            self.wave_height.max(0.0)
+        }
+    }
+
+    /// [`Water::wave_frequency`] clamped to [`MIN_WAVE_FREQUENCY`]–[`MAX_WAVE_FREQUENCY`].
+    pub fn frequency(&self) -> f32 {
+        if self.wave_frequency.is_finite() {
+            self.wave_frequency
+                .clamp(MIN_WAVE_FREQUENCY, MAX_WAVE_FREQUENCY)
+        } else {
+            0.4
+        }
+    }
+
+    /// [`Water::clarity`], at least [`MIN_WATER_CLARITY`].
+    pub fn absorption_distance(&self) -> f32 {
+        if self.clarity.is_finite() {
+            self.clarity.max(MIN_WATER_CLARITY)
+        } else {
+            8.0
+        }
+    }
+
+    /// [`Water::murk`], finite and at least 0.
+    pub fn scattering(&self) -> f32 {
+        if self.murk.is_finite() {
+            self.murk.max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// The custom colour clamped to 0–1, or `None` in [`WaterColorMode::Biome`].
+    pub fn custom_color(&self) -> Option<Vec3> {
+        (self.color_mode == WaterColorMode::Custom).then(|| self.color.clamp(Vec3::ZERO, Vec3::ONE))
+    }
+
+    /// The water plane's colour: the custom colour, or the plains colour.
+    pub fn plane_color(&self) -> Vec3 {
+        self.custom_color().unwrap_or(PLAINS_WATER_LINEAR)
+    }
+}
+
+impl WaterPlane {
+    /// World y of the plane's surface: `height + 1 −` [`WATER_SOURCE_DROP`].
+    pub fn surface_y(&self) -> f32 {
+        self.height + 1.0 - WATER_SOURCE_DROP
+    }
+}
+
 impl Camera {
     /// Unit view direction. Minecraft convention: yaw 0 looks south (+Z), 90 west (−X),
     /// 180 north, 270 east; pitch +90 looks straight down, −90 straight up.
@@ -1124,5 +1301,60 @@ mod tests {
         let scene = Scene::from_toml("[sun]\naltitude = 10.0\n").unwrap();
         assert_eq!(scene.sun.altitude, 10.0);
         assert_eq!(scene.camera, Camera::default());
+    }
+
+    #[test]
+    fn water_round_trips_and_old_files_keep_still_water() {
+        let old = Scene::from_toml("[sun]\naltitude = 10.0\n").unwrap();
+        assert_eq!(old.water, Water::default());
+        assert_eq!(old.water.waves, WaveMode::Still);
+        assert_eq!(old.water.wave_amplitude(), 0.0);
+        assert_eq!(old.water.absorption_distance(), 8.0);
+        assert!(!old.water.plane.enabled);
+
+        let mut scene = Scene::default();
+        scene.water.waves = WaveMode::Tiled;
+        scene.water.color_mode = WaterColorMode::Custom;
+        scene.water.color = Vec3::new(0.1, 0.4, 0.2);
+        scene.water.murk = 0.2;
+        scene.water.plane.enabled = true;
+        scene.water.plane.outside_only = false;
+        let text = scene.to_toml().unwrap();
+        assert!(
+            text.contains("[water]") && text.contains("waves = \"tiled\""),
+            "{text}"
+        );
+        assert!(text.contains("[water.plane]"), "{text}");
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+    }
+
+    #[test]
+    fn water_values_are_cleaned_up() {
+        let mut w = Water {
+            waves: WaveMode::Noise,
+            wave_height: -1.0,
+            wave_frequency: 100.0,
+            clarity: 0.0,
+            murk: f32::NAN,
+            ..Water::default()
+        };
+        assert_eq!(w.wave_amplitude(), 0.0);
+        assert_eq!(w.frequency(), MAX_WAVE_FREQUENCY);
+        assert_eq!(w.absorption_distance(), MIN_WATER_CLARITY);
+        assert_eq!(w.scattering(), 0.0);
+        assert_eq!(w.custom_color(), None);
+        assert_eq!(w.plane_color(), PLAINS_WATER_LINEAR);
+        w.color_mode = WaterColorMode::Custom;
+        w.color = Vec3::new(2.0, -1.0, 0.5);
+        assert_eq!(w.custom_color(), Some(Vec3::new(1.0, 0.0, 0.5)));
+        // Plains water #3F76E4 in linear RGB.
+        let srgb = |c: f32| ((c / 255.0 + 0.055) / 1.055).powf(2.4);
+        let plains = Vec3::new(srgb(63.0), srgb(118.0), srgb(228.0));
+        assert!(
+            (plains - PLAINS_WATER_LINEAR).abs().max_element() < 1e-5,
+            "{plains}"
+        );
+        // A source block's top: 62 + 910/1024.
+        assert_eq!(WaterPlane::default().surface_y(), 62.0 + 910.0 / 1024.0);
     }
 }

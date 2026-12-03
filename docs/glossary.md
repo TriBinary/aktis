@@ -83,6 +83,10 @@
 | **Exposure (EV)** | Brightness scale in stops: radiance × 2^EV before tonemapping. |
 | **Tonemap (ACES fit)** | Curve mapping unbounded radiance to 0–1 display values with a filmic shoulder. |
 | **Nishita sky** | Physically based sky (Nishita et al. 1993): sunlight scattered once by air (Rayleigh), aerosols (Mie) and absorbed by ozone, integrated through a spherical atmosphere. Shown as "Physical"; gives real twilight. Baked into a lookup table (M12). |
+| **Wave normal** | The tilted surface normal of wavy water: the slope of a noise height field (`waves.wgsl`), used for reflection and refraction while the surface itself stays flat (M13, ADR 0027). |
+| **Clarity** | How deep water takes on its colour, in blocks: light through `clarity` blocks of water is filtered by exactly the water colour (σ = −ln(colour)/clarity; M13). |
+| **Murk** | Scattering inside water, per block; makes sunbeams visible under water in the path tracer (M13). |
+| **Water plane** | An endless, bottomless water surface at a set level that reaches the horizon, everywhere or only outside the loaded area and far terrain (M13). |
 | **HDRI / light probe** | A high-dynamic-range image of the whole surroundings (`.hdr`, `.exr`), used as a sky that lights the scene (M12). Stored as an equirectangular panorama or as a light probe (angular map: the whole sphere in a disc). |
 | **Importance sampling (sky)** | Picking light directions in proportion to the sky image's brightness (a 2D CDF), so small bright parts such as a sun in an HDRI are found by shadow rays instead of by chance (M12). |
 | **Preetham sky** | Analytic clear-sky model (Preetham, Shirley, Smits 1999): sky colour from sun position and turbidity. |

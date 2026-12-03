@@ -10,8 +10,8 @@ use crate::mesh::{MeshAssets, TintKind};
 
 mod mesh;
 pub use mesh::{
-    FarMesh, FarTile, FarVertex, SURFACE_FLAG, TILE_BLOCKS, TILE_CHUNKS, WALL_BOTTOM, WATER_ALPHA,
-    Y_BIAS, mesh_far, surface,
+    ChunkMask, FarMesh, FarTile, FarVertex, SURFACE_FLAG, TILE_BLOCKS, TILE_CHUNKS, WALL_BOTTOM,
+    WATER_ALPHA, Y_BIAS, mesh_far, surface,
 };
 
 /// Linear RGB colour of a far column's block.
@@ -276,7 +276,7 @@ fn color_of(
         .collect();
     let fluid = |means: &mut LayerMeans<'_>| {
         let kind = entry.fluid?.kind;
-        let layer = u32::from(assets.fluid_layer(kind));
+        let layer = u32::from(assets.fluid_layers(kind)[0]);
         if layer == u32::from(u16::MAX) || layer == MISSING_LAYER {
             return None;
         }

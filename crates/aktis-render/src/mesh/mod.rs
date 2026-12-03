@@ -430,7 +430,7 @@ fn mesh_fluid(
             .map(|(dx, dz)| cell(pos + IVec3::new(dx, 0, dz)));
         fluid::corner_height(around, f.height)
     }));
-    let layer = assets.fluid_layer(f.kind);
+    let layers = assets.fluid_layers(f.kind);
     let target = match f.kind {
         fluid::FluidKind::Water => &mut mesh.translucent,
         fluid::FluidKind::Lava => &mut mesh.opaque,
@@ -449,7 +449,7 @@ fn mesh_fluid(
             continue;
         }
         target.push_quad(
-            fluid::face_vertices(f.kind, d, corners, local, layer, tint),
+            fluid::face_vertices(f.kind, d, corners, local, layers, tint),
             origin,
         );
     }

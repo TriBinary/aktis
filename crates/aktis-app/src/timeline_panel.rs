@@ -19,7 +19,7 @@ const LEFT_W: f32 = 480.0;
 /// Width of a property name.
 const NAME_W: f32 = 112.0;
 /// Groups in UI order.
-const GROUPS: [&str; 5] = ["Camera", "Sun", "Sky", "Clouds", "Fog"];
+const GROUPS: [&str; 6] = ["Camera", "Sun", "Sky", "Clouds", "Fog", "Water"];
 /// Key colour on an enabled track.
 const KEY_COLOR: Color32 = theme::WARN;
 /// Playhead colour.
@@ -91,7 +91,7 @@ impl Default for PanelState {
         Self {
             open: true,
             tab: Tab::Timeline,
-            collapsed: vec!["Sun".into(), "Sky".into(), "Fog".into()],
+            collapsed: vec!["Sun".into(), "Sky".into(), "Fog".into(), "Water".into()],
             view: None,
             looping: false,
             pending_off: None,
@@ -664,12 +664,13 @@ fn value_fields(
         Some(Value::Vec3(x)) => {
             let mut v = x.to_array().map(f64::from);
             let mut changed = false;
-            let w = if p == Property::FogColor { 46.0 } else { 62.0 };
+            let colour = matches!(p, Property::FogColor | Property::WaterColor);
+            let w = if colour { 46.0 } else { 62.0 };
             for c in &mut v {
                 changed |= drag(c, w, ui);
             }
             let mut value = glam::Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
-            if p == Property::FogColor {
+            if colour {
                 let mut c = value.to_array();
                 if ui.color_edit_button_rgb(&mut c).changed() {
                     value = glam::Vec3::from(c);

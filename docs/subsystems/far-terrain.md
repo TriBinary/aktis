@@ -215,7 +215,8 @@ preview.upload_far(gpu, &far_mesh, world_mesh.origin)     drawn until clear_far 
 | Lava and other wet tops | Drawn opaque at their top |
 | Vertex (12 B) | `Uint16x4` x, z in blocks from the tile corner (0–512), y + 2048, direction (+ 8 = surface flag); `Unorm8x4` sRGB colour and alpha |
 | Tiles | One per region (32 × 32 chunks): positions fit in 16 bits, and the preview draws one instance per tile (14 tiles at far radius 128, ~1 100 at 512) instead of one per chunk |
-| Drawing | `vs_far` / `fs_far` in `preview.wgsl`: the preview's face brightness × (0.6 + 0.4 sun), fog as for blocks. Order: detail opaque, detail cutout, far opaque, far water, detail translucent; reverse-Z with an infinite far plane, so no far-plane clipping |
+| Drawing | `vs_far` / `fs_far` in `preview.wgsl`: the preview's face brightness × (0.6 + 0.4 sun), fog as for blocks. Order: detail opaque, detail cutout, far opaque, far water, the water plane (M13), detail translucent; reverse-Z with an infinite far plane, so no far-plane clipping |
+| Chunk mask (M13) | `FarMesh::chunks` (`ChunkMask`): one byte per chunk of the far square, 1 where the chunk has columns; the preview uploads it so the water plane's "outside only" hides over far terrain. Far water also gets the wave shading (render-core.md → "Water in the preview") |
 | Detail mesh edge | Water corners no longer count cells past the selection's sides as open air (they made boundary water dip to ~0.81 block and left a seam against far water); those cells are ignored now, for every engine |
 
 `Test` around spawn, detail 8, far 128 (release, M5 Max, 2026-12-01): 823 k columns in

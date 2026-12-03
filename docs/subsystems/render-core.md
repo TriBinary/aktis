@@ -25,7 +25,11 @@ foliage and water colours per block; the far palette tints per column biome; unk
 are marked or hidden (`UnknownBlocks`). See "Biome tints" below. Skies (M12, ADR 0026):
 `sky` holds the daylight models (Preetham, moved from `aktis-pt`, and the baked Nishita
 table), equirectangular helpers and the `Rgba16Float` sky texture upload; the preview draws
-the non-Preetham skies behind the world (`sky::background`). See "Skies" below.
+the non-Preetham skies behind the world (`sky::background`). See "Skies" below. Water (M13,
+ADR 0027): `water` holds the wave model (`WAVES_WGSL`, prepended to the path tracer's and
+the preview's shaders, and its CPU mirror `Waves`); the preview shows water from below,
+shades waves, draws the water plane and uses the flowing textures. See "Water in the
+preview" below.
 
 ## Design
 
@@ -215,12 +219,13 @@ max_texture_size)` also loads what the entities need (see "Entities" below).
   | Corners (M4) | Each top corner from the four cells that share it (`fluid::corner_height`, Aktis's own rule after the game's look): 1 if any holds the same fluid with the same fluid above; else the weighted mean of same-fluid heights (weight 10 at height ≥ 0.8, else 1) and open cells (height 0, weight 1; air, plants, glass, other fluids); full opaque blocks don't count. Neighbours share their corners, so the surface is continuous. Example: a lone source has corners at 10·(8/9)/13 ≈ 0.68 |
   | Faces | Top through the four corners (not flat when they differ; drawn as triangles 0-1-2, 0-2-3, and the path tracer splits it the same way, ADR 0007 addendum); sides follow their two top corners (trapezoids); all corners 1 (same fluid above) → no top face |
   | Culling | A face is skipped next to the same fluid or a full opaque neighbour face; the top is kept under an opaque block if the surface is below 1 |
-  | Look | `block/water_still` (translucent pass, water tint) / `block/lava_still` (opaque pass, light 15); first animation frame; still texture on slopes and sides too (no flow textures) |
+  | Look | `block/water_still` (translucent pass, water tint) / `block/lava_still` (opaque pass, light 15); first animation frame. Flow textures (M13 task 5): `block/water_flow` / `block/lava_flow` on sloped tops (turned so the texture runs down the slope: `flow_direction` = the corners' negative gradient, `flow_uv`) and on sides (flow texture at half scale, as the game samples it); flat tops and bottoms keep the still texture. Without a flow texture everything stays still. The path tracer treats the flow layer as water too |
 
   With the block light table, glowing blocks also look fully bright in the preview (its
   lighting raises a face to at least light/15).
 
-  The fluid texture is added to the texture array only when the grid contains that fluid.
+  The fluid textures (still and flow) are added to the texture array only when the grid
+  contains that fluid (`MeshAssets::fluid_layers`).
 - **Air** never gets geometry. Blocks without a blockstate file (and states whose models all
   fail) are listed in `MeshAssets::unknown_blocks()` and drawn by `UnknownBlocks`
   (`set_unknown_blocks`): `Mark` (default) is a full opaque cube with Aktis's magenta-black
@@ -305,11 +310,26 @@ textures to the one texture array.
 | Camera | `CameraRig::view_proj()` (see Camera above): view relative to the mesh origin, `glam::camera::rh` (`directx` projection = wgpu's 0..1 depth) |
 | Textures | One 2D array (`Rgba8UnormSrgb`, all mips), nearest mag/min, linear between mips, repeat. Upload fails with `DeviceLimit` if layers/size exceed the device limits. |
 | Geometry | Per pass, sections packed into vertex buffers of ≤ 128 MiB (and ≤ `max_buffer_size`); one shared `u32` quad index buffer; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section). |
-| Passes | Opaque (no blend) → cutout (`discard` if alpha < 0.5) → translucent (alpha blend, no depth write; alpha composited "over" (`OVER`: one + one − source alpha), so it stays 1 over the world and builds up over a transparent background). Back faces culled (CCW front). |
+| Passes | Opaque (no blend) → cutout (`discard` if alpha < 0.5) → translucent (alpha blend, no depth write; alpha composited "over" (`OVER`: one + one − source alpha), so it stays 1 over the world and builds up over a transparent background). Back faces culled (CCW front) in the opaque and cutout passes; the translucent pass culls in its shader (see "Water in the preview"). |
 | Lighting | Shaded faces: per-face brightness (up 1.0, down 0.5, N/S 0.8, W/E 0.6) × (0.6 + 0.4 × sun diffuse × intensity). Unshaded faces: 1.0. Emission raises the factor to at least light/15. Tint converted sRGB → linear. No shadows or AO. |
 | Fog | With `fog.density` > 0 or fog layers (M12 task 9; `fog.w` = layer count, `fog_layers` in the frame uniform) each fragment fades to `fog.color × sky colour` by the fog's transmittance between the eye and the fragment (`mix(fog, c, e^−τ)`, same optical depth as `aktis_render::fog`); the cleared sky behind isn't fogged. Frame uniform: `eye`, `fog`, `fog_color` (binding 0 visible to the fragment stage) |
 | Sky | Preetham: clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity`, as before M12. Other models: the sky background pass (see "Skies") draws first in the same pass. `sky.transparent` (M12 task 5): clears to (0, 0, 0, 0) and draws no background; fog fades fragments only, so the sky stays at alpha 0 |
+| Water (M13) | See "Water in the preview" |
 | Path overlay | `set_overlay(Option<PathOverlay>)` (world-space points, key points, highlighted key): drawn last in the same pass by `shaders/path_overlay.wgsl` — a `LineStrip` (1 px) and instanced 7-px screen-space squares, depth-tested (`GreaterEqual`) without depth writes, colours linear (line and keys orange-yellow, highlight blue). Uploaded relative to the mesh origin when it or the origin changes. The app sets it only for the screen |
+
+### Water in the preview (`water`, M13)
+
+| Piece | Detail |
+|---|---|
+| From below (task 5) | The translucent pipeline has culling off; `fs_translucent` drops back faces except water tops (`dir` 1), so the surface shows from below and water sides don't double up |
+| Colour (task 3) | Water vertices (flat `info` bit `INFO_WATER`) take the custom colour when set (`water.z`), else their biome tint |
+| Waves (task 1) | Same `waves.wgsl` as the path tracer (`Waves::uniform` in the frame): horizontal water faces get the wave normal's sun diffuse plus a glint `pow(max(r·sun, 0), 400) × 2`; still water is unchanged |
+| Water plane (task 2) | A full-screen triangle (`vs_plane`/`fs_plane`) after far water: each pixel's ray from `inv_view_proj` meets the plane at `water.x`; shaded like water (plane colour × 0.45 texture weight, alpha 0.745) with waves, `frag_depth` written so the world in front covers it (depth test, no depth write). Outside only: clipped by the detail box (`plane_detail`, from the uploaded sections' bounds) and the far chunk mask |
+| Far chunk mask | `lod::ChunkMask` from `mesh_far` (1 byte per chunk of the far square: has columns), uploaded by `upload_far` as an `R8Uint` texture at binding 3 (1×1 empty without far terrain); `plane_far` = (corner x, z, side) |
+
+GPU tests: the surface seen from below shows the custom colour and waves change it; the plane
+fills the lower half of the image to the horizon outside the detail area and leaves the
+floor inside alone.
 
 ### Skies (`sky`, M12)
 
@@ -344,9 +364,10 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 - Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
   cave walls (M8 keeps them; see [far-terrain.md](far-terrain.md#open-questions)). The selection's min Y (project panel, default −64) cuts them when needed; hiding
   unlit caves is a later option. (Default: keep full height.)
-- In the preview, water surfaces are invisible from below (back-face culled) and use the
-  still texture everywhere (no flow direction); sloped surfaces came with M4. (Default:
-  accept.)
+- Preview water: flow textures use the first animation frame only; waves only shade (no
+  reflections or refraction); the plane's "outside only" clip uses the detail sections'
+  bounding box and the far chunk mask, while the path tracer uses its grid box and far chunk
+  table, so the two can differ by part of a section at the edge. (Decided M13.)
 - The biome blend is per block, not per vertex as the game does (a vertex there averages
   the blocks around its corner), so a gradient steps once per block. (Default: accept.)
 - The preview's fog fades towards the flat sky colour, also with the new skies, so fogged

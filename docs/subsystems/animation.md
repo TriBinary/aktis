@@ -56,6 +56,7 @@ track; everything else is a scalar track.
 | Sun | `azimuth`, `altitude`, `intensity`, `angular_diameter` |
 | Sky | `intensity`, `turbidity` |
 | Fog | `density`, `height_falloff`, `base_height`, `color` (vec3, linear RGB), `anisotropy` |
+| Water (M13) | `water.wave_height`, `water.wave_frequency`, `water.color` (vec3, linear RGB), `water.clarity`, `water.murk`, `water.plane.height`; wave mode, colour mode and the plane switches are not keyed. Waves also move with the timeline clock (`FrameClock::time`) without any key |
 
 Not keyframed, but driven by the timeline clock:
 
@@ -197,7 +198,7 @@ task 9b), not from the header.
 
 | Left (property list) | Right (keys) |
 |---|---|
-| Groups Camera / Sun / Sky / Clouds / Fog, collapsible (Clouds: height and offsets, M12) | Time ruler with frame ticks, in/out shading, the playhead |
+| Groups Camera / Sun / Sky / Clouds / Fog / Water, collapsible (Clouds: height and offsets, M12; Water: M13) | Time ruler with frame ticks, in/out shading, the playhead |
 | Per property: **stopwatch** (turns the track on; turning it off asks before it deletes the keys), the value at the playhead (drag or type), ◀ ◆ ▶ (previous key, add/remove key here, next key) | A diamond per key; its shape shows the mode (step ■, linear ◆, smooth ●, ease ⧗) |
 | Group rows show a combined key row (keys of any child) | Horizontal scroll = pan, Cmd/Ctrl + scroll = zoom (vertical scroll scrolls the property list, which doesn't fit the panel; decided while building task 5a) |
 

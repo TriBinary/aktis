@@ -29,6 +29,9 @@ index buffers and keeps programs, targets and atlas; the app's build meshes the 
 (see [app.md → Shader packs](app.md#shader-packs)). Far terrain is drawn through the pack's
 Distant Horizons programs (`dh_terrain`, `dh_water`) as Iris does with Distant Horizons (M8
 task 8, see "Distant Horizons"; [far-terrain.md](far-terrain.md), ADR 0019).
+Water (M13): packs get the flowing-water and flowing-lava textures on sloped and side faces
+through the shared mesh; Aktis's waves, water plane, clarity and murk are not passed to
+packs (they draw their own water in `gbuffers_water`).
 
 ## Loading (M5 task 2, working)
 

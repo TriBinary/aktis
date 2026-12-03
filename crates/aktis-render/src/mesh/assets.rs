@@ -109,8 +109,9 @@ pub(crate) struct Entry {
 pub struct MeshAssets {
     pub(crate) entries: Vec<Entry>,
     textures: TextureArray,
-    /// Texture layers of water and lava (`FluidKind as usize`).
-    fluid_layers: [u16; 2],
+    /// Texture layers of water and lava (`FluidKind as usize`): still, flowing (`u16::MAX` =
+    /// missing).
+    fluid_layers: [[u16; 2]; 2],
     unknown: Vec<String>,
     /// Block states without a blockstate file (drawn or hidden by [`UnknownBlocks`]).
     unknown_ids: Vec<BlockId>,
@@ -179,11 +180,23 @@ impl MeshAssets {
                 .any(|e| e.fluid.is_some_and(|f| f.kind == kind))
             {
                 wanted.insert(kind.texture());
+                wanted.insert(kind.flow_texture());
             }
         }
         let textures = TextureArray::build_capped(stack, wanted, max_texture_size);
-        let fluid_layers = [FluidKind::Water, FluidKind::Lava]
-            .map(|k| u16::try_from(textures.layer(&k.texture())).unwrap_or(u16::MAX));
+        let layer = |loc: &ResourceLocation| {
+            let l = textures.layer(loc);
+            if l == aktis_assets::MISSING_LAYER {
+                u16::MAX
+            } else {
+                u16::try_from(l).unwrap_or(u16::MAX)
+            }
+        };
+        let fluid_layers = [FluidKind::Water, FluidKind::Lava].map(|k| {
+            // A missing still texture keeps the missing layer, as before M13.
+            let still = u16::try_from(textures.layer(&k.texture())).unwrap_or(u16::MAX);
+            [still, layer(&k.flow_texture())]
+        });
         for entry in &mut entries {
             (entry.occludes, entry.full) = face_coverage(&entry.parts, &textures);
         }
@@ -257,8 +270,9 @@ impl MeshAssets {
         &self.unknown
     }
 
-    /// Texture layer for a fluid's faces.
-    pub(crate) fn fluid_layer(&self, kind: FluidKind) -> u16 {
+    /// Texture layers for a fluid's faces: still, flowing (`u16::MAX` when the pack has no
+    /// flowing texture).
+    pub(crate) fn fluid_layers(&self, kind: FluidKind) -> [u16; 2] {
         self.fluid_layers[kind as usize]
     }
 

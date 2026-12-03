@@ -106,6 +106,22 @@ struct Frame {
     // Fog layers (M12 task 9, aktis_render::fog::LayerModel): x = mesh-relative height of the
     // middle, y = thickness, z = density; the first `fog_color.w` are used.
     fog_layers: array<vec4<f32>, 4>,
+    // Water (M13): x = absorption distance in blocks (water.clarity), y = scattering per block
+    // inside water (water.murk, 0 = clear), z = mesh-relative y of the water plane's surface,
+    // w unused.
+    water: vec4<f32>,
+    // rgb = the custom water colour (linear) when water_misc.w = 1, else the water plane's
+    // colour (plains).
+    water_color: vec4<f32>,
+    // x = `block/water_flow` texture layer + 1 (0 = none), y = the water plane's texel (sRGB
+    // rgba8, albedo view), z = water plane: 0 off, 1 everywhere, 2 only outside the loaded
+    // terrain, w = 1: custom water colour.
+    water_misc: vec4<u32>,
+    // Waves (aktis_render::water::Waves, M13 task 1): amplitude (0 = still), frequency,
+    // time, tile cells; the mesh origin × frequency as fraction (xy) and lattice cell (xy).
+    waves: vec4<f32>,
+    wave_frac: vec4<f32>,
+    wave_cell: vec4<i32>,
     // Snapshot i: eye (mesh-relative), forward, right, up at 4i..4i+3 (xyz).
     shutter: array<vec4<f32>, 32>,
 }
@@ -769,14 +785,73 @@ fn trace_far(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool
     return best;
 }
 
-// Nearest hit of the quad grid or the far terrain (the far walk only up to the near hit).
+// Whether the water plane is hidden at mesh-relative `p` (x, z) because terrain is loaded
+// there: inside the quad grid's box, or in a far chunk that has columns.
+fn plane_clipped(p: vec2<f32>) -> bool {
+    let lo = frame.grid_min.xz;
+    let hi = lo + vec2<f32>(frame.dims.xz) * f32(BRICK);
+    if frame.dims.w > 0u && all(p >= lo) && all(p < hi) {
+        return true;
+    }
+    if frame.far_dims.x == 0u {
+        return false;
+    }
+    let c = vec2<i32>(floor((p - frame.far_min.xz) / 16.0));
+    let nc = vec2<i32>(frame.far_dims.xy);
+    if any(c < vec2<i32>(0)) || any(c >= nc) {
+        return false;
+    }
+    return far[frame.far_misc.x + 2u * u32(c.y * nc.x + c.x)] != 0xffffffffu;
+}
+
+// The water plane (M13 task 2) with t_min ≤ t < t_max: from above, or from below with
+// `both`. Its face is a made-up far water quad around the hit (FAR_WATER_BIT), carrying the
+// plane's colour as its tint.
+fn trace_plane(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
+    var h = no_hit();
+    if frame.water_misc.z == 0u || d.y == 0.0 {
+        return h;
+    }
+    let y = frame.water.z;
+    let t = (y - origin.y) / d.y;
+    let front = d.y < 0.0;
+    if t < t_min || t >= t_max || (!front && !both) {
+        return h;
+    }
+    let p = origin + d * t;
+    if frame.water_misc.z == 2u && plane_clipped(p.xz) {
+        return h;
+    }
+    let x = vec2<f32>(floor(p.x), floor(p.x) + 1.0);
+    let z = vec2<f32>(floor(p.z), floor(p.z) + 1.0);
+    let tint = pack4x8unorm(vec4<f32>(linear_to_srgb(frame.water_color.rgb), 0.0));
+    h.found = true;
+    h.quad = FAR_QUAD;
+    h.t = t;
+    h.front = front;
+    h.ab = vec2<f32>(p.z - z.x, p.x - x.x);
+    h.fq = far_quad(1u, x, z, vec2<f32>(y, y), frame.water_misc.y, true, tint);
+    return h;
+}
+
+// Nearest hit of the quad grid, the far terrain (the far walk only up to the near hit) and
+// the water plane (only strictly nearer than those, so a detail or far water surface at the
+// same height wins).
 fn trace_scene(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
     let near = trace(origin, d, t_min, t_max, both);
+    var best = near;
     let f = trace_far(origin, d, t_min, select(t_max, near.t, near.found), both);
     if f.found {
-        return f;
+        best = f;
     }
-    return near;
+    if frame.water_misc.z != 0u {
+        let limit = select(t_max, best.t - tie_epsilon(best.t), best.found);
+        let w = trace_plane(origin, d, t_min, limit, both);
+        if w.found {
+            return w;
+        }
+    }
+    return best;
 }
 
 fn direction_normal(dir: u32) -> vec3<f32> {
@@ -1824,8 +1899,8 @@ fn hg_sample(dir: vec3<f32>, g: f32) -> vec3<f32> {
 // ---- Water (mirror of aktis_pt::water, ADR 0013) ----
 
 const WATER_IOR: f32 = 1.33;
-// Blocks of water after which light is filtered by the water's tint colour.
-const WATER_ABSORPTION_DISTANCE: f32 = 8.0;
+// Henyey–Greenstein anisotropy of murky water's scattering (M13 task 4): mostly forward.
+const WATER_G: f32 = 0.7;
 
 // The medium a ray travels in: air, or water with absorption coefficient `sigma` (per block).
 struct Medium {
@@ -1833,20 +1908,77 @@ struct Medium {
     sigma: vec3<f32>,
 }
 
-// Water surface quads: the water texture's layer (`frame.lights.y` = layer + 1, 0 without
-// water) in the translucent pass.
+// Water surface quads: the still or flowing water texture's layer (`frame.lights.y`,
+// `frame.water_misc.x` = layer + 1, 0 without) in the translucent pass, and far water and
+// water-plane faces (FAR_WATER_BIT).
 fn is_water(q: Quad) -> bool {
     if (q.layer & FAR_WATER_BIT) != 0u {
         return true;
     }
-    return frame.lights.y != 0u && (q.layer & 0xffffu) == frame.lights.y - 1u
-        && is_translucent(q) && (q.layer & FLAT_BIT) == 0u;
+    if !is_translucent(q) || (q.layer & FLAT_BIT) != 0u {
+        return false;
+    }
+    let layer = (q.layer & 0xffffu) + 1u;
+    return (frame.lights.y != 0u && layer == frame.lights.y)
+        || (frame.water_misc.x != 0u && layer == frame.water_misc.x);
 }
 
-// Absorption coefficient of the water behind quad `q`: −ln(tint) / WATER_ABSORPTION_DISTANCE.
+// Whether the scene has water anywhere (detail water quads or the water plane).
+fn has_water() -> bool {
+    return frame.lights.y != 0u || frame.water_misc.x != 0u || frame.water_misc.z != 0u;
+}
+
+// Colour of the water behind quad `q` (linear): the custom colour, or its tint (the biome's
+// water colour; the water plane carries the plains colour).
+fn water_color(q: Quad) -> vec3<f32> {
+    if frame.water_misc.w != 0u {
+        return frame.water_color.rgb;
+    }
+    return srgb_to_linear(unpack4x8unorm(q.color).rgb);
+}
+
+// Absorption coefficient of the water behind quad `q`: −ln(colour) / clarity.
 fn water_sigma(q: Quad) -> vec3<f32> {
-    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
-    return -log(max(tint, vec3<f32>(1e-4))) / WATER_ABSORPTION_DISTANCE;
+    return -log(max(water_color(q), vec3<f32>(1e-4))) / frame.water.x;
+}
+
+// Extinction inside water (absorption + murk's scattering), per block.
+fn water_extinction(m: Medium) -> vec3<f32> {
+    return m.sigma + vec3<f32>(frame.water.y);
+}
+
+// Murky water's scattering colour: the water colour, recovered from the absorption.
+fn water_albedo(m: Medium) -> vec3<f32> {
+    return exp(-m.sigma * frame.water.x);
+}
+
+fn waves_on() -> bool {
+    return frame.waves.x > 0.0;
+}
+
+fn frame_waves() -> WaveParams {
+    return WaveParams(frame.waves.x, frame.waves.y, frame.waves.z, i32(frame.waves.w),
+        frame.wave_frac.xy, frame.wave_cell.xy);
+}
+
+// The wavy normal of a water surface at `p` with flat normal `nf` (facing the ray): horizontal
+// surfaces (tops seen from above or below, also sloped ones) are tilted by the waves' slope;
+// sides keep `nf`. Falls back to `nf` where the tilted normal would turn a reflection or
+// refraction to the wrong side of the surface.
+fn water_normal(p: vec3<f32>, nf: vec3<f32>, rd: vec3<f32>, eta: f32) -> vec3<f32> {
+    if !waves_on() || abs(nf.y) <= 0.5 {
+        return nf;
+    }
+    let s = wave_slope(p.xz, frame_waves());
+    let ns = normalize(nf + sign(nf.y) * vec3<f32>(-s.x, 0.0, -s.y));
+    if dot(rd, ns) >= 0.0 || dot(reflect(rd, ns), nf) <= 0.0 {
+        return nf;
+    }
+    let t = refract(rd, ns, eta);
+    if dot(t, t) > 0.0 && dot(t, nf) >= 0.0 {
+        return nf;
+    }
+    return ns;
 }
 
 // Unpolarized Fresnel reflectance of a smooth dielectric interface: `cos_i` on the incoming
@@ -1868,7 +2000,7 @@ fn fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
 // layers are skipped.
 fn camera_medium(origin: vec3<f32>) -> Medium {
     var m = Medium(false, vec3<f32>(0.0));
-    if frame.lights.y == 0u {
+    if !has_water() {
         return m;
     }
     var t_min = 0.0;
@@ -2038,7 +2170,7 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Mediu
                 if t_max >= BIG {
                     return vec3<f32>(0.0);
                 }
-                t *= exp(-m.sigma * (t_max - last));
+                t *= exp(-water_extinction(m) * (t_max - last));
             } else {
                 if fog_on() {
                     t *= exp(-fog_depth(origin.y + dir.y * last, dir.y,
@@ -2050,7 +2182,7 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Mediu
             return t;
         }
         if m.inside {
-            t *= exp(-m.sigma * (h.t - last));
+            t *= exp(-water_extinction(m) * (h.t - last));
         } else if fog_on() {
             t *= exp(-fog_depth(origin.y + dir.y * last, dir.y, h.t - last));
         }
@@ -2256,9 +2388,18 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
     path_alpha = 1.0;
     loop {
         let h = trace_scene(ro, rd, 0.0, BIG, true);
+        // Murky water (M13 task 4): a free-flight distance shorter than the next surface is a
+        // scattering event inside the water.
+        var water_event = BIG;
+        if medium.inside && frame.water.y > 0.0 {
+            let ts = -log(max(1.0 - rand(), 1e-12)) / frame.water.y;
+            if ts < select(BIG, h.t, h.found) {
+                water_event = ts;
+            }
+        }
         if medium.inside {
             // Absorbed along the way (all of it if the ray leaves the world under water).
-            throughput *= exp(-medium.sigma * select(BIG, h.t, h.found));
+            throughput *= exp(-medium.sigma * min(select(BIG, h.t, h.found), water_event));
         }
         // A cloud box before the next surface (M12 task 8): the ray may stop there.
         var surface_t = select(BIG, h.t, h.found);
@@ -2270,69 +2411,79 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             }
         }
         // Fog in the air: a free-flight distance shorter than the next surface is a scattering
-        // event (a "bounce" in the fog: HG phase function instead of a BRDF).
-        if fog_on() && !medium.inside {
+        // event (a "bounce" in the fog: HG phase function instead of a BRDF). Murky water's
+        // events (above) scatter the same way with the water's colour and WATER_G.
+        var scatter_t = BIG;
+        var scatter_albedo = frame.fog_color.rgb;
+        var g = frame.fog.w;
+        if water_event < BIG {
+            scatter_t = water_event;
+            scatter_albedo = water_albedo(medium);
+            g = WATER_G;
+        } else if fog_on() && !medium.inside {
             let ts = fog_sample_distance(ro.y, rd.y, rand());
             if ts < surface_t {
-                let p = ro + rd * ts;
-                throughput *= frame.fog_color.rgb;
-                if !recorded {
-                    recorded = true;
-                    feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
-                    feature_normal = vec3<f32>(0.0);
-                    if features_only {
-                        break;
-                    }
-                }
-                let g = frame.fog.w;
-                if has_sun {
-                    let l = sample_sun_dir();
-                    let ph = hg_phase(dot(rd, l), g);
-                    var w = 1.0;
-                    if use_pbr && sun_pdf > 0.0 {
-                        w = power_heuristic(sun_pdf, ph);
-                    }
-                    radiance += throughput * ph * sun * transmittance(p, l, medium) * w;
-                }
-                if env_sampling() {
-                    // Image sky light, weighted against the phase-sampled bounce.
-                    let es = sample_env();
-                    if es.w > 0.0 {
-                        let ph = hg_phase(dot(rd, es.xyz), g);
-                        var w = 1.0;
-                        if bounce < frame.config.x {
-                            w = power_heuristic(es.w, ph);
-                        }
-                        radiance += throughput * ph * sky_radiance(es.xyz)
-                            * transmittance(p, es.xyz, medium) * (w / es.w);
-                    }
-                }
-                if frame.lights.x > 0u {
-                    let last = bounce == frame.config.x;
-                    radiance += throughput * sample_lights(p, rd, rd, -rd, lambert(vec3<f32>(1.0)),
-                        use_pbr, last, medium, true);
-                }
-                if bounce == frame.config.x {
+                scatter_t = ts;
+            }
+        }
+        if scatter_t < BIG {
+            let p = ro + rd * scatter_t;
+            throughput *= scatter_albedo;
+            if !recorded {
+                recorded = true;
+                feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
+                feature_normal = vec3<f32>(0.0);
+                if features_only {
                     break;
                 }
-                let nd = hg_sample(rd, g);
-                last_pdf = hg_phase(dot(rd, nd), g);
-                if bounce + 1u >= frame.config.y {
-                    let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05,
-                        0.95);
-                    if rand() >= survive {
-                        break;
-                    }
-                    throughput /= survive;
-                }
-                ro = p;
-                rd = nd;
-                seg_t = 0.0;
-                spec_chain = false;
-                refracted = false;
-                bounce++;
-                continue;
             }
+            if has_sun {
+                let l = sample_sun_dir();
+                let ph = hg_phase(dot(rd, l), g);
+                var w = 1.0;
+                if use_pbr && sun_pdf > 0.0 {
+                    w = power_heuristic(sun_pdf, ph);
+                }
+                radiance += throughput * ph * sun * transmittance(p, l, medium) * w;
+            }
+            if env_sampling() {
+                // Image sky light, weighted against the phase-sampled bounce.
+                let es = sample_env();
+                if es.w > 0.0 {
+                    let ph = hg_phase(dot(rd, es.xyz), g);
+                    var w = 1.0;
+                    if bounce < frame.config.x {
+                        w = power_heuristic(es.w, ph);
+                    }
+                    radiance += throughput * ph * sky_radiance(es.xyz)
+                        * transmittance(p, es.xyz, medium) * (w / es.w);
+                }
+            }
+            if frame.lights.x > 0u {
+                let last = bounce == frame.config.x;
+                radiance += throughput * sample_lights(p, rd, rd, -rd, lambert(vec3<f32>(1.0)),
+                    use_pbr, last, medium, true);
+            }
+            if bounce == frame.config.x {
+                break;
+            }
+            let nd = hg_sample(rd, g);
+            last_pdf = hg_phase(dot(rd, nd), g);
+            if bounce + 1u >= frame.config.y {
+                let survive = clamp(max(throughput.x, max(throughput.y, throughput.z)), 0.05,
+                    0.95);
+                if rand() >= survive {
+                    break;
+                }
+                throughput /= survive;
+            }
+            ro = p;
+            rd = nd;
+            seg_t = 0.0;
+            spec_chain = false;
+            refracted = false;
+            bounce++;
+            continue;
         }
         if cloud.t >= 0.0 {
             // A cloud box's white diffuse surface: Lambert with the sun, image-sky and glowing
@@ -2455,9 +2606,12 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             let hit_p = ro + rd * h.t;
             seg_t += h.t;
             spec_chain = true;
-            let refr = refract(rd, nf, eta);
-            if rand() < fresnel_dielectric(-dot(rd, nf), eta) || dot(refr, refr) == 0.0 {
-                rd = reflect(rd, nf);
+            // Waves tilt the normal the path reflects and refracts about (M13 task 1); offsets
+            // keep using the flat one.
+            let ns = water_normal(hit_p, nf, rd, eta);
+            let refr = refract(rd, ns, eta);
+            if rand() < fresnel_dielectric(-dot(rd, ns), eta) || dot(refr, refr) == 0.0 {
+                rd = reflect(rd, ns);
                 ro = hit_p + nf * RAY_OFFSET;
             } else {
                 rd = normalize(refr);

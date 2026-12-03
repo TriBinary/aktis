@@ -2433,6 +2433,75 @@ fn sloped_water_matches_the_preview() {
     assert!(d < 0.02, "{:.3} % of pixels differ", d * 100.0);
 }
 
+#[test]
+fn flowing_water_faces_are_traced_as_water() {
+    let Some(gpu) = gpu() else { return };
+    let base = IVec3::new(460, 64, -400);
+    // A sloped pool (levels 0–3 over stone), meshed with and without a flowing texture: the
+    // flowing faces must refract and absorb like still ones (M13 task 5).
+    let mesh_with = |pack: &Pack| {
+        let mut stack = AssetStack::new();
+        stack
+            .push(AssetSource::ResourcePack(pack.path().to_path_buf()))
+            .unwrap();
+        let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+        let stone = grid
+            .states_mut()
+            .intern(BlockState::new("minecraft:stone"))
+            .unwrap();
+        for x in -4..6 {
+            for z in -4..6 {
+                grid.set(base + IVec3::new(x, 0, z), stone);
+            }
+        }
+        for (x, z) in [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (0, 2), (3, 0)] {
+            let level = (x + z).min(3).to_string();
+            let id = grid
+                .states_mut()
+                .intern(BlockState::new("minecraft:water").with("level", &level))
+                .unwrap();
+            grid.set(base + IVec3::new(x, 1, z), id);
+        }
+        let assets = MeshAssets::build(&stack, grid.states());
+        (mesh_world(&grid, &assets), assets)
+    };
+    let still_pack = water_pack();
+    let flow_pack = water_pack();
+    flow_pack.png(
+        "water_flow",
+        &image::RgbaImage::from_fn(32, 32, |x, y| {
+            let v = 150 + ((x + y) % 4) as u8 * 20;
+            image::Rgba([v, v, v, 170])
+        }),
+    );
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(4.5, 4.0, 5.0);
+    scene.camera.yaw = 150.0;
+    scene.camera.pitch = 35.0;
+    let mut images = Vec::new();
+    for pack in [&still_pack, &flow_pack] {
+        let (mesh, assets) = mesh_with(pack);
+        let flow = assets
+            .textures()
+            .layer(&aktis_assets::ResourceLocation::parse("minecraft:block/water_flow").unwrap());
+        let uses_flow = mesh
+            .sections
+            .iter()
+            .flat_map(|s| &s.translucent.vertices)
+            .any(|v| u32::from(v.layer) == flow);
+        assert_eq!(uses_flow, std::ptr::eq(pack, &flow_pack), "flowing faces");
+        let mut pt = path_tracer(&gpu, &mesh, &assets);
+        assert!(pt.has_water());
+        images.push(linear_image(&gpu, &mut pt, &scene, (48, 32), 64));
+    }
+    let rmse = linear_rmse(&images[0], &images[1]);
+    eprintln!(
+        "still vs flowing texture: rmse {rmse}, mean {}",
+        mean_luma(&images[0])
+    );
+    assert!(rmse < 0.03 * mean_luma(&images[0]), "{rmse}");
+}
+
 // ---- Water material ----
 
 /// `materials_pack` (stone, glass, glow…) plus water and a black block `dark`.
@@ -2621,6 +2690,378 @@ fn an_underwater_camera_sees_through_absorbing_water() {
         assert!(
             (got[c] - want[c]).abs() <= 0.02 * want[c],
             "channel {c}: {got} vs {want}"
+        );
+    }
+}
+
+// ---- Water: waves, clarity and colour, murk, the water plane (M13) ----
+
+/// Like `linear_image`, with every pass at `clock`.
+fn linear_image_at(
+    gpu: &GpuContext,
+    pt: &mut PathTracer,
+    scene: &Scene,
+    size: (u32, u32),
+    spp: u32,
+    clock: aktis_render::FrameClock,
+) -> Vec<[f32; 3]> {
+    pt.settings.target_spp = spp;
+    pt.reset();
+    for _ in 0..spp {
+        pt.render(
+            gpu,
+            &FrameInput {
+                scene,
+                resolution: size,
+                clock,
+                shutter: &[],
+            },
+        )
+        .unwrap();
+    }
+    pt.denoise_input(gpu).unwrap().unwrap().color
+}
+
+#[test]
+fn waves_break_up_a_reflection_and_follow_the_clock() {
+    use aktis_render::FrameClock;
+    use aktis_scene::WaveMode;
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(-700, 64, 300);
+    // Black floor, one layer of water, a glowing wall with dark stripes beyond the pool.
+    let mut blocks: Vec<(&str, IVec3)> = (-8..=8)
+        .flat_map(|x| (-4..=13).map(move |z| ("dark", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -7..=7 {
+        for z in -3..=11 {
+            blocks.push(("water", IVec3::new(x, 1, z)));
+        }
+    }
+    for x in -8..=8 {
+        for y in 1..=8 {
+            blocks.push((
+                if (x + y) % 2 == 0 { "glow" } else { "dark" },
+                IVec3::new(x, y, 12),
+            ));
+        }
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 0;
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 1.0 + pool_surface() + 1.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 12.0;
+    scene.camera.fov_y = 20.0;
+    let size = (48, 32);
+
+    // Three seconds in, with a still image's random seed (frame None), so only the waves
+    // can change the image.
+    let later = FrameClock {
+        time: 3.0,
+        frame: None,
+        ..FrameClock::STILL
+    };
+    let still = linear_image(&gpu, &mut pt, &scene, size, 64);
+    // Still water ignores the clock.
+    let still_later = linear_image_at(&gpu, &mut pt, &scene, size, 64, later);
+    assert_eq!(still, still_later, "still water ignores the clock");
+
+    scene.water.waves = WaveMode::Noise;
+    let noise = linear_image(&gpu, &mut pt, &scene, size, 64);
+    let noise_later = linear_image_at(&gpu, &mut pt, &scene, size, 64, later);
+    let moved = linear_rmse(&noise, &noise_later);
+    eprintln!(
+        "waves: still vs noise rmse {}, t 0 vs 3 s rmse {moved}; means {} {}",
+        linear_rmse(&still, &noise),
+        mean_luma(&still),
+        mean_luma(&noise)
+    );
+    assert!(
+        linear_rmse(&still, &noise) > 0.05 * mean_luma(&still),
+        "waves change the image"
+    );
+    assert!(
+        moved > 0.05 * mean_luma(&noise),
+        "waves move with the timeline"
+    );
+    // The reflection's energy stays about the same (Fresnel at slightly other angles).
+    let ratio = mean_luma(&noise) / mean_luma(&still);
+    assert!(ratio > 0.6 && ratio < 1.6, "{ratio}");
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        for (name, img) in [
+            ("pt_gpu_waves_still.png", &still),
+            ("pt_gpu_waves_noise.png", &noise),
+        ] {
+            let px: Vec<u8> = img
+                .iter()
+                .flat_map(|c| {
+                    let d = display(Vec3::from(*c), 0.0);
+                    [d[0], d[1], d[2], 255]
+                })
+                .collect();
+            image::RgbaImage::from_raw(size.0, size.1, px)
+                .unwrap()
+                .save(Path::new(&dir).join(name))
+                .unwrap();
+        }
+    }
+}
+
+/// A pool three blocks deep over a black floor with a glowing wall at its south end; the
+/// camera in the water, looking south at the wall 5.5 blocks away (as
+/// `an_underwater_camera_sees_through_absorbing_water`).
+fn underwater_wall(pack: &Pack, base: IVec3) -> (WorldMesh, MeshAssets, Scene) {
+    let mut blocks: Vec<(&str, IVec3)> = (-6..=6)
+        .flat_map(|x| (-4..=7).map(move |z| ("dark", IVec3::new(x, 0, z))))
+        .collect();
+    for x in -5..=5 {
+        for z in -3..=5 {
+            for y in 1..=3 {
+                blocks.push(("water", IVec3::new(x, y, z)));
+            }
+        }
+    }
+    for x in -6..=6 {
+        for y in 1..=5 {
+            blocks.push(("glow", IVec3::new(x, y, 6)));
+        }
+    }
+    let (mesh, assets) = world(pack, base, &blocks);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 2.5, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 4.0;
+    (mesh, assets, scene)
+}
+
+#[test]
+fn clarity_and_a_custom_colour_set_the_absorption() {
+    use aktis_scene::WaterColorMode;
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(340, 64, 300);
+    let (mesh, assets, mut scene) = underwater_wall(&pack, base);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 0;
+    let le = srgb_to_linear(188.0 / 255.0) * EMISSION_RADIANCE;
+    let check = |got: Vec3, want: Vec3, what: &str| {
+        eprintln!("{what}: {got} (want {want})");
+        for c in 0..3 {
+            assert!(
+                (got[c] - want[c]).abs() <= 0.02 * want[c].max(1e-4),
+                "{what}, channel {c}: {got} vs {want}"
+            );
+        }
+    };
+    // Biome colour, clarity 3: the tint's absorption over 3 blocks instead of 8.
+    scene.water.clarity = 3.0;
+    let t = aktis_render::mesh::WATER.map(|c| srgb_to_linear(f32::from(c) / 255.0));
+    let sigma = aktis_pt::water::absorption_over(Vec3::from(t), 3.0);
+    let got = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 16));
+    check(
+        got,
+        le * aktis_pt::water::transmittance(sigma, 5.5),
+        "biome, clarity 3",
+    );
+    // A custom green, clarity 12.
+    scene.water.color_mode = WaterColorMode::Custom;
+    scene.water.color = Vec3::new(0.3, 0.8, 0.4);
+    scene.water.clarity = 12.0;
+    let sigma = aktis_pt::water::absorption_over(scene.water.color, 12.0);
+    let got = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 16));
+    check(
+        got,
+        le * aktis_pt::water::transmittance(sigma, 5.5),
+        "custom, clarity 12",
+    );
+    assert!(got.y > got.z && got.z > got.x, "green water: {got}");
+}
+
+#[test]
+fn murky_water_shows_light_shafts() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(-500, 64, -500);
+    // A pool six blocks deep with black walls and floor under a black roof that has a 2 × 2
+    // hole over its middle; the sun straight overhead.
+    let mut blocks: Vec<(&str, IVec3)> = Vec::new();
+    for x in -8..=8 {
+        for z in -8..=8 {
+            blocks.push(("dark", IVec3::new(x, 0, z)));
+            let edge = x.abs() == 8 || z.abs() == 8;
+            for y in 1..=6 {
+                blocks.push((if edge { "dark" } else { "water" }, IVec3::new(x, y, z)));
+            }
+            if !(0..=1).contains(&x) || !(0..=1).contains(&z) {
+                blocks.push(("dark", IVec3::new(x, 7, z)));
+            }
+        }
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 2;
+    let mut scene = Scene::default();
+    overhead_sun_only(&mut scene);
+    // In the water five blocks north of the hole, looking south at it horizontally.
+    scene.camera.position = base.as_vec3() + Vec3::new(1.0, 3.5, -4.0);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 30.0;
+    let size = (32, 16);
+    // The shaft's columns (the hole spans x 0–2, 5 blocks ahead: about ±11° of the
+    // centre) against columns well to the side.
+    let columns = |img: &[[f32; 3]]| {
+        let col = |x0: usize, x1: usize| {
+            let mut sum = 0.0;
+            for y in 0..size.1 as usize {
+                for x in x0..x1 {
+                    let c = img[y * size.0 as usize + x];
+                    sum += c[0] + c[1] + c[2];
+                }
+            }
+            sum / ((x1 - x0) * size.1 as usize) as f32
+        };
+        (col(14, 18), (col(0, 4) + col(28, 32)) / 2.0)
+    };
+    let clear = linear_image(&gpu, &mut pt, &scene, size, 128);
+    scene.water.murk = 0.15;
+    let murky = linear_image(&gpu, &mut pt, &scene, size, 128);
+    let (clear_shaft, clear_side) = columns(&clear);
+    let (shaft, side) = columns(&murky);
+    eprintln!("light shaft: clear {clear_shaft} / {clear_side}, murky {shaft} / {side}");
+    assert!(
+        shaft > 3.0 * side.max(1e-4),
+        "the shaft stands out in murky water"
+    );
+    assert!(
+        shaft > 5.0 * clear_shaft.max(1e-5),
+        "clear water shows no shaft"
+    );
+}
+
+/// One stone block far below the camera, so the path tracer has a world (its grid box is
+/// small); the camera 30 blocks above the plane looking at the horizon.
+fn plane_scene(pack: &Pack, base: IVec3) -> (WorldMesh, MeshAssets, Scene) {
+    let (mesh, assets) = world(pack, base, &[("stone", IVec3::ZERO)]);
+    let mut scene = Scene::default();
+    scene.sun.altitude = 60.0;
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 30.0, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 20.0;
+    scene.water.plane.enabled = true;
+    scene.water.plane.height = base.y as f32 - 1.0;
+    (mesh, assets, scene)
+}
+
+#[test]
+fn the_water_plane_reaches_the_horizon() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(900, 64, 900);
+    let (mesh, assets, mut scene) = plane_scene(&pack, base);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 1;
+    let size = (32, 32);
+    let with = linear_image(&gpu, &mut pt, &scene, size, 32);
+    scene.water.plane.enabled = false;
+    let without = linear_image(&gpu, &mut pt, &scene, size, 32);
+    let row = |img: &[[f32; 3]], y: usize| {
+        img[y * 32..(y + 1) * 32]
+            .iter()
+            .map(|c| Vec3::from(*c))
+            .sum::<Vec3>()
+            / 32.0
+    };
+    // The horizon is the middle of the image (the plane is 30 blocks down, so its edge is
+    // 0.0° below the level view at infinity; water starts at row 16).
+    for y in 0..14 {
+        let (a, b) = (row(&with, y), row(&without, y));
+        assert!(
+            (a - b).abs().max_element() <= 0.02 * b.max_element(),
+            "sky row {y}: {a} vs {b}"
+        );
+    }
+    // Near the horizon water reflects the sky almost fully (Fresnel at grazing angles), so
+    // the path view only differs a few degrees down.
+    for y in 22..32 {
+        let (a, b) = (row(&with, y), row(&without, y));
+        eprintln!("row {y}: water {a}, no plane {b}");
+        assert!(
+            (a - b).abs().max_element() > 0.1 * b.max_element(),
+            "row {y} below the horizon shows water: {a} vs {b}"
+        );
+    }
+    // The albedo view shows the water's colour on every row below the horizon line.
+    pt.settings.view = PtView::Albedo;
+    scene.water.plane.enabled = true;
+    render(&gpu, &mut pt, &scene, size);
+    let with = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    scene.water.plane.enabled = false;
+    render(&gpu, &mut pt, &scene, size);
+    let without = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    for y in 0..32u32 {
+        let (a, b) = (pixel(&with, 32, 16, y), pixel(&without, 32, 16, y));
+        if y < 16 {
+            assert_eq!(a, b, "albedo row {y} is sky");
+        } else {
+            assert!(
+                (0..3).any(|c| (i32::from(a[c]) - i32::from(b[c])).abs() > 10),
+                "albedo row {y} is water: {a:?} vs {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_water_plane_stays_out_of_the_loaded_area_when_asked() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_materials_pack();
+    let base = IVec3::new(950, 64, -950);
+    // A stone floor a block below the plane's surface; looking straight down at it.
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 0;
+    let mut scene = Scene::default();
+    overhead_sun_only(&mut scene);
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 8.0, 0.5),
+        true,
+        10.0,
+    );
+    scene.water.plane.enabled = true;
+    scene.water.plane.height = base.y as f32 + 1.0;
+    // Outside only (the default): the floor as without a plane.
+    let dry = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 16));
+    scene.water.plane.enabled = false;
+    let none = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 16));
+    assert!(
+        (dry - none).abs().max_element() < 0.01 * none.max_element(),
+        "{dry} vs {none}"
+    );
+    // Everywhere: the floor seen through 1 + 910/1024 − 1 blocks of water, both ways.
+    scene.water.plane.enabled = true;
+    scene.water.plane.outside_only = false;
+    let wet = mean_rgb_linear(&linear_image(&gpu, &mut pt, &scene, (16, 16), 64));
+    let d = 1.0 + pool_surface() - 1.0;
+    let f0 = aktis_pt::water::fresnel_dielectric(1.0, 1.0 / aktis_pt::water::WATER_IOR);
+    let plains = aktis_scene::PLAINS_WATER_LINEAR;
+    let want = none
+        * (1.0 - f0).powi(2)
+        * aktis_pt::water::transmittance(aktis_pt::water::absorption(plains), 2.0 * d);
+    eprintln!("floor under the plane: {wet} (want {want})");
+    for c in 0..3 {
+        assert!(
+            (wet[c] - want[c]).abs() <= 0.03 * want[c],
+            "channel {c}: {wet} vs {want}"
         );
     }
 }

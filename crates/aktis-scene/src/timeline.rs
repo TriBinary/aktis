@@ -89,6 +89,18 @@ pub enum Property {
     FogColor,
     /// `fog.anisotropy`.
     FogAnisotropy,
+    /// `water.wave_height` (M13): blocks.
+    WaterWaveHeight,
+    /// `water.wave_frequency` (M13): waves per block.
+    WaterWaveFrequency,
+    /// `water.color` (M13, vec3, linear RGB): the custom water colour.
+    WaterColor,
+    /// `water.clarity` (M13): absorption distance in blocks.
+    WaterClarity,
+    /// `water.murk` (M13): scattering per block.
+    WaterMurk,
+    /// `water.plane.height` (M13): world y of the water plane's top block.
+    WaterPlaneHeight,
 }
 
 /// Whether a property holds a number or a vector.
@@ -101,8 +113,8 @@ pub enum ValueKind {
 }
 
 impl Property {
-    /// Every property, in UI order (Camera, Sun, Sky, Fog).
-    pub const ALL: [Property; 31] = [
+    /// Every property, in UI order (Camera, Sun, Sky, Fog, Water).
+    pub const ALL: [Property; 37] = [
         Property::CameraPosition,
         Property::CameraYaw,
         Property::CameraPitch,
@@ -134,6 +146,12 @@ impl Property {
         Property::FogBaseHeight,
         Property::FogColor,
         Property::FogAnisotropy,
+        Property::WaterWaveHeight,
+        Property::WaterWaveFrequency,
+        Property::WaterColor,
+        Property::WaterClarity,
+        Property::WaterMurk,
+        Property::WaterPlaneHeight,
     ];
 
     /// The property path used in files, e.g. `"camera.position"`.
@@ -170,6 +188,12 @@ impl Property {
             Property::FogBaseHeight => "fog.base_height",
             Property::FogColor => "fog.color",
             Property::FogAnisotropy => "fog.anisotropy",
+            Property::WaterWaveHeight => "water.wave_height",
+            Property::WaterWaveFrequency => "water.wave_frequency",
+            Property::WaterColor => "water.color",
+            Property::WaterClarity => "water.clarity",
+            Property::WaterMurk => "water.murk",
+            Property::WaterPlaneHeight => "water.plane.height",
         }
     }
 
@@ -181,9 +205,10 @@ impl Property {
     /// Whether keys hold a number or a vector.
     pub fn kind(self) -> ValueKind {
         match self {
-            Property::CameraPosition | Property::CameraLookAt | Property::FogColor => {
-                ValueKind::Vec3
-            }
+            Property::CameraPosition
+            | Property::CameraLookAt
+            | Property::FogColor
+            | Property::WaterColor => ValueKind::Vec3,
             _ => ValueKind::Scalar,
         }
     }
@@ -231,6 +256,12 @@ impl Property {
             Property::FogBaseHeight => s(scene.fog.base_height),
             Property::FogColor => Value::Vec3(scene.fog.color),
             Property::FogAnisotropy => s(scene.fog.anisotropy),
+            Property::WaterWaveHeight => s(scene.water.wave_height),
+            Property::WaterWaveFrequency => s(scene.water.wave_frequency),
+            Property::WaterColor => Value::Vec3(scene.water.color),
+            Property::WaterClarity => s(scene.water.clarity),
+            Property::WaterMurk => s(scene.water.murk),
+            Property::WaterPlaneHeight => s(scene.water.plane.height),
         })
     }
 
@@ -243,6 +274,10 @@ impl Property {
             }
             (Property::FogColor, Value::Vec3(v)) => {
                 scene.fog.color = v;
+                return;
+            }
+            (Property::WaterColor, Value::Vec3(v)) => {
+                scene.water.color = v;
                 return;
             }
             (_, Value::Vec3(_)) | (Property::CameraLookAt, _) => return,
@@ -274,7 +309,15 @@ impl Property {
             (Property::FogHeightFalloff, _) => &mut scene.fog.height_falloff,
             (Property::FogBaseHeight, _) => &mut scene.fog.base_height,
             (Property::FogAnisotropy, _) => &mut scene.fog.anisotropy,
-            (Property::CameraPosition | Property::FogColor, Value::Scalar(_)) => return,
+            (Property::WaterWaveHeight, _) => &mut scene.water.wave_height,
+            (Property::WaterWaveFrequency, _) => &mut scene.water.wave_frequency,
+            (Property::WaterClarity, _) => &mut scene.water.clarity,
+            (Property::WaterMurk, _) => &mut scene.water.murk,
+            (Property::WaterPlaneHeight, _) => &mut scene.water.plane.height,
+            (
+                Property::CameraPosition | Property::FogColor | Property::WaterColor,
+                Value::Scalar(_),
+            ) => return,
         };
         if let Value::Scalar(x) = value {
             *field = x;

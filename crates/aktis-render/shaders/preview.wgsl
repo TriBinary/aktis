@@ -1,4 +1,4 @@
-// Aktis rasterized preview.
+// Aktis rasterized preview. Prepended with `waves.wgsl` (aktis_render::water::WAVES_WGSL).
 //
 // Vertex layout (16 bytes, see `aktis_render::mesh::Vertex`):
 //   location 0  Uint16x4  xyz = (local + 16) * 1024, w = texture layer
@@ -22,11 +22,34 @@ struct Frame {
     forward: vec4<f32>,
     // Fog layers (aktis_render::fog::LayerModel): height, thickness, density.
     fog_layers: array<vec4<f32>, 4>,
+    // Clip space → mesh-relative world (the water plane's rays, M13 task 2).
+    inv_view_proj: mat4x4<f32>,
+    // Water (M13): x = mesh-relative y of the water plane's surface, y = plane mode (0 off,
+    // 1 everywhere, 2 only outside the loaded terrain), z = 1: custom water colour, w unused.
+    water: vec4<f32>,
+    // rgb = the custom water colour (linear) when water.z = 1, else the plane's colour.
+    water_color: vec4<f32>,
+    // x = `block/water_still` layer + 1, y = `block/water_flow` layer + 1 (0 = none).
+    water_layers: vec4<u32>,
+    // The detail area's box (mesh-relative x, z min and max; min > max = none).
+    plane_detail: vec4<f32>,
+    // Far chunk mask (binding 3): xy = mesh-relative corner of its chunk (0, 0), z = chunks
+    // per side (0 = no far terrain).
+    plane_far: vec4<f32>,
+    // xy = output size in pixels.
+    screen: vec4<f32>,
+    // Waves (aktis_render::water::Waves): amplitude (0 = still), frequency, time, tile;
+    // the mesh origin × frequency as fraction and lattice cell.
+    waves: vec4<f32>,
+    wave_frac: vec4<f32>,
+    wave_cell: vec4<i32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var blocks: texture_2d_array<f32>;
 @group(0) @binding(2) var blocks_sampler: sampler;
+// One texel per far chunk: 1 where far terrain is loaded (aktis_render::lod::ChunkMask).
+@group(0) @binding(3) var far_mask: texture_2d<u32>;
 
 struct VertexIn {
     @location(0) pos_layer: vec4<u32>,
@@ -43,7 +66,13 @@ struct VertexOut {
     @location(2) shade: vec3<f32>,
     // Position relative to the mesh origin (for fog).
     @location(3) world: vec3<f32>,
+    // Linear tint without lighting (water's wave shading).
+    @location(4) tint: vec3<f32>,
+    // Bits 0-2 face direction, bit 3 shaded, bit 8 water.
+    @location(5) @interpolate(flat) info: u32,
 }
+
+const INFO_WATER: u32 = 256u;
 
 fn direction_normal(dir: u32) -> vec3<f32> {
     switch dir {
@@ -90,13 +119,50 @@ fn vs_main(in: VertexIn) -> VertexOut {
     }
     light = max(light, emission);
 
+    // Water faces (still or flowing texture) take the custom water colour when set.
+    let layer = in.pos_layer.w + 1u;
+    let water = (frame.water_layers.x != 0u && layer == frame.water_layers.x)
+        || (frame.water_layers.y != 0u && layer == frame.water_layers.y);
+    var tint = srgb_to_linear(vec3<f32>(in.color.xyz) / 255.0);
+    if water && frame.water.z > 0.5 {
+        tint = frame.water_color.rgb;
+    }
+
     var out: VertexOut;
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.uv = in.uv;
     out.layer = in.pos_layer.w;
-    out.shade = srgb_to_linear(vec3<f32>(in.color.xyz) / 255.0) * light;
+    out.shade = tint * light;
     out.world = world;
+    out.tint = tint;
+    out.info = (flags & 15u) | select(0u, INFO_WATER, water);
     return out;
+}
+
+fn frame_waves() -> WaveParams {
+    return WaveParams(frame.waves.x, frame.waves.y, frame.waves.z, i32(frame.waves.w),
+        frame.wave_frac.xy, frame.wave_cell.xy);
+}
+
+// Unit vector from `world` towards the camera (along the view for an orthographic camera).
+fn to_eye(world: vec3<f32>) -> vec3<f32> {
+    if frame.forward.w > 0.5 {
+        return -frame.forward.xyz;
+    }
+    return normalize(frame.eye.xyz - world);
+}
+
+// Water lit with the wave normal (M13 task 1): the face shade of a top face with the tilted
+// normal, plus a glint where the sun's mirror image lies. `up` = seen from above.
+fn wavy_water(base: vec3<f32>, world: vec3<f32>, up: bool) -> vec3<f32> {
+    let n = wave_normal(world.xz, frame_waves());
+    let diffuse = max(dot(n, frame.sun.xyz), 0.0) * frame.sun.w;
+    var c = base * (0.6 + 0.4 * diffuse);
+    if up && frame.sun.y > 0.0 {
+        let r = reflect(-to_eye(world), n);
+        c += vec3<f32>(pow(max(dot(r, frame.sun.xyz), 0.0), 400.0) * 2.0 * frame.sun.w);
+    }
+    return c;
 }
 
 // erfc, Abramowitz & Stegun 7.1.26 (mirror of aktis_render::fog::erfc).
@@ -195,10 +261,95 @@ fn fs_cutout(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(apply_fog(c.rgb * in.shade, in.world), 1.0);
 }
 
+// Translucent faces are drawn without culling, so a water surface shows from below (M13
+// task 5; its top face's back, as the game draws the top twice); every other back face
+// (water sides and bottoms included) is dropped here.
 @fragment
-fn fs_translucent(in: VertexOut) -> @location(0) vec4<f32> {
+fn fs_translucent(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let water = (in.info & INFO_WATER) != 0u;
+    let dir = in.info & 7u;
+    if !front && !(water && dir == 1u) {
+        discard;
+    }
     let c = sample_block(in);
-    return vec4<f32>(apply_fog(c.rgb * in.shade, in.world), c.a);
+    var rgb = c.rgb * in.shade;
+    if water && frame.waves.x > 0.0 && dir <= 1u {
+        rgb = wavy_water(c.rgb * in.tint, in.world, front);
+    }
+    return vec4<f32>(apply_fog(rgb, in.world), c.a);
+}
+
+// ---- Water plane (M13 task 2): a full-screen pass that intersects each pixel's ray ----
+
+// Linear brightness of the water texture's mean (the far palette's water ÷ its tint), so
+// the plane matches far water.
+const PLANE_TEXTURE: f32 = 0.45;
+// Opacity of the plane (the far water's, WATER_ALPHA / 255).
+const PLANE_ALPHA: f32 = 0.745;
+
+struct PlaneOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+@vertex
+fn vs_plane(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+// Whether the plane is hidden at mesh-relative `p` (x, z): in the detail area's box, or in
+// a far chunk with terrain (mode 2 only).
+fn plane_clipped(p: vec2<f32>) -> bool {
+    if frame.water.y < 1.5 {
+        return false;
+    }
+    let d = frame.plane_detail;
+    if p.x >= d.x && p.y >= d.y && p.x < d.z && p.y < d.w {
+        return true;
+    }
+    let n = i32(frame.plane_far.z);
+    if n == 0 {
+        return false;
+    }
+    let c = vec2<i32>(floor((p - frame.plane_far.xy) / 16.0));
+    if any(c < vec2<i32>(0)) || any(c >= vec2<i32>(n)) {
+        return false;
+    }
+    return textureLoad(far_mask, c, 0).r != 0u;
+}
+
+@fragment
+fn fs_plane(@builtin(position) pos: vec4<f32>) -> PlaneOut {
+    let ndc = vec2<f32>(pos.x / frame.screen.x * 2.0 - 1.0, 1.0 - pos.y / frame.screen.y * 2.0);
+    // Two points on the pixel's ray (reverse-Z: 1 = near).
+    let p0 = frame.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+    let p1 = frame.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
+    let a = p0.xyz / p0.w;
+    let d = normalize(p1.xyz / p1.w - a);
+    let y = frame.water.x;
+    if d.y == 0.0 {
+        discard;
+    }
+    let t = (y - a.y) / d.y;
+    if t <= 0.0 {
+        discard;
+    }
+    let p = a + d * t;
+    if plane_clipped(p.xz) {
+        discard;
+    }
+    let clip = frame.view_proj * vec4<f32>(p, 1.0);
+    let up = a.y > y;
+    let base = frame.water_color.rgb * PLANE_TEXTURE;
+    var rgb = base * (0.6 + 0.4 * max(frame.sun.y, 0.0) * frame.sun.w);
+    if frame.waves.x > 0.0 {
+        rgb = wavy_water(base, p, up);
+    }
+    var out: PlaneOut;
+    out.color = vec4<f32>(apply_fog(rgb, p), PLANE_ALPHA);
+    out.depth = clamp(clip.z / clip.w, 0.0, 1.0);
+    return out;
 }
 
 // ---- Far terrain (M8 task 6, aktis_render::lod::FarVertex) ----

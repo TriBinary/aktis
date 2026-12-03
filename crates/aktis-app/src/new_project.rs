@@ -218,6 +218,8 @@ impl NewProject {
         };
         // New projects get the physical sky (M12); files without a model keep Preetham.
         file.scene.sky.model = SkyKind::Nishita;
+        // and noise waves (M13); files without `[water]` keep still water.
+        file.scene.water.waves = aktis_scene::WaveMode::Noise;
         if let Some(base) = base {
             file.world = base.world.clone();
             file.packs = base.packs.clone();
@@ -423,6 +425,11 @@ mod tests {
             blank.scene.sky.model,
             SkyKind::Nishita,
             "new projects: physical sky"
+        );
+        assert_eq!(
+            blank.scene.water.waves,
+            aktis_scene::WaveMode::Noise,
+            "new projects: noise waves"
         );
 
         // Start from another project: its world, packs, engine and lighting, not its camera,

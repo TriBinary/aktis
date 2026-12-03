@@ -281,7 +281,23 @@ background pixels against the CPU sky, ACES and sRGB, within 4), `aktis-pt/tests
 averaged over 4 × 4 directions in the pixel: Nishita at noon away from the sun and at sunset
 towards it, within 3; Preetham still within 2; task 4: a gradient within 3 and a solid colour within 2), `sky_gpu.rs` → `hdri_sky_matches_the_cpu_map_turned_and_mirrored` (task 2, within 2), `pt_gpu.rs` → `hdri_spot_lights_from_its_direction_with_less_noise_when_importance_sampled` (task 2: a 5.7° spot 45° up turned east lights a floor; the pillar's shadow falls west (east > 5 × west); at 16 spp the importance-sampled RMS error against a 2048-spp reference is under a third of BRDF sampling's (0.10 vs 1.55); without importance sampling 4096 spp give the same total within 3 %), `pt_gpu.rs` → `transparent_background_gives_alpha_0_over_the_sky_and_keeps_it_when_denoised` (M12 task 5: alpha 0 over the sky rows and 255 over the floor, floor rows byte-identical to the opaque image, the saved PNG equal to the output, a denoised image keeps the alpha, fog gives partial alpha rising towards the horizon); `preview_gpu.rs` → the red cube test also checks a transparent background clears to (0, 0, 0, 0) with the cube unchanged, `pt_gpu.rs` → `cloud_shadow_lands_where_the_sun_predicts` (M12 task 8: one 3 × 3 × 1 box in an 8 × 8 map, 5 blocks over a floor, the sun 45° up in the east; each floor cell the CPU `CloudLayer::transmittance` says is shaded is darker by more than 20 than every lit one (≈ 97 vs 192), all west of the box; clouds off with a map set is byte-identical to no map; the underside shows from below), `preview_gpu.rs` → `draws_the_cloud_layer_over_the_flat_sky` (a cloudy column's underside at alpha 0.8 over the flat sky, within 3; the clear column and clouds off show the flat sky), `pt_gpu.rs` → `moonlight_lights_the_night_dimly_from_the_moon` (M12 task 10: the sun 30° below the western horizon; at EV 0 the image is nearly black, at EV 8 the open floor matches albedo × (moonlight · sin 30° + glow) / π within 8 and the block's moon shadow falls west; a new moon is far darker) and `the_moon_shows_its_phase_and_stars_come_out_at_night` (the drawn moon overhead: full lit across, first quarter only on the right, gone with the disc hidden; looking up at EV 10 with no moon, stars give bright pixels at Stars 1, none at 0, and none by day), `pt_gpu.rs` → `seen_brightness_leaves_lit_surfaces_unchanged`
 (M12 task 6: floor rows byte-identical with the seen multipliers raised and the disc hidden;
-the sky brightens, the disc goes), `aktis-pt/tests/pt_gpu.rs` also
+the sky brightens, the disc goes), water (M13) in `pt_gpu.rs`:
+`waves_break_up_a_reflection_and_follow_the_clock` (a wall mirrored in water: noise waves
+change it, a later clock changes it again, still water is byte-identical at any time),
+`clarity_and_a_custom_colour_set_the_absorption` (a glowing wall behind 4 blocks of water
+seen from under water, clarity 4 and 16 and a custom colour, each within 0.1 % of
+`L · colour^(d/clarity)`), `murky_water_shows_light_shafts` (sun through a hole in a roof
+over murky water: the shaft ~14× brighter than beside it; murk 0 dark there),
+`the_water_plane_reaches_the_horizon` (the lower rows become water up to the horizon in the
+path and albedo views) and `the_water_plane_stays_out_of_the_loaded_area_when_asked`
+(outside only leaves the loaded floor byte-identical), `flowing_water_faces_are_traced_as_water`
+(the flow layer is water: same image as the still layer); `preview_gpu.rs` →
+`water_shows_from_below_in_the_custom_colour` (the surface from below takes the custom
+colour; waves change it) and
+`the_preview_water_plane_reaches_the_horizon_outside_the_detail_area`; CPU tests in
+`aktis_render::water` (slope against finite differences, continuity, no repeat over 1000
+blocks, tiled repeats, stays put across mesh origins, mean tilt 0.5°–10°) and
+`mesh::fluid` (flow direction and UVs), `aktis-pt/tests/pt_gpu.rs` also
 renders both engines at 1920×1080, a small size and 1920×1080 again (sizes, the same image,
 the same framing), `aktis-pt/tests/pt_gpu.rs` (path tracer's albedo view against the
 preview on handmade blocks: a red cube from two angles, the cube with the camera rolled 90°

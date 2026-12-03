@@ -8,6 +8,20 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Water waves: Light › Water › Waves gives water moving waves (Noise, which never repeats,
+  or Tiled, which repeats every 8 waves) with a keyable height and frequency. They follow the
+  timeline and show in the path tracer and the preview. New projects start with Noise; older
+  projects keep still water. ADR 0027.
+- Water plane: Light › Water › Plane adds endless water at a chosen level that reaches the
+  horizon, everywhere or only outside the loaded area and the far terrain. Path tracer and
+  preview.
+- Water clarity and colour: Light › Water › Clarity sets how deep water takes on its colour
+  (it was fixed at 8 blocks), and Colour picks the biome colour or a custom one. Both can be
+  keyed.
+- Murky water: Light › Water › Murk makes water scatter light, so sunbeams show under water
+  in the path tracer.
+- Flowing water in the preview: sloped and side faces of water and lava use the flowing
+  texture, turned to the way they flow.
 - Physical sky: a new sky model with real sunsets and twilight (sunlight scattered by air,
   haze and ozone). Light › Sky › Model switches between Physical and Preetham; Haze works
   with both. New projects start with Physical, older projects keep Preetham. The preview

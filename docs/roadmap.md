@@ -18,7 +18,7 @@ finishes.
 | M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | Done |
 | M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Done |
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Done |
-| M13 | Water | Waves, water plane, clarity and colour, caustics, murky water | Planned |
+| M13 | Water | Waves, water plane, clarity and colour, murky water, preview water | In progress |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Planned |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Planned |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Planned |
@@ -37,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M13–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M14–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -1741,29 +1741,7 @@ transparent background in shader packs (answer 9), keying the gradient stops (an
 and the sky model or map paths beyond stepping (answer 19), alpha in H.264/H.265 video
 (answer 12), and daylight saving or political time zones for a sun from time (answer 13).
 
-## Planned milestones (M13–M23)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M12 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M13: Water (planned)
+## M13: Water (in progress)
 
 Goal: water that moves, reaches the horizon and can be clear or murky.
 
@@ -1774,19 +1752,98 @@ Decisions:
 3. Caustics: through the sun-sampling mode (M14 task 6) or a separate photon pass. [Sun
    sampling mode]
 
-- [ ] 1. **Waves** (scene, pt, render, sp) *(Chunky: WaterShadingStrategy, SimplexWaterShader;
+Answers (maintainer, 2026-12-03, all defaults):
+
+1. Waves: `noise`, `tiled` or `still`. Tiled is Aktis's own pattern: the same noise with its
+   lattice wrapped every 8 waves (analytic, not a texture), so nothing comes from Chunky.
+2. Waves follow timeline time (`FrameClock::time`); still images use t = 0.
+3. Caustics move to M14 (sun-sampling modes, task 6); M13 has none.
+4. Files without `[water]` keep today's look (still, biome colour, clarity 8); new projects
+   get noise waves.
+5. Waves tilt the normal only (no displacement), on block water, far water and the plane.
+6. The preview shades waves with the same WGSL (`aktis_render::water`), shared with the path
+   tracer.
+7. Shader packs get no waves (task 1 drops `sp`).
+8. Water plane: bottomless; the custom colour, or plains water in Biome mode; "outside only"
+   means outside the detail area and the far terrain; not in shader packs.
+9. Clarity in blocks replaces the 8-block constant; colour mode Biome or Custom.
+10. Murk: one scattering value per block, coloured by the water, Henyey–Greenstein g = 0.7,
+    through the fog's scattering-event code; fog layers stay air-only.
+11. The preview uses `water_flow` on sloped tops and on sides, turned to the flow direction,
+    first animation frame only; lava the same; shader packs get the UVs through the shared
+    mesh.
+12. Water shows from below in the preview: the translucent pipeline stops culling and its
+    shader drops back faces except water tops.
+13. Keyed: wave height, wave frequency, clarity, murk, custom colour, plane level. Modes and
+    switches are not.
+14. A Water section in the Light tab, after Fog.
+15. One ADR, 0027 (wave model and water medium), extending ADR 0013.
+
+- [x] 1. **Waves** (scene, pt, render) *(Chunky: WaterShadingStrategy, SimplexWaterShader;
       path-tracer.md "no waves")*: wave mode, height and frequency. *Verify:* still mode equals
       today; noise normals don't repeat over 1000 blocks.
-- [ ] 2. **Water plane** (scene, pt, render) *(Chunky: waterPlaneEnabled, waterPlaneHeight,
+      *Done:* `[water] waves`, `wave_height`, `wave_frequency`; `waves.wgsl` (3 octaves of
+      3D gradient noise with analytic derivatives, integer-hashed lattice, time as the third
+      axis) and its CPU mirror `aktis_render::water::Waves`, prepended to `trace.wgsl` and
+      `preview.wgsl`. The path tracer tilts horizontal water faces' normal for Fresnel,
+      reflection and refraction (flat when a tilt would send a ray the wrong way); the
+      preview shades with it plus a sun glint. Tests: analytic slope against finite
+      differences, no repeat over 1000 blocks, tiled repeats every tile, stays put across
+      mesh origins, still is flat; GPU: waves break up a reflection and change with the
+      clock, still unchanged.
+- [x] 2. **Water plane** (scene, pt, render) *(Chunky: waterPlaneEnabled, waterPlaneHeight,
       waterPlaneChunkClip)*: endless water at a set height, optionally only outside the loaded
       chunks; works with far terrain. *Verify:* horizon test: water reaches the sky line.
-- [ ] 3. **Clarity and colour** (scene, pt) *(Chunky: waterVisibility, waterOpacity,
+      *Done:* `[water.plane]` (`enabled`, `height`, `outside_only`). Path tracer: a ray–plane
+      hit turned into a made-up far water quad, hidden inside the grid box and over far chunks
+      with columns when outside only. Preview: a full-screen pass that unprojects each pixel,
+      clipped by the detail sections' box and a new far chunk mask (`FarMesh::chunks`,
+      binding 3), writing depth. GPU tests: both engines reach the horizon; outside only
+      leaves the loaded floor unchanged.
+- [x] 3. **Clarity and colour** (scene, pt) *(Chunky: waterVisibility, waterOpacity,
       useCustomWaterColor; path-tracer.md "one clarity constant")*: clarity in blocks, biome
       water colour (M10) or a custom colour. *Verify:* absorption unit tests.
-- [ ] 4. **Murky water** (pt) *(path-tracer.md)*: scattering inside water through the fog
+      *Done:* `clarity`, `color_mode`, `color`: σ = −ln(colour)/clarity, so `clarity` blocks
+      of water take on the colour. The custom colour also tints the preview's water.
+      Tests: `absorption_over` closed form; GPU: a wall behind 4 blocks of water within 0.1 %
+      of the closed form for two clarities and a custom colour.
+- [x] 4. **Murky water** (pt) *(path-tracer.md)*: scattering inside water through the fog
       medium. *Verify:* light shafts appear under water with scattering on.
-- [ ] 5. **Water in the preview** (render) *([render-core.md](subsystems/render-core.md#open-questions))*:
+      *Done:* `murk` (scattering per block): free-flight events inside water through the fog's
+      event code, albedo the water's colour over its clarity, g = 0.7; shadow rays use σ +
+      murk. GPU test: a sunlit shaft through a hole in a roof is ~14× brighter than the
+      water beside it; murk 0 unchanged.
+- [x] 5. **Water in the preview** (render) *([render-core.md](subsystems/render-core.md#open-questions))*:
       visible from below, flowing textures by direction. *Verify:* preview GPU test from below.
+      *Done:* see answers 11 and 12; `fluid::flow_direction`, `flow_uv`; the path tracer
+      also treats the flow layer as water. GPU test: the surface seen from below shows the
+      custom colour and waves change it.
+
+Out of scope for M13: caustics (answer 3, M14 task 6), waves and the water plane in shader
+packs (answers 7 and 8), displaced wave geometry (answer 5), animated flow textures (answer
+11) and scattering in fog layers under water (answer 10).
+
+## Planned milestones (M14–M23)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M13 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
 
 ### M14: Materials & lighting (planned)
 

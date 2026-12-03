@@ -44,7 +44,15 @@ it, `CLOUD_RANGE` = 2048); `clouds.height`, `offset_x`, `offset_z` are the track
 `moon`, `stars`, `phase`; not animatable); `Scene::moon_phase()` gives `night.phase` with a
 manual sun and `solar::moon_phase` (the mean lunar month from a new moon on 2000-01-06
 18:14 UT, cut into eight phases centred on the named ones, Minecraft's numbering) with a sun
-from time.
+from time. Water (M13, ADR 0027): `[water]` (`Water`: `waves` `still` | `noise` | `tiled`,
+`wave_height`, `wave_frequency`, `color_mode` `biome` | `custom`, `color`, `clarity`,
+`murk`) and `[water.plane]` (`WaterPlane`: `enabled`, `height`, `outside_only`). Files
+without `[water]` keep still water, the biome colour and clarity 8; new projects write
+`noise`. `wave_amplitude()` is 0 for still water; `absorption_distance()` and
+`frequency()` clamp to `MIN_WATER_CLARITY` and `MIN_WAVE_FREQUENCY`…`MAX_WAVE_FREQUENCY`;
+`WaterPlane::surface_y()` = `height + 1 − WATER_SOURCE_DROP` (the top of a source block).
+Tracks: `water.wave_height`, `water.wave_frequency`, `water.color`, `water.clarity`,
+`water.murk`, `water.plane.height`; modes and switches are not keyed.
 
 ## Design
 
@@ -144,6 +152,20 @@ anisotropy = 0.6          # Henyey–Greenstein g (−0.95…0.95), path tracer 
 height = 64.0             # world y of the layer's middle
 thickness = 4.0           # blocks from the middle to 1/e of its density (min 0.5)
 density = 0.05            # extinction per block in the middle
+
+[water]                   # M13; files without it: still, biome colour, clarity 8
+waves = "noise"           # still (files without it) | noise (new projects) | tiled (repeats every 8 waves); not animatable
+wave_height = 0.1         # blocks; tilts the normal only, the surface stays flat
+wave_frequency = 0.4      # largest waves per block (0.01–8)
+color_mode = "biome"      # biome (block tint) | custom; not animatable
+color = [0.05, 0.18, 0.78]  # custom: linear RGB the water takes on over `clarity` blocks
+clarity = 8.0             # blocks (min 0.1); path tracer only
+murk = 0.0                # scattering per block inside water (g = 0.7); path tracer only
+
+[water.plane]             # endless water surface; path tracer and preview, not shader packs
+enabled = false           # not animatable
+height = 62               # y of the top water block (62 = sea level); animatable
+outside_only = true       # hidden over the loaded area and the far terrain; not animatable
 ```
 
 Fog extinction at height y: `density · e^(−height_falloff · (y − base_height))`, plus

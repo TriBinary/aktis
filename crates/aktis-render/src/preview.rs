@@ -11,6 +11,10 @@
 //! - Far terrain (M8 task 6, [`crate::lod::FarMesh`]): its own vertex format and two pipelines
 //!   (opaque, translucent water), one instance per region tile. Drawn after the detail
 //!   area's opaque and cutout passes, water before the detail area's translucent pass.
+//! - Water (M13): wave shading and a sun glint on water faces ([`crate::water`]), the custom
+//!   water colour, water seen from below (translucent faces drawn without culling, backs of
+//!   non-water faces discarded), and the water plane: a full-screen pass after the far
+//!   water that intersects each pixel's ray with the plane and writes its depth.
 
 use aktis_assets::TextureArray;
 use wgpu::util::DeviceExt;
@@ -21,6 +25,7 @@ use crate::lod::{FarMesh, FarVertex};
 use crate::mesh::{MeshData, Vertex, WorldMesh, quad_indices};
 use crate::path_overlay::{OverlayRenderer, PathOverlay};
 use crate::sky::background::SkyBackground;
+use crate::water::{WAVES_WGSL, Waves};
 
 /// Blending for translucent faces: colour mixed by alpha, alpha composited "over" (stays 1
 /// over the world, and builds up from 0 over a transparent background, M12).
@@ -106,6 +111,18 @@ struct Target {
 /// The rasterized preview engine.
 pub struct PreviewRenderer {
     pipelines: [wgpu::RenderPipeline; 3],
+    /// The water plane's full-screen pass (M13 task 2).
+    plane_pipeline: wgpu::RenderPipeline,
+    /// The block texture array's view (to rebuild the bind group).
+    blocks_view: wgpu::TextureView,
+    /// The far chunk mask (binding 3; 1×1 zero without far terrain).
+    far_mask: wgpu::TextureView,
+    /// Mesh-relative corner x, z of the far mask and its side in chunks.
+    far_square: [f32; 4],
+    /// Still and flowing water texture layers + 1 (0 = none).
+    water_layers: [u32; 2],
+    /// The detail area's mesh-relative x, z box ([`NO_BOX`] without a world).
+    detail_box: [f32; 4],
     /// Far terrain: opaque, water.
     far_pipelines: [wgpu::RenderPipeline; 2],
     far: Option<GpuFar>,
@@ -150,7 +167,34 @@ struct FrameUniform {
     forward: [f32; 4],
     /// Fog layers (M12 task 9): height, thickness, density; `fog.w` of them used.
     fog_layers: [[f32; 4]; aktis_scene::MAX_FOG_LAYERS],
+    /// Clip space → mesh-relative world.
+    inv_view_proj: [[f32; 4]; 4],
+    /// Plane surface y (mesh-relative), plane mode (0 off, 1 everywhere, 2 outside), 1 =
+    /// custom colour, unused.
+    water: [f32; 4],
+    /// rgb = custom water colour (linear), or the plane's colour.
+    water_color: [f32; 4],
+    /// Still and flowing water texture layers + 1 (0 = none).
+    water_layers: [u32; 4],
+    /// The detail area's box: x, z min and max (mesh-relative).
+    plane_detail: [f32; 4],
+    /// Far chunk mask: mesh-relative corner x, z, chunks per side, unused.
+    plane_far: [f32; 4],
+    /// Output size in pixels.
+    screen: [f32; 4],
+    /// [`Waves::uniform`].
+    waves: [f32; 4],
+    wave_frac: [f32; 4],
+    wave_cell: [i32; 4],
 }
+
+/// The preview's shader: the shared wave functions and `preview.wgsl`.
+fn preview_source() -> String {
+    format!("{WAVES_WGSL}\n{}", include_str!("../shaders/preview.wgsl"))
+}
+
+/// A box no point is inside (no detail area).
+const NO_BOX: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
 
 impl PreviewRenderer {
     /// Creates pipelines and an empty world (the sky is drawn until a world is uploaded).
@@ -158,7 +202,7 @@ impl PreviewRenderer {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("aktis preview shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/preview.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(preview_source().into()),
         });
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("aktis preview bind group layout"),
@@ -190,6 +234,16 @@ impl PreviewRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -216,7 +270,11 @@ impl PreviewRenderer {
                 attributes: &instance_attrs,
             }),
         ];
-        let pipeline = |label: &str, fs: &str, blend: Option<wgpu::BlendState>, write: bool| {
+        let pipeline = |label: &str,
+                        fs: &str,
+                        blend: Option<wgpu::BlendState>,
+                        write: bool,
+                        cull: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -229,7 +287,7 @@ impl PreviewRenderer {
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: Some(wgpu::Face::Back),
+                    cull_mode: cull,
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -312,16 +370,50 @@ impl PreviewRenderer {
             far_pipeline("aktis preview far terrain", None, true),
             far_pipeline("aktis preview far water", Some(OVER), false),
         ];
+        let back = Some(wgpu::Face::Back);
         let pipelines = [
-            pipeline("aktis preview opaque", "fs_opaque", None, true),
-            pipeline("aktis preview cutout", "fs_cutout", None, true),
+            pipeline("aktis preview opaque", "fs_opaque", None, true, back),
+            pipeline("aktis preview cutout", "fs_cutout", None, true, back),
+            // No culling: water shows from below; the shader drops other faces' backs.
             pipeline(
                 "aktis preview translucent",
                 "fs_translucent",
                 Some(OVER),
                 false,
+                None,
             ),
         ];
+        let plane_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("aktis preview water plane"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_plane"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_plane"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: OUTPUT_FORMAT,
+                    blend: Some(OVER),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let frame_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("aktis preview frame uniform"),
@@ -332,15 +424,23 @@ impl PreviewRenderer {
         let sampler = textures::sampler(device);
         // Placeholder until a world's textures arrive.
         let placeholder = textures::placeholder(gpu);
+        let far_mask = mask_texture(gpu, 1, &[0]);
         let bind_group = make_bind_group(
             device,
             &bind_group_layout,
             &frame_buffer,
             &placeholder.view,
             &sampler,
+            &far_mask,
         );
         Self {
             pipelines,
+            plane_pipeline,
+            blocks_view: placeholder.view.clone(),
+            far_mask,
+            far_square: [0.0; 4],
+            water_layers: [0; 2],
+            detail_box: NO_BOX,
             far_pipelines,
             far: None,
             bind_group_layout,
@@ -382,14 +482,33 @@ impl PreviewRenderer {
         let limits = device.limits();
         let gpu_textures = textures::upload(gpu, textures)?;
         let texture_bytes = gpu_textures.bytes;
-        self.bind_group = make_bind_group(
-            device,
-            &self.bind_group_layout,
-            &self.frame_buffer,
-            &gpu_textures.view,
-            &self.sampler,
-        );
+        self.blocks_view = gpu_textures.view.clone();
+        self.rebind(device);
         self.texture_bytes = texture_bytes;
+        self.water_layers =
+            ["minecraft:block/water_still", "minecraft:block/water_flow"].map(|t| {
+                aktis_assets::ResourceLocation::parse(t)
+                    .ok()
+                    .map(|loc| textures.layer(&loc))
+                    .filter(|&l| l != aktis_assets::MISSING_LAYER)
+                    .map_or(0, |l| l + 1)
+            });
+        // The detail area: the sections' x, z bounds.
+        self.detail_box = mesh
+            .sections
+            .iter()
+            .map(|s| s.key * 16 - mesh.origin)
+            .fold(None, |b: Option<(glam::IVec3, glam::IVec3)>, k| {
+                Some(b.map_or((k, k), |(lo, hi)| (lo.min(k), hi.max(k))))
+            })
+            .map_or(NO_BOX, |(lo, hi)| {
+                [
+                    lo.x as f32,
+                    lo.z as f32,
+                    (hi.x + 16) as f32,
+                    (hi.z + 16) as f32,
+                ]
+            });
 
         // Instances: one offset per section, shared by all passes.
         let offsets: Vec<[f32; 3]> = mesh
@@ -566,6 +685,31 @@ impl PreviewRenderer {
             quads,
             bytes,
         });
+        let mask = &mesh.chunks;
+        if mask.side > 0 {
+            self.far_mask = mask_texture(gpu, mask.side, &mask.bytes);
+            self.far_square = [
+                (mask.corner.0 * 16 - origin.x) as f32,
+                (mask.corner.1 * 16 - origin.z) as f32,
+                mask.side as f32,
+                0.0,
+            ];
+        } else {
+            self.far_mask = mask_texture(gpu, 1, &[0]);
+            self.far_square = [0.0; 4];
+        }
+        self.rebind(device);
+    }
+
+    fn rebind(&mut self, device: &wgpu::Device) {
+        self.bind_group = make_bind_group(
+            device,
+            &self.bind_group_layout,
+            &self.frame_buffer,
+            &self.blocks_view,
+            &self.sampler,
+            &self.far_mask,
+        );
     }
 
     /// Sets the image sky's map, loaded by the app from `sky.map` (M12); `None` until it
@@ -587,12 +731,16 @@ impl PreviewRenderer {
     /// Drops the far terrain.
     pub fn clear_far(&mut self) {
         self.far = None;
+        self.far_square = [0.0; 4];
     }
 
     /// Drops the uploaded world and its far terrain (only the sky is drawn afterwards).
     pub fn clear_world(&mut self) {
         self.world = None;
         self.far = None;
+        self.far_square = [0.0; 4];
+        self.detail_box = NO_BOX;
+        self.water_layers = [0; 2];
     }
 
     /// Counts for the uploaded world and far terrain; zero if none.
@@ -674,6 +822,13 @@ impl RenderEngine for PreviewRenderer {
         let fog = FogModel::new(&input.scene.fog, origin.y);
         let sky_linear =
             SKY_SRGB.map(|c| srgb_to_linear(c) as f32 * input.scene.sky.intensity.max(0.0));
+        let water = &input.scene.water;
+        let plane_mode = match (water.plane.enabled, water.plane.outside_only) {
+            (false, _) => 0u32,
+            (true, false) => 1,
+            (true, true) => 2,
+        };
+        let waves = Waves::new(water, origin, input.clock.time).uniform();
         let frame = FrameUniform {
             view_proj: rig.view_proj().to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, input.scene.sun.intensity.max(0.0)],
@@ -692,6 +847,33 @@ impl RenderEngine for PreviewRenderer {
                 .forward
                 .extend(if rig.ortho_height.is_some() { 1.0 } else { 0.0 })
                 .to_array(),
+            inv_view_proj: rig.view_proj().inverse().to_cols_array_2d(),
+            water: [
+                water.plane.surface_y() - origin.y as f32,
+                plane_mode as f32,
+                if water.custom_color().is_some() {
+                    1.0
+                } else {
+                    0.0
+                },
+                0.0,
+            ],
+            water_color: water.plane_color().extend(0.0).to_array(),
+            water_layers: [self.water_layers[0], self.water_layers[1], 0, 0],
+            plane_detail: if self.world.is_some() {
+                self.detail_box
+            } else {
+                NO_BOX
+            },
+            plane_far: if self.far.is_some() {
+                self.far_square
+            } else {
+                [0.0; 4]
+            },
+            screen: [target.size.0 as f32, target.size.1 as f32, 0.0, 0.0],
+            waves: waves.0,
+            wave_frac: waves.1,
+            wave_cell: waves.2,
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
@@ -783,6 +965,10 @@ impl RenderEngine for PreviewRenderer {
                 draw(&mut pass, &self.far_pipelines[0], &far.passes[0]);
                 draw(&mut pass, &self.far_pipelines[1], &far.passes[1]);
             }
+            if plane_mode != 0 {
+                pass.set_pipeline(&self.plane_pipeline);
+                pass.draw(0..3, 0..1);
+            }
             if let Some(world) = &self.world {
                 use_world(&mut pass, world);
                 draw(&mut pass, &self.pipelines[2], &world.passes[2]);
@@ -805,12 +991,37 @@ impl RenderEngine for PreviewRenderer {
     }
 }
 
+/// An `R8Uint` texture of `side × side` chunk flags ([`crate::lod::ChunkMask`]).
+fn mask_texture(gpu: &GpuContext, side: u32, bytes: &[u8]) -> wgpu::TextureView {
+    let texture = gpu.device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: Some("aktis preview far chunk mask"),
+            size: wgpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytes,
+    );
+    texture.create_view(&Default::default())
+}
+
 fn make_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
     frame: &wgpu::Buffer,
     textures: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
+    far_mask: &wgpu::TextureView,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("aktis preview bind group"),
@@ -827,6 +1038,10 @@ fn make_bind_group(
             wgpu::BindGroupEntry {
                 binding: 2,
                 resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(far_mask),
             },
         ],
     })

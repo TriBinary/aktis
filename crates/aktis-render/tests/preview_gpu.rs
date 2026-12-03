@@ -699,3 +699,168 @@ fn draws_the_cloud_layer_over_the_flat_sky() {
     let off = centre(&mut preview, &scene);
     assert!(near(off, flat, 2), "clouds off {off:?}");
 }
+
+// ---- Water (M13) ----
+
+/// `Pack::new` plus `minecraft:water` with a plain light-grey, translucent still texture.
+fn water_pack() -> Pack {
+    let pack = Pack::new();
+    let write = |rel: &str, data: &str| {
+        let p = pack.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    };
+    write(
+        "assets/minecraft/blockstates/water.json",
+        r#"{"variants": {"": {"model": "block/water"}}}"#,
+    );
+    write(
+        "assets/minecraft/models/block/water.json",
+        r#"{"textures": {"particle": "block/water_still"}}"#,
+    );
+    let png = pack
+        .0
+        .join("assets/minecraft/textures/block/water_still.png");
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([200, 200, 200, 170]))
+        .save(png)
+        .unwrap();
+    pack
+}
+
+fn water_mesh(
+    pack: &Pack,
+    base: IVec3,
+    blocks: &[(&str, IVec3)],
+) -> (aktis_render::mesh::WorldMesh, MeshAssets) {
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    for &(name, at) in blocks {
+        let id = grid
+            .states_mut()
+            .intern(BlockState::new(format!("minecraft:{name}")))
+            .unwrap();
+        grid.set(base + at, id);
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    (mesh_world(&grid, &assets), assets)
+}
+
+fn draw(
+    gpu: &GpuContext,
+    preview: &mut PreviewRenderer,
+    scene: &Scene,
+    size: (u32, u32),
+) -> Vec<u8> {
+    preview
+        .render(gpu, &FrameInput::still(scene, size))
+        .unwrap();
+    readback::read_rgba8(gpu, preview.output_texture().unwrap()).unwrap()
+}
+
+#[test]
+fn water_shows_from_below_in_the_custom_colour() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_pack();
+    let base = IVec3::new(-3000, 64, 700);
+    // A 7 × 7 pool two blocks deep with nothing around it; the camera in it, looking up.
+    let blocks: Vec<(&str, IVec3)> = (-3..=3)
+        .flat_map(|x| {
+            (-3..=3).flat_map(move |z| (0..2).map(move |y| ("water", IVec3::new(x, y, z))))
+        })
+        .collect();
+    let (mesh, assets) = water_mesh(&pack, base, &blocks);
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.8, 0.5);
+    scene.camera.pitch = -90.0;
+    scene.camera.fov_y = 30.0;
+    let below = draw(&gpu, &mut preview, &scene, (32, 32));
+    let c = pixel(&below, 32, 16, 16);
+    eprintln!("surface from below: {c:?}");
+    // Sky (135, 184, 255) blended with the water's tinted texture: no longer the plain sky.
+    assert!(
+        !near(c, [135, 184, 255], 6),
+        "the surface shows from below: {c:?}"
+    );
+    assert!(c[2] > c[0], "blue water: {c:?}");
+
+    scene.water.color_mode = aktis_scene::WaterColorMode::Custom;
+    scene.water.color = Vec3::new(1.0, 0.0, 0.0);
+    let red = pixel(&draw(&gpu, &mut preview, &scene, (32, 32)), 32, 16, 16);
+    eprintln!("custom red from below: {red:?}");
+    assert!(
+        red[0] > c[0] && red[2] < c[2],
+        "custom colour: {red:?} vs {c:?}"
+    );
+
+    // Waves shade the surface unevenly (seen from above, with the glint).
+    scene.water = aktis_scene::Water::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 6.0, 0.5);
+    scene.camera.pitch = 90.0;
+    scene.camera.fov_y = 60.0;
+    let still = draw(&gpu, &mut preview, &scene, (32, 32));
+    scene.water.waves = aktis_scene::WaveMode::Noise;
+    scene.water.wave_height = 0.4;
+    let wavy = draw(&gpu, &mut preview, &scene, (32, 32));
+    let changed = still
+        .chunks(4)
+        .zip(wavy.chunks(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!("waves change {changed} of 1024 pixels");
+    assert!(changed > 100, "{changed}");
+}
+
+#[test]
+fn the_preview_water_plane_reaches_the_horizon_outside_the_detail_area() {
+    let Some(gpu) = gpu() else { return };
+    let pack = water_pack();
+    let base = IVec3::new(5000, 64, 5000);
+    // A 5 × 5 stone floor whose top lies 0.89 blocks below the plane's surface.
+    let blocks: Vec<(&str, IVec3)> = (-2..=2)
+        .flat_map(|x| (-2..=2).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    let (mesh, assets) = water_mesh(&pack, base, &blocks);
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 30.0, 0.5);
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 20.0;
+    scene.water.plane.height = base.y as f32 + 1.0;
+    let without = draw(&gpu, &mut preview, &scene, (32, 32));
+    scene.water.plane.enabled = true;
+    let with = draw(&gpu, &mut preview, &scene, (32, 32));
+    for y in 0..32 {
+        let (a, b) = (pixel(&with, 32, 16, y), pixel(&without, 32, 16, y));
+        if y < 16 {
+            assert_eq!(a, b, "row {y} is sky");
+        } else {
+            assert!(
+                !near(a, [b[0], b[1], b[2]], 10),
+                "row {y} is water: {a:?} vs {b:?}"
+            );
+        }
+    }
+    // Straight down onto the floor: outside only (the default) leaves it dry; everywhere
+    // covers it.
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 6.0, 0.5);
+    scene.camera.pitch = 90.0;
+    scene.camera.fov_y = 10.0;
+    let dry = pixel(&draw(&gpu, &mut preview, &scene, (32, 32)), 32, 16, 16);
+    scene.water.plane.outside_only = false;
+    let wet = pixel(&draw(&gpu, &mut preview, &scene, (32, 32)), 32, 16, 16);
+    scene.water.plane.enabled = false;
+    let none = pixel(&draw(&gpu, &mut preview, &scene, (32, 32)), 32, 16, 16);
+    eprintln!("floor: dry {dry:?}, wet {wet:?}, no plane {none:?}");
+    assert_eq!(dry, none);
+    assert_ne!(wet, none);
+}
