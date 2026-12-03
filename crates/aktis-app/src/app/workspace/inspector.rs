@@ -234,6 +234,32 @@ impl AktisApp {
                     });
                 });
                 theme::rule(ui);
+                theme::section(ui, "Lens");
+                let cam = &mut edit.camera;
+                ui.horizontal(|ui| {
+                    keys.button(ui, Property::CameraAperture);
+                    theme::row(ui, "Aperture", |ui| {
+                        theme::slider(ui, egui::Slider::new(&mut cam.aperture, 0.0..=2.0))
+                            .on_hover_text(
+                                "Lens radius in blocks; 0 is all sharp. Path tracer only",
+                            )
+                    });
+                });
+                ui.horizontal(|ui| {
+                    keys.button(ui, Property::CameraFocusDistance);
+                    theme::row(ui, "Focus", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(
+                                &mut cam.focus_distance,
+                                aktis_scene::MIN_FOCUS_DISTANCE..=1024.0,
+                            )
+                            .logarithmic(true),
+                        )
+                        .on_hover_text("Distance in focus, in blocks. Path tracer only")
+                    });
+                });
+                theme::rule(ui);
                 ui.collapsing(egui::RichText::new("Controls").color(theme::DIM), |ui| {
                     for (key, what) in [
                         ("W A S D", "Move"),

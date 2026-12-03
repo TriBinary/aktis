@@ -64,6 +64,9 @@ struct Frame {
     // x = chunk table offset, y = column offset (u32s), z = water texel (sRGB rgba8),
     // w = unused (each column carries its biome's water tint, M10).
     far_misc: vec4<u32>,
+    // Thin lens (M11): x = lens radius in blocks (0 = pinhole), y = focus distance along
+    // forward (blocks).
+    lens: vec4<f32>,
 }
 
 struct Quad {
@@ -737,6 +740,42 @@ fn primary_dir(pixel: vec2<f32>) -> vec3<f32> {
     let tan_half = frame.eye.w;
     return normalize(frame.forward.xyz + frame.right.xyz * (ndc.x * tan_half * frame.forward.w)
         + frame.up.xyz * (ndc.y * tan_half));
+}
+
+// Shirley–Chiu concentric map of [0, 1)² onto the unit disk (aktis_render::camera mirror).
+fn concentric_disk(u: vec2<f32>) -> vec2<f32> {
+    let o = 2.0 * u - vec2<f32>(1.0);
+    if o.x == 0.0 && o.y == 0.0 {
+        return vec2<f32>(0.0);
+    }
+    var r: f32;
+    var theta: f32;
+    if abs(o.x) > abs(o.y) {
+        r = o.x;
+        theta = 0.25 * PI * (o.y / o.x);
+    } else {
+        r = o.y;
+        theta = 0.5 * PI - 0.25 * PI * (o.x / o.y);
+    }
+    return r * vec2<f32>(cos(theta), sin(theta));
+}
+
+struct Ray {
+    origin: vec3<f32>,
+    dir: vec3<f32>,
+}
+
+// Camera ray through `pixel` with the thin lens (CameraRig::lens_ray mirror). Aperture 0
+// draws no random numbers, so pinhole images stay exactly as before.
+fn camera_ray(pixel: vec2<f32>) -> Ray {
+    let dir = primary_dir(pixel);
+    if frame.lens.x <= 0.0 {
+        return Ray(frame.eye.xyz, dir);
+    }
+    let focus = frame.eye.xyz + dir * (frame.lens.y / dot(dir, frame.forward.xyz));
+    let disk = concentric_disk(vec2<f32>(rand(), rand())) * frame.lens.x;
+    let origin = frame.eye.xyz + frame.right.xyz * disk.x + frame.up.xyz * disk.y;
+    return Ray(origin, normalize(focus - origin));
 }
 
 // Albedo view: what the preview shows, traced. Front faces only (the preview culls back
@@ -1832,7 +1871,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // Jittered position inside the pixel (anti-aliasing).
     let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
     let feature_view = frame.size.w != VIEW_PATH;
-    var l = path_radiance(frame.eye.xyz, primary_dir(pixel), feature_view);
+    let ray = camera_ray(pixel);
+    var l = path_radiance(ray.origin, ray.dir, feature_view);
 
     // Denoiser features, accumulated like the radiance (same jitter, so the same pixel filter).
     var albedo_sum = vec4<f32>(feature_albedo, 1.0);

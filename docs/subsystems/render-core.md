@@ -59,7 +59,12 @@ are marked or hidden (`UnknownBlocks`). See "Biome tints" below.
   (roll included; at roll 0 `right` is parallel to the ground), `view()` (looks along
   `forward` with the rig's `up`), `proj()`
   (reverse-Z, infinite far, near `NEAR` = 0.05, wgpu clip space), `view_proj()`,
-  `ray_dir(pixel)` (primary ray for the path tracer) and `project(point)`. Pixel
+  `ray_dir(pixel)` (primary ray for the path tracer) and `project(point)`. Thin lens (M11,
+  ADR 0025): `aperture` and `focus_distance` (clamped to ≥ 0 and ≥ `MIN_FOCUS_DISTANCE`),
+  `lens_ray(pixel, sample)` → `(origin, dir)` through the lens disk
+  (`concentric_disk(sample)` × aperture) towards the focus plane; aperture 0 gives
+  `(eye, ray_dir(pixel))`. Unit tests: every lens ray of a pixel meets on the focus plane;
+  the disk mapping stays inside the unit disk. The preview ignores the lens. Pixel
   coordinates: (0, 0) is the image's top-left corner, y down, pixel centres at `i + 0.5`.
   Both engines use it, so their images line up; a unit test checks that every primary ray
   projects back onto its pixel.

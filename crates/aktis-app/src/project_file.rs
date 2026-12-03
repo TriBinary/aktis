@@ -70,19 +70,47 @@ pub struct View {
     pub roll: f32,
     /// Vertical field of view in degrees.
     pub fov_y: f32,
+    /// Lens radius in blocks (M11; missing in older files = 0, pinhole).
+    pub aperture: f32,
+    /// Focus distance in blocks (M11).
+    pub focus_distance: f32,
 }
 
-impl Default for View {
-    fn default() -> Self {
-        let camera = aktis_scene::Camera::default();
+impl View {
+    /// A view named `name` of `camera`'s placement and lens.
+    pub fn of(name: String, camera: &aktis_scene::Camera) -> Self {
         Self {
-            name: String::new(),
+            name,
             position: camera.position,
             yaw: camera.yaw,
             pitch: camera.pitch,
             roll: camera.roll,
             fov_y: camera.fov_y,
+            aperture: camera.aperture,
+            focus_distance: camera.focus_distance,
         }
+    }
+
+    /// Moves `camera` to this view (exposure is kept).
+    pub fn apply(&self, camera: &mut aktis_scene::Camera) {
+        camera.position = self.position;
+        camera.yaw = self.yaw;
+        camera.pitch = self.pitch;
+        camera.roll = self.roll;
+        camera.fov_y = self.fov_y;
+        camera.aperture = self.aperture;
+        camera.focus_distance = self.focus_distance;
+    }
+
+    /// Whether `camera` is on this view.
+    pub fn matches(&self, camera: &aktis_scene::Camera) -> bool {
+        *self == Self::of(self.name.clone(), camera)
+    }
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self::of(String::new(), &aktis_scene::Camera::default())
     }
 }
 

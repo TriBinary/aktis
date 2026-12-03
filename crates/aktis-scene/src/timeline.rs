@@ -39,6 +39,10 @@ pub enum Property {
     CameraFovY,
     /// `camera.exposure` (EV).
     CameraExposure,
+    /// `camera.aperture` (lens radius in blocks).
+    CameraAperture,
+    /// `camera.focus_distance` (blocks).
+    CameraFocusDistance,
     /// `camera.look_at` (vec3): not a scene field; when keyed it sets yaw and pitch.
     CameraLookAt,
     /// `sun.azimuth` (degrees, wraps).
@@ -76,13 +80,15 @@ pub enum ValueKind {
 
 impl Property {
     /// Every property, in UI order (Camera, Sun, Sky, Fog).
-    pub const ALL: [Property; 18] = [
+    pub const ALL: [Property; 20] = [
         Property::CameraPosition,
         Property::CameraYaw,
         Property::CameraPitch,
         Property::CameraRoll,
         Property::CameraFovY,
         Property::CameraExposure,
+        Property::CameraAperture,
+        Property::CameraFocusDistance,
         Property::CameraLookAt,
         Property::SunAzimuth,
         Property::SunAltitude,
@@ -106,6 +112,8 @@ impl Property {
             Property::CameraRoll => "camera.roll",
             Property::CameraFovY => "camera.fov_y",
             Property::CameraExposure => "camera.exposure",
+            Property::CameraAperture => "camera.aperture",
+            Property::CameraFocusDistance => "camera.focus_distance",
             Property::CameraLookAt => "camera.look_at",
             Property::SunAzimuth => "sun.azimuth",
             Property::SunAltitude => "sun.altitude",
@@ -154,6 +162,8 @@ impl Property {
             Property::CameraRoll => s(scene.camera.roll),
             Property::CameraFovY => s(scene.camera.fov_y),
             Property::CameraExposure => s(scene.camera.exposure),
+            Property::CameraAperture => s(scene.camera.aperture),
+            Property::CameraFocusDistance => s(scene.camera.focus_distance),
             Property::CameraLookAt => return None,
             Property::SunAzimuth => s(scene.sun.azimuth),
             Property::SunAltitude => s(scene.sun.altitude),
@@ -186,6 +196,8 @@ impl Property {
             (Property::CameraRoll, _) => &mut scene.camera.roll,
             (Property::CameraFovY, _) => &mut scene.camera.fov_y,
             (Property::CameraExposure, _) => &mut scene.camera.exposure,
+            (Property::CameraAperture, _) => &mut scene.camera.aperture,
+            (Property::CameraFocusDistance, _) => &mut scene.camera.focus_distance,
             (Property::SunAzimuth, _) => &mut scene.sun.azimuth,
             (Property::SunAltitude, _) => &mut scene.sun.altitude,
             (Property::SunIntensity, _) => &mut scene.sun.intensity,

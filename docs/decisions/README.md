@@ -31,3 +31,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0022](0022-projects-and-workspaces.md) | The app opens on a Home screen of projects; each project is an Image or a Video project with its own workspace | Accepted |
 | [0023](0023-graphite-theme-and-plain-text.md) | The Graphite theme: one theme module, bundled OFL fonts, the ΑΚΤΙΣ banner, and plain UI text | Accepted |
 | [0024](0024-everything-built-in.md) | Every feature is built in: the denoiser is a default feature and releases ship an LGPL ffmpeg | Accepted |
+| [0025](0025-camera-model.md) | The camera is flat optional `[camera]` fields plus one projection enum; numbers are tracks; thin-lens rays come from the shared rig; motion blur passes camera snapshots | Accepted |

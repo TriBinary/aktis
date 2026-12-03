@@ -2635,3 +2635,83 @@ fn far_terrain_shades_the_detail_area() {
     pt.clear_far();
     assert_eq!(pt.stats().far_bytes, 0);
 }
+
+/// Mean over rows `rows` of the largest jump in brightness between neighbouring pixels in
+/// columns `cols`: a sharp silhouette against the sky jumps in one pixel, a blurred one
+/// spreads the jump over several.
+fn edge_jump(
+    rgba: &[u8],
+    width: u32,
+    rows: std::ops::Range<u32>,
+    cols: std::ops::Range<u32>,
+) -> f32 {
+    let luma = |x: u32, y: u32| {
+        let p = pixel(rgba, width, x, y);
+        f32::from(p[0]) + f32::from(p[1]) + f32::from(p[2])
+    };
+    let n = rows.len() as f32;
+    rows.map(|y| {
+        cols.clone()
+            .skip(1)
+            .map(|x| (luma(x, y) - luma(x - 1, y)).abs())
+            .fold(0.0, f32::max)
+    })
+    .sum::<f32>()
+        / n
+}
+
+#[test]
+fn depth_of_field_keeps_the_focus_plane_sharp_and_blurs_behind() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(2_000, 64, -1_500);
+    // Two pillars against the sky, the camera facing south (+z) at x 0.5: a near one 7.5
+    // blocks ahead on the image's left (east), a far one 23.5 blocks ahead on the right.
+    let mut blocks = Vec::new();
+    for y in 0..4 {
+        blocks.push(("stone", IVec3::new(3, y, 8)));
+        blocks.push(("stone", IVec3::new(-8, y, 24)));
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 2.0, 0.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 40.0;
+    scene.sun.intensity = 0.0;
+    let size = (128, 64);
+    let image = |pt: &mut PathTracer, scene: &Scene, spp: u32| {
+        pt.reset();
+        passes(&gpu, pt, scene, size, spp);
+        readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap()
+    };
+
+    let pinhole = image(&mut pt, &scene, 1);
+    // Aperture 0 is today's pinhole image, whatever the focus distance.
+    scene.camera.focus_distance = 3.0;
+    assert_eq!(
+        image(&mut pt, &scene, 1),
+        pinhole,
+        "aperture 0 is the pinhole"
+    );
+
+    let rows = 26..38;
+    let (near, far) = (0..64, 64..128);
+    let sharp = image(&mut pt, &scene, 128);
+    scene.camera.aperture = 0.5;
+    scene.camera.focus_distance = 7.5;
+    let dof = image(&mut pt, &scene, 128);
+    let (near_sharp, near_dof) = (
+        edge_jump(&sharp, size.0, rows.clone(), near.clone()),
+        edge_jump(&dof, size.0, rows.clone(), near),
+    );
+    let (far_sharp, far_dof) = (
+        edge_jump(&sharp, size.0, rows.clone(), far.clone()),
+        edge_jump(&dof, size.0, rows, far),
+    );
+    eprintln!("edge jumps: near {near_sharp} → {near_dof}, far {far_sharp} → {far_dof}");
+    // The far pillar's blur circle is about 8 px wide; the near one is in focus.
+    assert!(near_dof > 0.8 * near_sharp, "the focus plane stays sharp");
+    assert!(far_dof < 0.5 * far_sharp, "behind the focus plane blurs");
+}

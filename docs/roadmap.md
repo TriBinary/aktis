@@ -16,7 +16,7 @@ finishes.
 | M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
 | M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | Done |
 | M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | Done |
-| M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Planned |
+| M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | In progress |
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Planned |
 | M13 | Water | Waves, water plane, clarity and colour, caustics, murky water | Planned |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Planned |
@@ -1464,7 +1464,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M11: Camera & lens (planned)
+### M11: Camera & lens (in progress)
 
 Goal: photographic camera controls and non-pinhole projections in the path tracer, all
 animatable where it makes sense.
@@ -1480,10 +1480,47 @@ Decisions:
 4. Motion blur: shutter angle per frame, sampled across the frame's time in the path tracer.
    [Shutter angle, default 180°, Video projects only]
 
-- [ ] 1. **Depth of field** (scene, pt, app) *(Chunky: Camera dof / subjectDistance)*: thin
+Answers (maintainer, 2026-12-03, all defaults):
+
+1. Thin lens: `camera.aperture` = lens radius in blocks, `camera.focus_distance` in blocks
+   along the view direction. No f-stop field.
+2. The preview and shader packs draw pinhole (with lens shift) and orthographic; other
+   projections are path tracer only, with the pinhole preview while moving.
+3. Choosing a 360° projection sets the canvas to 2:1 (stacked stereo 1:1), with a note.
+4. `[output] shutter_angle`, default 180°, Video projects only, not animatable.
+5. File shape: `camera.projection` = `perspective` (default) | `orthographic` | `fisheye` |
+   `stereographic` | `equirectangular` | `panoramic_slot` | `ods_left` | `ods_right` |
+   `ods_stacked`, plus flat optional fields `aperture`, `aperture_shape`, `focus_distance`,
+   `shift_x`, `shift_y`, `ortho_height`, `eye_separation`. One ADR for the camera model
+   (ADR 0025).
+6. Tracks: aperture, focus distance, shift, orthographic height, eye separation.
+   Projection and aperture shape aren't keyed.
+7. `fov_y` is the vertical field of fisheye and stereographic; panoramic slot keeps it
+   vertical and covers 360° across; equirectangular and ODS ignore it.
+8. Orthographic size is the view **height** in blocks (`ortho_height`), like `fov_y`.
+9. Orthographic rays start on the camera's plane (behind it is cut away).
+10. Isometric presets at 35.26° ("Isometric").
+11. Lens shift in fractions of the image height, both axes (`shift_y` 0.5 = up by half).
+12. Aperture masks: PNG only, copied into the project folder (`lens/`), greyscale,
+    resampled to 256².
+13. Click to focus: "Pick" in the Camera tab, then click in the viewport, Esc cancels;
+    `aktis_pt::accel` CPU traversal along the projection's ray.
+14. Motion blur: `FrameInput` carries 8 camera snapshots across the shutter; the path tracer
+    picks a time per sample and interpolates linearly. Only the camera moves.
+15. See 4.
+16. Eye separation 0.065 blocks; stacked = left eye on top.
+17. `[[views]]` keep the lens fields; missing ones take the defaults.
+18. All tasks in one run, uncommitted, a commit message per task; stop after task 1 for a
+    check of the scene fields and ADR.
+
+- [x] 1. **Depth of field** (scene, pt, app) *(Chunky: Camera dof / subjectDistance)*: thin
       lens in ray generation; `camera.aperture` and `camera.focus_distance`, both animatable.
       *Verify:* GPU test: a block at the focus distance stays sharp, one far behind blurs;
       aperture 0 equals today's image.
+      *Done:* `CameraRig::lens_ray` + WGSL `camera_ray` (concentric disk, no extra random
+      numbers at aperture 0); tracks `camera.aperture`, `camera.focus_distance`; Lens section
+      in the Camera tab; views keep the lens; ADR 0025. GPU test
+      `depth_of_field_keeps_the_focus_plane_sharp_and_blurs_behind`.
 - [ ] 2. **Click to focus** (app) *(Chunky)*: a picker in the Camera tab sets the focus
       distance from the hit under the cursor (CPU traversal). *Verify:* unit test with the CPU
       traversal on a fixture.

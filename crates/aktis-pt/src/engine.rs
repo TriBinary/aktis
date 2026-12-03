@@ -160,6 +160,7 @@ struct FrameUniform {
     far_min: [f32; 4],
     far_dims: [u32; 4],
     far_misc: [u32; 4],
+    lens: [f32; 4],
 }
 
 /// Uploaded far terrain ([`FarField`], M8 task 7).
@@ -1044,6 +1045,7 @@ impl RenderEngine for PathTracer {
             }),
             far_dims: self.far.as_ref().map_or([0; 4], |f| f.dims),
             far_misc: self.far.as_ref().map_or([0; 4], |f| f.misc),
+            lens: [rig.aperture, rig.focus_distance, 0.0, 0.0],
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));

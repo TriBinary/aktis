@@ -6,7 +6,7 @@
 //! from 0,0. Pixel coordinates have (0, 0) at the top-left corner of the image, x right,
 //! y down; pixel `(i, j)` covers `[i, i + 1) × [j, j + 1)`, so its centre is `(i + 0.5, j + 0.5)`.
 
-use aktis_scene::Camera;
+use aktis_scene::{Camera, MIN_FOCUS_DISTANCE};
 use glam::{IVec3, Mat4, Vec2, Vec3, Vec4Swizzles};
 
 /// Near plane distance in blocks (the far plane is at infinity).
@@ -29,6 +29,11 @@ pub struct CameraRig {
     pub aspect: f32,
     /// Image size in pixels (each side at least 1).
     pub size: (u32, u32),
+    /// Lens radius in blocks (thin lens, `Camera::aperture`); `0` = pinhole.
+    pub aperture: f32,
+    /// Distance along [`CameraRig::forward`] of the plane in focus, at least
+    /// [`MIN_FOCUS_DISTANCE`].
+    pub focus_distance: f32,
 }
 
 impl CameraRig {
@@ -45,6 +50,8 @@ impl CameraRig {
             tan_half_fov: (camera.fov_y.to_radians() * 0.5).tan(),
             aspect: size.0 as f32 / size.1 as f32,
             size,
+            aperture: camera.aperture.max(0.0),
+            focus_distance: camera.focus_distance.max(MIN_FOCUS_DISTANCE),
         }
     }
 
@@ -81,6 +88,23 @@ impl CameraRig {
             .normalize()
     }
 
+    /// Primary ray through `pixel` for a thin lens: `(origin, unit direction)`, origin
+    /// relative to the world origin. `lens` is a uniform sample in `[0, 1)²`, mapped onto
+    /// the lens disk (radius [`CameraRig::aperture`], in the `right`/`up` plane) with
+    /// Shirley's concentric mapping. Every ray through one pixel meets on the focus plane,
+    /// so that plane stays sharp. With aperture 0 this is `(eye, ray_dir(pixel))`. The path
+    /// tracer's `camera_ray` in `trace.wgsl` mirrors it.
+    pub fn lens_ray(&self, pixel: Vec2, lens: Vec2) -> (Vec3, Vec3) {
+        let dir = self.ray_dir(pixel);
+        if self.aperture <= 0.0 {
+            return (self.eye, dir);
+        }
+        let focus = self.eye + dir * (self.focus_distance / dir.dot(self.forward));
+        let disk = concentric_disk(lens) * self.aperture;
+        let origin = self.eye + self.right * disk.x + self.up * disk.y;
+        (origin, (focus - origin).normalize())
+    }
+
     /// Pixel coordinates where `point` (relative to the origin) appears, or `None` if it is
     /// behind the near plane.
     pub fn project(&self, point: Vec3) -> Option<Vec2> {
@@ -94,6 +118,22 @@ impl CameraRig {
             (1.0 - ndc.y) * 0.5 * self.size.1 as f32,
         ))
     }
+}
+
+/// Maps a uniform sample in `[0, 1)²` onto the unit disk, keeping areas (Shirley and
+/// Chiu's concentric mapping). The path tracer's WGSL mirror has the same name.
+pub fn concentric_disk(u: Vec2) -> Vec2 {
+    let o = u * 2.0 - Vec2::ONE;
+    if o == Vec2::ZERO {
+        return Vec2::ZERO;
+    }
+    let quarter = std::f32::consts::FRAC_PI_4;
+    let (r, theta) = if o.x.abs() > o.y.abs() {
+        (o.x, quarter * (o.y / o.x))
+    } else {
+        (o.y, 2.0 * quarter - quarter * (o.x / o.y))
+    };
+    Vec2::new(theta.cos(), theta.sin()) * r
 }
 
 #[cfg(test)]
@@ -114,6 +154,57 @@ mod tests {
             ..Camera::default()
         };
         CameraRig::new(&camera, IVec3::new(992, -64, -2016), size)
+    }
+
+    #[test]
+    fn lens_rays_meet_on_the_focus_plane() {
+        let camera = Camera {
+            position: Vec3::new(10.0, 70.0, 5.0),
+            yaw: 30.0,
+            pitch: 15.0,
+            roll: 10.0,
+            aperture: 0.5,
+            focus_distance: 20.0,
+            ..Camera::default()
+        };
+        let r = CameraRig::new(&camera, IVec3::ZERO, (640, 360));
+        for px in [Vec2::new(320.0, 180.0), Vec2::new(3.5, 350.25)] {
+            let pinhole = r.eye + r.ray_dir(px) * (20.0 / r.ray_dir(px).dot(r.forward));
+            for lens in [
+                Vec2::new(0.1, 0.9),
+                Vec2::new(0.99, 0.5),
+                Vec2::new(0.3, 0.2),
+            ] {
+                let (o, d) = r.lens_ray(px, lens);
+                let off = o - r.eye;
+                assert!(off.length() <= 0.5 + 1e-5, "inside the lens");
+                assert!(off.dot(r.forward).abs() < 1e-5, "on the lens plane");
+                // Where this ray crosses the focus plane.
+                let t = (20.0 - off.dot(r.forward)) / d.dot(r.forward);
+                assert!((o + d * t).abs_diff_eq(pinhole, 1e-3), "{px} {lens}");
+            }
+        }
+    }
+
+    #[test]
+    fn aperture_zero_is_the_pinhole_ray() {
+        let r = rig(45.0, 10.0, (100, 50));
+        assert_eq!(r.aperture, 0.0);
+        let px = Vec2::new(12.5, 40.5);
+        assert_eq!(r.lens_ray(px, Vec2::new(0.8, 0.1)), (r.eye, r.ray_dir(px)));
+    }
+
+    #[test]
+    fn concentric_disk_stays_inside_and_reaches_the_rim() {
+        assert_eq!(concentric_disk(Vec2::splat(0.5)), Vec2::ZERO);
+        for i in 0..=16 {
+            for j in 0..=16 {
+                let u = Vec2::new(i as f32, j as f32) / 16.0;
+                assert!(concentric_disk(u).length() <= 1.0 + 1e-5, "{u}");
+            }
+        }
+        assert!((concentric_disk(Vec2::new(1.0, 0.5)).length() - 1.0).abs() < 1e-6);
+        assert!((concentric_disk(Vec2::new(0.0, 0.0)).length() - 1.0).abs() < 1e-6);
     }
 
     #[test]

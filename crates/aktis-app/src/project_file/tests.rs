@@ -95,6 +95,8 @@ fn image() -> ProjectFile {
             pitch: -10.0,
             roll: 2.0,
             fov_y: 50.0,
+            aperture: 0.2,
+            focus_distance: 30.0,
         },
         View {
             name: "Tower".to_owned(),
@@ -176,6 +178,33 @@ fn image_projects_round_trip_and_keep_only_stills() {
     let mut video = full();
     video.views = image().views;
     assert_eq!(video.normalized(), full());
+}
+
+#[test]
+fn views_keep_the_lens_and_older_views_are_pinhole() {
+    let mut camera = aktis_scene::Camera {
+        aperture: 0.3,
+        focus_distance: 12.0,
+        ..aktis_scene::Camera::default()
+    };
+    let view = View::of("A".to_owned(), &camera);
+    assert!(view.matches(&camera));
+    camera.aperture = 0.0;
+    assert!(!view.matches(&camera), "the lens is part of the view");
+    view.apply(&mut camera);
+    assert_eq!((camera.aperture, camera.focus_distance), (0.3, 12.0));
+
+    // A view written before M11.
+    let f = ProjectFile::from_toml(
+        "[project]\nformat = 2\nmode = \"image\"\n[[views]]\nname = \"Old\"\nfov_y = 50.0\n",
+    )
+    .unwrap();
+    let old = &f.views[0];
+    assert_eq!(old.fov_y, 50.0);
+    assert_eq!(
+        (old.aperture, old.focus_distance),
+        (0.0, aktis_scene::DEFAULT_FOCUS_DISTANCE)
+    );
 }
 
 #[test]

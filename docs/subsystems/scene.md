@@ -14,7 +14,9 @@ module reads, writes and evaluates `[timeline]` (`Timeline::scene_at`). Project 
 read and written by `aktis-app` (`project_file.rs`); see "Project file".
 Project format 2 (M9 task 2: project folders, Image/Video mode, canvas, views): read and
 written by `aktis-app` (`project_file.rs`, `project_dir.rs`); format-1 files still open. See
-"Project format 2".
+"Project format 2". Camera lens (M11 task 1, ADR 0025): `camera.aperture` and
+`camera.focus_distance`, read by the path tracer; files without them are pinhole. M11's
+other camera fields (projection, shift, aperture shape…) are `Planned`.
 
 ## Design
 
@@ -41,6 +43,8 @@ pitch = 20.0
 roll = 0.0          # degrees; positive turns the camera clockwise as seen through it
 fov_y = 70.0
 exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
+aperture = 0.0      # lens radius in blocks; 0 = pinhole (all sharp); path tracer only
+focus_distance = 16.0  # blocks along the view direction in focus (min 0.05); path tracer only
 
 [sun]
 azimuth = 135.0
@@ -223,6 +227,8 @@ yaw = 45.0
 pitch = -10.0
 roll = 0.0
 fov_y = 70.0
+aperture = 0.0                   # M11; missing = 0 (pinhole)
+focus_distance = 16.0            # M11; missing = 16
 
 # Video only: [timeline] as in format 1, and [output] without width/height
 ```

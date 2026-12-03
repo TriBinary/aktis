@@ -986,7 +986,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 
 | Tab | Content |
 |---|---|
-| Camera | Position, yaw and pitch readouts, Roll, FOV (vertical; stays when the canvas changes), To player (M10 task 6), Fly speed, the Controls help |
+| Camera | Position, yaw and pitch readouts, Roll, FOV (vertical; stays when the canvas changes), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; the Controls help |
 | Light | Sun altitude, azimuth and size, Haze (sky turbidity), then Fog (density, height falloff, base height, colour, forward scattering) |
 | Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls) |
@@ -1035,7 +1035,8 @@ playback, render queue or Output section; the Inspector has no ◆.
 | Right | The Inspector (see "Video workspace": Camera, Light, Render, Post) |
 | Bottom | The **Renders** strip |
 
-**Views:** saved cameras (position, yaw, pitch, roll, FOV) as `[[views]]` in the project.
+**Views:** saved cameras (position, yaw, pitch, roll, FOV, and since M11 aperture and focus
+distance; `View::of`, `apply`, `matches`) as `[[views]]` in the project.
 **Save view** adds "View 1", "View 2" … from the current camera; clicking a name moves the
 camera there (and shows the live view); **Rename** edits the name in place (Enter or a click
 elsewhere ends it); **Delete** removes it. The view the camera is exactly on is highlighted and its

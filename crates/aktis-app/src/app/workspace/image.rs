@@ -323,13 +323,7 @@ impl AktisApp {
         let c = &self.scene.camera;
         self.views
             .iter()
-            .find(|v| {
-                v.position == c.position
-                    && v.yaw == c.yaw
-                    && v.pitch == c.pitch
-                    && v.roll == c.roll
-                    && v.fov_y == c.fov_y
-            })
+            .find(|v| v.matches(c))
             .map(|v| v.name.clone())
     }
 
@@ -381,23 +375,10 @@ impl AktisApp {
             let n = (1..)
                 .find(|n| !self.views.iter().any(|v| v.name == format!("View {n}")))
                 .expect("a free number");
-            self.views.push(View {
-                name: format!("View {n}"),
-                position: c.position,
-                yaw: c.yaw,
-                pitch: c.pitch,
-                roll: c.roll,
-                fov_y: c.fov_y,
-            });
+            self.views.push(View::of(format!("View {n}"), c));
         }
         if let Some(i) = go {
-            let v = &self.views[i];
-            let c = &mut self.scene.camera;
-            c.position = v.position;
-            c.yaw = v.yaw;
-            c.pitch = v.pitch;
-            c.roll = v.roll;
-            c.fov_y = v.fov_y;
+            self.views[i].apply(&mut self.scene.camera);
             self.image.showing = Showing::Live;
         }
         if let Some((i, name)) = rename_done {

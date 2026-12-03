@@ -9,6 +9,12 @@ pub mod timeline;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+/// Focus distance of a new camera, in blocks.
+pub const DEFAULT_FOCUS_DISTANCE: f32 = 16.0;
+
+/// Smallest focus distance, in blocks; the path tracer clamps to it.
+pub const MIN_FOCUS_DISTANCE: f32 = 0.05;
+
 /// Everything needed to describe how a world should be rendered.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -41,6 +47,12 @@ pub struct Camera {
     /// Exposure in stops (EV): the path tracer scales radiance by `2^exposure` before
     /// tonemapping. `0` = no change. The preview ignores it.
     pub exposure: f32,
+    /// Lens radius in blocks for depth of field (thin lens). `0` = pinhole: everything is
+    /// sharp. Path tracer only.
+    pub aperture: f32,
+    /// Distance in blocks along the view direction that is in focus when
+    /// [`Camera::aperture`] is above 0. Path tracer only.
+    pub focus_distance: f32,
 }
 
 /// Sun direction and strength.
@@ -142,6 +154,8 @@ impl Default for Camera {
             roll: 0.0,
             fov_y: 70.0,
             exposure: 0.0,
+            aperture: 0.0,
+            focus_distance: DEFAULT_FOCUS_DISTANCE,
         }
     }
 }
@@ -275,10 +289,24 @@ mod tests {
         .unwrap();
         assert_eq!((scene.camera.fov_y, scene.camera.exposure), (50.0, 0.0));
         assert_eq!(
+            (scene.camera.aperture, scene.camera.focus_distance),
+            (0.0, DEFAULT_FOCUS_DISTANCE),
+            "files from before M11 are pinhole"
+        );
+        assert_eq!(
             (scene.sun.altitude, scene.sun.angular_diameter),
             (20.0, 0.53)
         );
         assert_eq!((scene.sky.intensity, scene.sky.turbidity), (0.5, 3.0));
+    }
+
+    #[test]
+    fn lens_round_trips() {
+        let mut scene = Scene::default();
+        scene.camera.aperture = 0.25;
+        scene.camera.focus_distance = 42.5;
+        let back = Scene::from_toml(&scene.to_toml().unwrap()).unwrap();
+        assert_eq!(back.camera, scene.camera);
     }
 
     #[test]

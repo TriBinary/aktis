@@ -8,6 +8,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Depth of field in the path tracer: the Camera tab's new Lens section sets the Aperture
+  (lens radius in blocks; 0 keeps everything sharp, as before) and the Focus distance. Both
+  can be keyed in Video projects, and saved views keep them. Saved as `camera.aperture` and
+  `camera.focus_distance`; older projects open unchanged. ADR 0025.
+
 - Light motion in the UI: hover fades, the Inspector's tab underline and segmented controls
   slide to the new choice, nav-tab underlines grow from the centre, and Home ↔ workspace,
   Animate ↔ Deliver and dialogs fade in (dialogs also rise a few points). All within
