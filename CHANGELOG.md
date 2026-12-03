@@ -137,6 +137,10 @@ uses [Semantic Versioning](https://semver.org/).
 - Unchosen segments in segmented controls (Grid / List, mode filter, engine …) gave no
   hover feedback; they now brighten.
 - The Inspector's Render tab showed the Viewport section twice. It now shows it once.
+- Opening the Light tab (or touching a slider whose value reads like "8.0 blocks" or
+  "Waning gibbous") made the Inspector grow wider every frame, squeezing the viewport.
+  Sliders now leave room for their real value box, and a row wider than the Inspector is
+  clipped instead of widening it.
 
 - CI's docs build (`cargo doc` with `-D warnings`) failed on two doc comments in `aktis-app`
   whose `<stem>` / `<name>` placeholders rustdoc read as unclosed HTML tags. They are now

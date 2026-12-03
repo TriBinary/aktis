@@ -104,7 +104,8 @@ Style: square corners everywhere, 1 pt strokes, no shadows, outlined buttons, sl
 | `modal` | A dialog that fades in and rises 4 pt into place (every modal) |
 | `section` / `rule` | A small dim section title / a 1 pt rule; replace headings and group frames |
 | `row` | A dim label in an 88 pt column, then the control (Project panel, Inspector, Deliver) |
-| `slider` | A slider sized to the rest of its row |
+| `slider` | A slider sized to the rest of its row, leaving room for the widest its value box has been (56 pt until first drawn) |
+| `no_widen` | Lays out a panel's content so a row wider than the panel is clipped instead of widening it (Inspector). egui panels keep their content's width, and row-filling sliders would then fill the extra width again, so the panel grew every frame |
 
 ### Motion
 

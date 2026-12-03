@@ -144,6 +144,13 @@ impl AktisApp {
             InspectorTab::ALL.iter().map(|t| (*t, t.label())).collect();
         theme::tabs(ui, &mut self.inspector_tab, &tabs);
         let job = self.job_active();
+        // A row wider than the panel is clipped rather than widening it (and the viewport
+        // shrinking) for good.
+        theme::no_widen(ui, |ui| self.inspector_tab_ui(ui, job));
+    }
+
+    /// The chosen tab, scrolling.
+    fn inspector_tab_ui(&mut self, ui: &mut egui::Ui, job: bool) {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {

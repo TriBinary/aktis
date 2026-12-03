@@ -634,7 +634,7 @@ pub fn placeholder(ui: &Ui, rect: egui::Rect) {
 
 /// Width of the label column in panel rows (points).
 pub const LABEL_WIDTH: f32 = 88.0;
-/// Width kept for a slider's value box (points).
+/// Width kept for a slider's value box (points) until it has been drawn once.
 const VALUE_WIDTH: f32 = 56.0;
 
 /// A panel row: a dim label in a fixed-width column, then whatever `add` draws. The label
@@ -654,11 +654,43 @@ pub fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> egui:
     })
 }
 
-/// A slider sized to the rest of the row, leaving room for its value box.
+/// A slider sized to the rest of the row, leaving room for its value box. The box's width
+/// is the widest it has been drawn (a suffix or a named value can pass `VALUE_WIDTH`), so
+/// the slider fits its row and its rail doesn't change length as the value text does.
 pub fn slider(ui: &mut Ui, slider: egui::Slider<'_>) -> Response {
-    let width = (ui.available_width() - VALUE_WIDTH - ui.spacing().item_spacing.x).max(60.0);
+    // The slider's own id is the next auto id, so this stays put from frame to frame.
+    let key = ui.next_auto_id().with("value_width");
+    let spacing = ui.spacing().item_spacing.x;
+    let value = ui
+        .data(|d| d.get_temp::<f32>(key))
+        .unwrap_or(VALUE_WIDTH + spacing);
+    let width = (ui.available_width() - value).max(60.0);
     ui.spacing_mut().slider_width = width;
-    ui.add(slider)
+    let response = ui.add(slider);
+    let drawn = response.rect.width() - width;
+    if drawn > value {
+        ui.data_mut(|d| d.insert_temp(key, drawn));
+    }
+    response
+}
+
+/// Runs `add` in a child whose overflow is clipped instead of widening `ui`. A resizable
+/// panel keeps its content's width, so one row wider than the panel would otherwise widen
+/// it for good, and controls that fill the row (sliders, rules) then widen it again.
+pub fn no_widen<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let max = ui.available_rect_before_wrap();
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("no_widen")
+            .max_rect(max)
+            .layout(*ui.layout()),
+    );
+    child.shrink_clip_rect(max);
+    let out = add(&mut child);
+    let mut used = child.min_rect();
+    used.max.x = used.max.x.min(max.max.x);
+    ui.advance_cursor_after_rect(used);
+    out
 }
 
 /// Width of the workspace's left panel (points).
@@ -730,5 +762,65 @@ mod tests {
         assert_eq!(frame(&ctx, 1.0, |c| appear(c, id)), 1.0);
         frame(&ctx, 2.0, |_| ());
         assert_eq!(frame(&ctx, 3.0, |c| appear(c, id)), 0.0);
+    }
+
+    /// A slider whose value box is wider than `VALUE_WIDTH` ("8.0 blocks") fits its row and
+    /// doesn't widen a resizable side panel. The panel keeps its content's width and the
+    /// slider filled the panel again, so it used to grow every frame.
+    #[test]
+    fn a_wide_slider_value_does_not_grow_its_panel() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut value = 8.0_f32;
+        let mut width = 0.0;
+        let mut overflow = 0.0;
+        let mut row_right = 0.0;
+        for i in 0..30 {
+            let input = egui::RawInput {
+                time: Some(f64::from(i) / 60.0),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let panel = egui::Panel::right("panel")
+                    .default_size(INSPECTOR_WIDTH)
+                    .frame(bar_frame(Margin::ZERO))
+                    .show(ui, |ui| {
+                        // As the Inspector lays out a row.
+                        no_widen(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    egui::Frame::new()
+                                        .inner_margin(Margin::symmetric(12, 4))
+                                        .show(ui, |ui| {
+                                            let row = row(ui, "Clarity", |ui| {
+                                                slider(
+                                                    ui,
+                                                    egui::Slider::new(&mut value, 0.5..=64.0)
+                                                        .suffix(" blocks"),
+                                                )
+                                            });
+                                            row_right = row.response.rect.right();
+                                        });
+                                });
+                        });
+                    })
+                    .response
+                    .rect;
+                width = panel.width();
+                // Past the frame's 12 point margin.
+                overflow = row_right - (panel.right() - 12.0);
+            });
+            output.textures_delta.clear();
+        }
+        assert!(
+            width <= INSPECTOR_WIDTH + 1.0,
+            "the panel grew to {width} (from {INSPECTOR_WIDTH})"
+        );
+        assert!(overflow <= 0.5, "the row overflows by {overflow}");
     }
 }
