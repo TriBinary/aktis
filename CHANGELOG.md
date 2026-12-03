@@ -48,6 +48,13 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The roadmap now plans milestones M10–M23. Each one lists its tasks, how to check them, and
+  the questions to settle first, with defaults. They cover everything that was planned after
+  0.1.0, plus features studied in Chunky (biome colours, depth of field and other projections,
+  Nishita and HDRI skies, water waves, material overrides, render dumps, block entities,
+  players and more). The Chunky items are to be re-implemented, never copied, because Chunky
+  is GPL-3.0.
+
 - The denoiser is built in by default: `denoise` is now a default feature, and the first
   `cargo build` downloads the pinned Open Image Denoise 2.5.1 package (checked against
   Intel's SHA-256) into `.oidn/`. `cargo run` and `cargo test` find it without `OIDN_DIR`,

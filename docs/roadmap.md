@@ -15,6 +15,20 @@ finishes.
 | M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
 | M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
 | M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | Done |
+| M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | Planned |
+| M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Planned |
+| M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Planned |
+| M13 | Water | Waves, water plane, clarity and colour, caustics, murky water | Planned |
+| M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Planned |
+| M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Planned |
+| M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Planned |
+| M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Planned |
+| M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Planned |
+| M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs | Planned |
+| M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
+| M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
+| M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M9, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -23,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is listed under "After 0.1.0" at the end of this file.
+What's planned next is under "Planned milestones (M10–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -1320,25 +1334,436 @@ M9 tasks 1–9 are built (2026-12-02). Smoke-test rows 36–56 passed on macOS (
 2026-12-02).
 
 M9 closed on 2026-12-02 (maintainer). Open: the Windows (DX12/Vulkan) smoke tests for
-rows 36–56. Leftovers, moved to "After 0.1.0": a picture per view, undo for view edits, the
+rows 36–56. Leftovers, moved to the planned milestones (now M21): a picture per view, undo for view edits, the
 `.aktis` folder as a macOS document package, and the out-of-scope list below.
 
 Out of scope for M9: dockable panels, several open projects, Image variants (one view at
 several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit,
 project templates, JPEG/EXR export.
 
-## After 0.1.0 (planned)
+## Planned milestones (M10–M23)
 
-No milestones are defined yet. Collected from the milestones' out-of-scope notes and the
-subsystem docs' open questions, roughly by how often they came up:
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
 
-| Area | Item | From |
-|---|---|---|
-| Platforms | Windows (DX12/Vulkan) smoke tests by hand for M3–M9 | M3–M9 closes |
-| Platforms | Signed and notarized macOS builds, Authenticode-signed Windows installer | [ci-and-release.md](dev/ci-and-release.md) |
-| World | Biome tints, block entities (chests, signs, …), mobs and armor stands | M1, [world.md](subsystems/world.md), [assets.md](subsystems/assets.md) |
-| Shader packs | Pack options UI, compute passes, raw/resource-location custom textures, `dh_shadow`, cloud/weather/entity programs | [shader-packs.md](subsystems/shader-packs.md) |
-| Path tracer | 16-bit PNG/EXR output (and JPEG export of renders), motion blur, temporal denoising | M2, M7, M9 |
-| Animation | Headless rendering, graph editor and Bézier handles, animated block textures, animating engine settings | M7, [animation.md](subsystems/animation.md) |
-| Projects | Image variants (one view at several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit, project templates, a picture per view, undo for view edits, dockable panels, several open projects, the `.aktis` folder as a macOS document package | M9, [app.md](subsystems/app.md#open-questions) |
-| Big worlds | Re-centring that keeps the overlap, centring the first load on a keyed camera, hiding unseen cave faces, chunk streaming, overhangs and caves far away | M8, [far-terrain.md](subsystems/far-terrain.md) |
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M9 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
+
+### M10: Biomes & world look (planned)
+
+Goal: grass, leaves and water take their biome's colour, blended across biome edges, in every
+engine and in far terrain.
+
+Decisions (defaults in brackets):
+1. Colour source: the pack's `colormap/grass.png`, `foliage.png` and `dry_foliage.png`, looked
+   up by each biome's temperature and downfall, plus the fixed colours and modifiers of some
+   biomes (swamp, badlands, dark forest). [Colormaps plus a built-in table of biome climate
+   values and modifiers, with the save's datapack biomes read when present]
+2. Blend radius. [2 blocks, setting 0–7, as in-game]
+3. Where blended colours live: per vertex in the mesh, or a 3D biome texture on the GPU.
+   [Per vertex: the tint is already a vertex attribute]
+4. Shader packs: give them the biome colour through the vertex colour, like the game. [Yes]
+
+- [ ] 1. **Biome reading** (world): decode the 4×4×4 biome palettes of 1.18+ sections into the
+      `BlockGrid`; `World::load_far` keeps one biome per column. *Verify:* generated-chunk tests
+      (single-value and packed palettes); a real save shows the expected biome at known spots.
+- [ ] 2. **Biome colours** (assets): colormap sampling, built-in climate table, special biomes,
+      datapack biomes (`data/<ns>/worldgen/biome/*.json`). *Verify:* unit tests against
+      handmade colormap PNGs.
+- [ ] 3. **Blended tints in meshing** (render): grass, foliage, dry foliage and water tint
+      indexes take the blended colour; blend-radius setting in the load request (Apply
+      rebuilds). *Verify:* a two-biome fixture has a smooth gradient over the radius; radius 0
+      gives hard edges.
+- [ ] 4. **Engines and far terrain** (pt, sp, render): the path tracer and shader packs read
+      the new tints; the far-terrain palette is tinted per column. *Verify:* GPU test: the same
+      grass block renders a different colour in two biomes; the far edge matches the detail
+      area.
+- [ ] 5. **Hide or mark unknown blocks** (render, app) *(Chunky: hideUnknownBlocks)*: blocks
+      without a model draw as a magenta-black cube (default) or are hidden; a count in the
+      Loaded box. *Verify:* fixture with an unknown block state.
+- [ ] 6. **Camera to player** (world, app) *(Chunky: PlayerEntityData)*: read the player's
+      position and look from `level.dat` / `playerdata`; a "To player" button in the Camera
+      tab. *Verify:* unit test on a generated `level.dat`.
+- [ ] 7. **Open-world warning and live reload** (world, app) *(Chunky: MCRegionChangeWatcher;
+      [world.md](subsystems/world.md#open-questions))*: warn when `session.lock` shows the game
+      has the world open; optional watching of region files that reloads changed chunks in
+      the detail area. *Verify:* a test rewrites a region file and the changed chunk is
+      reported; by hand with the game running.
+
+### M11: Camera & lens (planned)
+
+Goal: photographic camera controls and non-pinhole projections in the path tracer, all
+animatable where it makes sense.
+
+Decisions:
+1. Lens model: thin lens with aperture (f-stop or radius in blocks) and focus distance. [Radius
+   in blocks, like Chunky; show an f-stop equivalent later if asked]
+2. Projections in the preview and shader packs: they draw only pinhole (and orthographic,
+   which a raster can do); other projections show the path tracer only, with the pinhole
+   preview while moving. [Yes]
+3. Panorama canvas: 360° projections set the canvas to 2:1 (or 1:1 for stacked stereo) when
+   chosen. [Yes, with a note]
+4. Motion blur: shutter angle per frame, sampled across the frame's time in the path tracer.
+   [Shutter angle, default 180°, Video projects only]
+
+- [ ] 1. **Depth of field** (scene, pt, app) *(Chunky: Camera dof / subjectDistance)*: thin
+      lens in ray generation; `camera.aperture` and `camera.focus_distance`, both animatable.
+      *Verify:* GPU test: a block at the focus distance stays sharp, one far behind blurs;
+      aperture 0 equals today's image.
+- [ ] 2. **Click to focus** (app) *(Chunky)*: a picker in the Camera tab sets the focus
+      distance from the hit under the cursor (CPU traversal). *Verify:* unit test with the CPU
+      traversal on a fixture.
+- [ ] 3. **Aperture shapes** (scene, pt) *(Chunky: ApertureShape)*: circle, hexagon, pentagon,
+      star, gaussian, or a user-picked mask image, sampled by importance. Shapes are generated
+      in code, not taken from Chunky's images. *Verify:* the bokeh of a point light takes the
+      chosen shape.
+- [ ] 4. **Lens shift** (scene, pt, render) *(Chunky: ShiftProjector)*: horizontal and
+      vertical shift, so tall buildings keep vertical lines; in all engines (it's an
+      off-axis projection). *Verify:* camera-matrix unit tests; shift 0 unchanged.
+- [ ] 5. **Orthographic projection** (scene, pt, render, sp) *(Chunky: ParallelProjector)*:
+      view width in blocks; isometric presets (NE, NW, SE, SW at 30°) in the Camera tab.
+      *Verify:* parallel edges stay parallel in a GPU test; presets give the expected angles.
+- [ ] 6. **Wide projections** (pt) *(Chunky: Fisheye, Stereographic, Panoramic,
+      PanoramicSlot projectors; roadmap M9 "360° panoramas")*: fisheye, stereographic,
+      equirectangular 360°, panoramic slot. *Verify:* direction-mapping unit tests per
+      projection (centre, edges, poles).
+- [ ] 7. **VR stereo** (pt) *(Chunky: ODS projectors)*: omni-directional stereo left, right
+      and both eyes stacked, with eye separation. *Verify:* unit tests: the two eyes differ by
+      the separation at the horizon and meet at the poles.
+- [ ] 8. **Motion blur** (pt, render, app) *(M7)*: rays at random times within the shutter,
+      camera from the timeline at that time. *Verify:* a moving-camera test frame blurs along
+      the motion; a still camera is unchanged.
+
+### M12: Sky & atmosphere (planned)
+
+Goal: a physically based sky with real twilight, image-based skies, clouds and richer fog.
+
+Decisions:
+1. New default sky: keep Preetham, or switch to Nishita for new projects. [Nishita for new
+   projects; old files keep Preetham]
+2. Nishita on the GPU: bake a sky lookup texture when the sun moves. [Yes, 256×128,
+   rebuilt on sun change]
+3. HDRI formats: `.hdr` (Radiance) and `.exr`. [Both; needs an image dependency check]
+4. Clouds: from the pack's `environment/clouds.png` as flat boxes like the game, or volumetric
+   noise. [Game-style boxes, volumetric later]
+5. Night sky: moon from the pack's moon phases texture and procedural stars. [Yes]
+
+- [ ] 1. **Nishita sky** (scene, pt, render, sp) *(Chunky: NishitaSky; [path-tracer.md](subsystems/path-tracer.md#open-questions) "Preetham twilight")*:
+      single-scattering Rayleigh + Mie atmosphere, sky model choice in the Sky tab. *Verify:*
+      CPU tests: zenith bluer than horizon at noon, reddened horizon at sunset, dark at −10°.
+- [ ] 2. **HDRI skymaps** (scene, pt, app) *(Chunky: SKYMAP_EQUIRECTANGULAR /
+      SKYMAP_ANGULAR; path-tracer.md "HDR skymaps later")*: equirectangular and angular
+      (light probe) maps with yaw, pitch, roll and mirror; importance sampling from a 2D CDF
+      (Chunky samples them uniformly). *Verify:* a small handmade HDR with one bright spot
+      lights the scene from that direction; noise lower than uniform sampling at equal spp.
+- [ ] 3. **Skybox** (scene, pt) *(Chunky: SKYBOX)*: six face images. *Verify:* face
+      orientation test.
+- [ ] 4. **Solid and gradient skies** (scene, pt, render, app) *(Chunky: SOLID_COLOR,
+      GRADIENT, GradientEditor)*: a colour or a gradient by elevation with a gradient editor.
+      *Verify:* unit tests for the gradient lookup.
+- [ ] 5. **Transparent background** (pt, render, app) *(Chunky: transparentSky)*: primary
+      rays that miss write alpha 0; PNG export with alpha; the denoiser keeps the alpha.
+      *Verify:* exported PNG has alpha 0 over sky and 1 over blocks.
+- [ ] 6. **Separate seen and lighting brightness** (scene, pt) *(Chunky: Sun
+      apparentBrightness, Sky apparentSkyLightModifier, drawTexture)*: sun and sky each get a
+      "seen" and a "lighting" intensity, and the sun disc can be hidden. *Verify:* changing
+      seen brightness leaves lit surfaces unchanged.
+- [ ] 7. **Sun from date, time and place** (scene, app): latitude, date and time of day give
+      azimuth and altitude; animatable time of day. *Verify:* solar-position unit tests
+      against published values.
+- [ ] 8. **Clouds** (scene, assets, pt, render) *(Chunky: Clouds, CloudMaterial)*: game-style
+      cloud layer from `clouds.png` with height, size and offset (animatable, so they drift).
+      *Verify:* cloud shadow lands where the sun predicts.
+- [ ] 9. **Layered fog** (scene, pt, render) *(Chunky: FogLayer, LAYERED)*: a list of
+      horizontal layers (height, thickness, density) added to the existing height fog.
+      *Verify:* extinction unit tests; empty list equals today.
+- [ ] 10. **Moon and stars** (scene, assets, pt) *(path-tracer.md "night lighting")*: moon
+      disc with phase lighting the scene at night, star field. *Verify:* sun below −6° and
+      moon up gives a dim, moon-lit scene.
+
+### M13: Water (planned)
+
+Goal: water that moves, reaches the horizon and can be clear or murky.
+
+Decisions:
+1. Wave model: procedural noise normals (no tiling), a tiled normal map, or still. [All three,
+   noise by default; the tiled map is generated by Aktis, not Chunky's]
+2. Wave animation follows timeline time. [Yes]
+3. Caustics: through the sun-sampling mode (M14 task 6) or a separate photon pass. [Sun
+   sampling mode]
+
+- [ ] 1. **Waves** (scene, pt, render, sp) *(Chunky: WaterShadingStrategy, SimplexWaterShader;
+      path-tracer.md "no waves")*: wave mode, height and frequency. *Verify:* still mode equals
+      today; noise normals don't repeat over 1000 blocks.
+- [ ] 2. **Water plane** (scene, pt, render) *(Chunky: waterPlaneEnabled, waterPlaneHeight,
+      waterPlaneChunkClip)*: endless water at a set height, optionally only outside the loaded
+      chunks; works with far terrain. *Verify:* horizon test: water reaches the sky line.
+- [ ] 3. **Clarity and colour** (scene, pt) *(Chunky: waterVisibility, waterOpacity,
+      useCustomWaterColor; path-tracer.md "one clarity constant")*: clarity in blocks, biome
+      water colour (M10) or a custom colour. *Verify:* absorption unit tests.
+- [ ] 4. **Murky water** (pt) *(path-tracer.md)*: scattering inside water through the fog
+      medium. *Verify:* light shafts appear under water with scattering on.
+- [ ] 5. **Water in the preview** (render) *([render-core.md](subsystems/render-core.md#open-questions))*:
+      visible from below, flowing textures by direction. *Verify:* preview GPU test from below.
+
+### M14: Materials & lighting (planned)
+
+Goal: material control without a PBR pack, and faster, cleaner lighting in scenes with many
+lights.
+
+Decisions:
+1. Overrides: by block id, by block tag (`#minecraft:leaves`) and by built-in groups (all glass,
+   all ores). [All three; saved in the project]
+2. Overrides vs LabPBR maps: an override wins where set. [Yes]
+3. Light grid: uniform grid of light lists, or a light BVH. [Uniform grid, cell size setting,
+   like Chunky's emitter grid]
+
+- [ ] 1. **Material overrides** (scene, pt, app) *(Chunky: Material, MaterialsTab)*: emission,
+      smoothness, metalness / F0, refractive index per block, tag or group; a Materials page
+      in the Inspector with a block picker. *Verify:* project round trip; an override on stone
+      makes it glow.
+- [ ] 2. **Glass refraction** (pt) *(Chunky: refractive, ior; path-tracer.md "glass doesn't
+      refract")*: blocks marked refractive bend rays with their index; a transmissivity cap
+      *(Chunky)* to limit fireflies. *Verify:* a glass-block GPU test displaces the image
+      behind it as Snell's law predicts.
+- [ ] 3. **Subsurface scattering** (pt) *(Chunky: subSurfaceScattering; LabPBR SSS channel,
+      unused today)*: diffuse transmission for leaves and plants. *Verify:* sunlight through a
+      leaf block lights its shadow side.
+- [ ] 4. **Light grid** (pt) *(Chunky: emitter grid; path-tracer.md "light list ignores
+      distance")*: lights sampled from the cell's list. *Verify:* many-light test save:
+      lower noise at equal spp; sum of light unchanged within noise.
+- [ ] 5. **Light-sampling modes and strength** (scene, pt) *(Chunky:
+      EmitterSamplingStrategy, emitterIntensity)*: none, one, one block, all; a global light
+      multiplier. *Verify:* modes converge to the same image.
+- [ ] 6. **Sun-sampling modes** (scene, pt) *(Chunky: SunSamplingStrategy)*: fast (today),
+      importance, high quality (correct caustics through water and glass). *Verify:* modes
+      converge to the same image on a scene without refraction.
+- [ ] 7. **Map-only emitters as lights** (pt) *(path-tracer.md)*: scan LabPBR emission maps so
+      level-0 emitters are sampled. *Verify:* a map-only emitter lights a nearby wall.
+- [ ] 8. **Preview translucency sorting** (render) *(render-core.md)*: sort translucent quads
+      per section by depth. *Verify:* stained glass in front of water blends in order.
+
+### M15: Output & render workflow (planned)
+
+Goal: deliver renders the way artists and render farms need them.
+
+Decisions:
+1. EXR crate and compression. [Pure-Rust `exr`, ZIP compression]
+2. Render passes: saved as separate files or layers of one EXR. [Layers in one EXR, separate
+   PNGs for 8-bit]
+3. Render dump format: raw `f32` accumulation + sample count + project hash, compressed.
+   [zstd-compressed, Aktis's own format]
+4. Headless CLI name and flags. [`aktis render <project> --spp N --out file --set key=value`]
+
+- [ ] 1. **Float and 16-bit export** (render, app) *(M2, M7, M9; Chunky: PFM, TIFF32)*: EXR
+      (linear, before tonemapping), 16-bit PNG, JPEG for stills and the render queue.
+      *Verify:* round-trip tests; EXR values equal the accumulation buffer.
+- [ ] 2. **Tonemappers** (scene, pt) *(Chunky: Hable, UE4, ACES, gamma-only filters)*: ACES
+      fit (today), AgX, Hable, Reinhard, none; choice in Post. *Verify:* curve unit tests.
+- [ ] 3. **Render passes** (pt, render): albedo, normal, depth, emission, direct sun, sky,
+      block light. *Verify:* passes add up to the beauty image within noise.
+- [ ] 4. **Light groups** (pt, app): sun, sky and block light accumulated separately, mixed in
+      Post with per-group strength and colour, so a finished render can be relit. *Verify:*
+      all groups at 1 equal the normal render.
+- [ ] 5. **Progress snapshots** (app) *(Chunky: saveSnapshots, dumpFrequency)*: save a PNG
+      every N samples during a long render. *Verify:* snapshot count for a 256-spp render at
+      N = 64.
+- [ ] 6. **Render dumps** (pt, app) *(Chunky: RenderDump, -merge-dump)*: save the accumulation
+      buffer; resume after closing; merge dumps of the same project from several machines;
+      the render queue resumes part-way through a frame. *Verify:* render 64 + resume 64 equals
+      128 straight (same seeds); merging two 64-spp dumps gives a 128-spp image.
+- [ ] 7. **Adaptive sampling** (pt): stop sampling pixels whose error estimate is below a
+      threshold. *Verify:* equal error at fewer total samples on the test save.
+- [ ] 8. **More passes per frame** (pt, app) *(path-tracer.md)*: several passes per displayed
+      frame within a time budget. *Verify:* spp per second rises when the GPU has headroom.
+- [ ] 9. **Tiled rendering** (pt, app) *(M9)*: images larger than the GPU texture limit, in
+      tiles. *Verify:* a 2×2 tiled render equals the untiled one at a size both can do.
+- [ ] 10. **Temporal denoising** (pt, app) *(M7)*: OIDN with temporal features or a reprojection
+      pass for animations. *Verify:* lower frame-to-frame flicker on a test sequence.
+- [ ] 11. **Headless rendering** (app) *(M7; Chunky: -render, -target, -set, -snapshot)*:
+      render a project or queue from the command line with setting overrides, no window.
+      *Verify:* CLI integration test renders a fixture project to PNG.
+
+### M16: Block entities (planned)
+
+Goal: the blocks the game draws with code instead of models look right.
+
+Decisions:
+1. Order of work: signs, banners, heads, chests and shulker boxes, beds first; the rest after.
+   [Yes]
+2. Sign text: drawn with the pack's font into a texture, or as quads per glyph. [Texture per
+   sign]
+3. Entity models: rebuilt in code from the game's geometry, described in Aktis's own data. [Yes;
+   textures always from the user's jar]
+
+- [ ] 1. **Block entity reading** (world) *([world.md](subsystems/world.md))*: `block_entities`
+      per chunk with the NBT each type needs. *Verify:* generated-chunk tests.
+- [ ] 2. **Signs and hanging signs** (assets, render) *(Chunky: SignEntity, HangingSignEntity,
+      font loaders)*: board, text with colours and glow. *Verify:* a fixture sign shows its text.
+- [ ] 3. **Banners** (assets, render) *(Chunky: BannerDesign, StandingBanner, WallBanner)*:
+      layered patterns from the pack. *Verify:* layer order test.
+- [ ] 4. **Heads and skulls** (assets, render) *(Chunky: HeadEntity, SkullEntity)*: mob skulls
+      and player heads; skins from the profile in the NBT, downloaded only when the user turns
+      it on. *Verify:* fixture with a skull.
+- [ ] 5. **Chests, ender chests, shulker boxes, beds** (assets, render) *(Chunky: Chest,
+      ShulkerBox, Bed)*. *Verify:* double chests join; beds take their colour.
+- [ ] 6. **Lecterns, books, enchanting tables, bells, decorated pots, chiseled bookshelves,
+      conduits** (assets, render) *(Chunky)*. *Verify:* fixture per block.
+- [ ] 7. **Beacon beams, campfire flames, end portals and gateways** (render, pt) *(Chunky:
+      BeaconBeam, FlameParticles)*: beams and flames glow and light the scene. *Verify:* a
+      beacon beam reaches the build limit and is a light.
+- [ ] 8. **Maps in frames and item components** *([render-core.md](subsystems/render-core.md#open-questions),
+      world.md)*: map pictures from `data/map_N.dat`, text displays, dyed colours and custom
+      model data. *Verify:* fixture map renders its colours.
+
+### M17: Entities & players (planned)
+
+Goal: people and creatures in the scene, from the save or placed by hand.
+
+Decisions:
+1. Which mobs first. [Armor stands, players, cow, pig, sheep, chicken, squid, mooshroom, like
+   Chunky; more on request]
+2. Skins: from a file the user picks, or downloaded from Mojang by player name when the user
+   asks. [Both; the download only on the user's click]
+3. Placed props saved in the project. [Yes, `[[props]]` in the project file]
+
+- [ ] 1. **Entity reading** (world): mobs, armor stands, players from entity files and
+      `playerdata`. *Verify:* generated entity-file tests.
+- [ ] 2. **Armor stands** (render) *(Chunky: ArmorStand)*: pose, arms, base plate, worn armor
+      and held items. *Verify:* fixture pose test.
+- [ ] 3. **Players and skins** (assets, render) *(Chunky: PlayerEntity, MojangApi)*: classic
+      and slim models, second layer, skin from file or download. *Verify:* skin UV layout
+      test with a handmade skin.
+- [ ] 4. **Pose editor and props** (app) *(Chunky: Poser dialog, EntitiesTab)*: place, move,
+      pose and delete players and armor stands; head, arm and leg angles; animatable.
+      *Verify:* project round trip.
+- [ ] 5. **Common mobs** (assets, render) *(Chunky: Cow, Pig, Sheep, Chicken, Squid,
+      Mooshroom entities)*. *Verify:* fixture per mob.
+
+### M18: Selection & imports (planned)
+
+Goal: pick what to render on a map, cut into it, and render builds that aren't in a world.
+
+Decisions:
+1. Map rendering: top-down surface colours from heightmaps, biome layer from M10. [Yes, on the
+   CPU, cached per region]
+2. Free-shape selections: any set of chunks instead of centre + radius. [Yes; the radius stays
+   the default tool]
+3. Structure formats. [Vanilla `.nbt` structures, Sponge `.schem`, Litematica `.litematic`]
+
+- [ ] 1. **Chunk map** (world, app) *(Chunky: ChunkMap, MapView, SurfaceLayer, BiomeLayer;
+      M1 "map-based selection")*: pan and zoom a top-down map; spawn, player and camera icons.
+      *Verify:* map tile tests on a generated world.
+- [ ] 2. **Selecting on the map** (app, world) *(Chunky: SelectChunksInRadiusDialog)*: radius
+      tool and free chunk painting; the project stores the chunk set. *Verify:* project round
+      trip; the loader reads only selected chunks.
+- [ ] 3. **Clip box** (scene, pt, render, sp) *(Chunky: yClipMin / yClipMax)*: a box (or just
+      Y limits) applied at render time without reloading, for cutaways; animatable.
+      *Verify:* blocks outside the box don't render or cast shadows.
+- [ ] 4. **Structure files** (world, app): open `.nbt`, `.schem`, `.litematic` as a world of
+      their own on an empty ground. *Verify:* handmade structure fixtures.
+- [ ] 5. **More launchers** *([assets.md](subsystems/assets.md#open-questions))*: MultiMC
+      forks, CurseForge, Modrinth App. *Verify:* layout fixtures.
+- [ ] 6. **Modded assets** (assets) *(assets.md)*: mod jars as extra asset sources. *Verify:*
+      handmade mod jar fixture.
+- [ ] 7. **Older worlds** (world) *(Chunky: legacy blocks)*: 1.13–1.17 chunk formats, then
+      pre-1.13 numeric ids. Low priority. *Verify:* generated legacy chunks.
+- [ ] 8. **Large chunks and pack overlays** *(world.md, assets.md)*: external `.mcc` chunk
+      files; `overlays.entries` in `pack.mcmeta`. *Verify:* fixtures.
+
+### M19: Shader-pack compatibility II (planned)
+
+Goal: more packs render fully, and their options can be changed. Items from
+[shader-packs.md](subsystems/shader-packs.md#open-questions).
+
+Decisions:
+1. Options UI: generated from `shaders.properties` screens and sliders. [Yes]
+2. Which packs to test against after BSL and Complementary. [Maintainer names them]
+
+- [ ] 1. **Pack options UI** (sp, app): screens, sliders, profiles; saved per pack per project.
+      *Verify:* parsing tests; changing an option rebuilds the pack.
+- [ ] 2. **Compute passes** (sp): `.csh` programs and their dispatch sizes. *Verify:* fixture pack.
+- [ ] 3. **Raw and resource-location custom textures** (sp). *Verify:* fixture pack.
+- [ ] 4. **`dh_shadow`** (sp): far terrain in the shadow pass. *Verify:* far terrain casts shadows.
+- [ ] 5. **Cloud, weather and entity programs** (sp): `gbuffers_clouds`, `_weather`,
+      `_entities`, `_block` for block entities (M16) and entities (M17). *Verify:* fixture pack.
+
+### M20: Animation II (planned)
+
+Goal: finer animation control. Items from [animation.md](subsystems/animation.md#open-questions).
+
+Decisions:
+1. Graph editor in the timeline's bottom panel as a second view. [Yes]
+2. Which engine settings can be animated. [Exposure, spp, fog, sky and water settings; not
+   bounces or resolution]
+
+- [ ] 1. **Graph editor and Bézier handles** (scene, app). *Verify:* interpolation tests.
+- [ ] 2. **Animated block textures** (assets, render, pt, sp): `.mcmeta` frames follow timeline
+      time. *Verify:* frame index at given times.
+- [ ] 3. **Animating engine settings** (scene, app). *Verify:* project round trip; values at
+      the playhead.
+- [ ] 4. **Centring the first load on a keyed camera** *(M8)*. *Verify:* load centre follows
+      the first key.
+
+### M21: Projects II (planned)
+
+Goal: workspace comfort. Items from M9 and [app.md](subsystems/app.md#open-questions).
+
+Decisions:
+1. Image variants: one view rendered at several times of day or sky settings. [Variants override
+   sun, sky and fog only]
+2. Dockable panels: `egui_dock` or Aktis's own. [Ask; needs a dependency check]
+
+- [ ] 1. **Image variants** (app). *Verify:* one render per variant.
+- [ ] 2. **A picture per view and undo for view edits** (app). *Verify:* unit tests.
+- [ ] 3. **Project templates** (app). *Verify:* a new project from a template has its settings.
+- [ ] 4. **Copy settings between projects** (app) *(Chunky: SettingsExport)*: choose groups
+      (camera, sky, water, fog, materials, output) to copy from another project. *Verify:* only
+      the chosen groups change.
+- [ ] 5. **Inspect a block** (app): click a block in the viewport to see its state and
+      material, and jump to its material override (M14). *Verify:* CPU pick test.
+- [ ] 6. **Diorama preset** (app): orthographic camera (M11), clip box (M18) and transparent
+      background (M12) in one step. *Verify:* preset sets all three.
+- [ ] 7. **Dockable panels and several open projects** (app). *Verify:* layout saved and restored.
+- [ ] 8. **`.aktis` as a macOS document package** (app, scripts). *Verify:* Finder shows one icon.
+- [ ] 9. **Translations** (app) *(app.md)*: English first, strings in one module, Chinese next.
+      *Verify:* every UI string comes from the module.
+
+### M22: Big worlds II (planned)
+
+Goal: bigger and smoother worlds. Items from [far-terrain.md](subsystems/far-terrain.md#open-questions).
+
+- [ ] 1. **Re-centring that keeps the overlap** (world, render, pt, sp). *Verify:* chunks in
+      both areas aren't re-read.
+- [ ] 2. **Chunk streaming** around the camera. *Verify:* memory stays inside the budget on a
+      long camera path.
+- [ ] 3. **Hiding unseen cave faces** (render). *Verify:* fewer quads, same image from the
+      surface.
+- [ ] 4. **Overhangs and caves far away** (world, render). *Verify:* an overhang shows in far
+      terrain.
+
+### M23: Platforms & signing (planned)
+
+Goal: the Windows build checked by hand and both platforms signed. Needs the maintainer
+(hardware and certificates), so an agent can only prepare it. See
+[ci-and-release.md](dev/ci-and-release.md).
+
+- [ ] 1. **Windows smoke tests** for M3–M9 rows (DX12 and Vulkan).
+- [ ] 2. **Signed and notarized macOS builds** in the release workflow.
+- [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
+
+Not planned: a plugin system (Chunky has JAR plugins; Aktis keeps features built in, ADR 0024).
