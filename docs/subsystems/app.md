@@ -307,7 +307,8 @@ world is rebuilt from those blocks like Apply (`start_load` with `Reuse`, camera
 re-centred world keeps following the camera). Engines restart their accumulation with the
 new world. Far terrain isn't refreshed. Paused while a load runs, during video renders and
 while the queue runs (`job_active`); chunks saved meanwhile are reported at the next poll.
-The whole detail area is re-meshed; only the changed chunks are read.
+The whole detail area is re-meshed; only the changed chunks are read (re-meshing only
+their sections is planned, roadmap M22 task 5).
 
 ### Saved state
 

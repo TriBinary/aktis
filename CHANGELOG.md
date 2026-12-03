@@ -72,6 +72,9 @@ uses [Semantic Versioning](https://semver.org/).
   closed. It also applies Biome blend and Unknown.
 - Far terrain keeps a biome per column (10 bytes per column instead of 8), and the path
   tracer's far field 12 bytes per column instead of 8.
+- M10 (biomes & world look) is done (2026-12-03). Its leftovers moved to M22
+  (live reload of changed sections only) and M18 (biomes of 1.13–1.17 chunks). Smoke-test
+  rows 57–61 cover it.
 - The roadmap now plans milestones M10–M23. Each one lists its tasks, how to check them, and
   the questions to settle first, with defaults. They cover everything that was planned after
   0.1.0, plus features studied in Chunky (biome colours, depth of field and other projections,

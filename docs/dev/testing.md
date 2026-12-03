@@ -402,5 +402,10 @@ cargo run --release
 | 54 | Change a saved project, wait over 30 s, look in its folder; Save; look again | `.autosave.toml` appears, then goes after Save |
 | 55 | Change a saved project, wait over 30 s, force-quit the app (Activity Monitor / Task Manager), start it again; Recover; then the same with Discard | "Recover unsaved changes?" names the project; Recover shows the changes with `•` in the title; Discard opens the file as saved and deletes `.autosave.toml` |
 | 56 | Quit with unsaved changes: Cancel, then Don't Save, then (after a change) Save; quit an untitled project with keys; quit while the queue renders | Cancel keeps the app open; Don't Save quits and the next start shows the saved file; Save writes it, then quits; untitled Save asks where; the queue question comes first, then this one |
+| 57 | Load a world with grass, leaves and water across a biome edge; Biome blend 0, then 7, Apply each | Colours change at the edge in every engine (Preview, Path Tracer, a shader pack); 0 gives a hard edge, 7 a wide fade; far terrain past the detail area takes each column's biome colour |
+| 58 | A world with an unknown block (e.g. from a newer or modded version): Unknown Mark, then Hide, Apply | A magenta-black cube, then nothing; the Loaded box shows "Unknown" with the count and lists the names on hover |
+| 59 | Camera tab › To player, in a save whose player is in the overworld; then in one whose player is in the Nether | The camera moves to the player's eyes, facing where they look; in the second it's greyed with "Player is in another dimension" |
+| 60 | Open the save in Minecraft, then choose it in the World section; close the world in the game | "Open in Minecraft" shows within a few seconds, then goes |
+| 61 | Turn on Live reload with the world loaded and open in the game; place blocks in the detail area and save (Esc or `/save-all`); start a video render and save again | The change appears a few seconds after each save, the camera stays; nothing reloads during the render, then the pending change appears |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

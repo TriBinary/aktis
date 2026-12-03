@@ -15,7 +15,7 @@ finishes.
 | M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
 | M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
 | M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | Done |
-| M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | In progress |
+| M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | Done |
 | M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Planned |
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Planned |
 | M13 | Water | Waves, water plane, clarity and colour, caustics, murky water | Planned |
@@ -28,7 +28,7 @@ finishes.
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M9, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M10, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -37,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M10–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M11–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -1341,29 +1341,7 @@ Out of scope for M9: dockable panels, several open projects, Image variants (one
 several times of day), 360° panoramas, tiled rendering beyond the GPU's texture limit,
 project templates, JPEG/EXR export.
 
-## Planned milestones (M10–M23)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M9 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M10: Biomes & world look (in progress: code done, hand checks left)
+## M10: Biomes & world look (done)
 
 Goal: grass, leaves and water take their biome's colour, blended across biome edges, in every
 engine and in far terrain.
@@ -1433,7 +1411,7 @@ because the 26.3 client jar holds every biome's climate and colours in
       area.
       *Done:* `grass_takes_its_biomes_colour` GPU test; far palette `color_in` per column;
       path-tracer far field 3 words per column (water tint); shader-pack biome uniforms.
-      Far edge vs. detail area: not yet compared by eye.
+      Far edge vs. detail area: checked in the maintainer's smoke test.
 - [x] 5. **Hide or mark unknown blocks** (render, app) *(Chunky: hideUnknownBlocks)*: blocks
       without a model draw as a magenta-black cube (default) or are hidden; a count in the
       Loaded box. *Verify:* fixture with an unknown block state.
@@ -1450,7 +1428,41 @@ because the 26.3 client jar holds every biome's climate and colours in
       reported; by hand with the game running.
       *Done:* `session_locked` note, `RegionWatcher` + `World::reload_chunks`, Live reload
       (`[world] watch`, 2 s polls); region-rewrite and reload tests. By hand with the game
-      running: not yet.
+      running: checked in the maintainer's smoke test.
+
+M10 closed on 2026-12-03 (maintainer): reviewed and smoke-tested on macOS. Smoke-test rows
+57–61 were written afterwards from that test, for the Windows run. Open: the Windows
+(DX12/Vulkan) smoke test (rows 57–61, M23). Leftovers, moved to the planned milestones:
+live reload that re-meshes and uploads only the changed sections and refreshes their far
+columns (M22 task 5; M10 re-meshes the whole detail area), and biomes of 1.13–1.17 chunks
+(M18 task 7). Open questions with accepted defaults stay in the subsystem docs: per-block
+rather than per-vertex blending (`render-core.md`), unblended far biomes
+(`far-terrain.md`), swamp patches and disabled datapacks (`assets.md`).
+
+Out of scope for M10: seed-based biome jitter (answer 5), blended far-terrain biomes
+(answer 8), file-system events instead of polling (answer 13).
+
+## Planned milestones (M11–M23)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M10 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
 
 ### M11: Camera & lens (planned)
 
@@ -1728,7 +1740,8 @@ Decisions:
       forks, CurseForge, Modrinth App. *Verify:* layout fixtures.
 - [ ] 6. **Modded assets** (assets) *(assets.md)*: mod jars as extra asset sources. *Verify:*
       handmade mod jar fixture.
-- [ ] 7. **Older worlds** (world) *(Chunky: legacy blocks)*: 1.13–1.17 chunk formats, then
+- [ ] 7. **Older worlds** (world) *(Chunky: legacy blocks)*: 1.13–1.17 chunk formats (with
+      their per-chunk biome arrays, which M10 doesn't read: those chunks show plains), then
       pre-1.13 numeric ids. Low priority. *Verify:* generated legacy chunks.
 - [ ] 8. **Large chunks and pack overlays** *(world.md, assets.md)*: external `.mcc` chunk
       files; `overlays.entries` in `pack.mcmeta`. *Verify:* fixtures.
@@ -1803,6 +1816,10 @@ Goal: bigger and smoother worlds. Items from [far-terrain.md](subsystems/far-ter
       surface.
 - [ ] 4. **Overhangs and caves far away** (world, render). *Verify:* an overhang shows in far
       terrain.
+- [ ] 5. **Section-level live reload** (render, pt, sp, app) *(M10 leftover)*: when the game
+      saves chunks, re-mesh and upload only their sections in each engine (M10 rebuilds the
+      whole detail area from the reused blocks) and refresh their far columns. *Verify:*
+      a changed chunk updates without a full rebuild; the image matches a fresh load.
 
 ### M23: Platforms & signing (planned)
 
@@ -1810,7 +1827,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M9 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M10 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 
