@@ -49,6 +49,9 @@ fn full() -> ProjectFile {
             memory_budget_gb: 24,
             y_range: [0, 200],
             max_texture_size: 64,
+            biome_blend: 5,
+            unknown_blocks: crate::world_look::UnknownBlocksChoice::Hide,
+            watch: true,
         },
         packs: PacksSection {
             enabled: vec![
@@ -253,6 +256,9 @@ center = [0, 0]                  # block x, z; omitted = spawn
 radius = 8                       # chunks
 y_range = [-64, 319]
 max_texture_size = 128
+biome_blend = 2                  # blocks, 0–7
+unknown_blocks = "mark"          # mark | hide
+watch = false                    # live reload
 
 [packs]
 enabled = ["/path/to/pbr-pack.zip"]   # highest priority first
@@ -297,6 +303,11 @@ keep_frames = false
     assert_eq!(f.world.radius, 8);
     assert_eq!(f.world.memory_budget_gb, 0, "missing = Auto");
     assert_eq!(
+        (f.world.biome_blend, f.world.unknown_blocks, f.world.watch),
+        (2, crate::world_look::UnknownBlocksChoice::Mark, false),
+        "the documented defaults"
+    );
+    assert_eq!(
         f.world.far_radius, 0,
         "missing = no far terrain (files from before M8)"
     );
@@ -315,7 +326,7 @@ keep_frames = false
 #[test]
 fn out_of_range_values_are_clamped() {
     let f = ProjectFile::from_toml(
-        "[project]\nformat = 9\n[world]\nradius = 999\nfar_radius = 9999\nmemory_budget_gb = 99999\ny_range = [400, -100]\nmax_texture_size = 4\n\
+        "[project]\nformat = 9\n[world]\nradius = 999\nfar_radius = 9999\nmemory_budget_gb = 99999\ny_range = [400, -100]\nmax_texture_size = 4\nbiome_blend = 99\n\
          [engine]\nspp = 0\nbounces = 99\n[output]\nwidth = 3\nquality = 80\npath = \"\"\n",
     )
     .unwrap();
@@ -330,6 +341,12 @@ fn out_of_range_values_are_clamped() {
     assert_eq!(f.world.max_texture_size, clamp_texture_size_cap(4));
     assert_eq!(f.world.memory_budget_gb, crate::budget::MAX_BUDGET_GB);
     assert_eq!(f.world.far_radius, 512);
+    assert_eq!(f.world.biome_blend, 7);
+    assert_eq!(
+        (f.world.unknown_blocks, f.world.watch),
+        (crate::world_look::UnknownBlocksChoice::Mark, false),
+        "missing = files from before M10"
+    );
     assert_eq!(
         (f.engine.spp, f.engine.bounces),
         (SPP_RANGE.0, BOUNCE_RANGE.1)

@@ -238,6 +238,7 @@ fn a_handmade_pack_runs_every_stage() {
         shadow_interval,
         far_distance: 0.0,
         far_uniform: None,
+        biome: None,
     };
     let u = frame(&inputs(0));
     let m4 = |n: &str| match u.get(n) {
@@ -450,6 +451,7 @@ fn packed_attributes_reach_the_pack_exactly() {
                     shadow_interval: renderer.shadow_interval(),
                     far_distance: 0.0,
                     far_uniform: None,
+                    biome: None,
                 },
             )
             .unwrap();
@@ -525,6 +527,7 @@ fn a_pass_with_more_textures_than_samplers_runs() {
                 shadow_interval: renderer.shadow_interval(),
                 far_distance: 0.0,
                 far_uniform: None,
+                biome: None,
             },
         )
         .unwrap();
@@ -580,6 +583,7 @@ fn modf_and_frexp_helpers_compute_glsl_results() {
                 shadow_interval: renderer.shadow_interval(),
                 far_distance: 0.0,
                 far_uniform: None,
+                biome: None,
             },
         )
         .unwrap();
@@ -690,6 +694,7 @@ blend.composite.colortex7=off
                 shadow_interval: renderer.shadow_interval(),
                 far_distance: 0.0,
                 far_uniform: None,
+                biome: None,
             },
         )
         .unwrap();
@@ -811,6 +816,7 @@ fn distant_horizons_programs_draw_far_terrain() {
         state,
         floor: 75,
         floor_state: aktis_world::AIR,
+        biome: aktis_world::PLAINS,
     };
     let mut chunks = Vec::new();
     for cz in -4..=4 {
@@ -882,6 +888,7 @@ fn distant_horizons_programs_draw_far_terrain() {
                     shadow_interval: renderer.shadow_interval(),
                     far_distance: renderer.far_distance(),
                     far_uniform: None,
+                    biome: None,
                 },
             )
             .unwrap();

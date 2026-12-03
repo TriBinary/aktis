@@ -330,6 +330,7 @@ impl AktisApp {
                     save,
                     &settings.selection,
                     settings.max_texture_size,
+                    settings.look,
                     &packs,
                 ))
             });

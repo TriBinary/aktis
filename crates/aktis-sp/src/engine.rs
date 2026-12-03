@@ -15,7 +15,7 @@ use aktis_scene::Camera;
 use aktis_world::{BlockGrid, Light};
 
 use crate::runner::ShaderPackRenderer;
-use crate::uniforms::FrameInputs;
+use crate::uniforms::{CameraBiome, FrameInputs};
 
 /// Frames rendered for a still view before it counts as finished (the M5 default).
 pub const WARM_UP_FRAMES: u32 = 16;
@@ -24,8 +24,10 @@ pub const WARM_UP_FRAMES: u32 = 16;
 #[derive(Debug)]
 pub struct ShaderPackEngine {
     renderer: Option<ShaderPackRenderer>,
-    /// The world's blocks, for the light and water at the camera.
+    /// The world's blocks, for the light, water and biome at the camera.
     grid: Option<Arc<BlockGrid>>,
+    /// The biomes' climate (M10): the biome uniforms follow the camera's biome.
+    biomes: Option<aktis_render::mesh::BiomeTinting>,
     /// View distance in blocks (`far`).
     render_distance: f32,
     /// `frameCounter`: every frame rendered by this renderer.
@@ -48,6 +50,7 @@ impl Default for ShaderPackEngine {
         Self {
             renderer: None,
             grid: None,
+            biomes: None,
             render_distance: 128.0,
             frame_counter: 0,
             warm: 0,
@@ -105,6 +108,26 @@ impl ShaderPackEngine {
         Some(d.max(0.0))
     }
 
+    /// Sets the biomes' climate, by the grid's biome ids ([`aktis_render::mesh::MeshAssets::biomes`]);
+    /// `None` keeps the biome uniforms at plains.
+    pub fn set_biomes(&mut self, biomes: Option<aktis_render::mesh::BiomeTinting>) {
+        self.biomes = biomes;
+    }
+
+    /// The biome at `eye` for the uniforms: `None` (plains) without biome data there.
+    fn camera_biome(&self, eye: glam::IVec3) -> Option<CameraBiome> {
+        let grid = self.grid.as_ref()?;
+        let tinting = self.biomes.as_ref()?;
+        let id = grid.biome(eye)?;
+        let t = tinting.tints(id);
+        Some(CameraBiome::new(
+            grid.biome_map().biomes().name(id),
+            t.temperature,
+            t.downfall,
+            t.precipitation,
+        ))
+    }
+
     /// Changes how many frames a still view needs (at least 1).
     pub fn set_warm_up_frames(&mut self, frames: u32) {
         self.warm_up_frames = frames.max(1);
@@ -118,6 +141,7 @@ impl RenderEngine for ShaderPackEngine {
 
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
         let edge = self.distance_to_detail_edge(input.scene.camera.position);
+        let biome = self.camera_biome(input.scene.camera.position.floor().as_ivec3());
         let Some(renderer) = self.renderer.as_mut() else {
             return Err(RenderError::MissingInput("no shader pack built"));
         };
@@ -153,6 +177,7 @@ impl RenderEngine for ShaderPackEngine {
                 shadow_interval: renderer.shadow_interval(),
                 far_distance: renderer.far_distance(),
                 far_uniform: edge.filter(|_| renderer.far_distance() > 0.0),
+                biome,
             },
         )?;
         if self.size != Some(input.resolution) {

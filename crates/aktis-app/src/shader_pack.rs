@@ -334,6 +334,7 @@ pub fn build_now(
 ) -> anyhow::Result<()> {
     let grid = Arc::clone(&world.grid);
     let distance = world.render_distance;
+    let biomes = world.assets.biomes().cloned();
     let built = build(
         gpu,
         (pack.to_path_buf(), Some(0)),
@@ -344,6 +345,7 @@ pub fn build_now(
     )?;
     engine.set_renderer(Some(built.renderer));
     engine.set_world(Some(grid), distance);
+    engine.set_biomes(biomes);
     Ok(())
 }
 
@@ -470,10 +472,15 @@ impl ShaderPacks {
             Ok(b) => {
                 self.engine.set_renderer(Some(b.renderer));
                 match world {
-                    Some((version, w)) if b.key.1 == Some(version) => self
-                        .engine
-                        .set_world(Some(Arc::clone(&w.grid)), w.render_distance),
-                    _ => self.engine.set_world(None, 128.0),
+                    Some((version, w)) if b.key.1 == Some(version) => {
+                        self.engine
+                            .set_world(Some(Arc::clone(&w.grid)), w.render_distance);
+                        self.engine.set_biomes(w.assets.biomes().cloned());
+                    }
+                    _ => {
+                        self.engine.set_world(None, 128.0);
+                        self.engine.set_biomes(None);
+                    }
                 }
                 self.built = Some((b.key, b.pack, b.compile_seconds, b.world_seconds));
             }
@@ -499,6 +506,7 @@ impl ShaderPacks {
             self.engine.set_renderer(Some(renderer));
         }
         self.engine.set_world(None, 128.0);
+        self.engine.set_biomes(None);
         log::info!("shader pack: world geometry freed while another engine is in use");
     }
 

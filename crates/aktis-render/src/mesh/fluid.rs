@@ -9,7 +9,6 @@ use aktis_world::BlockState;
 use glam::{Vec2, Vec3};
 
 use super::Vertex;
-use super::tint::WATER;
 
 /// Which fluid a block holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,13 +27,6 @@ impl FluidKind {
             Self::Lava => "block/lava_still",
         };
         ResourceLocation::parse(path).expect("valid fluid texture location")
-    }
-
-    pub(crate) fn tint(self) -> [u8; 3] {
-        match self {
-            Self::Water => WATER,
-            Self::Lava => [255; 3],
-        }
     }
 
     pub(crate) fn emission(self) -> u8 {
@@ -235,16 +227,18 @@ pub(crate) fn face(d: Direction, corners: Corners) -> [(Vec3, Vec2); 4] {
     })
 }
 
-/// The four vertices of one fluid face at section-local block position `local`.
+/// The four vertices of one fluid face at section-local block position `local`, coloured
+/// `tint`.
 pub(crate) fn face_vertices(
     kind: FluidKind,
     d: Direction,
     corners: Corners,
     local: Vec3,
     layer: u16,
+    tint: [u8; 3],
 ) -> [Vertex; 4] {
     face(d, corners)
-        .map(|(p, uv)| Vertex::new(local + p, uv, layer, kind.tint(), d, true, kind.emission()))
+        .map(|(p, uv)| Vertex::new(local + p, uv, layer, tint, d, true, kind.emission()))
 }
 
 #[cfg(test)]

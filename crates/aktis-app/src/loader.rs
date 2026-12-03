@@ -22,11 +22,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
-use aktis_assets::AssetStack;
+use aktis_assets::{AssetStack, BiomeColors};
 use aktis_pt::accel::QuadGrid;
 use aktis_pt::far::FarField;
 use aktis_render::lod::{FarMesh, LodPalette, mesh_far};
-use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
+use aktis_render::mesh::{BiomeTinting, MeshAssets, WorldMesh, mesh_entities, mesh_world};
 use aktis_sp::sky::CelestialTextures;
 use aktis_world::lod::{FarArea, FarTerrain};
 use aktis_world::{BlockGrid, Dimension, Entity, Selection, World};
@@ -58,6 +58,8 @@ pub struct LoadRequest {
     pub max_y: i32,
     /// Memory budget in GB, 0 = Auto (ADR 0020): the radius shrinks to fit it.
     pub memory_budget_gb: u32,
+    /// Biome blend and unknown blocks (M10); a change reuses the blocks (Apply).
+    pub look: crate::world_look::WorldLook,
 }
 
 impl LoadRequest {
@@ -350,8 +352,16 @@ fn load(
     let (stack, warnings) = AssetStack::open(&req.jar, &req.packs)
         .with_context(|| format!("opening client jar {}", req.jar.display()))?;
     let packs_used = stack.by_priority().count() - 1;
-    let assets =
+    let mut assets =
         MeshAssets::build_with_entities(&stack, grid.states(), &entities, req.max_texture_size);
+    assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
+    // Biome colours from the jar and the save's datapacks (M10).
+    let colors = BiomeColors::load(&stack, &BiomeColors::datapacks(&req.world));
+    assets.set_biomes(Some(BiomeTinting::new(
+        &colors,
+        grid.biome_map().biomes(),
+        req.look.biome_blend,
+    )));
     if !assets.unknown_blocks().is_empty() {
         log::warn!(
             "{} block states have no model: {:?}",
@@ -628,12 +638,14 @@ fn read_blocks(
         };
         let t = Instant::now();
         let mut last = Instant::now();
-        // Far blocks join the detail grid's state table, so one palette covers both.
+        // Far blocks and biomes join the detail grid's tables, so one palette covers both.
+        let (states, biomes) = grid.tables_mut();
         let (far, _) = world
             .load_far(
                 Dimension::Overworld,
                 &area,
-                grid.states_mut(),
+                states,
+                biomes,
                 |done, total| {
                     if done == total || last.elapsed().as_millis() > 50 {
                         last = Instant::now();
@@ -812,6 +824,7 @@ pub(crate) mod tests {
             min_y: -8,
             max_y: 23,
             memory_budget_gb: 0,
+            look: Default::default(),
         }
     }
 
@@ -984,6 +997,11 @@ pub(crate) mod tests {
         let a = request(Path::new("/a.jar"), vec![]);
         let mut b = request(Path::new("/b.jar"), vec![PathBuf::from("/p.zip")]);
         assert!(a.same_blocks(&b));
+        b.look = crate::world_look::WorldLook {
+            biome_blend: 0,
+            unknown_blocks: crate::world_look::UnknownBlocksChoice::Hide,
+        };
+        assert!(a.same_blocks(&b), "the look is applied to reused blocks");
         b.radius = 1;
         assert!(!a.same_blocks(&b));
         let mut c = a.clone();
@@ -1070,6 +1088,7 @@ pub(crate) mod tests {
             min_y: -64,
             max_y: 319,
             memory_budget_gb: 0,
+            look: Default::default(),
         };
         let full = run(req.clone(), None).unwrap();
         let blocks = Reuse {
@@ -1195,6 +1214,7 @@ pub(crate) mod tests {
             min_y: -64,
             max_y: 319,
             memory_budget_gb: 0,
+            look: Default::default(),
         };
         let preview_only = Residency {
             preview: true,

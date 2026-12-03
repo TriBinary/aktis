@@ -163,6 +163,15 @@ impl AktisApp {
                     },
                 );
                 info(ui, "Textures", w.textures.label());
+                let unknown = w.pack_world.assets.unknown_blocks();
+                if !unknown.is_empty() {
+                    let shown = match w.pack_world.assets.unknown_mode() {
+                        aktis_render::mesh::UnknownBlocks::Mark => "marked",
+                        aktis_render::mesh::UnknownBlocks::Hide => "hidden",
+                    };
+                    info(ui, "Unknown", format!("{} · {shown}", unknown.len()))
+                        .on_hover_text(unknown.join("\n"));
+                }
                 info(
                     ui,
                     "Load time",

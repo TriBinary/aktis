@@ -90,6 +90,9 @@ far_radius = 64                  # chunks of far terrain beyond radius, 0 = off
 memory_budget_gb = 0             # GB; 0 = Auto, 50 % of RAM; lowers radius to fit
 y_range = [-64, 319]
 max_texture_size = 128
+biome_blend = 2                  # blocks, 0–7
+unknown_blocks = "mark"          # mark | hide
+watch = false                    # live reload
 
 [packs]
 enabled = ["/path/to/pbr-pack.zip"]   # highest priority first
@@ -171,6 +174,10 @@ estimate is over it loads a smaller radius. `far_radius` (task 6: 0–512 chunks
 missing = 0 so files from before M8 render as they did; always written, new projects take
 the Project panel's, 64 by default). `radius` keeps its meaning as the detail radius. The
 format number stays 1: both fields are optional.
+
+M10: `biome_blend` (0–7 blocks, clamped; missing = 2), `unknown_blocks` (`"mark"` or
+`"hide"`; missing = mark) and `watch` (live reload; missing = false), all always written.
+Files from before M10 open with these defaults; the format number stays 1.
 
 Reading the rest of a project file clamps hand-edited values: radius 0–128, `y_range`
 into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 048 576,

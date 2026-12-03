@@ -270,6 +270,7 @@ fn render(terrain_fsh: &str, consts: &str, png: &str) -> Option<(Frame, ShaderPa
         shadow_interval: renderer.shadow_interval(),
         far_distance: 0.0,
         far_uniform: None,
+        biome: None,
     };
     renderer.render(&gpu, &inputs).unwrap();
     let pixels = aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap();

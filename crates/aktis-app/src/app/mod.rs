@@ -49,6 +49,7 @@ use crate::viewport::{Composition, Engines, FrameKey, Guides, Source, Viewport, 
 use aktis_render::catch_out_of_memory;
 
 mod home;
+mod live_reload;
 mod recovery;
 mod session;
 mod workspace;
@@ -376,6 +377,10 @@ pub struct AktisApp {
     /// The chosen instance's `shaderpacks/` contents and the game folder they belong to
     /// (`None` = list it again).
     shader_packs_found: Option<(PathBuf, Option<Vec<PathBuf>>)>,
+    /// The loaded world's saved player, read once per world version (Camera tab, M10).
+    player: Option<(u64, Option<aktis_world::Player>)>,
+    /// Live reload of the loaded world (`[world] watch`), while it's on.
+    live_reload: Option<live_reload::LiveReload>,
     /// `--shaderpack`: the pack for this run (not saved), and the engine to save instead.
     shader_pack_override: Option<(PathBuf, EngineChoice)>,
     /// Last load or render error, shown in the viewport.
@@ -552,6 +557,8 @@ impl AktisApp {
             engine: saved.engine,
             shader_pack_choices: saved.shader_packs,
             shader_packs_found: None,
+            player: None,
+            live_reload: None,
             shader_pack_override: None,
             error: None,
             frame_rate: FrameRate::default(),
@@ -666,6 +673,7 @@ impl AktisApp {
                 min_y: sel.min_y,
                 max_y: sel.max_y,
                 memory_budget_gb: args.memory_budget_gb.unwrap_or(sel.memory_budget_gb),
+                look: app.project.settings.look.normalized(),
             };
             app.start_load(request, false, None, None);
         } else if app.project.settings.reopen && !reopened {
@@ -859,6 +867,7 @@ impl eframe::App for AktisApp {
         theme::begin_frame(ui.ctx());
         self.poll_load();
         self.maybe_recentre();
+        self.live_reload_tick(ui.ctx());
         self.sync_residency();
         self.sync_shader_pack();
         self.quit_ui(ui.ctx());

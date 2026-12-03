@@ -394,6 +394,7 @@ fn far_terrain_meets_the_detail_area_without_a_gap() {
         state: stone,
         floor: 80,
         floor_state: aktis_world::AIR,
+        biome: aktis_world::PLAINS,
     };
     let mut chunks = Vec::new();
     for cz in -6..=6 {
@@ -481,4 +482,94 @@ fn far_terrain_meets_the_detail_area_without_a_gap() {
 
     preview.clear_far();
     assert_eq!(preview.stats().far_quads, 0);
+}
+
+/// M10 task 4: the same grass block takes a different colour in two biomes (looking straight
+/// down at its tinted white top).
+#[test]
+fn grass_takes_its_biomes_colour() {
+    use aktis_assets::{BiomeColors, BiomeInfo};
+    use aktis_render::mesh::BiomeTinting;
+
+    let Some(gpu) = gpu() else { return };
+    let pack = Pack::new();
+    let write = |rel: &str, data: &str| {
+        let p = pack.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    };
+    write(
+        "assets/minecraft/blockstates/grass_block.json",
+        r#"{"variants": {"": {"model": "block/grass_block"}}}"#,
+    );
+    write(
+        "assets/minecraft/models/block/grass_block.json",
+        r##"{"textures": {"all": "block/white"}, "elements": [{"from": [0,0,0], "to": [16,16,16],
+            "faces": {"up": {"texture": "#all", "cullface": "up", "tintindex": 0},
+                      "down": {"texture": "#all", "cullface": "down"}}}]}"##,
+    );
+    let png = pack.0.join("assets/minecraft/textures/block/white.png");
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([255; 4]))
+        .save(png)
+        .unwrap();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+
+    let base = IVec3::new(0, 64, 0);
+    let mut colors = BiomeColors::default();
+    for (name, grass) in [
+        ("minecraft:a", [255, 40, 40]),
+        ("minecraft:b", [40, 40, 255]),
+    ] {
+        colors.insert(
+            name,
+            BiomeInfo {
+                grass: Some(grass),
+                ..BiomeInfo::PLAINS
+            },
+        );
+    }
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.0, 0.5);
+    scene.camera.pitch = 89.9; // straight down
+    scene.camera.fov_y = 30.0;
+    let centre_in = |biome: &str| {
+        let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+        let grass = grid
+            .states_mut()
+            .intern(BlockState::new("minecraft:grass_block"))
+            .unwrap();
+        grid.set(base, grass);
+        grid.biome_map_mut().fill(IVec3::new(0, 4, 0), biome);
+        let mut assets = MeshAssets::build(&stack, grid.states());
+        assets.set_biomes(Some(BiomeTinting::new(
+            &colors,
+            grid.biome_map().biomes(),
+            2,
+        )));
+        let mesh = mesh_world(&grid, &assets);
+        let mut preview = PreviewRenderer::new(&gpu);
+        preview
+            .upload_world(&gpu, &mesh, assets.textures())
+            .unwrap();
+        preview
+            .render(
+                &gpu,
+                &FrameInput {
+                    scene: &scene,
+                    resolution: (32, 32),
+                    clock: aktis_render::FrameClock::STILL,
+                },
+            )
+            .unwrap();
+        let rgba = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+        pixel(&rgba, 32, 16, 16)
+    };
+    let a = centre_in("minecraft:a");
+    let b = centre_in("minecraft:b");
+    eprintln!("biome a {a:?}, biome b {b:?}");
+    assert!(a[0] > a[2] + 60, "reddish in a: {a:?}");
+    assert!(b[2] > b[0] + 60, "bluish in b: {b:?}");
 }

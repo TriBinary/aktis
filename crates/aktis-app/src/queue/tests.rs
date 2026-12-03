@@ -243,6 +243,7 @@ fn a_job_loads_its_world_only_when_it_differs() {
         min_y: -64,
         max_y: 319,
         memory_budget_gb: 0,
+        look: Default::default(),
     };
     assert!(needs_load(&request, None));
     assert!(!needs_load(&request, Some(&request.clone())));

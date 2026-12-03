@@ -76,8 +76,9 @@ fn shader_pack_renders_a_real_world() {
             detail_radius: radius,
             far_radius,
         };
+        let (states, biomes) = grid.tables_mut();
         world
-            .load_far(Dimension::Overworld, &area, grid.states_mut(), |_, _| {})
+            .load_far(Dimension::Overworld, &area, states, biomes, |_, _| {})
             .unwrap()
             .0
     });
@@ -190,6 +191,7 @@ fn shader_pack_renders_a_real_world() {
                             .min(hi.z - p.z)
                             .max(0.0)
                     }),
+                    biome: None,
                 },
             )
             .unwrap();

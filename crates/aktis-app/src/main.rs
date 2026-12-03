@@ -28,6 +28,7 @@ mod shader_pack;
 mod theme;
 mod timeline_panel;
 mod viewport;
+mod world_look;
 
 use std::sync::Arc;
 

@@ -7,8 +7,10 @@
 //! - Resolve blockstates → block models → baked quads with texture references.
 //! - Resolve item definitions → item models (extruded sprites) with display transforms.
 //! - Read painting variants from the jar's data registry.
+//! - Biome colours: colormaps and the biome files of the jar and a save's datapacks.
 //! - Load PBR maps following the LabPBR convention (`_n` normal, `_s` specular).
 
+mod biome;
 mod blockstate;
 pub mod install;
 mod item;
@@ -20,6 +22,7 @@ mod pbr;
 mod source;
 mod texture;
 
+pub use biome::{BiomeColors, BiomeInfo, BiomeTints, Colormap, DEFAULT_WATER, GrassModifier, Rgb};
 pub use blockstate::{
     BlockStateDef, Condition, ModelRef, MultipartCase, PropTest, Properties, Selected,
     WeightedModels, position_seed,

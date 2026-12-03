@@ -14,8 +14,9 @@ blockstate parsing/model selection (`BlockStateDef`) and block model resolution 
 (`ModelBaker`), item definitions and item models (`ItemDefinition`,
 `ModelBaker::bake_item`: display transforms, extruded `builtin/generated` sprites), painting
 variants (`PaintingVariant`), the block
-texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its layers. Pack
-overlays, biome tints, special blocks and special item renderers are `Planned`.
+texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its layers, and
+biome colours (`BiomeColors`, M10 task 2). Pack overlays, special blocks and special item
+renderers are `Planned`.
 
 ## Design
 
@@ -32,7 +33,7 @@ overlays, biome tints, special blocks and special item renderers are `Planned`.
 | Item models | Working | Definitions, tints, display transforms, extruded sprites. See "Item models" below. Special renderers `Planned`. |
 | Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
 | LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |
-| Biome tints | Planned | Grass/foliage/water colormaps. |
+| Biome colours | Working (M10) | Biome files of the jar and datapacks, colormaps, modifiers. See "Biome colours" below. |
 | Special-case blocks | Planned | Water/lava, chests, signs, banners, beds etc., which have no plain JSON model. |
 
 **Legal:** assets are read at runtime only. See ADR 0002.
@@ -242,6 +243,28 @@ conduit, decorated pot). Survey of node types: 1 510 plain `model` roots; `selec
 `bundle/has_selected_item`, `using_item`…; tints dye 98, constant 11, grass 6, potion 4,
 firework 1.
 
+### Biome colours (`biome.rs`, M10 task 2)
+
+`BiomeColors::load(&stack, &BiomeColors::datapacks(save))` reads every
+`data/<ns>/worldgen/biome/<path>.json` of the client jar (id `<ns>:<path>`, nested paths
+kept, tags skipped), then the save's datapacks (`<save>/datapacks/*`, zips and folders,
+sorted by name, later ones win), and the stack's colormaps. `tints(name)` gives a biome's
+`BiomeTints` (grass, foliage, dry foliage, water, modifier, temperature, downfall,
+precipitation); unknown biomes read as plains (`BiomeInfo::PLAINS`).
+
+| Field (`effects`) | Use |
+|---|---|
+| `grass_color`, `foliage_color`, `dry_foliage_color` | Fixed colour; else the colormap |
+| `water_color` | Water tint (default `#3F76E4`) |
+| `grass_color_modifier` | `dark_forest`: `((c & 0xFEFEFE) + 0x28340A) >> 1`; `swamp`: `#4C763C` or `#6A7039` by Aktis's own gradient noise of x, z (scale 0.0225, threshold −0.1; not the game's patches) |
+| `temperature`, `downfall`, `has_precipitation` | Colormap lookup; shader-pack uniforms |
+
+Colormap lookup, in doubles as the game does: `t = clamp(temperature, 0, 1)`,
+`d = clamp(downfall, 0, 1) · t`, pixel `((1 − t) · 255, (1 − d) · 255)` of the 256×256 map.
+A missing colormap gives the plains colour. 26.3 jar: 67 biomes; plains grass `#91BD59`,
+foliage `#77AB2F`, water `#3F76E4`; badlands grass `#90814D`; swamp water `#617B64`
+(`biome_real.rs`).
+
 ### Textures
 
 `TextureArray::build_capped(stack, textures, max_size)` loads
@@ -325,6 +348,11 @@ includes the maps.
   isn't in the override list shows in the wrong state. Fix by adding an override when seen;
   reading the game's generated data reports would need the server jar. (Default: overrides.)
 - How to load modded assets (Fabric/Forge mod jars as extra sources)?
+- Swamp grass patches use Aktis's own noise, so they don't line up with the game's. (Default:
+  accept; matching needs the game's Perlin implementation and seed.)
+- Resource packs can't change biome colours except through colormaps (as in the game).
+  Datapacks inside a world's `datapacks` folder that are disabled in `level.dat` are still
+  read. (Default: read all; check `DataPacks.Disabled` if it matters.)
 - Normal maps decode 128 as +0.004 rather than exactly 0 (the usual v / 255 × 2 − 1), so a
   "flat" map tilts by ~0.2°. (Default: accept; invisible.)
 - Packs in older LabPBR versions (F0 stored as √F0 before 1.3) or other PBR formats (old

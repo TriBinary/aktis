@@ -2475,6 +2475,7 @@ fn far_ring(
                             state: water,
                             floor: h as i16,
                             floor_state: LAND,
+                            biome: aktis_world::PLAINS,
                         }
                     } else {
                         Column {
@@ -2482,6 +2483,7 @@ fn far_ring(
                             state: LAND,
                             floor: h as i16,
                             floor_state: aktis_world::AIR,
+                            biome: aktis_world::PLAINS,
                         }
                     }
                 })
@@ -2590,6 +2592,7 @@ fn far_terrain_shades_the_detail_area() {
         state: 1,
         floor: (base.y + 60) as i16,
         floor_state: aktis_world::AIR,
+        biome: aktis_world::PLAINS,
     };
     let mut chunks = Vec::new();
     for cz in area.center.1 - 3..=area.center.1 + 3 {

@@ -12,14 +12,16 @@ use aktis_world::{AIR, BlockId, BlockStates};
 
 use aktis_world::{BlockState, Entity};
 
+use super::biome::BiomeTinting;
 use super::entity::EntityAssets;
 use super::fluid::{Fluid, FluidKind, fluid_of};
-use super::tint::tint_color;
+use super::tint::{TintKind, tint_kind};
 
 /// One weighted list of a block state, with every choice baked.
 #[derive(Debug, Clone)]
 pub(crate) struct Part {
-    models: WeightedModels,
+    /// The weighted choices; `None` for Aktis's own single models (the unknown-block cube).
+    models: Option<WeightedModels>,
     salt: Option<u64>,
     pub(crate) baked: Vec<Arc<BakedModel>>,
 }
@@ -27,15 +29,58 @@ pub(crate) struct Part {
 impl Part {
     /// The baked model used at `pos`.
     pub(crate) fn pick(&self, pos: [i32; 3]) -> &BakedModel {
-        if self.baked.len() == 1 {
+        let Some(models) = self.models.as_ref().filter(|_| self.baked.len() > 1) else {
             return &self.baked[0];
-        }
+        };
         let sel = Selected {
-            models: &self.models,
+            models,
             salt: self.salt,
         };
         &self.baked[sel.pick_index(pos)]
     }
+}
+
+/// How blocks without a blockstate file are drawn (M10 task 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnknownBlocks {
+    /// A full opaque cube with the missing-texture checker (magenta and black).
+    #[default]
+    Mark,
+    /// Nothing; they hide nothing either.
+    Hide,
+}
+
+/// A full cube whose faces use the missing texture (no texture resolves), with cullfaces.
+fn unknown_cube() -> BakedModel {
+    use aktis_assets::{Element, Face, ResolvedModel};
+    let faces = Direction::ALL
+        .iter()
+        .map(|&d| {
+            let face = Face {
+                uv: None,
+                texture: "#missing".into(),
+                cull_face: Some(d),
+                rotation: 0,
+                tint_index: None,
+            };
+            (d, face)
+        })
+        .collect();
+    let model = ResolvedModel {
+        textures: Default::default(),
+        elements: vec![Element {
+            from: glam::Vec3::ZERO,
+            to: glam::Vec3::splat(16.0),
+            rotation: None,
+            shade: Some(None),
+            light_emission: 0,
+            faces,
+        }],
+        ambient_occlusion: true,
+        display: Default::default(),
+        generated: false,
+    };
+    aktis_assets::bake("aktis:unknown", &model, 0, 0, false)
 }
 
 /// Meshing data for one block state.
@@ -48,8 +93,10 @@ pub(crate) struct Entry {
     /// Faces that are full squares regardless of transparency (for same-block culling, e.g.
     /// glass next to glass).
     pub(crate) full: [bool; 6],
-    /// Colour for quads with a tint index.
+    /// Colour for quads with a tint index, in plains (block displays use it).
     pub(crate) tint: [u8; 3],
+    /// Where the tint comes from in other biomes.
+    pub(crate) tint_kind: TintKind,
     /// Water or lava in this state (fluid blocks and waterlogged blocks).
     pub(crate) fluid: Option<Fluid>,
     /// Light level 0–15 from the block state ([`super::light_level`]).
@@ -65,15 +112,20 @@ pub struct MeshAssets {
     /// Texture layers of water and lava (`FluidKind as usize`).
     fluid_layers: [u16; 2],
     unknown: Vec<String>,
+    /// Block states without a blockstate file (drawn or hidden by [`UnknownBlocks`]).
+    unknown_ids: Vec<BlockId>,
+    unknown_mode: UnknownBlocks,
     pub(crate) entities: EntityAssets,
+    /// Biome colours and blend (M10); `None`: plains colours everywhere.
+    pub(crate) biomes: Option<BiomeTinting>,
 }
 
 impl MeshAssets {
     /// Loads blockstates and models for every state in `states`, then the textures they use.
     ///
-    /// Blocks without a blockstate file (unknown or modded) get no geometry and are listed in
-    /// [`unknown_blocks`](Self::unknown_blocks). Models that fail to load are logged and
-    /// skipped.
+    /// Blocks without a blockstate file (unknown or modded) are listed in
+    /// [`unknown_blocks`](Self::unknown_blocks) and drawn as a magenta-black cube (see
+    /// [`Self::set_unknown_blocks`]). Models that fail to load are logged and skipped.
     pub fn build(stack: &AssetStack, states: &BlockStates) -> Self {
         Self::build_capped(stack, states, aktis_assets::DEFAULT_MAX_TEXTURE_SIZE)
     }
@@ -99,13 +151,18 @@ impl MeshAssets {
             unknown: Vec::new(),
         };
         let mut entries = Vec::with_capacity(states.len());
+        let mut unknown_ids = Vec::new();
         for (id, state) in states.iter() {
             if id == AIR {
                 // Air never has geometry; don't require a blockstate file for it.
                 entries.push(Entry::default());
                 continue;
             }
+            let before = builder.unknown.len();
             entries.push(builder.entry(state));
+            if builder.unknown.len() > before || builder.is_unknown(&state.name) {
+                unknown_ids.push(id);
+            }
         }
         let entity_assets = EntityAssets::load(&mut builder, entities);
         let unknown = builder.unknown;
@@ -136,13 +193,58 @@ impl MeshAssets {
             textures.layer_count(),
             unknown.len()
         );
-        Self {
+        let mut assets = Self {
             entries,
             textures,
             fluid_layers,
             unknown,
+            unknown_ids,
+            unknown_mode: UnknownBlocks::Hide,
             entities: entity_assets,
+            biomes: None,
+        };
+        assets.set_unknown_blocks(UnknownBlocks::default());
+        assets
+    }
+
+    /// Draws block states without a blockstate file as a magenta-black cube
+    /// ([`UnknownBlocks::Mark`], the default after building) or leaves them out.
+    pub fn set_unknown_blocks(&mut self, mode: UnknownBlocks) {
+        self.unknown_mode = mode;
+        let cube = (mode == UnknownBlocks::Mark).then(|| Arc::new(unknown_cube()));
+        for &id in &self.unknown_ids {
+            let entry = &mut self.entries[usize::from(id)];
+            entry.parts = cube
+                .iter()
+                .map(|c| Part {
+                    models: None,
+                    salt: None,
+                    baked: vec![c.clone()],
+                })
+                .collect();
+            (entry.occludes, entry.full) = face_coverage(&entry.parts, &self.textures);
         }
+    }
+
+    /// How unknown blocks are drawn.
+    pub fn unknown_mode(&self) -> UnknownBlocks {
+        self.unknown_mode
+    }
+
+    /// Number of block states in the grid without a blockstate file.
+    pub fn unknown_state_count(&self) -> usize {
+        self.unknown_ids.len()
+    }
+
+    /// Sets the biome colours meshing uses (M10); `None` (the default) tints with plains
+    /// colours. The biome ids are the grid's ([`aktis_world::BlockGrid::biome_map`]).
+    pub fn set_biomes(&mut self, biomes: Option<BiomeTinting>) {
+        self.biomes = biomes;
+    }
+
+    /// The biome colours set with [`Self::set_biomes`].
+    pub fn biomes(&self) -> Option<&BiomeTinting> {
+        self.biomes.as_ref()
     }
 
     /// The texture array the meshes' `layer` values index.
@@ -256,6 +358,11 @@ pub(crate) struct EntryBuilder<'a> {
 }
 
 impl EntryBuilder<'_> {
+    /// Whether `name` was found to have no blockstate file.
+    fn is_unknown(&self, name: &str) -> bool {
+        matches!(self.defs.get(name), Some(None))
+    }
+
     /// The meshing data of `state`; face coverage is filled in once textures are loaded.
     pub(crate) fn entry(&mut self, state: &BlockState) -> Entry {
         let stack = self.stack;
@@ -267,7 +374,7 @@ impl EntryBuilder<'_> {
             match loaded {
                 Ok(d) => Some(d),
                 Err(e) => {
-                    log::warn!("block {}: {e}; it will be invisible", state.name);
+                    log::warn!("block {}: {e}; it is unknown", state.name);
                     unknown.push(state.name.clone());
                     None
                 }
@@ -279,8 +386,10 @@ impl EntryBuilder<'_> {
             (Some(def), Ok(loc)) => def.fill_defaults(&loc, &state.properties),
             _ => state.properties.clone(),
         };
+        let kind = tint_kind(&state.name, &props);
         let mut entry = Entry {
-            tint: tint_color(&state.name, &props),
+            tint: kind.plains(),
+            tint_kind: kind,
             light: super::light_level(&state.name, &props),
             fluid: fluid_of(state),
             ..Entry::default()
@@ -306,7 +415,7 @@ impl EntryBuilder<'_> {
                 // A failed choice would shift pick indices; drop the part instead.
                 if baked.len() == sel.models.choices().len() {
                     entry.parts.push(Part {
-                        models: sel.models.clone(),
+                        models: Some(sel.models.clone()),
                         salt: sel.salt,
                         baked,
                     });

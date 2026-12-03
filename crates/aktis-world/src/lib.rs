@@ -5,19 +5,27 @@
 //! - Read region (`.mca`) files and decode chunk sections into block states.
 //! - Expose a selected box of the world to the renderers as a [`BlockGrid`], with the
 //!   block and sky light the game saved ([`Light`]).
+//! - Read the biomes of those sections ([`BiomeMap`]).
+//! - Read the player's saved position and look ([`Player`]).
+//! - Notice the game saving chunks ([`RegionWatcher`]) or holding the world open
+//!   ([`session_locked`]), and read changed chunks again ([`World::reload_chunks`]).
 //! - Read the data-driven entities (paintings, item frames, displays) of that box.
 
+mod biome;
 mod entities;
 mod grid;
 mod level;
 mod light;
 mod load;
 pub mod lod;
+mod player;
 mod rings;
+mod watch;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use biome::{BiomeId, BiomeMap, BiomeSection, Biomes, PLAINS};
 pub use entities::{
     Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemDisplay, ItemFrame,
     ItemStack, Painting,
@@ -26,7 +34,9 @@ pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
 pub use level::LevelInfo;
 pub use light::{ChunkLight, Light, LightData, Nibbles, SectionLight};
 pub use load::LoadStats;
+pub use player::Player;
 pub use rings::cumulative;
+pub use watch::{RegionWatcher, session_locked};
 
 /// A block state such as `minecraft:oak_stairs[facing=north,half=bottom]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -212,6 +222,44 @@ impl World {
         &self.info
     }
 
+    /// The player's saved position and look: `level.dat` `Data.Player`, else the newest
+    /// `playerdata/*.dat`. Read on each call (the game may have saved since [`Self::open`]).
+    pub fn player(&self) -> Result<Option<Player>, WorldError> {
+        player::read(&self.root)
+    }
+
+    /// Watches the region files of `selection`'s chunks in `dim` (see [`RegionWatcher`]).
+    /// A dimension without a region folder yet watches where the game would create it.
+    pub fn watch(&self, dim: Dimension, selection: &Selection) -> RegionWatcher {
+        let dir = self
+            .region_dir(dim)
+            .unwrap_or_else(|| dim.region_dirs(&self.root)[0].clone());
+        RegionWatcher::new(dir, selection)
+    }
+
+    /// Reads `chunks` of `dim` again into `grid` (after the game saved them): their old
+    /// blocks, light and biomes are replaced; chunks outside the grid's selection are
+    /// ignored. Existing block-state and biome ids stay valid.
+    pub fn reload_chunks(
+        &self,
+        dim: Dimension,
+        grid: &mut BlockGrid,
+        chunks: &[(i32, i32)],
+    ) -> Result<LoadStats, WorldError> {
+        match self.region_dir(dim) {
+            Some(dir) => load::reload(&dir, grid, chunks),
+            None => {
+                for &(cx, cz) in chunks {
+                    grid.clear_chunk(cx, cz);
+                }
+                Ok(LoadStats {
+                    missing: chunks.len(),
+                    ..LoadStats::default()
+                })
+            }
+        }
+    }
+
     /// Region folder of `dim`, if it exists (new layout preferred).
     pub fn region_dir(&self, dim: Dimension) -> Option<PathBuf> {
         dim.region_dirs(&self.root).into_iter().find(|d| d.is_dir())
@@ -255,20 +303,21 @@ impl World {
     }
 
     /// Reads the far terrain of `area` in `dim` (M8 task 4): one [`lod::Column`] per far
-    /// column of every saved, fully generated chunk, interning the blocks into `states`
-    /// (pass the detail grid's table so ids are shared). `progress(done, total)` is called
-    /// after each group of regions.
+    /// column of every saved, fully generated chunk, interning the blocks into `states` and
+    /// the column biomes into `biomes` (pass the detail grid's tables so ids are shared).
+    /// `progress(done, total)` is called after each group of regions.
     pub fn load_far(
         &self,
         dim: Dimension,
         area: &lod::FarArea,
         states: &mut BlockStates,
+        biomes: &mut Biomes,
         progress: impl FnMut(usize, usize),
     ) -> Result<(lod::FarTerrain, lod::FarStats), WorldError> {
         let dir = self
             .region_dir(dim)
             .ok_or(WorldError::NoDimension(dim.id()))?;
-        lod::load(&dir, area, states, progress)
+        lod::load(&dir, area, states, biomes, progress)
     }
 
     /// Reads every block in `selection` of `dim` into a [`BlockGrid`].

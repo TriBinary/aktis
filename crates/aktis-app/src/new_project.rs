@@ -261,14 +261,15 @@ impl NewProject {
 }
 
 /// `[world]` and `[packs]` for a save chosen in the dialog: the instance's jar, the panel's
-/// radius, far radius, budget, Y range and texture cap (centre at spawn), and the instance's
-/// enabled packs (highest priority first).
+/// radius, far radius, budget, Y range, texture cap and look (centre at spawn), and the
+/// instance's enabled packs (highest priority first).
 pub fn world_sections(
     game_folder: &Path,
     jar: &Path,
     save: &Path,
     selection: &SelectionSettings,
     max_texture_size: u32,
+    look: crate::world_look::WorldLook,
     enabled_packs: &[PathBuf],
 ) -> (WorldSection, PacksSection) {
     let mut world = WorldSection {
@@ -278,6 +279,7 @@ pub fn world_sections(
         max_texture_size,
         ..WorldSection::default()
     };
+    world.set_look(look);
     world.set_selection(&SelectionSettings {
         center: None,
         ..selection.clone()
@@ -310,6 +312,7 @@ pub fn default_location() -> PathBuf {
 mod tests {
     use super::*;
     use crate::output::{MAX_SIDE, MIN_SIDE};
+    use crate::world_look::{UnknownBlocksChoice, WorldLook};
     use aktis_scene::timeline::{Interp, Key, Property, Value};
 
     /// Every preset's sides are already valid for its mode.
@@ -446,6 +449,7 @@ mod tests {
             Path::new("/saves/Test"),
             &sel,
             64,
+            Default::default(),
             &[],
         );
         let kept = d.build(Some(&base), Some(same));
@@ -457,12 +461,18 @@ mod tests {
             Path::new("/saves/New"),
             &sel,
             64,
+            WorldLook {
+                biome_blend: 5,
+                unknown_blocks: UnknownBlocksChoice::Hide,
+            },
             &[PathBuf::from("/p.zip")],
         );
         let replaced = d.build(Some(&base), Some(other));
         assert_eq!(replaced.world.save, Some(PathBuf::from("/saves/New")));
         assert_eq!(replaced.world.center, None, "spawn");
         assert_eq!(replaced.world.max_texture_size, 64);
+        assert_eq!(replaced.world.biome_blend, 5);
+        assert_eq!(replaced.world.unknown_blocks, UnknownBlocksChoice::Hide);
         assert_eq!(replaced.packs.enabled, [PathBuf::from("/p.zip")]);
     }
 }

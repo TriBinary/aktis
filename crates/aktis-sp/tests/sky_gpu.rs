@@ -110,6 +110,7 @@ fn render(renderer: &mut ShaderPackRenderer, gpu: &GpuContext, scene: &Scene) ->
         shadow_interval: renderer.shadow_interval(),
         far_distance: 0.0,
         far_uniform: None,
+        biome: None,
     };
     renderer.render(gpu, &inputs).unwrap();
     let pixels = aktis_render::readback::read_rgba8(gpu, renderer.output().unwrap()).unwrap();

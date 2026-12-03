@@ -7,8 +7,9 @@
 //! ```text
 //! [0, groups)                    max top per 8 × 8 chunks (+ BIAS; 0 = nothing)
 //! [chunk_offset, + 2·chunks)     per chunk: first column (u32::MAX = none), level | max top << 16
-//! [column_offset, + 2·columns)   per column: surface top | water top << 16 (+ BIAS; water 0 = dry),
-//!                                sRGB colour of the surface block (rgba8)
+//! [column_offset, + 3·columns)   per column: surface top | water top << 16 (+ BIAS; water 0 = dry),
+//!                                sRGB colour of the surface block (rgba8),
+//!                                sRGB water tint of the column's biome (rgb, M10)
 //! ```
 //!
 //! Heights are block tops (a column's box spans [`WALL_BOTTOM`] up to its surface, the same
@@ -94,8 +95,10 @@ fn rgba(c: [u8; 3], a: u8) -> u32 {
 }
 
 impl FarField {
-    /// Packs `far` with `palette`'s colours, positions relative to `origin` (the quad grid's
-    /// mesh origin). `water_tint` is the tint water quads carry (sRGB).
+    /// Packs `far` with `palette`'s colours in each column's biome, positions relative to
+    /// `origin` (the quad grid's mesh origin). `water_tint` is the plains water tint (sRGB),
+    /// which the palette's plain water colour carries; each column's water takes its
+    /// biome's tint ([`LodPalette::water_tint`]).
     pub fn build(
         far: &FarTerrain,
         palette: &LodPalette,
@@ -122,7 +125,7 @@ impl FarField {
             if gx < 0 || gz < 0 || gx >= side_chunks as i32 || gz >= side_chunks as i32 {
                 continue;
             }
-            let start = (data.len() as u32 - column_offset) / 2;
+            let start = (data.len() as u32 - column_offset) / 3;
             let mut chunk_max = i32::MIN;
             for c in far.columns(chunk) {
                 let (top, water, color) = match surface(c, palette) {
@@ -145,12 +148,13 @@ impl FarField {
                             } else {
                                 0
                             },
-                            rgba(srgb8(palette.color(state)), 255),
+                            rgba(srgb8(palette.color_in(state, c.biome)), 255),
                         )
                     }
                 };
                 data.push(top | (water << 16));
                 data.push(color);
+                data.push(rgba(palette.water_tint(c.biome), 0));
             }
             let i = (gz as u32 * side_chunks + gx as u32) as usize;
             if chunk_max == i32::MIN {
@@ -203,7 +207,7 @@ impl FarField {
     /// (surface top, water surface or `None`, colour) of a column, mesh-relative; `None` for
     /// an empty column.
     fn column(&self, index: u32) -> Option<(f32, Option<f32>, u32)> {
-        let i = (self.column_offset + 2 * index) as usize;
+        let i = (self.column_offset + 3 * index) as usize;
         let packed = self.data[i];
         let top = packed & 0xffff;
         if top == 0 {
@@ -528,6 +532,7 @@ mod tests {
                                 state: WATER,
                                 floor: h,
                                 floor_state: STONE,
+                                biome: aktis_world::PLAINS,
                             }
                         } else if rand() % 50 == 0 {
                             Column::EMPTY
@@ -537,6 +542,7 @@ mod tests {
                                 state: STONE,
                                 floor: h,
                                 floor_state: AIR,
+                                biome: aktis_world::PLAINS,
                             }
                         }
                     })
@@ -684,12 +690,14 @@ mod tests {
             state: STONE,
             floor: 70,
             floor_state: AIR,
+            biome: aktis_world::PLAINS,
         };
         let wet = Column {
             top: 62,
             state: WATER,
             floor: 40,
             floor_state: STONE,
+            biome: aktis_world::PLAINS,
         };
         let far = FarTerrain::from_chunks(
             area,

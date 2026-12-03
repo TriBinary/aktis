@@ -88,16 +88,16 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 
 ### Far terrain (`far`, M8 task 7, Working)
 
-`FarField::build(&far_terrain, &lod_palette, mesh_origin, water_tint)` packs the far columns
+`FarField::build(&far_terrain, &lod_palette, mesh_origin)` packs the far columns
 into one `u32` buffer; `PathTracer::upload_far` / `clear_far` (cleared with the world too).
 
 | Piece | Rule |
 |---|---|
-| Data | Max top per 8 × 8 chunk group, per chunk (first column, level, max top), per column (surface top and water top, 16 bits each + 2048; the surface block's sRGB colour). 8 B per column plus 8 B per chunk of the far square (8.2 MiB of chunk table at far radius 512) |
+| Data | Max top per 8 × 8 chunk group, per chunk (first column, level, max top), per column (surface top and water top, 16 bits each + 2048; the surface block's sRGB colour in its column's biome; the biome's water tint, M10). 12 B per column plus 8 B per chunk of the far square (8.2 MiB of chunk table at far radius 512) |
 | Boxes | A column is a box from y −64 up to its surface (the preview's boxes); a wet column adds a water plane at its top, 114/1024 below the block top (the detail mesh's source height) |
 | Walk (`trace_far`, CPU reference `FarField::trace`) | Clip to the far square and below the highest top; a 2D walk over groups, then chunks, then cells, skipping any group or chunk whose max top lies below the ray over it (1/1000 block slack); in a cell: the side the walk came in through if the ray is below the top there, the top from above, the water plane from above (or from below with `both`). Checked against brute force on 800 random rays |
 | Scene | `trace_scene` = the quad grid, then the far walk up to the near hit; every ray uses it (camera, bounces, shadow and light rays, the albedo, map and feature views, the under-water test) |
-| Hits | A far hit carries a made-up quad (`Hit.fq`, `quad` = `FAR_QUAD`) with `FLAT_BIT`: no texture, its colour (sRGB rgba8) in `uv_origin`, white tint, the face direction and "shaded" in `color`; LabPBR maps give the defaults (diffuse). Water hits add `FAR_WATER_BIT` and the translucent pass: water material and absorption with the water tint, texel = the palette's water colour ÷ the tint (alpha 190), so the albedo view blends it like the preview |
+| Hits | A far hit carries a made-up quad (`Hit.fq`, `quad` = `FAR_QUAD`) with `FLAT_BIT`: no texture, its colour (sRGB rgba8) in `uv_origin`, white tint, the face direction and "shaded" in `color`; LabPBR maps give the defaults (diffuse). Water hits add `FAR_WATER_BIT` and the translucent pass: water material and absorption with the column's water tint, texel = the palette's water colour ÷ the tint (alpha 190), so the albedo view blends it like the preview |
 | Albedo view | Matches the preview's far terrain: 0.04–0.05 % of pixels differ on a generated ring (`pt_gpu.rs`) |
 
 `Test`, detail 8, far 128, low view towards the horizon at 1280×720 (release, M5 Max,

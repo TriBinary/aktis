@@ -7,16 +7,21 @@ inside a selection.
 
 ## Status
 
-**Working** for M1 (26.3 saves, blocks), M4 (data-driven entities) and M5 (saved light).
+**Working** for M1 (26.3 saves, blocks), M4 (data-driven entities), M5 (saved light) and
+M10 (biomes, the saved player, live reload).
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
-entities (`World::load_entities`). Biomes, block entities
+entities (`World::load_entities`). Biomes are read into the grid (`BlockGrid::biome`,
+M10 task 1, see "Biomes"). `World::player` reads the saved player (M10 task 6);
+`RegionWatcher`, `World::reload_chunks` and `session_locked` support live reload and the
+open-world note (M10 task 7, see "Live reload"). Block entities
 and other entities (mobs, armor stands) are `Planned`. `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1).
 Parallel chunk reading (M8 task 2b, see "Loading"); `BlockGrid`, `BlockStates` and
 `LightData` compare with `==`. `World::chunk_rings` counts saved chunks per ring from region
 headers (M8 task 3, see "Loading"). Far terrain: `World::load_far` reads one column per
-`2ⁿ × 2ⁿ` blocks from chunk heightmaps (`lod`, M8 task 4), see "Far terrain".
+`2ⁿ × 2ⁿ` blocks from chunk heightmaps (`lod`, M8 task 4), with the biome at each column's
+top (M10), see "Far terrain".
 
 ## Design
 
@@ -29,7 +34,9 @@ headers (M8 task 3, see "Loading"). Far terrain: `World::load_far` reads one col
 | Section palettes | Working | See "File format" below. |
 | Block grid | Working | See "Block grid" below. |
 | Light | Working (M5) | Saved `BlockLight` / `SkyLight`; see "Light" below. |
-| Biomes | Planned | Needed for grass/foliage/water tint (M1 uses a fixed plains tint). |
+| Biomes | Working (M10) | 4×4×4 cells per section into a `BiomeMap`; see "Biomes" below. Colours are `aktis-assets`' and `aktis-render`'s job. |
+| Player | Working (M10) | `World::player()`: `level.dat` `Data.Player`, else the newest `playerdata/*.dat` → `Player { position, yaw, pitch, dimension }`. |
+| Live reload | Working (M10) | `RegionWatcher`, `World::reload_chunks`, `session_locked`; see "Live reload" below. |
 | Block entities | Planned | Signs, chests, banners, heads… for special rendering. |
 | Entities | Working (M4) | See "Entities" below: paintings, item frames, glow item frames, block and item displays. Mobs, armor stands and players: `Planned` (their geometry is in game code). |
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
@@ -78,12 +85,13 @@ radius 64 on `Test`. The app's memory budget sizes the radius with it.
 
 ### Far terrain (`lod.rs`, M8 task 4)
 
-`World::load_far(dim, &FarArea, &mut BlockStates, progress)` returns `(FarTerrain,
-FarStats)`: for every saved, fully generated chunk of the far area, `side(level)²`
-`Column`s (`top`, `state`, `floor`, `floor_state`, 8 bytes) from
+`World::load_far(dim, &FarArea, &mut BlockStates, &mut Biomes, progress)` returns
+`(FarTerrain, FarStats)`: for every saved, fully generated chunk of the far area,
+`side(level)²` `Column`s (`top`, `state`, `floor`, `floor_state`, `biome`, 10 bytes) from
 `Heightmaps.MOTION_BLOCKING` and `OCEAN_FLOOR`, reading only the two blocks each column
-points at; chunks without heightmaps are scanned. States are interned into the table passed
-in (the detail grid's), in region order. Regions run in parallel; the whole `Test` save
+points at; chunks without heightmaps are scanned. `biome` is the biome cell at the top block
+(plains for an empty column or a section without biomes). States and biomes are interned
+into the tables passed in (the detail grid's, `BlockGrid::tables_mut()`), in region order. Regions run in parallel; the whole `Test` save
 takes 0.13 s for 4.8 MiB. Format, levels, measurements and the check against the block
 grid: [far-terrain.md → Far-terrain data](far-terrain.md#far-terrain-data-aktis_worldlod-task-4-working).
 `FarTerrain::from_chunks(area, chunks)` builds far terrain from columns in hand (generated
@@ -102,6 +110,9 @@ Distant Horizons programs, M8 task 8).
 | `BlockLight` / `SkyLight` | 4096 nibbles, index `y·256 + z·16 + x`, even index in the low nibble. Left out when uniform (see "Light") |
 | Palette entry | `"minecraft:stone"` (all-string list), `{"": "minecraft:stone"}` (string inside a mixed list), `{id, properties}` (26.x), or `{Name, Properties}` (before 26.x) |
 | `data` | Long array of palette indices, `max(4, ⌈log2(len)⌉)` bits each, no spanning across longs, index = `y·256 + z·16 + x`. Absent when the palette has one entry. |
+| `biomes` | `{palette: ["minecraft:plains", …], data?}`: 64 cells of 4×4×4 blocks, `⌈log2(len)⌉` bits each (no minimum), no spanning, index = `y·16 + z·4 + x`. Absent `data` = one biome. |
+| `Data.Player` / `playerdata/<uuid>.dat` | `Pos: [d; x, y, z]` (feet), `Rotation: [f; yaw, pitch]`, `Dimension: "minecraft:overworld"` (before 1.16 an int: −1, 0, 1). |
+| Region header | 8 KiB: 1024 location entries (offset, sectors), then 1024 big-endian save times (seconds), entry = `x + 32·z` of the chunk in the region. |
 
 ### Block grid
 
@@ -112,6 +123,35 @@ Distant Horizons programs, M8 task 8).
   `set(pos, id)` changes one block (used by tests and future editing).
 - Sparse storage keeps memory proportional to non-air sections, which matters for the
   radius limits in the app and for M8.
+
+### Biomes (`biome.rs`, M10 task 1)
+
+- `Biomes` interns biome names to `BiomeId` (`u16`; `PLAINS` = 0 is always interned first).
+- `BiomeSection` is `Uniform(id)` or `Cells([id; 64])`; `BiomeMap` maps section coordinates
+  to them. `BlockGrid::biome(pos)` gives the cell holding `pos`, `None` where no section with
+  biomes was loaded (outside the selection's height, or chunks without data).
+- Both loaders (parallel and the sequential reference) read `biomes` of every section in the
+  selection's height, before its blocks. A bad palette or data length is logged and the
+  section's biomes are left out.
+- No per-block jitter: the game offsets the cell lookup by seed-based noise; Aktis uses the
+  nearest cell and lets the blend smooth the steps (M10 answer 5).
+
+### Live reload (`watch.rs`, M10 task 7)
+
+- `RegionWatcher::new(region_dir, &selection)` (or `World::watch(dim, &selection)`) records
+  each watched region file's modification time and length. `poll()` reads the 8 KiB header
+  of files whose time or length changed and returns the watched chunks whose location or
+  save-time entry changed (sorted, each reported once). A removed file or chunk counts.
+  Polling, no file-system events (no `notify` crate).
+- `World::reload_chunks(dim, &mut grid, &chunks)` drops each chunk's blocks, light and
+  biomes and reads it again; ids are interned into the grid's tables, so existing ids stay
+  valid. Chunks gone from the file stay empty; chunks that fail or aren't fully generated
+  keep what they had; chunks outside the selection are ignored.
+- `session_locked(root)`: the game holds a lock on `session.lock` while the world is open.
+  Aktis takes a shared lock with `File::try_lock_shared` and drops it at once; `WouldBlock`
+  means open. macOS (`flock`) and Windows (`LockFileEx`) both see the game's lock (Java
+  `FileChannel.tryLock`). The world is only ever read.
+- Reference: Chunky's `MCRegionChangeWatcher` (read for behaviour only).
 
 ### Light (`light.rs`, M5)
 
@@ -165,8 +205,11 @@ east, `block_pos` form) among 86 entities; Test2 has none of the supported types
 
 ## Open questions
 
-- Should Aktis read worlds while the game has them open? (Default: yes, read-only; warn the
-  user about stale data. The warning is `Planned` for the app.)
+- Reading worlds the game has open: answered in M10 (read-only, a note in the app,
+  optional live reload). A chunk saved while Aktis reads its region could read as failed;
+  the next save reports it again.
+- Biomes of 1.17-and-older chunks (a 1024-int array per chunk) aren't read; those chunks
+  read as plains. (Default: `Planned` with older chunk formats.)
 - Oversized chunks stored in external `c.<x>.<z>.mcc` files are not read (they count as
   `failed`). Rare; add if a real world needs it.
 - `BlockId` is `u16` (65 536 states). Enough for vanilla; revisit for heavily modded worlds.

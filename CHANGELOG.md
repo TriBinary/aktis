@@ -38,6 +38,22 @@ uses [Semantic Versioning](https://semver.org/).
   "update the version to X.Y.Z", an agent prepares the release (Cargo version, lockfile,
   changelog, README, roadmap, release doc), runs the checks and proposes the commit
   message. It never commits, pushes or tags.
+- Biome colours (M10): grass, leaves, leaf litter and water take each biome's colour in
+  every engine and in far terrain. Colours come from the client jar's biome files (and a
+  save's datapacks) and the resource packs' colormaps, with the dark forest and swamp
+  modifiers. Biome blend (0–7 blocks, default 2) fades the edges, as in the game. Shader
+  packs get the camera's biome in `biome`, `temperature`, `rainfall` and
+  `biome_precipitation`.
+- Blocks without a model (modded, or newer than the jar) show as a magenta-black cube; the
+  World section's Unknown switch hides them instead. The Loaded box counts them and lists
+  them on hover.
+- The Camera tab's To player button moves the camera to where the save's player stands and
+  looks.
+- The World section says "Open in Minecraft" when the game has the save open. Live reload
+  (off by default) reads chunks again when the game saves them and rebuilds the world on
+  screen.
+- New `[world]` keys in project files: `biome_blend`, `unknown_blocks`, `watch`. Older
+  files open with the defaults.
 
 ### Fixed
 
@@ -52,6 +68,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Apply now sits below the Resource packs section, so it stays visible when the section is
+  closed. It also applies Biome blend and Unknown.
+- Far terrain keeps a biome per column (10 bytes per column instead of 8), and the path
+  tracer's far field 12 bytes per column instead of 8.
 - The roadmap now plans milestones M10–M23. Each one lists its tasks, how to check them, and
   the questions to settle first, with defaults. They cover everything that was planned after
   0.1.0, plus features studied in Chunky (biome colours, depth of field and other projections,

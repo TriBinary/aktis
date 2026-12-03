@@ -125,6 +125,69 @@ fn load_batched(
     Ok((grid, stats))
 }
 
+/// Reads `chunks` again into `grid` (live reload, M10): each chunk's old blocks, light and
+/// biomes are dropped first; a chunk that is gone from its region file stays empty, and one
+/// that fails to read or isn't fully generated keeps what it had. Chunks outside the grid's
+/// selection are ignored. Block states and biomes are interned into the grid's tables, so
+/// existing ids stay valid.
+pub(crate) fn reload(
+    region_dir: &Path,
+    grid: &mut BlockGrid,
+    chunks: &[(i32, i32)],
+) -> Result<LoadStats, WorldError> {
+    let selection = *grid.selection();
+    let inside: std::collections::HashSet<(i32, i32)> = selection.chunks().collect();
+    let mut by_region: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
+    for &(cx, cz) in chunks.iter().filter(|c| inside.contains(c)) {
+        by_region
+            .entry((cx.div_euclid(32), cz.div_euclid(32)))
+            .or_default()
+            .push((cx, cz));
+    }
+    let mut stats = LoadStats::default();
+    let mut builds = Vec::new();
+    for (r, chunks) in by_region {
+        let read = read_region(region_dir, r, &chunks, &selection)?;
+        for (&(cx, cz), chunk) in chunks.iter().zip(read) {
+            match chunk {
+                ChunkRead::Missing => {
+                    grid.clear_chunk(cx, cz);
+                    stats.missing += 1;
+                }
+                ChunkRead::NotFull => stats.not_full += 1,
+                ChunkRead::Failed => stats.failed += 1,
+                ChunkRead::Parsed(c) => {
+                    grid.clear_chunk(cx, cz);
+                    match merge_chunk(c, grid, &mut builds) {
+                        Ok(()) => {
+                            stats.loaded += 1;
+                            if !grid.light_data().has_chunk(cx, cz) {
+                                stats.unlit += 1;
+                            }
+                        }
+                        Err(DecodeError::Fatal(e)) => return Err(e),
+                        Err(DecodeError::Chunk(msg)) => {
+                            log::warn!("chunk {cx},{cz}: {msg}");
+                            stats.failed += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (key, section) in builds.into_iter().map(build_section) {
+        grid.insert_section(key, section);
+    }
+    log::info!(
+        "reloaded {} chunks ({} gone, {} not fully generated, {} failed)",
+        stats.loaded,
+        stats.missing,
+        stats.not_full,
+        stats.failed
+    );
+    Ok(stats)
+}
+
 /// Most chunks parsed before they are merged into the grid (bounds the parsed data held at
 /// once: palettes and packed indices, a few KiB per chunk).
 const BATCH: usize = 4096;
@@ -149,6 +212,9 @@ struct ParsedChunk {
     light: Option<crate::light::ChunkLight>,
     /// Valid sections inside the selection's height that have block states, in file order.
     sections: Vec<ParsedSection>,
+    /// Biomes of the sections inside the selection's height: section y, palette, packed
+    /// cells.
+    biomes: Vec<(i8, Vec<String>, Option<Vec<i64>>)>,
     /// The first invalid section's palette and why it's invalid: the chunk counts as failed
     /// after the sections before it (as the sequential loader did, which interned that
     /// palette before finding the problem and read no further).
@@ -279,11 +345,17 @@ fn parse_chunk(
         light
     });
     let mut sections = Vec::new();
+    let mut biomes = Vec::new();
     let mut failure = None;
     for sec in chunk.sections {
         let (lo, hi) = (i32::from(sec.y) * 16, i32::from(sec.y) * 16 + 15);
         if hi < sel.min.y || lo > sel.max.y {
             continue;
+        }
+        if let Some(b) = sec.biomes
+            && !b.palette.is_empty()
+        {
+            biomes.push((sec.y, b.palette, b.data.map(|d| d.into_inner())));
         }
         let Some(bs) = sec.block_states else { continue };
         if bs.palette.is_empty() {
@@ -316,6 +388,7 @@ fn parse_chunk(
         cz,
         light,
         sections,
+        biomes,
         failure,
     }))
 }
@@ -349,6 +422,13 @@ fn merge_chunk(
     let (cx, cz) = (chunk.cx, chunk.cz);
     if let Some(light) = chunk.light {
         grid.light_data_mut().insert_chunk(cx, cz, light);
+    }
+    for (y, palette, data) in &chunk.biomes {
+        grid.biome_map_mut().insert_raw(
+            IVec3::new(cx, i32::from(*y), cz),
+            palette,
+            data.as_deref(),
+        );
     }
     let mut intern = |palette: Vec<BlockState>| -> Result<Vec<BlockId>, DecodeError> {
         palette
@@ -439,6 +519,7 @@ struct RawSection {
     #[serde(rename = "Y")]
     y: i8,
     block_states: Option<RawBlockStates>,
+    pub(crate) biomes: Option<crate::biome::RawBiomes>,
     #[serde(rename = "BlockLight")]
     block_light: Option<fastnbt::ByteArray>,
     #[serde(rename = "SkyLight")]
@@ -542,7 +623,7 @@ pub(crate) mod tests {
         compound(vec![("Y", Value::Byte(y)), ("block_states", compound(bs))])
     }
 
-    fn chunk(status: &str, sections: Vec<Value>) -> Vec<u8> {
+    pub(crate) fn chunk(status: &str, sections: Vec<Value>) -> Vec<u8> {
         fastnbt::to_bytes(&compound(vec![
             ("Status", s(status)),
             ("DataVersion", Value::Int(5023)),
@@ -582,6 +663,19 @@ pub(crate) mod tests {
         Value::Compound(c)
     }
 
+    /// Adds a `biomes` compound to a section compound.
+    fn with_biomes(section: Value, palette: Vec<Value>, data: Option<Vec<i64>>) -> Value {
+        let Value::Compound(mut c) = section else {
+            unreachable!()
+        };
+        let mut b = vec![("palette", Value::List(palette))];
+        if let Some(d) = data {
+            b.push(("data", Value::LongArray(LongArray::new(d))));
+        }
+        c.insert("biomes".into(), compound(b));
+        Value::Compound(c)
+    }
+
     /// A saved light array from 4096 values (index `y·256 + z·16 + x`, even = low nibble).
     fn light_bytes(values: impl Fn(usize, usize, usize) -> u8) -> Vec<i8> {
         let mut out = vec![0u8; 2048];
@@ -615,7 +709,7 @@ pub(crate) mod tests {
 
     /// A small 26.x-style world:
     /// - chunk (0,0): Y=0 mixed palette (stone, stairs, air) as a pattern; Y=1 all dirt
-    ///   (plain string list); Y=-1 old `{Name, Properties}` palette, all oak logs. Saved
+    ///   (plain string list) with biomes desert at y 16–23, river above; Y=-1 old `{Name, Properties}` palette, all oak logs. Saved
     ///   with light: Y=0 block light 10 at y ≥ 8 and sky light = local y; Y=3 is a
     ///   light-only section (no blocks) whose bottom layer has sky 0 at x < 4, else 15.
     /// - chunk (1,0): status `minecraft:terrain` (skipped).
@@ -675,7 +769,15 @@ pub(crate) mod tests {
                     Some(light_bytes(|_, y, _| if y >= 8 { 10 } else { 0 })),
                     Some(light_bytes(|_, y, _| y as u8)),
                 ),
-                section(1, Value::List(vec![s("minecraft:dirt")]), None),
+                with_biomes(
+                    section(1, Value::List(vec![s("minecraft:dirt")]), None),
+                    vec![s("minecraft:desert"), s("minecraft:river")],
+                    // Cells with cell y < 2 (blocks 16–23) desert, the rest river.
+                    Some(crate::biome::pack(
+                        &std::array::from_fn(|k| u16::from(k >= 32)),
+                        2,
+                    )),
+                ),
                 light_only,
             ],
         );
@@ -916,6 +1018,12 @@ pub(crate) mod tests {
         assert_eq!(stairs.name, "minecraft:oak_stairs");
         assert_eq!(stairs.properties["facing"], "north");
         assert_eq!(name(IVec3::new(9, 20, 9)), "minecraft:dirt");
+        let biome = |p: IVec3| grid.biome(p).map(|b| grid.biome_map().biomes().name(b));
+        assert_eq!(biome(IVec3::new(9, 20, 9)), Some("minecraft:desert"));
+        assert_eq!(biome(IVec3::new(9, 24, 9)), Some("minecraft:river"));
+        // Sections without biome data, and chunks not loaded, have none.
+        assert_eq!(biome(IVec3::new(9, 5, 9)), None);
+        assert_eq!(biome(IVec3::new(20, 20, 9)), None);
         let log = grid.state(IVec3::new(3, -5, 3));
         assert_eq!(
             (log.name.as_str(), log.properties["axis"].as_str()),

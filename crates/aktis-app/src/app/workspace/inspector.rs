@@ -77,6 +77,58 @@ impl Keys<'_> {
     }
 }
 
+/// Reads the saved player of the world at `path`; problems are logged and read as none.
+fn read_player(path: &std::path::Path) -> Option<aktis_world::Player> {
+    match aktis_world::World::open(path).and_then(|w| w.player()) {
+        Ok(p) => p,
+        Err(e) => {
+            log::warn!("can't read the player of {}: {e}", path.display());
+            None
+        }
+    }
+}
+
+/// The Camera tab's "To player" button: the player saved in the loaded `world`, cached per
+/// world `version` and read again on click (the game may have saved since). Disabled without
+/// a player or when the player is in another dimension (only the overworld is loaded).
+fn player_ui(
+    ui: &mut egui::Ui,
+    cache: &mut Option<(u64, Option<aktis_world::Player>)>,
+    world: Option<&std::path::Path>,
+    version: u64,
+    video: bool,
+) -> Option<aktis_world::Player> {
+    let world = world?;
+    if cache.as_ref().is_none_or(|(v, _)| *v != version) {
+        *cache = Some((version, read_player(world)));
+    }
+    let saved = cache.as_ref().and_then(|(_, p)| p.as_ref());
+    let overworld = aktis_world::Dimension::Overworld.id();
+    let (enabled, hover) = match saved {
+        None => (false, "No saved player"),
+        Some(p) if p.dimension != overworld => (false, "Player is in another dimension"),
+        Some(_) => (true, ""),
+    };
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        if video {
+            ui.allocate_exact_size(egui::vec2(KEY_SIZE, KEY_SIZE), egui::Sense::hover());
+        }
+        theme::row(ui, "", |ui| {
+            clicked = ui
+                .add_enabled(enabled, egui::Button::new("To player").small())
+                .on_disabled_hover_text(hover)
+                .clicked();
+        });
+    });
+    if !clicked {
+        return None;
+    }
+    let fresh = read_player(world);
+    *cache = Some((version, fresh.clone()));
+    fresh.filter(|p| p.dimension == overworld)
+}
+
 /// Side of a ◆ button (points), as `timeline_panel::icon` draws it.
 const KEY_SIZE: f32 = 16.0;
 
@@ -162,6 +214,17 @@ impl AktisApp {
                         )
                     });
                 });
+                let world = self
+                    .session
+                    .world
+                    .as_ref()
+                    .map(|w| w.request.world.as_path());
+                let version = self.session.world_version;
+                if let Some(player) = player_ui(ui, &mut self.player, world, version, keys.video) {
+                    cam.position = player.eye().as_vec3();
+                    cam.yaw = player.yaw;
+                    cam.pitch = player.pitch.clamp(-89.9, 89.9);
+                }
                 keys.spacer(ui, |ui| {
                     theme::row(ui, "Fly speed", |ui| {
                         theme::slider(

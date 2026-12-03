@@ -91,7 +91,7 @@ far.columns(&chunk) / far.get(cx, cz)  → side(level)² columns, row by row (z 
 
 `level_for_offset(d − D)` gives the ring's level (table under "Areas"); `detail_radius` −1
 means no detail area. Chunks that are missing, not fully generated or unreadable are gaps
-(counted in `FarStats`). All columns live in one list (8 bytes each, plus 16 bytes per
+(counted in `FarStats`). All columns live in one list (10 bytes each, plus 16 bytes per
 chunk), so L4 chunks don't each carry a `Vec`.
 
 One `Column` per far column:
@@ -102,9 +102,11 @@ One `Column` per far column:
 | `state` | `BlockId` | The block at `top` (interned in the same `BlockStates` as the detail grid) |
 | `floor` | `i16` | Top of the ground under water (`OCEAN_FLOOR`); equals `top` without water |
 | `floor_state` | `BlockId` | The block at `floor` (`AIR` when equal to `top`) |
+| `biome` | `BiomeId` | The biome cell at `top` (M10; interned in the detail grid's `Biomes`; plains when unknown) |
 
-8 bytes per column. The far area at the defaults (D 8, far 64) is about 1.3 M columns
-(~10 MB) on a fully generated map; far radius 512 is about 3.4 M columns (~27 MB). A column
+10 bytes per column (8 before M10). The far area at the defaults (D 8, far 64) is about
+1.3 M columns (~13 MB) on a fully generated map; far radius 512 is about 3.4 M columns
+(~34 MB). A column
 without blocks (heightmap 0) is `Column::EMPTY` (`top` = `i16::MIN`). A column is wet when
 `floor < top`; when `OCEAN_FLOOR` is 0 or not below the top (only water down to the
 bottom), it's dry: `floor = top`, `floor_state = AIR`.
@@ -147,12 +149,18 @@ highest block: `Test` 246 016 columns (117 163 wet), `Test2` 246 016 (21 498 wet
 0 mismatches. 8–53 % of columns have non-blocking blocks (grass, flowers, snow) above their
 top, as `MOTION_BLOCKING` intends.
 
-Biomes aren't read (as for the detail area); tints are the fixed plains colours.
+Each column keeps the biome at its top block (M10 task 4; one biome, unblended).
 
 ### Far-terrain colours (`aktis_render::lod`, task 5, working)
 
 `LodPalette::build_for(&mesh_assets, &states)`: one linear RGB colour per block state
-(`color(id)`), from the same `MeshAssets` the detail area meshes with:
+(`color(id)`), from the same `MeshAssets` the detail area meshes with. Since M10 each colour
+is kept as an untinted share plus a tinted share and its `TintKind`; `color_in(id, biome)`
+multiplies the tinted share by the biome's colour (from `MeshAssets::biomes()`, unblended;
+swamp grass is the mean of its two greens), and `water_tint(biome)` gives the biome's
+water tint. All engines' far terrain (preview mesh, path-tracer far field, shader-pack far
+vertices) colours columns with `color_in(state, column.biome)`; merged runs need equal
+colours. `color(id)` is the plains colour.
 
 | State | Colour |
 |---|---|
@@ -164,8 +172,7 @@ Biomes aren't read (as for the detail area); tints are the fixed plains colours.
 | No model, no usable texture, air | `LodPalette::GREY` (sRGB 128) |
 
 Means use the full texture (not the quad's UV rectangle) at mip 0, skipping the
-missing-texture layer, once per layer. Biomes aren't read (as for the detail area), so
-tints are the fixed plains colours. Building takes 0.1–0.2 ms for the ~80–200 states of the
+missing-texture layer, once per layer. Building takes 0.1–0.2 ms for the ~80–200 states of the
 test saves' far terrain.
 
 Real saves (`lod_palette_real.rs`, 26.3 jar, far radius 32 around spawn), sRGB of the most
@@ -240,7 +247,7 @@ What each part holds after a load (task 2a **Working**, details in
 | Preview vertex buffers | Always | While the Preview or Path Tracer engine is in use (the path tracer shows the preview while moving) |
 | Path tracer quads + quad grid | Always | Only while the Path Tracer engine is in use |
 | Shader-pack geometry | Kept after the first build | Only while the Shader Pack engine is in use (compiled programs kept) |
-| Far columns | — | CPU `FarTerrain` (8 bytes per column, kept for re-meshing and engine switches), plus each engine's far data while that engine is in use (preview far mesh, path-tracer far field, shader-pack far vertices) |
+| Far columns | — | CPU `FarTerrain` (10 bytes per column, kept for re-meshing and engine switches), plus each engine's far data while that engine is in use (preview far mesh, path-tracer far field, shader-pack far vertices) |
 
 "In use" includes the render queue's current job's engine. Switching engine costs a
 re-mesh plus an upload or a build, at radius 64: Path Tracer ~3 s (mesh 2.1 s, quad grid
@@ -475,7 +482,8 @@ gigabytes, so a map can be shown far past what its blocks would fit in.
 - Discrete GPUs on Windows have their own memory, which wgpu can't query. The budget
   counts CPU and GPU bytes together. (Default: one budget; a separate GPU cap later if
   needed.)
-- Far columns have no overhangs, caves, entities or biome tints. (Default: accept.)
+- Far columns have no overhangs, caves or entities, and their biome tint isn't blended, so
+  a biome edge shows as a step in far terrain. (Default: accept.)
 - Ring widths and the "highest column" rule: kept as designed after the task 6 screenshots
   (no visible step at the level boundaries at far radius 128). (Default: revisit if larger
   far radii show steps.)

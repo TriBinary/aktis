@@ -131,6 +131,11 @@ impl LightData {
         self.chunks.insert((cx, cz), chunk);
     }
 
+    /// Forgets a chunk's light (before it is read again).
+    pub(crate) fn remove_chunk(&mut self, cx: i32, cz: i32) {
+        self.chunks.remove(&(cx, cz));
+    }
+
     /// Whether the chunk was loaded with light.
     pub fn has_chunk(&self, cx: i32, cz: i32) -> bool {
         self.chunks.contains_key(&(cx, cz))

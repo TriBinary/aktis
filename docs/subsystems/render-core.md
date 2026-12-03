@@ -20,7 +20,9 @@ Far terrain in the preview (M8 task 6): `lod::mesh_far` meshes the columns per r
 (12-byte `FarVertex`), `PreviewRenderer::upload_far` / `clear_far` and two more pipelines
 draw them; see [far-terrain.md → Preview far terrain](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working).
 Water corners ignore cells past the selection's sides (they counted as open air and made
-boundary water dip).
+boundary water dip). Biome tints (M10 tasks 3–5): `BiomeTinting` blends grass, foliage, dry
+foliage and water colours per block; the far palette tints per column biome; unknown blocks
+are marked or hidden (`UnknownBlocks`). See "Biome tints" below.
 
 ## Design
 
@@ -127,9 +129,12 @@ max_texture_size)` also loads what the entities need (see "Entities" below).
   faces are full (glass next to glass; this also hides faces between identical leaves, like
   the game's "fast" leaves). With weighted models a side counts only if every choice covers
   it. Blocks outside the selection are air, so the selection's sides are drawn.
-- **Tints (M1):** fixed plains colours, no biomes: grass `#91BD59`, foliage `#77AB2F`, water
-  `#3F76E4`, plus birch/spruce leaves, lily pad, redstone wire (by power) and stems (by age).
-  Unknown tinted blocks: `*_leaves` → foliage, anything else → grass.
+- **Tints:** `tint_kind(name, props)` gives each tinted state a `TintKind`: `Grass`,
+  `Foliage`, `DryFoliage` (leaf litter), `Water` or `Fixed(rgb)` (birch/spruce leaves, lily
+  pad, redstone wire by power, stems by age). Unknown tinted blocks: `*_leaves` → foliage,
+  anything else → grass. The colour of the biome kinds comes from `BiomeTinting` (see
+  "Biome tints"); without one (`MeshAssets::set_biomes(None)`) they are plains: grass
+  `#91BD59`, foliage `#77AB2F`, dry foliage `#A37546`, water `#3F76E4`.
 - **Block light** (`mesh/light.rs`, M4): `light_level(name, props)` gives the light level of
   blocks that glow by block state rather than by model (`MeshAssets` stores it per state,
   after missing properties are filled with their defaults). Our own table from the publicly
@@ -162,8 +167,27 @@ max_texture_size)` also loads what the entities need (see "Entities" below).
   lighting raises a face to at least light/15).
 
   The fluid texture is added to the texture array only when the grid contains that fluid.
-- **Air** never gets geometry. Blocks without a blockstate file are invisible, hide nothing,
-  and are listed in `MeshAssets::unknown_blocks()`.
+- **Air** never gets geometry. Blocks without a blockstate file (and states whose models all
+  fail) are listed in `MeshAssets::unknown_blocks()` and drawn by `UnknownBlocks`
+  (`set_unknown_blocks`): `Mark` (default) is a full opaque cube with Aktis's magenta-black
+  `MISSING_LAYER` texture that culls like stone; `Hide` draws nothing and hides nothing.
+
+### Biome tints (`mesh/biome.rs`, M10 task 3)
+
+`BiomeTinting::new(&BiomeColors, grid.biome_map().biomes(), radius)` holds every grid
+biome's `BiomeTints` and the blend radius (0–7, default 2 in the app);
+`MeshAssets::set_biomes(Some(..))` hands it to the mesher. Per section, the mesher builds a
+summed-area table per (tint kind, y) on first use over the section plus `radius` blocks
+around it, then gives each block the mean of integer sRGB colours over the `(2r+1)²` square
+at its height, skipping columns without biome data (as the game does). Radius 0 is the
+block's own biome. The blend is per block (all vertices of a block share it), computed once
+per block and only for blocks with a tinted quad. Swamp grass takes the modifier at each
+column. Fluids take the blended water tint.
+
+- Fixed tints and untinted quads ignore biomes; entities use plains.
+- Checked: a two-biome fixture gives reds 0, 40, 80, 120, 160, 200 across a radius-2 edge
+  and a hard edge at radius 0 (`biome_tints_blend_over_the_radius`); the GPU test
+  `grass_takes_its_biomes_colour` renders one grass block in two biomes.
 
 26.3 test world around spawn (release build, Apple Silicon):
 
@@ -254,6 +278,8 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 - In the preview, water surfaces are invisible from below (back-face culled) and use the
   still texture everywhere (no flow direction); sloped surfaces came with M4. (Default:
   accept.)
+- The biome blend is per block, not per vertex as the game does (a vertex there averages
+  the blocks around its corner), so a gradient steps once per block. (Default: accept.)
 - Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
   order. (Default: accept for M1.)
 - Output colour pipeline: decided for M2 (linear `f32` accumulation, exposure + ACES fit,

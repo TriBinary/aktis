@@ -64,6 +64,8 @@ impl AktisApp {
                 memory_budget_gb: r.memory_budget_gb,
             });
             world.max_texture_size = r.max_texture_size;
+            world.set_look(r.look);
+            world.watch = self.project.settings.watch;
             let packs = PacksSection {
                 enabled: r.packs.iter().rev().cloned().collect(),
             };
@@ -75,6 +77,8 @@ impl AktisApp {
         world.save = settings.world.clone();
         world.set_selection(&settings.selection);
         world.max_texture_size = aktis_assets::clamp_texture_size_cap(settings.max_texture_size);
+        world.set_look(settings.look);
+        world.watch = settings.watch;
         let packs = PacksSection {
             enabled: settings
                 .instance
@@ -321,6 +325,8 @@ impl AktisApp {
             file.world.save.clone(),
             file.world.selection(),
             file.world.max_texture_size,
+            file.world.look(),
+            file.world.watch,
             file.packs.enabled.clone(),
         );
 

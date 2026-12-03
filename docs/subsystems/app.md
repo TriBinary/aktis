@@ -25,6 +25,10 @@ canvas size times the Preview scale, and the header's canvas chip changes the ca
 PNG files or a video (the bundled ffmpeg, or your own) through a render queue (see "Render queue" and
 "Video encoding"). Only the engine in use keeps world geometry (see "Engine geometry"), and
 a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
+M10: worlds show biome colours with a blend setting, unknown blocks are marked or hidden,
+the Camera tab moves the camera to the saved player, and the World section notes when the
+game has the save open and can reload chunks the game saves (see "World look", "Live
+reload").
 
 **M9 (ADR 0022), done:** project folders, the mode and canvas in the file, the
 recent-projects list and the Minecraft library in `app.ron` (task 2); a shared session and
@@ -154,6 +158,8 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `cli.rs` | Hand-parsed command line (no extra dependency) |
 | `loader.rs` | `LoadTask`: opens the world, with a `Budget` lowers the radius to fit it (`fit`: saved chunks from region headers), reads the far terrain beyond the detail radius into the grid's block-state table and, for the preview, meshes it (`build_far_mesh`; M8 task 6), reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and, only for the engines in use (`Residency`), meshes blocks and entities and builds the quad grid on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels. `MeshTask` builds an engine's geometry later from the kept world; `residency_plan` decides what to free and build (see "Engine geometry") |
+| `world_look.rs` | `WorldLook` (biome blend, unknown blocks) and `UnknownBlocksChoice` (M10, see "World look") |
+| `app/live_reload.rs` | Live reload of the shown world (M10 task 7, see "Live reload") |
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, memory budget and estimate, Load/Cancel; `ProjectSettings` (saved) |
 | `budget.rs` | Memory budget (M8 task 3, ADR 0020): system RAM (`sysinfo`), budget bytes (Auto = 50 %), per-chunk peak costs per engine, the estimate and the largest radius that fits (`Budget::fit_radius`), `Fitted` (what a load did) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
@@ -221,14 +227,18 @@ reopens the last world loaded from the panel.
 | Instance | Instances from `install::discover()` plus added folders; versions without a client jar are greyed out ("No client jar") |
 | Add folder | Native folder dialog (`rfd`); accepts a vanilla root, a Prism data folder or one Prism instance; remembered |
 | Rescan | Re-reads install folders and saves |
-| Save | Saves of the chosen instance; shows the in-game name and version from `level.dat` |
+| Save | Saves of the chosen instance; shows the in-game name and version from `level.dat`. "Open in Minecraft" (warning colour) when the game holds the save's `session.lock` (checked at most every 5 s, `aktis_world::session_locked`); the world is still read, never written |
+| Resource packs | See "Resource packs" below |
+| Biome blend | 0–7 blocks (default 2): the square grass, foliage and water colours are averaged over (see "World look") |
+| Unknown | Mark (default) / Hide: blocks without a model show as a magenta-black cube or nothing (hover: "Blocks without a model") |
+| Live reload | Off by default: reads chunks again when the game saves them (see "Live reload") |
+| Apply | See "Resource packs" below: now also enabled when Biome blend or Unknown differ from the loaded world |
 | Centre | Spawn (default) or Custom block X/Z; "From camera" copies the camera's column |
 | Radius | 0–128 chunks (default 8): every block is loaded within it (the former Radius) |
 | Far | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview, the path tracer and shader packs with Distant Horizons programs. Saved with the app and in project files (`far_radius`) |
 | Memory | Auto (half of the RAM, shown in GB) or Custom whole GB (M8 task 3, ADR 0020); saved with the app and in project files (`memory_budget_gb`) |
 | Estimate | "289 chunks · ≈ 2.1 GB": chunks in the square and the estimated peak for the engines in use, far terrain included; the tooltip adds the chunks the save has (region headers out to radius 512, cached per world and centre chunk) and the budget. Over budget, a warning names the radius Load will use ("Over budget: loads radius 21 (1849 chunks, ≈ 3.8 GB)") |
 | Height | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
-| Resource packs | See "Resource packs" below |
 | Load / Cancel | Starts a background load with the instance's enabled packs; Cancel stops it at the next stage (a chunk read finishes first) |
 
 Loading progress shows in the viewport. When it finishes the world replaces the previous one
@@ -242,7 +252,8 @@ upload failed; the preview still works and an error explains why), Shader pack (
 geometry's GPU memory or "not loaded"), the number of resource packs ("vanilla" for none), the
 texture array ("1250 × 128 px · 104 MiB", plus ", LabPBR: 900 normal, 1100 specular maps"
 when a pack has maps and "(37 scaled down from up to 512 px)" when the cap applied; memory
-includes the maps) and load time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
+includes the maps), Unknown when the world has blocks without a model ("3 · marked" or
+"3 · hidden"; hover lists their names, M10 task 5) and load time, followed by any pack warnings (left out, no `pack.mcmeta`, made for another game
 version) in the warning colour. When the memory budget lowered the radius, "Detail radius
 lowered from 64 to 21 to fit the 4.0 GB memory budget." comes first, in the warning colour (also
 logged, which is what a queued job shows).
@@ -259,7 +270,7 @@ saved per instance (`project.packs`, keyed by game folder).
 | Add | Zip file… or Folder… (native dialog); the pack is remembered for this instance and enabled on top |
 | Rescan | Re-reads `resourcepacks/` and every pack's `pack.mcmeta` |
 | Max texture size | 16–512 px (default 128; `project.max_texture_size`, for all instances and also for command-line loads). Textures larger than this are scaled down (ADR 0009). With a world on screen it shows "Up to N MiB per texture map" for its layer count; warns above 256 px |
-| Apply | Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled packs or the texture size differ from what it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and texture size and keeps the camera, without reading chunks again (see below) |
+| Apply | Below the section (M10: outside it, so it stays when the section is closed). Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled packs, the texture size or the world look (Biome blend, Unknown) differ from what it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and texture size and keeps the camera, without reading chunks again (see below) |
 
 Each pack shows its file or folder name; hover for its description, path and any format note.
 A ⚠ in the warning colour marks a pack that is missing, can't be opened (it will be left out)
@@ -275,6 +286,28 @@ reused)". Measured on the 26.3 test world (warm disk cache): radius 8 full load 
 rebuild 0.11 s; radius 16 0.51 s and 0.38 s. Chunk reading is the smaller part on a fast SSD,
 so the gain grows with slow disks, cold caches and big radii. The worker also builds the path tracer's quad
 grid after meshing ("Preparing the path tracer…"); both engines are uploaded on load.
+
+### World look (M10)
+
+`world_look.rs`: `WorldLook { biome_blend, unknown_blocks }` travels in the load request
+(`LoadRequest::look`), so Apply rebuilds with it from the reused blocks
+(`same_blocks` ignores it). The load builds `BiomeColors` from the stack and the save's
+datapacks, hands `BiomeTinting::new(.., biome_blend)` to `MeshAssets::set_biomes`, and sets
+`set_unknown_blocks`. The shader-pack engine gets the same tinting with its world
+(`ShaderPackEngine::set_biomes`, for the biome uniforms). Saved in project files as
+`[world] biome_blend` and `unknown_blocks` (see scene.md → "Project file").
+
+### Live reload (M10 task 7)
+
+`app/live_reload.rs`, on while `[world] watch` (Live reload) is set and a world is shown.
+Per world version it opens a `RegionWatcher` over the detail area's chunks. Every 2 s
+(`request_repaint_after`, so it runs while idle) it polls the region files; changed chunks
+are read into a copy of the shown grid on a worker thread (`World::reload_chunks`), then the
+world is rebuilt from those blocks like Apply (`start_load` with `Reuse`, camera kept, a
+re-centred world keeps following the camera). Engines restart their accumulation with the
+new world. Far terrain isn't refreshed. Paused while a load runs, during video renders and
+while the queue runs (`job_active`); chunks saved meanwhile are reported at the next poll.
+The whole detail area is re-meshed; only the changed chunks are read.
 
 ### Saved state
 
@@ -894,6 +927,16 @@ BSL takes ~4 ms per frame) and 16 warm-up frames for a still view, then idles (s
 kind "warm-up"). The overlay shows "Shader Pack · <pack>" and "· warming up n / 16". Save
 PNG… is enabled after the warm-up and suggests `<world> <pack>.png` (`.zip` dropped).
 
+### To player (M10 task 6)
+
+The Camera tab's "To player" button puts the camera at the saved player's eyes (feet +
+1.62) with their yaw and pitch (`aktis_world::World::player`: `level.dat` `Data.Player`,
+else the newest `playerdata/*.dat`). The player is read once per loaded world and again on
+click, since the game may have saved since. Disabled with a tooltip when the save has no
+player ("No saved player") or the player is in another dimension (only the overworld
+loads). Like any camera edit it goes through the timeline (keys in Video projects). A player
+outside the detail area is reached by re-centring (M8), when the centre follows the camera.
+
 ### Fly camera
 
 | Input | Action |
@@ -942,7 +985,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 
 | Tab | Content |
 |---|---|
-| Camera | Position, yaw and pitch readouts, Roll, FOV (vertical; stays when the canvas changes), Fly speed, the Controls help |
+| Camera | Position, yaw and pitch readouts, Roll, FOV (vertical; stays when the canvas changes), To player (M10 task 6), Fly speed, the Controls help |
 | Light | Sun altitude, azimuth and size, Haze (sky turbidity), then Fog (density, height falloff, base height, colour, forward scattering) |
 | Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls) |

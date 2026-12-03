@@ -19,6 +19,12 @@
 | **Painting variant** | A painting's size and picture (`data/<ns>/painting_variant/<id>.json` in the jar; `aktis_assets::PaintingVariant`). |
 | **Special renderer** | An item drawn by code in the game rather than from asset JSON (chests, banners, heads…); Aktis doesn't draw them. |
 | **Baked quad** | A model face after resolving textures and applying all rotations: 4 corners, UVs, texture, tint, cullface (`aktis_assets::BakedQuad`). |
+| **Biome** | A region's climate and colours (`minecraft:plains`…), stored per 4×4×4 block cell in each chunk section and defined by `data/<ns>/worldgen/biome/<id>.json` (`aktis_world::BiomeMap`, `aktis_assets::BiomeColors`). |
+| **Colormap** | A 256×256 image (`textures/colormap/grass.png`, `foliage.png`, `dry_foliage.png`) looked up by a biome's temperature and downfall to colour grass and leaves. |
+| **Tint kind** | Which colour a tinted face takes: grass, foliage, dry foliage, water, or a fixed colour (`aktis_render::mesh::TintKind`). |
+| **Biome blend** | Averaging a tint over the biomes in a square around each block (radius 0–7, default 2) so biome edges fade (`aktis_render::mesh::BiomeTinting`). |
+| **Unknown block** | A block state without a blockstate file or model (modded, or newer than the jar); marked with a magenta-black cube or hidden. |
+| **Live reload** | Re-reading chunks the game saves while Aktis shows the world (`[world] watch`, `aktis_world::RegionWatcher`). |
 | **Cullface** | Face direction whose neighbour, if it fully covers it, hides the face. |
 | **uvlock** | Blockstate flag: keep textures world-aligned when the model is rotated. |
 | **Texture array** | One GPU texture with many same-sized layers; Aktis puts every block texture in one (`aktis_assets::TextureArray`). |

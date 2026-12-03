@@ -421,6 +421,7 @@ fn uniforms_cover_the_pack() {
         shadow_interval: 2.0,
         far_distance: 0.0,
         far_uniform: None,
+        biome: None,
     });
     let (custom, parse_errors) = CustomUniforms::parse(&pack.properties().custom_uniforms);
     let eval_errors = custom.evaluate(&mut u);
@@ -547,6 +548,7 @@ fn runner_builds_the_pack() {
                     shadow_interval: renderer.shadow_interval(),
                     far_distance: 0.0,
                     far_uniform: None,
+                    biome: None,
                 },
             )
             .expect("frame");

@@ -201,22 +201,17 @@ fn mesh_chunk(
                 i += 1;
                 continue;
             };
+            let color = palette.color_in(state, c.biome);
             let mut end = i + 1;
-            while end < n && surface(&cols[j * n + end], palette) == Some((y, state)) {
+            while end < n && {
+                let e = &cols[j * n + end];
+                surface(e, palette) == Some((y, state)) && palette.color_in(state, e.biome) == color
+            } {
                 end += 1;
             }
             let (x0, x1) = (ox + i as i32 * s, ox + end as i32 * s);
             let (z0, z1) = (oz + j as i32 * s, oz + (j as i32 + 1) * s);
-            push_top(
-                &mut tile.opaque,
-                x0,
-                x1,
-                z0,
-                z1,
-                y + 1,
-                palette.color(state),
-                255,
-            );
+            push_top(&mut tile.opaque, x0, x1, z0, z1, y + 1, color, 255);
             tile.opaque_states.push(state);
             i = end;
         }
@@ -229,24 +224,19 @@ fn mesh_chunk(
                 i += 1;
                 continue;
             }
+            let water = palette.color_in(c.state, c.biome);
             let mut end = i + 1;
-            while end < n && wet(&cols[j * n + end]) && cols[j * n + end].top == c.top {
+            while end < n && {
+                let e = &cols[j * n + end];
+                wet(e) && e.top == c.top && palette.color_in(e.state, e.biome) == water
+            } {
                 end += 1;
             }
             let (x0, x1) = (ox + i as i32 * s, ox + end as i32 * s);
             let (z0, z1) = (oz + j as i32 * s, oz + (j as i32 + 1) * s);
             let top = i32::from(c.top) + 1;
             let start = tile.water.len();
-            push_top(
-                &mut tile.water,
-                x0,
-                x1,
-                z0,
-                z1,
-                top,
-                palette.color(c.state),
-                WATER_ALPHA,
-            );
+            push_top(&mut tile.water, x0, x1, z0, z1, top, water, WATER_ALPHA);
             for v in &mut tile.water[start..] {
                 v.pos[3] |= SURFACE_FLAG;
             }
@@ -261,7 +251,7 @@ fn mesh_chunk(
                 continue;
             };
             let h = y + 1;
-            let color = palette.color(state);
+            let color = palette.color_in(state, c.biome);
             let wet = c.is_wet() && palette.is_water(c.state);
             let water_top = i32::from(c.top) + 1;
             let (bx0, bz0) = (wx + i as i32 * s, wz + j as i32 * s);
@@ -295,7 +285,7 @@ fn mesh_chunk(
                         .unwrap_or(h)
                         .max(h);
                     if low_top < water_top {
-                        let water = palette.color(c.state);
+                        let water = palette.color_in(c.state, c.biome);
                         let start = tile.water.len();
                         push_wall(
                             &mut tile.water,
@@ -431,6 +421,7 @@ mod tests {
             state,
             floor: top,
             floor_state: AIR,
+            biome: aktis_world::PLAINS,
         }
     }
 
@@ -568,6 +559,7 @@ mod tests {
             state: WATER,
             floor: 50,
             floor_state: SAND,
+            biome: aktis_world::PLAINS,
         };
         let mut cols = vec![wet; 256];
         cols[255] = Column::EMPTY;

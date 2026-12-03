@@ -17,7 +17,6 @@ use aktis_assets::{
 };
 use aktis_render::camera::CameraRig;
 use aktis_render::fog::FogModel;
-use aktis_render::mesh::WATER as WATER_TINT;
 use aktis_render::textures::{self, GpuTextures};
 use aktis_render::{
     EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, readback,
@@ -573,11 +572,12 @@ impl PathTracer {
                     field.groups[0],
                     field.groups[1],
                 ],
+                // w is unused: each column carries its biome's water tint (M10).
                 misc: [
                     field.chunk_offset,
                     field.column_offset,
                     field.water_texel,
-                    u32::from_le_bytes([WATER_TINT[0], WATER_TINT[1], WATER_TINT[2], 0]),
+                    0,
                 ],
                 bytes: field.bytes(),
             }

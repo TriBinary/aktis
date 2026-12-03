@@ -315,6 +315,97 @@ fn tint_shading_and_emission_reach_vertices() {
     );
 }
 
+/// A row of grass blocks and water at x 0..16 (z 0, y 0 and y 1) in a section whose biome is
+/// `minecraft:a` at x < 8 and `minecraft:b` at x ≥ 8 (no biome data elsewhere), meshed
+/// with blend `radius`; returns each block's top tint (grass, water) by x.
+fn two_biome_tints(radius: u8) -> Vec<([u8; 3], [u8; 3])> {
+    use aktis_assets::{BiomeColors, BiomeInfo};
+    let pack = Pack::new("biomes");
+    let sel = Selection::new(IVec3::splat(-16), IVec3::splat(31));
+    let mut grid = BlockGrid::new(sel);
+    let grass = grid.states_mut().intern(b("grass_block")).unwrap();
+    let water = grid.states_mut().intern(b("water")).unwrap();
+    for x in 0..16 {
+        grid.set(IVec3::new(x, 0, 0), grass);
+        grid.set(IVec3::new(x, 2, 0), water);
+    }
+    let biomes = grid.biome_map_mut();
+    let (a, bb) = (
+        biomes.biomes_mut().intern("minecraft:a"),
+        biomes.biomes_mut().intern("minecraft:b"),
+    );
+    let cells: [u16; 64] = std::array::from_fn(|k| if k % 4 < 2 { a } else { bb });
+    biomes.insert(
+        IVec3::ZERO,
+        aktis_world::BiomeSection::Cells(Box::new(cells)),
+    );
+    let mut colors = BiomeColors::default();
+    let info = |grass: [u8; 3], water: [u8; 3]| BiomeInfo {
+        grass: Some(grass),
+        water,
+        ..BiomeInfo::PLAINS
+    };
+    colors.insert("minecraft:a", info([0, 100, 0], [0, 0, 250]));
+    colors.insert("minecraft:b", info([200, 100, 0], [250, 0, 0]));
+    let stack = pack.stack();
+    let mut assets = MeshAssets::build(&stack, grid.states());
+    assets.set_biomes(Some(BiomeTinting::new(
+        &colors,
+        grid.biome_map().biomes(),
+        radius,
+    )));
+    let m = mesh_world(&grid, &assets);
+    let tops = |data: &MeshData, y: f32| {
+        let mut by_x = vec![[0u8; 3]; 16];
+        for v in &data.vertices {
+            let p = v.local_position();
+            if v.direction() == Direction::Up && p.y > y && p.x < 16.0 && p.x.fract() == 0.0 {
+                // Corner x of the quad's left edge: tint of block floor(x) (left corners).
+                let x = p.x as usize;
+                if x < 16 && p.z == 0.0 {
+                    by_x[x] = v.tint();
+                }
+            }
+        }
+        by_x
+    };
+    let s = &m.sections[0];
+    let g = tops(&s.opaque, 0.5);
+    let w = tops(&s.translucent, 2.0);
+    g.into_iter().zip(w).collect()
+}
+
+#[test]
+fn biome_tints_blend_over_the_radius() {
+    // Radius 2: x 5 sees a only, x 10 b only, between them a gradient in 1/5 steps.
+    let t = two_biome_tints(2);
+    let reds: Vec<u8> = t[5..=10].iter().map(|(g, _)| g[0]).collect();
+    assert_eq!(reds, [0, 40, 80, 120, 160, 200]);
+    assert!(t[0..=5].iter().all(|(g, _)| *g == [0, 100, 0]));
+    assert!(t[10..16].iter().all(|(g, _)| *g == [200, 100, 0]));
+    // Water blends the same way.
+    assert_eq!(t[7].1, [100, 0, 150]);
+    // Radius 0: hard edge between x 7 and 8.
+    let hard = two_biome_tints(0);
+    assert_eq!(hard[7].0, [0, 100, 0]);
+    assert_eq!(hard[8].0, [200, 100, 0]);
+    assert_eq!(hard[8].1, [250, 0, 0]);
+}
+
+#[test]
+fn without_biomes_tints_are_plains() {
+    let pack = Pack::new("nobiomes");
+    let (m, assets, _) = mesh(&pack, &[(IVec3::ZERO, b("water"))]);
+    assert!(assets.biomes().is_none());
+    assert!(
+        m.sections[0]
+            .translucent
+            .vertices
+            .iter()
+            .all(|v| v.tint() == WATER)
+    );
+}
+
 #[test]
 fn selection_edges_are_drawn_and_outside_blocks_ignored() {
     let pack = Pack::new("edge");
@@ -329,18 +420,33 @@ fn selection_edges_are_drawn_and_outside_blocks_ignored() {
 }
 
 #[test]
-fn unknown_blocks_are_invisible_and_reported() {
+fn unknown_blocks_are_marked_or_hidden_and_reported() {
     let pack = Pack::new("unknown");
-    let (m, assets, _) = mesh(
+    let (m, mut assets, grid) = mesh(
         &pack,
         &[
             (IVec3::ZERO, b("mystery")),
             (IVec3::new(1, 0, 0), b("stone")),
+            (IVec3::new(0, 1, 0), b("mystery").with("age", "3")),
         ],
     );
     assert_eq!(assets.unknown_blocks(), ["minecraft:mystery"]);
-    // The unknown block hides nothing: stone keeps all 6 faces.
-    assert_eq!(totals(&m).0, 6);
+    assert_eq!(assets.unknown_state_count(), 2);
+    // Marked (the default): opaque cubes with the missing texture that hide their
+    // neighbours' faces: stone loses its west face, the lower cube its east and top faces,
+    // the upper cube its bottom face.
+    assert_eq!(assets.unknown_mode(), UnknownBlocks::Mark);
+    assert_eq!(totals(&m).0, 5 + 4 + 5);
+    assert!(
+        m.sections[0]
+            .opaque
+            .vertices
+            .iter()
+            .any(|v| u32::from(v.layer) == aktis_assets::MISSING_LAYER)
+    );
+    // Hidden: nothing drawn, nothing hidden; stone keeps all 6 faces.
+    assets.set_unknown_blocks(UnknownBlocks::Hide);
+    assert_eq!(totals(&mesh_world(&grid, &assets)).0, 6);
 }
 
 #[test]

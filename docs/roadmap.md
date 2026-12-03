@@ -15,7 +15,7 @@ finishes.
 | M7 | Animation | Keyframe timeline, camera paths, playback, PNG sequences, video via the user's ffmpeg, render queue | Done |
 | M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
 | M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | Done |
-| M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | Planned |
+| M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | In progress |
 | M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Planned |
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Planned |
 | M13 | Water | Waves, water plane, clarity and colour, caustics, murky water | Planned |
@@ -1363,7 +1363,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M10: Biomes & world look (planned)
+### M10: Biomes & world look (in progress: code done, hand checks left)
 
 Goal: grass, leaves and water take their biome's colour, blended across biome edges, in every
 engine and in far terrain.
@@ -1378,31 +1378,79 @@ Decisions (defaults in brackets):
    [Per vertex: the tint is already a vertex attribute]
 4. Shader packs: give them the biome colour through the vertex colour, like the game. [Yes]
 
-- [ ] 1. **Biome reading** (world): decode the 4×4×4 biome palettes of 1.18+ sections into the
+Answers (maintainer, 2026-12-03, all defaults; Decision 1's default changed before asking,
+because the 26.3 client jar holds every biome's climate and colours in
+`data/minecraft/worldgen/biome/*.json`):
+
+1. Biome files from the jar, the save's datapacks (`datapacks/*`, zip or folder) on top;
+   grass, foliage and dry foliage from the stack's colormaps by temperature and downfall
+   unless the biome fixes the colour; only the `dark_forest` and `swamp` modifiers are code
+   (swamp: our own noise picks between the game's two colours, not bit-exact). Unknown
+   biomes read as plains. No built-in climate table.
+2. Blend radius 2, setting 0–7, a horizontal square at the block's height; saved as
+   `[world] biome_blend`.
+3. Per vertex (the vertex format is unchanged).
+4. Shader packs get the colour through the vertex colour.
+5. No seed-based biome jitter: the nearest 4×4×4 cell, smoothed by the blend.
+6. The shader-pack `biome`, `temperature` and `rainfall` uniforms follow the biome at the
+   camera (plains outside the detail area).
+7. Path-traced water absorbs by the tint of the surface the ray entered.
+8. Far terrain: one biome per column, at the column's top block, unblended.
+9. Unknown blocks (no blockstate file) are marked by default with a magenta-black full
+   opaque cube; `[world] unknown_blocks = "mark" | "hide"`, a Mark/Hide toggle in the
+   project panel's World section.
+10. The player: `level.dat` `Data.Player`, else the newest `playerdata/*.dat`; the camera at
+    eye height (feet + 1.62) with the player's yaw and pitch; the button is disabled (with a
+    tooltip) when the player is in another dimension.
+11. A player outside the detail area: move the camera and use M8's re-centring; no
+    "Player" world-centre choice.
+12. `session.lock` held (std `File::try_lock`) → a one-line note in the World section; the
+    world is still read, never written.
+13. Live reload: off by default, `[world] watch`; region-file change times polled every
+    2 s (no `notify` crate); only saved chunks in the detail area are read again and
+    re-meshed, engines restart accumulating; far terrain isn't refreshed; paused during
+    video and queue renders.
+
+- [x] 1. **Biome reading** (world): decode the 4×4×4 biome palettes of 1.18+ sections into the
       `BlockGrid`; `World::load_far` keeps one biome per column. *Verify:* generated-chunk tests
       (single-value and packed palettes); a real save shows the expected biome at known spots.
-- [ ] 2. **Biome colours** (assets): colormap sampling, built-in climate table, special biomes,
+      *Done:* `BiomeMap` in the grid (both loaders), one biome per far column; fixture and
+      `world_real.rs` checks (Test: forest, beach, river…; Test2: snowy biomes).
+- [x] 2. **Biome colours** (assets): colormap sampling, built-in climate table, special biomes,
       datapack biomes (`data/<ns>/worldgen/biome/*.json`). *Verify:* unit tests against
       handmade colormap PNGs.
-- [ ] 3. **Blended tints in meshing** (render): grass, foliage, dry foliage and water tint
+      *Done:* `BiomeColors` from the jar's biome files and datapacks (no built-in table, see
+      answer 1); unit tests plus `biome_real.rs` on the 26.3 jar (67 biomes).
+- [x] 3. **Blended tints in meshing** (render): grass, foliage, dry foliage and water tint
       indexes take the blended colour; blend-radius setting in the load request (Apply
       rebuilds). *Verify:* a two-biome fixture has a smooth gradient over the radius; radius 0
       gives hard edges.
-- [ ] 4. **Engines and far terrain** (pt, sp, render): the path tracer and shader packs read
+      *Done:* `BiomeTinting`, summed-area blend per section; `[world] biome_blend`; Apply
+      rebuilds from reused blocks.
+- [x] 4. **Engines and far terrain** (pt, sp, render): the path tracer and shader packs read
       the new tints; the far-terrain palette is tinted per column. *Verify:* GPU test: the same
       grass block renders a different colour in two biomes; the far edge matches the detail
       area.
-- [ ] 5. **Hide or mark unknown blocks** (render, app) *(Chunky: hideUnknownBlocks)*: blocks
+      *Done:* `grass_takes_its_biomes_colour` GPU test; far palette `color_in` per column;
+      path-tracer far field 3 words per column (water tint); shader-pack biome uniforms.
+      Far edge vs. detail area: not yet compared by eye.
+- [x] 5. **Hide or mark unknown blocks** (render, app) *(Chunky: hideUnknownBlocks)*: blocks
       without a model draw as a magenta-black cube (default) or are hidden; a count in the
       Loaded box. *Verify:* fixture with an unknown block state.
-- [ ] 6. **Camera to player** (world, app) *(Chunky: PlayerEntityData)*: read the player's
+      *Done:* Mark/Hide (`[world] unknown_blocks`), Unknown row in the Loaded box.
+- [x] 6. **Camera to player** (world, app) *(Chunky: PlayerEntityData)*: read the player's
       position and look from `level.dat` / `playerdata`; a "To player" button in the Camera
       tab. *Verify:* unit test on a generated `level.dat`.
-- [ ] 7. **Open-world warning and live reload** (world, app) *(Chunky: MCRegionChangeWatcher;
+      *Done:* `World::player`, "To player" in the Camera tab; generated `level.dat` and
+      `playerdata` tests.
+- [x] 7. **Open-world warning and live reload** (world, app) *(Chunky: MCRegionChangeWatcher;
       [world.md](subsystems/world.md#open-questions))*: warn when `session.lock` shows the game
       has the world open; optional watching of region files that reloads changed chunks in
       the detail area. *Verify:* a test rewrites a region file and the changed chunk is
       reported; by hand with the game running.
+      *Done:* `session_locked` note, `RegionWatcher` + `World::reload_chunks`, Live reload
+      (`[world] watch`, 2 s polls); region-rewrite and reload tests. By hand with the game
+      running: not yet.
 
 ### M11: Camera & lens (planned)
 

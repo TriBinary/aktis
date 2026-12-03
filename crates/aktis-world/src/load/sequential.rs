@@ -149,6 +149,13 @@ fn decode_chunk(bytes: &[u8], cx: i32, cz: i32, grid: &mut BlockGrid) -> Result<
         if hi < sel.min.y || lo > sel.max.y {
             continue;
         }
+        if let Some(b) = &sec.biomes
+            && !b.palette.is_empty()
+        {
+            let data = b.data.as_ref().map(|d| d.to_vec());
+            grid.biome_map_mut()
+                .insert_raw(key, &b.palette, data.as_deref());
+        }
         let Some(bs) = sec.block_states else { continue };
         if bs.palette.is_empty() {
             continue;

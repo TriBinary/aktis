@@ -62,8 +62,9 @@ fn far_columns_match_the_block_grid() {
         far_radius: radius.min(15), // every chunk at level 0
     };
     let t = Instant::now();
+    let (states, biomes) = grid.tables_mut();
     let (far, far_stats) = world
-        .load_far(Dimension::Overworld, &area, grid.states_mut(), |_, _| {})
+        .load_far(Dimension::Overworld, &area, states, biomes, |_, _| {})
         .unwrap();
     eprintln!(
         "{} chunks of blocks; far: {far_stats:?}, {} columns in {:.1} ms",
@@ -146,7 +147,13 @@ fn far_terrain_time_and_memory() {
     let mut states = aktis_world::BlockStates::default();
     let t = Instant::now();
     let (far, stats) = world
-        .load_far(Dimension::Overworld, &area, &mut states, |_, _| {})
+        .load_far(
+            Dimension::Overworld,
+            &area,
+            &mut states,
+            &mut aktis_world::Biomes::default(),
+            |_, _| {},
+        )
         .unwrap();
     let secs = t.elapsed().as_secs_f64();
     let mut per_level = [0usize; 5];

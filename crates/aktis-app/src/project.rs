@@ -15,6 +15,7 @@ use crate::cli::DEFAULT_RADIUS;
 use crate::loader::LoadRequest;
 use crate::packs::{self, PackChoice, PacksCache};
 use crate::project_file::EngineChoice;
+use crate::world_look::{UnknownBlocksChoice, WorldLook};
 use aktis_assets::{
     DEFAULT_MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE_CAP, MIN_TEXTURE_SIZE_CAP, clamp_texture_size_cap,
     texture_array_bytes,
@@ -108,6 +109,10 @@ pub struct ProjectSettings {
     pub packs: BTreeMap<PathBuf, PackChoice>,
     /// Largest texture layer size in pixels (clamped on use).
     pub max_texture_size: u32,
+    /// Biome blend and unknown blocks (M10).
+    pub look: WorldLook,
+    /// Reload chunks the game saves while the world is shown (M10 task 7).
+    pub watch: bool,
 }
 
 impl Default for ProjectSettings {
@@ -120,6 +125,8 @@ impl Default for ProjectSettings {
             reopen: false,
             packs: BTreeMap::new(),
             max_texture_size: DEFAULT_MAX_TEXTURE_SIZE,
+            look: WorldLook::default(),
+            watch: false,
         }
     }
 }
@@ -163,6 +170,7 @@ impl ProjectSettings {
             min_y: sel.min_y,
             max_y: sel.max_y,
             memory_budget_gb: sel.memory_budget_gb,
+            look: self.look.normalized(),
         })
     }
 }
@@ -202,6 +210,9 @@ pub struct ProjectPanel {
     /// Saved chunks per ring out to the largest far radius, for the memory estimate, keyed
     /// by save folder and centre chunk (region headers are read once per key).
     saved_chunks: Option<(SavedChunksKey, Result<Vec<u64>, String>)>,
+    /// Whether the game holds the chosen save open (`session.lock`), and when that was
+    /// checked (again every few seconds).
+    lock_check: Option<(PathBuf, std::time::Instant, bool)>,
 }
 
 impl ProjectPanel {
@@ -215,6 +226,7 @@ impl ProjectPanel {
             message: None,
             packs: PacksCache::default(),
             saved_chunks: None,
+            lock_check: None,
         };
         panel.rescan();
         panel
@@ -302,15 +314,19 @@ impl ProjectPanel {
             .map(|i| i.client_jar.clone())
     }
 
-    /// Takes a project file's choices: instance, world, selection, texture cap and the
-    /// instance's enabled packs (highest priority first). Packs outside the instance's
-    /// `resourcepacks/` are added to its list so they stay available when disabled.
+    /// Takes a project file's choices: instance, world, selection, texture cap, look,
+    /// watching and the instance's enabled packs (highest priority first). Packs outside the
+    /// instance's `resourcepacks/` are added to its list so they stay available when
+    /// disabled.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_choices(
         &mut self,
         instance: Option<PathBuf>,
         world: Option<PathBuf>,
         selection: SelectionSettings,
         max_texture_size: u32,
+        look: WorldLook,
+        watch: bool,
         packs: Vec<PathBuf>,
     ) {
         if let Some(dir) = &instance {
@@ -327,6 +343,8 @@ impl ProjectPanel {
         self.settings.world = world;
         self.settings.selection = selection.normalized();
         self.settings.max_texture_size = max_texture_size;
+        self.settings.look = look.normalized();
+        self.settings.watch = watch;
         self.packs.clear();
         self.refresh_saves();
     }
@@ -373,6 +391,23 @@ impl ProjectPanel {
             }
             Ok(_) => self.message = Some(format!("No instances in {}", dir.display())),
             Err(e) => self.message = Some(e.to_string()),
+        }
+    }
+
+    /// Whether the game holds the save at `path` open, checked at most every 5 s.
+    fn session_locked(&mut self, path: &Path) -> bool {
+        let now = std::time::Instant::now();
+        match &self.lock_check {
+            Some((p, at, locked))
+                if p == path && now.duration_since(*at) < std::time::Duration::from_secs(5) =>
+            {
+                *locked
+            }
+            _ => {
+                let locked = aktis_world::session_locked(path);
+                self.lock_check = Some((path.to_path_buf(), now, locked));
+                locked
+            }
         }
     }
 
@@ -475,6 +510,11 @@ impl ProjectPanel {
             self.settings.selection.center = None;
             self.refresh_world_summary();
         }
+        let summary_path = match &self.world_summary {
+            Some(Ok(w)) if Some(&w.path) == self.settings.world.as_ref() => Some(w.path.clone()),
+            _ => None,
+        };
+        let open_in_game = summary_path.is_some_and(|p| self.session_locked(&p));
         let spawn = match &self.world_summary {
             Some(Ok(w)) if Some(&w.path) == self.settings.world.as_ref() => {
                 theme::row(ui, "", |ui| {
@@ -493,12 +533,16 @@ impl ProjectPanel {
             _ => None,
         };
 
+        if open_in_game {
+            theme::warn(ui, "Open in Minecraft");
+        }
         if let Some(instance) = self.chosen_instance().cloned() {
             theme::rule(ui);
             let this_world = shown.filter(|s| {
                 s.request.jar == instance.client_jar
                     && Some(&s.request.world) == self.settings.world.as_ref()
             });
+            let mut chosen = None;
             egui::CollapsingHeader::new(egui::RichText::new("Resource packs").color(theme::DIM))
                 .id_salt("resource_packs")
                 .default_open(true)
@@ -515,21 +559,40 @@ impl ProjectPanel {
                         &mut self.settings.max_texture_size,
                         shown.map(|s| s.texture_layers),
                     );
-                    if let Some(s) = this_world {
-                        let wanted = LoadRequest {
-                            packs,
-                            max_texture_size: size,
-                            ..s.request.clone()
-                        };
-                        let pending = &wanted != s.request;
-                        if ui
-                            .add_enabled(pending && !loading, egui::Button::new("Apply"))
-                            .clicked()
-                        {
-                            action = Some(PanelAction::Apply(wanted));
-                        }
+                    chosen = Some((packs, size));
+                });
+            look_ui(ui, &mut self.settings.look);
+            theme::row(ui, "Live reload", |ui| {
+                ui.checkbox(&mut self.settings.watch, "")
+                    .on_hover_text("Reads chunks again when the game saves them")
+            });
+            if let Some(s) = this_world {
+                let (packs, max_texture_size) = chosen.unwrap_or_else(|| {
+                    (
+                        self.settings
+                            .packs
+                            .get(&instance.game_dir)
+                            .map(PackChoice::stack_order)
+                            .unwrap_or_default(),
+                        clamp_texture_size_cap(self.settings.max_texture_size),
+                    )
+                });
+                let wanted = LoadRequest {
+                    packs,
+                    max_texture_size,
+                    look: self.settings.look.normalized(),
+                    ..s.request.clone()
+                };
+                let pending = &wanted != s.request;
+                theme::row(ui, "", |ui| {
+                    if ui
+                        .add_enabled(pending && !loading, egui::Button::new("Apply"))
+                        .clicked()
+                    {
+                        action = Some(PanelAction::Apply(wanted));
                     }
                 });
+            }
         }
         theme::rule(ui);
         theme::section(ui, "Area");
@@ -717,6 +780,29 @@ fn texture_size_ui(ui: &mut egui::Ui, size: &mut u32, layers: Option<u32>) -> u3
     *size
 }
 
+/// The World section's look controls: biome blend radius and unknown blocks.
+fn look_ui(ui: &mut egui::Ui, look: &mut WorldLook) {
+    theme::row(ui, "Biome blend", |ui| {
+        ui.add(
+            egui::DragValue::new(&mut look.biome_blend)
+                .range(0..=aktis_render::mesh::BiomeTinting::MAX_RADIUS)
+                .suffix(" blocks"),
+        )
+    });
+    theme::row(ui, "Unknown", |ui| {
+        theme::segmented(
+            ui,
+            &mut look.unknown_blocks,
+            &[
+                (UnknownBlocksChoice::Mark, "Mark"),
+                (UnknownBlocksChoice::Hide, "Hide"),
+            ],
+        )
+    })
+    .response
+    .on_hover_text("Blocks without a model");
+}
+
 /// "26.3 (Minecraft)" or "Fabric · 1.21.4 (Prism)".
 pub fn instance_label(i: &GameInstance) -> String {
     let launcher = match i.launcher {
@@ -751,6 +837,7 @@ mod tests {
             message: None,
             packs: PacksCache::default(),
             saved_chunks: None,
+            lock_check: None,
         };
         let game = PathBuf::from("/games/26.3/minecraft");
         let inside = game.join("resourcepacks/pbr.zip");
@@ -767,6 +854,11 @@ mod tests {
                 memory_budget_gb: 99_999,
             },
             64,
+            WorldLook {
+                biome_blend: 30,
+                unknown_blocks: UnknownBlocksChoice::Hide,
+            },
+            true,
             vec![outside.clone(), inside.clone()],
         );
         let s = &panel.settings;
@@ -785,6 +877,9 @@ mod tests {
             "normalised"
         );
         assert_eq!(s.max_texture_size, 64);
+        assert_eq!(s.look.biome_blend, 7, "clamped");
+        assert_eq!(s.look.unknown_blocks, UnknownBlocksChoice::Hide);
+        assert!(s.watch);
         let choice = &s.packs[&game];
         assert_eq!(choice.enabled, [outside.clone(), inside]);
         assert_eq!(
@@ -798,6 +893,8 @@ mod tests {
             None,
             SelectionSettings::default(),
             128,
+            WorldLook::default(),
+            false,
             vec![],
         );
         assert_eq!(panel.settings.packs[&game].added.len(), 1);

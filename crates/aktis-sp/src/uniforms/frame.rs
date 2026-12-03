@@ -7,8 +7,8 @@ use glam::{IVec2, IVec3, Mat3, Mat4, Vec3, Vec4};
 use super::{Uniforms, Value};
 
 /// Vanilla biome ids, alphabetical (the registry's order); `BIOME_<NAME>` constants in
-/// custom uniform expressions and the `biome` uniform use these. Aktis doesn't read biomes
-/// yet: `biome` is always plains (M1's fixed tints are plains too).
+/// custom uniform expressions and the `biome` uniform use these; the `biome` uniform is the
+/// biome at the camera ([`CameraBiome`], M10).
 pub const BIOMES: &[&str] = &[
     "badlands",
     "bamboo_jungle",
@@ -120,6 +120,48 @@ pub struct FrameInputs<'a> {
     /// packs that hide far terrain within `far` (it overlaps the game's loaded chunks) never
     /// hide far terrain that is really there. `None` keeps `render_distance`.
     pub far_uniform: Option<f32>,
+    /// The biome at the camera (M10): `biome`, `temperature`, `rainfall`,
+    /// `biome_precipitation`. `None` = plains.
+    pub biome: Option<CameraBiome>,
+}
+
+/// The biome at the camera, for the biome uniforms (M10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraBiome {
+    /// Index into [`BIOMES`], −1 for a biome not in vanilla's list.
+    pub id: i32,
+    /// `temperature`.
+    pub temperature: f32,
+    /// `downfall` (`rainfall`).
+    pub rainfall: f32,
+    /// `biome_precipitation`: 0 none, 1 rain, 2 snow (temperature below 0.15).
+    pub precipitation: i32,
+}
+
+impl CameraBiome {
+    /// From a biome name (`minecraft:plains`) and its climate.
+    pub fn new(name: &str, temperature: f32, rainfall: f32, has_precipitation: bool) -> Self {
+        let id = name
+            .strip_prefix("minecraft:")
+            .and_then(|n| BIOMES.iter().position(|b| *b == n))
+            .map_or(-1, |i| i as i32);
+        let precipitation = match (has_precipitation, temperature < 0.15) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        };
+        Self {
+            id,
+            temperature,
+            rainfall,
+            precipitation,
+        }
+    }
+
+    /// Plains.
+    pub fn plains() -> Self {
+        Self::new("minecraft:plains", 0.8, 0.4, true)
+    }
 }
 
 /// `dhNearPlane`: the near plane of Distant Horizons' projection, in blocks. Far terrain never
@@ -369,12 +411,12 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
         )),
     );
     u.set("terrainIconSize", Value::Int(16));
-    let plains = BIOMES.iter().position(|b| *b == "plains").expect("plains") as i32;
-    u.set("biome", Value::Int(plains));
+    let biome = input.biome.unwrap_or_else(CameraBiome::plains);
+    u.set("biome", Value::Int(biome.id));
     u.set("biome_category", Value::Int(0));
-    u.set("biome_precipitation", Value::Int(1));
-    u.set("temperature", Value::Float(0.8));
-    u.set("rainfall", Value::Float(0.4));
+    u.set("biome_precipitation", Value::Int(biome.precipitation));
+    u.set("temperature", Value::Float(biome.temperature));
+    u.set("rainfall", Value::Float(biome.rainfall));
     // Sky and fog colours: the game's plains daytime sky, scaled by daylight.
     let daylight = (angle * std::f32::consts::TAU).sin().clamp(0.0, 1.0);
     let sky = Vec3::new(0.47, 0.65, 1.0) * (0.1 + 0.9 * daylight);
@@ -613,6 +655,7 @@ mod tests {
             shadow_interval: 2.0,
             far_distance: 0.0,
             far_uniform: None,
+            biome: None,
         }
     }
 
@@ -621,6 +664,35 @@ mod tests {
             Some(Value::Mat4(m)) => *m,
             other => panic!("{name}: {other:?}"),
         }
+    }
+
+    #[test]
+    fn biome_uniforms_follow_the_camera_biome() {
+        let scene = Scene::default();
+        let int = |u: &Uniforms, n: &str| match u.get(n) {
+            Some(Value::Int(i)) => *i,
+            other => panic!("{n}: {other:?}"),
+        };
+        let float = |u: &Uniforms, n: &str| match u.get(n) {
+            Some(Value::Float(f)) => *f,
+            other => panic!("{n}: {other:?}"),
+        };
+        let plains = frame(&inputs(&scene));
+        let plains_id = BIOMES.iter().position(|b| *b == "plains").unwrap() as i32;
+        assert_eq!(int(&plains, "biome"), plains_id);
+        assert_eq!(float(&plains, "temperature"), 0.8);
+        let mut i = inputs(&scene);
+        i.biome = Some(CameraBiome::new("minecraft:snowy_plains", 0.0, 0.5, true));
+        let snowy = frame(&i);
+        let snowy_id = BIOMES.iter().position(|b| *b == "snowy_plains").unwrap() as i32;
+        assert_eq!(int(&snowy, "biome"), snowy_id);
+        assert_eq!(int(&snowy, "biome_precipitation"), 2);
+        assert_eq!(float(&snowy, "rainfall"), 0.5);
+        assert_eq!(
+            CameraBiome::new("minecraft:desert", 2.0, 0.0, false).precipitation,
+            0
+        );
+        assert_eq!(CameraBiome::new("mod:glade", 0.7, 0.8, true).id, -1);
     }
 
     #[test]

@@ -62,7 +62,7 @@ struct Frame {
     // xy = chunk grid size, zw = group grid size (x = 0: no far terrain).
     far_dims: vec4<u32>,
     // x = chunk table offset, y = column offset (u32s), z = water texel (sRGB rgba8),
-    // w = water tint (sRGB rgb).
+    // w = unused (each column carries its biome's water tint, M10).
     far_misc: vec4<u32>,
 }
 
@@ -480,8 +480,8 @@ fn far_height(stored: u32) -> f32 {
 }
 
 // The far face of a hit: a cell's top or side, or a water surface (see the Quad layout).
-fn far_quad(dir: u32, x: vec2<f32>, z: vec2<f32>, y: vec2<f32>, texel: u32, water: bool)
-    -> Quad {
+fn far_quad(dir: u32, x: vec2<f32>, z: vec2<f32>, y: vec2<f32>, texel: u32, water: bool,
+            water_tint: u32) -> Quad {
     let sx = x.y - x.x;
     let sz = z.y - z.x;
     let h = y.y - y.x;
@@ -499,7 +499,7 @@ fn far_quad(dir: u32, x: vec2<f32>, z: vec2<f32>, y: vec2<f32>, texel: u32, wate
     var tint = 0xffffffu;
     if water {
         layer = FLAT_BIT | FAR_WATER_BIT | (PASS_TRANSLUCENT << 16u);
-        tint = frame.far_misc.w & 0xffffffu;
+        tint = water_tint & 0xffffffu;
     }
     let color = tint | ((dir | 8u) << 24u);
     return Quad(o.x, o.y, o.z, a.x, a.y, a.z, b.x, b.y, b.z, texel, 0u, 0u, layer, color);
@@ -508,7 +508,7 @@ fn far_quad(dir: u32, x: vec2<f32>, z: vec2<f32>, y: vec2<f32>, texel: u32, wate
 // The nearest hit inside one far cell between the walk's entry (cell.t) and `exit`.
 fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f32,
             t_min: f32, both: bool, best: ptr<function, Hit>) {
-    let i = frame.far_misc.y + 2u * index;
+    let i = frame.far_misc.y + 3u * index;
     let packed = far[i];
     let top_s = packed & 0xffffu;
     if top_s == 0u {
@@ -566,7 +566,7 @@ fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f3
         return;
     }
     let tex = select(texel, frame.far_misc.z, water);
-    let q = far_quad(dir, x, z, y, tex, water);
+    let q = far_quad(dir, x, z, y, tex, water, far[i + 2u]);
     // Barycentric position on the face (as `consider`).
     let n = cross(quad_a(q), quad_b(q));
     let rel = p + vec3<f32>(corner.x, 0.0, corner.y) + d * t - quad_origin(q);

@@ -7,6 +7,7 @@
 //! no index data is stored (see [`quad_indices`]).
 
 pub(crate) mod assets;
+mod biome;
 mod entity;
 pub(crate) mod fluid;
 mod light;
@@ -17,10 +18,11 @@ use aktis_world::{AIR, BlockGrid, BlockId, Section};
 use glam::{IVec3, Vec3};
 use rayon::prelude::*;
 
-pub use assets::MeshAssets;
+pub use assets::{MeshAssets, UnknownBlocks};
+pub use biome::BiomeTinting;
 pub use entity::{EntityMeshStats, mesh_entities};
 pub use light::light_level;
-pub use tint::{FOLIAGE, GRASS, WATER, tint_color};
+pub use tint::{DRY_FOLIAGE, FOLIAGE, GRASS, TintKind, WATER, tint_color, tint_kind};
 
 /// Scale of [`Vertex::position`]: units per block.
 pub const POSITION_SCALE: f32 = 1024.0;
@@ -311,6 +313,7 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
         return (mesh, 0);
     }
     let base = key * 16;
+    let mut blender = biome::Blender::new(assets.biomes.as_ref(), grid, key);
     for y in 0..16 {
         for z in 0..16 {
             for x in 0..16 {
@@ -329,8 +332,14 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
                 let local = (pos - base).as_vec3();
                 if let Some(f) = entry.fluid {
                     let o = origin(pos - base, QuadKind::Fluid, id);
-                    culled += mesh_fluid(grid, assets, pos, local, f, o, &mut mesh);
+                    let tint = match f.kind {
+                        fluid::FluidKind::Water => blender.tint(TintKind::Water, pos),
+                        fluid::FluidKind::Lava => [255; 3],
+                    };
+                    culled += mesh_fluid(grid, assets, pos, local, f, tint, o, &mut mesh);
                 }
+                // The block's blended tint, worked out at its first tinted quad.
+                let mut tint = None;
                 for part in &entry.parts {
                     for q in &part.pick(pos.to_array()).quads {
                         if let Some(d) = q.cull_face {
@@ -351,8 +360,14 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
                             AlphaKind::Cutout => &mut mesh.cutout,
                             AlphaKind::Translucent => &mut mesh.translucent,
                         };
+                        let rgb = match q.tint_index {
+                            Some(_) => {
+                                *tint.get_or_insert_with(|| blender.tint(entry.tint_kind, pos))
+                            }
+                            None => [255; 3],
+                        };
                         target.push_quad(
-                            quad_vertices(q, local, layer, entry.tint, entry.light),
+                            quad_vertices(q, local, layer, rgb, entry.light),
                             origin(pos - base, QuadKind::Block, id),
                         );
                     }
@@ -371,13 +386,16 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
 /// towards it. The top corners are at heights from the fluid around them
 /// ([`fluid::corner_height`]); all 1 when the same fluid is above (then there's no top face).
 /// Cells past the selection's sides don't count (the world goes on there).
-/// Water goes to the translucent pass, lava to the opaque one.
+/// Water goes to the translucent pass, lava to the opaque one. `tint`: the fluid's colour
+/// (blended water, white lava).
+#[allow(clippy::too_many_arguments)]
 fn mesh_fluid(
     grid: &BlockGrid,
     assets: &MeshAssets,
     pos: IVec3,
     local: Vec3,
     f: fluid::Fluid,
+    tint: [u8; 3],
     origin: QuadOrigin,
     mesh: &mut SectionMesh,
 ) -> usize {
@@ -431,28 +449,24 @@ fn mesh_fluid(
             continue;
         }
         target.push_quad(
-            fluid::face_vertices(f.kind, d, corners, local, layer),
+            fluid::face_vertices(f.kind, d, corners, local, layer, tint),
             origin,
         );
     }
     culled
 }
 
-/// Vertices of a model quad. `light`: the block's light level from its state
-/// ([`light_level`]); the quad emits the brighter of that and its element's `light_emission`.
+/// Vertices of a model quad with colour `rgb` (the tint, or white for untinted quads).
+/// `light`: the block's light level from its state ([`light_level`]); the quad emits the
+/// brighter of that and its element's `light_emission`.
 fn quad_vertices(
     q: &aktis_assets::BakedQuad,
     local: Vec3,
     layer: u32,
-    tint: [u8; 3],
+    rgb: [u8; 3],
     light: u8,
 ) -> [Vertex; 4] {
     let direction = q.shade.unwrap_or_else(|| Direction::nearest(q.normal));
-    let rgb = if q.tint_index.is_some() {
-        tint
-    } else {
-        [255; 3]
-    };
     let layer = u16::try_from(layer).unwrap_or(u16::MAX);
     std::array::from_fn(|i| {
         Vertex::new(

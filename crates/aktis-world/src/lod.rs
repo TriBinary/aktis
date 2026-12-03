@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use serde::Deserialize;
 
 use crate::load::{PaletteEntry, for_each_index};
-use crate::{AIR, BlockId, BlockState, BlockStates, WorldError};
+use crate::{AIR, BiomeId, Biomes, BlockId, BlockState, BlockStates, PLAINS, WorldError};
 
 /// Coarsest level: one column per chunk.
 pub const MAX_LEVEL: u8 = 4;
@@ -93,7 +93,8 @@ impl FarArea {
     }
 }
 
-/// One far column: its top block and, under water, the ground (8 bytes).
+/// One far column: its top block, under water the ground, and the biome at the top
+/// (10 bytes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Column {
@@ -106,6 +107,8 @@ pub struct Column {
     pub floor: i16,
     /// The block at `floor`; [`AIR`] when `floor == top`.
     pub floor_state: BlockId,
+    /// The biome at `top` (M10 task 1); [`PLAINS`] without biome data.
+    pub biome: BiomeId,
 }
 
 impl Column {
@@ -115,6 +118,7 @@ impl Column {
         state: AIR,
         floor: i16::MIN,
         floor_state: AIR,
+        biome: PLAINS,
     };
 
     /// Whether the column has blocks.
@@ -299,12 +303,14 @@ pub fn grid_columns(grid: &crate::BlockGrid) -> Vec<(i32, i32, Vec<Column>)> {
                         state: id,
                         floor: y as i16,
                         floor_state: AIR,
+                        biome: PLAINS,
                     },
                     Some((ty, tid)) => Column {
                         top: ty as i16,
                         state: tid,
                         floor: y as i16,
                         floor_state: id,
+                        biome: PLAINS,
                     },
                 };
                 break;
@@ -317,7 +323,13 @@ pub fn grid_columns(grid: &crate::BlockGrid) -> Vec<(i32, i32, Vec<Column>)> {
                     state: tid,
                     floor: ty as i16,
                     floor_state: AIR,
+                    biome: PLAINS,
                 };
+            }
+            if !column.is_empty() {
+                column.biome = grid
+                    .biome(glam::IVec3::new(x, i32::from(column.top), z))
+                    .unwrap_or(PLAINS);
             }
             cols.push(column);
         }
@@ -332,6 +344,8 @@ struct ParsedFar {
     cz: i32,
     level: u8,
     palette: Vec<BlockState>,
+    /// Biome names met; columns' `biome` indexes it.
+    biomes: Vec<String>,
     /// Columns whose `state`/`floor_state` index `palette`.
     columns: Vec<Column>,
     from_blocks: bool,
@@ -351,6 +365,7 @@ pub(crate) fn load(
     region_dir: &Path,
     area: &FarArea,
     states: &mut BlockStates,
+    biomes: &mut Biomes,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<(FarTerrain, FarStats), WorldError> {
     let regions: Vec<_> = area.chunks_by_region().into_iter().collect();
@@ -376,11 +391,19 @@ pub(crate) fn load(
                         .into_iter()
                         .map(|s| states.intern(s))
                         .collect::<Result<_, _>>()?;
+                    let biome_ids: Vec<BiomeId> =
+                        p.biomes.iter().map(|n| biomes.intern(n)).collect();
                     let start = u32::try_from(columns.len()).expect("fewer than 4 G columns");
-                    columns.extend(p.columns.into_iter().map(|c| Column {
-                        state: ids[usize::from(c.state)],
-                        floor_state: ids[usize::from(c.floor_state)],
-                        ..c
+                    columns.extend(p.columns.into_iter().map(|c| {
+                        Column {
+                            state: ids[usize::from(c.state)],
+                            floor_state: ids[usize::from(c.floor_state)],
+                            biome: biome_ids
+                                .get(usize::from(c.biome))
+                                .copied()
+                                .unwrap_or(PLAINS),
+                            ..c
+                        }
                     }));
                     chunks.push(FarChunk {
                         cx: p.cx,
@@ -452,14 +475,17 @@ fn read_region(
                     FarRead::Failed
                 }
                 Some(Ok(Some(bytes))) => match parse_chunk(&bytes, level) {
-                    Ok(Some((palette, columns, from_blocks))) => FarRead::Parsed(ParsedFar {
-                        cx,
-                        cz,
-                        level,
-                        palette,
-                        columns,
-                        from_blocks,
-                    }),
+                    Ok(Some((palette, biomes, columns, from_blocks))) => {
+                        FarRead::Parsed(ParsedFar {
+                            cx,
+                            cz,
+                            level,
+                            palette,
+                            biomes,
+                            columns,
+                            from_blocks,
+                        })
+                    }
                     Ok(None) => FarRead::NotFull,
                     Err(msg) => {
                         log::warn!("far chunk {cx},{cz}: {msg}");
@@ -471,8 +497,9 @@ fn read_region(
         .collect())
 }
 
-/// A parsed chunk: local palette, columns at `level`, whether it was read from blocks.
-type ChunkColumns = (Vec<BlockState>, Vec<Column>, bool);
+/// A parsed chunk: local palette, local biome names, columns at `level`, whether it was
+/// read from blocks.
+type ChunkColumns = (Vec<BlockState>, Vec<String>, Vec<Column>, bool);
 
 /// Parses one chunk's columns at `level`; `Ok(None)` if it isn't fully generated.
 fn parse_chunk(bytes: &[u8], level: u8) -> Result<Option<ChunkColumns>, String> {
@@ -503,7 +530,20 @@ fn parse_chunk(bytes: &[u8], level: u8) -> Result<Option<ChunkColumns>, String> 
             .map(|i| cols.column_from_blocks(i % 16, i / 16))
             .collect::<Result<_, _>>()?,
     };
-    Ok(Some((cols.palette, downsample(&full, level), from_blocks)))
+    let mut full = full;
+    for (i, col) in full.iter_mut().enumerate() {
+        col.biome = if col.is_empty() {
+            cols.plains()
+        } else {
+            cols.biome(i % 16, i32::from(col.top), i / 16)
+        };
+    }
+    Ok(Some((
+        cols.palette,
+        cols.biome_names,
+        downsample(&full, level),
+        from_blocks,
+    )))
 }
 
 /// Keeps the highest column of each `2ⁿ × 2ⁿ` block (the first one on ties).
@@ -553,6 +593,8 @@ fn heightmap(data: &fastnbt::borrow::LongArray<'_>) -> Option<[u16; 256]> {
 /// Looks up single blocks of a chunk's sections, collecting the states it meets.
 struct ChunkReader<'s, 'a> {
     sections: BTreeMap<i32, &'s RawFarSection<'a>>,
+    /// Every section, with or without block states (biome lookups).
+    all: BTreeMap<i32, &'s RawFarSection<'a>>,
     /// Local states met so far, and their (section y, palette index).
     palette: Vec<BlockState>,
     seen: BTreeMap<(i32, u16), u16>,
@@ -560,11 +602,16 @@ struct ChunkReader<'s, 'a> {
     longs: BTreeMap<i32, Vec<i64>>,
     /// Unpacked sections (only for chunks without heightmaps).
     unpacked: BTreeMap<i32, Box<[u16; 4096]>>,
+    /// Biome names met, in order; [`ChunkReader::biome`] returns indices into it.
+    biome_names: Vec<String>,
+    /// Each section's decoded biomes (local ids), `None` without biome data.
+    biome_sections: BTreeMap<i32, Option<crate::BiomeSection>>,
 }
 
 impl<'s, 'a> ChunkReader<'s, 'a> {
     fn new(sections: &'s [RawFarSection<'a>]) -> Self {
         Self {
+            all: sections.iter().map(|s| (i32::from(s.y), s)).collect(),
             sections: sections
                 .iter()
                 .filter(|s| {
@@ -578,7 +625,52 @@ impl<'s, 'a> ChunkReader<'s, 'a> {
             seen: BTreeMap::new(),
             longs: BTreeMap::new(),
             unpacked: BTreeMap::new(),
+            biome_names: Vec::new(),
+            biome_sections: BTreeMap::new(),
         }
+    }
+
+    /// Local biome index (into `biome_names`) at chunk-local `(x, y, z)`. A section without
+    /// biome data (or with bad data, logged) gives plains.
+    fn biome(&mut self, x: usize, y: i32, z: usize) -> BiomeId {
+        let sy = y.div_euclid(16);
+        if !self.biome_sections.contains_key(&sy) {
+            let decoded = self.all.get(&sy).and_then(|sec| {
+                let raw = sec.biomes.as_ref().filter(|b| !b.palette.is_empty())?;
+                let ids: Vec<BiomeId> = raw
+                    .palette
+                    .iter()
+                    .map(|n| {
+                        let pos = self.biome_names.iter().position(|m| m == n);
+                        pos.unwrap_or_else(|| {
+                            self.biome_names.push(n.clone());
+                            self.biome_names.len() - 1
+                        }) as BiomeId
+                    })
+                    .collect();
+                let data: Option<Vec<i64>> = raw.data.as_ref().map(|d| d.iter().collect());
+                crate::BiomeSection::decode(&ids, data.as_deref())
+                    .map_err(|msg| log::warn!("far section {sy}: {msg}"))
+                    .ok()
+            });
+            self.biome_sections.insert(sy, decoded);
+        }
+        match &self.biome_sections[&sy] {
+            Some(s) => s.get(x, y.rem_euclid(16) as usize, z),
+            None => self.plains(),
+        }
+    }
+
+    /// Local index of `minecraft:plains`.
+    fn plains(&mut self) -> BiomeId {
+        let pos = self
+            .biome_names
+            .iter()
+            .position(|n| n == "minecraft:plains");
+        pos.unwrap_or_else(|| {
+            self.biome_names.push("minecraft:plains".into());
+            self.biome_names.len() - 1
+        }) as BiomeId
     }
 
     /// Section `sy`'s packed data (`None` without data).
@@ -661,6 +753,7 @@ impl<'s, 'a> ChunkReader<'s, 'a> {
                 state,
                 floor: top_y as i16,
                 floor_state: self.local(i32::MIN, None),
+                biome: PLAINS,
             });
         }
         Ok(Column {
@@ -668,6 +761,7 @@ impl<'s, 'a> ChunkReader<'s, 'a> {
             state,
             floor: floor_y as i16,
             floor_state: self.block(x, floor_y, z)?,
+            biome: PLAINS,
         })
     }
 
@@ -719,6 +813,7 @@ impl<'s, 'a> ChunkReader<'s, 'a> {
                             state: id,
                             floor: y as i16,
                             floor_state: air,
+                            biome: PLAINS,
                         });
                     }
                     Some(_) if is_fluid(name) => {}
@@ -728,6 +823,7 @@ impl<'s, 'a> ChunkReader<'s, 'a> {
                             state: tid,
                             floor: y as i16,
                             floor_state: id,
+                            biome: PLAINS,
                         });
                     }
                 }
@@ -741,6 +837,7 @@ impl<'s, 'a> ChunkReader<'s, 'a> {
                 state: tid,
                 floor: ty as i16,
                 floor_state: air,
+                biome: PLAINS,
             },
             None => Column::EMPTY,
         })
@@ -799,6 +896,16 @@ struct RawFarSection<'a> {
     y: i8,
     #[serde(borrow)]
     block_states: Option<RawFarBlockStates<'a>>,
+    #[serde(borrow)]
+    biomes: Option<RawFarBiomes<'a>>,
+}
+
+#[derive(Deserialize)]
+struct RawFarBiomes<'a> {
+    #[serde(default)]
+    palette: Vec<String>,
+    #[serde(borrow)]
+    data: Option<fastnbt::borrow::LongArray<'a>>,
 }
 
 #[derive(Deserialize)]
@@ -922,7 +1029,27 @@ mod tests {
                 names.iter().position(|n| *n == block(x, y, z)).unwrap() as u16
             });
             let palette = Value::List(names.iter().map(|n| s(n)).collect());
-            sections.push(section(sy, palette, Some(pack(&idx, names.len()))));
+            let mut sec = section(sy, palette, Some(pack(&idx, names.len())));
+            // Biomes: section 3 ocean at x < 8 (cells 0, 1), else beach; section 5 forest.
+            let biomes = if sy == 3 {
+                let cells: [u16; 64] = std::array::from_fn(|k| u16::from(k % 4 >= 2));
+                compound(vec![
+                    (
+                        "palette",
+                        Value::List(vec![s("minecraft:ocean"), s("minecraft:beach")]),
+                    ),
+                    (
+                        "data",
+                        Value::LongArray(LongArray::new(crate::biome::pack(&cells, 2))),
+                    ),
+                ])
+            } else {
+                compound(vec![("palette", Value::List(vec![s("minecraft:forest")]))])
+            };
+            if let Value::Compound(c) = &mut sec {
+                c.insert("biomes".into(), biomes);
+            }
+            sections.push(sec);
         }
         // An all-air section on top, as the game saves them.
         sections.push(section(10, Value::List(vec![s("minecraft:air")]), None));
@@ -1004,8 +1131,12 @@ mod tests {
             far_radius: 4,
         };
         let mut states = BlockStates::default();
+        let mut biomes = Biomes::default();
         let mut calls = Vec::new();
-        let (far, stats) = load(&dir, &area, &mut states, |d, t| calls.push((d, t))).unwrap();
+        let (far, stats) = load(&dir, &area, &mut states, &mut biomes, |d, t| {
+            calls.push((d, t))
+        })
+        .unwrap();
         assert_eq!(
             stats,
             FarStats {
@@ -1026,6 +1157,11 @@ mod tests {
         assert_eq!(name(&states, wet.state), "minecraft:water");
         assert_eq!(name(&states, wet.floor_state), "minecraft:stone");
         assert!(wet.is_wet());
+        let biome = |c: Column| biomes.name(c.biome).to_owned();
+        assert_eq!(biome(wet), "minecraft:ocean");
+        assert_eq!(biome(at(12, 0)), "minecraft:beach");
+        assert_eq!(biome(at(3, 3)), "minecraft:forest");
+        assert_eq!(at(15, 15).biome, PLAINS);
         let dry = at(12, 0);
         assert_eq!((dry.top, dry.floor), (55, 55));
         assert_eq!(name(&states, dry.state), "minecraft:sand");
@@ -1054,7 +1190,7 @@ mod tests {
             far_radius: 21,
         };
         let mut states = BlockStates::default();
-        let (far, _) = load(&dir, &area, &mut states, |_, _| {}).unwrap();
+        let (far, _) = load(&dir, &area, &mut states, &mut Biomes::default(), |_, _| {}).unwrap();
         let (b, cols) = far.get(1, 0).unwrap();
         assert_eq!((b.level, cols.len()), (1, 64));
         let at = |bx: usize, bz: usize| cols[bz * 8 + bx];
@@ -1098,6 +1234,10 @@ mod tests {
         grid.set(glam::IVec3::new(1, 10, 2), stone);
         grid.set(glam::IVec3::new(1, 20, 2), water);
         grid.set(glam::IVec3::new(3, 5, 3), grass);
+        // Swamp in the section of the water at y 20 only: the grass at y 5 has no biome.
+        grid.biome_map_mut()
+            .fill(glam::IVec3::new(0, 1, 0), "minecraft:swamp");
+        let swamp = grid.biome_map().biomes().id("minecraft:swamp").unwrap();
         let cols = grid_columns(&grid);
         // Chunks (0, 0) and (1, 0) are whole; z 16..20 isn't a whole chunk row.
         assert_eq!(
@@ -1111,7 +1251,8 @@ mod tests {
                 top: 20,
                 state: water,
                 floor: 10,
-                floor_state: stone
+                floor_state: stone,
+                biome: swamp,
             }
         );
         assert_eq!(
@@ -1120,7 +1261,8 @@ mod tests {
                 top: 5,
                 state: grass,
                 floor: 5,
-                floor_state: AIR
+                floor_state: AIR,
+                biome: PLAINS,
             }
         );
         assert!(c[0].is_empty());
@@ -1152,6 +1294,7 @@ mod tests {
             state: 1,
             floor: 70,
             floor_state: AIR,
+            biome: PLAINS,
         };
         let far = FarTerrain::from_chunks(
             area,
@@ -1178,12 +1321,12 @@ mod tests {
         };
         let first = {
             let mut st = BlockStates::default();
-            load(&dir, &area, &mut st, |_, _| {}).unwrap();
+            load(&dir, &area, &mut st, &mut Biomes::default(), |_, _| {}).unwrap();
             st
         };
         for _ in 0..5 {
             let mut st = BlockStates::default();
-            load(&dir, &area, &mut st, |_, _| {}).unwrap();
+            load(&dir, &area, &mut st, &mut Biomes::default(), |_, _| {}).unwrap();
             assert_eq!(st, first);
         }
         std::fs::remove_dir_all(&dir).unwrap();

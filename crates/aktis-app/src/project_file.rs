@@ -16,6 +16,7 @@ use crate::loader::LoadRequest;
 use crate::output::{Canvas, OutputSettings};
 use crate::project::{SelectionSettings, WORLD_MAX_Y, WORLD_MIN_Y};
 use crate::pt_panel::{BOUNCE_RANGE, SPP_RANGE};
+use crate::world_look::{UnknownBlocksChoice, WorldLook};
 use aktis_assets::{DEFAULT_MAX_TEXTURE_SIZE, clamp_texture_size_cap};
 
 /// Current format version (`[project] format`).
@@ -166,6 +167,12 @@ pub struct WorldSection {
     pub y_range: [i32; 2],
     /// Texture size cap in pixels.
     pub max_texture_size: u32,
+    /// Biome blend radius in blocks, 0–7 (M10); missing = 2.
+    pub biome_blend: u8,
+    /// What blocks without a blockstate file show: `mark` or `hide` (M10); missing = mark.
+    pub unknown_blocks: UnknownBlocksChoice,
+    /// Reload chunks the game saves while the world is shown (M10); missing = off.
+    pub watch: bool,
 }
 
 impl Default for WorldSection {
@@ -181,11 +188,30 @@ impl Default for WorldSection {
             memory_budget_gb: sel.memory_budget_gb,
             y_range: [sel.min_y, sel.max_y],
             max_texture_size: DEFAULT_MAX_TEXTURE_SIZE,
+            biome_blend: WorldLook::default().biome_blend,
+            unknown_blocks: UnknownBlocksChoice::Mark,
+            watch: false,
         }
     }
 }
 
 impl WorldSection {
+    /// Biome blend and unknown blocks, clamped.
+    pub fn look(&self) -> WorldLook {
+        WorldLook {
+            biome_blend: self.biome_blend,
+            unknown_blocks: self.unknown_blocks,
+        }
+        .normalized()
+    }
+
+    /// Sets biome blend and unknown blocks.
+    pub fn set_look(&mut self, look: WorldLook) {
+        let look = look.normalized();
+        self.biome_blend = look.biome_blend;
+        self.unknown_blocks = look.unknown_blocks;
+    }
+
     /// The selection, clamped.
     pub fn selection(&self) -> SelectionSettings {
         SelectionSettings {
@@ -385,6 +411,8 @@ impl ProjectFile {
         let sel = world.selection();
         world.set_selection(&sel);
         world.max_texture_size = clamp_texture_size_cap(world.max_texture_size);
+        let look = world.look();
+        world.set_look(look);
         let mut engine = raw.engine;
         engine.spp = engine.spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
         engine.bounces = engine.bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
@@ -520,6 +548,7 @@ impl ProjectFile {
             min_y: sel.min_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
             max_y: sel.max_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
             memory_budget_gb: sel.memory_budget_gb,
+            look: self.world.look(),
         })
     }
 }

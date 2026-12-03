@@ -49,7 +49,13 @@ fn far_colours_for_a_real_save() {
     };
     let mut states = BlockStates::default();
     let (terrain, _) = world
-        .load_far(Dimension::Overworld, &area, &mut states, |_, _| {})
+        .load_far(
+            Dimension::Overworld,
+            &area,
+            &mut states,
+            &mut aktis_world::Biomes::default(),
+            |_, _| {},
+        )
         .unwrap();
     let mut stack = AssetStack::new();
     stack.push(AssetSource::ClientJar(jar.into())).unwrap();
