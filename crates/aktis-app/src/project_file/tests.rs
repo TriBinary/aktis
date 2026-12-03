@@ -95,6 +95,8 @@ fn image() -> ProjectFile {
             pitch: -10.0,
             roll: 2.0,
             fov_y: 50.0,
+            projection: aktis_scene::Projection::Orthographic,
+            ortho_height: 64.0,
             aperture: 0.2,
             focus_distance: 30.0,
             shift_x: 0.0,
@@ -191,12 +193,19 @@ fn views_keep_the_lens_and_older_views_are_pinhole() {
         focus_distance: 12.0,
         ..aktis_scene::Camera::default()
     };
+    camera.projection = aktis_scene::Projection::Orthographic;
+    camera.ortho_height = 40.0;
     let view = View::of("A".to_owned(), &camera);
     assert!(view.matches(&camera));
     camera.aperture = 0.0;
+    camera.projection = aktis_scene::Projection::Perspective;
     assert!(!view.matches(&camera), "the lens is part of the view");
     view.apply(&mut camera);
     assert_eq!((camera.aperture, camera.focus_distance), (0.3, 12.0));
+    assert_eq!(
+        (camera.projection, camera.ortho_height),
+        (aktis_scene::Projection::Orthographic, 40.0)
+    );
 
     // A view written before M11.
     let f = ProjectFile::from_toml(
@@ -211,6 +220,7 @@ fn views_keep_the_lens_and_older_views_are_pinhole() {
     );
     assert_eq!(old.aperture_shape, aktis_scene::ApertureShape::Circle);
     assert!(old.aperture_mask.is_empty());
+    assert_eq!(old.projection, aktis_scene::Projection::Perspective);
 }
 
 #[test]

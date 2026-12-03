@@ -17,8 +17,9 @@ written by `aktis-app` (`project_file.rs`, `project_dir.rs`); format-1 files sti
 "Project format 2". Camera lens (M11 task 1, ADR 0025): `camera.aperture` and
 `camera.focus_distance`, read by the path tracer; files without them are pinhole. Aperture
 shape (task 3): `camera.aperture_shape` and `camera.aperture_mask`. Lens shift (task 4):
-`camera.shift_x`, `camera.shift_y`, read by all three engines. M11's other camera fields
-(projection…) are `Planned`.
+`camera.shift_x`, `camera.shift_y`, read by all three engines. Orthographic (task 5):
+`camera.projection` (`perspective` | `orthographic`) and `camera.ortho_height`, read by all
+three engines. The wide and VR projections (tasks 6–7) are `Planned`.
 
 ## Design
 
@@ -43,7 +44,9 @@ position = [0.0, 80.0, 0.0]
 yaw = 0.0
 pitch = 20.0
 roll = 0.0          # degrees; positive turns the camera clockwise as seen through it
-fov_y = 70.0
+projection = "perspective"  # perspective | orthographic (M11); not animatable
+fov_y = 70.0        # vertical, degrees (perspective)
+ortho_height = 32.0 # orthographic view height in blocks (min 0.1); width follows the canvas
 exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
 aperture = 0.0      # lens radius in blocks; 0 = pinhole (all sharp); path tracer only
 focus_distance = 16.0  # blocks along the view direction in focus (min 0.05); path tracer only
@@ -234,6 +237,8 @@ yaw = 45.0
 pitch = -10.0
 roll = 0.0
 fov_y = 70.0
+projection = "perspective"       # M11; missing = perspective
+ortho_height = 32.0              # M11; missing = 32
 aperture = 0.0                   # M11; missing = 0 (pinhole)
 focus_distance = 16.0            # M11; missing = 16
 shift_x = 0.0                    # M11; missing = 0

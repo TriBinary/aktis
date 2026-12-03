@@ -15,6 +15,12 @@ pub const DEFAULT_FOCUS_DISTANCE: f32 = 16.0;
 /// Smallest focus distance, in blocks; the path tracer clamps to it.
 pub const MIN_FOCUS_DISTANCE: f32 = 0.05;
 
+/// View height of a new orthographic camera, in blocks.
+pub const DEFAULT_ORTHO_HEIGHT: f32 = 32.0;
+
+/// Smallest orthographic view height, in blocks; every engine clamps to it.
+pub const MIN_ORTHO_HEIGHT: f32 = 0.1;
+
 /// Everything needed to describe how a world should be rendered.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -42,8 +48,13 @@ pub struct Camera {
     /// Roll in degrees around the view direction: positive turns the camera clockwise as
     /// seen through it, so the horizon tilts counter-clockwise in the image. `0` = level.
     pub roll: f32,
-    /// Vertical field of view in degrees.
+    /// How the camera maps directions to the image (M11; ADR 0025). Not animatable.
+    pub projection: Projection,
+    /// Vertical field of view in degrees ([`Projection::Perspective`]).
     pub fov_y: f32,
+    /// View height in blocks for [`Projection::Orthographic`] (the width follows the
+    /// canvas), at least [`MIN_ORTHO_HEIGHT`].
+    pub ortho_height: f32,
     /// Exposure in stops (EV): the path tracer scales radiance by `2^exposure` before
     /// tonemapping. `0` = no change. The preview ignores it.
     pub exposure: f32,
@@ -66,6 +77,24 @@ pub struct Camera {
     /// [`ApertureShape::Mask`]: a path relative to the project folder (`lens/…`), or
     /// absolute. Empty = none (the lens is then a circle).
     pub aperture_mask: String,
+}
+
+/// How the camera maps directions to the image (M11; ADR 0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Projection {
+    /// A pinhole camera with [`Camera::fov_y`] (the default).
+    #[default]
+    Perspective,
+    /// Parallel rays, [`Camera::ortho_height`] blocks tall, starting on the camera's plane:
+    /// what lies behind the camera is cut away. Lines that are parallel in the world stay
+    /// parallel in the image.
+    Orthographic,
+}
+
+impl Projection {
+    /// Every projection, in UI order.
+    pub const ALL: [Projection; 2] = [Projection::Perspective, Projection::Orthographic];
 }
 
 /// Shape of the lens opening (M11; ADR 0025).
@@ -196,7 +225,9 @@ impl Default for Camera {
             yaw: 0.0,
             pitch: 20.0,
             roll: 0.0,
+            projection: Projection::Perspective,
             fov_y: 70.0,
+            ortho_height: DEFAULT_ORTHO_HEIGHT,
             exposure: 0.0,
             aperture: 0.0,
             focus_distance: DEFAULT_FOCUS_DISTANCE,
@@ -345,6 +376,10 @@ mod tests {
         assert_eq!((scene.camera.shift_x, scene.camera.shift_y), (0.0, 0.0));
         assert!(scene.camera.aperture_mask.is_empty());
         assert_eq!(
+            (scene.camera.projection, scene.camera.ortho_height),
+            (Projection::Perspective, DEFAULT_ORTHO_HEIGHT)
+        );
+        assert_eq!(
             (scene.sun.altitude, scene.sun.angular_diameter),
             (20.0, 0.53)
         );
@@ -360,7 +395,11 @@ mod tests {
         scene.camera.shift_y = 0.4;
         scene.camera.aperture_shape = ApertureShape::Mask;
         scene.camera.aperture_mask = "lens/bokeh.png".to_owned();
-        let back = Scene::from_toml(&scene.to_toml().unwrap()).unwrap();
+        scene.camera.projection = Projection::Orthographic;
+        scene.camera.ortho_height = 48.5;
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("projection = \"orthographic\""), "{text}");
+        let back = Scene::from_toml(&text).unwrap();
         assert_eq!(back.camera, scene.camera);
     }
 

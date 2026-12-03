@@ -15,7 +15,7 @@ use aktis_pt::{Features, PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
 use aktis_render::preview::PreviewRenderer;
 use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
-use aktis_scene::Scene;
+use aktis_scene::{Projection, Scene};
 use aktis_world::{
     Billboard, BlockDisplay, BlockGrid, BlockState, Display, Entity, EntityKind, Selection,
 };
@@ -340,6 +340,67 @@ fn lens_shift_matches_the_preview_and_moves_the_frame() {
     let d = differing(&moved[16 * 64 * 4..], &traced[16 * 64 * 4..], 2);
     eprintln!("moved: {:.3} % differ", d * 100.0);
     assert!(d < 0.01, "{:.3} % of pixels differ", d * 100.0);
+}
+
+/// Per image row that shows both lines of red blocks: the distance in pixels between the
+/// left edges of its first and second red spans.
+fn span_gaps(rgba: &[u8], size: u32) -> Vec<i32> {
+    let red = |x: u32, y: u32| {
+        let p = pixel(rgba, size, x, y);
+        p[0] > 60 && p[0] > p[1].saturating_mul(2) && p[0] > p[2].saturating_mul(2)
+    };
+    (0..size)
+        .filter_map(|y| {
+            let starts: Vec<i32> = (0..size)
+                .filter(|&x| red(x, y) && (x == 0 || !red(x - 1, y)))
+                .map(|x| x as i32)
+                .collect();
+            (starts.len() == 2).then(|| starts[1] - starts[0])
+        })
+        .collect()
+}
+
+#[test]
+fn orthographic_keeps_parallel_edges_parallel() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(5_000, 64, -7_000);
+    // Two lines of blocks running away from the camera (along +z), 5 blocks apart.
+    let blocks: Vec<(&str, IVec3)> = (0..28)
+        .flat_map(|z| {
+            [
+                ("stone", IVec3::new(0, 0, z)),
+                ("stone", IVec3::new(-5, 0, z)),
+            ]
+        })
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(-2.0, 8.0, -6.0);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 30.0;
+    scene.camera.projection = Projection::Orthographic;
+    scene.camera.ortho_height = 24.0;
+    let size = 96;
+    let (preview, traced) = both(&gpu, &mesh, &assets, &scene, (size, size));
+    let d = differing(&preview, &traced, 2);
+    eprintln!("orthographic: {:.3} % differ", d * 100.0);
+    assert!(d < 0.01, "{:.3} % of pixels differ", d * 100.0);
+    for (name, image) in [("preview", &preview), ("traced", &traced)] {
+        let gaps = span_gaps(image, size);
+        let (lo, hi) = (gaps.iter().min().unwrap(), gaps.iter().max().unwrap());
+        eprintln!("{name}: {} rows, gaps {lo}..={hi}", gaps.len());
+        assert!(gaps.len() > 30, "{name}: the lines fill the image");
+        // 5 blocks at 4 px a block (24 blocks over 96 px), near and far alike.
+        assert!(hi - lo <= 1 && (lo - 20).abs() <= 1, "{name}: {lo}..={hi}");
+    }
+    // The same camera in perspective: the lines meet in the distance.
+    scene.camera.projection = Projection::Perspective;
+    let (_, traced) = both(&gpu, &mesh, &assets, &scene, (size, size));
+    let gaps = span_gaps(&traced, size);
+    let (lo, hi) = (gaps.iter().min().unwrap(), gaps.iter().max().unwrap());
+    eprintln!("perspective: gaps {lo}..={hi}");
+    assert!(hi - lo > 5, "perspective converges: {lo}..={hi}");
 }
 
 #[test]

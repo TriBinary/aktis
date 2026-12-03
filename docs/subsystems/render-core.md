@@ -65,12 +65,23 @@ are marked or hidden (`UnknownBlocks`). See "Biome tints" below.
   × the perspective (a clip-space shear, `x −= 2·shift.x/aspect·w`, `y −= 2·shift.y·w`), which
   the shader packs reuse; the identity at shift 0. Unit tests: shifted rays still project
   onto their pixel, a level camera keeps verticals vertical, the frame moves by the
-  documented amount. Standard off-axis projection; Chunky's `ShiftProjector` wasn't read. Thin lens (M11,
+  documented amount. Standard off-axis projection; Chunky's `ShiftProjector` wasn't read.
+  Orthographic (M11 task 5): `ortho_height` is `Some(height)` for `Projection::Orthographic`
+  (clamped to ≥ `MIN_ORTHO_HEIGHT`). `ray(pixel)` → `(origin, dir)` is the pinhole ray: from
+  the eye for perspective; for orthographic every ray points along `forward` and starts on
+  the camera's plane, `height / 2` blocks per half image height off the eye (shift
+  included), so what lies behind the camera is cut away. `proj()` is then
+  `shift_matrix × ortho_reverse(height, aspect, ORTHO_FAR)` (depth 1 on the camera's plane,
+  0 at `ORTHO_FAR` = 16384 blocks, `w = 1`), and `project` drops points behind the plane.
+  The preview's fog starts on the plane too (`forward.w` = 1 in its frame uniform). Unit
+  tests: parallel rays land back on their pixel, the image is `height` blocks tall at any
+  distance, depth runs 1 → 0, shift and the lens work as in perspective. Standard
+  parallel projection; Chunky's `ParallelProjector` wasn't read. Thin lens (M11,
   ADR 0025): `aperture` and `focus_distance` (clamped to ≥ 0 and ≥ `MIN_FOCUS_DISTANCE`),
   `lens_ray(pixel, lens_point)` → `(origin, dir)` from a point on the unit lens (× aperture;
   `concentric_disk(sample)` for a round lens, a lens mask's sample for other shapes, M11
-  task 3) towards the focus plane; aperture 0 gives
-  `(eye, ray_dir(pixel))`. Unit tests: every lens ray of a pixel meets on the focus plane;
+  task 3) towards the focus plane, starting from `ray(pixel)`; aperture 0 gives
+  `ray(pixel)`. Unit tests: every lens ray of a pixel meets on the focus plane;
   the disk mapping stays inside the unit disk. The preview ignores the lens. Pixel
   coordinates: (0, 0) is the image's top-left corner, y down, pixel centres at `i + 0.5`.
   Both engines use it, so their images line up; a unit test checks that every primary ray

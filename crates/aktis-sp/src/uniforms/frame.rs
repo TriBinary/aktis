@@ -1,6 +1,6 @@
 //! Built-in uniforms of one frame, and the per-draw matrices.
 
-use aktis_scene::{Camera, Scene};
+use aktis_scene::{Camera, MIN_ORTHO_HEIGHT, Projection, Scene};
 use aktis_world::Light;
 use glam::{IVec2, IVec3, Mat3, Mat4, Vec3, Vec4};
 
@@ -235,14 +235,30 @@ pub const FRAME_TIME_WRAP: f32 = 3600.0;
 fn camera_matrices(cam: &Camera, aspect: f32, far: f32) -> (Mat4, Mat4) {
     let (forward, _, up) = cam.basis();
     let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, forward, up);
-    let proj = lens_shift(cam, aspect)
-        * glam::camera::rh::proj::opengl::perspective(
-            cam.fov_y.to_radians(),
-            aspect,
-            NEAR,
-            far * 4.0,
-        );
-    (view, proj)
+    (view, gl_projection(cam, aspect, NEAR, far * 4.0))
+}
+
+/// GL projection of `cam` from `near` to `far` blocks, lens shift included. Orthographic
+/// (M11) runs from the camera's plane instead of `near`, as in the preview and the path
+/// tracer.
+fn gl_projection(cam: &Camera, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let base = match cam.projection {
+        Projection::Perspective => {
+            glam::camera::rh::proj::opengl::perspective(cam.fov_y.to_radians(), aspect, near, far)
+        }
+        Projection::Orthographic => {
+            let half = cam.ortho_height.max(MIN_ORTHO_HEIGHT) * 0.5;
+            glam::camera::rh::proj::opengl::orthographic(
+                -half * aspect,
+                half * aspect,
+                -half,
+                half,
+                0.0,
+                far,
+            )
+        }
+    };
+    lens_shift(cam, aspect) * base
 }
 
 /// The camera's lens shift as a clip-space shear (M11; identity without a shift), shared
@@ -298,15 +314,7 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     // Distant Horizons (M8 task 8): the far terrain's own projection, same field of view.
     let far_distance = input.far_distance.max(0.0);
     let dh_far = dh_far_plane(far_distance);
-    let dh_proj = |c: &Camera| {
-        lens_shift(c, aspect)
-            * glam::camera::rh::proj::opengl::perspective(
-                c.fov_y.to_radians(),
-                aspect,
-                DH_NEAR,
-                dh_far,
-            )
-    };
+    let dh_proj = |c: &Camera| gl_projection(c, aspect, DH_NEAR, dh_far);
     u.set("dhNearPlane", Value::Float(DH_NEAR));
     u.set("dhFarPlane", Value::Float(dh_far));
     u.set("dhRenderDistance", Value::Int(far_distance.round() as i32));
@@ -817,6 +825,37 @@ mod tests {
         let clip = dh * (Vec3::new(30.0, 75.0, 40.0) - scene.camera.position).extend(1.0);
         let gb = pvm * (Vec3::new(30.0, 75.0, 40.0) - scene.camera.position).extend(1.0);
         assert!((clip.xy() / clip.w).abs_diff_eq(gb.xy() / gb.w, 1e-4));
+    }
+
+    #[test]
+    fn orthographic_matches_the_shared_camera() {
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(10.5, 70.0, 20.0);
+        scene.camera.projection = Projection::Orthographic;
+        scene.camera.ortho_height = 24.0;
+        scene.camera.yaw = 45.0;
+        scene.camera.pitch = 35.26;
+        scene.camera.shift_y = 0.1;
+        let u = frame(&inputs(&scene));
+        let rig = aktis_render::camera::CameraRig::new(&scene.camera, IVec3::ZERO, (1280, 720));
+        let pvm = m4(&u, "gbufferProjection") * m4(&u, "gbufferModelView");
+        let ahead = scene.camera.position + rig.forward * 50.0;
+        for p in [
+            ahead + Vec3::new(3.0, 4.0, -2.0),
+            ahead + Vec3::new(-6.0, -5.0, 1.0),
+        ] {
+            let clip = pvm * (p - scene.camera.position).extend(1.0);
+            assert!((clip.w - 1.0).abs() < 1e-6, "parallel");
+            let px = glam::Vec2::new((clip.x + 1.0) * 640.0, (1.0 - clip.y) * 360.0);
+            let want = rig.project(p).expect("in front");
+            assert!(px.abs_diff_eq(want, 0.05), "{px} vs {want}");
+        }
+        // Depth −1 on the camera's plane; the far terrain's projection draws the same image.
+        let proj = m4(&u, "gbufferProjection");
+        assert!(((proj * Vec4::new(0.0, 0.0, 0.0, 1.0)).z + 1.0).abs() < 1e-5);
+        let dh = m4(&u, "dhProjection") * Vec4::new(-5.0, 0.0, -300.0, 1.0);
+        let gb = proj * Vec4::new(-5.0, 0.0, -300.0, 1.0);
+        assert!(dh.xy().abs_diff_eq(gb.xy(), 1e-5));
     }
 
     #[test]

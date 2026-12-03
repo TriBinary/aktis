@@ -458,6 +458,7 @@ pub fn label(property: Property) -> (&'static str, &'static str) {
         Property::CameraFocusDistance => ("Camera", "Focus"),
         Property::CameraShiftX => ("Camera", "Shift X"),
         Property::CameraShiftY => ("Camera", "Shift Y"),
+        Property::CameraOrthoHeight => ("Camera", "Height"),
         Property::CameraLookAt => ("Camera", "Look at"),
         Property::SunAzimuth => ("Sun", "Azimuth"),
         Property::SunAltitude => ("Sun", "Altitude"),
@@ -486,6 +487,7 @@ pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
         Property::CameraExposure => (0.05, -20.0..=20.0),
         Property::CameraAperture => (0.005, 0.0..=f64::MAX),
         Property::CameraShiftX | Property::CameraShiftY => (0.005, -2.0..=2.0),
+        Property::CameraOrthoHeight => (0.1, f64::from(aktis_scene::MIN_ORTHO_HEIGHT)..=f64::MAX),
         Property::CameraFocusDistance => {
             (0.1, f64::from(aktis_scene::MIN_FOCUS_DISTANCE)..=f64::MAX)
         }

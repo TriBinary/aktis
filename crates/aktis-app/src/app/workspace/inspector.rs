@@ -2,7 +2,9 @@
 //! tabs. In Video projects each animatable field has a ◆ in front of it: it adds or removes
 //! the key at the playhead, turning the value's animation on first when it's off.
 
-use aktis_scene::ApertureShape;
+use aktis_scene::{ApertureShape, Projection};
+
+use crate::iso;
 use aktis_scene::timeline::Property;
 
 use super::panels::fog_ui;
@@ -167,6 +169,7 @@ impl AktisApp {
         let shown_before = self.shown_scene();
         let mut edit = shown_before.clone();
         let mut lens_pick = false;
+        let mut iso_pick = None;
         let mut keys = Keys {
             video: self.mode == ProjectMode::Video,
             timeline: &self.timeline,
@@ -207,13 +210,58 @@ impl AktisApp {
                         )
                     });
                 });
-                ui.horizontal(|ui| {
-                    keys.button(ui, Property::CameraFovY);
-                    theme::row(ui, "FOV", |ui| {
-                        theme::slider(
-                            ui,
-                            egui::Slider::new(&mut cam.fov_y, 30.0..=110.0).suffix("°"),
-                        )
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "Projection", |ui| {
+                        egui::ComboBox::from_id_salt("projection")
+                            .selected_text(projection_label(cam.projection))
+                            .show_ui(ui, |ui| {
+                                for p in Projection::ALL {
+                                    ui.selectable_value(
+                                        &mut cam.projection,
+                                        p,
+                                        projection_label(p),
+                                    );
+                                }
+                            })
+                    });
+                });
+                if cam.projection == Projection::Orthographic {
+                    ui.horizontal(|ui| {
+                        keys.button(ui, Property::CameraOrthoHeight);
+                        theme::row(ui, "Height", |ui| {
+                            theme::slider(
+                                ui,
+                                egui::Slider::new(
+                                    &mut cam.ortho_height,
+                                    aktis_scene::MIN_ORTHO_HEIGHT..=1024.0,
+                                )
+                                .logarithmic(true),
+                            )
+                            .on_hover_text("View height in blocks")
+                        });
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        keys.button(ui, Property::CameraFovY);
+                        theme::row(ui, "FOV", |ui| {
+                            theme::slider(
+                                ui,
+                                egui::Slider::new(&mut cam.fov_y, 30.0..=110.0).suffix("°"),
+                            )
+                        });
+                    });
+                }
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "Isometric", |ui| {
+                        for corner in iso::Corner::ALL {
+                            if ui
+                                .small_button(corner.label())
+                                .on_hover_text("Orthographic view from this corner")
+                                .clicked()
+                            {
+                                iso_pick = Some(corner);
+                            }
+                        }
                     });
                 });
                 for (property, label, value) in [
@@ -385,7 +433,15 @@ impl AktisApp {
             InspectorTab::Render => {}
         }
         let clicked = keys.clicked;
-        // Shape and mask aren't keyed: they go to the base scene.
+        if let Some(corner) = iso_pick {
+            let grid = self.session.world.as_ref().map(|w| &*w.blocks.grid);
+            let target = iso::target(grid, &edit.camera);
+            edit.camera = iso::preset(&edit.camera, corner, target);
+        }
+        // Projection, shape and mask aren't keyed: they go to the base scene.
+        if edit.camera.projection != shown_before.camera.projection {
+            self.scene.camera.projection = edit.camera.projection;
+        }
         if edit.camera.aperture_shape != shown_before.camera.aperture_shape {
             self.scene.camera.aperture_shape = edit.camera.aperture_shape;
         }
@@ -407,6 +463,14 @@ impl AktisApp {
                 animate::stopwatch_on(&mut self.timeline, p, &shown, self.playhead);
             }
         }
+    }
+}
+
+/// The Projection menu's name for a projection.
+fn projection_label(projection: Projection) -> &'static str {
+    match projection {
+        Projection::Perspective => "Perspective",
+        Projection::Orthographic => "Orthographic",
     }
 }
 

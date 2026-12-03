@@ -10,6 +10,7 @@ mod ffmpeg;
 mod fly;
 mod focus;
 mod history;
+mod iso;
 mod job;
 mod job_runner;
 mod lens;

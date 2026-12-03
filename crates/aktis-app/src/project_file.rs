@@ -70,6 +70,10 @@ pub struct View {
     pub roll: f32,
     /// Vertical field of view in degrees.
     pub fov_y: f32,
+    /// Projection (M11; missing = perspective).
+    pub projection: aktis_scene::Projection,
+    /// Orthographic view height in blocks (M11).
+    pub ortho_height: f32,
     /// Lens radius in blocks (M11; missing in older files = 0, pinhole).
     pub aperture: f32,
     /// Focus distance in blocks (M11).
@@ -94,6 +98,8 @@ impl View {
             pitch: camera.pitch,
             roll: camera.roll,
             fov_y: camera.fov_y,
+            projection: camera.projection,
+            ortho_height: camera.ortho_height,
             aperture: camera.aperture,
             focus_distance: camera.focus_distance,
             shift_x: camera.shift_x,
@@ -110,6 +116,8 @@ impl View {
         camera.pitch = self.pitch;
         camera.roll = self.roll;
         camera.fov_y = self.fov_y;
+        camera.projection = self.projection;
+        camera.ortho_height = self.ortho_height;
         camera.aperture = self.aperture;
         camera.focus_distance = self.focus_distance;
         camera.shift_x = self.shift_x;

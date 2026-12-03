@@ -10,12 +10,13 @@ pub const MAX_PICK_DISTANCE: f32 = 4096.0;
 
 /// The focus distance (along the view direction, blocks) of the first visible block under
 /// `pixel` of an image of `size` pixels seen through `camera`; `None` over the sky. The ray
-/// is the pinhole ray, so the lens doesn't move the picked point.
+/// is the pinhole ray (parallel from the camera's plane when orthographic), so the lens
+/// doesn't move the picked point.
 pub fn pick_focus(grid: &BlockGrid, camera: &Camera, size: (u32, u32), pixel: Vec2) -> Option<f32> {
     let rig = CameraRig::new(camera, IVec3::ZERO, size);
-    let dir = rig.ray_dir(pixel);
+    let (origin, dir) = rig.ray(pixel);
     let solid = grid.states().pickable();
-    let hit = grid.pick(camera.position, dir, MAX_PICK_DISTANCE, &solid)?;
+    let hit = grid.pick(origin, dir, MAX_PICK_DISTANCE, &solid)?;
     Some((hit.t * dir.dot(rig.forward)).max(MIN_FOCUS_DISTANCE))
 }
 
@@ -63,6 +64,26 @@ mod tests {
         // A flat wall square to the view is one focus distance wherever it is clicked.
         let d = pick_focus(&wall_grid(), &camera(), (200, 100), Vec2::new(85.0, 42.0)).unwrap();
         assert!((d - 19.5).abs() < 1e-3, "{d}");
+    }
+
+    #[test]
+    fn orthographic_picks_along_parallel_rays() {
+        // The wall's edge is 4.5 blocks right of the camera; a perspective ray through the
+        // same pixel would miss it.
+        let ortho = Camera {
+            projection: aktis_scene::Projection::Orthographic,
+            ortho_height: 20.0,
+            ..camera()
+        };
+        // 20 blocks over 100 px: 5 px a block; x = 100 − 4 × 5 is 4 blocks to the right
+        // (facing +z, right is −x).
+        let d = pick_focus(&wall_grid(), &ortho, (200, 100), Vec2::new(80.0, 50.0)).unwrap();
+        assert!((d - 19.5).abs() < 1e-3, "{d}");
+        assert_eq!(
+            pick_focus(&wall_grid(), &ortho, (200, 100), Vec2::new(50.0, 50.0)),
+            None,
+            "10 blocks to the side is past the wall"
+        );
     }
 
     #[test]

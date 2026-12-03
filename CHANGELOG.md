@@ -18,6 +18,10 @@ uses [Semantic Versioning](https://semver.org/).
 - Aperture shapes: the Camera tab's Shape sets how out-of-focus lights look (bokeh):
   Circle, Hexagon, Pentagon, Star, Soft, or Image, a greyscale PNG of your own that is
   copied into the project's `lens/` folder. Path tracer only.
+- Orthographic camera: Projection in the Camera tab switches between Perspective and
+  Orthographic, whose Height (view height in blocks) can be keyed. Isometric NE, NW, SE and
+  SW buttons turn the camera into a true isometric view from that corner. Works in every
+  engine; saved views keep it.
 - Click to focus: Pick in the Camera tab, then click a block in the viewport to set the
   Focus distance (Esc cancels). It picks whole blocks, so on slabs or plants it can be up
   to a block off.

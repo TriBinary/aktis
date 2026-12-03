@@ -1540,9 +1540,14 @@ Answers (maintainer, 2026-12-03, all defaults):
       *Done:* `camera.shift_x` / `shift_y` (tracks), `CameraRig` shift and
       `camera::shift_matrix` (preview, path tracer, shader packs incl. `dhProjection`);
       Shift X/Y in the Camera tab; rig, shader-pack and GPU tests.
-- [ ] 5. **Orthographic projection** (scene, pt, render, sp) *(Chunky: ParallelProjector)*:
+- [x] 5. **Orthographic projection** (scene, pt, render, sp) *(Chunky: ParallelProjector)*:
       view width in blocks; isometric presets (NE, NW, SE, SW at 30°) in the Camera tab.
       *Verify:* parallel edges stay parallel in a GPU test; presets give the expected angles.
+      *Done:* `camera.projection` and `camera.ortho_height` (view height, answer 8; a
+      track); `CameraRig::ray` and `camera::ortho_reverse` (rays from the camera's plane,
+      answer 9) in the preview, path tracer (`pinhole_ray`) and shader packs; Projection,
+      Height and Isometric NE/NW/SE/SW (35.26°, answer 10; `iso.rs`) in the Camera tab; GPU
+      test `orthographic_keeps_parallel_edges_parallel`, preset and rig unit tests.
 - [ ] 6. **Wide projections** (pt) *(Chunky: Fisheye, Stereographic, Panoramic,
       PanoramicSlot projectors; roadmap M9 "360° panoramas")*: fisheye, stereographic,
       equirectangular 360°, panoramic slot. *Verify:* direction-mapping unit tests per

@@ -17,6 +17,8 @@ struct Frame {
     fog: vec4<f32>,
     // rgb = colour the fog fades to.
     fog_color: vec4<f32>,
+    // xyz = unit view direction, w = 1 for an orthographic camera (M11), 0 for perspective.
+    forward: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -94,16 +96,21 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return out;
 }
 
-// Optical depth of the height fog between the eye and `world` (mirror of
-// aktis_render::fog::FogModel::optical_depth).
+// Optical depth of the height fog between the ray's start and `world` (mirror of
+// aktis_render::fog::FogModel::optical_depth): the eye, or for an orthographic camera the
+// point on its plane straight behind `world`.
 fn fog_depth(world: vec3<f32>) -> f32 {
-    let v = world - frame.eye.xyz;
+    var start = frame.eye.xyz;
+    if frame.forward.w > 0.5 {
+        start = world - frame.forward.xyz * dot(world - frame.eye.xyz, frame.forward.xyz);
+    }
+    let v = world - start;
     let t = length(v);
     if frame.fog.x <= 0.0 || t <= 0.0 {
         return 0.0;
     }
     let dy = v.y / t;
-    let s0 = frame.fog.x * exp(clamp(-frame.fog.y * (frame.eye.y - frame.fog.z), -80.0, 80.0));
+    let s0 = frame.fog.x * exp(clamp(-frame.fog.y * (start.y - frame.fog.z), -80.0, 80.0));
     let x = frame.fog.y * dy * t;
     if abs(x) < 1e-4 {
         return s0 * t * (1.0 - 0.5 * x);

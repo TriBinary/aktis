@@ -6,11 +6,15 @@
 //! from 0,0. Pixel coordinates have (0, 0) at the top-left corner of the image, x right,
 //! y down; pixel `(i, j)` covers `[i, i + 1) × [j, j + 1)`, so its centre is `(i + 0.5, j + 0.5)`.
 
-use aktis_scene::{Camera, MIN_FOCUS_DISTANCE};
+use aktis_scene::{Camera, MIN_FOCUS_DISTANCE, MIN_ORTHO_HEIGHT, Projection};
 use glam::{IVec3, Mat4, Vec2, Vec3, Vec4Swizzles};
 
 /// Near plane distance in blocks (the far plane is at infinity).
 pub const NEAR: f32 = 0.05;
+
+/// Far plane of the orthographic preview, in blocks from the camera's plane (an
+/// orthographic projection can't put it at infinity; its near plane is the camera's plane).
+pub const ORTHO_FAR: f32 = 16384.0;
 
 /// A camera placed relative to a world origin, for one image size.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,6 +29,9 @@ pub struct CameraRig {
     pub up: Vec3,
     /// `tan(fov_y / 2)`.
     pub tan_half_fov: f32,
+    /// View height in blocks when the camera is orthographic (`Camera::ortho_height`, at
+    /// least [`MIN_ORTHO_HEIGHT`]); `None` for a perspective camera.
+    pub ortho_height: Option<f32>,
     /// Width / height.
     pub aspect: f32,
     /// Image size in pixels (each side at least 1).
@@ -50,6 +57,8 @@ impl CameraRig {
             right,
             up,
             tan_half_fov: (camera.fov_y.to_radians() * 0.5).tan(),
+            ortho_height: (camera.projection == Projection::Orthographic)
+                .then(|| camera.ortho_height.max(MIN_ORTHO_HEIGHT)),
             aspect: size.0 as f32 / size.1 as f32,
             size,
             shift: Vec2::new(camera.shift_x, camera.shift_y),
@@ -63,15 +72,19 @@ impl CameraRig {
         glam::camera::rh::view::look_to_mat4(self.eye, self.forward, self.up)
     }
 
-    /// Projection with reverse-Z and an infinite far plane; wgpu clip space (depth 0..1,
-    /// NDC Y up).
+    /// Projection with reverse-Z; wgpu clip space (depth 0..1, NDC Y up). Perspective has
+    /// an infinite far plane; orthographic runs from the camera's plane (depth 1) to
+    /// [`ORTHO_FAR`] (depth 0).
     pub fn proj(&self) -> Mat4 {
-        shift_matrix(self.shift, self.aspect)
-            * glam::camera::rh::proj::directx::perspective_infinite_reverse(
+        let base = match self.ortho_height {
+            None => glam::camera::rh::proj::directx::perspective_infinite_reverse(
                 2.0 * self.tan_half_fov.atan(),
                 self.aspect,
                 NEAR,
-            )
+            ),
+            Some(h) => ortho_reverse(h, self.aspect, ORTHO_FAR),
+        };
+        shift_matrix(self.shift, self.aspect) * base
     }
 
     /// `proj × view`.
@@ -79,18 +92,39 @@ impl CameraRig {
         self.proj() * self.view()
     }
 
-    /// Unit direction of the primary ray through `pixel` (pixel coordinates, see the module
-    /// docs; use `i + 0.5` for a pixel centre). The ray starts at [`CameraRig::eye`].
-    pub fn ray_dir(&self, pixel: Vec2) -> Vec3 {
+    /// Where `pixel` lies on the image window, in half image heights from its centre
+    /// (x right, y up), lens shift included: a shift of one image height moves it by 2.
+    fn window(&self, pixel: Vec2) -> Vec2 {
         let ndc = Vec2::new(
             2.0 * pixel.x / self.size.0 as f32 - 1.0,
             1.0 - 2.0 * pixel.y / self.size.1 as f32,
         );
-        // A shift of one image height moves the window by 2·tan(fov/2) at unit distance.
-        let x = ndc.x * self.aspect + 2.0 * self.shift.x;
-        let y = ndc.y + 2.0 * self.shift.y;
-        (self.forward + self.right * (x * self.tan_half_fov) + self.up * (y * self.tan_half_fov))
-            .normalize()
+        Vec2::new(ndc.x * self.aspect, ndc.y) + 2.0 * self.shift
+    }
+
+    /// Unit direction of the primary ray through `pixel` (pixel coordinates, see the module
+    /// docs; use `i + 0.5` for a pixel centre). A perspective ray starts at
+    /// [`CameraRig::eye`]; every orthographic ray points along [`CameraRig::forward`] (see
+    /// [`CameraRig::ray`] for its origin).
+    pub fn ray_dir(&self, pixel: Vec2) -> Vec3 {
+        if self.ortho_height.is_some() {
+            return self.forward;
+        }
+        let w = self.window(pixel) * self.tan_half_fov;
+        (self.forward + self.right * w.x + self.up * w.y).normalize()
+    }
+
+    /// The pinhole primary ray through `pixel`: `(origin, unit direction)`, origin relative
+    /// to the world origin. Perspective rays start at the eye; orthographic rays start on
+    /// the camera's plane, `ortho_height / 2` blocks per half image height off the eye.
+    pub fn ray(&self, pixel: Vec2) -> (Vec3, Vec3) {
+        match self.ortho_height {
+            None => (self.eye, self.ray_dir(pixel)),
+            Some(h) => {
+                let w = self.window(pixel) * (h * 0.5);
+                (self.eye + self.right * w.x + self.up * w.y, self.forward)
+            }
+        }
     }
 
     /// Primary ray through `pixel` for a thin lens: `(origin, unit direction)`, origin
@@ -98,23 +132,27 @@ impl CameraRig {
     /// within the shape's unit radius: [`concentric_disk`] for a circle, a lens mask's
     /// sample otherwise), scaled by [`CameraRig::aperture`]. Every ray through one pixel
     /// meets on the focus plane, so that plane stays sharp. With aperture 0 this is
-    /// `(eye, ray_dir(pixel))`. The path tracer's `camera_ray` in `trace.wgsl` mirrors it.
+    /// [`CameraRig::ray`]. The path tracer's `camera_ray` in `trace.wgsl` mirrors it.
     pub fn lens_ray(&self, pixel: Vec2, lens: Vec2) -> (Vec3, Vec3) {
-        let dir = self.ray_dir(pixel);
+        let (start, dir) = self.ray(pixel);
         if self.aperture <= 0.0 {
-            return (self.eye, dir);
+            return (start, dir);
         }
-        let focus = self.eye + dir * (self.focus_distance / dir.dot(self.forward));
+        let focus = start + dir * (self.focus_distance / dir.dot(self.forward));
         let disk = lens * self.aperture;
-        let origin = self.eye + self.right * disk.x + self.up * disk.y;
+        let origin = start + self.right * disk.x + self.up * disk.y;
         (origin, (focus - origin).normalize())
     }
 
     /// Pixel coordinates where `point` (relative to the origin) appears, or `None` if it is
-    /// behind the near plane.
+    /// behind the near plane (orthographic: behind the camera's plane).
     pub fn project(&self, point: Vec3) -> Option<Vec2> {
         let clip = self.view_proj() * point.extend(1.0);
-        if clip.w <= NEAR * 0.5 {
+        let behind = match self.ortho_height {
+            None => clip.w <= NEAR * 0.5,
+            Some(_) => (point - self.eye).dot(self.forward) < 0.0,
+        };
+        if behind {
             return None;
         }
         let ndc = clip.xy() / clip.w;
@@ -126,14 +164,27 @@ impl CameraRig {
 }
 
 /// Clip-space shear for a lens shift of `shift` image heights (y up) at `aspect`: put it
-/// left of any perspective projection (wgpu or GL, both have `w = −z`) to move the image
-/// window off-axis. The identity for no shift. Shared by the preview, the path tracer's
+/// left of any perspective projection (wgpu or GL, both have `w = −z`) or orthographic one
+/// (`w = 1`) to move the image window off-axis. The identity for no shift. Shared by the preview, the path tracer's
 /// rays ([`CameraRig::ray_dir`]) and the shader packs' `gbufferProjection`.
 pub fn shift_matrix(shift: Vec2, aspect: f32) -> Mat4 {
     let mut m = Mat4::IDENTITY;
     m.w_axis.x = -2.0 * shift.x / aspect;
     m.w_axis.y = -2.0 * shift.y;
     m
+}
+
+/// Reverse-Z orthographic projection `height` blocks tall at `aspect` (wgpu clip space):
+/// depth 1 on the camera's plane, 0 at `far` blocks in front, `w = 1`. [`shift_matrix`]
+/// works on it as on a perspective projection.
+pub fn ortho_reverse(height: f32, aspect: f32, far: f32) -> Mat4 {
+    let half = height * 0.5;
+    Mat4::from_cols(
+        glam::Vec4::new(1.0 / (half * aspect), 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 1.0 / half, 0.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, 1.0 / far, 0.0),
+        glam::Vec4::new(0.0, 0.0, 1.0, 1.0),
+    )
 }
 
 /// Maps a uniform sample in `[0, 1)²` onto the unit disk, keeping areas (Shirley and
@@ -286,6 +337,99 @@ mod tests {
             rig(0.0, 0.0, (1280, 720)).proj(),
             "shift 0 is unchanged"
         );
+    }
+
+    fn ortho(yaw: f32, pitch: f32, roll: f32, shift: Vec2, height: f32) -> CameraRig {
+        let camera = Camera {
+            projection: Projection::Orthographic,
+            ortho_height: height,
+            shift_x: shift.x,
+            shift_y: shift.y,
+            position: Vec3::new(1000.5, 70.0, -2000.25),
+            yaw,
+            pitch,
+            roll,
+            ..Camera::default()
+        };
+        CameraRig::new(&camera, IVec3::new(992, -64, -2016), (1280, 720))
+    }
+
+    #[test]
+    fn orthographic_rays_are_parallel_and_land_on_their_pixel() {
+        for (yaw, pitch, roll, shift) in [
+            (0.0, 0.0, 0.0, Vec2::ZERO),
+            (45.0, 35.26, 0.0, Vec2::ZERO),
+            (225.0, 35.26, 15.0, Vec2::new(0.3, -0.2)),
+        ] {
+            let r = ortho(yaw, pitch, roll, shift, 40.0);
+            for px in [
+                Vec2::new(0.5, 0.5),
+                Vec2::new(1279.5, 719.5),
+                Vec2::new(321.25, 500.75),
+            ] {
+                let (o, d) = r.ray(px);
+                assert_eq!(d, r.forward, "parallel");
+                assert!(
+                    (o - r.eye).dot(r.forward).abs() < 1e-4,
+                    "on the camera plane"
+                );
+                for t in [0.5, 37.0, 900.0] {
+                    let back = r.project(o + d * t).expect("in front");
+                    assert!(back.abs_diff_eq(px, 2e-2), "{yaw} {px} {t} → {back}");
+                }
+            }
+            // Behind the camera's plane is cut away.
+            assert!(r.project(r.eye - r.forward * 0.5).is_none());
+        }
+    }
+
+    #[test]
+    fn orthographic_size_is_the_view_height() {
+        let r = ortho(0.0, 0.0, 0.0, Vec2::ZERO, 40.0);
+        // Top edge to bottom edge: 40 blocks; the width follows the 16:9 canvas.
+        let (top, _) = r.ray(Vec2::new(640.0, 0.0));
+        let (bottom, _) = r.ray(Vec2::new(640.0, 720.0));
+        assert!(((top - bottom).dot(r.up) - 40.0).abs() < 1e-3);
+        let (left, _) = r.ray(Vec2::new(0.0, 360.0));
+        let (right, _) = r.ray(Vec2::new(1280.0, 360.0));
+        assert!(((right - left).dot(r.right) - 40.0 * 16.0 / 9.0).abs() < 1e-3);
+        // Distance doesn't change the size: a block one or a hundred blocks away covers
+        // the same 18 pixels.
+        for d in [1.0, 100.0] {
+            let p = r.eye + r.forward * d;
+            let a = r.project(p).unwrap();
+            let b = r.project(p + r.up).unwrap();
+            assert!(((a.y - b.y) - 18.0).abs() < 1e-2, "{d}: {a} {b}");
+        }
+        // Depth: 1 on the camera's plane, 0 at the far plane (reverse-Z).
+        let depth = |t: f32| {
+            let c = r.view_proj() * (r.eye + r.forward * t).extend(1.0);
+            c.z / c.w
+        };
+        assert!((depth(0.0) - 1.0).abs() < 1e-5 && depth(ORTHO_FAR).abs() < 1e-3);
+        // Shift moves the window by image heights, as in perspective.
+        let up = ortho(0.0, 0.0, 0.0, Vec2::new(0.0, 0.5), 40.0);
+        let ahead = up.eye + up.forward * 10.0;
+        assert!(
+            up.project(ahead)
+                .unwrap()
+                .abs_diff_eq(Vec2::new(640.0, 720.0), 1e-2)
+        );
+    }
+
+    #[test]
+    fn orthographic_lens_rays_meet_on_the_focus_plane() {
+        let mut r = ortho(30.0, 20.0, 0.0, Vec2::ZERO, 20.0);
+        r.aperture = 0.5;
+        r.focus_distance = 25.0;
+        let px = Vec2::new(100.5, 600.5);
+        let (o, d) = r.ray(px);
+        let sharp = o + d * 25.0;
+        for lens in [Vec2::new(0.1, 0.9), Vec2::new(0.6, 0.3)] {
+            let (lo, ld) = r.lens_ray(px, concentric_disk(lens));
+            let t = (25.0 - (lo - r.eye).dot(r.forward)) / ld.dot(r.forward);
+            assert!((lo + ld * t).abs_diff_eq(sharp, 1e-3));
+        }
     }
 
     #[test]

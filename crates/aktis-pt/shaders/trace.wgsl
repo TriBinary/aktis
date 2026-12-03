@@ -67,6 +67,9 @@ struct Frame {
     // Thin lens (M11): x = lens radius in blocks (0 = pinhole), y = focus distance along
     // forward (blocks), z = 1 to sample the lens mask (binding 15), 0 for a round lens.
     lens: vec4<f32>,
+    // Projection (M11): x = 0 perspective, 1 orthographic; y = orthographic view height in
+    // blocks.
+    projection: vec4<f32>,
 }
 
 struct Quad {
@@ -206,8 +209,11 @@ fn hit_lod(q: Quad, t: f32, dir: vec3<f32>) -> f32 {
     let b = quad_b(q);
     let n = normalize(cross(a, b));
     let cos_theta = max(abs(dot(n, dir)), 0.05);
-    let pixel = 2.0 * frame.eye.w / f32(frame.size.y);
-    let footprint = t * pixel / cos_theta;
+    var footprint = t * 2.0 * frame.eye.w / f32(frame.size.y) / cos_theta;
+    if frame.projection.x == 1.0 {
+        // Parallel rays: a pixel covers the same width at every distance.
+        footprint = frame.projection.y / f32(frame.size.y) / cos_theta;
+    }
     let uv_per_block = max(
         length(unpack2x16snorm(q.uv_a)) / max(length(a), 1e-6),
         length(unpack2x16snorm(q.uv_b)) / max(length(b), 1e-6),
@@ -738,15 +744,12 @@ fn albedo_shade(q: Quad, h: Hit) -> vec4<f32> {
     return vec4<f32>(tex.rgb * tint * light, tex.a);
 }
 
-fn primary_dir(pixel: vec2<f32>) -> vec3<f32> {
+// Where `pixel` lies on the image window in half image heights, lens shift included
+// (CameraRig::window mirror).
+fn image_window(pixel: vec2<f32>) -> vec2<f32> {
     let size = vec2<f32>(frame.size.xy);
     let ndc = vec2<f32>(2.0 * pixel.x / size.x - 1.0, 1.0 - 2.0 * pixel.y / size.y);
-    let tan_half = frame.eye.w;
-    // Lens shift (CameraRig::ray_dir mirror): one image height = 2·tan(fov/2).
-    let x = ndc.x * frame.forward.w + 2.0 * frame.right.w;
-    let y = ndc.y + 2.0 * frame.up.w;
-    return normalize(frame.forward.xyz + frame.right.xyz * (x * tan_half)
-        + frame.up.xyz * (y * tan_half));
+    return vec2<f32>(ndc.x * frame.forward.w, ndc.y) + 2.0 * vec2<f32>(frame.right.w, frame.up.w);
 }
 
 // Shirley–Chiu concentric map of [0, 1)² onto the unit disk (aktis_render::camera mirror).
@@ -807,21 +810,35 @@ struct Ray {
     dir: vec3<f32>,
 }
 
+// Pinhole ray through `pixel` (CameraRig::ray mirror): from the eye for perspective; for
+// orthographic, parallel to forward from the camera's plane.
+fn pinhole_ray(pixel: vec2<f32>) -> Ray {
+    let w = image_window(pixel);
+    if frame.projection.x == 1.0 {
+        let o = w * (0.5 * frame.projection.y);
+        return Ray(frame.eye.xyz + frame.right.xyz * o.x + frame.up.xyz * o.y, frame.forward.xyz);
+    }
+    let tan_half = frame.eye.w;
+    return Ray(frame.eye.xyz, normalize(frame.forward.xyz + frame.right.xyz * (w.x * tan_half)
+        + frame.up.xyz * (w.y * tan_half)));
+}
+
 // Camera ray through `pixel` with the thin lens (CameraRig::lens_ray mirror). Aperture 0
 // draws no random numbers, so pinhole images stay exactly as before.
 fn camera_ray(pixel: vec2<f32>) -> Ray {
-    let dir = primary_dir(pixel);
+    let start = pinhole_ray(pixel);
+    let dir = start.dir;
     if frame.lens.x <= 0.0 {
-        return Ray(frame.eye.xyz, dir);
+        return start;
     }
-    let focus = frame.eye.xyz + dir * (frame.lens.y / dot(dir, frame.forward.xyz));
+    let focus = start.origin + dir * (frame.lens.y / dot(dir, frame.forward.xyz));
     let u = vec2<f32>(rand(), rand());
     var unit = concentric_disk(u);
     if frame.lens.z > 0.5 {
         unit = sample_lens_mask(u);
     }
     let disk = unit * frame.lens.x;
-    let origin = frame.eye.xyz + frame.right.xyz * disk.x + frame.up.xyz * disk.y;
+    let origin = start.origin + frame.right.xyz * disk.x + frame.up.xyz * disk.y;
     return Ray(origin, normalize(focus - origin));
 }
 
@@ -1901,7 +1918,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if frame.size.w == VIEW_ALBEDO {
         let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
-        let color = albedo(frame.eye.xyz, primary_dir(pixel));
+        let ray = pinhole_ray(pixel);
+        let color = albedo(ray.origin, ray.dir);
         textureStore(output, vec2<i32>(gid.xy), vec4<f32>(linear_to_srgb(color), 1.0));
         return;
     }
@@ -1909,7 +1927,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // Data, not colour: stored as is (no sRGB encoding), so the output bytes are the
         // map's bytes.
         let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
-        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(map_view(frame.eye.xyz, primary_dir(pixel)), 1.0));
+        let ray = pinhole_ray(pixel);
+        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(map_view(ray.origin, ray.dir), 1.0));
         return;
     }
 

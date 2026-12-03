@@ -155,3 +155,5 @@
 | **Thin lens / aperture / focus distance** | Lens model whose rays start on a disk of radius *aperture* (blocks) round the eye and meet on the plane *focus distance* blocks ahead; aperture 0 = pinhole. |
 | **Bokeh / aperture shape / lens mask** | The look of out-of-focus bright points, which take the lens opening's shape; a lens mask is a 256² weight image of that opening, importance-sampled by the path tracer (M11). |
 | **Lens shift** | Moving the image window off the view axis (an off-axis projection), in image heights; verticals stay vertical with a level camera (M11). |
+| **Orthographic / projection** | A projection maps directions to the image (`camera.projection`). Orthographic: parallel rays from the camera's plane, a fixed view height in blocks, no perspective, so parallel edges stay parallel (M11). |
+| **Isometric** | An orthographic view from a compass corner at 35.26° down, where a block's three edges look equally long and 120° apart; the Camera tab's NE/NW/SE/SW presets (M11). |

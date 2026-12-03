@@ -126,6 +126,9 @@ struct FrameUniform {
     fog: [f32; 4],
     /// rgb = colour the fog fades to: its scattering colour × the sky colour.
     fog_color: [f32; 4],
+    /// xyz = unit view direction, w = 1 for an orthographic camera (fog starts on its
+    /// plane), 0 for perspective.
+    forward: [f32; 4],
 }
 
 impl PreviewRenderer {
@@ -649,6 +652,10 @@ impl RenderEngine for PreviewRenderer {
             ],
             fog_color: (fog.albedo * glam::Vec3::from(sky_linear))
                 .extend(0.0)
+                .to_array(),
+            forward: rig
+                .forward
+                .extend(if rig.ortho_height.is_some() { 1.0 } else { 0.0 })
                 .to_array(),
         };
         gpu.queue

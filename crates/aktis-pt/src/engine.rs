@@ -163,6 +163,7 @@ struct FrameUniform {
     far_dims: [u32; 4],
     far_misc: [u32; 4],
     lens: [f32; 4],
+    projection: [f32; 4],
 }
 
 /// Uploaded far terrain ([`FarField`], M8 task 7).
@@ -1145,6 +1146,10 @@ impl RenderEngine for PathTracer {
                 if shaped_lens { 1.0 } else { 0.0 },
                 0.0,
             ],
+            projection: match rig.ortho_height {
+                None => [0.0; 4],
+                Some(h) => [1.0, h, 0.0, 0.0],
+            },
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
