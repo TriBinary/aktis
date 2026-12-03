@@ -20,6 +20,8 @@ pub struct FrameKey {
     pub world_version: u64,
     /// The playhead's frame clock.
     pub clock: FrameClock,
+    /// Motion blur snapshots for the active engine (empty: none).
+    pub shutter: Vec<aktis_scene::Camera>,
     /// The preview's camera-path overlay (already set on the preview renderer).
     pub overlay: Option<PathOverlay>,
 }
@@ -239,6 +241,7 @@ impl Viewport {
             scene: &key.scene,
             resolution: key.size,
             clock: key.clock,
+            shutter: &key.shutter,
         };
         let result = (|| {
             if plan.render_preview {
@@ -522,6 +525,7 @@ mod tests {
             world_version: 1,
             clock: FrameClock::animation(0, 30),
             overlay: None,
+            shutter: Vec::new(),
         }
     }
 

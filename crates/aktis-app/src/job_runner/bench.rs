@@ -133,6 +133,7 @@ fn warmed(gpu: &GpuContext, sp: &mut ShaderPackEngine, scene: &Scene, warm: u32)
         scene,
         resolution: (1920, 1080),
         clock: aktis_render::FrameClock::animation(0, 30),
+        shutter: &[],
     };
     for _ in 0..warm {
         sp.render(gpu, &input).unwrap();
@@ -232,6 +233,7 @@ fn m7_frame_times() {
                 name: "f".into(),
             },
             skip_existing: false,
+            shutter_angle: 0,
         }
     };
 

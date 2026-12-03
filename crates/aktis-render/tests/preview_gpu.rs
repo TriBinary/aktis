@@ -126,6 +126,7 @@ fn renders_a_red_cube_against_the_sky() {
                 scene: &scene,
                 resolution: (64, 48),
                 clock: aktis_render::FrameClock::STILL,
+                shutter: &[],
             },
         )
         .unwrap();
@@ -150,6 +151,7 @@ fn renders_a_red_cube_against_the_sky() {
                 scene: &scene,
                 resolution: (64, 64),
                 clock: aktis_render::FrameClock::STILL,
+                shutter: &[],
             },
         )
         .unwrap();
@@ -231,6 +233,7 @@ fn coplanar_overlay_draws_over_the_base_face() {
                 scene: &scene,
                 resolution: (32, 32),
                 clock: aktis_render::FrameClock::STILL,
+                shutter: &[],
             },
         )
         .unwrap();
@@ -297,6 +300,7 @@ fn draws_the_camera_path_overlay() {
                     scene: &scene,
                     resolution: (64, 64),
                     clock: aktis_render::FrameClock::STILL,
+                    shutter: &[],
                 },
             )
             .unwrap();
@@ -429,6 +433,7 @@ fn far_terrain_meets_the_detail_area_without_a_gap() {
                     scene: &scene,
                     resolution: (w, h),
                     clock: aktis_render::FrameClock::STILL,
+                    shutter: &[],
                 },
             )
             .unwrap();
@@ -561,6 +566,7 @@ fn grass_takes_its_biomes_colour() {
                     scene: &scene,
                     resolution: (32, 32),
                     clock: aktis_render::FrameClock::STILL,
+                    shutter: &[],
                 },
             )
             .unwrap();

@@ -103,6 +103,7 @@ fn renders_real_world() {
                 scene: &scene,
                 resolution: size,
                 clock: aktis_render::FrameClock::STILL,
+                shutter: &[],
             },
         )
         .unwrap();
@@ -116,6 +117,7 @@ fn renders_real_world() {
                     scene: &scene,
                     resolution: size,
                     clock: aktis_render::FrameClock::STILL,
+                    shutter: &[],
                 },
             )
             .unwrap();

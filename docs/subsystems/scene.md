@@ -157,6 +157,7 @@ format = "mp4_h264"              # png | mp4_h264 | mp4_h265 | mov_prores
 quality = 18                     # CRF for H.264/H.265
 path = "/Users/me/Movies/flyover.mp4"   # a folder for png
 keep_frames = false
+shutter_angle = 180              # motion blur, degrees of a frame; 0 = off (M11, Video only)
 ```
 
 Track values are a number, or `[x, y, z]` for `camera.position`, `camera.look_at` and

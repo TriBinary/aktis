@@ -270,7 +270,13 @@ pub struct OutputSettings {
     pub path: Option<PathBuf>,
     /// Video only: keep the PNG frames after encoding.
     pub keep_frames: bool,
+    /// Motion blur (M11, Video projects, path tracer): how long the shutter stays open per
+    /// frame, in degrees of a frame (360 = the whole frame); 0 = off. Not animatable.
+    pub shutter_angle: u32,
 }
+
+/// Shutter angle of a new project: half a frame, as film cameras.
+pub const DEFAULT_SHUTTER_ANGLE: u32 = 180;
 
 impl Default for OutputSettings {
     fn default() -> Self {
@@ -279,6 +285,7 @@ impl Default for OutputSettings {
             quality: OutputFormat::default().default_quality(),
             path: None,
             keep_frames: false,
+            shutter_angle: DEFAULT_SHUTTER_ANGLE,
         }
     }
 }
@@ -372,6 +379,7 @@ impl OutputSettings {
     /// Values clamped into range (hand-edited files): CRF 0–51, an empty path read as none.
     pub fn clamped(mut self) -> Self {
         self.quality = self.quality.min(51);
+        self.shutter_angle = self.shutter_angle.min(360);
         self.path = self.path.filter(|p| !p.as_os_str().is_empty());
         self
     }

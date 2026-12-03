@@ -507,6 +507,80 @@ fn wide_projections_match_the_shared_camera() {
     );
 }
 
+/// `n` passes of `view` with `shutter` (motion blur snapshots); the output's pixels.
+fn shutter_passes(
+    gpu: &GpuContext,
+    pt: &mut PathTracer,
+    scene: &Scene,
+    shutter: &[aktis_scene::Camera],
+    view: PtView,
+    n: u32,
+) -> Vec<u8> {
+    pt.settings.view = view;
+    pt.settings.target_spp = n;
+    pt.reset();
+    for _ in 0..n {
+        let input = FrameInput {
+            scene,
+            resolution: (64, 32),
+            clock: aktis_render::FrameClock::animation(3, 24),
+            shutter,
+        };
+        pt.render(gpu, &input).unwrap();
+    }
+    readback::read_rgba8(gpu, pt.output_texture().unwrap()).unwrap()
+}
+
+#[test]
+fn motion_blur_smears_along_the_motion_and_a_still_camera_is_unchanged() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(2_000, 64, 2_000);
+    let (mesh, assets) = world(&pack, base, &[("stone", IVec3::ZERO)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, -5.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 30.0;
+    // The camera slides one block sideways (−x, its right) while the shutter is open.
+    let shutter: Vec<_> = (0..aktis_render::SHUTTER_SAMPLES)
+        .map(|i| {
+            let mut c = scene.camera.clone();
+            c.position.x += i as f32 / 7.0 - 0.5;
+            c
+        })
+        .collect();
+    // Share of the block in each pixel of the middle row: 1 − green of the linear albedo
+    // feature (the block is pure red, the sky's albedo is white).
+    let mut cover = |shutter: &[aktis_scene::Camera]| -> Vec<f32> {
+        shutter_passes(&gpu, &mut pt, &scene, shutter, PtView::AlbedoAov, 64);
+        let f = pt.read_features(&gpu).unwrap().expect("features");
+        (0..64).map(|x| 1.0 - f.albedo[16 * 64 + x][1]).collect()
+    };
+    let partial = |c: &[f32]| c.iter().filter(|&&v| v > 0.1 && v < 0.9).count();
+    let sharp = cover(&[]);
+    let blurred = cover(&shutter);
+    let (ps, pb) = (partial(&sharp), partial(&blurred));
+    let (ss, sb): (f32, f32) = (sharp.iter().sum(), blurred.iter().sum());
+    eprintln!("partial pixels: sharp {ps}, blurred {pb}; coverage {ss:.1} vs {sb:.1}");
+    // One block at 5.5 blocks with a 30° field over 32 px is about 11 px: each edge smears
+    // over that much, while the block keeps its width on average.
+    assert!(ps <= 2, "sharp edges: {sharp:?}");
+    assert!(pb >= 14, "smeared edges: {blurred:?}");
+    assert!((ss - sb).abs() < 1.5, "{ss} vs {sb}");
+    // Only sideways: the rows above and below the block stay sky.
+    let rgba = shutter_passes(&gpu, &mut pt, &scene, &shutter, PtView::AlbedoAov, 8);
+    assert!((0..64).all(|x| pixel(&rgba, 64, x, 1)[1] == 255));
+    // A still camera (eight equal snapshots) renders exactly as without motion blur.
+    let still = vec![scene.camera.clone(); aktis_render::SHUTTER_SAMPLES];
+    let without = shutter_passes(&gpu, &mut pt, &scene, &[], PtView::Path, 4);
+    let with = shutter_passes(&gpu, &mut pt, &scene, &still, PtView::Path, 4);
+    assert!(without == with, "a still camera is unchanged");
+    let moving = shutter_passes(&gpu, &mut pt, &scene, &shutter, PtView::Path, 4);
+    assert!(moving != without);
+}
+
 #[test]
 fn overlay_cutout_and_translucent_match_the_preview() {
     let Some(gpu) = gpu() else { return };
@@ -635,6 +709,7 @@ fn one_pass_at(
             scene,
             resolution: (64, 48),
             clock,
+            shutter: &[],
         },
     )
     .unwrap();

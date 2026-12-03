@@ -865,6 +865,7 @@ with the reason. Builds without the feature skip it.
   | Pause / Resume | Stops / continues adding samples (disabled once finished) |
   | Restart | Discards the samples and starts again (also resumes) |
   | Continue ×2 | Once finished: doubles the target and keeps refining the same image |
+  | Shutter | Video projects only (M11 task 8): motion blur's shutter angle, 0–360° (`[output] shutter_angle`, default 180°, not keyed; 0 = off). The viewport shows the blur at the playhead as renders will: `playback::shutter` builds the camera snapshots for `FrameKey::shutter`, so a change restarts the accumulation; a still camera looks exactly as without |
 
   View, Samples, Bounces and PBR materials are saved (`path_tracer`); the overlay adds "(paused)".
 - Denoise controls (path view only; hidden in builds made with `--no-default-features`;

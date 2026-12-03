@@ -74,6 +74,42 @@ struct Frame {
     // height in blocks; z = angle per pixel near the centre (CameraRig::pixel_angle, for mip
     // levels); w = fov_y in radians (wide projections).
     projection: vec4<f32>,
+    // Motion blur (M11): x = camera snapshots across the shutter (0 = none, else 2..8).
+    motion: vec4<u32>,
+    // Snapshot i: eye (mesh-relative), forward, right, up at 4i..4i+3 (xyz).
+    shutter: array<vec4<f32>, 32>,
+}
+
+// The camera that makes this sample's ray (see `set_camera`); ray generation reads these,
+// not the frame's eye and basis, so motion blur can move it per sample.
+var<private> cam_eye: vec3<f32>;
+var<private> cam_forward: vec3<f32>;
+var<private> cam_right: vec3<f32>;
+var<private> cam_up: vec3<f32>;
+
+// The frame's camera, or with motion blur the camera at a random time while the shutter is
+// open: linear between the two nearest snapshots, the basis made orthonormal again. Draws a
+// random number only with motion blur, so other images stay exactly as before.
+fn set_camera(blur: bool) {
+    cam_eye = frame.eye.xyz;
+    cam_forward = frame.forward.xyz;
+    cam_right = frame.right.xyz;
+    cam_up = frame.up.xyz;
+    let n = frame.motion.x;
+    if !blur || n < 2u {
+        return;
+    }
+    let x = rand() * f32(n - 1u);
+    let i = min(u32(x), n - 2u);
+    let f = x - f32(i);
+    let a = 4u * i;
+    let b = a + 4u;
+    cam_eye = mix(frame.shutter[a].xyz, frame.shutter[b].xyz, f);
+    let fwd = normalize(mix(frame.shutter[a + 1u].xyz, frame.shutter[b + 1u].xyz, f));
+    let r = mix(frame.shutter[a + 2u].xyz, frame.shutter[b + 2u].xyz, f);
+    cam_forward = fwd;
+    cam_right = normalize(r - fwd * dot(r, fwd));
+    cam_up = cross(cam_right, fwd);
 }
 
 struct Quad {
@@ -872,9 +908,9 @@ fn ods_ray(pixel: vec2<f32>) -> Ray {
     let cl = cos(latitude);
     let d = vec3<f32>(cl * sin(longitude), sin(latitude), cl * cos(longitude));
     let o = vec3<f32>(cos(longitude), 0.0, -sin(longitude)) * (side * 0.5 * frame.lens.w * cl);
-    let origin = frame.eye.xyz + frame.right.xyz * o.x + frame.forward.xyz * o.z;
-    return Ray(origin, normalize(frame.right.xyz * d.x + frame.up.xyz * d.y
-        + frame.forward.xyz * d.z));
+    let origin = cam_eye + cam_right * o.x + cam_forward * o.z;
+    return Ray(origin, normalize(cam_right * d.x + cam_up * d.y
+        + cam_forward * d.z));
 }
 
 // Pinhole ray through `pixel` (CameraRig::ray mirror): from the eye for perspective and the
@@ -887,19 +923,19 @@ fn pinhole_ray(pixel: vec2<f32>) -> Ray {
     if frame.projection.x > 1.5 {
         let d = wide_dir(pixel);
         if d.z == 0.0 && d.x == 0.0 && d.y == 0.0 {
-            return Ray(frame.eye.xyz, d);
+            return Ray(cam_eye, d);
         }
-        return Ray(frame.eye.xyz, normalize(frame.right.xyz * d.x + frame.up.xyz * d.y
-            + frame.forward.xyz * d.z));
+        return Ray(cam_eye, normalize(cam_right * d.x + cam_up * d.y
+            + cam_forward * d.z));
     }
     let w = image_window(pixel);
     if frame.projection.x == 1.0 {
         let o = w * (0.5 * frame.projection.y);
-        return Ray(frame.eye.xyz + frame.right.xyz * o.x + frame.up.xyz * o.y, frame.forward.xyz);
+        return Ray(cam_eye + cam_right * o.x + cam_up * o.y, cam_forward);
     }
     let tan_half = frame.eye.w;
-    return Ray(frame.eye.xyz, normalize(frame.forward.xyz + frame.right.xyz * (w.x * tan_half)
-        + frame.up.xyz * (w.y * tan_half)));
+    return Ray(cam_eye, normalize(cam_forward + cam_right * (w.x * tan_half)
+        + cam_up * (w.y * tan_half)));
 }
 
 // Camera ray through `pixel` with the thin lens (CameraRig::lens_ray mirror). Aperture 0
@@ -911,14 +947,14 @@ fn camera_ray(pixel: vec2<f32>) -> Ray {
     if frame.lens.x <= 0.0 || frame.projection.x > 1.5 {
         return start;
     }
-    let focus = start.origin + dir * (frame.lens.y / dot(dir, frame.forward.xyz));
+    let focus = start.origin + dir * (frame.lens.y / dot(dir, cam_forward));
     let u = vec2<f32>(rand(), rand());
     var unit = concentric_disk(u);
     if frame.lens.z > 0.5 {
         unit = sample_lens_mask(u);
     }
     let disk = unit * frame.lens.x;
-    let origin = start.origin + frame.right.xyz * disk.x + frame.up.xyz * disk.y;
+    let origin = start.origin + cam_right * disk.x + cam_up * disk.y;
     return Ray(origin, normalize(focus - origin));
 }
 
@@ -1998,6 +2034,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if frame.size.w == VIEW_ALBEDO {
         let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+        set_camera(false);
         let ray = pinhole_ray(pixel);
         var color = vec3<f32>(0.0);
         if any(ray.dir != vec3<f32>(0.0)) {
@@ -2010,6 +2047,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // Data, not colour: stored as is (no sRGB encoding), so the output bytes are the
         // map's bytes.
         let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+        set_camera(false);
         let ray = pinhole_ray(pixel);
         var data = vec3<f32>(0.0);
         if any(ray.dir != vec3<f32>(0.0)) {
@@ -2024,6 +2062,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     // Jittered position inside the pixel (anti-aliasing).
     let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
     let feature_view = frame.size.w != VIEW_PATH;
+    set_camera(true);
     let ray = camera_ray(pixel);
     var l = vec3<f32>(0.0);
     if any(ray.dir != vec3<f32>(0.0)) {

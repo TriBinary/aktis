@@ -116,6 +116,7 @@ fn spec(
             name: "test".into(),
         },
         skip_existing: false,
+        shutter_angle: 0,
     }
 }
 

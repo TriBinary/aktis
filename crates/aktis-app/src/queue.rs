@@ -150,6 +150,11 @@ pub fn spec_from(
         size: p.canvas.fitted(max_dimension),
         target,
         skip_existing,
+        // Motion blur is for Video projects only (answer 4).
+        shutter_angle: match p.mode {
+            crate::project_file::ProjectMode::Video => p.output.shutter_angle,
+            crate::project_file::ProjectMode::Image => 0,
+        },
     }
 }
 

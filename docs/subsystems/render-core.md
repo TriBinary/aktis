@@ -28,7 +28,10 @@ are marked or hidden (`UnknownBlocks`). See "Biome tints" below.
 
 - **One device.** The app gets the wgpu device from eframe's render state and wraps it in
   `GpuContext`, so engines render into textures the egui viewport can show without copies.
-- **`FrameInput`:** `scene`, `resolution` and `clock: FrameClock` (M7 task 4, ADR 0018).
+- **`FrameInput`:** `scene`, `resolution`, `clock: FrameClock` (M7 task 4, ADR 0018) and
+  `shutter: &[Camera]` (M11 task 8, ADR 0025): for motion blur, the camera at
+  `SHUTTER_SAMPLES` (8) evenly spaced times while the shutter is open, empty for none; the
+  path tracer uses them, the preview and shader packs ignore them.
   `FrameInput::still(scene, resolution)` builds a still. Engines read time only from the
   clock, never from the timeline:
 

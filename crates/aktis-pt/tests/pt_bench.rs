@@ -334,6 +334,7 @@ fn bench_generated_world() {
             scene: &scene,
             resolution: SIZE,
             clock: aktis_render::FrameClock::STILL,
+            shutter: &[],
         };
         for _ in 0..16 {
             pt.render(&gpu, &input).unwrap();
@@ -388,6 +389,7 @@ fn bench_generated_world() {
             scene: &scene,
             resolution: SIZE,
             clock: aktis_render::FrameClock::STILL,
+            shutter: &[],
         };
         for _ in 0..256 {
             pt.render(&gpu, &input).unwrap();

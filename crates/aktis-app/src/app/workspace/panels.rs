@@ -221,6 +221,15 @@ impl AktisApp {
                 &self.pt_clock,
             );
             changed |= action.invalidate;
+            if self.mode == ProjectMode::Video {
+                theme::row(ui, "Shutter", |ui| {
+                    theme::slider(
+                        ui,
+                        egui::Slider::new(&mut self.output.shutter_angle, 0..=360).suffix("°"),
+                    )
+                    .on_hover_text("Motion blur: 180° is like film, 0 is off")
+                });
+            }
             if action.restart {
                 self.session.path_tracer.reset();
                 ui.ctx().request_repaint();
@@ -336,6 +345,7 @@ impl AktisApp {
                             scene: &scene,
                             resolution: out.size,
                             clock: playback::clock(&self.timeline, self.playhead),
+                            shutter: &[],
                         },
                     );
                     self.session.preview.set_overlay(overlay);

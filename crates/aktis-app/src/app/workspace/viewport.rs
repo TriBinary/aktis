@@ -120,6 +120,18 @@ impl AktisApp {
             world_version: self.session.world_version,
             clock: playback::clock(&self.timeline, self.playhead),
             overlay,
+            // Motion blur shows in the viewport as it will render: Video, path tracer.
+            shutter: if self.mode == ProjectMode::Video && self.engine == EngineChoice::PathTracer {
+                let frame = self.timeline.frame_at(self.playhead);
+                playback::shutter(
+                    &self.timeline,
+                    &self.scene,
+                    frame,
+                    self.output.shutter_angle,
+                )
+            } else {
+                Vec::new()
+            },
         };
         match self.session.viewport.render(
             &self.session.render_state,

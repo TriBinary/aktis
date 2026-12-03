@@ -16,7 +16,12 @@ pub mod preview;
 pub mod readback;
 pub mod textures;
 
-use aktis_scene::Scene;
+use aktis_scene::{Camera, Scene};
+
+/// Camera snapshots across an open shutter for motion blur (M11 task 8, ADR 0025): the app
+/// evaluates the timeline at this many evenly spaced times and passes the cameras in
+/// [`FrameInput::shutter`].
+pub const SHUTTER_SAMPLES: usize = 8;
 
 /// The wgpu device and queue used by every engine.
 #[derive(Debug, Clone)]
@@ -36,6 +41,13 @@ pub struct FrameInput<'a> {
     pub resolution: (u32, u32),
     /// Time of this frame: [`FrameClock::STILL`] for a still image, or an animation frame.
     pub clock: FrameClock,
+    /// Motion blur (M11): the camera at [`SHUTTER_SAMPLES`] evenly spaced times while the
+    /// shutter is open, first to last; empty for none. The path tracer gives each sample a
+    /// random time and interpolates between neighbours (only the camera's placement moves:
+    /// lens, field of view and the rest come from `scene`); it ignores snapshots that are
+    /// all the same, so a still camera renders exactly as without. The preview and shader
+    /// packs ignore them.
+    pub shutter: &'a [Camera],
 }
 
 impl<'a> FrameInput<'a> {
@@ -45,6 +57,7 @@ impl<'a> FrameInput<'a> {
             scene,
             resolution,
             clock: FrameClock::STILL,
+            shutter: &[],
         }
     }
 }

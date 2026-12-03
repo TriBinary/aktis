@@ -74,6 +74,8 @@ pub struct JobSpec {
     /// Leave out frames whose file already exists (resuming); else render every frame and
     /// replace the files.
     pub skip_existing: bool,
+    /// Motion blur shutter angle in degrees (M11; 0 = off, always 0 for Image projects).
+    pub shutter_angle: u32,
 }
 
 impl JobSpec {
@@ -86,6 +88,11 @@ impl JobSpec {
     pub fn scene_at(&self, frame: u32) -> Scene {
         self.timeline
             .scene_at(&self.scene, self.timeline.frame_time(frame))
+    }
+
+    /// The motion blur snapshots of `frame` (see [`crate::playback::shutter`]).
+    pub fn shutter_at(&self, frame: u32) -> Vec<aktis_scene::Camera> {
+        crate::playback::shutter(&self.timeline, &self.scene, frame, self.shutter_angle)
     }
 
     /// The engines' clock for `frame`.

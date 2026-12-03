@@ -16,7 +16,7 @@ finishes.
 | M8 | Big worlds | Memory budget, one geometry copy per engine, far terrain (LOD) in every engine, re-centring the detail area | Done |
 | M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | Done |
 | M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | Done |
-| M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | In progress |
+| M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Done |
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Planned |
 | M13 | Water | Waves, water plane, clarity and colour, caustics, murky water | Planned |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Planned |
@@ -1464,7 +1464,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M11: Camera & lens (in progress)
+### M11: Camera & lens (done)
 
 Goal: photographic camera controls and non-pinhole projections in the path tracer, all
 animatable where it makes sense.
@@ -1565,9 +1565,14 @@ Answers (maintainer, 2026-12-03, all defaults):
       the WGSL `ods_ray`; VR left/right/both and Eye gap in the Camera tab, canvas 2:1 or
       1:1 (`Canvas::with_ratio`); rig unit tests and the VR cases of
       `wide_projections_match_the_shared_camera`.
-- [ ] 8. **Motion blur** (pt, render, app) *(M7)*: rays at random times within the shutter,
+- [x] 8. **Motion blur** (pt, render, app) *(M7)*: rays at random times within the shutter,
       camera from the timeline at that time. *Verify:* a moving-camera test frame blurs along
       the motion; a still camera is unchanged.
+      *Done:* `[output] shutter_angle` (default 180°, Video only, answer 4);
+      `FrameInput::shutter` with `SHUTTER_SAMPLES` (8) cameras centred on the frame
+      (`playback::shutter`, answer 14); the WGSL `set_camera` picks a time per sample and
+      interpolates linearly; Shutter on the Render tab, shown in the viewport; GPU test
+      `motion_blur_smears_along_the_motion_and_a_still_camera_is_unchanged`.
 
 ### M12: Sky & atmosphere (planned)
 

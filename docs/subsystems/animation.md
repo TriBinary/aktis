@@ -278,8 +278,15 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
 - **Path tracer:** the per-pixel seed mixes in `frame` so each frame has its own noise
   (built; frame 0 keeps the still seed).
   Each frame accumulates to the job's spp from a reset. With Denoise on, OIDN runs per
-  frame on the denoise worker while the next frame traces. No temporal denoising or motion
-  blur in M7.
+  frame on the denoise worker while the next frame traces. No temporal denoising. Motion
+  blur (M11 task 8, ADR 0025): with `[output] shutter_angle` above 0 (Video projects,
+  default 180°), the app evaluates the timeline at `SHUTTER_SAMPLES` (8) times spread over
+  `shutter_angle / 360` of a frame, centred on the frame's time (`playback::shutter`,
+  `JobSpec::shutter_at`), and passes those cameras in `FrameInput::shutter`. Each path
+  sample picks a random time and interpolates the camera linearly between the two nearest
+  snapshots (eye and basis; lens, field of view and the rest come from the frame's scene).
+  Only the camera moves; snapshots that are all the same are ignored, so frames without
+  camera motion are exactly as before.
 - **Shader packs:** before the first frame, the 16 warm-up frames run at that frame's
   scene and time. After that, each output frame is exactly one pack frame. When `frame` is
   the previous frame plus one, the engine keeps its previous-frame matrices and camera
@@ -298,6 +305,7 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
 | Format | PNG sequence; MP4 H.264; MP4 H.265; MOV ProRes 422 HQ |
 | Quality | Slider per codec: H.264/H.265 CRF 0–51 (18 / 22); ProRes fixed (hidden) |
 | Keep frames | Video only: keep the PNG frames after encoding (off) |
+| Shutter | Video only, path tracer: motion blur shutter angle 0–360° (180°; 0 = off), on the Inspector's Render tab (M11) |
 
 - Frames render offscreen at the output resolution: the engines already size their output
   from `FrameInput::resolution`, so a job renders through the same engine instances as the
@@ -456,8 +464,9 @@ about 50 ms of GPU work (76 ms worst case above) without changing throughput.
 - Should the timeline also animate animated block textures (`.mcmeta` frames, water and lava
   flow) in later milestones? (Default: later, as an assets + render task, driven by
   `FrameClock::time`.)
-- Motion blur and temporal denoising for the path tracer? (Default: after M7. Motion blur
-  as sub-frame camera samples, which `FrameClock` already allows.)
+- Temporal denoising for the path tracer? (Default: later. Motion blur is built, M11.)
+- Motion blur moves only the camera: moving sun, fog or other animated values stay at the
+  frame's value. (Default: keep it; snapshot more of the scene if renders need it.)
 - Graph editor (value curves) and Bézier handles? (Default: after M7, if `smooth`/`ease`
   turn out to be too limited.)
 - Is the bundled ffmpeg's bitrate mapping right (ADR 0024)? Compare VideoToolbox / Media

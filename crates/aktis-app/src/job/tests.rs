@@ -16,6 +16,7 @@ fn spec(frames: Range<u32>, target: JobTarget) -> JobSpec {
         size: (64, 36),
         target,
         skip_existing: false,
+        shutter_angle: 0,
     }
 }
 

@@ -60,6 +60,7 @@ fn engine_renders_and_warms_up() {
         scene: &scene,
         resolution: (8, 4),
         clock: aktis_render::FrameClock::STILL,
+        shutter: &[],
     };
     assert!(engine.render(&gpu, &input).is_err(), "no renderer yet");
     // Built on another thread, as the app does.
@@ -97,6 +98,7 @@ fn engine_renders_and_warms_up() {
                 scene: &scene,
                 resolution: (6, 6),
                 clock: aktis_render::FrameClock::STILL,
+                shutter: &[],
             },
         )
         .unwrap();
@@ -209,6 +211,7 @@ fn frame_clock_drives_time_and_previous_matrices() {
                     scene,
                     resolution: (8, 2),
                     clock,
+                    shutter: &[],
                 },
             )
             .unwrap();

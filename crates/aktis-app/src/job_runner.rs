@@ -311,10 +311,12 @@ impl JobRunner {
                 }
                 Some(mut cur) => {
                     let scene = self.spec.scene_at(cur.frame);
+                    let shutter = self.spec.shutter_at(cur.frame);
                     let input = FrameInput {
                         scene: &scene,
                         resolution: self.spec.size,
                         clock: self.spec.clock(cur.frame),
+                        shutter: &shutter,
                     };
                     let engine = engines.get(self.spec.engine);
                     if let Err(e) = engine.render(gpu, &input) {

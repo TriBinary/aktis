@@ -19,7 +19,8 @@ use aktis_render::camera::CameraRig;
 use aktis_render::fog::FogModel;
 use aktis_render::textures::{self, GpuTextures};
 use aktis_render::{
-    EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, readback,
+    EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, SHUTTER_SAMPLES,
+    readback,
 };
 use aktis_scene::{ApertureShape, Projection};
 use glam::IVec3;
@@ -164,6 +165,36 @@ struct FrameUniform {
     far_misc: [u32; 4],
     lens: [f32; 4],
     projection: [f32; 4],
+    motion: [u32; 4],
+    shutter: [[f32; 4]; 4 * SHUTTER_SAMPLES],
+}
+
+/// Motion blur (M11 task 8): `(count, snapshots)` for the frame uniform from
+/// `FrameInput::shutter`, each snapshot as eye (relative to `origin`), forward, right, up;
+/// count 0 (no blur) for fewer than two cameras or cameras that are all in one place
+/// facing one way, so a still camera renders exactly as without.
+fn shutter_uniform(
+    cameras: &[aktis_scene::Camera],
+    origin: glam::IVec3,
+    size: (u32, u32),
+) -> (u32, [[f32; 4]; 4 * SHUTTER_SAMPLES]) {
+    let mut out = [[0.0; 4]; 4 * SHUTTER_SAMPLES];
+    let cameras = &cameras[..cameras.len().min(SHUTTER_SAMPLES)];
+    let placement = |c: &aktis_scene::Camera| (c.position, c.yaw, c.pitch, c.roll);
+    let moves = cameras
+        .iter()
+        .any(|c| placement(c) != placement(&cameras[0]));
+    if cameras.len() < 2 || !moves {
+        return (0, out);
+    }
+    for (i, c) in cameras.iter().enumerate() {
+        let rig = CameraRig::new(c, origin, size);
+        out[4 * i] = rig.eye.extend(0.0).to_array();
+        out[4 * i + 1] = rig.forward.extend(0.0).to_array();
+        out[4 * i + 2] = rig.right.extend(0.0).to_array();
+        out[4 * i + 3] = rig.up.extend(0.0).to_array();
+    }
+    (cameras.len() as u32, out)
 }
 
 /// Uploaded far terrain ([`FarField`], M8 task 7).
@@ -1077,6 +1108,7 @@ impl RenderEngine for PathTracer {
         let world = self.world.as_ref().unwrap_or(&self.empty);
 
         let rig = CameraRig::new(&input.scene.camera, world.origin, target.size);
+        let (shutter_count, shutter) = shutter_uniform(input.shutter, world.origin, target.size);
         let scene = input.scene;
         let sun = scene.sun.direction();
         let view = match self.settings.view {
@@ -1146,6 +1178,8 @@ impl RenderEngine for PathTracer {
                 if shaped_lens { 1.0 } else { 0.0 },
                 rig.eye_separation,
             ],
+            motion: [shutter_count, 0, 0, 0],
+            shutter,
             projection: [
                 match rig.projection {
                     Projection::Perspective => 0.0,
