@@ -17,18 +17,18 @@ finishes.
 | M9 | Projects & workspaces | Home screen of recent projects, Image and Video projects with their own workspaces, canvas size, project folders | Done |
 | M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | Done |
 | M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Done |
-| M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | In progress |
+| M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Done |
 | M13 | Water | Waves, water plane, clarity and colour, caustics, murky water | Planned |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Planned |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Planned |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Planned |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Planned |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Planned |
-| M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs | Planned |
+| M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Planned |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M11, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M12, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -1563,7 +1563,7 @@ preview and shader packs, which draw a perspective stand-in (answer 2), depth of
 lens shift for the wide and VR projections, and motion blur of anything but the camera
 (answer 14).
 
-## M12: Sky & atmosphere (in progress)
+## M12: Sky & atmosphere (done)
 
 Goal: a physically based sky with real twilight, image-based skies, clouds and richer fog.
 
@@ -1726,6 +1726,21 @@ Answers (maintainer, 2026-12-03, all defaults):
       0 and matches the moonlight at EV 8 with a shadow away from the moon; the moon shows
       its phase; stars only at night.
 
+M12 closed on 2026-12-03 (maintainer): reviewed and smoke-tested on macOS. Smoke-test rows
+70–79 were written afterwards from that test, for the Windows run. Leftovers: the Windows
+(DX12/Vulkan) smoke test (rows 70–79, M23), and the shader packs' moon quad, which always
+shows the full moon although packs get `moonPhase` (M19 task 6). Accepted limits stay
+documented where they are: the sun still lighting with an image sky, the moon's size and
+colour, and stars fixed to the world (`path-tracer.md`); HDRIs loading on the UI thread
+(`app.md`); the preview's fog fading to the flat sky colour, clouds always behind
+the world, and no moon or stars in the preview (`render-core.md`); the skybox face
+convention (ADR 0026).
+
+Out of scope for M12: volumetric clouds (answer 4), shader packs' own sky and clouds and a
+transparent background in shader packs (answer 9), keying the gradient stops (answer 18)
+and the sky model or map paths beyond stepping (answer 19), alpha in H.264/H.265 video
+(answer 12), and daylight saving or political time zones for a sun from time (answer 13).
+
 ## Planned milestones (M13–M23)
 
 Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
@@ -1737,7 +1752,7 @@ Rules for building them:
 
 - **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
   default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M11 record theirs.
+  the answers into the milestone, the way M2–M12 record theirs.
 - **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
   from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
   code or assets (for example its aperture-mask images or built-in water normal map).
@@ -1955,6 +1970,10 @@ Decisions:
 - [ ] 4. **`dh_shadow`** (sp): far terrain in the shadow pass. *Verify:* far terrain casts shadows.
 - [ ] 5. **Cloud, weather and entity programs** (sp): `gbuffers_clouds`, `_weather`,
       `_entities`, `_block` for block entities (M16) and entities (M17). *Verify:* fixture pack.
+- [ ] 6. **Moon phase sprite** (sp) *(M12 leftover; shader-packs.md "Sky")*: the
+      `gbuffers_skytextured` moon quad shows `Scene::moon_phase`'s texture instead of always
+      the full moon. *Verify:* handmade-pack GPU test: a new moon draws nothing, a quarter
+      moon one half.
 
 ### M20: Animation II (planned)
 
@@ -2020,7 +2039,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M11 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M12 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 

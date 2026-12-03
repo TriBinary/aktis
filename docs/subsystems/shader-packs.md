@@ -446,7 +446,7 @@ the runner draws it after `prepare` and before terrain, as the game does:
 | Disc | `gbuffers_skybasic` (1 SKY) | Fan 16 above the camera, radius 512, 8 segments | `skyColor`, white | off |
 | Stars | `gbuffers_skybasic` (6 STARS) | 1500 quads (half-size 0.15–0.25) 100 away, Aktis's own repeatable field; only when the star brightness > 0 | (b, b, b, b), the game's curve: 0 by day, 0.28 at sunrise and sunset, 0.5 at night | additive |
 | Sun | `gbuffers_skytextured` (4 SUN) | Quad, half-size 30, 100 towards the scene's sun | white, the sun texture | additive |
-| Moon | `gbuffers_skytextured` (5 MOON) | Quad, half-size 20, opposite the sun | white, the full moon | additive |
+| Moon | `gbuffers_skytextured` (5 MOON) | Quad, half-size 20, opposite the sun | white, the full moon (the scene's phase: Planned, M19 task 6) | additive |
 
 - Sky programs follow the gbuffers rules (write the buffer side being read; colortex0–3
   unreadable) except that `gtexture` is the sun or moon texture. They test no depth and
