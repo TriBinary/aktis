@@ -113,7 +113,11 @@ Released so far: `v0.1.0` (beta, 2026-12-01). 0.1.1 (beta) is prepared in `CHANG
 
 
 1. On a branch: bump `version` in the root `Cargo.toml` (`[workspace.package]`), move the
-   `## [Unreleased]` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`, and merge via PR.
+   `## [Unreleased]` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`, update the
+   README status line, the roadmap's releases table and the "Released so far" line above,
+   and merge via PR. With Claude Code, ask "update the version to X.Y.Z": the
+   `bump-version` skill (`.claude/skills/bump-version/SKILL.md`) does this step, runs the
+   checks and proposes the commit message; it never commits, pushes or tags.
 2. Tag the merge commit on upstream and push the tag:
    ```sh
    git fetch upstream

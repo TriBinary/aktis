@@ -27,6 +27,11 @@ git switch -c feat/my-change upstream/main
 - The agent asks clarifying questions first; answer them, or reply "defaults".
 - The agent never commits. Review its diff (`git diff`), then commit using the message(s) it
   proposes, edited as needed.
+- Project skills live in `.claude/skills/`:
+
+  | Skill | Ask | Does |
+  |---|---|---|
+  | `bump-version` | "update the version to X.Y.Z" | Prepares a release (see `ci-and-release.md` → "How to release", step 1); you commit, push and tag |
 
 ## Commit messages
 

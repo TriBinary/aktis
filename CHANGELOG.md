@@ -34,6 +34,10 @@ uses [Semantic Versioning](https://semver.org/).
   Inter for the UI, JetBrains Mono for numbers, and a Greek/Latin subset of GFS Didot for
   the banner. Release packages carry their licence texts in
   `licenses/fonts/`.
+- A Claude Code project skill, `bump-version` (`.claude/skills/bump-version/`): asked to
+  "update the version to X.Y.Z", an agent prepares the release (Cargo version, lockfile,
+  changelog, README, roadmap, release doc), runs the checks and proposes the commit
+  message. It never commits, pushes or tags.
 
 ### Fixed
 
