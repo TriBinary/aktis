@@ -28,7 +28,7 @@ finishes.
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M10, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M11, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -37,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M11–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M12–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -1442,29 +1442,7 @@ rather than per-vertex blending (`render-core.md`), unblended far biomes
 Out of scope for M10: seed-based biome jitter (answer 5), blended far-terrain biomes
 (answer 8), file-system events instead of polling (answer 13).
 
-## Planned milestones (M11–M23)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M10 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M11: Camera & lens (done)
+## M11: Camera & lens (done)
 
 Goal: photographic camera controls and non-pinhole projections in the path tracer, all
 animatable where it makes sense.
@@ -1573,6 +1551,39 @@ Answers (maintainer, 2026-12-03, all defaults):
       (`playback::shutter`, answer 14); the WGSL `set_camera` picks a time per sample and
       interpolates linearly; Shutter on the Render tab, shown in the viewport; GPU test
       `motion_blur_smears_along_the_motion_and_a_still_camera_is_unchanged`.
+
+M11 closed on 2026-12-03 (maintainer): reviewed and smoke-tested on macOS. Smoke-test rows
+62–69 were written afterwards from that test, for the Windows run. Open: the Windows
+(DX12/Vulkan) smoke test (rows 62–69, M23). No other leftovers. Open questions with accepted
+defaults stay in the subsystem docs: shader packs drawn through an orthographic camera
+(`shader-packs.md`) and motion blur moving only the camera (`animation.md`).
+
+Out of scope for M11: an f-stop field or display (answer 1), wide and VR projections in the
+preview and shader packs, which draw a perspective stand-in (answer 2), depth of field and
+lens shift for the wide and VR projections, and motion blur of anything but the camera
+(answer 14).
+
+## Planned milestones (M12–M23)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M11 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
 
 ### M12: Sky & atmosphere (planned)
 
@@ -1893,7 +1904,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M10 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M11 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 

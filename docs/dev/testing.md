@@ -407,5 +407,13 @@ cargo run --release
 | 59 | Camera tab › To player, in a save whose player is in the overworld; then in one whose player is in the Nether | The camera moves to the player's eyes, facing where they look; in the second it's greyed with "Player is in another dimension" |
 | 60 | Open the save in Minecraft, then choose it in the World section; close the world in the game | "Open in Minecraft" shows within a few seconds, then goes |
 | 61 | Turn on Live reload with the world loaded and open in the game; place blocks in the detail area and save (Esc or `/save-all`); start a video render and save again | The change appears a few seconds after each save, the camera stays; nothing reloads during the render, then the pending change appears |
+| 62 | Path Tracer: Camera tab › Aperture 0.5, Pick, click a block in the viewport; Pick again and press Esc; Aperture 0 | The clicked block stays sharp while nearer and farther blocks blur; Esc cancels the pick; at 0 everything is sharp |
+| 63 | With Aperture above 0 and a glowing block out of focus: Shape Star, then Image and Choose… a greyscale PNG | The blurred light takes a star shape, then the image's shape; the PNG is copied into the project's `lens/` folder |
+| 64 | Look level at a tall build; Shift Y 0.3 and Shift X −0.2 in Preview, Path Tracer and a shader pack | The frame moves up and left without turning; verticals stay vertical; the three engines show the same framing |
+| 65 | Projection › Orthographic, drag Height; click Isometric NE, NW, SE, SW; switch engines | No perspective, the view grows and shrinks with Height; each corner looks down at 35° with the build in the middle; Preview, Path Tracer and a shader pack agree (a pack's sky or fog may look odd) |
+| 66 | Path Tracer: Projection › Fisheye (FOV 180), Stereographic, Panoramic; move the camera; switch to Preview | The path tracer draws each wide view; while moving and in Preview a normal perspective view stands in |
+| 67 | Projection › 360°, then change the canvas; Fix; then VR both, VR left | The canvas becomes 2:1 with "Canvas set to 2:1"; changing it warns "Canvas isn't 2:1" and Fix restores it; VR both makes it 1:1, left eye on top, the eyes slightly apart |
+| 68 | A Video project whose camera moves fast between keys; Path Tracer; Render tab › Shutter 180, then 0; render a few frames | At 180° the viewport and the frames blur along the motion; at 0, and on frames where the camera stands still, they're sharp |
+| 69 | Set the lens, a projection, shift and Eye gap; Save view; Save, reopen; click the view | All of them come back, and so does the shutter angle |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.
