@@ -18,7 +18,7 @@ finishes.
 | M10 | Biomes & world look | Biome colours with blending, unknown blocks, camera to player, open-world warning and live reload | Done |
 | M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Done |
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Done |
-| M13 | Water | Waves, water plane, clarity and colour, murky water, preview water | In progress |
+| M13 | Water | Waves, water plane, clarity and colour, murky water, preview water | Done |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Planned |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Planned |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Planned |
@@ -28,7 +28,7 @@ finishes.
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M12, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M13, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -1741,7 +1741,7 @@ transparent background in shader packs (answer 9), keying the gradient stops (an
 and the sky model or map paths beyond stepping (answer 19), alpha in H.264/H.265 video
 (answer 12), and daylight saving or political time zones for a sun from time (answer 13).
 
-## M13: Water (in progress)
+## M13: Water (done)
 
 Goal: water that moves, reaches the horizon and can be clear or murky.
 
@@ -1818,6 +1818,15 @@ Answers (maintainer, 2026-12-03, all defaults):
       *Done:* see answers 11 and 12; `fluid::flow_direction`, `flow_uv`; the path tracer
       also treats the flow layer as water. GPU test: the surface seen from below shows the
       custom colour and waves change it.
+
+M13 closed on 2026-12-03 (maintainer): reviewed and smoke-tested on macOS. Smoke-test rows
+80–85 were written afterwards from that test, for the Windows run. Leftovers: the Windows
+(DX12/Vulkan) smoke test (rows 80–85, M23), and flowing water and lava textures that stay on
+their first frame (M20 task 2, with the other animated block textures). Accepted limits stay
+documented where they are: waves that tilt only the normal (no silhouettes or wave shadows)
+and fog layers that don't scatter under water (`path-tracer.md`); the preview's shading-only
+waves and its slightly different "outside only" clip at the edge of the loaded area
+(`render-core.md`).
 
 Out of scope for M13: caustics (answer 3, M14 task 6), waves and the water plane in shader
 packs (answers 7 and 8), displaced wave geometry (answer 5), animated flow textures (answer
@@ -2043,7 +2052,8 @@ Decisions:
 
 - [ ] 1. **Graph editor and Bézier handles** (scene, app). *Verify:* interpolation tests.
 - [ ] 2. **Animated block textures** (assets, render, pt, sp): `.mcmeta` frames follow timeline
-      time. *Verify:* frame index at given times.
+      time, the flowing water and lava textures included *(M13 leftover; render-core.md
+      "Fluids")*. *Verify:* frame index at given times.
 - [ ] 3. **Animating engine settings** (scene, app). *Verify:* project round trip; values at
       the playhead.
 - [ ] 4. **Centring the first load on a keyed camera** *(M8)*. *Verify:* load centre follows
@@ -2096,7 +2106,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M12 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M13 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 

@@ -148,6 +148,8 @@ uses [Semantic Versioning](https://semver.org/).
   closed. It also applies Biome blend and Unknown.
 - Far terrain keeps a biome per column (10 bytes per column instead of 8), and the path
   tracer's far field 12 bytes per column instead of 8.
+- M13 (water) is done (2026-12-03). Its leftovers moved to M23 (the Windows smoke test) and
+  M20 (flowing water and lava textures that animate). Smoke-test rows 80–85 cover it.
 - M12 (sky & atmosphere) is done (2026-12-03). Its leftovers moved to M23 (the Windows
   smoke test) and M19 (the shader packs' moon showing its phase). Smoke-test rows 70–79
   cover it.

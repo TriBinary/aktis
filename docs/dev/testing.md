@@ -454,5 +454,11 @@ cargo run --release
 | 77 | Sun altitude −30°; Night › Moon 1, Phase 0 to 7, Stars 0 and 2; exposure up | A dim, moonlit scene with shadows away from the moon; the drawn moon shows each phase (none at new); stars appear at night only and follow Stars; with Position › Time the date's phase shows, read only |
 | 78 | Light › Clouds on: Height, Size, Offset X/Z; key Offset X; Preview, then Path Tracer with a low sun | Blocky clouds from the pack's `clouds.png` at that height, drifting in playback; the path tracer lights them and they shade the ground; the preview draws them behind the world |
 | 79 | Fog Density 0, Add layer, move its Height into a valley; add up to 4; remove one; Save, reopen | A band of fog at each height in Preview and Path Tracer; Add layer goes at 4; everything on the Light tab (Sun, Sky, Clouds, Night, Fog) comes back after reopening |
+| 80 | A world with a lake; Light › Water › Waves Noise, Height and Frequency; key Height; play; then Tiled and Still; Preview and Path Tracer | Moving waves break up reflections in both engines and move in playback; Tiled repeats every few blocks; Still is a flat mirror as before |
+| 81 | Water › Clarity 2 then 32; Colour Custom, pick a colour; key Clarity; camera under water | Shallow water darkens quickly at 2 and stays clear at 32; the water takes the custom colour (also in the preview); the key plays back |
+| 82 | Water › Murk 0.1 with the sun high, camera under water near a gap in a roof or under trees | Sunbeams show in the water in the path tracer; Murk 0 removes them |
+| 83 | Water › Plane on, Level 62; Outside on, then off; with far terrain on | Water reaches the horizon; with Outside on it stays out of the loaded area and the far terrain, off it covers everything at that level |
+| 84 | Preview: camera under a lake looking up; a river or a slope of flowing water and lava | The surface shows from below; sloped and side faces of water and lava use the flowing texture running downhill |
+| 85 | Set the Water section; Save, reopen; open a project from before M13; New project | Every Water setting comes back; the old project has still water; a new project starts with Noise waves |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

@@ -364,7 +364,8 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 - Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
   cave walls (M8 keeps them; see [far-terrain.md](far-terrain.md#open-questions)). The selection's min Y (project panel, default −64) cuts them when needed; hiding
   unlit caves is a later option. (Default: keep full height.)
-- Preview water: flow textures use the first animation frame only; waves only shade (no
+- Preview water: flow textures use the first animation frame only (animated: Planned, M20
+  task 2); waves only shade (no
   reflections or refraction); the plane's "outside only" clip uses the detail sections'
   bounding box and the far chunk mask, while the path tracer uses its grid box and far chunk
   table, so the two can differ by part of a section at the edge. (Decided M13.)
