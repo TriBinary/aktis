@@ -696,7 +696,7 @@ fn confirm_off(
     let n = timeline.track(p).map_or(0, |t| t.keys.len());
     let (group, name) = animate::label(p);
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("stopwatch_off")).show(ctx, |ui| {
+    let modal = theme::modal(ctx, egui::Id::unique("stopwatch_off")).show(ctx, |ui| {
         ui.set_max_width(340.0);
         ui.heading(format!(
             "Delete {n} key{} of {group} › {name}?",
@@ -981,6 +981,8 @@ fn split(row: Rect) -> (Rect, Rect) {
 /// A round stopwatch toggle: filled when on.
 fn stopwatch(ui: &mut egui::Ui, on: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, "Stopwatch"));
+    let response = theme::clickable(ui, response);
     let c = rect.center();
     let color = if on {
         KEY_COLOR
@@ -1024,6 +1026,23 @@ pub enum Icon {
     ToEnd,
 }
 
+impl Icon {
+    /// What the button does, for screen readers.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Previous => "Previous key",
+            Self::Next => "Next key",
+            Self::Key(_) => "Key",
+            Self::Disclosure(true) => "Collapse",
+            Self::Disclosure(false) => "Expand",
+            Self::Play(true) => "Pause",
+            Self::Play(false) => "Play",
+            Self::ToStart => "To start",
+            Self::ToEnd => "To end",
+        }
+    }
+}
+
 /// A small painted button (glyph-free, so it looks the same with any font).
 pub fn icon(ui: &mut egui::Ui, kind: Icon, enabled: bool) -> egui::Response {
     let sense = if enabled {
@@ -1032,6 +1051,12 @@ pub fn icon(ui: &mut egui::Ui, kind: Icon, enabled: bool) -> egui::Response {
         Sense::hover()
     };
     let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, kind.name()));
+    let response = if enabled {
+        theme::clickable(ui, response)
+    } else {
+        response
+    };
     let color = if !enabled {
         ui.visuals().weak_text_color().gamma_multiply(0.5)
     } else if response.hovered() {

@@ -184,6 +184,8 @@ struct Saved {
     queue: RenderQueue,
     /// The ffmpeg chosen with "Choose…"; `None` = search automatically.
     ffmpeg_path: Option<PathBuf>,
+    /// Edit › Reduce motion: no UI animations.
+    reduce_motion: bool,
 }
 
 impl Saved {
@@ -360,6 +362,8 @@ pub struct AktisApp {
     home: home::HomeState,
     /// The New Project dialog while it's open.
     new_project: Option<home::NewProjectDialog>,
+    /// Edit › Reduce motion (saved): UI animations off.
+    reduce_motion: bool,
     /// Where the last project was created (saved); `None` = `~/Aktis Projects`.
     new_project_location: Option<PathBuf>,
     scene: Scene,
@@ -522,6 +526,7 @@ impl AktisApp {
             screen: Screen::default(),
             home: home::HomeState::new(saved.home),
             new_project: None,
+            reduce_motion: saved.reduce_motion,
             new_project_location: saved.new_project_location,
             session: Session {
                 render_state,
@@ -674,6 +679,7 @@ impl AktisApp {
                 None => log::info!("last world is no longer available; not reopening it"),
             }
         }
+        theme::set_reduce_motion(&cc.egui_ctx, app.reduce_motion);
         Ok(app)
     }
 
@@ -689,7 +695,7 @@ impl AktisApp {
             return;
         }
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("quit_while_rendering")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("quit_while_rendering")).show(ctx, |ui| {
             ui.set_max_width(380.0);
             ui.heading("Stop rendering and quit?");
             ui.weak("The job resumes on the next Start");
@@ -844,11 +850,13 @@ impl eframe::App for AktisApp {
             guides: self.guides,
             queue: self.queue.clone(),
             ffmpeg_path: self.ffmpeg_choice.clone(),
+            reduce_motion: self.reduce_motion,
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        theme::begin_frame(ui.ctx());
         self.poll_load();
         self.maybe_recentre();
         self.sync_residency();
@@ -864,10 +872,14 @@ impl eframe::App for AktisApp {
         self.update_title(ui.ctx());
         self.file_shortcuts(ui.ctx());
         self.sync_queue_file();
+        // A new screen fades in.
+        let opacity =
+            theme::fade_in_on_change(ui, egui::Id::unique("screen_fade"), self.screen as u8);
         match self.screen {
             Screen::Home => self.home_ui(ui),
             Screen::Workspace => self.workspace_ui(ui),
         }
+        ui.set_opacity(opacity);
         self.drop_ui(ui.ctx());
     }
 }

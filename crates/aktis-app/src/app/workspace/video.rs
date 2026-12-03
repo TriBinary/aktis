@@ -548,7 +548,7 @@ impl AktisApp {
         let Some(add) = &self.queue_add else { return };
         let count = add.existing;
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("replace_frames")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("replace_frames")).show(ctx, |ui| {
             ui.set_max_width(400.0);
             ui.heading(format!(
                 "{count} frame{} already there",

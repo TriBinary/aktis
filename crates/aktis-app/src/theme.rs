@@ -4,11 +4,15 @@
 //!
 //! Every colour in the app comes from here. Square corners, 1 px rules, no shadows, white as
 //! the only accent.
+//!
+//! Motion is short and quiet: hover fades, sliding tab and segment highlights, fading
+//! screens and dialogs, all within [`MOTION`] seconds and all off with "Reduce motion".
 
 use egui::epaint::text::VariationCoords;
 use egui::{
-    Color32, CornerRadius, FontData, FontFamily, FontId, FontInsert, FontPriority, FontTweak,
-    InsertFontFamily, Margin, Response, RichText, Sense, Shadow, Stroke, TextStyle, Ui, Vec2,
+    Color32, CornerRadius, CursorIcon, FontData, FontFamily, FontId, FontInsert, FontPriority,
+    FontTweak, Id, InsertFontFamily, Margin, Response, RichText, Role, Sense, Shadow, Stroke,
+    TextStyle, Ui, Vec2, WidgetInfo,
 };
 
 /// Window background.
@@ -189,6 +193,202 @@ fn apply(style: &mut egui::Style) {
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
     v.text_cursor.stroke = Stroke::new(1.0, INK);
+
+    style.animation_time = MOTION;
+}
+
+/// How long the UI's animations take (seconds): egui's `Style::animation_time`, which
+/// "Reduce motion" sets to 0.
+pub const MOTION: f32 = 0.12;
+/// Hover and press fades, as a fraction of [`MOTION`].
+const HOVER_FRACTION: f32 = 0.67;
+/// How far a dialog rises while it fades in (points).
+const RISE: f32 = 4.0;
+
+/// Turns the UI's animations off (`true`) or back on: egui's own (popups, collapsing
+/// sections, scrolling) and every one in this module.
+pub fn set_reduce_motion(ctx: &egui::Context, reduce: bool) {
+    ctx.style_mut_of(egui::Theme::Dark, |style| {
+        style.animation_time = if reduce { 0.0 } else { MOTION };
+        style.scroll_animation = if reduce {
+            egui::style::ScrollAnimation::none()
+        } else {
+            egui::style::ScrollAnimation::default()
+        };
+    });
+}
+
+/// The animation length now (0 with "Reduce motion").
+fn motion(ctx: &egui::Context) -> f32 {
+    ctx.global_style().animation_time
+}
+
+/// 0 → 1 as `on` turns on, eased out; back as it turns off. Hover-speed.
+pub fn fade(ctx: &egui::Context, id: Id, on: bool) -> f32 {
+    ctx.animate_bool_with_time_and_easing(
+        id,
+        on,
+        motion(ctx) * HOVER_FRACTION,
+        egui::emath::easing::cubic_out,
+    )
+}
+
+/// A value that glides to `target` over [`MOTION`], eased out. The first call returns
+/// `target`.
+pub fn glide(ctx: &egui::Context, id: Id, target: f32) -> f32 {
+    #[derive(Clone, Copy)]
+    struct Glide {
+        from: f32,
+        to: f32,
+        start: f64,
+    }
+    let now = ctx.input(|i| i.time);
+    let duration = motion(ctx);
+    let progress = |g: &Glide| {
+        if duration <= 0.0 {
+            1.0
+        } else {
+            (((now - g.start) as f32) / duration).clamp(0.0, 1.0)
+        }
+    };
+    let value = |g: &Glide| {
+        let t = egui::emath::easing::cubic_out(progress(g));
+        g.from + (g.to - g.from) * t
+    };
+    let g = ctx.data_mut(|d| {
+        let g = d.get_temp_mut_or(
+            id,
+            Glide {
+                from: target,
+                to: target,
+                start: now,
+            },
+        );
+        if g.to != target {
+            *g = Glide {
+                from: value(g),
+                to: target,
+                start: now,
+            };
+        }
+        *g
+    });
+    if progress(&g) < 1.0 {
+        ctx.request_repaint();
+    }
+    value(&g)
+}
+
+/// Fade-in progress (0 → 1, eased out) of something drawn under `id` since it last
+/// appeared: shown this frame after not being shown the frame before.
+pub fn appear(ctx: &egui::Context, id: Id) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let frame = ctx.cumulative_frame_nr();
+    let start = ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or(id, (now, frame));
+        if entry.1 + 1 < frame {
+            entry.0 = now;
+        }
+        entry.1 = frame;
+        entry.0
+    });
+    ease_since(ctx, start)
+}
+
+/// Fade-in progress (0 → 1, eased out) since `key` last changed under `id`. Nothing fades
+/// the first time `id` is seen.
+pub fn since_change(ctx: &egui::Context, id: Id, key: u64) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let start = ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or(id, (key, f64::NEG_INFINITY));
+        if entry.0 != key {
+            *entry = (key, now);
+        }
+        entry.1
+    });
+    ease_since(ctx, start)
+}
+
+fn ease_since(ctx: &egui::Context, start: f64) -> f32 {
+    let duration = motion(ctx);
+    let age = ctx.input(|i| i.time - start) as f32;
+    if duration <= 0.0 || age >= duration {
+        return 1.0;
+    }
+    ctx.request_repaint();
+    egui::emath::easing::cubic_out((age / duration).max(0.0))
+}
+
+/// Fades in whatever `ui` draws next when `key` changes (a new screen or page). Returns
+/// the opacity it had, for [`Ui::set_opacity`] afterwards.
+pub fn fade_in_on_change(ui: &mut Ui, id: Id, key: impl std::hash::Hash) -> f32 {
+    let before = ui.opacity();
+    let t = since_change(ui.ctx(), id, egui::util::hash(key));
+    ui.multiply_opacity(t);
+    before
+}
+
+/// A modal dialog that fades in (egui's area fade) and rises [`RISE`] points into place.
+pub fn modal(ctx: &egui::Context, id: Id) -> egui::Modal {
+    let rise = (1.0 - appear(ctx, id.with("appear"))) * RISE;
+    egui::Modal::new(id).area(
+        egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, Vec2::new(0.0, rise)),
+    )
+}
+
+/// Call once at the start of every frame: notes whether the keyboard (Tab, arrows) or the
+/// pointer was used last, so [`focus_ring`] shows only for keyboard focus.
+pub fn begin_frame(ctx: &egui::Context) {
+    use egui::{Event, Key};
+    let (keyboard, pointer) = ctx.input(|i| {
+        let keyboard = i.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::Key {
+                    key: Key::Tab
+                        | Key::ArrowUp
+                        | Key::ArrowDown
+                        | Key::ArrowLeft
+                        | Key::ArrowRight,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+        (keyboard, i.pointer.any_pressed())
+    });
+    if keyboard || pointer {
+        ctx.data_mut(|d| d.insert_temp(focus_visible_id(), keyboard));
+    }
+}
+
+fn focus_visible_id() -> Id {
+    Id::unique("aktis_focus_visible")
+}
+
+/// Whether keyboard focus should be drawn: the keyboard moved it more recently than the
+/// pointer was pressed.
+pub fn focus_visible(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(focus_visible_id()).unwrap_or(false))
+}
+
+/// A 1 pt white outline 2 pt outside `response` when it has keyboard focus. Custom-drawn
+/// widgets call it; egui's own show focus with the `active` outline.
+pub fn focus_ring(ui: &Ui, response: &Response) {
+    if response.has_focus() && focus_visible(ui.ctx()) {
+        ui.painter().rect_stroke(
+            response.rect.expand(2.0),
+            0.0,
+            Stroke::new(1.0, INK),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Marks `response` as clickable: the pointing hand on hover and a focus ring.
+pub fn clickable(ui: &Ui, response: Response) -> Response {
+    focus_ring(ui, &response);
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// The Home banner at `size` points.
@@ -236,68 +436,148 @@ pub fn primary(text: impl Into<String>) -> egui::Button<'static> {
         .stroke(Stroke::new(1.0, INK))
 }
 
-/// A row of joined choices; the chosen one is inverted. Returns whether the value changed.
+/// A row of joined choices; the chosen one is inverted, and the inverted block slides to a
+/// new choice. Returns whether the value changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
+    // Keyed by the labels: two controls in one panel keep their own animation state.
+    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let id = ui.make_persistent_id(("segmented", labels));
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.horizontal(|ui| {
+            let ctx = ui.ctx().clone();
+            let font = FontId::new(13.0, FontFamily::Proportional);
+            let padding = ui.spacing().button_padding;
+            let height = ui.spacing().interact_size.y;
             // Inside a right-to-left layout, `horizontal` runs right to left too.
             let rtl = ui.layout().prefer_right_to_left();
-            let ordered: Vec<&(T, &str)> = if rtl {
-                options.iter().rev().collect()
-            } else {
-                options.iter().collect()
-            };
-            for (option, label) in ordered {
+            let mut order: Vec<usize> = (0..options.len()).collect();
+            if rtl {
+                order.reverse();
+            }
+            let mut segments = vec![None; options.len()];
+            for i in order {
+                let (option, label) = &options[i];
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap((*label).to_owned(), font.clone(), INK);
+                let size = Vec2::new(
+                    galley.size().x + 2.0 * padding.x,
+                    (galley.size().y + 2.0 * padding.y).max(height),
+                );
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
                 let on = *value == *option;
-                let text = if on {
-                    RichText::new(*label).color(BG)
-                } else {
-                    RichText::new(*label).color(DIM)
-                };
-                let button = egui::Button::new(text)
-                    .fill(if on { INK } else { Color32::TRANSPARENT })
-                    .stroke(Stroke::new(1.0, if on { INK } else { LINE_STRONG }));
-                if ui.add(button).clicked() && !on {
+                response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, *label));
+                let response = clickable(ui, response);
+                if response.clicked() && !on {
                     *value = *option;
                     changed = true;
                 }
+                segments[i] = Some((rect, response.hovered(), galley));
+            }
+            let segments: Vec<_> = segments.into_iter().flatten().collect();
+            let Some(row) = segments
+                .iter()
+                .map(|(r, _, _)| *r)
+                .reduce(|a, b| a.union(b))
+            else {
+                return;
+            };
+            let painter = ui.painter();
+            // The inverted block, as offsets from the row's left edge so that moving the
+            // whole row (resizing a panel) doesn't animate it.
+            let chosen = options.iter().position(|(o, _)| o == value);
+            let block = chosen.map(|i| {
+                let r = segments[i].0;
+                let left = glide(&ctx, id.with("left"), r.left() - row.left());
+                let right = glide(&ctx, id.with("right"), r.right() - row.left());
+                egui::Rect::from_x_y_ranges(row.left() + left..=row.left() + right, row.y_range())
+            });
+            for (i, (rect, hovered, _)) in segments.iter().enumerate() {
+                let hover = fade(&ctx, id.with(("hover", i)), *hovered && chosen != Some(i));
+                painter.rect_filled(
+                    *rect,
+                    0.0,
+                    Color32::TRANSPARENT.lerp_to_gamma(RAISED, hover),
+                );
+                painter.rect_stroke(
+                    *rect,
+                    0.0,
+                    Stroke::new(1.0, LINE_STRONG),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if let Some(block) = block {
+                painter.rect(
+                    block,
+                    0.0,
+                    INK,
+                    Stroke::new(1.0, INK),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            for (i, (rect, hovered, galley)) in segments.into_iter().enumerate() {
+                let hover = fade(&ctx, id.with(("text", i)), hovered);
+                let base = DIM.lerp_to_gamma(INK, hover);
+                // The text inverts as far as the block covers it.
+                let covered = block.map_or(0.0, |b| {
+                    (b.intersect(rect).width().max(0.0) / rect.width().max(1.0)).clamp(0.0, 1.0)
+                });
+                let color = base.lerp_to_gamma(BG, covered);
+                let pos = rect.center() - galley.size() / 2.0;
+                painter.galley_with_override_text_color(pos, galley, color);
             }
         });
     });
     changed
 }
 
-/// Text tabs across the full width with a 2 px underline on the chosen one.
+/// Text tabs across the full width with a 2 px underline that slides to the chosen one.
 pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) {
     let width = ui.available_width();
     let each = width / options.len().max(1) as f32;
     let height = 32.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, LINE));
+    let labels: Vec<&str> = options.iter().map(|(_, l)| *l).collect();
+    let id = ui.make_persistent_id(("tabs", labels));
+    let ctx = ui.ctx().clone();
+    let mut chosen = None;
+    let mut hits = Vec::with_capacity(options.len());
     for (i, (option, label)) in options.iter().enumerate() {
         let tab = egui::Rect::from_min_size(
             egui::pos2(rect.left() + each * i as f32, rect.top()),
             Vec2::new(each, height),
         );
-        let response = ui.interact(tab, ui.scope_id().with(("tab", i)), Sense::click());
+        let response = ui.interact(tab, id.with(i), Sense::click());
         let on = *value == *option;
+        response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, *label));
+        let response = clickable(ui, response);
         if response.clicked() {
             *value = *option;
         }
-        let color = if on || response.hovered() { INK } else { DIM };
+        hits.push((tab, response.hovered()));
+    }
+    let painter = ui.painter_at(rect.expand(3.0));
+    painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, LINE));
+    for (i, ((option, label), (tab, hovered))) in options.iter().zip(hits).enumerate() {
+        let on = *value == *option;
+        if on {
+            chosen = Some(i);
+        }
+        let t = fade(&ctx, id.with(("hover", i)), on || hovered);
         painter.text(
             tab.center(),
             egui::Align2::CENTER_CENTER,
             *label,
             FontId::new(13.0, FontFamily::Proportional),
-            color,
+            DIM.lerp_to_gamma(INK, t),
         );
-        if on {
-            painter.hline(tab.x_range(), tab.bottom() - 1.0, Stroke::new(2.0, INK));
-        }
+    }
+    if let Some(i) = chosen {
+        let left = glide(&ctx, id.with("underline"), each * i as f32);
+        let x = rect.left() + left;
+        painter.hline(x..=x + each, rect.bottom() - 1.0, Stroke::new(2.0, INK));
     }
 }
 
@@ -317,20 +597,25 @@ pub fn bar_frame(margin: Margin) -> egui::Frame {
 }
 
 /// A text link used as a tab (Home's Projects / Minecraft): ink when chosen, with a 1 px
-/// underline; dim otherwise.
+/// underline that grows from the centre; on hover a dim underline grows the same way.
 pub fn nav_tab(ui: &mut Ui, on: bool, label: &str) -> Response {
-    let color = if on { INK } else { DIM };
+    let id = ui.make_persistent_id(("nav_tab", label));
+    let ctx = ui.ctx().clone();
+    let t_on = fade(&ctx, id.with("on"), on);
+    let color = DIM.lerp_to_gamma(INK, t_on);
     let response =
         ui.add(egui::Label::new(RichText::new(label).color(color)).sense(Sense::click()));
-    if on {
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, true, on, label));
+    let response = clickable(ui, response);
+    let t_hover = fade(&ctx, id.with("hover"), response.hovered());
+    let grow = t_on.max(t_hover);
+    if grow > 0.0 {
         let r = response.rect;
-        ui.painter()
-            .hline(r.x_range(), r.bottom() + 3.0, Stroke::new(1.0, INK));
-    } else if response.hovered() {
+        let half = r.width() * grow / 2.0;
         ui.painter().hline(
-            response.rect.x_range(),
-            response.rect.bottom() + 3.0,
-            Stroke::new(1.0, DIM),
+            r.center().x - half..=r.center().x + half,
+            r.bottom() + 3.0,
+            Stroke::new(1.0, DIM.lerp_to_gamma(INK, t_on)),
         );
     }
     response
@@ -352,17 +637,18 @@ pub const LABEL_WIDTH: f32 = 88.0;
 /// Width kept for a slider's value box (points).
 const VALUE_WIDTH: f32 = 56.0;
 
-/// A panel row: a dim label in a fixed-width column, then whatever `add` draws.
+/// A panel row: a dim label in a fixed-width column, then whatever `add` draws. The label
+/// is a real label, so screen readers read it before the control.
 pub fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     ui.horizontal(|ui| {
         let height = ui.spacing().interact_size.y;
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_WIDTH, height), Sense::hover());
-        ui.painter().text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            label,
-            FontId::new(13.0, FontFamily::Proportional),
-            DIM,
+        ui.allocate_ui_with_layout(
+            Vec2::new(LABEL_WIDTH, height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_min_size(Vec2::new(LABEL_WIDTH, height));
+                ui.add(egui::Label::new(RichText::new(label).color(DIM)).truncate());
+            },
         );
         add(ui)
     })
@@ -383,4 +669,66 @@ pub const INSPECTOR_WIDTH: f32 = 288.0;
 /// The frame of a side panel: panel fill and a 12 point margin.
 pub fn side_frame() -> egui::Frame {
     bar_frame(Margin::symmetric(12, 8))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs one frame at `time` seconds and returns what `f` returns.
+    fn frame<R>(ctx: &egui::Context, time: f64, mut f: impl FnMut(&egui::Context) -> R) -> R {
+        let mut out = None;
+        let input = egui::RawInput {
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| out = Some(f(ui.ctx())));
+        output.textures_delta.clear();
+        out.expect("the frame ran")
+    }
+
+    #[test]
+    fn glide_starts_at_its_target_then_eases_to_a_new_one() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("glide");
+        assert_eq!(frame(&ctx, 0.0, |c| glide(c, id, 10.0)), 10.0);
+        assert_eq!(frame(&ctx, 1.0, |c| glide(c, id, 20.0)), 10.0);
+        let mid = frame(&ctx, 1.0 + f64::from(MOTION) / 2.0, |c| glide(c, id, 20.0));
+        assert!(
+            mid > 15.0 && mid < 20.0,
+            "eased out: past halfway at half time ({mid})"
+        );
+        assert_eq!(frame(&ctx, 2.0, |c| glide(c, id, 20.0)), 20.0);
+    }
+
+    #[test]
+    fn a_change_fades_in_but_the_first_sight_does_not() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("change");
+        assert_eq!(frame(&ctx, 0.0, |c| since_change(c, id, 1)), 1.0);
+        assert_eq!(frame(&ctx, 1.0, |c| since_change(c, id, 2)), 0.0);
+        assert_eq!(frame(&ctx, 2.0, |c| since_change(c, id, 2)), 1.0);
+    }
+
+    #[test]
+    fn reduce_motion_skips_animations() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        set_reduce_motion(&ctx, true);
+        let id = Id::unique("reduced");
+        frame(&ctx, 0.0, |c| since_change(c, id, 1));
+        assert_eq!(frame(&ctx, 1.0, |c| since_change(c, id, 2)), 1.0);
+        frame(&ctx, 1.0, |c| glide(c, id.with("g"), 0.0));
+        assert_eq!(frame(&ctx, 1.0, |c| glide(c, id.with("g"), 5.0)), 5.0);
+    }
+
+    #[test]
+    fn appear_restarts_after_a_frame_without_it() {
+        let ctx = egui::Context::default();
+        let id = Id::unique("appear");
+        assert_eq!(frame(&ctx, 0.0, |c| appear(c, id)), 0.0);
+        assert_eq!(frame(&ctx, 1.0, |c| appear(c, id)), 1.0);
+        frame(&ctx, 2.0, |_| ());
+        assert_eq!(frame(&ctx, 3.0, |c| appear(c, id)), 0.0);
+    }
 }

@@ -136,7 +136,7 @@ impl AktisApp {
         };
         let name = project_dir::display_name(self.project_path.as_deref());
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
             ui.set_max_width(360.0);
             ui.heading(format!("Save changes to {name}?"));
             ui.add_space(8.0);

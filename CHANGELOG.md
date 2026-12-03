@@ -8,6 +8,15 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Light motion in the UI: hover fades, the Inspector's tab underline and segmented controls
+  slide to the new choice, nav-tab underlines grow from the centre, and Home ↔ workspace,
+  Animate ↔ Deliver and dialogs fade in (dialogs also rise a few points). All within
+  120 ms. Edit › Reduce motion turns every animation off and is remembered.
+- Keyboard focus is visible on custom-drawn controls (segments, tabs, thumbnails, the
+  ΑΚΤΙΣ mark, timeline buttons): a thin white outline after Tab or an arrow key. Screen
+  readers now get names and states for them, and panel row labels are real labels.
+- Clickable labels and thumbnails show the pointing hand. Enter creates a project in the
+  New Project dialog.
 - Video export needs nothing installed: release packages now ship a small LGPL ffmpeg
   (FFmpeg 9.1) next to `aktis`, built by `scripts/build-ffmpeg.sh`. It encodes H.264 and
   H.265 with the system's own encoders (VideoToolbox on macOS, Media Foundation on Windows)
@@ -28,6 +37,9 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The New Project dialog no longer changes size when switching between Image and Video.
+- Unchosen segments in segmented controls (Grid / List, mode filter, engine …) gave no
+  hover feedback; they now brighten.
 - The Inspector's Render tab showed the Viewport section twice. It now shows it once.
 
 - CI's docs build (`cargo doc` with `-D warnings`) failed on two doc comments in `aktis-app`

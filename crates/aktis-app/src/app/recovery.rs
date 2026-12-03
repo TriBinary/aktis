@@ -79,7 +79,7 @@ impl AktisApp {
         let name = project_dir::display_name(self.project_path.as_deref());
         let when = autosave::when(recovery.saved);
         let mut answer = None;
-        egui::Modal::new(egui::Id::unique("recover_autosave")).show(ctx, |ui| {
+        theme::modal(ctx, egui::Id::unique("recover_autosave")).show(ctx, |ui| {
             ui.set_max_width(400.0);
             ui.heading("Recover unsaved changes?");
             ui.weak(format!("{name} · autosaved {when}"));
@@ -125,7 +125,7 @@ impl AktisApp {
         }
         let name = project_dir::display_name(self.project_path.as_deref());
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("quit_unsaved")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("quit_unsaved")).show(ctx, |ui| {
             ui.set_max_width(380.0);
             ui.heading(format!("Save changes to {name}?"));
             ui.add_space(8.0);

@@ -13,19 +13,23 @@ impl AktisApp {
     pub(in crate::app) fn header_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            let mark = ui
-                .add(
-                    egui::Label::new(theme::banner(20.0).color(theme::DIM))
-                        .sense(egui::Sense::click()),
+            let hover_id = egui::Id::unique("home_mark_hover");
+            let hover = ui.ctx().animate_bool_with_time(
+                hover_id,
+                ui.ctx()
+                    .data(|d| d.get_temp::<bool>(hover_id).unwrap_or(false)),
+                theme::MOTION,
+            );
+            let mark = ui.add(
+                egui::Label::new(
+                    theme::banner(20.0).color(theme::DIM.lerp_to_gamma(theme::INK, hover)),
                 )
-                .on_hover_text("Home");
-            if mark.hovered() {
-                ui.painter().hline(
-                    mark.rect.x_range(),
-                    mark.rect.bottom() + 1.0,
-                    egui::Stroke::new(1.0, theme::DIM),
-                );
-            }
+                .sense(egui::Sense::click()),
+            );
+            mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "Home"));
+            let mark = theme::clickable(ui, mark).on_hover_text("Home");
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(hover_id, mark.hovered()));
             if mark.clicked() {
                 self.screen = Screen::Home;
             }

@@ -33,11 +33,18 @@ impl AktisApp {
                 .frame(theme::bar_frame(egui::Margin::symmetric(12, 6)))
                 .show(ui, |ui| self.notes_ui(ui));
         }
+        // Switching between Animate and Deliver fades the page in under the bar.
+        let page = match self.mode {
+            ProjectMode::Image => 0u8,
+            ProjectMode::Video => 1 + self.video_page as u8,
+        };
+        let opacity = theme::fade_in_on_change(ui, egui::Id::unique("page_fade"), page);
         match (self.mode, self.video_page) {
             (ProjectMode::Image, _) => self.image_ui(ui),
             (ProjectMode::Video, VideoPage::Deliver) => self.deliver_ui(ui),
             (ProjectMode::Video, VideoPage::Animate) => self.animate_ui(ui),
         }
+        ui.set_opacity(opacity);
         self.orbit_ui(ui.ctx());
         self.queue_add_ui(ui.ctx());
         // An edit becomes one undo step once it's finished: no mouse button held, no text
@@ -250,6 +257,13 @@ impl AktisApp {
                 }
                 if item(ui, can_redo, "Redo", &SHORTCUT_REDO) {
                     self.undo_redo(true);
+                }
+                ui.separator();
+                if ui
+                    .checkbox(&mut self.reduce_motion, "Reduce motion")
+                    .changed()
+                {
+                    theme::set_reduce_motion(&ctx, self.reduce_motion);
                 }
             });
         });

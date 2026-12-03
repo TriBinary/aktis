@@ -38,7 +38,10 @@ A/B compare (task 8, see "Image workspace"). See "Projects and workspaces".
 **Restyle (ADR 0023), done:** the Graphite theme (see "Theme"): bundled Inter, JetBrains
 Mono and a GFS Didot banner (ΑΚΤΙΣ on Home), square corners, 1 pt rules, one
 white accent; Home without a sidebar; the menu bar and header merged into one bar; panels
-as label/value rows; all UI text cut down (see "UI text").
+as label/value rows; all UI text cut down (see "UI text"). Then motion and accessibility
+(see "Motion" and "Focus and screen readers"): short fades and slides, Edit › Reduce
+motion, keyboard focus rings, screen-reader names for custom-drawn widgets, and a New
+Project dialog that keeps its size between modes.
 
 ## Design
 
@@ -91,12 +94,46 @@ Style: square corners everywhere, 1 pt strokes, no shadows, outlined buttons, sl
 | Widget | Look |
 |---|---|
 | `primary` | The main action: filled white, dark text (New image, Continue, Load, Render, Create, Save) |
-| `segmented` | Joined choices, the chosen one inverted (engine, Animate / Deliver, Grid / List, mode filter, Spawn / Custom) |
-| `tabs` | Full-width text tabs with a 2 pt underline (Inspector) |
-| `nav_tab` | A text link with a 1 pt underline (Home's Projects / Minecraft, the timeline tab) |
+| `segmented` | Joined choices, the chosen one inverted; the inverted block slides to a new choice and the text inverts as it passes (engine, Animate / Deliver, Grid / List, mode filter, Spawn / Custom) |
+| `tabs` | Full-width text tabs with a 2 pt underline that slides to the chosen tab (Inspector) |
+| `nav_tab` | A text link with a 1 pt underline that grows from the centre (Home's Projects / Minecraft, the timeline tab) |
+| `modal` | A dialog that fades in and rises 4 pt into place (every modal) |
 | `section` / `rule` | A small dim section title / a 1 pt rule; replace headings and group frames |
 | `row` | A dim label in an 88 pt column, then the control (Project panel, Inspector, Deliver) |
 | `slider` | A slider sized to the rest of its row |
+
+### Motion
+
+Every animation is short, eased out (cubic) and comes from `theme.rs`:
+
+| What | How | Length |
+|---|---|---|
+| Hover on custom widgets (segments, tabs, nav tabs, thumbnails, the ΑΚΤΙΣ mark) | Colour fade (`theme::fade`) | 80 ms |
+| `segmented`, `tabs` | The highlight or underline slides (`theme::glide`); offsets from the row's left edge, so resizing a panel doesn't animate it | 120 ms |
+| Home ↔ workspace, Animate ↔ Deliver | The new screen or page fades in (`theme::fade_in_on_change`); the workspace bar stays put | 120 ms |
+| Modals | egui's fade plus a 4 pt rise (`theme::modal`) | 120 ms |
+| Popovers, menus, collapsing sections, scrolling | egui's own, at `Style::animation_time` | 120 ms |
+
+`theme::MOTION` (0.12 s) is egui's `animation_time`. **Edit › Reduce motion** (saved as
+`reduce_motion`) sets it and scroll animation to zero, which turns every animation above
+off. egui can't read the OS setting, so this is the switch. Paint callbacks (the engines'
+viewport image) don't take opacity and so don't fade.
+
+### Focus and screen readers
+
+- **Focus ring:** custom-drawn widgets (`segmented`, `tabs`, `nav_tab`, Home thumbnails and
+  list names, the ΑΚΤΙΣ mark, the timeline's stopwatches and icon buttons) draw a 1 pt
+  white outline 2 pt outside themselves when they have keyboard focus (`theme::focus_ring`).
+  Only after Tab or an arrow key: a pointer press hides it again (`theme::begin_frame`).
+  egui's own widgets show focus with the `active` outline.
+- **Activation:** Tab moves focus; Space or Enter activates the focused widget.
+- **Screen readers (AccessKit):** segments are buttons with a selected state, Inspector and
+  Home tabs are tabs, thumbnails are buttons named after the project, the ΑΚΤΙΣ mark is a
+  "Home" link, timeline icons are named ("Previous key", "Play", "Collapse" …). `theme::row`
+  labels are real labels, read before their control.
+- **Pointer:** clickable labels and thumbnails show the pointing hand (`theme::clickable`).
+- **Contrast:** `INK` and `DIM` on `PANEL` pass WCAG AA (`DIM` ≈ 5:1). `FAINT` is for
+  disabled marks only.
 
 ### UI text
 
@@ -113,7 +150,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 
 | Module | Does |
 |---|---|
-| `theme.rs` | The Graphite theme: colour tokens, bundled fonts, type scale, egui style, shared widgets (see "Theme") |
+| `theme.rs` | The Graphite theme: colour tokens, bundled fonts, type scale, egui style, shared widgets (see "Theme"), motion helpers and Reduce motion (see "Motion"), focus rings (see "Focus and screen readers") |
 | `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `cli.rs` | Hand-parsed command line (no extra dependency) |
 | `loader.rs` | `LoadTask`: opens the world, with a `Budget` lowers the radius to fit it (`fit`: saved chunks from region headers), reads the far terrain beyond the detail radius into the grid's block-state table and, for the preview, meshes it (`build_far_mesh`; M8 task 6), reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and, only for the engines in use (`Residency`), meshes blocks and entities and builds the quad grid on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels. `MeshTask` builds an engine's geometry later from the kept world; `residency_plan` decides what to free and build (see "Engine geometry") |
@@ -250,6 +287,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `recent` | Recent projects (M9), most recent first, up to 50: path (project folder or older file), name, mode, canvas, fps and duration (Video), world folder name, last opened or saved (Unix seconds) |
 | `mode`, `views` | The open project's mode and an Image project's views |
 | `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
+| `reduce_motion` | Edit › Reduce motion; missing = `false` |
 | `autosave_era` | `true` from M9 task 9 on: the session's scene, timeline, canvas and output are no longer restored at start-up (the project file is). Missing in older state, whose untitled session is restored once |
 | `new_project_location` | Where the New Project dialog last created a project; missing = `~/Aktis Projects` |
 | `project.instance` / `world` | Chosen game folder and save folder |
@@ -412,6 +450,7 @@ An Edit menu next to File (M7 task 5c):
 |---|---|---|
 | Undo | Cmd/Ctrl-Z | Goes back one step; greyed out when there is none |
 | Redo | Shift-Cmd/Ctrl-Z | Goes forward one step; greyed out when there is none |
+| Reduce motion | | A check: turns the UI's animations off (see "Motion") |
 
 - **What a step holds:** the base scene, the whole timeline (keys, stopwatches, modes,
   fps, duration, in/out) and the canvas (M9 task 6). Not the playhead (clamped to the
@@ -1019,6 +1058,9 @@ right.
 Switching tabs keeps the size when it suits the other mode (Video needs even sides), else
 takes that mode's default. Create is greyed with the reason shown when the name is empty or
 the folder already exists; otherwise the line under the fields names the folder it creates.
+That line is one line either way (truncated), and the dialog keeps its size between modes:
+Image draws the Video rows invisibly, and the shorter presets list is padded with invisible
+rows. Enter creates (unless a list is open), as the Create button does.
 
 **Create** asks to save the open project first (as Open does), then writes the project
 folder and opens it in the workspace (it goes first in Recents). With a world: `[world]`

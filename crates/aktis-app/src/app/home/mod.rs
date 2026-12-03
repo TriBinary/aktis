@@ -298,19 +298,7 @@ impl AktisApp {
         let mut go = false;
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let size = egui::vec2(96.0, 54.0);
-            let thumb = match texture {
-                Some(t) => ui.add(
-                    egui::Image::new(&t)
-                        .fit_to_exact_size(size)
-                        .sense(egui::Sense::click()),
-                ),
-                None => {
-                    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-                    theme::placeholder(ui, rect);
-                    response
-                }
-            };
+            let thumb = thumb_ui(ui, &name, texture, egui::vec2(96.0, 54.0), false);
             go |= thumb.clicked();
             ui.add_space(8.0);
             ui.vertical(|ui| {
@@ -449,7 +437,7 @@ impl AktisApp {
             return;
         };
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("rename_project")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("rename_project")).show(ctx, |ui| {
             ui.set_max_width(360.0);
             ui.heading("Rename");
             let edit = ui.add(egui::TextEdit::singleline(name).desired_width(320.0));
@@ -506,7 +494,7 @@ impl AktisApp {
             "Trash"
         };
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("trash_project")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("trash_project")).show(ctx, |ui| {
             ui.set_max_width(380.0);
             ui.heading(format!("Move {name} to the {bin}?"));
             ui.weak(path.display().to_string());
@@ -636,25 +624,32 @@ fn menu_ui(ui: &mut egui::Ui, e: &RecentProject, is_open: bool, actions: &mut Ve
 /// A thumbnail (or an empty box in its place) of `size`, outlined, clickable.
 fn thumb_ui(
     ui: &mut egui::Ui,
+    name: &str,
     texture: Option<egui::TextureHandle>,
     size: egui::Vec2,
     is_open: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     match texture {
         Some(t) => {
             egui::Image::new(&t).paint_at(ui, rect);
         }
         None => theme::placeholder(ui, rect),
     }
-    let stroke = if is_open || response.hovered() {
-        egui::Stroke::new(1.0, theme::INK)
+    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
+    let color = if is_open {
+        theme::INK
     } else {
-        egui::Stroke::new(1.0, theme::LINE)
+        theme::LINE.lerp_to_gamma(theme::INK, hover)
     };
-    ui.painter()
-        .rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
-    response
+    ui.painter().rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+    theme::clickable(ui, response)
 }
 
 /// A grid card: thumbnail, then name and age, then mode and size; click opens, right-click
@@ -674,7 +669,13 @@ fn card_ui(
         ui.spacing_mut().item_spacing.y = 4.0;
         let thumb = ui
             .add_enabled_ui(exists, |ui| {
-                thumb_ui(ui, texture, egui::vec2(width, width * 9.0 / 16.0), is_open)
+                thumb_ui(
+                    ui,
+                    &e.name,
+                    texture,
+                    egui::vec2(width, width * 9.0 / 16.0),
+                    is_open,
+                )
             })
             .inner;
         if thumb.clicked() {
@@ -728,7 +729,7 @@ fn row_ui(
 ) {
     let exists = e.exists();
     ui.add_enabled_ui(exists, |ui| {
-        if thumb_ui(ui, texture, egui::vec2(64.0, 36.0), is_open).clicked() {
+        if thumb_ui(ui, &e.name, texture, egui::vec2(64.0, 36.0), is_open).clicked() {
             actions.push(CardAction::Open(e.path.clone()));
         }
     });
@@ -737,6 +738,11 @@ fn row_ui(
         name = name.color(theme::DIM);
     }
     let label = ui.add(egui::Label::new(name).sense(egui::Sense::click()));
+    let label = if exists {
+        theme::clickable(ui, label)
+    } else {
+        label
+    };
     if label.clicked() && exists {
         actions.push(CardAction::Open(e.path.clone()));
     }

@@ -49,11 +49,10 @@ impl AktisApp {
         };
         let max = self.session.gpu.device.limits().max_texture_dimension_2d;
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("new_project")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("new_project")).show(ctx, |ui| {
             ui.set_width(620.0);
             ui.heading("New project");
-            ui.add_space(4.0);
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             let v = &mut dialog.values;
             let mut mode = v.mode;
             if theme::segmented(
@@ -70,11 +69,12 @@ impl AktisApp {
             });
             theme::rule(ui);
             let problem = dialog.values.problem();
-            if let Some(p) = &problem {
-                theme::warn(ui, p);
-            } else {
-                ui.weak(dialog.values.target().display().to_string());
-            }
+            // One line either way, so the dialog keeps its height.
+            let (text, color) = match &problem {
+                Some(p) => (p.to_string(), theme::WARN),
+                None => (dialog.values.target().display().to_string(), theme::DIM),
+            };
+            ui.add(egui::Label::new(egui::RichText::new(text).color(color)).truncate());
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui
@@ -87,6 +87,14 @@ impl AktisApp {
                     answer = Some(false);
                 }
             });
+            // Enter creates, unless a list is open.
+            if answer.is_none()
+                && problem.is_none()
+                && !egui::Popup::is_any_open(ui.ctx())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            {
+                answer = Some(true);
+            }
         });
         if modal.should_close() && answer.is_none() {
             answer = Some(false);
@@ -160,27 +168,14 @@ impl AktisApp {
                 });
                 ui.end_row();
 
+                // Image projects keep the Video rows' space (drawn invisible), so the dialog
+                // doesn't change size when the mode does.
                 if v.mode == ProjectMode::Video {
-                    ui.label("Frame rate");
-                    ui.horizontal(|ui| {
-                        let options: Vec<(u32, String)> =
-                            FPS_CHOICES.iter().map(|f| (*f, f.to_string())).collect();
-                        let options: Vec<(u32, &str)> =
-                            options.iter().map(|(f, s)| (*f, s.as_str())).collect();
-                        theme::segmented(ui, &mut v.fps, &options);
-                        ui.weak("fps");
-                    });
-                    ui.end_row();
-
-                    ui.label("Duration");
-                    ui.add(
-                        egui::DragValue::new(&mut v.duration)
-                            .range(DURATION_RANGE.0..=DURATION_RANGE.1)
-                            .speed(0.1)
-                            .max_decimals(2)
-                            .suffix(" s"),
-                    );
-                    ui.end_row();
+                    video_rows(ui, &mut v.fps, &mut v.duration);
+                } else {
+                    ui.set_invisible();
+                    let (mut fps, mut duration) = (v.fps, v.duration);
+                    video_rows(ui, &mut fps, &mut duration);
                 }
             });
         theme::section(ui, "World");
@@ -368,17 +363,59 @@ impl AktisApp {
     }
 }
 
-/// The left column: the mode's presets, then Custom.
+/// Video's rows of the fields grid: frame rate and duration.
+fn video_rows(ui: &mut egui::Ui, fps: &mut u32, duration: &mut f64) {
+    ui.label("Frame rate");
+    ui.horizontal(|ui| {
+        let options: Vec<(u32, String)> = FPS_CHOICES.iter().map(|f| (*f, f.to_string())).collect();
+        let options: Vec<(u32, &str)> = options.iter().map(|(f, s)| (*f, s.as_str())).collect();
+        theme::segmented(ui, fps, &options);
+        ui.weak("fps");
+    });
+    ui.end_row();
+
+    ui.label("Duration");
+    ui.add(
+        egui::DragValue::new(duration)
+            .range(DURATION_RANGE.0..=DURATION_RANGE.1)
+            .speed(0.1)
+            .max_decimals(2)
+            .suffix(" s"),
+    );
+    ui.end_row();
+}
+
+/// A preset's line in the list.
+fn preset_text(p: &new_project::Preset) -> String {
+    format!("{}  {} × {}", p.label, p.width, p.height)
+}
+
+/// The left column: the mode's presets, then Custom. Blank lines keep it as tall as the
+/// other mode's list.
 fn presets_ui(ui: &mut egui::Ui, v: &mut NewProject) {
     ui.label(egui::RichText::new("Presets").color(theme::DIM));
     let current = v.preset();
-    for p in new_project::presets(v.mode) {
-        let text = format!("{}  {} × {}", p.label, p.width, p.height);
-        if ui.selectable_label(current == Some(*p), text).clicked() {
+    let presets = new_project::presets(v.mode);
+    for p in presets {
+        if ui
+            .selectable_label(current == Some(*p), preset_text(p))
+            .clicked()
+        {
             v.set_preset(*p);
         }
     }
     ui.add_enabled(false, egui::Button::selectable(current.is_none(), "Custom"));
+    let other = match v.mode {
+        ProjectMode::Image => ProjectMode::Video,
+        ProjectMode::Video => ProjectMode::Image,
+    };
+    let extra = new_project::presets(other).iter().skip(presets.len());
+    ui.scope(|ui| {
+        ui.set_invisible();
+        for p in extra {
+            let _ = ui.selectable_label(false, preset_text(p));
+        }
+    });
 }
 
 /// A folder's name, or its whole path when it has none.
