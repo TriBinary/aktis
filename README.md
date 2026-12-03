@@ -30,7 +30,7 @@ Runs on **macOS (Apple Silicon)** and **Windows**.
 - OptiFine/Iris shader packs with shadows and custom textures (BSL and Complementary
   Reimagined tested), compiled for Metal and DX12/Vulkan
 - Animation: keyframe timeline for camera, sun, sky and fog, real-time playback, render
-  queue, PNG sequences and MP4/MOV video through your own ffmpeg
+  queue, PNG sequences and MP4/MOV video (ffmpeg included in the download)
 - Big worlds: a memory budget, and far terrain out to 512 chunks in every engine around a
   detail area that follows the camera
 - A Home screen of recent projects; Image projects (views, background renders, a render
@@ -44,7 +44,9 @@ Runs on **macOS (Apple Silicon)** and **Windows**.
 - Minecraft Java Edition installed (Aktis reads vanilla textures from your copy; it never
   ships Mojang assets)
 - A GPU with Metal (macOS) or DirectX 12 / Vulkan (Windows) support
-- Optional: [ffmpeg](https://ffmpeg.org/) for video output
+
+Nothing else to install: the downloads include the denoiser (Open Image Denoise) and an
+[ffmpeg](https://ffmpeg.org/) build (LGPL) for video export.
 
 ## Download
 
@@ -72,7 +74,8 @@ cd aktis
 cargo run --release
 ```
 
-More in [docs/dev/getting-started.md](docs/dev/getting-started.md).
+The first build downloads Open Image Denoise (~50 MB). Video export in a source build uses
+an ffmpeg on your `PATH`, or the one `scripts/build-ffmpeg.sh` builds. More in [docs/dev/getting-started.md](docs/dev/getting-started.md).
 
 ## Documentation
 

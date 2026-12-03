@@ -61,8 +61,9 @@
 | **Brick** | 8×8×8 cells of the quad grid with an occupancy mask; empty bricks are skipped in one step. |
 | **DDA** | Grid walk that visits, in order, every cell a ray passes through (Amanatides–Woo). |
 | **Albedo view** | The path tracer's debug view: the preview's colours (texture × tint × face lighting), traced one ray per pixel, to check geometry against the preview. |
-| **OIDN** | Intel Open Image Denoise: a trained denoising filter (native library) for path-traced images; the `denoise` feature links it (ADR 0011). |
+| **OIDN** | Intel Open Image Denoise: a trained denoising filter (native library) for path-traced images; the `denoise` feature (on by default) links it (ADR 0011, ADR 0024). |
 | **AOV / denoiser features** | Arbitrary output variables: per-pixel images other than the colour. The path tracer accumulates first-hit albedo and normal, which guide the denoiser (OIDN) to keep edges and textures. |
+| **VideoToolbox / Media Foundation** | The video encoding APIs built into macOS and Windows. The ffmpeg that releases ship encodes H.264/H.265 through them (`h264_videotoolbox`, `h264_mf`, …) instead of x264/x265 (ADR 0024). |
 | **Next event estimation (NEE)** | Sampling a light directly (a shadow ray to the sun, or to a point on a glowing quad) at every hit instead of waiting for a random bounce to find it. |
 | **Fresnel** | How much light a smooth surface reflects at a given angle (the rest is transmitted); grows towards grazing angles, 2 % for water at normal incidence. |
 | **Medium / Beer–Lambert** | What a ray travels through (air or water); inside an absorbing medium light falls off as `exp(−σ · distance)` per colour channel. |

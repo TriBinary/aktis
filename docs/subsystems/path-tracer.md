@@ -264,13 +264,16 @@ the path view up to there, so their features equal the path view's for the same 
 
 ### Denoiser (`denoise`, Working)
 
-ADR 0011. Intel Open Image Denoise behind the Cargo feature `denoise` (off by default;
-releases turn it on and ship the library). `aktis_pt::denoise`:
+ADR 0011, ADR 0024. Intel Open Image Denoise behind the Cargo feature `denoise`, **on by
+default**. `build.rs` downloads the pinned official package into `.oidn/auto` on the first
+build (the folder `.cargo/config.toml` gives the `oidn` crate as `OIDN_DIR`). It adds an
+rpath on macOS/Linux and copies the DLLs next to the binaries on Windows. Releases ship the
+library next to `aktis`. `--no-default-features` leaves it out. `aktis_pt::denoise`:
 
 | Item | Detail |
 |---|---|
 | `AVAILABLE` | Whether this build has OIDN |
-| `OIDN_VERSION` | The pinned OIDN release (2.5.1, `scripts/fetch-oidn.sh`) |
+| `OIDN_VERSION` | The pinned OIDN release (2.5.1, `build.rs` and `scripts/fetch-oidn.sh`) |
 | `probe()` | Creates a CPU device and denoises an 8×8 flat image (loads the device module and weights); `Ok(DenoiserInfo { device: "CPU" })`, `Err(NotBuilt)` without the feature, `Err(Oidn(..))` for a broken install. The app calls it at start-up on a worker thread and logs the result |
 | `denoise(&DenoiseInput)` | Runs OIDN's `RT` filter on the calling thread (new CPU device each call): HDR colour + albedo + normal → `DenoisedImage { size, color, stamp, elapsed }`; non-finite outputs → 0, negatives clamped. `NotBuilt` without the feature, `Size` if the three images don't have one value per pixel |
 | `Denoiser` | Worker thread that keeps one CPU device: `submit(input)`, `try_recv()` / `recv_timeout()`. Queued inputs behind a newer one are skipped, so it always works on the newest image. Dropping it ends the thread after the current image |

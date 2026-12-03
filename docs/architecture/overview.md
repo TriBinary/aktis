@@ -52,8 +52,8 @@ Dependency direction is strictly downward. Crate details: [crates.md](crates.md)
 
 Animation (M7, `Working`): `aktis-scene`'s timeline evaluates keyframe tracks into a
 `Scene` per frame, and the app's render queue loops steps 5–6 at the project's canvas size
-through the viewport's own engine instances, writing PNG frames that the user's own ffmpeg
-encodes into a video. Engines only gain a `FrameClock` (time,
+through the viewport's own engine instances, writing PNG frames that ffmpeg (shipped next to `aktis` in releases, or the user's own)
+encodes into a video as a child process (ADR 0024). Engines only gain a `FrameClock` (time,
 delta, frame index) in `FrameInput`; no other layer changes (ADR 0018,
 [animation.md](../subsystems/animation.md)).
 
@@ -68,7 +68,7 @@ delta, frame index) in `FrameInput`; no other layer changes (ADR 0018,
 | In WGSL, never write a vector component with a runtime index (`v[k] = …`); use a masked `select` | FXC (DX12) fails with X3500 "array reference cannot be used as an l-value"; Metal accepts it, so only Windows CI catches it |
 | Keep shader-pack translation backend-neutral (GLSL → SPIR-V → naga) | Same pipeline on Metal and DX12 |
 | Paths via `std::path` + `directories`; never hard-code `/` or `\` | Windows and macOS file layouts differ |
-| Native libraries only behind a Cargo feature, with a prebuilt package for each release platform and the build working without them (OIDN: feature `denoise`, ADR 0011) | `cargo build` must work on a fresh checkout on both platforms |
+| Native libraries behind a Cargo feature that `--no-default-features` turns off, with a pinned prebuilt package for each release platform that the build fetches itself (OIDN: feature `denoise`, on by default, ADR 0011, ADR 0024). Tools Aktis runs as a process (ffmpeg) ship next to `aktis` in releases and are found on `PATH` otherwise | `cargo build` must work on a fresh checkout on both platforms, and users install nothing extra |
 | Find launcher folders per OS (vanilla `minecraft`/`.minecraft`, `PrismLauncher`) via `directories`; see [assets.md](../subsystems/assets.md#install-discovery) | Default asset discovery |
 
 ## Key decisions

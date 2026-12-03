@@ -1,5 +1,6 @@
-//! Video encoding through the user's own ffmpeg (M7 task 10, ADR 0018): finding it, the
-//! argument list per preset, and running it as a child process on a worker thread.
+//! Video encoding through ffmpeg (M7 task 10, ADR 0018, ADR 0024): finding it (the one
+//! shipped next to `aktis`, else the user's own), choosing an encoder it has, the argument
+//! list per preset, and running it as a child process on a worker thread.
 //! Behaviour: `docs/subsystems/app.md` → "Video encoding".
 
 use std::ffi::OsString;
@@ -21,6 +22,109 @@ pub struct Ffmpeg {
     pub path: PathBuf,
     /// The version from `ffmpeg -version` (e.g. `9.1`).
     pub version: String,
+    /// The encoders it has, from `ffmpeg -encoders` (e.g. `libx264`, `h264_videotoolbox`).
+    pub encoders: Vec<String>,
+}
+
+impl Ffmpeg {
+    /// The encoder this ffmpeg uses for `format`, `None` if it has none for it.
+    pub fn codec(&self, format: OutputFormat) -> Option<Codec> {
+        Codec::choose(format, &self.encoders)
+    }
+}
+
+/// Why `format` can't be chosen with `ffmpeg` (a short hover text), `None` if it can.
+pub fn unavailable(ffmpeg: &Result<Ffmpeg, String>, format: OutputFormat) -> Option<&'static str> {
+    match ffmpeg {
+        _ if !format.is_video() => None,
+        Err(_) => Some("Needs ffmpeg"),
+        Ok(f) if f.codec(format).is_none() => Some("Not in this ffmpeg"),
+        Ok(_) => None,
+    }
+}
+
+/// A video encoder Aktis knows how to drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    /// H.264 with x264 (GPL builds of ffmpeg, e.g. Homebrew's): CRF.
+    X264,
+    /// H.265 with x265 (GPL builds): CRF.
+    X265,
+    /// H.264 with Apple's VideoToolbox (the ffmpeg shipped on macOS): a bitrate.
+    H264VideoToolbox,
+    /// H.265 with Apple's VideoToolbox: a bitrate.
+    HevcVideoToolbox,
+    /// H.264 with Windows' Media Foundation (the ffmpeg shipped on Windows): a bitrate.
+    H264MediaFoundation,
+    /// H.265 with Windows' Media Foundation (needs a hardware HEVC encoder or Microsoft's HEVC
+    /// extension): a bitrate.
+    HevcMediaFoundation,
+    /// ProRes 422 HQ with ffmpeg's own encoder (every build).
+    ProresKs,
+}
+
+impl Codec {
+    /// ffmpeg's name for the encoder.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::X264 => "libx264",
+            Self::X265 => "libx265",
+            Self::H264VideoToolbox => "h264_videotoolbox",
+            Self::HevcVideoToolbox => "hevc_videotoolbox",
+            Self::H264MediaFoundation => "h264_mf",
+            Self::HevcMediaFoundation => "hevc_mf",
+            Self::ProresKs => "prores_ks",
+        }
+    }
+
+    /// The encoders for `format`, best first: x264/x265 (CRF, the best quality per byte)
+    /// when the ffmpeg has them, else the operating system's.
+    pub fn candidates(format: OutputFormat) -> &'static [Self] {
+        match format {
+            OutputFormat::Png => &[],
+            OutputFormat::Mp4H264 => &[
+                Self::X264,
+                Self::H264VideoToolbox,
+                Self::H264MediaFoundation,
+            ],
+            OutputFormat::Mp4H265 => &[
+                Self::X265,
+                Self::HevcVideoToolbox,
+                Self::HevcMediaFoundation,
+            ],
+            OutputFormat::MovProres => &[Self::ProresKs],
+        }
+    }
+
+    /// The first of [`Codec::candidates`] that `encoders` has.
+    pub fn choose(format: OutputFormat, encoders: &[String]) -> Option<Self> {
+        Self::candidates(format)
+            .iter()
+            .copied()
+            .find(|c| encoders.iter().any(|e| e == c.name()))
+    }
+
+    /// The container: MOV for ProRes, MP4 otherwise.
+    pub fn is_prores(self) -> bool {
+        self == Self::ProresKs
+    }
+
+    fn is_hevc(self) -> bool {
+        matches!(
+            self,
+            Self::X265 | Self::HevcVideoToolbox | Self::HevcMediaFoundation
+        )
+    }
+}
+
+/// The bitrate (kbit/s) for an encoder without CRF, from the CRF the user set: about 0.1 bits
+/// per pixel at CRF 23 for H.264, doubling every 6 CRF steps lower (as x264's quality
+/// roughly does), and 60 % of that for H.265.
+pub fn bitrate_kbps(crf: u32, size: [u32; 2], fps: u32, hevc: bool) -> u64 {
+    let crf = f64::from(crf.min(51));
+    let bits_per_pixel = 0.1 * 2f64.powf((23.0 - crf) / 6.0) * if hevc { 0.6 } else { 1.0 };
+    let pixels_per_second = f64::from(size[0]) * f64::from(size[1]) * f64::from(fps.max(1));
+    ((bits_per_pixel * pixels_per_second / 1000.0).round() as u64).max(100)
 }
 
 /// The executable's file name on this platform.
@@ -69,6 +173,24 @@ pub fn candidates(
     out
 }
 
+/// The ffmpeg shipped with Aktis: next to the `aktis` executable (`Aktis.app/Contents/MacOS`
+/// on macOS, the install folder on Windows).
+pub fn bundled() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(exe_name(cfg!(windows))))
+}
+
+/// The encoder names in `ffmpeg -encoders` output: the second word of each line after the
+/// `------` line that ends the legend.
+pub fn parse_encoders(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with("------"))
+        .skip(1)
+        .filter_map(|l| l.split_whitespace().nth(1).map(str::to_owned))
+        .collect()
+}
+
 /// The version from `ffmpeg -version` output: the word after "ffmpeg version".
 pub fn parse_version(stdout: &str) -> Option<String> {
     let rest = stdout
@@ -79,7 +201,7 @@ pub fn parse_version(stdout: &str) -> Option<String> {
     rest.split_whitespace().next().map(str::to_owned)
 }
 
-/// Runs `path -version`.
+/// Runs `path -version` and `path -encoders`.
 pub fn probe(path: &Path) -> Result<Ffmpeg, String> {
     let output = command(path)
         .arg("-version")
@@ -88,18 +210,34 @@ pub fn probe(path: &Path) -> Result<Ffmpeg, String> {
         .map_err(|e| format!("can't run {}: {e}", path.display()))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     match parse_version(&stdout) {
-        Some(version) if output.status.success() => Ok(Ffmpeg {
-            path: path.to_path_buf(),
-            version,
-        }),
+        Some(version) if output.status.success() => {
+            let encoders = command(path)
+                .args(["-hide_banner", "-encoders"])
+                .stdin(Stdio::null())
+                .output()
+                .map(|o| parse_encoders(&String::from_utf8_lossy(&o.stdout)))
+                .unwrap_or_default();
+            Ok(Ffmpeg {
+                path: path.to_path_buf(),
+                version,
+                encoders,
+            })
+        }
         _ => Err(format!("{} isn't ffmpeg", path.display())),
     }
 }
 
-/// The chosen executable, or the first working one among [`candidates`].
+/// The chosen executable, else the [`bundled`] one, else the first working one among
+/// [`candidates`].
 pub fn find(chosen: Option<&Path>) -> Result<Ffmpeg, String> {
     if let Some(path) = chosen {
         return probe(path);
+    }
+    if let Some(found) = bundled()
+        .filter(|p| p.is_file())
+        .and_then(|p| probe(&p).ok())
+    {
+        return Ok(found);
     }
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
     let local = std::env::var_os("LOCALAPPDATA");
@@ -116,7 +254,8 @@ pub fn find(chosen: Option<&Path>) -> Result<Ffmpeg, String> {
     .ok_or_else(|| "ffmpeg not found".to_owned())
 }
 
-/// How to install ffmpeg, for the Output section.
+/// How to get an ffmpeg when none was found (a development build without the bundled one,
+/// or a deleted file), for the Output section.
 pub fn install_hint() -> &'static str {
     if cfg!(target_os = "macos") {
         "Install it with Homebrew (brew install ffmpeg) or choose the executable."
@@ -130,12 +269,14 @@ pub fn install_hint() -> &'static str {
 /// What one encode needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodeInput {
-    /// The codec preset (a video format).
-    pub format: OutputFormat,
-    /// CRF for H.264/H.265.
+    /// The encoder ([`Ffmpeg::codec`] for the job's format).
+    pub codec: Codec,
+    /// CRF for H.264/H.265 (turned into a bitrate for encoders without CRF).
     pub quality: u32,
     /// Frames per second.
     pub fps: u32,
+    /// The frames' size in pixels (for the bitrate).
+    pub size: [u32; 2],
     /// The frames' name pattern, e.g. `/out/fly_frames/fly_%04d.png`.
     pub pattern: PathBuf,
     /// Number in the first frame's name.
@@ -177,25 +318,54 @@ pub fn encode_args(input: &EncodeInput) -> Vec<OsString> {
     let mut push = |items: &[&str]| a.extend(items.iter().map(OsString::from));
     push(&["-frames:v", &input.frames.to_string()]);
     let crf = input.quality.min(51).to_string();
-    match input.format {
-        OutputFormat::Mp4H264 | OutputFormat::Png => push(&[
-            "-c:v", "libx264", "-crf", &crf, "-preset", "slow", "-pix_fmt", "yuv420p",
+    let rate = format!(
+        "{}k",
+        bitrate_kbps(input.quality, input.size, input.fps, input.codec.is_hevc())
+    );
+    let c = input.codec.name();
+    match input.codec {
+        Codec::X264 => push(&[
+            "-c:v", c, "-crf", &crf, "-preset", "slow", "-pix_fmt", "yuv420p",
         ]),
-        OutputFormat::Mp4H265 => push(&[
-            "-c:v", "libx265", "-crf", &crf, "-preset", "medium", "-pix_fmt", "yuv420p", "-tag:v",
-            "hvc1",
+        Codec::X265 => push(&[
+            "-c:v", c, "-crf", &crf, "-preset", "medium", "-pix_fmt", "yuv420p",
         ]),
-        OutputFormat::MovProres => push(&[
+        // allow_sw: the software encoder where the GPU has none (older Intel Macs, HEVC).
+        Codec::H264VideoToolbox => push(&[
             "-c:v",
-            "prores_ks",
+            c,
+            "-b:v",
+            &rate,
+            "-allow_sw",
+            "1",
             "-profile:v",
-            "3",
+            "high",
             "-pix_fmt",
-            "yuv422p10le",
+            "yuv420p",
         ]),
+        Codec::HevcVideoToolbox => push(&[
+            "-c:v",
+            c,
+            "-b:v",
+            &rate,
+            "-allow_sw",
+            "1",
+            "-profile:v",
+            "main",
+            "-pix_fmt",
+            "yuv420p",
+        ]),
+        Codec::H264MediaFoundation | Codec::HevcMediaFoundation => {
+            push(&["-c:v", c, "-b:v", &rate, "-pix_fmt", "nv12"]);
+        }
+        Codec::ProresKs => push(&["-c:v", c, "-profile:v", "3", "-pix_fmt", "yuv422p10le"]),
+    }
+    if input.codec.is_hevc() {
+        // QuickTime and Apple devices play H.265 in MP4 only with this tag.
+        push(&["-tag:v", "hvc1"]);
     }
     push(&COLOR);
-    if input.format != OutputFormat::MovProres {
+    if !input.codec.is_prores() {
         push(&["-movflags", "+faststart"]);
     }
     a.push(input.output.clone().into_os_string());

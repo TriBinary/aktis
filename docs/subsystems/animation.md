@@ -22,7 +22,8 @@ the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Ke
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
 undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
 helper (task 7); the output resolution and Render size (task 8; since M9 task 6 the canvas and Preview scale, [app.md → Canvas](app.md#canvas)); render jobs to PNG and the
-render queue (tasks 9a, 9b); video encoding through the user's ffmpeg (task 10); frame
+render queue (tasks 9a, 9b); video encoding through ffmpeg (task 10; releases ship an LGPL
+ffmpeg since ADR 0024); frame
 times and the warm-up check (task 11, see "Performance"). Headless rendering is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-done).
@@ -314,24 +315,41 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
 
 ### Video encoding (ffmpeg)
 
-- Aktis doesn't bundle or link ffmpeg. It uses the user's own copy: `ffmpeg` on `PATH`, or
-  an executable chosen in Settings (saved in `app.ron`). It runs `ffmpeg -version` to check
-  it. Without ffmpeg, video formats are greyed out with a hint on how to install it, and
-  PNG sequences still work.
+- **Which ffmpeg** (ADR 0018, ADR 0024): an executable chosen in Settings (saved in
+  `app.ron`), else the one **shipped next to `aktis`** in releases (a small LGPL build,
+  `scripts/build-ffmpeg.sh`), else `ffmpeg` on `PATH` or in the usual install folders. Aktis
+  never links ffmpeg; it runs it as a separate process. It runs `ffmpeg -version` and
+  `ffmpeg -encoders` to check it. Without ffmpeg (a `cargo run` build with none installed),
+  video formats are greyed out with a hint on how to install it, and PNG sequences still
+  work. A format the ffmpeg has no encoder for is greyed out ("Not in this ffmpeg").
 - **Frames first:** video jobs always write PNG frames to `<name>_frames/` next to the
   output file, then run ffmpeg once over the sequence as a child process
   (`std::process::Command`, no shell). Afterwards the frames are deleted unless Keep frames
   is on. This makes jobs resumable and an encode failure cheap: "Encode again" reuses the
   frames. Cost: ~3–6 MB of temporary disk per 1080p frame.
 
-| Preset | ffmpeg arguments (after `-framerate <fps> -i <name>_frames/<name>_%04d.png`) |
-|---|---|
-| MP4 H.264 | `-c:v libx264 -crf <q> -preset slow -pix_fmt yuv420p -movflags +faststart` |
-| MP4 H.265 | `-c:v libx265 -crf <q> -preset medium -pix_fmt yuv420p -tag:v hvc1 -movflags +faststart` |
-| MOV ProRes 422 HQ | `-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le` |
+Each preset uses the first encoder the ffmpeg has, in this order (`ffmpeg::Codec::choose`):
+
+| Preset | Encoder | ffmpeg arguments (after `-framerate <fps> -i <name>_frames/<name>_%04d.png`) |
+|---|---|---|
+| MP4 H.264 | `libx264` (GPL builds, e.g. Homebrew's) | `-c:v libx264 -crf <q> -preset slow -pix_fmt yuv420p -movflags +faststart` |
+| | `h264_videotoolbox` (bundled, macOS) | `-c:v h264_videotoolbox -b:v <rate> -allow_sw 1 -profile:v high -pix_fmt yuv420p -movflags +faststart` |
+| | `h264_mf` (bundled, Windows) | `-c:v h264_mf -b:v <rate> -pix_fmt nv12 -movflags +faststart` |
+| MP4 H.265 | `libx265` | `-c:v libx265 -crf <q> -preset medium -pix_fmt yuv420p -tag:v hvc1 -movflags +faststart` |
+| | `hevc_videotoolbox` | `-c:v hevc_videotoolbox -b:v <rate> -allow_sw 1 -profile:v main -pix_fmt yuv420p -tag:v hvc1 -movflags +faststart` |
+| | `hevc_mf` | `-c:v hevc_mf -b:v <rate> -pix_fmt nv12 -tag:v hvc1 -movflags +faststart` |
+| MOV ProRes 422 HQ | `prores_ks` (every build) | `-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le` |
+
+`<rate>` (`ffmpeg::bitrate_kbps`): the system encoders have no CRF, so the Quality (CRF)
+setting becomes a bitrate. It is 0.1 bit per pixel at CRF 23, doubling every 6 steps lower
+(as x264's output size roughly does), times width × height × fps, 60 % of that for H.265,
+and at least 100 kbit/s. Examples at 1080p30: CRF 18 → 11.1 Mbit/s (H.264), CRF 22 → 4.2
+Mbit/s (H.265), CRF 28 → 3.5 Mbit/s (H.264). The frame size is read from the first frame's
+PNG header. `-allow_sw 1` lets VideoToolbox fall back to its software encoder on Macs
+without a hardware one. On Windows, `hevc_mf` needs a GPU with an HEVC encoder or
+Microsoft's HEVC Video Extensions; without one the encode fails with ffmpeg's message.
 
 No audio. ffmpeg's stderr goes to the log, and its last lines show in the job on failure.
-An ffmpeg build without the codec fails with that message.
 
 Built (task 10, maintainer, all defaults), with these additions to the table: every preset
 also gets `-hide_banner -nostdin -nostats -loglevel warning -y` (the save dialog already
@@ -406,7 +424,8 @@ Denoising adds no wall time: OIDN works on a frame while the next one traces; on
 last frame waits for it. A 10-second 1080p animation (300 frames) therefore takes about 3 s
 with the preview, 5 s with a shader pack and 33 minutes with the path tracer at 256 spp.
 
-Encoding the 30 preview frames (1080p) with the user's ffmpeg 9.1 (Homebrew):
+Encoding the 30 preview frames (1080p) with the user's ffmpeg 9.1 (Homebrew, x264/x265;
+measured before ADR 0024, the bundled VideoToolbox build isn't benchmarked yet):
 
 | Preset | Time | Size |
 |---|---|---|
@@ -441,6 +460,9 @@ about 50 ms of GPU work (76 ms worst case above) without changing throughput.
   as sub-frame camera samples, which `FrameClock` already allows.)
 - Graph editor (value curves) and Bézier handles? (Default: after M7, if `smooth`/`ease`
   turn out to be too limited.)
+- Is the bundled ffmpeg's bitrate mapping right (ADR 0024)? Compare VideoToolbox / Media
+  Foundation at the mapped bitrate with x264 at the same CRF on real renders. (Default: keep
+  0.1 bit per pixel at CRF 23 until a comparison says otherwise.)
 - Pipe frames straight into ffmpeg to skip the temporary PNGs? (Default: no, resume and
   re-encoding are worth the disk space.)
 - ~~Shader-pack warm-up per job vs per jump~~: answered in task 11 — 16 warm-up frames are

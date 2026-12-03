@@ -211,8 +211,17 @@ impl AktisApp {
         if !project.output.format.is_video() {
             return self.fail_queued(id, "The job's format isn't a video.".to_owned());
         }
-        let ffmpeg = match &self.ffmpeg {
-            Ok(f) => f.path.clone(),
+        let (ffmpeg, codec) = match &self.ffmpeg {
+            Ok(f) => match f.codec(project.output.format) {
+                Some(codec) => (f.path.clone(), codec),
+                None => {
+                    let why = format!(
+                        "The ffmpeg in use can't encode {}; choose another or Auto.",
+                        project.output.format.label()
+                    );
+                    return self.fail_queued(id, why);
+                }
+            },
             Err(e) => {
                 let why = format!("{e}. {}", ffmpeg::install_hint());
                 return self.fail_queued(id, why);
@@ -232,10 +241,19 @@ impl AktisApp {
                 ),
             );
         }
+        let first = spec.path(spec.frames.start);
+        let dims = ::image::ImageReader::open(&first)
+            .map_err(::image::ImageError::IoError)
+            .and_then(|r| r.into_dimensions());
+        let size = match dims {
+            Ok((w, h)) => [w, h],
+            Err(e) => return self.fail_queued(id, format!("{}: {e}", first.display())),
+        };
         let input = ffmpeg::EncodeInput {
-            format: project.output.format,
+            codec,
             quality: project.output.quality,
             fps: project.timeline.fps,
+            size,
             pattern: crate::job::frame_pattern(dir, name, spec.frames.end.saturating_sub(1)),
             start_number: u64::from(spec.frames.start) + 1,
             frames: spec.frame_count(),
@@ -1021,19 +1039,18 @@ impl AktisApp {
     }
     /// Format, quality and Keep frames for animation jobs, and the ffmpeg in use.
     pub(in crate::app) fn format_ui(&mut self, ui: &mut egui::Ui) {
-        let have_ffmpeg = self.ffmpeg.is_ok();
         let before = self.output.format;
         theme::row(ui, "Format", |ui| {
             egui::ComboBox::from_id_salt("output_format")
                 .selected_text(self.output.format.label())
                 .show_ui(ui, |ui| {
                     for f in OutputFormat::ALL {
-                        let enabled = !f.is_video() || have_ffmpeg;
-                        ui.add_enabled_ui(enabled, |ui| {
+                        let why = ffmpeg::unavailable(&self.ffmpeg, f);
+                        ui.add_enabled_ui(why.is_none(), |ui| {
                             ui.selectable_value(&mut self.output.format, f, f.label())
                         })
                         .response
-                        .on_disabled_hover_text("Needs ffmpeg");
+                        .on_disabled_hover_text(why.unwrap_or_default());
                     }
                 })
                 .response

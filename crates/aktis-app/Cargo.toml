@@ -41,7 +41,9 @@ pollster.workspace = true
 winresource.workspace = true
 
 [features]
-# Denoising with Intel Open Image Denoise (ADR 0011); release builds turn it on.
+default = ["denoise"]
+# Denoising with Intel Open Image Denoise (ADR 0011, ADR 0024). On by default;
+# `--no-default-features` leaves it out.
 denoise = ["aktis-pt/denoise"]
 
 [target.'cfg(target_os = "linux")'.dependencies]

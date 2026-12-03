@@ -1,10 +1,11 @@
 use super::*;
 
-fn input(format: OutputFormat) -> EncodeInput {
+fn input(codec: Codec) -> EncodeInput {
     EncodeInput {
-        format,
+        codec,
         quality: 18,
         fps: 30,
+        size: [1920, 1080],
         pattern: PathBuf::from("/out/fly_frames/fly_%04d.png"),
         start_number: 31,
         frames: 300,
@@ -21,7 +22,7 @@ fn strings(args: &[OsString]) -> Vec<String> {
 #[test]
 fn h264_arguments() {
     assert_eq!(
-        strings(&encode_args(&input(OutputFormat::Mp4H264))),
+        strings(&encode_args(&input(Codec::X264))),
         [
             "-hide_banner",
             "-nostdin",
@@ -64,7 +65,7 @@ fn h264_arguments() {
 fn h265_and_prores_presets() {
     let h265 = strings(&encode_args(&EncodeInput {
         quality: 22,
-        ..input(OutputFormat::Mp4H265)
+        ..input(Codec::X265)
     }));
     let at = h265.iter().position(|a| a == "-c:v").unwrap();
     assert_eq!(
@@ -78,7 +79,7 @@ fn h265_and_prores_presets() {
 
     let prores = strings(&encode_args(&EncodeInput {
         output: "/out/fly.mov".into(),
-        ..input(OutputFormat::MovProres)
+        ..input(Codec::ProresKs)
     }));
     let at = prores.iter().position(|a| a == "-c:v").unwrap();
     assert_eq!(
@@ -102,10 +103,133 @@ fn h265_and_prores_presets() {
 fn quality_is_clamped() {
     let args = strings(&encode_args(&EncodeInput {
         quality: 99,
-        ..input(OutputFormat::Mp4H264)
+        ..input(Codec::X264)
     }));
     let at = args.iter().position(|a| a == "-crf").unwrap();
     assert_eq!(args[at + 1], "51");
+}
+
+#[test]
+fn system_encoders_get_a_bitrate() {
+    let vt = strings(&encode_args(&input(Codec::H264VideoToolbox)));
+    let at = vt.iter().position(|a| a == "-c:v").unwrap();
+    assert_eq!(
+        &vt[at..at + 10],
+        [
+            "-c:v",
+            "h264_videotoolbox",
+            "-b:v",
+            "11084k",
+            "-allow_sw",
+            "1",
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p"
+        ]
+    );
+    assert!(!vt.contains(&"-crf".to_owned()));
+    assert!(vt.contains(&"+faststart".to_owned()));
+
+    let hevc = strings(&encode_args(&input(Codec::HevcMediaFoundation)));
+    let at = hevc.iter().position(|a| a == "-c:v").unwrap();
+    assert_eq!(
+        &hevc[at..at + 8],
+        [
+            "-c:v", "hevc_mf", "-b:v", "6651k", "-pix_fmt", "nv12", "-tag:v", "hvc1"
+        ]
+    );
+    let hevc_vt = strings(&encode_args(&input(Codec::HevcVideoToolbox)));
+    assert!(hevc_vt.contains(&"hvc1".to_owned()));
+    let mf = strings(&encode_args(&input(Codec::H264MediaFoundation)));
+    assert!(!mf.contains(&"hvc1".to_owned()));
+}
+
+#[test]
+fn bitrate_follows_crf_size_and_codec() {
+    // 1080p30 at CRF 23: 0.1 bit per pixel.
+    assert_eq!(bitrate_kbps(23, [1920, 1080], 30, false), 6221);
+    // 6 CRF steps lower doubles it; H.265 needs 60 %.
+    assert_eq!(bitrate_kbps(17, [1920, 1080], 30, false), 12442);
+    assert_eq!(bitrate_kbps(23, [1920, 1080], 30, true), 3732);
+    // Twice the frames per second, twice the bits; CRF is clamped; never below 100k.
+    assert_eq!(bitrate_kbps(23, [1920, 1080], 60, false), 12442);
+    assert_eq!(
+        bitrate_kbps(99, [1920, 1080], 30, false),
+        bitrate_kbps(51, [1920, 1080], 30, false)
+    );
+    assert_eq!(bitrate_kbps(51, [16, 16], 1, false), 100);
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[test]
+fn codec_choice_prefers_x264_then_the_system_encoder() {
+    let homebrew = names(&["libx264", "libx265", "h264_videotoolbox", "prores_ks"]);
+    let bundled_mac = names(&["h264_videotoolbox", "hevc_videotoolbox", "prores_ks"]);
+    let bundled_win = names(&["h264_mf", "hevc_mf", "prores_ks"]);
+    use OutputFormat::*;
+    assert_eq!(Codec::choose(Mp4H264, &homebrew), Some(Codec::X264));
+    assert_eq!(Codec::choose(Mp4H265, &homebrew), Some(Codec::X265));
+    assert_eq!(
+        Codec::choose(Mp4H264, &bundled_mac),
+        Some(Codec::H264VideoToolbox)
+    );
+    assert_eq!(
+        Codec::choose(Mp4H265, &bundled_mac),
+        Some(Codec::HevcVideoToolbox)
+    );
+    assert_eq!(
+        Codec::choose(Mp4H264, &bundled_win),
+        Some(Codec::H264MediaFoundation)
+    );
+    assert_eq!(
+        Codec::choose(Mp4H265, &bundled_win),
+        Some(Codec::HevcMediaFoundation)
+    );
+    assert_eq!(
+        Codec::choose(MovProres, &bundled_win),
+        Some(Codec::ProresKs)
+    );
+    assert_eq!(Codec::choose(Png, &homebrew), None);
+    assert_eq!(Codec::choose(Mp4H265, &names(&["libx264"])), None);
+}
+
+#[test]
+fn unavailable_formats_say_why() {
+    let ffmpeg = Ffmpeg {
+        path: "/x/ffmpeg".into(),
+        version: "9.1".into(),
+        encoders: names(&["h264_videotoolbox", "prores_ks"]),
+    };
+    let found = Ok(ffmpeg);
+    let missing: Result<Ffmpeg, String> = Err("ffmpeg not found".into());
+    assert_eq!(unavailable(&found, OutputFormat::Mp4H264), None);
+    assert_eq!(unavailable(&found, OutputFormat::Png), None);
+    assert_eq!(
+        unavailable(&found, OutputFormat::Mp4H265),
+        Some("Not in this ffmpeg")
+    );
+    assert_eq!(
+        unavailable(&missing, OutputFormat::MovProres),
+        Some("Needs ffmpeg")
+    );
+    assert_eq!(unavailable(&missing, OutputFormat::Png), None);
+}
+
+#[test]
+fn encoder_list() {
+    let out = "Encoders:
+ V..... = Video
+ A..... = Audio
+ ------
+ V....D h264_videotoolbox    VideoToolbox H.264 Encoder (codec h264)
+ VFS... prores_ks            Apple ProRes (iCodec Pro) (codec prores)
+";
+    assert_eq!(parse_encoders(out), ["h264_videotoolbox", "prores_ks"]);
+    assert!(parse_encoders("").is_empty());
 }
 
 #[test]
@@ -160,10 +284,12 @@ fn version_line() {
 }
 
 /// Runs whenever ffmpeg can be found (skips otherwise, e.g. on CI): encodes a 10-frame
-/// 64×36 sequence with each preset and decodes the result with ffmpeg.
+/// 64×36 sequence with each preset its encoders allow and decodes the result with ffmpeg.
+/// `AKTIS_TEST_FFMPEG` picks the executable (e.g. the one scripts/build-ffmpeg.sh builds).
 #[test]
 fn encodes_a_short_sequence_with_each_preset() {
-    let Ok(ffmpeg) = find(None) else {
+    let chosen = std::env::var_os("AKTIS_TEST_FFMPEG").map(PathBuf::from);
+    let Ok(ffmpeg) = find(chosen.as_deref()) else {
         eprintln!("ffmpeg not found; skipping");
         return;
     };
@@ -185,20 +311,32 @@ fn encodes_a_short_sequence_with_each_preset() {
         OutputFormat::Mp4H265,
         OutputFormat::MovProres,
     ] {
+        let Some(codec) = ffmpeg.codec(format) else {
+            eprintln!("{format:?}: no encoder in this ffmpeg; skipping");
+            continue;
+        };
         let output = dir.join(format!("t_{format:?}.{}", format.extension()));
         let input = EncodeInput {
-            format,
+            codec,
             quality: format.default_quality(),
             fps: 30,
+            size: [64, 36],
             pattern: frames.join("t_%04d.png"),
             start_number: 5,
             frames: 10,
             output: output.clone(),
         };
-        Encoder::spawn(&ffmpeg.path, &input)
-            .unwrap()
-            .wait()
-            .unwrap_or_else(|e| panic!("{format:?}: {e}"));
+        let result = Encoder::spawn(&ffmpeg.path, &input).unwrap().wait();
+        match result {
+            Ok(()) => {}
+            // Windows has an HEVC encoder only with a GPU that offers one or Microsoft's
+            // HEVC extension (CI runners have neither).
+            Err(e) if codec == Codec::HevcMediaFoundation => {
+                eprintln!("{format:?}: no HEVC encoder on this machine; skipping ({e})");
+                continue;
+            }
+            Err(e) => panic!("{format:?}: {e}"),
+        }
         assert!(std::fs::metadata(&output).unwrap().len() > 0);
         // Decode it back and count the frames.
         let decoded = Command::new(&ffmpeg.path)
@@ -207,7 +345,11 @@ fn encodes_a_short_sequence_with_each_preset() {
             .args(["-f", "framemd5", "-"])
             .output()
             .unwrap();
-        assert!(decoded.status.success(), "{format:?} decodes");
+        assert!(
+            decoded.status.success(),
+            "{format:?} decodes: {}",
+            String::from_utf8_lossy(&decoded.stderr)
+        );
         let count = String::from_utf8_lossy(&decoded.stdout)
             .lines()
             .filter(|l| !l.starts_with('#'))
@@ -216,9 +358,10 @@ fn encodes_a_short_sequence_with_each_preset() {
     }
     // A failing encode reports ffmpeg's message.
     let bad = EncodeInput {
-        format: OutputFormat::Mp4H264,
+        codec: Codec::ProresKs,
         quality: 18,
         fps: 30,
+        size: [64, 36],
         pattern: frames.join("missing_%04d.png"),
         start_number: 1,
         frames: 3,

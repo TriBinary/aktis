@@ -8,6 +8,13 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Video export needs nothing installed: release packages now ship a small LGPL ffmpeg
+  (FFmpeg 9.1) next to `aktis`, built by `scripts/build-ffmpeg.sh`. It encodes H.264 and
+  H.265 with the system's own encoders (VideoToolbox on macOS, Media Foundation on Windows)
+  and ProRes with ffmpeg's own encoder. Aktis uses it unless you choose another ffmpeg in the
+  Output section. The Quality (CRF) setting becomes a bitrate for these encoders. Each
+  package carries the LGPL text and source details in `licenses/ffmpeg/`, and each GitHub
+  Release attaches the exact source archive. ADR 0024.
 - The Aktis logo is now the app icon on both platforms: in the macOS `Aktis.app` bundle
   (Finder, Dock, Launchpad) and the `.dmg`, on `aktis.exe` (Explorer, taskbar, Start menu
   shortcuts), on the Windows installer, and as the window icon at run time (before, the window
@@ -28,6 +35,16 @@ uses [Semantic Versioning](https://semver.org/).
   in code spans.
 
 ### Changed
+
+- The denoiser is built in by default: `denoise` is now a default feature, and the first
+  `cargo build` downloads the pinned Open Image Denoise 2.5.1 package (checked against
+  Intel's SHA-256) into `.oidn/`. `cargo run` and `cargo test` find it without `OIDN_DIR`,
+  `--features` or `PATH` changes. `--no-default-features` builds without it. CI checks both
+  ways, and a new CI job encodes every video preset with the bundled ffmpeg. ADR 0024.
+
+- Video formats the ffmpeg in use has no encoder for are greyed out ("Not in this ffmpeg"),
+  and the encoder is chosen from what that ffmpeg has: x264/x265 if present, else the
+  system's.
 
 - New look, "Graphite" (ADR 0023): a dark, flat, square theme with one accent (off-white
   ink on near-black), thin rules instead of boxes, and a fixed type scale. There is no light

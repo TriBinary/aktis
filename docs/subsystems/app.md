@@ -11,7 +11,7 @@ settings panel, rendering and export.
 in the background into a fly-through preview viewport, with resource packs stacked per
 instance; choices persist between runs. The
 command line can load a world directly. The viewport can show the progressive path tracer
-(preview while moving) with its controls, denoise it (builds with the `denoise` feature), and
+(preview while moving) with its controls, denoise it (the `denoise` feature, on by default), and
 "Save PNG…" saves the current image. The Shader Pack engine renders the world with an
 OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
 Projects open and save from the File menu as project folders (`<Name>.aktis/`, M9 task 2),
@@ -22,7 +22,7 @@ time (K), the preview draws the camera path, and a frame guide shows the output'
 (see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper"). The viewport renders at the
 canvas size times the Preview scale, and the header's canvas chip changes the canvas (see
 "Canvas"). The Render queue tab renders an animation or a still to
-PNG files or a video (your own ffmpeg) through a render queue (see "Render queue" and
+PNG files or a video (the bundled ffmpeg, or your own) through a render queue (see "Render queue" and
 "Video encoding"). Only the engine in use keeps world geometry (see "Engine geometry"), and
 a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget").
 
@@ -146,7 +146,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
 | `orbit.rs` | The Orbit helper's values and key generation |
 | `job.rs` | What a job run renders (`JobSpec`), frame file names, frames to render, status, time left |
-| `ffmpeg.rs` | Finding ffmpeg, the argument list per preset, the encoder child process |
+| `ffmpeg.rs` | Finding ffmpeg (bundled first), choosing an encoder it has, the argument list per preset, the encoder child process |
 | `queue.rs` | The render queue: jobs as project snapshots, order, status, saved form |
 | `job_runner.rs` | Runs one job through the viewport's engines, a slice per UI frame, with a PNG writer thread and the denoiser |
 | `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
@@ -585,24 +585,28 @@ written). The latest failure's message shows under the list.
 
 ### Video encoding
 
-M7 task 10 (ADR 0018; presets in [animation.md](animation.md#video-encoding-ffmpeg)).
+M7 task 10 (ADR 0018; the bundled ffmpeg: ADR 0024; presets and encoders in
+[animation.md](animation.md#video-encoding-ffmpeg)).
 
 **Output settings** (Video › Deliver since M9 task 7; the Output section under the resolution
 before):
 
 | Control | Does |
 |---|---|
-| Format | PNG sequence, MP4 H.264 (default), MP4 H.265, MOV ProRes 422 HQ. Video formats are greyed out without ffmpeg. Animation jobs only; stills are always PNG. Changing it resets the quality to the codec's default |
-| Quality (CRF) | H.264/H.265 only: 0–51 (18 / 22) |
+| Format | PNG sequence, MP4 H.264 (default), MP4 H.265, MOV ProRes 422 HQ. Video formats are greyed out without ffmpeg ("Needs ffmpeg") or when the ffmpeg has no encoder for them ("Not in this ffmpeg"). Animation jobs only; stills are always PNG. Changing it resets the quality to the codec's default |
+| Quality (CRF) | H.264/H.265 only: 0–51 (18 / 22). The bundled ffmpeg's system encoders get a bitrate derived from it |
 | Keep frames | Video only: keep the PNG frames after encoding |
-| ffmpeg line | "ffmpeg 9.1" (path on hover), or "ffmpeg not found" with how to install it (Homebrew / winget). **Choose…** picks the executable (saved as `ffmpeg_path` in `app.ron`), **Automatic** searches again |
+| ffmpeg line | "9.1" (path on hover; in releases the bundled one), or "Not found" with how to install it (Homebrew / winget; only `cargo run` builds without one get there). **Choose…** picks the executable (saved as `ffmpeg_path` in `app.ron`), **Automatic** searches again |
 
 - **Finding ffmpeg** (`ffmpeg::find`, at start and when the choice changes): the chosen
-  executable, else the first working one on `PATH`, then in the usual folders (macOS
+  executable, else the **bundled** one next to the `aktis` executable (`ffmpeg::bundled`:
+  `Aktis.app/Contents/MacOS/ffmpeg`, `ffmpeg.exe` in the Windows install folder), else the
+  first working one on `PATH`, then in the usual folders (macOS
   `/opt/homebrew/bin`, `/usr/local/bin`, `/opt/local/bin`, `/usr/bin`; Windows winget's
   `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `~\scoop\shims`, `C:\ffmpeg\bin`). An app started
   from Finder doesn't get the shell's `PATH`, hence the folders. "Working" = `ffmpeg
-  -version` prints `ffmpeg version …`.
+  -version` prints `ffmpeg version …`; `ffmpeg -encoders` then lists its encoders
+  (`Ffmpeg::encoders`), from which `Ffmpeg::codec` picks one per format.
 - **Encode step** (`ffmpeg::Encoder`): after a video job's last frame, its status becomes
   Encoding and ffmpeg runs as a child process (no shell; no console window on Windows)
   with `ffmpeg::encode_args`; its output goes to the log and its last 12 lines into the
@@ -611,7 +615,8 @@ before):
   Keep frames, then Done. Failure: Failed with ffmpeg's message; the frames stay for Encode
   again. The queue waits for the encode before the next job. Cancel kills ffmpeg (job
   Cancelled); quitting kills it (job Interrupted: the next Start finds every frame and only
-  encodes). No ffmpeg when a video job gets there: it fails with the install hint.
+  encodes). No ffmpeg when a video job gets there: it fails with the install hint; an ffmpeg without
+  an encoder for the job's format: it fails saying so.
 
 ### Orbit helper
 
@@ -733,7 +738,7 @@ skips Home and opens the workspace on it. Otherwise the last project opens from 
 Home shows it as the Continue card; without one, an untitled project starts empty (see
 "Autosave and recovery").
 
-With the `denoise` feature, `main` probes Open Image Denoise on a worker thread
+With the `denoise` feature (on by default), `main` probes Open Image Denoise on a worker thread
 (`aktis_pt::denoise::probe`) and logs `denoiser: Open Image Denoise 2.5.1 (CPU)` or a warning
 with the reason. Builds without the feature skip it.
 
@@ -787,7 +792,7 @@ with the reason. Builds without the feature skip it.
   | Continue ×2 | Once finished: doubles the target and keeps refining the same image |
 
   View, Samples, Bounces and PBR materials are saved (`path_tracer`); the overlay adds "(paused)".
-- Denoise controls (path view only, and only in builds with the `denoise` feature;
+- Denoise controls (path view only; hidden in builds made with `--no-default-features`;
   `denoising` module, ADR 0011):
 
   | Control | Does |

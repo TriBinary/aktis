@@ -37,7 +37,7 @@ used.
 
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
-| `oidn` | 2.5 | pt (feature `denoise`) | Used | Intel Open Image Denoise binding (MIT); default features (finds the library through `OIDN_DIR` or pkg-config; brings `pkg-config`, `bitflags`, `num_enum`). Links the native OIDN library dynamically (Apache-2.0, with oneTBB, Apache-2.0): 2.5.1 from `scripts/fetch-oidn.sh`, shipped next to `aktis` in releases with its licence files. Keep the crate version on the OIDN version the script pins. Its `clean_aux()` sets a misnamed parameter (no effect) and its `RT` filter can't prefilter aux images; we use neither. ADR 0011. |
+| `oidn` | 2.5 | pt (feature `denoise`, on by default) | Used | Intel Open Image Denoise binding (MIT); default features (finds the library through `OIDN_DIR` or pkg-config; brings `pkg-config`, `bitflags`, `num_enum`). Links the native OIDN library dynamically (Apache-2.0, with oneTBB, Apache-2.0): 2.5.1, which `crates/aktis-pt/build.rs` downloads into `.oidn/auto` with the system's `curl`/`tar` (`.cargo/config.toml` sets `OIDN_DIR`; ADR 0024) and the release fetches with `scripts/fetch-oidn.sh`, shipped next to `aktis` in releases with its licence files. Keep the crate version on the OIDN version the script pins. Its `clean_aux()` sets a misnamed parameter (no effect) and its `RT` filter can't prefilter aux images; we use neither. ADR 0011. |
 
 ## Utilities
 
@@ -62,7 +62,9 @@ used.
 | JetBrains Mono (variable) | SIL OFL 1.1 | app | Numbers and monospace. |
 | GFS Didot, Greek/Latin subset | SIL OFL 1.1 | app | The ΑΚΤΙΣ banner. Subset with fontTools; name table (with licence) kept. |
 
-All live in `crates/aktis-app/assets/fonts/` with their licence texts and a README giving
+| ffmpeg 9.1 (LGPL build, executable) | GNU LGPL 2.1+ | app (child process) | Releases only, next to `aktis` (ADR 0024). Built by `scripts/build-ffmpeg.sh` from the pinned source (SHA-256 checked): no GPL or non-free parts, H.264/H.265 through VideoToolbox (macOS) or Media Foundation (Windows), ProRes with `prores_ks`. Licence texts and `SOURCE.txt` in `licenses/ffmpeg/`; the source archive is attached to each GitHub Release. Not a Cargo dependency, not in the repository. |
+
+The fonts live in `crates/aktis-app/assets/fonts/` with their licence texts and a README giving
 sources and the subset commands; they are embedded in the binary with `include_bytes!`.
 Release packages also carry the `OFL-*.txt` texts in `licenses/fonts/`.
 

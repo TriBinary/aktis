@@ -1,0 +1,7 @@
+# Where the `oidn` crate links Intel Open Image Denoise from (ADR 0024). The `denoise`
+# feature is on by default; crates/aktis-pt/build.rs downloads the pinned official package
+# for the target into this folder (git-ignored) on the first build. Set OIDN_DIR yourself to
+# use another OIDN, set it to an empty value to use pkg-config, or build with
+# `--no-default-features` to leave the denoiser out. An OIDN_DIR in the environment wins.
+[env]
+OIDN_DIR = { value = ".oidn/auto", relative = true }

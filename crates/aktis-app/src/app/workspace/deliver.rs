@@ -35,14 +35,14 @@ impl AktisApp {
     fn output_settings_ui(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Output");
         for p in OUTPUT_PRESETS {
-            let enabled = !p.format.is_video() || self.ffmpeg.is_ok();
+            let why = crate::ffmpeg::unavailable(&self.ffmpeg, p.format);
             let r = ui
                 .add_enabled(
-                    enabled,
+                    why.is_none(),
                     egui::Button::selectable(p.matches(&self.output), p.label),
                 )
                 .on_hover_text(p.hint)
-                .on_disabled_hover_text("Needs ffmpeg");
+                .on_disabled_hover_text(why.unwrap_or_default());
             if r.clicked() {
                 self.output.format = p.format;
                 self.output.quality = p.quality;

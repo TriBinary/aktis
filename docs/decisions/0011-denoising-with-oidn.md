@@ -1,6 +1,7 @@
 # 0011: Denoising with Intel Open Image Denoise, an optional feature bundled in releases
 
-- **Status:** Accepted
+- **Status:** Accepted; partly superseded by [0024](0024-everything-built-in.md) (`denoise` is
+  now a default feature fetched by `crates/aktis-pt/build.rs`; CI has no separate denoise job)
 - **Date:** 2026-11-28
 
 ## Context

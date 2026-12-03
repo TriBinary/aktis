@@ -18,7 +18,8 @@ aktis-assets = { path = "crates/aktis-assets" }
 aktis-world = { path = "crates/aktis-world" }
 aktis-scene = { path = "crates/aktis-scene" }
 aktis-render = { path = "crates/aktis-render" }
-aktis-pt = { path = "crates/aktis-pt" }
+# default-features = false: aktis-app turns `denoise` on through its own default feature.
+aktis-pt = { path = "crates/aktis-pt", default-features = false }
 aktis-sp = { path = "crates/aktis-sp" }
 
 # --- GPU & UI ---
@@ -65,10 +66,10 @@ winresource = "0.1"
 # source (no system/Vulkan SDK library); needs CMake, Python 3 and a C++ toolchain.
 shaderc = { version = "0.10", features = ["build-from-source"] }
 
-# --- planned (declared here, not yet used by any crate) ---
-# oidn: Intel Open Image Denoise (aktis-pt, optional feature `denoise`, ADR 0011). Links the
-# OIDN library from OIDN_DIR (scripts/fetch-oidn.sh) or pkg-config; the crate's version follows
-# OIDN's, keep it on the release scripts/fetch-oidn.sh pins.
+# oidn: Intel Open Image Denoise (aktis-pt, feature `denoise`, on by default; ADR 0011,
+# ADR 0024). Links the OIDN library from OIDN_DIR: `.oidn/auto` (.cargo/config.toml), which
+# crates/aktis-pt/build.rs fills with the pinned package. The crate's version follows OIDN's;
+# keep it on the release that build.rs and scripts/fetch-oidn.sh pin.
 oidn = "2.5"
 
 [workspace.lints.rust]

@@ -10,5 +10,8 @@
 /renders/
 *.mca
 
-# OIDN downloads (scripts/fetch-oidn.sh)
+# OIDN downloads (scripts/fetch-oidn.sh, crates/aktis-pt/build.rs)
 /.oidn/
+
+# The bundled ffmpeg built by scripts/build-ffmpeg.sh
+/.ffmpeg/

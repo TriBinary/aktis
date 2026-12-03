@@ -4,8 +4,8 @@
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | push to `main`, every PR | `fmt --check`, `clippy -D warnings`, `test` and `cargo doc` (`RUSTDOCFLAGS=-D warnings`) on **macOS (arm64)** and **Windows (x64)**; the same clippy and tests with the `denoise` feature against the pinned OIDN package (job `denoise`, package cached); docs check on PRs. The tests build glslang from source for `shaderc` (CMake and Python come with the runners; `Swatinem/rust-cache` keeps the build) |
-| `release.yml` | push of tag `v*.*.*` (**upstream only**); manual run (dry run, any fork) | Builds release binaries with `--features denoise`, packages them with the OIDN runtime (a `.dmg` on macOS, an installer `.exe` and a `.zip` on Windows), creates a GitHub Release with notes taken from `CHANGELOG.md`. A dry run builds and packages every platform as workflow artifacts (`aktis-<version>-dryrun-…`) and publishes nothing |
+| `ci.yml` | push to `main`, every PR | `fmt --check`, `clippy -D warnings`, `test` and `cargo doc` (`RUSTDOCFLAGS=-D warnings`) on **macOS (arm64)** and **Windows (x64)**, with the default `denoise` feature (the OIDN download in `.oidn/` is cached), plus clippy with `--no-default-features`; job `ffmpeg` builds the bundled LGPL ffmpeg (`scripts/build-ffmpeg.sh`, cached; MSYS2 on Windows) and runs the encode test with it (`AKTIS_TEST_FFMPEG`); docs check on PRs. The tests build glslang from source for `shaderc` (CMake and Python come with the runners; `Swatinem/rust-cache` keeps the build) |
+| `release.yml` | push of tag `v*.*.*` (**upstream only**); manual run (dry run, any fork) | Builds release binaries (the denoiser is a default feature) and the LGPL ffmpeg, packages them with the OIDN runtime (a `.dmg` on macOS, an installer `.exe` and a `.zip` on Windows), creates a GitHub Release with notes taken from `CHANGELOG.md` and attaches the ffmpeg source archive. A dry run builds and packages every platform as workflow artifacts (`aktis-<version>-dryrun-…`) and publishes nothing |
 
 Forks run CI too (useful before opening a PR), but `release.yml` is skipped unless
 `github.repository == 'TriBinary/aktis'`.
@@ -18,7 +18,7 @@ refactor), add the `no-docs` label to the PR.
 
 ## Release artifacts
 
-Packaging is described in ADR 0021.
+Packaging is described in ADR 0021; the bundled ffmpeg in ADR 0024.
 
 | Platform | Target | File |
 |---|---|---|
@@ -26,12 +26,19 @@ Packaging is described in ADR 0021.
 | macOS Intel | `x86_64-apple-darwin` | `aktis-<version>-macos-x64.dmg` |
 | Windows x64 | `x86_64-pc-windows-msvc` | `aktis-<version>-windows-x64-setup.exe` (installer) |
 | Windows x64 | `x86_64-pc-windows-msvc` | `aktis-<version>-windows-x64.zip` (portable) |
+| All | | `ffmpeg-9.1.tar.xz`: the exact source of the bundled ffmpeg (LGPL) |
 
 Every package carries the binary, `README.md`, `CHANGELOG.md`, the licences, and the
 Intel Open Image Denoise runtime (`scripts/bundle-oidn.sh`, ADR 0011): the OIDN core and
 CPU device libraries (plus the Metal device on macOS), TBB, and OIDN's licence and
 third-party notices in `licenses/oidn/`. This adds ~53 MB per package. The SIL OFL texts
-of the bundled fonts (ADR 0023) go in `licenses/fonts/`. The release job
+of the bundled fonts (ADR 0023) go in `licenses/fonts/`. Every package also has **ffmpeg**
+next to the binary (`ffmpeg` / `ffmpeg.exe`, ~5 MB; ADR 0024), built by
+`scripts/build-ffmpeg.sh` from the pinned FFmpeg 9.1 source with only the parts Aktis uses
+and the system's H.264/H.265 encoders (VideoToolbox, Media Foundation). Its LGPL text,
+`LICENSE.md` and `SOURCE.txt` (source URL, digest, configure line) go in `licenses/ffmpeg/`.
+The x86_64 macOS ffmpeg is cross-compiled on the arm64 runner; the Windows one is a static
+MinGW build in MSYS2 (`msys2/setup-msys2`). Both are cached on the script's hash. The release job
 fetches the pinned OIDN package with `scripts/fetch-oidn.sh` and sets
 `AKTIS_OIDN_RELEASE=1` so macOS binaries only search `@executable_path`. A
 `SHA256SUMS.txt` file is attached as well.
@@ -44,23 +51,24 @@ The disk image holds `Aktis.app` and a link to `/Applications`:
 Aktis.app/Contents/
   Info.plist        io.github.tribinary.aktis, macOS 11.0+, version from the tag,
                     CFBundleIconFile = Aktis
-  MacOS/            aktis + the OIDN/TBB dylibs (found through @executable_path)
+  MacOS/            aktis, ffmpeg, the OIDN/TBB dylibs (found through @executable_path)
   Resources/        Aktis.icns, README, CHANGELOG, licences, licenses/oidn/,
-                    licenses/fonts/
+                    licenses/fonts/, licenses/ffmpeg/
 ```
 
-The script signs the dylibs and then the bundle **ad hoc** (`codesign --sign -`, no
+The script signs the dylibs, ffmpeg and then the bundle **ad hoc** (`codesign --sign -`, no
 certificate), because Apple Silicon won't run unsigned code, and then builds a compressed
 image with `hdiutil` (UDZO). Both tools ship with macOS, so the runner needs nothing extra.
 To build one locally after a release build:
 
 ```sh
-scripts/package-macos.sh target/release/aktis .oidn/oidn-2.5.1.arm64.macos 0.1.0 dist/aktis.dmg
+AKTIS_OIDN_RELEASE=1 cargo build --release -p aktis-app
+scripts/package-macos.sh target/release/aktis .oidn/auto "$(scripts/build-ffmpeg.sh)" 0.1.0 dist/aktis.dmg
 ```
 
 ### Windows: installer `.exe` (`scripts/aktis.iss`)
 
-The workflow copies the binary, docs and OIDN DLLs into a folder, zips that folder (the
+The workflow copies the binary, docs, OIDN DLLs and `ffmpeg.exe` (with `licenses/ffmpeg/`) into a folder, zips that folder (the
 portable `.zip`), and compiles the same folder into an [Inno Setup](https://jrsoftware.org/isinfo.php)
 installer. The runner gets Inno Setup through `choco upgrade innosetup` (the script needs
 6.3 or later). The installer:
@@ -121,11 +129,14 @@ Actions → Release → Run workflow (on the fork or upstream) builds and packag
 platforms without the tag check and without publishing. Download the artifacts to check a
 package. For example, mount the `.dmg` and run
 `RUST_LOG=info /Volumes/Aktis*/Aktis.app/Contents/MacOS/aktis`, which should log
-`denoiser: Open Image Denoise 2.5.1 (CPU)`. On Windows, run the installer and start Aktis
-from the Start menu.
+`denoiser: Open Image Denoise 2.5.1 (CPU)` and `ffmpeg 9.1 at …/Aktis.app/Contents/MacOS/ffmpeg`.
+On Windows, run the installer and start Aktis from the Start menu; the Output section's
+ffmpeg line shows 9.1 with the install folder's `ffmpeg.exe` on hover.
 
 ## Dependabot
 
 `.github/dependabot.yml` opens weekly PRs for Cargo and GitHub Actions updates. Remember that
 `wgpu` and `naga` must stay on the major version `eframe` uses, and an `oidn` bump must
-come with the matching OIDN version and digests in `scripts/fetch-oidn.sh`.
+come with the matching OIDN version and digests in `scripts/fetch-oidn.sh` and
+`crates/aktis-pt/build.rs`. FFmpeg isn't a Cargo dependency: bump it by hand in
+`scripts/build-ffmpeg.sh` (version and SHA-256).

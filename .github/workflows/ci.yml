@@ -46,8 +46,16 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # The `denoise` feature is on by default: crates/aktis-pt/build.rs downloads the
+      # pinned OIDN package into .oidn/ (ADR 0024).
+      - uses: actions/cache@v4
+        with:
+          path: .oidn
+          key: oidn-auto-${{ runner.os }}-${{ hashFiles('crates/aktis-pt/build.rs') }}
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (no default features, no denoiser)
+        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
       - name: Test
         run: cargo test --workspace
       - name: Docs build
@@ -55,47 +63,53 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
-  denoise:
-    # The `denoise` feature links Intel Open Image Denoise (ADR 0011): build and test it
-    # against the pinned official package. The jobs above build without it.
-    name: Denoise feature (${{ matrix.name }})
+  ffmpeg:
+    # Builds the bundled LGPL ffmpeg (ADR 0024; cached) and encodes every video preset with
+    # it. The jobs above skip the encode test (no ffmpeg on the runners).
+    name: Bundled ffmpeg (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macOS arm64
             os: macos-latest
-            oidn: arm64.macos
+            ffmpeg: arm64.macos
           - name: Windows x64
             os: windows-latest
-            oidn: x64.windows
+            ffmpeg: x64.windows
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
       - uses: Swatinem/rust-cache@v2
-        with:
-          key: denoise
       - uses: actions/cache@v4
         with:
           path: .oidn
-          key: oidn-${{ matrix.oidn }}-${{ hashFiles('scripts/fetch-oidn.sh') }}
-      - name: Fetch OIDN
-        shell: bash
+          key: oidn-auto-${{ runner.os }}-${{ hashFiles('crates/aktis-pt/build.rs') }}
+      - uses: actions/cache@v4
+        with:
+          path: .ffmpeg
+          key: ffmpeg-${{ matrix.ffmpeg }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Build ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: echo "AKTIS_TEST_FFMPEG=$(scripts/build-ffmpeg.sh ${{ matrix.ffmpeg }})/ffmpeg" >> "$GITHUB_ENV"
+      - name: Set up MSYS2
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            make diffutils tar xz curl
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm mingw-w64-x86_64-zlib mingw-w64-x86_64-pkgconf
+      - name: Build ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
         run: |
-          dir=$(cd "$(scripts/fetch-oidn.sh ${{ matrix.oidn }})" && pwd)
-          if command -v cygpath > /dev/null; then
-            # Windows: tests find the DLLs through PATH.
-            cygpath -w "$dir/bin" >> "$GITHUB_PATH"
-            dir=$(cygpath -w "$dir")
-          fi
-          echo "OIDN_DIR=$dir" >> "$GITHUB_ENV"
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --features aktis-pt/denoise,aktis-app/denoise -- -D warnings
-      - name: Test
-        run: cargo test --workspace --features aktis-pt/denoise,aktis-app/denoise
+          dir=$(scripts/build-ffmpeg.sh ${{ matrix.ffmpeg }})
+          echo "AKTIS_TEST_FFMPEG=$(cygpath -w "$dir")\ffmpeg.exe" >> "$GITHUB_ENV"
+      - name: Encode test
+        run: cargo test -p aktis-app ffmpeg -- --nocapture
 
   docs-check:
     name: Docs updated with code

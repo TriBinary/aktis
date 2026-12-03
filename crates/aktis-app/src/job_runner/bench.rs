@@ -327,11 +327,15 @@ fn m7_frame_times() {
             crate::output::OutputFormat::Mp4H265,
             crate::output::OutputFormat::MovProres,
         ] {
+            let Some(codec) = ffmpeg.codec(format) else {
+                continue;
+            };
             let output = out.join(format!("bench.{}", format.extension()));
             let input = crate::ffmpeg::EncodeInput {
-                format,
+                codec,
                 quality: format.default_quality(),
                 fps: 30,
+                size: [1920, 1080],
                 pattern: crate::job::frame_pattern(
                     &out.join("preview"),
                     "f",
@@ -347,8 +351,9 @@ fn m7_frame_times() {
                 .wait()
                 .unwrap();
             eprintln!(
-                "| {} | {:.1} s | {:.1} MB |",
+                "| {} ({}) | {:.1} s | {:.1} MB |",
                 format.label(),
+                codec.name(),
                 t.elapsed().as_secs_f64(),
                 std::fs::metadata(&output).unwrap().len() as f64 / 1e6
             );
