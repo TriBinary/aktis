@@ -156,4 +156,6 @@
 | **Bokeh / aperture shape / lens mask** | The look of out-of-focus bright points, which take the lens opening's shape; a lens mask is a 256² weight image of that opening, importance-sampled by the path tracer (M11). |
 | **Lens shift** | Moving the image window off the view axis (an off-axis projection), in image heights; verticals stay vertical with a level camera (M11). |
 | **Orthographic / projection** | A projection maps directions to the image (`camera.projection`). Orthographic: parallel rays from the camera's plane, a fixed view height in blocks, no perspective, so parallel edges stay parallel (M11). |
+| **Fisheye / stereographic** | Wide projections where the angle from the view direction grows with the distance from the image centre: evenly (equidistant fisheye) or as 2·atan (stereographic, which keeps shapes); up to 360° (M11, path tracer only). |
+| **Equirectangular / panoramic slot** | 360° panoramas: equirectangular maps longitude and latitude evenly onto a 2:1 image (the usual 360° photo format); a panoramic slot is 360° across and perspective up and down (M11, path tracer only). |
 | **Isometric** | An orthographic view from a compass corner at 35.26° down, where a block's three edges look equally long and 120° apart; the Camera tab's NE/NW/SE/SW presets (M11). |

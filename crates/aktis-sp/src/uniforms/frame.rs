@@ -240,12 +240,9 @@ fn camera_matrices(cam: &Camera, aspect: f32, far: f32) -> (Mat4, Mat4) {
 
 /// GL projection of `cam` from `near` to `far` blocks, lens shift included. Orthographic
 /// (M11) runs from the camera's plane instead of `near`, as in the preview and the path
-/// tracer.
+/// tracer; the wide projections draw as perspective (`camera::raster_fov_y`).
 fn gl_projection(cam: &Camera, aspect: f32, near: f32, far: f32) -> Mat4 {
     let base = match cam.projection {
-        Projection::Perspective => {
-            glam::camera::rh::proj::opengl::perspective(cam.fov_y.to_radians(), aspect, near, far)
-        }
         Projection::Orthographic => {
             let half = cam.ortho_height.max(MIN_ORTHO_HEIGHT) * 0.5;
             glam::camera::rh::proj::opengl::orthographic(
@@ -257,6 +254,13 @@ fn gl_projection(cam: &Camera, aspect: f32, near: f32, far: f32) -> Mat4 {
                 far,
             )
         }
+        // Wide projections (path tracer only) draw as the preview's perspective stand-in.
+        _ => glam::camera::rh::proj::opengl::perspective(
+            aktis_render::camera::raster_fov_y(cam).to_radians(),
+            aspect,
+            near,
+            far,
+        ),
     };
     lens_shift(cam, aspect) * base
 }

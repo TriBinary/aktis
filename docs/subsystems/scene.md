@@ -19,7 +19,9 @@ written by `aktis-app` (`project_file.rs`, `project_dir.rs`); format-1 files sti
 shape (task 3): `camera.aperture_shape` and `camera.aperture_mask`. Lens shift (task 4):
 `camera.shift_x`, `camera.shift_y`, read by all three engines. Orthographic (task 5):
 `camera.projection` (`perspective` | `orthographic`) and `camera.ortho_height`, read by all
-three engines. The wide and VR projections (tasks 6–7) are `Planned`.
+three engines. Wide projections (task 6): `fisheye`, `stereographic`, `equirectangular`,
+`panoramic_slot`, path tracer only (`Projection::is_raster` is false: the preview and
+shader packs draw a perspective stand-in). The VR projections (task 7) are `Planned`.
 
 ## Design
 
@@ -44,8 +46,10 @@ position = [0.0, 80.0, 0.0]
 yaw = 0.0
 pitch = 20.0
 roll = 0.0          # degrees; positive turns the camera clockwise as seen through it
-projection = "perspective"  # perspective | orthographic (M11); not animatable
-fov_y = 70.0        # vertical, degrees (perspective)
+projection = "perspective"  # perspective | orthographic | fisheye | stereographic |
+                    # equirectangular | panoramic_slot (M11); not animatable
+fov_y = 70.0        # vertical, degrees: perspective (< 180), fisheye and stereographic
+                    # (≤ 360), panoramic_slot's strip; equirectangular ignores it
 ortho_height = 32.0 # orthographic view height in blocks (min 0.1); width follows the canvas
 exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
 aperture = 0.0      # lens radius in blocks; 0 = pinhole (all sharp); path tracer only

@@ -16,6 +16,26 @@ pub const NEAR: f32 = 0.05;
 /// orthographic projection can't put it at infinity; its near plane is the camera's plane).
 pub const ORTHO_FAR: f32 = 16384.0;
 
+/// Widest field of view a perspective camera draws, in degrees (180 would be infinitely wide).
+pub const MAX_PERSPECTIVE_FOV: f32 = 179.0;
+
+/// Field of view, in degrees, of the perspective view that the preview and shader packs draw
+/// for a projection they can't draw (fisheye, panoramas): the Camera tab's widest
+/// perspective setting.
+pub const STAND_IN_FOV: f32 = 110.0;
+
+/// The vertical field of view, in degrees, of the perspective projection the raster engines
+/// (preview, shader packs) draw for `camera`: its own, below [`MAX_PERSPECTIVE_FOV`], and at
+/// most [`STAND_IN_FOV`] for a projection only the path tracer draws.
+pub fn raster_fov_y(camera: &Camera) -> f32 {
+    let max = if camera.projection.is_raster() {
+        MAX_PERSPECTIVE_FOV
+    } else {
+        STAND_IN_FOV
+    };
+    camera.fov_y.clamp(1.0, max)
+}
+
 /// A camera placed relative to a world origin, for one image size.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraRig {
@@ -27,8 +47,14 @@ pub struct CameraRig {
     pub right: Vec3,
     /// Unit vector to the top of the image.
     pub up: Vec3,
-    /// `tan(fov_y / 2)`.
+    /// `tan(fov_y / 2)` of the perspective view ([`raster_fov_y`]).
     pub tan_half_fov: f32,
+    /// How directions map to the image (`Camera::projection`).
+    pub projection: Projection,
+    /// `Camera::fov_y` in radians, for the wide projections: kept in `(0, 2π]` (fisheye,
+    /// stereographic); the panoramic slot uses [`CameraRig::tan_half_fov`] of its own,
+    /// below 180°.
+    pub fov: f32,
     /// View height in blocks when the camera is orthographic (`Camera::ortho_height`, at
     /// least [`MIN_ORTHO_HEIGHT`]); `None` for a perspective camera.
     pub ortho_height: Option<f32>,
@@ -56,7 +82,9 @@ impl CameraRig {
             forward,
             right,
             up,
-            tan_half_fov: (camera.fov_y.to_radians() * 0.5).tan(),
+            tan_half_fov: (raster_fov_y(camera).to_radians() * 0.5).tan(),
+            projection: camera.projection,
+            fov: camera.fov_y.clamp(1.0, 360.0).to_radians(),
             ortho_height: (camera.projection == Projection::Orthographic)
                 .then(|| camera.ortho_height.max(MIN_ORTHO_HEIGHT)),
             aspect: size.0 as f32 / size.1 as f32,
@@ -102,10 +130,11 @@ impl CameraRig {
         Vec2::new(ndc.x * self.aspect, ndc.y) + 2.0 * self.shift
     }
 
-    /// Unit direction of the primary ray through `pixel` (pixel coordinates, see the module
-    /// docs; use `i + 0.5` for a pixel centre). A perspective ray starts at
-    /// [`CameraRig::eye`]; every orthographic ray points along [`CameraRig::forward`] (see
-    /// [`CameraRig::ray`] for its origin).
+    /// Unit direction of the raster engines' ray through `pixel` (pixel coordinates, see
+    /// the module docs; use `i + 0.5` for a pixel centre): perspective from
+    /// [`CameraRig::eye`], or [`CameraRig::forward`] when orthographic (see
+    /// [`CameraRig::ray`] for its origin). For a wide projection this is its perspective
+    /// stand-in; [`CameraRig::ray`] gives the path tracer's ray.
     pub fn ray_dir(&self, pixel: Vec2) -> Vec3 {
         if self.ortho_height.is_some() {
             return self.forward;
@@ -115,15 +144,74 @@ impl CameraRig {
     }
 
     /// The pinhole primary ray through `pixel`: `(origin, unit direction)`, origin relative
-    /// to the world origin. Perspective rays start at the eye; orthographic rays start on
-    /// the camera's plane, `ortho_height / 2` blocks per half image height off the eye.
-    pub fn ray(&self, pixel: Vec2) -> (Vec3, Vec3) {
-        match self.ortho_height {
-            None => (self.eye, self.ray_dir(pixel)),
-            Some(h) => {
-                let w = self.window(pixel) * (h * 0.5);
-                (self.eye + self.right * w.x + self.up * w.y, self.forward)
+    /// to the world origin. Perspective and wide rays start at the eye; orthographic rays
+    /// start on the camera's plane, `ortho_height / 2` blocks per half image height off the
+    /// eye. `None` where the image shows nothing: a fisheye's corners beyond 360°. The path
+    /// tracer's `pinhole_ray` mirrors it.
+    pub fn ray(&self, pixel: Vec2) -> Option<(Vec3, Vec3)> {
+        if let Some(h) = self.ortho_height {
+            let w = self.window(pixel) * (h * 0.5);
+            return Some((self.eye + self.right * w.x + self.up * w.y, self.forward));
+        }
+        if self.projection.is_raster() {
+            return Some((self.eye, self.ray_dir(pixel)));
+        }
+        let local = self.wide_dir(pixel)?;
+        let dir = self.right * local.x + self.up * local.y + self.forward * local.z;
+        Some((self.eye, dir.normalize()))
+    }
+
+    /// Direction through `pixel` of a wide projection, in camera space (x right, y up,
+    /// z forward); lens shift doesn't apply. See [`Projection`].
+    fn wide_dir(&self, pixel: Vec2) -> Option<Vec3> {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let ndc = Vec2::new(2.0 * pixel.x / w - 1.0, 1.0 - 2.0 * pixel.y / h);
+        // Longitude across the whole width (0 straight ahead, +π/2 to the right).
+        let longitude = ndc.x * std::f32::consts::PI;
+        match self.projection {
+            Projection::Fisheye | Projection::Stereographic => {
+                let p = Vec2::new(ndc.x * self.aspect, ndc.y);
+                let r = p.length();
+                // Angle from the view direction; the image's top edge (r = 1) is fov / 2.
+                let theta = if self.projection == Projection::Fisheye {
+                    r * self.fov * 0.5
+                } else {
+                    2.0 * (r * (self.fov * 0.25).tan()).atan()
+                };
+                if theta > std::f32::consts::PI {
+                    return None;
+                }
+                let side = if r > 0.0 { p / r } else { Vec2::ZERO };
+                let (sin, cos) = theta.sin_cos();
+                Some(Vec3::new(side.x * sin, side.y * sin, cos))
             }
+            Projection::Equirectangular => {
+                let latitude = ndc.y * std::f32::consts::FRAC_PI_2;
+                let (sl, cl) = latitude.sin_cos();
+                let (so, co) = longitude.sin_cos();
+                Some(Vec3::new(cl * so, sl, cl * co))
+            }
+            Projection::PanoramicSlot => {
+                let (so, co) = longitude.sin_cos();
+                let tan = (self.fov.min(MAX_PERSPECTIVE_FOV.to_radians()) * 0.5).tan();
+                Some(Vec3::new(so, ndc.y * tan, co))
+            }
+            Projection::Perspective | Projection::Orthographic => unreachable!("raster"),
+        }
+    }
+
+    /// Angle in radians one pixel spans near the image centre, for texture detail: the
+    /// path tracer's mip level grows with `distance × this` (0 for orthographic, whose
+    /// pixels are `ortho_height / image height` blocks at every distance).
+    pub fn pixel_angle(&self) -> f32 {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        match self.projection {
+            Projection::Perspective => 2.0 * self.tan_half_fov / h,
+            Projection::Orthographic => 0.0,
+            Projection::Fisheye => self.fov / h,
+            Projection::Stereographic => 4.0 * (self.fov * 0.25).tan() / h,
+            Projection::Equirectangular => std::f32::consts::PI / h,
+            Projection::PanoramicSlot => std::f32::consts::TAU / w,
         }
     }
 
@@ -131,21 +219,22 @@ impl CameraRig {
     /// relative to the world origin. `lens` is a point on the unit lens (x right, y up,
     /// within the shape's unit radius: [`concentric_disk`] for a circle, a lens mask's
     /// sample otherwise), scaled by [`CameraRig::aperture`]. Every ray through one pixel
-    /// meets on the focus plane, so that plane stays sharp. With aperture 0 this is
-    /// [`CameraRig::ray`]. The path tracer's `camera_ray` in `trace.wgsl` mirrors it.
-    pub fn lens_ray(&self, pixel: Vec2, lens: Vec2) -> (Vec3, Vec3) {
-        let (start, dir) = self.ray(pixel);
-        if self.aperture <= 0.0 {
-            return (start, dir);
+    /// meets on the focus plane, so that plane stays sharp. With aperture 0, and for the
+    /// wide projections (which have no lens), this is [`CameraRig::ray`]. The path tracer's
+    /// `camera_ray` in `trace.wgsl` mirrors it.
+    pub fn lens_ray(&self, pixel: Vec2, lens: Vec2) -> Option<(Vec3, Vec3)> {
+        let (start, dir) = self.ray(pixel)?;
+        if self.aperture <= 0.0 || !self.projection.is_raster() {
+            return Some((start, dir));
         }
         let focus = start + dir * (self.focus_distance / dir.dot(self.forward));
         let disk = lens * self.aperture;
         let origin = start + self.right * disk.x + self.up * disk.y;
-        (origin, (focus - origin).normalize())
+        Some((origin, (focus - origin).normalize()))
     }
 
-    /// Pixel coordinates where `point` (relative to the origin) appears, or `None` if it is
-    /// behind the near plane (orthographic: behind the camera's plane).
+    /// Pixel coordinates where `point` (relative to the origin) appears in the raster view,
+    /// or `None` if it is behind the near plane (orthographic: behind the camera's plane).
     pub fn project(&self, point: Vec3) -> Option<Vec2> {
         let clip = self.view_proj() * point.extend(1.0);
         let behind = match self.ortho_height {
@@ -165,8 +254,9 @@ impl CameraRig {
 
 /// Clip-space shear for a lens shift of `shift` image heights (y up) at `aspect`: put it
 /// left of any perspective projection (wgpu or GL, both have `w = −z`) or orthographic one
-/// (`w = 1`) to move the image window off-axis. The identity for no shift. Shared by the preview, the path tracer's
-/// rays ([`CameraRig::ray_dir`]) and the shader packs' `gbufferProjection`.
+/// (`w = 1`) to move the image window off-axis. The identity for no shift. Shared by the
+/// preview, the path tracer's rays ([`CameraRig::ray_dir`]) and the shader packs'
+/// `gbufferProjection`.
 pub fn shift_matrix(shift: Vec2, aspect: f32) -> Mat4 {
     let mut m = Mat4::IDENTITY;
     m.w_axis.x = -2.0 * shift.x / aspect;
@@ -248,7 +338,7 @@ mod tests {
                 Vec2::new(0.99, 0.5),
                 Vec2::new(0.3, 0.2),
             ] {
-                let (o, d) = r.lens_ray(px, concentric_disk(lens));
+                let (o, d) = r.lens_ray(px, concentric_disk(lens)).unwrap();
                 let off = o - r.eye;
                 assert!(off.length() <= 0.5 + 1e-5, "inside the lens");
                 assert!(off.dot(r.forward).abs() < 1e-5, "on the lens plane");
@@ -264,7 +354,10 @@ mod tests {
         let r = rig(45.0, 10.0, (100, 50));
         assert_eq!(r.aperture, 0.0);
         let px = Vec2::new(12.5, 40.5);
-        assert_eq!(r.lens_ray(px, Vec2::new(0.8, 0.1)), (r.eye, r.ray_dir(px)));
+        assert_eq!(
+            r.lens_ray(px, Vec2::new(0.8, 0.1)),
+            Some((r.eye, r.ray_dir(px)))
+        );
     }
 
     #[test]
@@ -367,7 +460,7 @@ mod tests {
                 Vec2::new(1279.5, 719.5),
                 Vec2::new(321.25, 500.75),
             ] {
-                let (o, d) = r.ray(px);
+                let (o, d) = r.ray(px).unwrap();
                 assert_eq!(d, r.forward, "parallel");
                 assert!(
                     (o - r.eye).dot(r.forward).abs() < 1e-4,
@@ -387,11 +480,11 @@ mod tests {
     fn orthographic_size_is_the_view_height() {
         let r = ortho(0.0, 0.0, 0.0, Vec2::ZERO, 40.0);
         // Top edge to bottom edge: 40 blocks; the width follows the 16:9 canvas.
-        let (top, _) = r.ray(Vec2::new(640.0, 0.0));
-        let (bottom, _) = r.ray(Vec2::new(640.0, 720.0));
+        let (top, _) = r.ray(Vec2::new(640.0, 0.0)).unwrap();
+        let (bottom, _) = r.ray(Vec2::new(640.0, 720.0)).unwrap();
         assert!(((top - bottom).dot(r.up) - 40.0).abs() < 1e-3);
-        let (left, _) = r.ray(Vec2::new(0.0, 360.0));
-        let (right, _) = r.ray(Vec2::new(1280.0, 360.0));
+        let (left, _) = r.ray(Vec2::new(0.0, 360.0)).unwrap();
+        let (right, _) = r.ray(Vec2::new(1280.0, 360.0)).unwrap();
         assert!(((right - left).dot(r.right) - 40.0 * 16.0 / 9.0).abs() < 1e-3);
         // Distance doesn't change the size: a block one or a hundred blocks away covers
         // the same 18 pixels.
@@ -423,13 +516,140 @@ mod tests {
         r.aperture = 0.5;
         r.focus_distance = 25.0;
         let px = Vec2::new(100.5, 600.5);
-        let (o, d) = r.ray(px);
+        let (o, d) = r.ray(px).unwrap();
         let sharp = o + d * 25.0;
         for lens in [Vec2::new(0.1, 0.9), Vec2::new(0.6, 0.3)] {
-            let (lo, ld) = r.lens_ray(px, concentric_disk(lens));
+            let (lo, ld) = r.lens_ray(px, concentric_disk(lens)).unwrap();
             let t = (25.0 - (lo - r.eye).dot(r.forward)) / ld.dot(r.forward);
             assert!((lo + ld * t).abs_diff_eq(sharp, 1e-3));
         }
+    }
+
+    fn wide(projection: Projection, fov_y: f32, size: (u32, u32)) -> CameraRig {
+        let camera = Camera {
+            projection,
+            fov_y,
+            position: Vec3::new(5.0, 70.0, 5.0),
+            yaw: 30.0,
+            pitch: 20.0,
+            roll: 10.0,
+            ..Camera::default()
+        };
+        CameraRig::new(&camera, IVec3::ZERO, size)
+    }
+
+    /// Direction through `pixel`, in the rig's camera space (x right, y up, z forward).
+    fn local(r: &CameraRig, pixel: Vec2) -> Option<Vec3> {
+        let (o, d) = r.ray(pixel)?;
+        assert_eq!(o, r.eye, "wide rays start at the eye");
+        assert!((d.length() - 1.0).abs() < 1e-5);
+        Some(Vec3::new(d.dot(r.right), d.dot(r.up), d.dot(r.forward)))
+    }
+
+    fn deg(a: Vec3, b: Vec3) -> f32 {
+        a.angle_between(b).to_degrees()
+    }
+
+    #[test]
+    fn fisheye_angle_grows_evenly_from_the_centre() {
+        let r = wide(Projection::Fisheye, 180.0, (1600, 900));
+        let at = |x: f32, y: f32| local(&r, Vec2::new(x, y)).unwrap();
+        assert!(at(800.0, 450.0).abs_diff_eq(Vec3::Z, 1e-5), "centre");
+        // Top edge: 90° up; halfway up: 45°; the same distance to the right: 45°.
+        assert!(at(800.0, 0.0).abs_diff_eq(Vec3::Y, 1e-5));
+        assert!((deg(at(800.0, 225.0), Vec3::Z) - 45.0).abs() < 1e-2);
+        let right = at(800.0 + 225.0, 450.0);
+        assert!((deg(right, Vec3::Z) - 45.0).abs() < 1e-2 && right.x > 0.0);
+        // The side edge is 16/9 × 90° = 160° off: behind the camera.
+        assert!((deg(at(1600.0, 450.0), Vec3::Z) - 160.0).abs() < 1e-2);
+        // At 360° the top edge looks straight back, and the corners show nothing.
+        let full = wide(Projection::Fisheye, 360.0, (1600, 900));
+        assert!(
+            local(&full, Vec2::new(800.0, 0.0))
+                .unwrap()
+                .abs_diff_eq(-Vec3::Z, 1e-3)
+        );
+        assert!(local(&full, Vec2::ZERO).is_none());
+        assert!(full.lens_ray(Vec2::ZERO, Vec2::ZERO).is_none());
+    }
+
+    #[test]
+    fn stereographic_follows_its_tangent_law() {
+        let r = wide(Projection::Stereographic, 180.0, (900, 900));
+        let at = |x: f32, y: f32| local(&r, Vec2::new(x, y)).unwrap();
+        assert!(at(450.0, 450.0).abs_diff_eq(Vec3::Z, 1e-5), "centre");
+        assert!(
+            at(450.0, 0.0).abs_diff_eq(Vec3::Y, 1e-5),
+            "top edge at fov / 2"
+        );
+        // Halfway: 2·atan(0.5 · tan 45°) = 53.13°, wider than a fisheye's 45°.
+        assert!((deg(at(450.0, 225.0), Vec3::Z) - 53.130_1).abs() < 1e-2);
+        // The left edge, level: straight left.
+        assert!(at(0.0, 450.0).abs_diff_eq(-Vec3::X, 1e-5));
+    }
+
+    #[test]
+    fn equirectangular_covers_the_sphere() {
+        let r = wide(Projection::Equirectangular, 70.0, (2000, 1000));
+        let at = |x: f32, y: f32| local(&r, Vec2::new(x, y)).unwrap();
+        assert!(at(1000.0, 500.0).abs_diff_eq(Vec3::Z, 1e-5), "centre ahead");
+        assert!(
+            at(1500.0, 500.0).abs_diff_eq(Vec3::X, 1e-5),
+            "¾ across: right"
+        );
+        assert!(
+            at(500.0, 500.0).abs_diff_eq(-Vec3::X, 1e-5),
+            "¼ across: left"
+        );
+        assert!(
+            at(0.0, 500.0).abs_diff_eq(-Vec3::Z, 1e-5),
+            "the edges: behind"
+        );
+        assert!(at(2000.0, 500.0).abs_diff_eq(-Vec3::Z, 1e-5));
+        // Poles: the top and bottom rows look straight up and down wherever they are.
+        for x in [0.0, 700.0, 1999.0] {
+            assert!(at(x, 0.0).abs_diff_eq(Vec3::Y, 1e-5), "{x}");
+            assert!(at(x, 1000.0).abs_diff_eq(-Vec3::Y, 1e-5), "{x}");
+        }
+        // Equal steps: a quarter of the height is 45°. The field of view is ignored.
+        assert!((deg(at(1000.0, 250.0), Vec3::Z) - 45.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn panoramic_slot_is_360_across_and_perspective_up() {
+        let r = wide(Projection::PanoramicSlot, 90.0, (3600, 600));
+        let at = |x: f32, y: f32| local(&r, Vec2::new(x, y)).unwrap();
+        assert!(at(1800.0, 300.0).abs_diff_eq(Vec3::Z, 1e-5), "centre");
+        assert!(
+            at(2700.0, 300.0).abs_diff_eq(Vec3::X, 1e-5),
+            "¾ across: right"
+        );
+        assert!(
+            at(0.0, 300.0).abs_diff_eq(-Vec3::Z, 1e-5),
+            "the edges: behind"
+        );
+        // The top edge is fov / 2 up, in every direction round.
+        for x in [1800.0, 2700.0, 100.0] {
+            let d = at(x, 0.0);
+            assert!((d.y.asin().to_degrees() - 45.0).abs() < 1e-2, "{x}");
+        }
+        // Up and down is perspective: a quarter of the height is atan(0.5), not 22.5°.
+        let q = at(1800.0, 150.0);
+        assert!((q.y.atan2(q.z).to_degrees() - 0.5f32.atan().to_degrees()).abs() < 1e-2);
+    }
+
+    #[test]
+    fn wide_projections_have_no_lens_and_a_perspective_stand_in() {
+        let mut r = wide(Projection::Equirectangular, 300.0, (200, 100));
+        r.aperture = 1.0;
+        let px = Vec2::new(30.5, 70.5);
+        assert_eq!(r.lens_ray(px, Vec2::new(0.9, 0.9)), r.ray(px));
+        // The raster engines draw them as perspective of at most STAND_IN_FOV.
+        let stand_in = 2.0 * r.tan_half_fov.atan().to_degrees();
+        assert!((stand_in - STAND_IN_FOV).abs() < 1e-3, "{stand_in}");
+        let p = wide(Projection::Perspective, 300.0, (200, 100));
+        let fov = 2.0 * p.tan_half_fov.atan().to_degrees();
+        assert!((fov - MAX_PERSPECTIVE_FOV).abs() < 1e-3, "{fov}");
     }
 
     #[test]

@@ -170,6 +170,7 @@ impl AktisApp {
         let mut edit = shown_before.clone();
         let mut lens_pick = false;
         let mut iso_pick = None;
+        let mut panorama_canvas = false;
         let mut keys = Keys {
             video: self.mode == ProjectMode::Video,
             timeline: &self.timeline,
@@ -223,8 +224,24 @@ impl AktisApp {
                                     );
                                 }
                             })
+                            .response
+                            .on_hover_text("Fisheye and panoramas: path tracer only")
                     });
                 });
+                if cam.projection == Projection::Equirectangular {
+                    keys.spacer(ui, |ui| {
+                        theme::row(ui, "", |ui| {
+                            if self.canvas.is_panorama() {
+                                ui.weak("Canvas set to 2:1");
+                            } else {
+                                theme::warn(ui, "Canvas isn't 2:1");
+                                if ui.small_button("Fix").clicked() {
+                                    panorama_canvas = true;
+                                }
+                            }
+                        });
+                    });
+                }
                 if cam.projection == Projection::Orthographic {
                     ui.horizontal(|ui| {
                         keys.button(ui, Property::CameraOrthoHeight);
@@ -240,13 +257,13 @@ impl AktisApp {
                             .on_hover_text("View height in blocks")
                         });
                     });
-                } else {
+                } else if let Some(max) = fov_max(cam.projection) {
                     ui.horizontal(|ui| {
                         keys.button(ui, Property::CameraFovY);
                         theme::row(ui, "FOV", |ui| {
                             theme::slider(
                                 ui,
-                                egui::Slider::new(&mut cam.fov_y, 30.0..=110.0).suffix("°"),
+                                egui::Slider::new(&mut cam.fov_y, 30.0..=max).suffix("°"),
                             )
                         });
                     });
@@ -441,6 +458,12 @@ impl AktisApp {
         // Projection, shape and mask aren't keyed: they go to the base scene.
         if edit.camera.projection != shown_before.camera.projection {
             self.scene.camera.projection = edit.camera.projection;
+            // A 360° panorama needs a 2:1 canvas (answer 3).
+            panorama_canvas |= edit.camera.projection == Projection::Equirectangular;
+        }
+        if panorama_canvas && !self.canvas.is_panorama() {
+            self.canvas = self.canvas.panorama(self.mode);
+            self.session.viewport.invalidate();
         }
         if edit.camera.aperture_shape != shown_before.camera.aperture_shape {
             self.scene.camera.aperture_shape = edit.camera.aperture_shape;
@@ -471,6 +494,22 @@ fn projection_label(projection: Projection) -> &'static str {
     match projection {
         Projection::Perspective => "Perspective",
         Projection::Orthographic => "Orthographic",
+        Projection::Fisheye => "Fisheye",
+        Projection::Stereographic => "Stereographic",
+        Projection::Equirectangular => "360°",
+        Projection::PanoramicSlot => "Panoramic",
+    }
+}
+
+/// The FOV slider's top for a projection; `None` when it has no field of view
+/// (orthographic, 360°).
+fn fov_max(projection: Projection) -> Option<f32> {
+    match projection {
+        Projection::Perspective => Some(110.0),
+        Projection::Fisheye => Some(360.0),
+        Projection::Stereographic => Some(300.0),
+        Projection::PanoramicSlot => Some(150.0),
+        Projection::Orthographic | Projection::Equirectangular => None,
     }
 }
 

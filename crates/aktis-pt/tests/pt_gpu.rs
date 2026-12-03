@@ -404,6 +404,90 @@ fn orthographic_keeps_parallel_edges_parallel() {
 }
 
 #[test]
+fn wide_projections_match_the_shared_camera() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(-3_000, 64, 9_000);
+    // 2³ cubes to the camera's sides, behind, above and below it.
+    let corners = [
+        IVec3::new(9, 0, 0),
+        IVec3::new(-11, 2, 3),
+        IVec3::new(1, 0, -12),
+        IVec3::new(-2, 10, 1),
+        IVec3::new(3, -9, 6),
+        IVec3::new(-6, 1, 10),
+    ];
+    let blocks: Vec<(&str, IVec3)> = corners
+        .iter()
+        .flat_map(|&c| (0..8).map(move |i| ("stone", c + IVec3::new(i & 1, (i >> 1) & 1, i >> 2))))
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = PathTracer::new(&gpu);
+    pt.settings.view = PtView::Albedo;
+    let grid = QuadGrid::build(&mesh);
+    pt.upload_world(&gpu, &grid, mesh.origin, assets.textures())
+        .unwrap();
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.7, 0.3);
+    scene.camera.yaw = 30.0;
+    scene.camera.pitch = 20.0;
+    scene.camera.roll = 10.0;
+    // Whether the CPU ray through a pixel centre hits one of the cubes.
+    let hits = |origin: Vec3, dir: Vec3| {
+        corners.iter().any(|&c| {
+            let lo = (base + c).as_vec3() - mesh.origin.as_vec3();
+            let hi = lo + Vec3::splat(2.0);
+            let (a, b) = ((lo - origin) / dir, (hi - origin) / dir);
+            let (near, far) = (a.min(b).max_element(), a.max(b).min_element());
+            near <= far && far > 0.0
+        })
+    };
+    for (projection, fov, size) in [
+        (Projection::Fisheye, 200.0, (160, 90)),
+        (Projection::Fisheye, 360.0, (160, 90)),
+        (Projection::Stereographic, 220.0, (160, 90)),
+        (Projection::Equirectangular, 70.0, (160, 80)),
+        (Projection::PanoramicSlot, 100.0, (200, 60)),
+    ] {
+        scene.camera.projection = projection;
+        scene.camera.fov_y = fov;
+        render(&gpu, &mut pt, &scene, size);
+        let image = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+        let rig = aktis_render::camera::CameraRig::new(&scene.camera, mesh.origin, size);
+        let (mut red_px, mut wrong) = (0, 0);
+        for y in 0..size.1 {
+            for x in 0..size.0 {
+                let p = pixel(&image, size.0, x, y);
+                let red =
+                    p[0] > 60 && p[0] > p[1].saturating_mul(2) && p[0] > p[2].saturating_mul(2);
+                let want = rig
+                    .ray(glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5))
+                    .is_some_and(|(o, d)| hits(o, d));
+                red_px += usize::from(red);
+                wrong += usize::from(red != want);
+                if rig
+                    .ray(glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5))
+                    .is_none()
+                {
+                    assert_eq!(&p[..3], &[0, 0, 0], "{projection:?}: nothing beyond 360°");
+                }
+            }
+        }
+        let share = wrong as f64 / f64::from(size.0 * size.1);
+        eprintln!(
+            "{projection:?} {fov}°: {red_px} red px, {:.2} % disagree",
+            share * 100.0
+        );
+        assert!(red_px > 40, "{projection:?}: the cubes show");
+        assert!(
+            share < 0.01,
+            "{projection:?}: {:.2} % disagree",
+            share * 100.0
+        );
+    }
+}
+
+#[test]
 fn overlay_cutout_and_translucent_match_the_preview() {
     let Some(gpu) = gpu() else { return };
     let pack = Pack::new("mixed");

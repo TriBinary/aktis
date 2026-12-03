@@ -483,7 +483,7 @@ pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
         Property::CameraRoll => (0.5, -180.0..=180.0),
         Property::CameraPitch => (0.5, -90.0..=90.0),
         Property::SunAltitude => (0.5, -90.0..=90.0),
-        Property::CameraFovY => (0.5, 1.0..=170.0),
+        Property::CameraFovY => (0.5, 1.0..=360.0),
         Property::CameraExposure => (0.05, -20.0..=20.0),
         Property::CameraAperture => (0.005, 0.0..=f64::MAX),
         Property::CameraShiftX | Property::CameraShiftY => (0.005, -2.0..=2.0),

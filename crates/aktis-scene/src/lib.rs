@@ -50,7 +50,9 @@ pub struct Camera {
     pub roll: f32,
     /// How the camera maps directions to the image (M11; ADR 0025). Not animatable.
     pub projection: Projection,
-    /// Vertical field of view in degrees ([`Projection::Perspective`]).
+    /// Vertical field of view in degrees: of the image for [`Projection::Perspective`]
+    /// (below 180), [`Projection::Fisheye`] and [`Projection::Stereographic`] (up to 360),
+    /// and of the strip for [`Projection::PanoramicSlot`].
     pub fov_y: f32,
     /// View height in blocks for [`Projection::Orthographic`] (the width follows the
     /// canvas), at least [`MIN_ORTHO_HEIGHT`].
@@ -90,11 +92,35 @@ pub enum Projection {
     /// what lies behind the camera is cut away. Lines that are parallel in the world stay
     /// parallel in the image.
     Orthographic,
+    /// Equidistant fisheye: the angle from the view direction grows evenly with the distance
+    /// from the image centre, [`Camera::fov_y`] across the image height. Path tracer only.
+    Fisheye,
+    /// Stereographic: like a fisheye but keeping shapes, stretching towards the rim.
+    /// Path tracer only.
+    Stereographic,
+    /// A full 360° × 180° panorama (equirectangular), for a 2:1 canvas. Path tracer only.
+    Equirectangular,
+    /// 360° across, perspective up and down ([`Camera::fov_y`]): a cylinder round the
+    /// camera. Path tracer only.
+    PanoramicSlot,
 }
 
 impl Projection {
     /// Every projection, in UI order.
-    pub const ALL: [Projection; 2] = [Projection::Perspective, Projection::Orthographic];
+    pub const ALL: [Projection; 6] = [
+        Projection::Perspective,
+        Projection::Orthographic,
+        Projection::Fisheye,
+        Projection::Stereographic,
+        Projection::Equirectangular,
+        Projection::PanoramicSlot,
+    ];
+
+    /// Whether the preview and shader packs can draw it; they draw the others as
+    /// perspective.
+    pub fn is_raster(self) -> bool {
+        matches!(self, Projection::Perspective | Projection::Orthographic)
+    }
 }
 
 /// Shape of the lens opening (M11; ADR 0025).
@@ -399,6 +425,13 @@ mod tests {
         scene.camera.ortho_height = 48.5;
         let text = scene.to_toml().unwrap();
         assert!(text.contains("projection = \"orthographic\""), "{text}");
+        let mut slot = scene.clone();
+        slot.camera.projection = Projection::PanoramicSlot;
+        assert!(
+            slot.to_toml()
+                .unwrap()
+                .contains("projection = \"panoramic_slot\"")
+        );
         let back = Scene::from_toml(&text).unwrap();
         assert_eq!(back.camera, scene.camera);
     }

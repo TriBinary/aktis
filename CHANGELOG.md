@@ -22,6 +22,10 @@ uses [Semantic Versioning](https://semver.org/).
   Orthographic, whose Height (view height in blocks) can be keyed. Isometric NE, NW, SE and
   SW buttons turn the camera into a true isometric view from that corner. Works in every
   engine; saved views keep it.
+- Wide projections in the path tracer: Fisheye and Stereographic (FOV up to 360° and
+  300°), 360° (a full equirectangular panorama; choosing it sets the canvas to 2:1) and
+  Panoramic (360° across, FOV up and down). The preview and shader packs show a normal
+  perspective view instead.
 - Click to focus: Pick in the Camera tab, then click a block in the viewport to set the
   Focus distance (Esc cancels). It picks whole blocks, so on slabs or plants it can be up
   to a block off.

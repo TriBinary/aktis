@@ -138,6 +138,25 @@ impl Canvas {
         Self::new(self.height, self.width)
     }
 
+    /// The 2:1 canvas a 360° panorama needs (M11): the width kept (a multiple of 4 for
+    /// Video, so both sides stay even, and at least 32 so the height is in range), the
+    /// height half of it.
+    pub fn panorama(self, mode: ProjectMode) -> Self {
+        let mut width = mode_side(mode, self.width).max(2 * MIN_SIDE);
+        if mode == ProjectMode::Video {
+            width = width.div_ceil(4) * 4;
+            if width > MAX_SIDE {
+                width -= 4;
+            }
+        }
+        Self::new(width, width / 2)
+    }
+
+    /// Whether the canvas is exactly 2:1.
+    pub fn is_panorama(&self) -> bool {
+        self.width == 2 * self.height
+    }
+
     /// "16:9", "4:5", or a decimal ("2.39:1") when the reduced ratio has a term over 32.
     pub fn aspect_label(&self) -> String {
         let g = gcd(self.width, self.height).max(1);
@@ -358,6 +377,30 @@ impl OutputSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panoramas_are_2_to_1() {
+        let c = Canvas::new(1920, 1080).panorama(ProjectMode::Image);
+        assert_eq!(c.size(), (1920, 960));
+        assert!(c.is_panorama() && !Canvas::new(1920, 1080).is_panorama());
+        assert_eq!(
+            Canvas::new(1001, 9).panorama(ProjectMode::Image).size(),
+            (1001, 500)
+        );
+        // Video: both sides even.
+        assert_eq!(
+            Canvas::new(1001, 9).panorama(ProjectMode::Video).size(),
+            (1004, 502)
+        );
+        assert_eq!(
+            Canvas::new(16, 16).panorama(ProjectMode::Video).size(),
+            (32, 16)
+        );
+        assert_eq!(
+            Canvas::new(MAX_SIDE, 9).panorama(ProjectMode::Video).size(),
+            (16384, 8192)
+        );
+    }
 
     #[test]
     fn sides_are_even_and_in_range() {

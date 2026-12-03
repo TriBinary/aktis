@@ -21,7 +21,7 @@ use aktis_render::textures::{self, GpuTextures};
 use aktis_render::{
     EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, readback,
 };
-use aktis_scene::ApertureShape;
+use aktis_scene::{ApertureShape, Projection};
 use glam::IVec3;
 use wgpu::util::DeviceExt;
 
@@ -1146,10 +1146,19 @@ impl RenderEngine for PathTracer {
                 if shaped_lens { 1.0 } else { 0.0 },
                 0.0,
             ],
-            projection: match rig.ortho_height {
-                None => [0.0; 4],
-                Some(h) => [1.0, h, 0.0, 0.0],
-            },
+            projection: [
+                match rig.projection {
+                    Projection::Perspective => 0.0,
+                    Projection::Orthographic => 1.0,
+                    Projection::Fisheye => 2.0,
+                    Projection::Stereographic => 3.0,
+                    Projection::Equirectangular => 4.0,
+                    Projection::PanoramicSlot => 5.0,
+                },
+                rig.ortho_height.unwrap_or(0.0),
+                rig.pixel_angle(),
+                rig.fov,
+            ],
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));

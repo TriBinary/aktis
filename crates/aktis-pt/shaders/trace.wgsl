@@ -67,8 +67,10 @@ struct Frame {
     // Thin lens (M11): x = lens radius in blocks (0 = pinhole), y = focus distance along
     // forward (blocks), z = 1 to sample the lens mask (binding 15), 0 for a round lens.
     lens: vec4<f32>,
-    // Projection (M11): x = 0 perspective, 1 orthographic; y = orthographic view height in
-    // blocks.
+    // Projection (M11, aktis_scene::Projection): x = 0 perspective, 1 orthographic,
+    // 2 fisheye, 3 stereographic, 4 equirectangular, 5 panoramic slot; y = orthographic view
+    // height in blocks; z = angle per pixel near the centre (CameraRig::pixel_angle, for mip
+    // levels); w = fov_y in radians (wide projections).
     projection: vec4<f32>,
 }
 
@@ -213,6 +215,8 @@ fn hit_lod(q: Quad, t: f32, dir: vec3<f32>) -> f32 {
     if frame.projection.x == 1.0 {
         // Parallel rays: a pixel covers the same width at every distance.
         footprint = frame.projection.y / f32(frame.size.y) / cos_theta;
+    } else if frame.projection.x > 1.5 {
+        footprint = t * frame.projection.z / cos_theta;
     }
     let uv_per_block = max(
         length(unpack2x16snorm(q.uv_a)) / max(length(a), 1e-6),
@@ -810,9 +814,52 @@ struct Ray {
     dir: vec3<f32>,
 }
 
-// Pinhole ray through `pixel` (CameraRig::ray mirror): from the eye for perspective; for
-// orthographic, parallel to forward from the camera's plane.
+// Direction through `pixel` of a wide projection in camera space (x right, y up, z forward),
+// or zero where the image shows nothing (CameraRig::wide_dir mirror).
+fn wide_dir(pixel: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(frame.size.xy);
+    let ndc = vec2<f32>(2.0 * pixel.x / size.x - 1.0, 1.0 - 2.0 * pixel.y / size.y);
+    let fov = frame.projection.w;
+    let longitude = ndc.x * PI;
+    let kind = frame.projection.x;
+    if kind == 2.0 || kind == 3.0 {
+        let p = vec2<f32>(ndc.x * frame.forward.w, ndc.y);
+        let r = length(p);
+        var theta = r * fov * 0.5;
+        if kind == 3.0 {
+            theta = 2.0 * atan(r * tan(fov * 0.25));
+        }
+        if theta > PI {
+            return vec3<f32>(0.0);
+        }
+        var side = vec2<f32>(0.0);
+        if r > 0.0 {
+            side = p / r;
+        }
+        return vec3<f32>(side * sin(theta), cos(theta));
+    }
+    if kind == 4.0 {
+        let latitude = ndc.y * 0.5 * PI;
+        return vec3<f32>(cos(latitude) * sin(longitude), sin(latitude),
+            cos(latitude) * cos(longitude));
+    }
+    // Panoramic slot: perspective up and down, below 180°.
+    let tan_half = tan(min(fov, radians(179.0)) * 0.5);
+    return vec3<f32>(sin(longitude), ndc.y * tan_half, cos(longitude));
+}
+
+// Pinhole ray through `pixel` (CameraRig::ray mirror): from the eye for perspective and the
+// wide projections; for orthographic, parallel to forward from the camera's plane. A zero
+// direction marks a pixel that shows nothing (a fisheye's corners beyond 360°).
 fn pinhole_ray(pixel: vec2<f32>) -> Ray {
+    if frame.projection.x > 1.5 {
+        let d = wide_dir(pixel);
+        if d.z == 0.0 && d.x == 0.0 && d.y == 0.0 {
+            return Ray(frame.eye.xyz, d);
+        }
+        return Ray(frame.eye.xyz, normalize(frame.right.xyz * d.x + frame.up.xyz * d.y
+            + frame.forward.xyz * d.z));
+    }
     let w = image_window(pixel);
     if frame.projection.x == 1.0 {
         let o = w * (0.5 * frame.projection.y);
@@ -824,11 +871,12 @@ fn pinhole_ray(pixel: vec2<f32>) -> Ray {
 }
 
 // Camera ray through `pixel` with the thin lens (CameraRig::lens_ray mirror). Aperture 0
-// draws no random numbers, so pinhole images stay exactly as before.
+// draws no random numbers, so pinhole images stay exactly as before; the wide projections
+// have no lens.
 fn camera_ray(pixel: vec2<f32>) -> Ray {
     let start = pinhole_ray(pixel);
     let dir = start.dir;
-    if frame.lens.x <= 0.0 {
+    if frame.lens.x <= 0.0 || frame.projection.x > 1.5 {
         return start;
     }
     let focus = start.origin + dir * (frame.lens.y / dot(dir, frame.forward.xyz));
@@ -1919,7 +1967,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if frame.size.w == VIEW_ALBEDO {
         let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
         let ray = pinhole_ray(pixel);
-        let color = albedo(ray.origin, ray.dir);
+        var color = vec3<f32>(0.0);
+        if any(ray.dir != vec3<f32>(0.0)) {
+            color = albedo(ray.origin, ray.dir);
+        }
         textureStore(output, vec2<i32>(gid.xy), vec4<f32>(linear_to_srgb(color), 1.0));
         return;
     }
@@ -1928,7 +1979,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // map's bytes.
         let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
         let ray = pinhole_ray(pixel);
-        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(map_view(ray.origin, ray.dir), 1.0));
+        var data = vec3<f32>(0.0);
+        if any(ray.dir != vec3<f32>(0.0)) {
+            data = map_view(ray.origin, ray.dir);
+        }
+        textureStore(output, vec2<i32>(gid.xy), vec4<f32>(data, 1.0));
         return;
     }
 
@@ -1938,7 +1993,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
     let feature_view = frame.size.w != VIEW_PATH;
     let ray = camera_ray(pixel);
-    var l = path_radiance(ray.origin, ray.dir, feature_view);
+    var l = vec3<f32>(0.0);
+    if any(ray.dir != vec3<f32>(0.0)) {
+        l = path_radiance(ray.origin, ray.dir, feature_view);
+    } else {
+        // Outside a fisheye's 360° circle: black, with empty denoiser features.
+        feature_albedo = vec3<f32>(0.0);
+        feature_normal = vec3<f32>(0.0);
+    }
 
     // Denoiser features, accumulated like the radiance (same jitter, so the same pixel filter).
     var albedo_sum = vec4<f32>(feature_albedo, 1.0);

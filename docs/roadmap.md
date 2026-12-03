@@ -1548,10 +1548,15 @@ Answers (maintainer, 2026-12-03, all defaults):
       answer 9) in the preview, path tracer (`pinhole_ray`) and shader packs; Projection,
       Height and Isometric NE/NW/SE/SW (35.26°, answer 10; `iso.rs`) in the Camera tab; GPU
       test `orthographic_keeps_parallel_edges_parallel`, preset and rig unit tests.
-- [ ] 6. **Wide projections** (pt) *(Chunky: Fisheye, Stereographic, Panoramic,
+- [x] 6. **Wide projections** (pt) *(Chunky: Fisheye, Stereographic, Panoramic,
       PanoramicSlot projectors; roadmap M9 "360° panoramas")*: fisheye, stereographic,
       equirectangular 360°, panoramic slot. *Verify:* direction-mapping unit tests per
       projection (centre, edges, poles).
+      *Done:* `Projection::{Fisheye, Stereographic, Equirectangular, PanoramicSlot}`
+      (`fov_y` as in answer 7); `CameraRig::ray` → `Option` with `wide_dir`, mirrored by the
+      WGSL `wide_dir`; no lens or shift; the raster engines draw a perspective stand-in
+      (`raster_fov_y`, ≤ 110°); 360° sets the canvas to 2:1 with a note (answer 3). Unit
+      tests per projection and GPU test `wide_projections_match_the_shared_camera`.
 - [ ] 7. **VR stereo** (pt) *(Chunky: ODS projectors)*: omni-directional stereo left, right
       and both eyes stacked, with eye separation. *Verify:* unit tests: the two eyes differ by
       the separation at the horizon and meet at the poles.

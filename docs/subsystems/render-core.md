@@ -76,12 +76,26 @@ are marked or hidden (`UnknownBlocks`). See "Biome tints" below.
   The preview's fog starts on the plane too (`forward.w` = 1 in its frame uniform). Unit
   tests: parallel rays land back on their pixel, the image is `height` blocks tall at any
   distance, depth runs 1 → 0, shift and the lens work as in perspective. Standard
-  parallel projection; Chunky's `ParallelProjector` wasn't read. Thin lens (M11,
+  parallel projection; Chunky's `ParallelProjector` wasn't read.
+  Wide projections (M11 task 6, path tracer only): `ray(pixel)` returns `Option` and maps
+  through `wide_dir` in camera space, from the eye, without lens shift or lens. Fisheye
+  (equidistant): angle from `forward` θ = r · fov/2, r = distance from the centre in half
+  image heights; `None` past θ = 180° (a 360° fisheye's corners). Stereographic:
+  θ = 2·atan(r · tan(fov/4)). Equirectangular: longitude = (2x/width − 1)·180°, latitude
+  = (1 − 2y/height)·90° (fov ignored). Panoramic slot: the same longitude, perspective up
+  and down (`ndc.y · tan(fov/2)`, fov below 180°). All in the camera's basis, so pitch and
+  roll tilt the panorama. `pixel_angle()` is the angle a pixel spans near the centre (the
+  path tracer's mip level). The raster engines draw these as perspective:
+  `raster_fov_y(camera)` clamps the field of view to `MAX_PERSPECTIVE_FOV` (179°) for
+  perspective and `STAND_IN_FOV` (110°) for the stand-in; `tan_half_fov`, `proj()` and
+  `ray_dir()` use it. Unit tests per projection: centre, edges and poles (equirectangular),
+  the angle laws, nothing beyond 360°, no lens. Standard mappings; Chunky's projector code
+  wasn't read. Thin lens (M11,
   ADR 0025): `aperture` and `focus_distance` (clamped to ≥ 0 and ≥ `MIN_FOCUS_DISTANCE`),
   `lens_ray(pixel, lens_point)` → `(origin, dir)` from a point on the unit lens (× aperture;
   `concentric_disk(sample)` for a round lens, a lens mask's sample for other shapes, M11
-  task 3) towards the focus plane, starting from `ray(pixel)`; aperture 0 gives
-  `ray(pixel)`. Unit tests: every lens ray of a pixel meets on the focus plane;
+  task 3) towards the focus plane, starting from `ray(pixel)`; aperture 0 (and every wide
+  projection) gives `ray(pixel)`. Unit tests: every lens ray of a pixel meets on the focus plane;
   the disk mapping stays inside the unit disk. The preview ignores the lens. Pixel
   coordinates: (0, 0) is the image's top-left corner, y down, pixel centres at `i + 0.5`.
   Both engines use it, so their images line up; a unit test checks that every primary ray

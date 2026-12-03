@@ -14,7 +14,7 @@ pub const MAX_PICK_DISTANCE: f32 = 4096.0;
 /// doesn't move the picked point.
 pub fn pick_focus(grid: &BlockGrid, camera: &Camera, size: (u32, u32), pixel: Vec2) -> Option<f32> {
     let rig = CameraRig::new(camera, IVec3::ZERO, size);
-    let (origin, dir) = rig.ray(pixel);
+    let (origin, dir) = rig.ray(pixel)?;
     let solid = grid.states().pickable();
     let hit = grid.pick(origin, dir, MAX_PICK_DISTANCE, &solid)?;
     Some((hit.t * dir.dot(rig.forward)).max(MIN_FOCUS_DISTANCE))
