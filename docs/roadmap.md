@@ -1557,9 +1557,14 @@ Answers (maintainer, 2026-12-03, all defaults):
       WGSL `wide_dir`; no lens or shift; the raster engines draw a perspective stand-in
       (`raster_fov_y`, ≤ 110°); 360° sets the canvas to 2:1 with a note (answer 3). Unit
       tests per projection and GPU test `wide_projections_match_the_shared_camera`.
-- [ ] 7. **VR stereo** (pt) *(Chunky: ODS projectors)*: omni-directional stereo left, right
+- [x] 7. **VR stereo** (pt) *(Chunky: ODS projectors)*: omni-directional stereo left, right
       and both eyes stacked, with eye separation. *Verify:* unit tests: the two eyes differ by
       the separation at the horizon and meet at the poles.
+      *Done:* `Projection::{OdsLeft, OdsRight, OdsStacked}` and `camera.eye_separation`
+      (0.065, a track; answer 16); `CameraRig::ods_ray` (offset × cos(latitude)) mirrored by
+      the WGSL `ods_ray`; VR left/right/both and Eye gap in the Camera tab, canvas 2:1 or
+      1:1 (`Canvas::with_ratio`); rig unit tests and the VR cases of
+      `wide_projections_match_the_shared_camera`.
 - [ ] 8. **Motion blur** (pt, render, app) *(M7)*: rays at random times within the shutter,
       camera from the timeline at that time. *Verify:* a moving-camera test frame blurs along
       the motion; a still camera is unchanged.

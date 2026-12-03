@@ -55,6 +55,9 @@ pub struct CameraRig {
     /// stereographic); the panoramic slot uses [`CameraRig::tan_half_fov`] of its own,
     /// below 180°.
     pub fov: f32,
+    /// Distance between the eyes in blocks for the VR projections (`Camera::eye_separation`,
+    /// at least 0).
+    pub eye_separation: f32,
     /// View height in blocks when the camera is orthographic (`Camera::ortho_height`, at
     /// least [`MIN_ORTHO_HEIGHT`]); `None` for a perspective camera.
     pub ortho_height: Option<f32>,
@@ -85,6 +88,7 @@ impl CameraRig {
             tan_half_fov: (raster_fov_y(camera).to_radians() * 0.5).tan(),
             projection: camera.projection,
             fov: camera.fov_y.clamp(1.0, 360.0).to_radians(),
+            eye_separation: camera.eye_separation.max(0.0),
             ortho_height: (camera.projection == Projection::Orthographic)
                 .then(|| camera.ortho_height.max(MIN_ORTHO_HEIGHT)),
             aspect: size.0 as f32 / size.1 as f32,
@@ -144,7 +148,8 @@ impl CameraRig {
     }
 
     /// The pinhole primary ray through `pixel`: `(origin, unit direction)`, origin relative
-    /// to the world origin. Perspective and wide rays start at the eye; orthographic rays
+    /// to the world origin. Perspective and wide rays start at the eye, VR rays half the eye
+    /// separation beside it; orthographic rays
     /// start on the camera's plane, `ortho_height / 2` blocks per half image height off the
     /// eye. `None` where the image shows nothing: a fisheye's corners beyond 360°. The path
     /// tracer's `pinhole_ray` mirrors it.
@@ -156,13 +161,45 @@ impl CameraRig {
         if self.projection.is_raster() {
             return Some((self.eye, self.ray_dir(pixel)));
         }
-        let local = self.wide_dir(pixel)?;
-        let dir = self.right * local.x + self.up * local.y + self.forward * local.z;
-        Some((self.eye, dir.normalize()))
+        let (local, offset) = self.wide_ray(pixel)?;
+        let world = |v: Vec3| self.right * v.x + self.up * v.y + self.forward * v.z;
+        Some((self.eye + world(offset), world(local).normalize()))
     }
 
-    /// Direction through `pixel` of a wide projection, in camera space (x right, y up,
-    /// z forward); lens shift doesn't apply. See [`Projection`].
+    /// Ray through `pixel` of a wide or VR projection, in camera space (x right, y up,
+    /// z forward): `(direction, origin offset from the eye)`; the offset is zero except
+    /// for the VR projections. Lens shift doesn't apply. See [`Projection`].
+    fn wide_ray(&self, pixel: Vec2) -> Option<(Vec3, Vec3)> {
+        if self.projection.is_stereo() {
+            return Some(self.ods_ray(pixel));
+        }
+        Some((self.wide_dir(pixel)?, Vec3::ZERO))
+    }
+
+    /// Omni-directional stereo (M11 task 7): an equirectangular panorama per eye whose rays
+    /// start on a circle of diameter [`CameraRig::eye_separation`] round the eye, each
+    /// offset sideways from its own direction (left eye to the left). The offset shrinks
+    /// with `cos(latitude)`, so the eyes meet straight up and down and the poles don't
+    /// swirl. Stacked: the left eye in the top half, the right eye in the bottom half.
+    fn ods_ray(&self, pixel: Vec2) -> (Vec3, Vec3) {
+        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
+        let (side, y, height) = match self.projection {
+            Projection::OdsLeft => (-1.0, pixel.y, h),
+            Projection::OdsRight => (1.0, pixel.y, h),
+            _ if pixel.y < h * 0.5 => (-1.0, pixel.y, h * 0.5),
+            _ => (1.0, pixel.y - h * 0.5, h * 0.5),
+        };
+        let longitude = (2.0 * pixel.x / w - 1.0) * std::f32::consts::PI;
+        let latitude = (1.0 - 2.0 * y / height) * std::f32::consts::FRAC_PI_2;
+        let (sl, cl) = latitude.sin_cos();
+        let (so, co) = longitude.sin_cos();
+        let dir = Vec3::new(cl * so, sl, cl * co);
+        // Horizontal, at right angles to the direction: the eye's right at that longitude.
+        let offset = Vec3::new(co, 0.0, -so) * (side * 0.5 * self.eye_separation * cl);
+        (dir, offset)
+    }
+
+    /// Direction through `pixel` of a wide (non-VR) projection, in camera space.
     fn wide_dir(&self, pixel: Vec2) -> Option<Vec3> {
         let (w, h) = (self.size.0 as f32, self.size.1 as f32);
         let ndc = Vec2::new(2.0 * pixel.x / w - 1.0, 1.0 - 2.0 * pixel.y / h);
@@ -196,7 +233,7 @@ impl CameraRig {
                 let tan = (self.fov.min(MAX_PERSPECTIVE_FOV.to_radians()) * 0.5).tan();
                 Some(Vec3::new(so, ndc.y * tan, co))
             }
-            Projection::Perspective | Projection::Orthographic => unreachable!("raster"),
+            _ => unreachable!("raster or VR"),
         }
     }
 
@@ -212,6 +249,8 @@ impl CameraRig {
             Projection::Stereographic => 4.0 * (self.fov * 0.25).tan() / h,
             Projection::Equirectangular => std::f32::consts::PI / h,
             Projection::PanoramicSlot => std::f32::consts::TAU / w,
+            Projection::OdsLeft | Projection::OdsRight => std::f32::consts::PI / h,
+            Projection::OdsStacked => std::f32::consts::TAU / h,
         }
     }
 
@@ -636,6 +675,80 @@ mod tests {
         // Up and down is perspective: a quarter of the height is atan(0.5), not 22.5°.
         let q = at(1800.0, 150.0);
         assert!((q.y.atan2(q.z).to_degrees() - 0.5f32.atan().to_degrees()).abs() < 1e-2);
+    }
+
+    fn ods(projection: Projection, size: (u32, u32)) -> CameraRig {
+        let camera = Camera {
+            projection,
+            eye_separation: 0.065,
+            // Near the origin, so f32 keeps the 6.5 cm gap precise.
+            position: Vec3::new(0.5, 0.25, -0.5),
+            yaw: 30.0,
+            pitch: 20.0,
+            roll: 10.0,
+            ..Camera::default()
+        };
+        CameraRig::new(&camera, IVec3::ZERO, size)
+    }
+
+    #[test]
+    fn stereo_eyes_differ_by_the_separation_at_the_horizon() {
+        let (l, r) = (
+            ods(Projection::OdsLeft, (2000, 1000)),
+            ods(Projection::OdsRight, (2000, 1000)),
+        );
+        for x in [0.5, 500.0, 1000.0, 1333.3, 1999.5] {
+            let px = Vec2::new(x, 500.0);
+            let ((lo, ld), (ro, rd)) = (l.ray(px).unwrap(), r.ray(px).unwrap());
+            assert!(ld.abs_diff_eq(rd, 1e-6), "the eyes look the same way");
+            let gap = ro - lo;
+            assert!((gap.length() - 0.065).abs() < 1e-6, "{x}: {}", gap.length());
+            assert!(gap.dot(ld).abs() < 1e-6, "{x}: sideways");
+            assert!(
+                (lo + ro).abs_diff_eq(l.eye * 2.0, 1e-5),
+                "{x}: either side of the eye"
+            );
+            // The right eye is on the right of the direction it looks.
+            assert!(gap.dot(ld.cross(l.up)) > 0.0, "{x}");
+        }
+        // Straight ahead, the left eye sits along −right.
+        let (lo, _) = l.ray(Vec2::new(1000.0, 500.0)).unwrap();
+        assert!((lo - l.eye).abs_diff_eq(-l.right * 0.0325, 1e-6));
+    }
+
+    #[test]
+    fn stereo_eyes_meet_at_the_poles() {
+        let (l, r) = (
+            ods(Projection::OdsLeft, (2000, 1000)),
+            ods(Projection::OdsRight, (2000, 1000)),
+        );
+        for (y, pole) in [(0.0, 1.0), (1000.0, -1.0)] {
+            for x in [10.0, 900.0] {
+                let px = Vec2::new(x, y);
+                let ((lo, ld), (ro, _)) = (l.ray(px).unwrap(), r.ray(px).unwrap());
+                assert!(lo.abs_diff_eq(ro, 1e-6) && lo.abs_diff_eq(l.eye, 1e-6));
+                assert!(ld.abs_diff_eq(l.up * pole, 1e-5));
+            }
+        }
+        // Halfway up, the gap is cos 45° of the separation.
+        let px = Vec2::new(700.0, 250.0);
+        let gap = r.ray(px).unwrap().0 - l.ray(px).unwrap().0;
+        assert!((gap.length() - 0.065 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stacked_stereo_puts_the_left_eye_on_top() {
+        let both = ods(Projection::OdsStacked, (2000, 2000));
+        let (l, r) = (
+            ods(Projection::OdsLeft, (2000, 1000)),
+            ods(Projection::OdsRight, (2000, 1000)),
+        );
+        for px in [Vec2::new(300.5, 400.5), Vec2::new(1700.0, 999.0)] {
+            assert_eq!(both.ray(px), l.ray(px), "top: left eye");
+            let below = both.ray(px + Vec2::new(0.0, 1000.0)).unwrap();
+            let want = r.ray(px).unwrap();
+            assert!(below.0.abs_diff_eq(want.0, 1e-5) && below.1.abs_diff_eq(want.1, 1e-5));
+        }
     }
 
     #[test]

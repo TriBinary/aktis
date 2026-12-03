@@ -90,7 +90,14 @@ are marked or hidden (`UnknownBlocks`). See "Biome tints" below.
   perspective and `STAND_IN_FOV` (110°) for the stand-in; `tan_half_fov`, `proj()` and
   `ray_dir()` use it. Unit tests per projection: centre, edges and poles (equirectangular),
   the angle laws, nothing beyond 360°, no lens. Standard mappings; Chunky's projector code
-  wasn't read. Thin lens (M11,
+  wasn't read. VR stereo (M11 task 7, `ods_ray`): an equirectangular panorama per eye; each
+  ray starts `eye_separation / 2 · cos(latitude)` beside the eye, horizontal and at right
+  angles to its own direction (left eye to the left), so the eyes are the full separation
+  apart at the horizon and meet at the poles. `OdsStacked`: left eye in the top half, right
+  eye in the bottom half. Unit tests: the eyes look the same way, sit the separation apart,
+  sideways, either side of the eye at the horizon, meet at both poles, and the stacked image
+  is the two eyes. Built from the omni-directional stereo idea (rays tangent to a viewing
+  circle); Chunky's ODS projectors weren't read. Thin lens (M11,
   ADR 0025): `aperture` and `focus_distance` (clamped to ≥ 0 and ≥ `MIN_FOCUS_DISTANCE`),
   `lens_ray(pixel, lens_point)` → `(origin, dir)` from a point on the unit lens (× aperture;
   `concentric_disk(sample)` for a round lens, a lens mask's sample for other shapes, M11

@@ -21,6 +21,9 @@ pub const DEFAULT_ORTHO_HEIGHT: f32 = 32.0;
 /// Smallest orthographic view height, in blocks; every engine clamps to it.
 pub const MIN_ORTHO_HEIGHT: f32 = 0.1;
 
+/// Distance between the eyes of a new VR camera, in blocks (a person's, 6.5 cm).
+pub const DEFAULT_EYE_SEPARATION: f32 = 0.065;
+
 /// Everything needed to describe how a world should be rendered.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -57,6 +60,9 @@ pub struct Camera {
     /// View height in blocks for [`Projection::Orthographic`] (the width follows the
     /// canvas), at least [`MIN_ORTHO_HEIGHT`].
     pub ortho_height: f32,
+    /// Distance between the eyes in blocks for the VR projections
+    /// ([`Projection::OdsLeft`], [`Projection::OdsRight`], [`Projection::OdsStacked`]).
+    pub eye_separation: f32,
     /// Exposure in stops (EV): the path tracer scales radiance by `2^exposure` before
     /// tonemapping. `0` = no change. The preview ignores it.
     pub exposure: f32,
@@ -103,18 +109,47 @@ pub enum Projection {
     /// 360° across, perspective up and down ([`Camera::fov_y`]): a cylinder round the
     /// camera. Path tracer only.
     PanoramicSlot,
+    /// Omni-directional stereo, left eye: a 360° panorama whose rays start
+    /// [`Camera::eye_separation`] / 2 to the left of the camera, turning with the view
+    /// direction, for VR headsets. For a 2:1 canvas. Path tracer only.
+    OdsLeft,
+    /// Omni-directional stereo, right eye.
+    OdsRight,
+    /// Both eyes in one image, left on top, right below: for a 1:1 canvas.
+    OdsStacked,
 }
 
 impl Projection {
     /// Every projection, in UI order.
-    pub const ALL: [Projection; 6] = [
+    pub const ALL: [Projection; 9] = [
         Projection::Perspective,
         Projection::Orthographic,
         Projection::Fisheye,
         Projection::Stereographic,
         Projection::Equirectangular,
         Projection::PanoramicSlot,
+        Projection::OdsLeft,
+        Projection::OdsRight,
+        Projection::OdsStacked,
     ];
+
+    /// Whether it is one of the VR (omni-directional stereo) projections.
+    pub fn is_stereo(self) -> bool {
+        matches!(
+            self,
+            Projection::OdsLeft | Projection::OdsRight | Projection::OdsStacked
+        )
+    }
+
+    /// Width ÷ height of the canvas a 360° projection needs: 2 for equirectangular and one
+    /// eye, 1 for both eyes stacked; `None` for the others.
+    pub fn canvas_ratio(self) -> Option<u32> {
+        match self {
+            Projection::Equirectangular | Projection::OdsLeft | Projection::OdsRight => Some(2),
+            Projection::OdsStacked => Some(1),
+            _ => None,
+        }
+    }
 
     /// Whether the preview and shader packs can draw it; they draw the others as
     /// perspective.
@@ -254,6 +289,7 @@ impl Default for Camera {
             projection: Projection::Perspective,
             fov_y: 70.0,
             ortho_height: DEFAULT_ORTHO_HEIGHT,
+            eye_separation: DEFAULT_EYE_SEPARATION,
             exposure: 0.0,
             aperture: 0.0,
             focus_distance: DEFAULT_FOCUS_DISTANCE,
@@ -405,6 +441,7 @@ mod tests {
             (scene.camera.projection, scene.camera.ortho_height),
             (Projection::Perspective, DEFAULT_ORTHO_HEIGHT)
         );
+        assert_eq!(scene.camera.eye_separation, DEFAULT_EYE_SEPARATION);
         assert_eq!(
             (scene.sun.altitude, scene.sun.angular_diameter),
             (20.0, 0.53)
@@ -432,6 +469,11 @@ mod tests {
                 .unwrap()
                 .contains("projection = \"panoramic_slot\"")
         );
+        slot.camera.projection = Projection::OdsStacked;
+        slot.camera.eye_separation = 0.1;
+        let stereo = slot.to_toml().unwrap();
+        assert!(stereo.contains("projection = \"ods_stacked\""), "{stereo}");
+        assert_eq!(Scene::from_toml(&stereo).unwrap(), slot);
         let back = Scene::from_toml(&text).unwrap();
         assert_eq!(back.camera, scene.camera);
     }

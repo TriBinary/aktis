@@ -74,6 +74,8 @@ pub struct View {
     pub projection: aktis_scene::Projection,
     /// Orthographic view height in blocks (M11).
     pub ortho_height: f32,
+    /// Distance between the eyes in blocks, VR projections (M11; missing = 0.065).
+    pub eye_separation: f32,
     /// Lens radius in blocks (M11; missing in older files = 0, pinhole).
     pub aperture: f32,
     /// Focus distance in blocks (M11).
@@ -100,6 +102,7 @@ impl View {
             fov_y: camera.fov_y,
             projection: camera.projection,
             ortho_height: camera.ortho_height,
+            eye_separation: camera.eye_separation,
             aperture: camera.aperture,
             focus_distance: camera.focus_distance,
             shift_x: camera.shift_x,
@@ -118,6 +121,7 @@ impl View {
         camera.fov_y = self.fov_y;
         camera.projection = self.projection;
         camera.ortho_height = self.ortho_height;
+        camera.eye_separation = self.eye_separation;
         camera.aperture = self.aperture;
         camera.focus_distance = self.focus_distance;
         camera.shift_x = self.shift_x;

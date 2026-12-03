@@ -1144,7 +1144,7 @@ impl RenderEngine for PathTracer {
                 rig.aperture,
                 rig.focus_distance,
                 if shaped_lens { 1.0 } else { 0.0 },
-                0.0,
+                rig.eye_separation,
             ],
             projection: [
                 match rig.projection {
@@ -1154,6 +1154,9 @@ impl RenderEngine for PathTracer {
                     Projection::Stereographic => 3.0,
                     Projection::Equirectangular => 4.0,
                     Projection::PanoramicSlot => 5.0,
+                    Projection::OdsLeft => 6.0,
+                    Projection::OdsRight => 7.0,
+                    Projection::OdsStacked => 8.0,
                 },
                 rig.ortho_height.unwrap_or(0.0),
                 rig.pixel_angle(),

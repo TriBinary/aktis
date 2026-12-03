@@ -21,7 +21,8 @@ shape (task 3): `camera.aperture_shape` and `camera.aperture_mask`. Lens shift (
 `camera.projection` (`perspective` | `orthographic`) and `camera.ortho_height`, read by all
 three engines. Wide projections (task 6): `fisheye`, `stereographic`, `equirectangular`,
 `panoramic_slot`, path tracer only (`Projection::is_raster` is false: the preview and
-shader packs draw a perspective stand-in). The VR projections (task 7) are `Planned`.
+shader packs draw a perspective stand-in). VR stereo (task 7): `ods_left`, `ods_right`,
+`ods_stacked` and `camera.eye_separation`, path tracer only.
 
 ## Design
 
@@ -47,10 +48,12 @@ yaw = 0.0
 pitch = 20.0
 roll = 0.0          # degrees; positive turns the camera clockwise as seen through it
 projection = "perspective"  # perspective | orthographic | fisheye | stereographic |
-                    # equirectangular | panoramic_slot (M11); not animatable
+                    # equirectangular | panoramic_slot | ods_left | ods_right |
+                    # ods_stacked (M11); not animatable
 fov_y = 70.0        # vertical, degrees: perspective (< 180), fisheye and stereographic
                     # (≤ 360), panoramic_slot's strip; equirectangular ignores it
 ortho_height = 32.0 # orthographic view height in blocks (min 0.1); width follows the canvas
+eye_separation = 0.065  # blocks between the eyes, VR projections (ods_*)
 exposure = 0.0      # EV; path tracer only (2^exposure before tonemapping)
 aperture = 0.0      # lens radius in blocks; 0 = pinhole (all sharp); path tracer only
 focus_distance = 16.0  # blocks along the view direction in focus (min 0.05); path tracer only
@@ -243,6 +246,7 @@ roll = 0.0
 fov_y = 70.0
 projection = "perspective"       # M11; missing = perspective
 ortho_height = 32.0              # M11; missing = 32
+eye_separation = 0.065           # M11; missing = 0.065
 aperture = 0.0                   # M11; missing = 0 (pinhole)
 focus_distance = 16.0            # M11; missing = 16
 shift_x = 0.0                    # M11; missing = 0

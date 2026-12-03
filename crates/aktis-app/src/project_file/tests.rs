@@ -97,6 +97,7 @@ fn image() -> ProjectFile {
             fov_y: 50.0,
             projection: aktis_scene::Projection::Orthographic,
             ortho_height: 64.0,
+            eye_separation: 0.1,
             aperture: 0.2,
             focus_distance: 30.0,
             shift_x: 0.0,
@@ -221,6 +222,7 @@ fn views_keep_the_lens_and_older_views_are_pinhole() {
     assert_eq!(old.aperture_shape, aktis_scene::ApertureShape::Circle);
     assert!(old.aperture_mask.is_empty());
     assert_eq!(old.projection, aktis_scene::Projection::Perspective);
+    assert_eq!(old.eye_separation, aktis_scene::DEFAULT_EYE_SEPARATION);
 }
 
 #[test]

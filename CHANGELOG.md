@@ -26,6 +26,9 @@ uses [Semantic Versioning](https://semver.org/).
   300°), 360° (a full equirectangular panorama; choosing it sets the canvas to 2:1) and
   Panoramic (360° across, FOV up and down). The preview and shader packs show a normal
   perspective view instead.
+- VR stereo in the path tracer: VR left, VR right and VR both (left eye on top) render
+  360° stereo panoramas for headsets. Eye gap sets the distance between the eyes (6.5 cm
+  by default) and can be keyed; the canvas is set to 2:1, or 1:1 for both eyes.
 - Click to focus: Pick in the Camera tab, then click a block in the viewport to set the
   Focus distance (Esc cancels). It picks whole blocks, so on slabs or plants it can be up
   to a block off.

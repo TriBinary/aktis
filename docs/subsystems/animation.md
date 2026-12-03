@@ -52,7 +52,7 @@ track; everything else is a scalar track.
 
 | Group | Tracks |
 |---|---|
-| Camera | `position` (vec3, spatial path), `yaw`, `pitch`, `roll` (new), `fov_y`, `exposure`, `aperture`, `focus_distance`, `shift_x`, `shift_y`, `ortho_height` (M11), `look_at` (vec3, optional, see "Camera paths") |
+| Camera | `position` (vec3, spatial path), `yaw`, `pitch`, `roll` (new), `fov_y`, `exposure`, `aperture`, `focus_distance`, `shift_x`, `shift_y`, `ortho_height`, `eye_separation` (M11), `look_at` (vec3, optional, see "Camera paths") |
 | Sun | `azimuth`, `altitude`, `intensity`, `angular_diameter` |
 | Sky | `intensity`, `turbidity` |
 | Fog | `density`, `height_falloff`, `base_height`, `color` (vec3, linear RGB), `anisotropy` |

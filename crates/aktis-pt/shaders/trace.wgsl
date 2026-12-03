@@ -65,10 +65,12 @@ struct Frame {
     // w = unused (each column carries its biome's water tint, M10).
     far_misc: vec4<u32>,
     // Thin lens (M11): x = lens radius in blocks (0 = pinhole), y = focus distance along
-    // forward (blocks), z = 1 to sample the lens mask (binding 15), 0 for a round lens.
+    // forward (blocks), z = 1 to sample the lens mask (binding 15), 0 for a round lens,
+    // w = eye separation in blocks (VR projections, which have no lens).
     lens: vec4<f32>,
     // Projection (M11, aktis_scene::Projection): x = 0 perspective, 1 orthographic,
-    // 2 fisheye, 3 stereographic, 4 equirectangular, 5 panoramic slot; y = orthographic view
+    // 2 fisheye, 3 stereographic, 4 equirectangular, 5 panoramic slot, 6 ODS left eye,
+    // 7 ODS right eye, 8 ODS both eyes stacked (left on top); y = orthographic view
     // height in blocks; z = angle per pixel near the centre (CameraRig::pixel_angle, for mip
     // levels); w = fov_y in radians (wide projections).
     projection: vec4<f32>,
@@ -848,10 +850,40 @@ fn wide_dir(pixel: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(sin(longitude), ndc.y * tan_half, cos(longitude));
 }
 
+// Omni-directional stereo (CameraRig::ods_ray mirror): an equirectangular panorama per eye,
+// rays starting half the eye separation beside the eye, at right angles to their direction,
+// scaled by cos(latitude) so the eyes meet at the poles.
+fn ods_ray(pixel: vec2<f32>) -> Ray {
+    let size = vec2<f32>(frame.size.xy);
+    var side = -1.0;
+    var y = pixel.y;
+    var height = size.y;
+    if frame.projection.x == 7.0 {
+        side = 1.0;
+    } else if frame.projection.x == 8.0 {
+        height = size.y * 0.5;
+        if pixel.y >= height {
+            side = 1.0;
+            y = pixel.y - height;
+        }
+    }
+    let longitude = (2.0 * pixel.x / size.x - 1.0) * PI;
+    let latitude = (1.0 - 2.0 * y / height) * 0.5 * PI;
+    let cl = cos(latitude);
+    let d = vec3<f32>(cl * sin(longitude), sin(latitude), cl * cos(longitude));
+    let o = vec3<f32>(cos(longitude), 0.0, -sin(longitude)) * (side * 0.5 * frame.lens.w * cl);
+    let origin = frame.eye.xyz + frame.right.xyz * o.x + frame.forward.xyz * o.z;
+    return Ray(origin, normalize(frame.right.xyz * d.x + frame.up.xyz * d.y
+        + frame.forward.xyz * d.z));
+}
+
 // Pinhole ray through `pixel` (CameraRig::ray mirror): from the eye for perspective and the
 // wide projections; for orthographic, parallel to forward from the camera's plane. A zero
 // direction marks a pixel that shows nothing (a fisheye's corners beyond 360°).
 fn pinhole_ray(pixel: vec2<f32>) -> Ray {
+    if frame.projection.x > 5.5 {
+        return ods_ray(pixel);
+    }
     if frame.projection.x > 1.5 {
         let d = wide_dir(pixel);
         if d.z == 0.0 && d.x == 0.0 && d.y == 0.0 {

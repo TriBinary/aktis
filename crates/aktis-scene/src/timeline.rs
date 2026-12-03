@@ -49,6 +49,8 @@ pub enum Property {
     CameraShiftY,
     /// `camera.ortho_height` (blocks).
     CameraOrthoHeight,
+    /// `camera.eye_separation` (blocks).
+    CameraEyeSeparation,
     /// `camera.look_at` (vec3): not a scene field; when keyed it sets yaw and pitch.
     CameraLookAt,
     /// `sun.azimuth` (degrees, wraps).
@@ -86,7 +88,7 @@ pub enum ValueKind {
 
 impl Property {
     /// Every property, in UI order (Camera, Sun, Sky, Fog).
-    pub const ALL: [Property; 23] = [
+    pub const ALL: [Property; 24] = [
         Property::CameraPosition,
         Property::CameraYaw,
         Property::CameraPitch,
@@ -98,6 +100,7 @@ impl Property {
         Property::CameraShiftX,
         Property::CameraShiftY,
         Property::CameraOrthoHeight,
+        Property::CameraEyeSeparation,
         Property::CameraLookAt,
         Property::SunAzimuth,
         Property::SunAltitude,
@@ -126,6 +129,7 @@ impl Property {
             Property::CameraShiftX => "camera.shift_x",
             Property::CameraShiftY => "camera.shift_y",
             Property::CameraOrthoHeight => "camera.ortho_height",
+            Property::CameraEyeSeparation => "camera.eye_separation",
             Property::CameraLookAt => "camera.look_at",
             Property::SunAzimuth => "sun.azimuth",
             Property::SunAltitude => "sun.altitude",
@@ -179,6 +183,7 @@ impl Property {
             Property::CameraShiftX => s(scene.camera.shift_x),
             Property::CameraShiftY => s(scene.camera.shift_y),
             Property::CameraOrthoHeight => s(scene.camera.ortho_height),
+            Property::CameraEyeSeparation => s(scene.camera.eye_separation),
             Property::CameraLookAt => return None,
             Property::SunAzimuth => s(scene.sun.azimuth),
             Property::SunAltitude => s(scene.sun.altitude),
@@ -216,6 +221,7 @@ impl Property {
             (Property::CameraShiftX, _) => &mut scene.camera.shift_x,
             (Property::CameraShiftY, _) => &mut scene.camera.shift_y,
             (Property::CameraOrthoHeight, _) => &mut scene.camera.ortho_height,
+            (Property::CameraEyeSeparation, _) => &mut scene.camera.eye_separation,
             (Property::SunAzimuth, _) => &mut scene.sun.azimuth,
             (Property::SunAltitude, _) => &mut scene.sun.altitude,
             (Property::SunIntensity, _) => &mut scene.sun.intensity,

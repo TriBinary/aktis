@@ -225,20 +225,29 @@ impl AktisApp {
                                 }
                             })
                             .response
-                            .on_hover_text("Fisheye and panoramas: path tracer only")
+                            .on_hover_text("Fisheye, panoramas and VR: path tracer only")
                     });
                 });
-                if cam.projection == Projection::Equirectangular {
+                if let Some(ratio) = cam.projection.canvas_ratio() {
                     keys.spacer(ui, |ui| {
                         theme::row(ui, "", |ui| {
-                            if self.canvas.is_panorama() {
-                                ui.weak("Canvas set to 2:1");
+                            if self.canvas.has_ratio(ratio) {
+                                ui.weak(format!("Canvas set to {ratio}:1"));
                             } else {
-                                theme::warn(ui, "Canvas isn't 2:1");
+                                theme::warn(ui, format!("Canvas isn't {ratio}:1"));
                                 if ui.small_button("Fix").clicked() {
                                     panorama_canvas = true;
                                 }
                             }
+                        });
+                    });
+                }
+                if cam.projection.is_stereo() {
+                    ui.horizontal(|ui| {
+                        keys.button(ui, Property::CameraEyeSeparation);
+                        theme::row(ui, "Eye gap", |ui| {
+                            theme::slider(ui, egui::Slider::new(&mut cam.eye_separation, 0.0..=1.0))
+                                .on_hover_text("Distance between the eyes in blocks")
                         });
                     });
                 }
@@ -458,11 +467,14 @@ impl AktisApp {
         // Projection, shape and mask aren't keyed: they go to the base scene.
         if edit.camera.projection != shown_before.camera.projection {
             self.scene.camera.projection = edit.camera.projection;
-            // A 360° panorama needs a 2:1 canvas (answer 3).
-            panorama_canvas |= edit.camera.projection == Projection::Equirectangular;
+            // A 360° projection needs a 2:1 canvas, stacked stereo 1:1 (answer 3).
+            panorama_canvas = true;
         }
-        if panorama_canvas && !self.canvas.is_panorama() {
-            self.canvas = self.canvas.panorama(self.mode);
+        if let Some(ratio) = edit.camera.projection.canvas_ratio()
+            && panorama_canvas
+            && !self.canvas.has_ratio(ratio)
+        {
+            self.canvas = self.canvas.with_ratio(ratio, self.mode);
             self.session.viewport.invalidate();
         }
         if edit.camera.aperture_shape != shown_before.camera.aperture_shape {
@@ -498,6 +510,9 @@ fn projection_label(projection: Projection) -> &'static str {
         Projection::Stereographic => "Stereographic",
         Projection::Equirectangular => "360°",
         Projection::PanoramicSlot => "Panoramic",
+        Projection::OdsLeft => "VR left",
+        Projection::OdsRight => "VR right",
+        Projection::OdsStacked => "VR both",
     }
 }
 
@@ -509,7 +524,11 @@ fn fov_max(projection: Projection) -> Option<f32> {
         Projection::Fisheye => Some(360.0),
         Projection::Stereographic => Some(300.0),
         Projection::PanoramicSlot => Some(150.0),
-        Projection::Orthographic | Projection::Equirectangular => None,
+        Projection::Orthographic
+        | Projection::Equirectangular
+        | Projection::OdsLeft
+        | Projection::OdsRight
+        | Projection::OdsStacked => None,
     }
 }
 

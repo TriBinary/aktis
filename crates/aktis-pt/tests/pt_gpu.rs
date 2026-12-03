@@ -432,6 +432,9 @@ fn wide_projections_match_the_shared_camera() {
     scene.camera.yaw = 30.0;
     scene.camera.pitch = 20.0;
     scene.camera.roll = 10.0;
+    // Wide apart, so the VR eyes see the near cubes from clearly different places.
+    scene.camera.eye_separation = 3.0;
+    let mut eyes = Vec::new();
     // Whether the CPU ray through a pixel centre hits one of the cubes.
     let hits = |origin: Vec3, dir: Vec3| {
         corners.iter().any(|&c| {
@@ -448,6 +451,9 @@ fn wide_projections_match_the_shared_camera() {
         (Projection::Stereographic, 220.0, (160, 90)),
         (Projection::Equirectangular, 70.0, (160, 80)),
         (Projection::PanoramicSlot, 100.0, (200, 60)),
+        (Projection::OdsLeft, 70.0, (160, 80)),
+        (Projection::OdsRight, 70.0, (160, 80)),
+        (Projection::OdsStacked, 70.0, (160, 160)),
     ] {
         scene.camera.projection = projection;
         scene.camera.fov_y = fov;
@@ -484,7 +490,21 @@ fn wide_projections_match_the_shared_camera() {
             "{projection:?}: {:.2} % disagree",
             share * 100.0
         );
+        if projection.is_stereo() {
+            eyes.push(image);
+        }
     }
+    // The two eyes see different images, and the stacked one is left on top, right below.
+    assert!(differing(&eyes[0], &eyes[1], 2) > 0.005, "the eyes differ");
+    let half = eyes[0].len();
+    assert!(
+        differing(&eyes[2][..half], &eyes[0], 2) < 0.002,
+        "top: left eye"
+    );
+    assert!(
+        differing(&eyes[2][half..], &eyes[1], 2) < 0.002,
+        "bottom: right eye"
+    );
 }
 
 #[test]
