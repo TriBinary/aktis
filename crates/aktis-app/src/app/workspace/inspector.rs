@@ -259,6 +259,19 @@ impl AktisApp {
                         .on_hover_text("Distance in focus, in blocks. Path tracer only")
                     });
                 });
+                let has_world = self.session.world.is_some();
+                if !has_world {
+                    self.focus_pick = false;
+                }
+                keys.spacer(ui, |ui| {
+                    let pick = theme::row(ui, "", |ui| {
+                        ui.add_enabled(has_world, egui::Button::selectable(self.focus_pick, "Pick"))
+                            .on_hover_text("Click a block in the viewport to focus on it")
+                    });
+                    if pick.inner.clicked() {
+                        self.focus_pick = !self.focus_pick;
+                    }
+                });
                 theme::rule(ui);
                 ui.collapsing(egui::RichText::new("Controls").color(theme::DIM), |ui| {
                     for (key, what) in [

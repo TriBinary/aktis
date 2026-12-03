@@ -388,6 +388,8 @@ pub struct AktisApp {
     frame_rate: FrameRate,
     /// Where a right-drag look started (points); the cursor is held there while it lasts.
     look_anchor: Option<egui::Pos2>,
+    /// The Camera tab's focus Pick is on: the next click in the viewport sets the focus.
+    focus_pick: bool,
     /// Result of the last "Save PNG…": the file written, or an error message.
     export_status: Option<Result<PathBuf, String>>,
     /// The path tracer is paused (keeps its image, adds no samples).
@@ -563,6 +565,7 @@ impl AktisApp {
             error: None,
             frame_rate: FrameRate::default(),
             look_anchor: None,
+            focus_pick: false,
             export_status: None,
             pt_paused: false,
             pt_clock: ProgressClock::default(),

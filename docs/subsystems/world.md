@@ -21,7 +21,8 @@ Parallel chunk reading (M8 task 2b, see "Loading"); `BlockGrid`, `BlockStates` a
 `LightData` compare with `==`. `World::chunk_rings` counts saved chunks per ring from region
 headers (M8 task 3, see "Loading"). Far terrain: `World::load_far` reads one column per
 `2ⁿ × 2ⁿ` blocks from chunk heightmaps (`lod`, M8 task 4), with the biome at each column's
-top (M10), see "Far terrain".
+top (M10), see "Far terrain". Picking (M11 task 2): `BlockGrid::pick` finds the first
+visible block along a ray (see "Selection" below).
 
 ## Design
 
@@ -40,6 +41,7 @@ top (M10), see "Far terrain".
 | Block entities | Planned | Signs, chests, banners, heads… for special rendering. |
 | Entities | Working (M4) | See "Entities" below: paintings, item frames, glow item frames, block and item displays. Mobs, armor stands and players: `Planned` (their geometry is in game code). |
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
+| Picking (`pick`) | Working | `BlockGrid::pick(origin, dir, max_t, solid)` → `BlockHit { block, t, normal }`: clips the ray to the selection box and steps cell by cell (Amanatides–Woo DDA) to the first block whose id is `true` in `solid`. `BlockStates::pickable()` builds that table: everything but air, cave air, void air, barrier, light and structure void (`is_unseen`). Whole blocks only: a slab or flower counts as its full cube. Used by click to focus (M11). |
 | Far terrain (`lod`) | Working (M8 task 4) | Columns from `Heightmaps` + the two blocks they point at; see "Far terrain" below. |
 | Version range | Working (26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. Older chunk formats `Planned`. |
 
@@ -204,6 +206,10 @@ Real 26.3 saves (radius 4 around spawn): Test has 2 paintings (`changing`, `figh
 east, `block_pos` form) among 86 entities; Test2 has none of the supported types (122 others).
 
 ## Open questions
+
+- Picking treats every visible block as a full cube, and blocks hidden by the app's
+  Unknown → Hide setting still stop it. Error up to a block on partial blocks. (Decided M11:
+  no extra memory; the quad grid isn't kept on the CPU, ADR 0020.)
 
 - Reading worlds the game has open: answered in M10 (read-only, a note in the app,
   optional live reload). A chunk saved while Aktis reads its region could read as failed;

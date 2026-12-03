@@ -1503,8 +1503,9 @@ Answers (maintainer, 2026-12-03, all defaults):
 11. Lens shift in fractions of the image height, both axes (`shift_y` 0.5 = up by half).
 12. Aperture masks: PNG only, copied into the project folder (`lens/`), greyscale,
     resampled to 256².
-13. Click to focus: "Pick" in the Camera tab, then click in the viewport, Esc cancels;
-    `aktis_pt::accel` CPU traversal along the projection's ray.
+13. Click to focus: "Pick" in the Camera tab, then click in the viewport, Esc cancels.
+    Changed during task 2 (maintainer): the app doesn't keep the quad grid on the CPU
+    (ADR 0020), so the pick steps through the kept `BlockGrid` (whole blocks).
 14. Motion blur: `FrameInput` carries 8 camera snapshots across the shutter; the path tracer
     picks a time per sample and interpolates linearly. Only the camera moves.
 15. See 4.
@@ -1521,9 +1522,11 @@ Answers (maintainer, 2026-12-03, all defaults):
       numbers at aperture 0); tracks `camera.aperture`, `camera.focus_distance`; Lens section
       in the Camera tab; views keep the lens; ADR 0025. GPU test
       `depth_of_field_keeps_the_focus_plane_sharp_and_blurs_behind`.
-- [ ] 2. **Click to focus** (app) *(Chunky)*: a picker in the Camera tab sets the focus
+- [x] 2. **Click to focus** (app) *(Chunky)*: a picker in the Camera tab sets the focus
       distance from the hit under the cursor (CPU traversal). *Verify:* unit test with the CPU
       traversal on a fixture.
+      *Done:* `BlockGrid::pick` (block DDA, answer 13) and `focus::pick_focus`; Pick in the
+      Camera tab, crosshair, Esc cancels; unit tests on handmade grids.
 - [ ] 3. **Aperture shapes** (scene, pt) *(Chunky: ApertureShape)*: circle, hexagon, pentagon,
       star, gaussian, or a user-picked mask image, sampled by importance. Shapes are generated
       in code, not taken from Chunky's images. *Verify:* the bokeh of a point light takes the

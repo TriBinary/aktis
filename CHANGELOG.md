@@ -12,6 +12,9 @@ uses [Semantic Versioning](https://semver.org/).
   (lens radius in blocks; 0 keeps everything sharp, as before) and the Focus distance. Both
   can be keyed in Video projects, and saved views keep them. Saved as `camera.aperture` and
   `camera.focus_distance`; older projects open unchanged. ADR 0025.
+- Click to focus: Pick in the Camera tab, then click a block in the viewport to set the
+  Focus distance (Esc cancels). It picks whole blocks, so on slabs or plants it can be up
+  to a block off.
 
 - Light motion in the UI: hover fades, the Inspector's tab underline and segmented controls
   slide to the new choice, nav-tab underlines grow from the centre, and Home ↔ workspace,

@@ -168,6 +168,8 @@ impl AktisApp {
             }
         }
 
+        self.focus_pick_ui(ui, &response, image_rect, size);
+
         // Overlays.
         let painter = ui.painter_at(rect);
         overlay_text(
@@ -252,6 +254,62 @@ impl AktisApp {
             );
         }
         self.key_camera_ui(ui, rect);
+    }
+    /// Click to focus (M11 task 2): while the Camera tab's Pick is on, a click on the image
+    /// sets the focus distance from the block under it (keyed when its stopwatch is on);
+    /// Esc cancels, and a click on the sky changes nothing.
+    fn focus_pick_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        image_rect: egui::Rect,
+        size: (u32, u32),
+    ) {
+        if !self.focus_pick {
+            return;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.focus_pick = false;
+            return;
+        }
+        let over_image = response.hover_pos().is_some_and(|p| image_rect.contains(p));
+        if over_image {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        overlay_text(
+            &ui.painter_at(response.rect),
+            response.rect.center_bottom() - egui::vec2(0.0, 12.0),
+            egui::Align2::CENTER_BOTTOM,
+            "Click to focus",
+            egui::Color32::WHITE,
+        );
+        let Some(pos) = response
+            .clicked()
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            .filter(|p| image_rect.contains(*p))
+        else {
+            return;
+        };
+        let Some(w) = &self.session.world else {
+            return;
+        };
+        let rel = (pos - image_rect.min) / image_rect.size();
+        let pixel = glam::Vec2::new(rel.x * size.0 as f32, rel.y * size.1 as f32);
+        let before = self.shown_scene();
+        let Some(d) = crate::focus::pick_focus(&w.blocks.grid, &before.camera, size, pixel) else {
+            return;
+        };
+        let mut after = before.clone();
+        after.camera.focus_distance = d;
+        animate::route_edit(
+            &mut self.timeline,
+            &mut self.scene,
+            &before,
+            &after,
+            self.playhead,
+        );
+        self.focus_pick = false;
     }
     /// "Camera not keyed" with a Key camera button, while the fly camera has moved values
     /// the timeline animates.

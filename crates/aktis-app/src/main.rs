@@ -8,6 +8,7 @@ mod cli;
 mod denoising;
 mod ffmpeg;
 mod fly;
+mod focus;
 mod history;
 mod job;
 mod job_runner;
