@@ -54,10 +54,7 @@ const VIEW_ALBEDO_AOV: u32 = 4;
 const VIEW_NORMAL_AOV: u32 = 5;
 /// First bounce at which Russian roulette may end a path.
 const ROULETTE_START: u32 = 3;
-/// Bytes of accumulation per pixel (`vec4<f32>`).
-const ACCUM_BYTES_PER_PIXEL: u64 = 16;
-/// Bytes of denoiser features per pixel (two `vec4<f32>`: albedo + count, normal).
-const FEATURE_BYTES_PER_PIXEL: u64 = 32;
+use crate::tiles::{ACCUM_BYTES_PER_PIXEL, FEATURE_BYTES_PER_PIXEL, Limit, Placement, Rect, Tile};
 /// Most pixels traced by one dispatch. A pass is split into bands of rows, each submitted on
 /// its own, so no single GPU submission runs long enough to trip a driver watchdog (Windows
 /// TDR, ~2 s) on slow GPUs or large images.
@@ -203,6 +200,7 @@ struct FrameUniform {
     shutter: [[f32; 4]; 4 * SHUTTER_SAMPLES],
     passes: [u32; 4],
     mix: [[f32; 4]; 3],
+    tile: [u32; 4],
 }
 
 /// The water plane's texel for the albedo view without far terrain (sRGB rgba8: a mid grey
@@ -409,6 +407,12 @@ pub struct PathTracer {
     seed_offset: u32,
     /// Adaptive sampling: the pixels done at the last count.
     converged: Option<aktis_render::Converged>,
+    /// The tile being rendered ([`Self::set_tile`], M15 task 9); `None`: the whole image.
+    tile: Option<Tile>,
+    /// The whole image's size at the last `render`.
+    image_size: (u32, u32),
+    /// Caps the tile side for tests ([`Self::set_max_tile_side`]).
+    max_tile_side: Option<u32>,
 }
 
 /// An `R8Unorm` texture of `map`'s cells (read with `textureLoad`).
@@ -839,6 +843,9 @@ impl PathTracer {
             clouds: None,
             cloud_texture: cloud_texture(gpu, &aktis_assets::CloudMap::default()),
             seed_offset: 0,
+            tile: None,
+            image_size: (1, 1),
+            max_tile_side: None,
             converged: None,
         }
     }
@@ -1369,6 +1376,10 @@ impl PathTracer {
         let accum = readback::read_buffer(gpu, &target.accum)?;
         let features = readback::read_buffer(gpu, &target.features)?;
         Ok(Some(Accumulation {
+            tile: self.tile.map(|tile| Placement {
+                tile,
+                image: self.image_size,
+            }),
             size: target.size,
             layers: target.layers,
             samples: self.samples,
@@ -1397,6 +1408,14 @@ impl PathTracer {
         if !acc.is_consistent() || acc.samples == 0 {
             return Err(RenderError::MissingInput("a complete dump"));
         }
+        if acc.tile.map(|t| t.tile) != self.tile {
+            return Err(RenderError::MissingInput(
+                "a dump of the tile being rendered",
+            ));
+        }
+        if let Some(t) = acc.tile {
+            self.image_size = t.image;
+        }
         self.ensure_target(gpu, acc.size, acc.layers)?;
         self.restart();
         let target = self.target.as_ref().expect("target just created");
@@ -1420,6 +1439,46 @@ impl PathTracer {
     /// The seed offset ([`Self::set_seed_offset`]).
     pub fn seed_offset(&self) -> u32 {
         self.seed_offset
+    }
+
+    /// Renders only `tile`'s render rectangle of the image (M15 task 9; `None`: all of it,
+    /// the default). The camera and the pixels' random seeds stay those of the whole image
+    /// ([`aktis_render::FrameInput::resolution`]), so a tile's samples are the untiled
+    /// render's at those pixels; the output texture and accumulation cover the tile only,
+    /// and [`Self::read_accumulation`] records where it sits. Changing it restarts the
+    /// accumulation.
+    pub fn set_tile(&mut self, tile: Option<Tile>) {
+        if self.tile != tile {
+            self.tile = tile;
+            self.restart();
+        }
+    }
+
+    /// The tile being rendered ([`Self::set_tile`]).
+    pub fn tile(&self) -> Option<Tile> {
+        self.tile
+    }
+
+    /// The largest tile this device renders with the current settings (passes and adaptive
+    /// sampling change the accumulation's size): its texture and storage-buffer limits
+    /// ([`crate::tiles::TilePlan::new`]).
+    pub fn tile_limit(&self, gpu: &GpuContext) -> Limit {
+        let limits = gpu.device.limits();
+        let max = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        let mut limit =
+            Limit::of_device(limits.max_texture_dimension_2d, max, self.layers_for_path());
+        if let Some(side) = self.max_tile_side {
+            limit.side = limit.side.min(side.max(1));
+        }
+        limit
+    }
+
+    /// Caps [`Self::tile_limit`]'s side, so tests can tile small images.
+    #[doc(hidden)]
+    pub fn set_max_tile_side(&mut self, side: Option<u32>) {
+        self.max_tile_side = side;
     }
 
     /// Shows `image` in the output texture with `look` (exposure and tonemapper), if it
@@ -1656,6 +1715,11 @@ impl PathTracer {
         if self.settings.view != PtView::Path {
             return 1;
         }
+        self.layers_for_path()
+    }
+
+    /// Accumulation layers of the path view with the current settings.
+    fn layers_for_path(&self) -> u32 {
         let base = if self.settings.passes { PASS_LAYERS } else { 1 };
         base + u32::from(self.settings.adaptive)
     }
@@ -1958,7 +2022,14 @@ impl RenderEngine for PathTracer {
     }
 
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
-        self.ensure_target(gpu, input.resolution, self.wanted_layers())?;
+        let image = (input.resolution.0.max(1), input.resolution.1.max(1));
+        let tile = self
+            .tile
+            .map(|t| t.render)
+            .filter(|r| Rect::full(image).contains(r) && r.pixels() > 0)
+            .unwrap_or(Rect::full(image));
+        self.image_size = image;
+        self.ensure_target(gpu, tile.size(), self.wanted_layers())?;
         let passes = self.passes_this_call(gpu);
         let shaped_lens = input.scene.camera.aperture > 0.0
             && self.prepare_lens(gpu, input.scene.camera.aperture_shape);
@@ -1983,8 +2054,8 @@ impl RenderEngine for PathTracer {
         let world = self.world.as_ref().unwrap_or(&self.empty);
         let mixing = target.layers >= PASS_LAYERS && self.look.mixes();
 
-        let rig = CameraRig::new(&input.scene.camera, world.origin, target.size);
-        let (shutter_count, shutter) = shutter_uniform(input.shutter, world.origin, target.size);
+        let rig = CameraRig::new(&input.scene.camera, world.origin, image);
+        let (shutter_count, shutter) = shutter_uniform(input.shutter, world.origin, image);
         let scene = input.scene;
         let sun = scene.sun.direction();
         let view = match self.settings.view {
@@ -2022,6 +2093,7 @@ impl RenderEngine for PathTracer {
             params: [scene.camera.exposure.exp2(), world.light_power, 0.0, 0.0],
             passes: [target.layers, u32::from(mixing), self.seed_offset, 0],
             mix: mix_uniform(self.look),
+            tile: [tile.x, tile.y, image.0, image.1],
             light_layout: world.light_layout,
             light_grid: world.light_grid,
             light_dims: world.light_dims,

@@ -435,24 +435,25 @@ then `[timeline]` and `[output]` (Video) or `[[views]]` (Image, only when there 
 ### Render dumps (M15 task 6, ADR 0032)
 
 A path-traced frame's accumulation, saved as `<project>/dumps/<frame file stem>.dump` (or
-where `aktis render --dump` says). Read and written by `aktis_pt::dump`; all numbers
+where `aktis render --dump` says); a tiled frame has one per tile, `<stem>.t01.dump`…. Read and written by `aktis_pt::dump`; all numbers
 little-endian:
 
 | Field | Type | Meaning |
 |---|---|---|
 | magic | 8 bytes | `AKTISDMP` |
-| version | u32 | 1; other versions are refused |
+| version | u32 | 2 (version 1, without the tile fields, still reads); newer versions are refused |
 | width, height | u32 × 2 | Image size |
 | layers | u32 | `vec4` per pixel: 1, or 5 with passes; +1 with adaptive sampling |
 | samples | u32 | Samples in the sums (the most any pixel got) |
 | frame | u32 | Frame index (0 for stills) |
+| tile | u32 × 9 | Version 2 (M15 task 9): 1 for a tile, else 0; the render rectangle's x, y (its size is width, height above); the whole image's width, height; the core rectangle's x, y, width, height |
 | hash | u64 | Project hash (`dumps::dump_hash`: FNV-1a of the project without post, spp, denoise, snapshots, dumps, shader pack, output, views, canvas and watch, paths by file name, plus the size) |
 | ranges | u32 count, then u32 start/end pairs | Sample indices traced (end exclusive); several after a merge |
 | project | u32 length + UTF-8 | The project text the render used |
 | payload | u64 length + zstd (level 3) | The accumulation `f32`s, then the denoiser features (albedo and normal sums) |
 
-Two dumps merge (sums add) when hash, frame, size and layers match and their ranges don't
-overlap; adjacent ranges join.
+Two dumps merge (sums add) when hash, frame, size, tile and layers match and their ranges
+don't overlap; adjacent ranges join.
 
 ## Open questions
 

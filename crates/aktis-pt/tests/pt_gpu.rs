@@ -4970,6 +4970,66 @@ fn dumps_resume_and_merge_into_the_straight_render() {
     }
 }
 
+/// M15 task 9: an image rendered as 2×2 tiles (with denoise margins) and pasted together
+/// equals the untiled render bit for bit, passes included; a tile's dump loads into that
+/// tile only.
+#[test]
+fn tiled_renders_equal_the_untiled_render() {
+    use aktis_pt::tiles::{Assembly, TilePlan};
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(5_000, 64, 300);
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(2, 1, 0), IVec3::new(0, 1, 2)]);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.0, -3.0);
+    scene.camera.pitch = 30.0;
+    scene.camera.shift_x = 0.1;
+    let size = (40, 30);
+    let look = Look::of(&scene);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 8;
+    pt.settings.passes = true;
+    passes(&gpu, &mut pt, &scene, size, 8);
+    let want = pt.denoise_input(&gpu).unwrap().unwrap();
+    let want_raw = want.hdr(look.scale());
+    let want_passes = want.pass_layers(look.scale());
+
+    pt.set_max_tile_side(Some(28));
+    let plan = TilePlan::new(size, pt.tile_limit(&gpu), 4);
+    assert_eq!(plan.tiles.len(), 4, "{plan:?}");
+    let mut assembly = Assembly::new(size);
+    let mut first_tile = None;
+    for tile in &plan.tiles {
+        pt.set_tile(Some(*tile));
+        passes(&gpu, &mut pt, &scene, size, 8);
+        assert_eq!(pt.output().unwrap().size, tile.render.size());
+        let acc = pt.read_accumulation(&gpu).unwrap().unwrap();
+        assert_eq!(acc.tile.unwrap().tile, *tile);
+        assert_eq!(acc.tile.unwrap().image, size);
+        first_tile.get_or_insert(acc.clone());
+        let input = acc.denoise_input(&look, Default::default());
+        assembly.paste(
+            tile,
+            &input.hdr(look.scale()),
+            None,
+            &input.pass_layers(look.scale()),
+        );
+    }
+    assert_eq!(assembly.raw.rgba, want_raw.rgba, "tiled beauty differs");
+    for ((name, _, a), (_, _, b)) in assembly.passes.iter().zip(&want_passes) {
+        assert_eq!(a.rgba, b.rgba, "tiled {name} differs");
+    }
+    // A tile's dump goes back into its tile, not into another or the whole image.
+    let acc = first_tile.unwrap();
+    pt.set_tile(Some(plan.tiles[0]));
+    pt.load_accumulation(&gpu, &acc).unwrap();
+    assert_eq!(pt.progress().unwrap().samples, 8);
+    pt.set_tile(Some(plan.tiles[1]));
+    assert!(pt.load_accumulation(&gpu, &acc).is_err());
+    pt.set_tile(None);
+    assert!(pt.load_accumulation(&gpu, &acc).is_err());
+}
+
 /// M15 task 7: adaptive sampling stops clean pixels (the sky) early and keeps tracing noisy
 /// ones (the shadowed floor): fewer samples in all for no more error than a uniform render
 /// of as many samples, and the pixels it stopped are within their threshold.

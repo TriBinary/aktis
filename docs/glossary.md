@@ -187,3 +187,4 @@
 | **Seed offset** | The first sample index a render traces; renders of one image with different offsets trace different samples, so their dumps can be added. |
 | **Project hash** | A hash of the project settings that change a render's samples (not post, spp or output), stored in dumps; only dumps of the same hash continue or merge. |
 | **Adaptive sampling** | Stopping a pixel once its estimated noise (standard error of its mean luminance) is below a threshold, so samples go where the image is still noisy. |
+| **Tile (core, render rectangle)** | A part of an image the path tracer renders on its own when the whole is too large for the GPU; its core is the pixels it contributes, its render rectangle the core plus a margin for the denoiser (M15, ADR 0033). |

@@ -16,6 +16,7 @@
 //! | 4 + 4 + 4 | width, height, layers |
 //! | 4 | samples per pixel |
 //! | 4 | animation frame |
+//! | 4 × 9 | version 2: 1 for a tile (M15 task 9, else 0); the tile's render rectangle's left column and top row (its size is the width and height above); the whole image's width and height; the tile's core rectangle (x, y, width, height) |
 //! | 8 | project hash ([`fnv1a`] of what changes the samples) |
 //! | 4 + 8 × n | sample ranges: count, then `start`, `end` (end exclusive) each |
 //! | 4 + n | project file text (UTF-8): length, bytes |
@@ -31,11 +32,12 @@ use thiserror::Error;
 use crate::Features;
 use crate::denoise::{DenoiseInput, Stamp};
 use crate::passes::Passes;
+use crate::tiles::{Placement, Rect, Tile};
 
 /// The first eight bytes of a dump.
 pub const MAGIC: &[u8; 8] = b"AKTISDMP";
-/// Format version this build writes and reads.
-pub const VERSION: u32 = 1;
+/// Format version this build writes (version 2 adds the tile; version 1 is still read).
+pub const VERSION: u32 = 2;
 /// zstd compression level.
 pub const ZSTD_LEVEL: i32 = 3;
 /// File extension, without the dot.
@@ -63,7 +65,7 @@ pub enum DumpError {
     /// The file is cut off or its numbers don't add up.
     #[error("broken render dump: {0}")]
     Corrupt(String),
-    /// Dumps that can't be summed: another project, frame, size or layer count.
+    /// Dumps that can't be summed: another project, frame, size, tile or layer count.
     #[error("the dumps are of different renders ({0})")]
     Mismatch(&'static str),
     /// Dumps whose sample ranges overlap (the same samples twice).
@@ -75,7 +77,10 @@ pub enum DumpError {
 /// [`crate::passes`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Accumulation {
-    /// Image size in pixels.
+    /// Where the accumulation sits in its image when it is a tile (M15 task 9); `None`:
+    /// it is the whole image.
+    pub tile: Option<Placement>,
+    /// Size in pixels (a tile's: its render rectangle's).
     pub size: (u32, u32),
     /// `vec4`s per pixel in `accum`.
     pub layers: u32,
@@ -95,7 +100,11 @@ impl Accumulation {
 
     /// Whether the buffers have one entry per pixel and layer.
     pub fn is_consistent(&self) -> bool {
-        self.layers >= 1
+        self.tile.is_none_or(|t| {
+            t.tile.render.size() == self.size
+                && Rect::full(t.image).contains(&t.tile.render)
+                && t.tile.render.contains(&t.tile.core)
+        }) && self.layers >= 1
             && self.accum.len() == self.pixels() * self.layers as usize
             && self.features.len() == self.pixels() * FEATURE_VEC4S
     }
@@ -104,6 +113,9 @@ impl Accumulation {
     pub fn add(&mut self, other: &Accumulation) -> Result<(), DumpError> {
         if self.size != other.size {
             return Err(DumpError::Mismatch("size"));
+        }
+        if self.tile != other.tile {
+            return Err(DumpError::Mismatch("tile"));
         }
         if self.layers != other.layers {
             return Err(DumpError::Mismatch("layers"));
@@ -218,6 +230,15 @@ impl Dump {
         ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
+        let tile = acc.tile.map_or([0; 9], |t| {
+            let (r, c) = (t.tile.render, t.tile.core);
+            [
+                1, r.x, r.y, t.image.0, t.image.1, c.x, c.y, c.width, c.height,
+            ]
+        });
+        for v in tile {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
         out.extend_from_slice(&self.hash.to_le_bytes());
         out.extend_from_slice(&(self.ranges.len() as u32).to_le_bytes());
         for r in &self.ranges {
@@ -239,7 +260,7 @@ impl Dump {
         }
         let mut at = 8;
         let version = le_u32(bytes, &mut at)?;
-        if version != VERSION {
+        if version == 0 || version > VERSION {
             return Err(DumpError::Version(version));
         }
         let width = le_u32(bytes, &mut at)?;
@@ -247,6 +268,22 @@ impl Dump {
         let layers = le_u32(bytes, &mut at)?;
         let samples = le_u32(bytes, &mut at)?;
         let frame = le_u32(bytes, &mut at)?;
+        let mut tile = None;
+        if version >= 2 {
+            let mut v = [0; 9];
+            for x in &mut v {
+                *x = le_u32(bytes, &mut at)?;
+            }
+            if v[0] == 1 {
+                tile = Some(Placement {
+                    tile: Tile {
+                        render: Rect::new(v[1], v[2], width, height),
+                        core: Rect::new(v[5], v[6], v[7], v[8]),
+                    },
+                    image: (v[3], v[4]),
+                });
+            }
+        }
         let hash = le_u64(bytes, &mut at)?;
         let count = le_u32(bytes, &mut at)?;
         if count as usize > bytes.len() / 8 {
@@ -275,6 +312,7 @@ impl Dump {
             .map_err(|_| DumpError::Corrupt("project text isn't UTF-8".into()))?;
         at += len;
         let mut accumulation = Accumulation {
+            tile,
             size: (width, height),
             layers,
             samples,
@@ -411,6 +449,7 @@ mod tests {
             ranges: vec![samples.clone()],
             project: "[engine]\nspp = 64\n".into(),
             accumulation: Accumulation {
+                tile: None,
                 size,
                 layers: 1,
                 samples: samples.end - samples.start,
@@ -420,6 +459,28 @@ mod tests {
                 features: (0..pixels * 2).map(|i| [i as f32, 1.0, 2.0, n]).collect(),
             },
         }
+    }
+
+    #[test]
+    fn tiles_round_trip_and_version_one_still_reads() {
+        let mut d = dump(0..8, 0.5);
+        d.accumulation.tile = Some(Placement {
+            tile: Tile {
+                render: Rect::new(10, 20, 3, 2),
+                core: Rect::new(11, 20, 2, 2),
+            },
+            image: (64, 48),
+        });
+        assert!(d.accumulation.is_consistent());
+        let back = Dump::decode(&d.encode().unwrap(), true).unwrap();
+        assert_eq!(back, d);
+        // Version 1: no tile fields.
+        let mut plain = dump(0..8, 0.5);
+        let mut bytes = plain.encode().unwrap();
+        bytes[8..12].copy_from_slice(&1u32.to_le_bytes());
+        bytes.drain(32..68);
+        plain.accumulation.tile = None;
+        assert_eq!(Dump::decode(&bytes, true).unwrap(), plain);
     }
 
     #[test]
@@ -485,9 +546,21 @@ mod tests {
         let mut frame = b.clone();
         frame.frame = 8;
         assert!(Dump::merge(vec![a.clone(), frame]).is_err());
-        let mut small = b;
+        let mut small = b.clone();
         small.accumulation.size = (2, 3);
-        assert!(Dump::merge(vec![a, small]).is_err());
+        assert!(Dump::merge(vec![a.clone(), small]).is_err());
+        let mut tile = b;
+        tile.accumulation.tile = Some(Placement {
+            tile: Tile {
+                render: Rect::new(4, 0, 3, 2),
+                core: Rect::new(5, 0, 2, 2),
+            },
+            image: (8, 2),
+        });
+        assert!(matches!(
+            Dump::merge(vec![a, tile]),
+            Err(DumpError::Mismatch("tile"))
+        ));
     }
 
     #[test]

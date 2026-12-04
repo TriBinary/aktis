@@ -147,6 +147,16 @@ struct Frame {
     // offset added to the sample index (M15 task 6).
     passes: vec4<u32>,
     mix: array<vec4<f32>, 3>,
+    // Tiled rendering (M15 task 9): xy = the tile's top-left pixel in the whole image, zw =
+    // the whole image's size. `size.xy` is the tile's (the output texture and the
+    // accumulation); the camera and the pixels' seeds use the whole image, so a tile traces
+    // the untiled render's samples. Untiled: (0, 0, size.xy).
+    tile: vec4<u32>,
+}
+
+// The whole image's size in pixels (the camera's image; see `Frame::tile`).
+fn image_size() -> vec2<f32> {
+    return vec2<f32>(frame.tile.zw);
 }
 
 // The camera that makes this sample's ray (see `set_camera`); ray generation reads these,
@@ -343,10 +353,10 @@ fn hit_lod(q: Quad, t: f32, dir: vec3<f32>) -> f32 {
     let b = quad_b(q);
     let n = normalize(cross(a, b));
     let cos_theta = max(abs(dot(n, dir)), 0.05);
-    var footprint = t * 2.0 * frame.eye.w / f32(frame.size.y) / cos_theta;
+    var footprint = t * 2.0 * frame.eye.w / f32(frame.tile.w) / cos_theta;
     if frame.projection.x == 1.0 {
         // Parallel rays: a pixel covers the same width at every distance.
-        footprint = frame.projection.y / f32(frame.size.y) / cos_theta;
+        footprint = frame.projection.y / f32(frame.tile.w) / cos_theta;
     } else if frame.projection.x > 1.5 {
         footprint = t * frame.projection.z / cos_theta;
     }
@@ -974,7 +984,7 @@ fn albedo_shade(q: Quad, h: Hit) -> vec4<f32> {
 // Where `pixel` lies on the image window in half image heights, lens shift included
 // (CameraRig::window mirror).
 fn image_window(pixel: vec2<f32>) -> vec2<f32> {
-    let size = vec2<f32>(frame.size.xy);
+    let size = image_size();
     let ndc = vec2<f32>(2.0 * pixel.x / size.x - 1.0, 1.0 - 2.0 * pixel.y / size.y);
     return vec2<f32>(ndc.x * frame.forward.w, ndc.y) + 2.0 * vec2<f32>(frame.right.w, frame.up.w);
 }
@@ -1040,7 +1050,7 @@ struct Ray {
 // Direction through `pixel` of a wide projection in camera space (x right, y up, z forward),
 // or zero where the image shows nothing (CameraRig::wide_dir mirror).
 fn wide_dir(pixel: vec2<f32>) -> vec3<f32> {
-    let size = vec2<f32>(frame.size.xy);
+    let size = image_size();
     let ndc = vec2<f32>(2.0 * pixel.x / size.x - 1.0, 1.0 - 2.0 * pixel.y / size.y);
     let fov = frame.projection.w;
     let longitude = ndc.x * PI;
@@ -1075,7 +1085,7 @@ fn wide_dir(pixel: vec2<f32>) -> vec3<f32> {
 // rays starting half the eye separation beside the eye, at right angles to their direction,
 // scaled by cos(latitude) so the eyes meet at the poles.
 fn ods_ray(pixel: vec2<f32>) -> Ray {
-    let size = vec2<f32>(frame.size.xy);
+    let size = image_size();
     var side = -1.0;
     var y = pixel.y;
     var height = size.y;
@@ -3275,12 +3285,14 @@ fn adaptive_done(beauty: vec4<f32>, stats: vec4<f32>) -> bool {
 
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    // `gid`: the pixel in the tile (texture and buffers); `px`: in the whole image.
     let gid = vec2<u32>(id.x, id.y + band.first_row);
     if gid.x >= frame.size.x || gid.y >= band.end_row || gid.y >= frame.size.y {
         return;
     }
+    let px = gid + frame.tile.xy;
     if frame.size.w == VIEW_ALBEDO {
-        let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+        let pixel = vec2<f32>(px) + vec2<f32>(0.5);
         set_camera(false);
         let ray = pinhole_ray(pixel);
         var color = vec3<f32>(0.0);
@@ -3293,7 +3305,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if frame.size.w == VIEW_NORMAL_MAP || frame.size.w == VIEW_SPECULAR_MAP {
         // Data, not colour: stored as is (no sRGB encoding), so the output bytes are the
         // map's bytes.
-        let pixel = vec2<f32>(gid.xy) + vec2<f32>(0.5);
+        let pixel = vec2<f32>(px) + vec2<f32>(0.5);
         set_camera(false);
         let ray = pinhole_ray(pixel);
         var data = vec3<f32>(0.0);
@@ -3313,9 +3325,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         && adaptive_done(accum[base], accum[base + layers - 1u]) {
         return;
     }
-    rng_seed(index, frame.size.z + frame.passes.z, frame.lights.z);
+    rng_seed(px.y * frame.tile.z + px.x, frame.size.z + frame.passes.z, frame.lights.z);
     // Jittered position inside the pixel (anti-aliasing).
-    let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
+    let pixel = vec2<f32>(px) + vec2<f32>(rand(), rand());
     let feature_view = frame.size.w != VIEW_PATH;
     set_camera(true);
     let ray = camera_ray(pixel);

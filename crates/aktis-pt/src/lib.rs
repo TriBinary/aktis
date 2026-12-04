@@ -17,6 +17,7 @@ pub mod lights;
 pub mod materials;
 pub mod passes;
 pub mod shading;
+pub mod tiles;
 pub mod timer;
 pub mod water;
 

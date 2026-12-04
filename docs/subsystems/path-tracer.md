@@ -38,7 +38,8 @@ Output), radiance for **float and 16-bit export** (task 1: `DenoiseInput::hdr`,
 `DenoisedImage::hdr`, see "Denoiser"), **several passes per frame** within a time budget
 (task 8, see "Frame budget"), and **render passes and light groups** (tasks 3–4, ADR 0031,
 see "Render passes and light groups"), **render dumps** with a seed offset (task 6, ADR
-0032, see "Render dumps") and **adaptive sampling** (task 7, see "Adaptive sampling").
+0032, see "Render dumps"), **adaptive sampling** (task 7, see "Adaptive sampling") and
+**tiled rendering** (task 9, ADR 0033, see "Tiled rendering").
 
 ## Design
 
@@ -477,6 +478,20 @@ whose `x` sums the squared luminance; changing it restarts.
 | Count | Every 16 passes the engine reads the accumulation back and counts the stopped pixels (`Progress::converged`); the render is done when every pixel stopped or spp is reached. `spp` is the most a pixel gets |
 | Result | The generated test scene, max 1024 spp, noise 0.02: average 76 spp; 98th-percentile pixel error 0.070 against 0.090 for a uniform render of the same total samples (`pt_gpu.rs`) |
 
+### Tiled rendering (`tiles`, M15 task 9, Working)
+
+Images past the GPU's texture or storage-buffer limits render in tiles (ADR 0033); the app's
+job runner drives it (`app.md` → "Render queue").
+
+| Piece | Detail |
+|---|---|
+| Limit | `PathTracer::tile_limit(gpu)`: `Limit { side, pixels }` from `max_texture_dimension_2d` and the smaller of `max_storage_buffer_binding_size` and `max_buffer_size` ÷ the bytes per pixel (16 × layers, at least the features' 32). `set_max_tile_side` caps it for tests |
+| Plan | `TilePlan::new(image, limit, margin)`: one tile when the image fits; else equal tiles, sides at most `MAX_TILE_SIDE` (4096) and the limit, rows from the top. Each `Tile` has a `core` (its pixels) and a `render` rectangle (the core grown by the margin, clipped to the image). The margin (`DENOISE_MARGIN`, 64, when denoised) shrinks to a quarter of the tile side |
+| Engine | `set_tile(Some(tile))`: the output texture and accumulation cover `render`; the frame's `tile` uniform holds its origin and the whole image size. The shader's camera (`image_window`, `wide_dir`, `ods_ray`, mip footprint) uses the whole image, and pixel seeds use whole-image indices, so a tile traces exactly the untiled render's samples. `FrameInput::resolution` stays the whole image |
+| Dumps | `read_accumulation` records the `Placement` (tile and image size); `load_accumulation` takes only the dump of the tile being rendered. Format version 2 (`scene.md` → "Render dumps") |
+| Assembly | `Assembly::paste(tile, raw, denoised, passes)` copies each image's core into the whole image (pass layers too); tiles not pasted are transparent |
+| Result | 40×30 in 2×2 tiles with a 4 px margin, passes on: beauty and every pass bit-identical to the untiled render (`pt_gpu.rs`) |
+
 ### Frame budget (`timer`, M15 task 8, Working)
 
 | Piece | Detail |
@@ -573,6 +588,9 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 - Adaptive sampling counts the stopped pixels with a blocking read-back every 16 passes,
   which can make the viewport hitch on large images. Mean error is not lower than a uniform
   render at equal samples; the worst pixels are. (Default: accept; an async count later.)
+- Tiles render one after the other, so adaptive sampling's "% done" and the progress are
+  per tile, and Stop leaves later tiles empty. Each tile is denoised on its own with a
+  64 px margin; seams are not measured against a whole-image denoise. (Default: accept.)
 - A dump holds the whole accumulation (80 B per pixel with passes, before zstd), so dumps of
   large passes renders are hundreds of MB. (Default: accept.)
 - Map-only emitters use the layer's mean emission for their power, so a texture with a few
