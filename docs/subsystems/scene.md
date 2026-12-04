@@ -55,7 +55,7 @@ Tracks: `water.wave_height`, `water.wave_frequency`, `water.color`, `water.clari
 `water.murk`, `water.plane.height`; modes and switches are not keyed. Materials (M14, ADR
 0028): `[[materials]]` (`MaterialOverride`: `target` = `MaterialTarget` block id, `#tag` or
 `group:<id>` of `MaterialGroup`, plus optional `emission`, `smoothness`, `metalness`,
-`ior`, `refractive`, `subsurface`; `MAX_MATERIALS` = 255 used), not keyed, path tracer
+`ior`, `refractive`, `subsurface`; `MAX_MATERIALS` = 255 used), not keyed (M20 task 3), path tracer
 only; files without it have no overrides, new projects get
 `MaterialOverride::new_project_defaults()`. `[block_light]` (`BlockLight`: `strength`,
 track `block_light.strength`; `strength()` clamps to ≥ 0).

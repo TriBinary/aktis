@@ -28,7 +28,7 @@ a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget
 M10: worlds show biome colours with a blend setting, unknown blocks are marked or hidden,
 the Camera tab moves the camera to the saved player, and the World section notes when the
 game has the save open and can reload chunks the game saves (see "World look", "Live
-reload"). M14 (in progress): the Inspector's Materials tab edits material overrides, the
+reload"). M14 (done): the Inspector's Materials tab edits material overrides, the
 Render tab has light and sun sampling, Light cell and Tint cap, the Light tab has Block
 light strength, and new projects get refractive glass and subsurface leaves and plants
 (see "Video workspace" and "Viewport").

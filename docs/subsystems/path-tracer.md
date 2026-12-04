@@ -28,7 +28,7 @@ see "Sky and sun" â†’ "Night lighting"); **clouds** (task 8, see "Sky and sun" â
 M13 (in progress, ADR 0027): **waves**, **clarity and colour**, **murky water** and the
 **water plane** (see "Water"). Chunky's WaterShadingStrategy, SimplexWaterShader,
 waterPlane* and waterVisibility settings were read for behaviour only; no code was copied.
-M14 (in progress, ADRs 0028 and 0029): **material overrides** (see "Material overrides"),
+M14 (done, ADRs 0028 and 0029): **material overrides** (see "Material overrides"),
 **refractive glass**, **subsurface scattering**, the **light grid** with light and sun
 sampling modes, and **map-only emitters** as lights (see "Glowing blocks as lights"). Chunky's
 Material, MaterialsTab, EmitterSamplingStrategy, SunSamplingStrategy, emitter grid,
@@ -497,7 +497,7 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
   LabPBR map says otherwise. (Decided M4.)
 - Every vertex pays a light shadow ray even where lights contribute little (+33 % per
   sample on the real test saves). The light grid covers the detail area only: far terrain
-  has no lights. (Decided M14.)
+  has no lights (M22 task 6). (Decided M14.)
 - Across the whole light-sampling test image, light sampling comes out ~0.4 % brighter than
   hit-only at 2.5 blocks from the light, a little more than hit-only's estimated noise;
   against an analytic value at the centre both are within 0.6 %. (Default: accept; look again

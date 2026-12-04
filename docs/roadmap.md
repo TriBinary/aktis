@@ -19,7 +19,7 @@ finishes.
 | M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Done |
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Done |
 | M13 | Water | Waves, water plane, clarity and colour, murky water, preview water | Done |
-| M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | In progress |
+| M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Done |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Planned |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Planned |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Planned |
@@ -28,7 +28,7 @@ finishes.
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M13, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M14, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -1832,7 +1832,7 @@ Out of scope for M13: caustics (answer 3, M14 task 6), waves and the water plane
 packs (answers 7 and 8), displaced wave geometry (answer 5), animated flow textures (answer
 11) and scattering in fog layers under water (answer 10).
 
-## M14: Materials & lighting (in progress)
+## M14: Materials & lighting (done)
 
 Goal: material control without a PBR pack, and faster, cleaner lighting in scenes with many
 lights.
@@ -1962,9 +1962,16 @@ Answers (maintainer, 2026-12-04, all defaults):
       when the camera moves more than a block. GPU test: red and blue stained glass seen from
       both sides, in one section and in two (fails without sorting).
 
-Out of scope for M14: keyed override values (answer 11, M20), viewport picking (answer 13,
-M21 task 5), overrides in the preview and shader packs (answer 14), a light BVH (decision 3),
-and lights outside the detail area (answer 20).
+M14 closed on 2026-12-04 (maintainer): reviewed and smoke-tested on macOS (rows 86–91).
+Leftovers: the Windows (DX12/Vulkan) smoke test (rows 86–91, M23), keying override values
+(M20 task 3) and lights in far terrain (M22 task 6). Accepted limits stay documented where
+they are: thin subsurface scattering, the 255-override cap, map-only emitters weighted by
+their layer's mean emission and slow caustics in the High sun mode (`path-tracer.md`); the
+preview's per-section, 64-block translucent sorting (`render-core.md`).
+
+Out of scope for M14: keyed override values (answer 11, M20 task 3), viewport picking
+(answer 13, M21 task 5), overrides in the preview and shader packs (answer 14), a light BVH
+(decision 3), and lights outside the detail area (answer 20, M22 task 6).
 
 ## Planned milestones (M15–M23)
 
@@ -2151,8 +2158,9 @@ Decisions:
 - [ ] 2. **Animated block textures** (assets, render, pt, sp): `.mcmeta` frames follow timeline
       time, the flowing water and lava textures included *(M13 leftover; render-core.md
       "Fluids")*. *Verify:* frame index at given times.
-- [ ] 3. **Animating engine settings** (scene, app). *Verify:* project round trip; values at
-      the playhead.
+- [ ] 3. **Animating engine settings** (scene, app), material override values included
+      *(M14 leftover; path-tracer.md "Material overrides")*. *Verify:* project round trip;
+      values at the playhead.
 - [ ] 4. **Centring the first load on a keyed camera** *(M8)*. *Verify:* load centre follows
       the first key.
 
@@ -2196,6 +2204,10 @@ Goal: bigger and smoother worlds. Items from [far-terrain.md](subsystems/far-ter
       saves chunks, re-mesh and upload only their sections in each engine (M10 rebuilds the
       whole detail area from the reused blocks) and refresh their far columns. *Verify:*
       a changed chunk updates without a full rebuild; the image matches a fresh load.
+- [ ] 6. **Lights in far terrain** (pt) *(M14 leftover; path-tracer.md "Glowing blocks as
+      lights")*: glowing blocks beyond the detail area (lava, lit far columns) join the light
+      grid. *Verify:* far lava lights the terrain round it; the sum of light unchanged within
+      noise.
 
 ### M23: Platforms & signing (planned)
 
@@ -2203,7 +2215,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M13 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M14 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 
