@@ -2300,8 +2300,13 @@ real player) show their own skin. ADR 0036.
       meshed with the blocks (decision 5); lids closed, no Christmas textures. Beds need
       nothing: 26.x gives them block models with their colour. Checked by eye against the
       jar's textures in a scratch render; the test saves have no chests near spawn.
-- [ ] 6. **Lecterns, books, enchanting tables, bells, decorated pots, chiseled bookshelves,
+- [x] 6. **Lecterns, books, enchanting tables, bells, decorated pots, chiseled bookshelves,
       conduits** (assets, render) *(Chunky)*. *Verify:* fixture per block.
+      Done (2026-12-04): the bell body, the open lectern book, the closed enchanting-table
+      book and the inactive conduit shell as models per block state next to their block
+      models; decorated pots per block entity with each side's sherd pattern. Chiseled
+      bookshelves need nothing (26.x multipart models). Checked by eye against the jar's
+      textures in a scratch render; the Test save's 32 pots mesh.
 - [ ] 7. **Beacon beams, campfire flames, end portals and gateways** (render, pt) *(Chunky:
       BeaconBeam, FlameParticles)*: beams and flames glow and light the scene. *Verify:* a
       beacon beam reaches the build limit and is a light.

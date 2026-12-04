@@ -1,11 +1,13 @@
 //! Meshing block entities (M16): what the game draws in code for blocks whose look depends
 //! on their NBT. Done: sign text (task 2; the boards are ordinary block models in 26.x),
-//! banners (task 3) and heads and skulls (task 4). Their pictures are made on the CPU and packed into the shared texture
-//! array (ADR 0034); their geometry is Aktis's own (ADR 0035).
+//! banners (task 3), heads and skulls (task 4) and decorated pots (task 6). Their pictures
+//! are made or read on the CPU and packed into the shared texture array (ADR 0034); their
+//! geometry is Aktis's own (ADR 0035).
 //!
 //! Placement and conventions: `docs/subsystems/render-core.md` → "Block entities".
 
 use std::collections::HashMap;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use aktis_assets::{
     AssetStack, BASE_PATTERN, DyeColor, Font, PackedImage, ResourceLocation, RgbaImage, SkinOwner,
@@ -13,9 +15,9 @@ use aktis_assets::{
     read_image,
 };
 use aktis_world::{BannerLayer, BlockEntityKind, BlockGrid, Profile, SignText};
-use glam::{IVec3, Vec2, Vec3};
+use glam::{Affine3A, IVec3, Vec2, Vec3};
 
-use super::cuboid::{Cuboid, NO_BOTTOM};
+use super::cuboid::{Cuboid, FRONT, NO_BOTTOM, TOP_AND_BOTTOM, model_point, part_pose};
 use super::entity::{Sink, uv_rect};
 use super::text::{
     HANGING_LAYOUT, SIGN_LAYOUT, TEXT_MARGIN, TextLayout, draw_sign_text, supersampling,
@@ -144,6 +146,8 @@ pub(crate) struct BlockEntityAssets {
     banners: HashMap<IVec3, PackedImage>,
     /// The texture of each head and its size in the model's texels.
     heads: HashMap<IVec3, (PackedImage, Vec2)>,
+    /// The textures of each decorated pot: base, then the back, left, right and front side.
+    pots: HashMap<IVec3, [PackedImage; 5]>,
 }
 
 /// [`BlockEntityAssets`] before the texture array exists: indices into `images`.
@@ -153,6 +157,7 @@ pub(crate) struct PreparedBlockEntities {
     signs: Vec<(IVec3, [Option<usize>; 2])>,
     banners: Vec<(IVec3, usize)>,
     heads: Vec<(IVec3, usize, Vec2)>,
+    pots: Vec<(IVec3, [usize; 5])>,
 }
 
 /// Where a head's texture comes from (heads with the same source share one picture).
@@ -197,7 +202,55 @@ impl PreparedBlockEntities {
         out.prepare_signs(stack, grid);
         out.prepare_banners(stack, grid);
         out.prepare_heads(stack, grid, skins);
+        out.prepare_pots(stack, grid);
         out
+    }
+
+    fn prepare_pots(&mut self, stack: &AssetStack, grid: &BlockGrid) {
+        // Each texture's picture index (`None`: it couldn't be read).
+        let mut loaded: HashMap<String, Option<usize>> = HashMap::new();
+        let mut load = |images: &mut Vec<RgbaImage>, id: &str| -> Option<usize> {
+            *loaded.entry(id.to_owned()).or_insert_with(|| {
+                let image = ResourceLocation::parse(id)
+                    .ok()
+                    .and_then(|loc| read_image(stack, &loc).ok())?;
+                images.push(image);
+                Some(images.len() - 1)
+            })
+        };
+        for e in grid.block_entities() {
+            let BlockEntityKind::DecoratedPot(pot) = &e.kind else {
+                continue;
+            };
+            if !is_pot(&grid.state(e.pos).name) {
+                continue;
+            }
+            let Some(base) = load(&mut self.images, POT_BASE) else {
+                log::warn!("decorated pot texture {POT_BASE} is missing; pots are not drawn");
+                return;
+            };
+            let Some(plain) = load(&mut self.images, POT_SIDE) else {
+                log::warn!("decorated pot texture {POT_SIDE} is missing; pots are not drawn");
+                return;
+            };
+            let mut side = |images: &mut Vec<RgbaImage>, sherd: &str| {
+                pot_pattern(sherd)
+                    .and_then(|id| load(images, &id))
+                    .unwrap_or(plain)
+            };
+            let mut sides = [base; 5];
+            for (slot, sherd) in sides[1..].iter_mut().zip(&pot.sherds) {
+                *slot = side(&mut self.images, sherd);
+            }
+            self.pots.push((e.pos, sides));
+        }
+        if !self.pots.is_empty() {
+            log::info!(
+                "decorated pots: {}, {} textures",
+                self.pots.len(),
+                loaded.values().flatten().count()
+            );
+        }
     }
 
     fn prepare_heads(&mut self, stack: &AssetStack, grid: &BlockGrid, skins: &Skins) {
@@ -366,6 +419,20 @@ impl PreparedBlockEntities {
                 .into_iter()
                 .filter_map(|(pos, i, size)| Some((pos, (rect(i)?, size))))
                 .collect(),
+            pots: self
+                .pots
+                .into_iter()
+                .filter_map(|(pos, i)| {
+                    let r = [
+                        rect(i[0])?,
+                        rect(i[1])?,
+                        rect(i[2])?,
+                        rect(i[3])?,
+                        rect(i[4])?,
+                    ];
+                    Some((pos, r))
+                })
+                .collect(),
         }
     }
 }
@@ -375,8 +442,8 @@ impl PreparedBlockEntities {
 pub struct BlockEntityMeshStats {
     /// Block entities that produced geometry.
     pub drawn: usize,
-    /// Kept block entities with nothing to draw yet (pots, …; signs without text;
-    /// a block entity whose block isn't of its kind).
+    /// Kept block entities with nothing to draw: signs without text, a block entity whose
+    /// block isn't of its kind or whose textures are missing.
     pub skipped: usize,
     /// Quads added.
     pub quads: usize,
@@ -429,7 +496,12 @@ pub fn mesh_block_entities(
                     head(&mut sink, base, kind, wall, deg, rect, *size);
                 }
             }
-            BlockEntityKind::DecoratedPot(_) => {}
+            BlockEntityKind::DecoratedPot(_) => {
+                if let (true, Some(rects)) = (is_pot(&state.name), be.pots.get(&e.pos)) {
+                    // A pot faces the way its placer looked, its front back towards them.
+                    pot(&mut sink, base, turn(state, true) + 180.0, rects);
+                }
+            }
         }
         if sink.quads > before {
             stats.drawn += 1;
@@ -558,6 +630,119 @@ fn cuboid(
     for (corners, texels) in bx.faces() {
         sink.quad(
             corners.map(&place),
+            texels.map(to_uv),
+            rect.layer,
+            alpha,
+            [255; 3],
+            true,
+            0,
+        );
+    }
+}
+
+/// The base texture of decorated pots (neck, lip, top and bottom).
+const POT_BASE: &str = "minecraft:entity/decorated_pot/decorated_pot_base";
+/// The texture of a plain side (made of a brick).
+const POT_SIDE: &str = "minecraft:entity/decorated_pot/decorated_pot_side";
+
+fn is_pot(name: &str) -> bool {
+    name.strip_prefix("minecraft:").unwrap_or(name) == "decorated_pot"
+}
+
+/// The texture of a pot side made of `sherd` (an item id): `<name>_pottery_pattern` for
+/// `<name>_pottery_sherd`; `None` for bricks and other items (a plain side).
+fn pot_pattern(sherd: &str) -> Option<String> {
+    let (ns, path) = sherd.split_once(':').unwrap_or(("minecraft", sherd));
+    let name = path.strip_suffix("_pottery_sherd")?;
+    Some(format!("{ns}:entity/decorated_pot/{name}_pottery_pattern"))
+}
+
+/// One face of a decorated pot: which of its five textures (base, back, left, right,
+/// front), that texture's size in texels, the corners in block units and their texels.
+type PotFace = (usize, f32, [Vec3; 4], [Vec2; 4]);
+
+/// The decorated pot, from the game's model (block px): a 14×16×14 body of four sides (each
+/// textured alone: back, left, right, front), its top and bottom, and the 6×1×6 neck and
+/// 8×3×8 lip over it (the base texture), turned `deg` clockwise seen from above (the front to the south at
+/// 0). Still: no wobble.
+fn pot_faces(deg: f32) -> Vec<PotFace> {
+    let bx = |from: [f32; 3], size: [f32; 3], grow: f32, tex: (f32, f32)| {
+        Cuboid::model(Vec3::from(from), Vec3::from(size), grow, tex)
+    };
+    let flat =
+        bx([0.0, 0.0, 0.0], [14.0, 0.0, 14.0], 0.0, (-14.0, 13.0)).with_faces(TOP_AND_BOTTOM);
+    let side = bx([0.0, 0.0, 0.0], [14.0, 16.0, 0.0], 0.0, (1.0, 0.0)).with_faces(FRONT);
+    let v = Vec3::new;
+    // (texture, its size, the part's pose, its boxes)
+    let parts = [
+        (
+            0,
+            32.0,
+            part_pose(v(0.0, 37.0, 16.0), v(PI, 0.0, 0.0)),
+            vec![
+                bx([4.0, 17.0, 4.0], [8.0, 3.0, 8.0], -0.1, (0.0, 0.0)),
+                bx([5.0, 20.0, 5.0], [6.0, 1.0, 6.0], 0.2, (0.0, 5.0)),
+            ],
+        ),
+        (
+            0,
+            32.0,
+            part_pose(v(1.0, 16.0, 1.0), Vec3::ZERO),
+            vec![flat],
+        ),
+        (0, 32.0, part_pose(v(1.0, 0.0, 1.0), Vec3::ZERO), vec![flat]),
+        (
+            1,
+            16.0,
+            part_pose(v(15.0, 16.0, 1.0), v(0.0, 0.0, PI)),
+            vec![side],
+        ),
+        (
+            2,
+            16.0,
+            part_pose(v(1.0, 16.0, 1.0), v(0.0, -FRAC_PI_2, PI)),
+            vec![side],
+        ),
+        (
+            3,
+            16.0,
+            part_pose(v(15.0, 16.0, 15.0), v(0.0, FRAC_PI_2, PI)),
+            vec![side],
+        ),
+        (
+            4,
+            16.0,
+            part_pose(v(1.0, 16.0, 15.0), v(PI, 0.0, 0.0)),
+            vec![side],
+        ),
+    ];
+    let mut out = Vec::new();
+    for (tex, size, pose, boxes) in parts {
+        let m = Affine3A::from_scale(Vec3::splat(1.0 / 16.0)) * pose;
+        for b in &boxes {
+            for (corners, texels) in b.faces() {
+                let corners = corners
+                    .map(|c| rotate_y(m.transform_point3(model_point(c)), deg, Vec2::splat(0.5)));
+                out.push((tex, size, corners, texels));
+            }
+        }
+    }
+    out
+}
+
+/// The decorated pot's faces (see [`pot_faces`]) with its textures `rects`.
+fn pot(sink: &mut Sink<'_>, base: Vec3, deg: f32, rects: &[PackedImage; 5]) {
+    for (tex, size, corners, texels) in pot_faces(deg) {
+        let rect = &rects[tex];
+        let alpha = sink.assets.textures().alpha(rect.layer);
+        let to_uv = |t: Vec2| {
+            Vec2::new(
+                rect.uv[0] + t.x / size * (rect.uv[2] - rect.uv[0]),
+                rect.uv[1] + t.y / size * (rect.uv[3] - rect.uv[1]),
+            )
+        };
+        sink.quad(
+            corners.map(|c| base + c),
             texels.map(to_uv),
             rect.layer,
             alpha,
@@ -824,6 +1009,58 @@ fn head(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pot_sides_follow_their_sherds() {
+        assert_eq!(
+            pot_pattern("minecraft:heart_pottery_sherd").as_deref(),
+            Some("minecraft:entity/decorated_pot/heart_pottery_pattern")
+        );
+        assert_eq!(
+            pot_pattern("mod:odd_pottery_sherd").as_deref(),
+            Some("mod:entity/decorated_pot/odd_pottery_pattern")
+        );
+        assert_eq!(pot_pattern("minecraft:brick"), None);
+        assert_eq!(pot_pattern(""), None);
+    }
+
+    #[test]
+    fn pot_matches_the_game_s_model() {
+        // Turned 0: the front to the south (+Z), the left side to the west.
+        let faces = pot_faces(0.0);
+        // Neck and lip boxes, top and bottom (both faces) and four one-faced sides.
+        assert_eq!(faces.len(), 12 + 4 + 4);
+        let normal = |c: &[Vec3; 4]| (c[1] - c[0]).cross(c[2] - c[0]).normalize();
+        for (tex, out) in [
+            (1, Vec3::NEG_Z),
+            (2, Vec3::NEG_X),
+            (3, Vec3::X),
+            (4, Vec3::Z),
+        ] {
+            let side: Vec<_> = faces.iter().filter(|f| f.0 == tex).collect();
+            assert_eq!(side.len(), 1);
+            let n = normal(&side[0].2);
+            assert!(n.distance(out) < 1e-4, "side {tex}: {n}");
+            // The body's side is 14 px wide and 16 high, 1 px in from the block's edge.
+            let c = side[0].2;
+            let centre = (c[0] + c[2]) / 2.0;
+            assert!(
+                centre.distance(Vec3::splat(0.5) + out * 7.0 / 16.0) < 1e-4,
+                "{centre}"
+            );
+        }
+        // Up to the lip's top: the 8×3×8 lip (shrunk 0.1 px) over the narrow neck.
+        let top = faces
+            .iter()
+            .flat_map(|f| f.2)
+            .map(|p| p.y)
+            .fold(f32::MIN, f32::max);
+        assert!((top - 19.9 / 16.0).abs() < 1e-4, "{top}");
+        // Turning moves the front clockwise: 90° puts it to the west.
+        let turned = pot_faces(90.0);
+        let front = turned.iter().find(|f| f.0 == 4).unwrap();
+        assert!(normal(&front.2).distance(Vec3::NEG_X) < 1e-4);
+    }
 
     #[test]
     fn head_kinds_by_block_id() {

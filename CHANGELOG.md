@@ -18,6 +18,9 @@ uses [Semantic Versioning](https://semver.org/).
   when it's in the skin cache, else the default skin for their UUID. ADR 0036.
 - Chests and shulker boxes: normal, trapped, ender and copper chests (single and double)
   and all shulker boxes now show in every engine, with their lids closed.
+- Decorated pots, bells, lecterns, enchanting tables and conduits: pots show their sherd
+  patterns, bells their bell, lecterns with a book an open book, enchanting tables their
+  closed floating book and conduits their shell, in every engine.
 - Skin downloads: Home › Minecraft › Skins › Download (off by default) fetches player-head
   skins from Mojang on the next load and keeps them in the cache folder.
 - Worlds now read block entities (signs, banners, heads, decorated pots) with their blocks.

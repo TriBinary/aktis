@@ -1983,3 +1983,82 @@ fn chests_and_shulker_boxes_mesh_with_the_blocks() {
     let (lo, hi) = bounds_of(points.iter().filter(|p| p.x >= 8.0));
     assert!(close(lo, Vec3::new(8.0, 0.0, 0.0)) && close(hi, Vec3::new(9.0, 1.0, 1.0)));
 }
+
+#[test]
+fn decorated_pots_show_their_sherds() {
+    let pack = block_entity_pack("pots");
+    let red = [200, 0, 0, 255];
+    let brick = [150, 80, 60, 255];
+    for (tex, size, color) in [
+        (
+            "entity/decorated_pot/decorated_pot_base",
+            32,
+            [120, 60, 40, 255],
+        ),
+        ("entity/decorated_pot/decorated_pot_side", 16, brick),
+        ("entity/decorated_pot/heart_pottery_pattern", 16, red),
+    ] {
+        let p = pack.0.join(format!("assets/minecraft/textures/{tex}.png"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::RgbaImage::from_pixel(size, size, image::Rgba(color))
+            .save(p)
+            .unwrap();
+    }
+    pack.write(
+        "assets/minecraft/blockstates/decorated_pot.json",
+        r#"{"variants": {"": {"model": "block/empty"}}}"#,
+    );
+    let pot = |pos: IVec3, sherds: [&str; 4]| aktis_world::BlockEntity {
+        pos,
+        id: "minecraft:decorated_pot".into(),
+        kind: aktis_world::BlockEntityKind::DecoratedPot(aktis_world::DecoratedPot {
+            sherds: sherds.map(str::to_owned),
+        }),
+    };
+    let plain = "minecraft:brick";
+    let (mesh, stats, assets) = mesh_block_entities_in(
+        &pack,
+        &[
+            (IVec3::ZERO, b("decorated_pot").with("facing", "north")),
+            (
+                IVec3::new(4, 0, 0),
+                b("decorated_pot").with("facing", "east"),
+            ),
+            // A pot's block entity on another block draws nothing.
+            (IVec3::new(8, 0, 0), b("stone")),
+        ],
+        vec![
+            // The front made of a heart sherd; an unknown sherd's side is plain.
+            pot(
+                IVec3::ZERO,
+                [
+                    plain,
+                    "minecraft:odd_pottery_sherd",
+                    plain,
+                    "minecraft:heart_pottery_sherd",
+                ],
+            ),
+            pot(
+                IVec3::new(4, 0, 0),
+                [plain, plain, plain, "minecraft:heart_pottery_sherd"],
+            ),
+            pot(IVec3::new(8, 0, 0), [plain; 4]),
+        ],
+    );
+    assert_eq!((stats.drawn, stats.skipped, stats.quads), (2, 1, 40));
+    let origin = mesh.origin.as_vec3();
+    // The red side of each pot: the front, back towards whoever placed it.
+    let red_sides: Vec<(f32, Vec3)> = world_quads(&mesh)
+        .into_iter()
+        .filter_map(|(p, v)| {
+            let mid = v[0].uv().lerp(v[2].uv(), 0.5);
+            (texel_at(assets.textures(), v[0].layer, mid) == red)
+                .then(|| ((p[0] + origin).x, normal(&p)))
+        })
+        .collect();
+    assert_eq!(red_sides.len(), 2, "{red_sides:?}");
+    for (x, n) in red_sides {
+        let out = if x < 2.0 { Vec3::Z } else { Vec3::NEG_X };
+        assert!(n.distance(out) < 1e-4, "pot at x {x}: {n}");
+    }
+}

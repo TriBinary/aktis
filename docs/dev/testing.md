@@ -420,9 +420,16 @@ M16 (chests and shulker boxes, task 5) added:
 |---|---|
 | aktis-render | `mesh/special.rs`: `chest_kinds_pick_their_textures`, `chests_turn_and_double_halves_meet`, `shulker_boxes_fill_the_block_and_face_their_lid`; `mesh/tests.rs`: `chests_and_shulker_boxes_mesh_with_the_blocks` (bare default states, a double chest, a shulker box through `mesh_world`) |
 
+M16 (pots, bells, books and conduits, task 6) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-render | `mesh/special.rs`: `bells_books_and_conduits_have_their_models` (sizes, places, textures, a lectern without a book has none, the closed book leaves out the loose pages), `lectern_books_open_towards_the_facing`; `mesh/block_entity.rs`: `pot_sides_follow_their_sherds`, `pot_matches_the_game_s_model` (sides by texture face out, neck and lip height, turning); `mesh/tests.rs`: `decorated_pots_show_their_sherds` (a heart sherd on the front faces away from `facing`, an unknown sherd gives a plain side, a pot entity on another block draws nothing) |
+
 The opt-in `world_real` test prints the block entities kept by id, and `mesh_real` prints
 how many were meshed. Run on the 26.3 test saves (2026-12-04): Test has 32 decorated pots
-near spawn and no signs, banners or heads; Test2 has no block entities there.
+near spawn (all 32 meshed since task 6, 20 quads each) and no signs, banners or heads;
+Test2 has no block entities there.
 
 ## Manual smoke test (per platform)
 

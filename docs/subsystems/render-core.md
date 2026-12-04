@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, sign text, banners, heads and skulls), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books and conduit shells), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
 since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
@@ -335,10 +335,12 @@ Quads go through the entity sink (sections, fixed-point vertices, light as for e
 their `QuadOrigin` is `QuadKind::Block` with the block's state, so shader packs see them as
 that block (decision 12).
 
-In 26.x the sign boards, beds, bells, lecterns and enchanting tables are ordinary block
-models; done so far: **sign text** (task 2), **banners** (task 3), **heads and skulls**
-(task 4), and **chests and shulker boxes** (task 5, models per block state; see "Chests and
-shulker boxes" below). Decorated pots and conduits still draw nothing (task 6).
+In 26.x the sign boards, beds, chiseled bookshelves and the frames, stands and tables of
+bells, lecterns and enchanting tables are ordinary block models; done so far: **sign text**
+(task 2), **banners** (task 3), **heads and skulls** (task 4), **chests and shulker boxes**
+(task 5) and, in task 6, **decorated pots** (per block entity) and the **bell body**,
+**lectern and enchanting-table books** and **conduit shell** (models per block state; see
+"Models per block state" below).
 
 **Sign text.** One image per sign side with text, drawn with the pack's default font
 (`aktis_assets::Font`):
@@ -401,12 +403,30 @@ packed once into the array (ADR 0034) and shared by every head using it.
   when `skins` has it, else the default skin for its UUID (`aktis_assets::default_skin`).
 - Heads stand still (decision 11): mouths closed or at rest, no animation when powered.
 
-**Chests and shulker boxes** (`mesh/special.rs`, task 5). Their look depends only on the
-block state (decision 5), so `special_model(name, props)` builds a `BakedModel` per state
-from Aktis's box tables (`mesh/cuboid.rs`, the same unwrap as heads), added to the state's
-entry by `MeshAssets`. They are meshed with the blocks (`mesh_world`): culling, saved light,
-the light table (ender chests glow at 7), shader-pack block ids and far-terrain colours work
-as for any block. They hide nothing (no cull faces). Lids are closed (decision 11).
+**Decorated pots** (task 6). The game's pot model, unwrapped like its entity models: the
+32×32 `entity/decorated_pot/decorated_pot_base` for the neck, lip, top and bottom, and one
+16×16 texture per side. Each texture is packed once and shared.
+
+| Part (block px, front to the south before turning) | Size | Texture |
+|---|---|---|
+| Sides (back, left, right, front; one face each, 1 px in from the block edge) | 14×16 | the side's sherd: `<name>_pottery_pattern` for `<name>_pottery_sherd`, else `decorated_pot_side` |
+| Top and bottom (both faces), y 16 and 0 | 14×14 | base, from (−14, 13) |
+| Neck, y 15.8..17.2 | 6×1×6, 0.2 px bigger all round | base, from (0, 5) |
+| Lip, y 17.1..19.9 | 8×3×8, 0.1 px smaller all round | base, from (0, 0) |
+
+- `sherds` are back, left, right, front; left is west when the front faces south. A sherd
+  whose pattern texture is missing gives a plain side.
+- The front faces away from `facing` (the way the placer looked), so it faces them.
+- Pots stand still (decision 11): no wobble.
+
+**Models per block state** (`mesh/special.rs`, tasks 5–6). Chests, shulker boxes, the bell
+body, lectern and enchanting-table books and the conduit shell depend only on the block
+state (decision 5), so `special_model(name, props)` builds a `BakedModel` per state from
+Aktis's box tables (`mesh/cuboid.rs`, the same unwrap as heads), added to the state's entry
+by `MeshAssets` next to its block model. They are meshed with the blocks (`mesh_world`):
+culling, saved light, the light table (ender chests glow at 7, conduits at 15), shader-pack
+block ids and far-terrain colours work as for any block. They hide nothing (no cull faces).
+Lids are closed, bells still, conduits inactive (decision 11).
 
 | Blocks | Texture (`entity/…`, 64×64) | Model (block px, y up, before turning) |
 |---|---|---|
@@ -423,17 +443,31 @@ as for any block. They hide nothing (no cull faces). Lids are closed (decision 1
   shared sides don't flicker.
 - Christmas chests (the game's December 24–26 textures) aren't used.
 
+The game builds the task 6 models as y-down model parts (`Cuboid::model`, posed by
+`part_pose`: offset, then turned X, Y, Z) and draws them in block space without flipping:
+
+| Block | Texture (`entity/…`) | Model (block px) |
+|---|---|---|
+| `bell` (any attachment) | `bell/bell_body` (32×32) | Body 6×7×6 from (5, 6, 5), texture (0, 0); lip 8×2×8 from (4, 4, 4), texture (0, 13). Not turned by `facing`, as in the game |
+| `lectern` with `has_book=true` | `enchantment/enchanting_table_book` (64×32) | The game's book (covers 6×10 from (0, 0) and (16, 0), spine from (12, 0), pages 5×8×1 from (0, 10) and (12, 10), two loose pages from (24, 10)), open 1.5 rad with the loose pages at 0.1 and 0.9; placed at (8, 17, 8), turned by the yaw of the facing's clockwise neighbour, tipped 67.5° about Z, then lowered 2 px |
+| `enchanting_table` | same | The book closed (no loose pages) at (8, 13.6, 8), tipped 80° about Z, spine along X (the game's bob and slow turn frozen at their start) |
+| `conduit` | `conduit/base` (32×16) | The shell, 6×6×6 at the centre (inactive: no cage, eye or wind) |
+
 Reference (behaviour only, GPL; nothing copied): Chunky's `SignEntity`, `HangingSignEntity`,
 `WallSignEntity`, `StandingBanner`, `WallBanner`, `BannerDesign`, `SkullEntity` (dragon
 and piglin proportions, the 40° piglin ears), `ChestModel` and `SplitLargeChestTexture`
-(double-chest halves and the flipped texture layout). Numbers from the
+(double-chest halves and the flipped texture layout), `BellModel` (bell size and place),
+`DecoratedPotModel` (neck, lip and side texture rectangles), `ConduitModel`, `Book` and
+`Lectern` (book texture layout). Numbers from the
 game's published sign and banner renderer behaviour, checked against Chunky's.
 
 Checked: mesh tests for text position, glow, turning and both sides; signs without text;
 banner layer order and shared designs; head rotation, wall placement, the hat layer, each
 player-head skin source, piglin and dragon shapes; chest and shulker textures, turns and
-double halves, and chests meshed with the blocks; text layout and style tests; packing tests in
-`aktis-assets`.
+double halves, and chests meshed with the blocks; bell, conduit and book models and the
+lectern book's lean per facing; pot geometry, sherd textures and turning, meshed per block
+entity; text layout and style tests; packing tests in `aktis-assets`. The task 6 models were
+also drawn with the 26.3 jar's textures (scratch render) and the Test save's 32 pots meshed.
 
 ### Preview engine (`preview`)
 

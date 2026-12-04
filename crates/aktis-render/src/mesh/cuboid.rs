@@ -1,13 +1,32 @@
 //! Boxes of entity-style models (M16): the game draws block entities from boxes whose faces
-//! are unwrapped from one texture in a fixed layout. Used for heads and banners (meshed per
-//! block entity) and for chests and shulker boxes (models per block state).
+//! are unwrapped from one texture in a fixed layout. Used for heads, banners and decorated
+//! pots (meshed per block entity) and for chests, shulker boxes, bells, books and conduits
+//! (models per block state).
 
-use glam::{Vec2, Vec3};
+use glam::{Affine3A, Quat, Vec2, Vec3};
 
 /// Draw every face of a [`Cuboid`].
 pub(crate) const ALL_FACES: u8 = 0b11_1111;
 /// Every face but the bottom (parts sitting on another part).
 pub(crate) const NO_BOTTOM: u8 = ALL_FACES & !(1 << 5);
+/// The front face alone (in a game model, the face towards −Z).
+pub(crate) const FRONT: u8 = 1;
+/// The top and bottom faces (flat parts with no height).
+pub(crate) const TOP_AND_BOTTOM: u8 = 0b11_0000;
+
+/// A point of the game's y-down model space (−Z front) in cuboid space, and back.
+pub(crate) fn model_point(p: Vec3) -> Vec3 {
+    Vec3::new(p.x, -p.y, -p.z)
+}
+
+/// A game model part's pose (model px): moved to `offset`, turned by `rot` (radians about
+/// X, Y and Z, applied X first, as the game does).
+pub(crate) fn part_pose(offset: Vec3, rot: Vec3) -> Affine3A {
+    Affine3A::from_rotation_translation(
+        Quat::from_rotation_z(rot.z) * Quat::from_rotation_y(rot.y) * Quat::from_rotation_x(rot.x),
+        offset,
+    )
+}
 
 /// A textured box: geometry `min..max` (front facing +Z, y up) and where it sits in its
 /// texture, box-unwrapped from texel `tex` with texel size `size` (`w`, `h`, `d`): the −X
@@ -38,6 +57,14 @@ impl Cuboid {
             mirror: false,
             faces: ALL_FACES,
         }
+    }
+
+    /// A box of a game model, given as the game gives it: corner `from` and `size` in its
+    /// y-down model px, grown by `grow` on every side (its texture keeps `size`). Its corners
+    /// go back to model space through [`model_point`].
+    pub(crate) fn model(from: Vec3, size: Vec3, grow: f32, tex: (f32, f32)) -> Self {
+        let (a, b) = (model_point(from - grow), model_point(from + size + grow));
+        Self::new(a.min(b), a.max(b), tex, size.into())
     }
 
     pub(crate) fn mirrored(self) -> Self {

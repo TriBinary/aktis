@@ -1,21 +1,24 @@
 //! Models per block state for the block entities whose look follows only their block state
-//! (M16 task 5, decision 5): chests (normal, trapped, ender, copper; single and double) and
-//! shulker boxes. The game draws them in code; Aktis builds them once per state from its own
-//! box tables (ADR 0035) and meshes them with the blocks, so they cull, light and reach the
-//! shader packs like any block. Lids are closed (decision 11).
+//! (M16 tasks 5–6, decision 5): chests (normal, trapped, ender, copper; single and double),
+//! shulker boxes, the bell's body, the book on a lectern and on an enchanting table, and the
+//! conduit's shell. The game draws them in code; Aktis builds them once per state from its
+//! own box tables (ADR 0035) and meshes them with the blocks (the frames, stands and tables
+//! are block models), so they cull, light and reach the shader packs like any block. Lids
+//! are closed, bells still, the enchanting-table book closed and conduits inactive
+//! (decision 11).
 //!
-//! Beds, bells, lecterns and enchanting tables need nothing here: 26.x gives them block
-//! models.
+//! Beds and chiseled bookshelves need nothing here: 26.x gives them block models.
 
 use std::collections::BTreeMap;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use aktis_assets::{BakedModel, BakedQuad, Direction, ResourceLocation};
-use glam::{Quat, Vec2, Vec3};
+use glam::{Affine3A, Quat, Vec2, Vec3};
 
-use super::cuboid::Cuboid;
+use super::cuboid::{Cuboid, model_point, part_pose};
 
 /// The texture size of chests and shulker boxes, in model texels.
-const TEXTURE_SIZE: f32 = 64.0;
+const TEXTURE_SIZE: Vec2 = Vec2::splat(64.0);
 
 /// How far the lower box is pulled in where two boxes share a side (block px), so their
 /// coplanar faces don't fight: the chest's lid overlaps its bottom by 1 px, the shulker's
@@ -52,7 +55,16 @@ pub(crate) fn special_model(name: &str, props: &BTreeMap<String, String>) -> Opt
         let facing = props.get("facing").map_or("up", String::as_str);
         return Some(shulker_box(facing, &location(&file)));
     }
-    None
+    let facing = || props.get("facing").map_or("north", String::as_str);
+    match id {
+        "bell" => Some(bell()),
+        "lectern" if props.get("has_book").is_some_and(|b| b == "true") => {
+            Some(lectern_book(facing()))
+        }
+        "enchanting_table" => Some(enchanting_book()),
+        "conduit" => Some(conduit()),
+        _ => None,
+    }
 }
 
 fn location(s: &str) -> ResourceLocation {
@@ -140,7 +152,7 @@ fn chest(half: ChestHalf, facing: &str, texture: &ResourceLocation) -> BakedMode
         let (a, b) = (flip(from), flip(to));
         let bx = Cuboid::new(a.min(b), a.max(b), tex, size);
         let place = |p: Vec3| (centre + turn * (flip(p) - centre)) / 16.0;
-        add_faces(&mut quads, &bx, place, texture);
+        add_faces(&mut quads, &bx, place, texture, TEXTURE_SIZE);
     }
     BakedModel {
         quads,
@@ -151,7 +163,6 @@ fn chest(half: ChestHalf, facing: &str, texture: &ResourceLocation) -> BakedMode
 /// The closed shulker box, from the game's model: a 16×8×16 base and a 16×12×16 lid over
 /// it, the lid's top towards `facing`.
 fn shulker_box(facing: &str, texture: &ResourceLocation) -> BakedModel {
-    use std::f32::consts::{FRAC_PI_2, PI};
     // In cuboid space around the block's centre, the lid up (+Y).
     let boxes = [
         Cuboid::new(
@@ -186,6 +197,7 @@ fn shulker_box(facing: &str, texture: &ResourceLocation) -> BakedModel {
             bx,
             |p| Vec3::splat(0.5) + rot * p / 16.0,
             texture,
+            TEXTURE_SIZE,
         );
     }
     BakedModel {
@@ -194,12 +206,193 @@ fn shulker_box(facing: &str, texture: &ResourceLocation) -> BakedModel {
     }
 }
 
-/// Bakes every face of `bx`, placed into block units by `place`.
+/// A game model part: its boxes and its pose (model px).
+struct ModelPart {
+    boxes: Vec<Cuboid>,
+    pose: Affine3A,
+}
+
+impl ModelPart {
+    fn new(offset: Vec3, rot: Vec3, boxes: Vec<Cuboid>) -> Self {
+        Self {
+            boxes,
+            pose: part_pose(offset, rot),
+        }
+    }
+}
+
+/// Bakes `parts` of a game model drawn in block space by `block` (block units from model px,
+/// before the game's `1/16` scale) with `texture`, `tex_size` texels big.
+fn model(
+    parts: &[ModelPart],
+    block: Affine3A,
+    texture: &ResourceLocation,
+    tex_size: Vec2,
+) -> BakedModel {
+    let mut quads = Vec::new();
+    for part in parts {
+        let to_block = block * Affine3A::from_scale(Vec3::splat(1.0 / 16.0)) * part.pose;
+        for bx in &part.boxes {
+            let place = |p: Vec3| to_block.transform_point3(model_point(p));
+            add_faces(&mut quads, bx, place, texture, tex_size);
+        }
+    }
+    BakedModel {
+        quads,
+        ambient_occlusion: true,
+    }
+}
+
+/// The bell's body (the frame is its block model), still: a 6×7×6 bell over an 8×2×8 lip,
+/// hanging from the bar at y 13. The game doesn't turn it with the facing.
+fn bell() -> BakedModel {
+    let parts = [
+        ModelPart::new(
+            Vec3::new(8.0, 12.0, 8.0),
+            Vec3::ZERO,
+            vec![Cuboid::model(
+                Vec3::new(-3.0, -6.0, -3.0),
+                Vec3::new(6.0, 7.0, 6.0),
+                0.0,
+                (0.0, 0.0),
+            )],
+        ),
+        ModelPart::new(
+            Vec3::ZERO,
+            Vec3::ZERO,
+            vec![Cuboid::model(
+                Vec3::new(4.0, 4.0, 4.0),
+                Vec3::new(8.0, 2.0, 8.0),
+                0.0,
+                (0.0, 13.0),
+            )],
+        ),
+    ];
+    model(
+        &parts,
+        Affine3A::IDENTITY,
+        &location("minecraft:entity/bell/bell_body"),
+        Vec2::splat(32.0),
+    )
+}
+
+/// The game's book model, opened by `open` (radians between each cover and the spine's
+/// plane; 0 is closed) with its two loose pages turned by `flips` (0 lies on the right
+/// pages, 1 on the left). The spine runs along y, the covers at z = ±1 when closed.
+fn book_parts(open: f32, flips: (f32, f32)) -> Vec<ModelPart> {
+    let bx = |from: [f32; 3], size: [f32; 3], tex: (f32, f32)| {
+        Cuboid::model(Vec3::from(from), Vec3::from(size), 0.0, tex)
+    };
+    let y = |a: f32| Vec3::new(0.0, a, 0.0);
+    let pages_x = Vec3::new(open.sin(), 0.0, 0.0);
+    let mut parts = vec![
+        ModelPart::new(
+            Vec3::new(0.0, 0.0, -1.0),
+            y(PI + open),
+            vec![bx([-6.0, -5.0, -0.005], [6.0, 10.0, 0.005], (0.0, 0.0))],
+        ),
+        ModelPart::new(
+            Vec3::new(0.0, 0.0, 1.0),
+            y(-open),
+            vec![bx([0.0, -5.0, -0.005], [6.0, 10.0, 0.005], (16.0, 0.0))],
+        ),
+        ModelPart::new(
+            Vec3::ZERO,
+            y(FRAC_PI_2),
+            vec![bx([-1.0, -5.0, 0.0], [2.0, 10.0, 0.005], (12.0, 0.0))],
+        ),
+        ModelPart::new(
+            pages_x,
+            y(open),
+            vec![bx([0.0, -4.0, -0.99], [5.0, 8.0, 1.0], (0.0, 10.0))],
+        ),
+        ModelPart::new(
+            pages_x,
+            y(-open),
+            vec![bx([0.0, -4.0, -0.01], [5.0, 8.0, 1.0], (12.0, 10.0))],
+        ),
+    ];
+    // Closed, the loose pages lie hidden between the others.
+    if open > 0.0 {
+        for flip in [flips.0, flips.1] {
+            parts.push(ModelPart::new(
+                pages_x,
+                y(open - open * 2.0 * flip),
+                vec![bx([0.0, -4.0, 0.0], [5.0, 8.0, 0.005], (24.0, 10.0))],
+            ));
+        }
+    }
+    parts
+}
+
+fn book_texture() -> ResourceLocation {
+    location("minecraft:entity/enchantment/enchanting_table_book")
+}
+
+/// The game's book texture size.
+const BOOK_TEXTURE_SIZE: Vec2 = Vec2::new(64.0, 32.0);
+
+/// The open book on a lectern, as the game lays it: on the slanted top, the pages towards
+/// `facing`.
+fn lectern_book(facing: &str) -> BakedModel {
+    // The game turns it by the yaw of the facing's clockwise neighbour (south 0, west 90,
+    // north 180, east 270), anticlockwise seen from above.
+    let yaw: f32 = match facing {
+        "east" => 0.0,
+        "south" => 90.0,
+        "west" => 180.0,
+        _ => 270.0,
+    };
+    let block = Affine3A::from_translation(Vec3::new(0.5, 1.0625, 0.5))
+        * Affine3A::from_rotation_y(-yaw.to_radians())
+        * Affine3A::from_rotation_z(67.5_f32.to_radians())
+        * Affine3A::from_translation(Vec3::new(0.0, -0.125, 0.0));
+    // The game's open lectern book: covers 1.5 rad open, pages at 0.1 and 0.9.
+    let parts = book_parts(1.25 * 1.2, (0.1, 0.9));
+    model(&parts, block, &book_texture(), BOOK_TEXTURE_SIZE)
+}
+
+/// The closed book over an enchanting table, still: at the height of the game's bob at its
+/// start, at a fixed turn (spine along X), tipped 80° as the game tips it.
+fn enchanting_book() -> BakedModel {
+    let block = Affine3A::from_translation(Vec3::new(0.5, 0.85, 0.5))
+        * Affine3A::from_rotation_z(80_f32.to_radians());
+    model(
+        &book_parts(0.0, (0.0, 0.0)),
+        block,
+        &book_texture(),
+        BOOK_TEXTURE_SIZE,
+    )
+}
+
+/// The inactive conduit: the 6×6×6 shell at the block's centre.
+fn conduit() -> BakedModel {
+    let parts = [ModelPart::new(
+        Vec3::ZERO,
+        Vec3::ZERO,
+        vec![Cuboid::model(
+            Vec3::splat(-3.0),
+            Vec3::splat(6.0),
+            0.0,
+            (0.0, 0.0),
+        )],
+    )];
+    model(
+        &parts,
+        Affine3A::from_translation(Vec3::splat(0.5)),
+        &location("minecraft:entity/conduit/base"),
+        Vec2::new(32.0, 16.0),
+    )
+}
+
+/// Bakes every face of `bx`, placed into block units by `place`, its texels in a texture
+/// `tex_size` texels big.
 fn add_faces(
     quads: &mut Vec<BakedQuad>,
     bx: &Cuboid,
     place: impl Fn(Vec3) -> Vec3,
     texture: &ResourceLocation,
+    tex_size: Vec2,
 ) {
     for (corners, texels) in bx.faces() {
         let positions = corners.map(&place);
@@ -208,7 +401,7 @@ fn add_faces(
             .normalize_or_zero();
         quads.push(BakedQuad {
             positions,
-            uvs: texels.map(|t: Vec2| t / TEXTURE_SIZE),
+            uvs: texels.map(|t: Vec2| t / tex_size),
             texture: Some(texture.clone()),
             force_translucent: false,
             tint_index: None,
@@ -347,6 +540,74 @@ mod tests {
             ("east", Vec3::X),
         ] {
             assert!((top(&model(f)) - n).length() < 1e-4, "{f}");
+        }
+    }
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        a.distance(b) < 1e-4
+    }
+
+    #[test]
+    fn bells_books_and_conduits_have_their_models() {
+        let m = |name: &str, p: &[(&str, &str)]| special_model(name, &props(p));
+        // The bell: body and lip under the frame's bar (y 13).
+        let bell = m("minecraft:bell", &[("attachment", "floor")]).unwrap();
+        assert_eq!(texture_of(&bell), "minecraft:entity/bell/bell_body");
+        assert_eq!(bell.quads.len(), 12);
+        let (lo, hi) = bounds(&bell);
+        assert!(close(lo, Vec3::splat(4.0) / 16.0), "{lo}");
+        assert!(close(hi, Vec3::new(12.0, 13.0, 12.0) / 16.0), "{hi}");
+        // The conduit's shell, 6 px across at the centre.
+        let conduit = m("minecraft:conduit", &[]).unwrap();
+        assert_eq!(texture_of(&conduit), "minecraft:entity/conduit/base");
+        let (lo, hi) = bounds(&conduit);
+        assert!(close(lo, Vec3::splat(5.0 / 16.0)) && close(hi, Vec3::splat(11.0 / 16.0)));
+        // A lectern only has a book when the state says so.
+        assert!(m("minecraft:lectern", &[("has_book", "false")]).is_none());
+        let lectern = m("minecraft:lectern", &[("has_book", "true")]).unwrap();
+        assert_eq!(
+            texture_of(&lectern),
+            "minecraft:entity/enchantment/enchanting_table_book"
+        );
+        // Covers, spine, two page blocks and two loose pages.
+        assert_eq!(lectern.quads.len(), 7 * 6);
+        // The closed enchanting-table book leaves out the loose pages and floats over the
+        // table (12 px high) inside the block's column.
+        let book = m("minecraft:enchanting_table", &[]).unwrap();
+        assert_eq!(book.quads.len(), 5 * 6);
+        let (lo, hi) = bounds(&book);
+        assert!(lo.y > 0.75 && hi.y < 1.3, "{lo} {hi}");
+        assert!(
+            lo.x > 0.0 && lo.z > 0.0 && hi.x < 1.0 && hi.z < 1.0,
+            "{lo} {hi}"
+        );
+    }
+
+    #[test]
+    fn lectern_books_open_towards_the_facing() {
+        // The pages face up and lean towards the reader, who stands on the facing's side.
+        for (facing, towards) in [
+            ("north", Vec3::NEG_Z),
+            ("south", Vec3::Z),
+            ("east", Vec3::X),
+            ("west", Vec3::NEG_X),
+        ] {
+            let m = special_model(
+                "minecraft:lectern",
+                &props(&[("facing", facing), ("has_book", "true")]),
+            )
+            .unwrap();
+            // The faces looking up: mostly the open pages.
+            let lean = m
+                .quads
+                .iter()
+                .filter(|q| q.normal.y > 0.5)
+                .map(|q| Vec3::new(q.normal.x, 0.0, q.normal.z))
+                .sum::<Vec3>()
+                .normalize();
+            assert!(lean.dot(towards) > 0.9, "{facing}: {lean}");
+            let (lo, hi) = bounds(&m);
+            assert!(lo.y > 0.7 && hi.y < 1.5, "{facing}: {lo} {hi}");
         }
     }
 }
