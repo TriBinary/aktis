@@ -24,7 +24,8 @@ used.
 |---|---|---|---|---|
 | `glam` | 0.34 | assets, world, scene, render, pt, sp, app | Used | Vector/matrix math (`serde`, `bytemuck` features). |
 | `serde` | 1 | assets, world, scene, render, app | Used | Serialization derive (render: `ImageFormat`, M15). |
-| `serde_json` | 1 | assets, world, sp (app: tests only) | Used | Blockstate/model JSON; world: text components of pre-1.21.5 signs (JSON strings, M16); sp: custom textures' `.mcmeta` filtering; app tests parse saved settings. |
+| `serde_json` | 1 | assets, world, sp, app | Used | Blockstate/model JSON; world: text components of pre-1.21.5 signs (JSON strings, M16); sp: custom textures' `.mcmeta` filtering; app: Mojang's profile answers for skins (M16), and tests parse saved settings. |
+| `base64` | 0.22 | assets (render, app: tests only) | Used | Decodes a player profile's `textures` property (M16 task 4). MIT/Apache-2.0; same version `ureq` uses. |
 | `toml` | 1 | scene, app | Used | Scene files and the timeline (scene); project files (app). |
 | `ron` | 0.12 | scene, app (tests only) | Used | Tests decode the saved state the way eframe's `persistence` does; keep on eframe's version. |
 | `zip` | 9 | assets, sp, app (tests only) | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`); app tests write a handmade jar for `aktis render`. |
@@ -50,7 +51,8 @@ used.
 | `log` | 0.4 | most (scene since M7: timeline load warnings) | Used | Logging facade. |
 | `env_logger` | 0.11 | app | Used | Log output (`RUST_LOG=aktis=debug`). |
 | `rayon` | 1 | world, render, pt | Used | Parallel chunk parsing and section building (world, M8 task 2b); parallel meshing of sections; parallel quad-grid build. |
-| `directories` | 6 | assets | Used | OS-specific data folders for finding vanilla and Prism Launcher installs. |
+| `directories` | 6 | assets, app | Used | OS-specific data folders for finding vanilla and Prism Launcher installs; app: the cache folder for player-head skins (M16). |
+| `ureq` | 3 | app | Used | Downloads player-head skins when the user turns it on (M16 task 4, ADR 0036). MIT/Apache-2.0. `default-features = false`, features `rustls` and `gzip`: pulls in `rustls` with `ring` (C and assembly built by `cc`; no OpenSSL, no extra tools on macOS or Windows MSVC) and `webpki-roots` (Mozilla's root certificates, CDLA-Permissive-2.0). |
 | `rfd` | 0.18 | app | Used | Native folder dialog ("Add folder…" in the project panel). |
 | `trash` | 5 | app | Used | Move to Trash / Recycle Bin for projects on the Home screen (M9 task 4). MIT. macOS asks Finder through `osascript` (the default; keeps "Put Back"), Windows uses the shell's `IFileOperation`; default features. |
 | `winresource` | 0.1 | app (build, Windows hosts) | Used | Embeds `aktis.ico` and version info in `aktis.exe` from `build.rs`. MIT. Needs the Windows SDK's `rc.exe` (MSVC toolchains have it); a build-dependency only on `cfg(windows)` hosts, so macOS builds never compile it. |

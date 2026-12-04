@@ -98,8 +98,12 @@ pub struct Profile {
     pub name: Option<String>,
     /// Player UUID (picks the default skin when there is no texture).
     pub id: Option<u128>,
-    /// The `textures` property: base64 JSON naming the skin's URL.
+    /// The `textures` property: base64 JSON naming the skin's URL. Custom heads (no real
+    /// player) carry only this.
     pub textures: Option<String>,
+    /// A skin texture from the resource packs (`texture`, 1.21.9+), as an asset id under
+    /// `textures/`; wins over the skin.
+    pub texture: Option<String>,
 }
 
 /// A decorated pot.
@@ -227,14 +231,20 @@ fn profile(v: &Value) -> Option<Profile> {
                     a.iter()
                         .fold(0u128, |acc, &x| (acc << 32) | u128::from(x as u32)),
                 ),
+                // Before 1.16: a hyphenated string.
+                Some(Value::String(s)) => u128::from_str_radix(&s.replace('-', ""), 16).ok(),
                 _ => None,
             };
             let textures = texture_property(v);
-            (name.is_some() || id.is_some() || textures.is_some()).then_some(Profile {
-                name,
-                id,
-                textures,
-            })
+            let texture = string(v, &["texture"]).filter(|t| !t.is_empty());
+            (name.is_some() || id.is_some() || textures.is_some() || texture.is_some()).then_some(
+                Profile {
+                    name,
+                    id,
+                    textures,
+                    texture,
+                },
+            )
         }
         _ => None,
     }
@@ -499,6 +509,29 @@ pub(crate) mod tests {
             panic!()
         };
         assert_eq!(skull.profile, None);
+        // A custom head: only the textures property; an old string id; a pack texture.
+        let custom = compound(vec![(
+            "properties",
+            Value::List(vec![compound(vec![
+                ("name", s("textures")),
+                ("value", s("e30=")),
+            ])]),
+        )]);
+        let p = profile(&custom).unwrap();
+        assert_eq!(
+            (p.name, p.id, p.textures.as_deref()),
+            (None, None, Some("e30="))
+        );
+        let old = compound(vec![("Id", s("00000000-0000-0001-0000-000200000003"))]);
+        assert_eq!(
+            profile(&old).unwrap().id,
+            Some((1u128 << 64) | (2u128 << 32) | 3)
+        );
+        let packed = compound(vec![("texture", s("example:entity/head/knight"))]);
+        assert_eq!(
+            profile(&packed).unwrap().texture.as_deref(),
+            Some("example:entity/head/knight")
+        );
         assert_eq!(
             profile(&s("Steve")).and_then(|p| p.name).as_deref(),
             Some("Steve")

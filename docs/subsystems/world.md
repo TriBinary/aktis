@@ -217,7 +217,7 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
 |---|---|---|
 | `sign`, `hanging_sign` | `Sign { front, back, waxed }` | `front_text` / `back_text`: `messages` (4 text components), `color` (dye name, default black), `has_glowing_text`; older saves: `Text1…4`, `Color`, `GlowingText` (front only). `is_waxed` |
 | `banner` | `Banner { patterns }` | `patterns: [{pattern, color}]` (`pattern` an id or an inline `{asset_id}`); older: `Patterns: [{Pattern, Color: int}]` |
-| `skull` | `Skull { profile }` | `profile` as a name string or `{name, id: int[4], properties: [{name: "textures", value}]}`; older: `SkullOwner` |
+| `skull` | `Skull { profile }` | `profile` as a name string or `{name, id: int[4], properties: [{name: "textures", value}], texture}` (`texture`: a pack texture, 1.21.9+); older: `SkullOwner` with `Id` as int[4] or a hyphenated string and `Properties: {textures: [{Value}]}`. Custom heads carry only the textures property |
 | `decorated_pot` | `DecoratedPot { sherds }` | `sherds` (4 item ids, back/left/right/front, default `minecraft:brick`) |
 
 - **Others** (chests, furnaces, beacons, …) look the same whatever their NBT says and are

@@ -1466,6 +1466,16 @@ fn mesh_block_entities_in(
     blocks: &[(IVec3, BlockState)],
     entities: Vec<aktis_world::BlockEntity>,
 ) -> (WorldMesh, BlockEntityMeshStats, MeshAssets) {
+    mesh_block_entities_with(pack, blocks, entities, &aktis_assets::Skins::new())
+}
+
+/// [`mesh_block_entities_in`] with the skins the app has.
+fn mesh_block_entities_with(
+    pack: &Pack,
+    blocks: &[(IVec3, BlockState)],
+    entities: Vec<aktis_world::BlockEntity>,
+    skins: &aktis_assets::Skins,
+) -> (WorldMesh, BlockEntityMeshStats, MeshAssets) {
     let mut grid = BlockGrid::new(Selection::new(IVec3::splat(-16), IVec3::splat(31)));
     for (pos, state) in blocks {
         let id = grid.states_mut().intern(state.clone()).unwrap();
@@ -1475,7 +1485,7 @@ fn mesh_block_entities_in(
         assert!(grid.insert_block_entity(e));
     }
     let stack = pack.stack();
-    let assets = MeshAssets::build_for_grid(&stack, &grid, &[], 128);
+    let assets = MeshAssets::build_for_grid(&stack, &grid, &[], skins, 128);
     let mut mesh = mesh_world(&grid, &assets);
     let stats = mesh_block_entities(&grid, &assets, &mut mesh);
     (mesh, stats, assets)
@@ -1675,4 +1685,235 @@ fn banners_stack_their_layers_and_share_designs() {
     assert!((lo.y - (2.0 - 0.8125)).abs() < 2e-3, "{lo}");
     assert!((hi.y - (2.0 + 0.854_167)).abs() < 2e-3, "{hi}");
     assert!(lo.z > -1e-3 && hi.z < 0.15);
+}
+
+/// A pack with head blocks and their textures: each texture is grey with its head's face
+/// (the front of the 8×8×8 box at texel (8, 8)) in `face` and a transparent hat area but
+/// for the hat's front, which is white.
+fn head_pack(name: &str) -> Pack {
+    let pack = block_entity_pack(name);
+    let save = |tex: &str, w: u32, h: u32, face: [u8; 4]| {
+        let p = pack.0.join(format!("assets/minecraft/textures/{tex}.png"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let k = w / 64;
+        image::RgbaImage::from_fn(w, h, |x, y| {
+            let (x, y) = (x / k, y / k);
+            image::Rgba(if (8..16).contains(&x) && (8..16).contains(&y) {
+                face
+            } else if (40..48).contains(&x) && (8..16).contains(&y) {
+                [255; 4]
+            } else if x >= 32 && y < 16 {
+                [0; 4]
+            } else {
+                [90, 90, 90, 255]
+            })
+        })
+        .save(p)
+        .unwrap();
+    };
+    save("entity/skeleton/skeleton", 64, 32, [200, 0, 0, 255]);
+    save("entity/piglin/piglin", 64, 64, [0, 200, 0, 255]);
+    save("entity/enderdragon/dragon", 256, 256, [0, 0, 200, 255]);
+    save("entity/player/wide/steve", 64, 64, [10, 20, 30, 255]);
+    save("entity/player/slim/alex", 64, 64, [40, 50, 60, 255]);
+    save("entity/head/knight", 64, 64, [70, 80, 90, 255]);
+    for block in [
+        "skeleton_skull",
+        "skeleton_wall_skull",
+        "piglin_head",
+        "dragon_head",
+        "player_head",
+    ] {
+        pack.write(
+            &format!("assets/minecraft/blockstates/{block}.json"),
+            r#"{"variants": {"": {"model": "block/empty"}}}"#,
+        );
+    }
+    pack
+}
+
+fn skull_entity(pos: IVec3, profile: Option<aktis_world::Profile>) -> aktis_world::BlockEntity {
+    aktis_world::BlockEntity {
+        pos,
+        id: "minecraft:skull".into(),
+        kind: aktis_world::BlockEntityKind::Skull(aktis_world::Skull { profile }),
+    }
+}
+
+/// The face quad of the head at `x` (the quad showing `face` at its middle) and its colour.
+fn head_face(
+    mesh: &WorldMesh,
+    assets: &MeshAssets,
+    x: f32,
+    face: impl Fn([u8; 4]) -> bool,
+) -> Option<([Vec3; 4], [u8; 4])> {
+    let origin = mesh.origin.as_vec3();
+    world_quads(mesh).into_iter().find_map(|(p, v)| {
+        let px = (p[0] + origin).x;
+        if !(x - 1.0..x + 2.0).contains(&px) {
+            return None;
+        }
+        let mid = v[0].uv().lerp(v[2].uv(), 0.5);
+        let c = texel_at(assets.textures(), v[0].layer, mid);
+        face(c).then(|| (p.map(|q| q + origin), c))
+    })
+}
+
+#[test]
+fn heads_face_their_rotation_and_hang_on_walls() {
+    let pack = head_pack("heads");
+    let red = |c: [u8; 4]| c == [200, 0, 0, 255];
+    let (mesh, stats, assets) = mesh_block_entities_in(
+        &pack,
+        &[
+            (IVec3::ZERO, b("skeleton_skull").with("rotation", "0")),
+            (
+                IVec3::new(4, 0, 0),
+                b("skeleton_skull").with("rotation", "4"),
+            ),
+            (
+                IVec3::new(8, 0, 0),
+                b("skeleton_wall_skull").with("facing", "east"),
+            ),
+        ],
+        vec![
+            skull_entity(IVec3::ZERO, None),
+            skull_entity(IVec3::new(4, 0, 0), None),
+            skull_entity(IVec3::new(8, 0, 0), None),
+        ],
+    );
+    // One 8×8×8 box each; one texture shared.
+    assert_eq!((stats.drawn, stats.quads), (3, 18));
+    let layers: std::collections::BTreeSet<u16> =
+        world_quads(&mesh).iter().map(|(_, v)| v[0].layer).collect();
+    assert_eq!(layers.len(), 1);
+    // Rotation 0 looks north, 4 east (clockwise from above).
+    let (p, _) = head_face(&mesh, &assets, 0.0, red).unwrap();
+    assert!(close(normal(&p), Vec3::NEG_Z), "{p:?}");
+    let (lo, hi) = bounds_of(&p);
+    assert!(close(lo, Vec3::new(0.25, 0.0, 0.25)) && close(hi, Vec3::new(0.75, 0.5, 0.25)));
+    let (p, _) = head_face(&mesh, &assets, 4.0, red).unwrap();
+    assert!(close(normal(&p), Vec3::X));
+    // The wall skull faces east from the block's west side, a quarter block up.
+    let (p, _) = head_face(&mesh, &assets, 8.0, red).unwrap();
+    assert!(close(normal(&p), Vec3::X));
+    let (lo, hi) = bounds_of(&p);
+    assert!(close(lo, Vec3::new(8.5, 0.25, 0.25)) && close(hi, Vec3::new(8.5, 0.75, 0.75)));
+}
+
+#[test]
+fn player_heads_use_their_skin_or_a_default() {
+    use base64::Engine;
+    let pack = head_pack("players");
+    let textures = |hash: &str| {
+        base64::engine::general_purpose::STANDARD.encode(format!(
+            r#"{{"textures":{{"SKIN":{{"url":"http://textures.minecraft.net/texture/{hash}"}}}}}}"#
+        ))
+    };
+    // The app has one skin: the custom head's (a textures property and nothing else).
+    let mut skin = aktis_assets::RgbaImage::new(64, 64);
+    for y in 8..16 {
+        for x in 8..16 {
+            skin.set(x, y, [1, 2, 3, 255]);
+        }
+    }
+    let mut skins = aktis_assets::Skins::new();
+    skins.insert_image("c0ffee", skin);
+    let profile = |f: &dyn Fn(&mut aktis_world::Profile)| {
+        let mut p = aktis_world::Profile::default();
+        f(&mut p);
+        Some(p)
+    };
+    let heads = [
+        // A custom head whose skin the app has.
+        profile(&|p| p.textures = Some(textures("c0ffee"))),
+        // A skin the app doesn't have: the default skin for the UUID (0 → slim Alex).
+        profile(&|p| {
+            p.textures = Some(textures("beef"));
+            p.id = Some(0);
+        }),
+        // No profile: wide Steve.
+        None,
+        // A texture from the packs wins.
+        profile(&|p| {
+            p.texture = Some("minecraft:entity/head/knight".into());
+            p.textures = Some(textures("c0ffee"));
+        }),
+    ];
+    let blocks: Vec<_> = (0..4)
+        .map(|i| {
+            (
+                IVec3::new(i * 4, 0, 0),
+                b("player_head").with("rotation", "8"),
+            )
+        })
+        .collect();
+    let entities = heads
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| skull_entity(IVec3::new(i as i32 * 4, 0, 0), p))
+        .collect();
+    let (mesh, stats, assets) = mesh_block_entities_with(&pack, &blocks, entities, &skins);
+    // Head and hat: 12 faces each.
+    assert_eq!((stats.drawn, stats.quads), (4, 48));
+    let opaque_face = |c: [u8; 4]| c[3] == 255 && c != [90, 90, 90, 255] && c != [255; 4];
+    let faces: Vec<_> = (0..4)
+        .map(|i| head_face(&mesh, &assets, i as f32 * 4.0, opaque_face).unwrap())
+        .collect();
+    assert_eq!(faces[0].1, [1, 2, 3, 255]);
+    assert_eq!(faces[1].1, [40, 50, 60, 255]);
+    assert_eq!(faces[2].1, [10, 20, 30, 255]);
+    assert_eq!(faces[3].1, [70, 80, 90, 255]);
+    // Rotation 8 looks south.
+    assert!(close(normal(&faces[0].0), Vec3::Z));
+    // The knight hat's white front floats a quarter pixel in front of the face.
+    let (hat, _) = head_face(&mesh, &assets, 12.0, |c| c == [255; 4]).unwrap();
+    assert!((hat[0].z - (0.75 + 0.25 / 16.0)).abs() < 1e-3, "{hat:?}");
+}
+
+#[test]
+fn piglin_and_dragon_heads_have_their_shapes() {
+    let pack = head_pack("mobs");
+    let (mesh, stats, assets) = mesh_block_entities_in(
+        &pack,
+        &[
+            (IVec3::ZERO, b("piglin_head").with("rotation", "8")),
+            (IVec3::new(4, 0, 0), b("dragon_head").with("rotation", "8")),
+        ],
+        vec![
+            skull_entity(IVec3::ZERO, None),
+            skull_entity(IVec3::new(4, 0, 0), None),
+        ],
+    );
+    // Piglin: head, snout, two tusks, two ears (6 faces each). Dragon: head, both jaws
+    // (6 each), nostrils and scales without bottoms (5 each).
+    assert_eq!(stats.drawn, 2);
+    assert_eq!(stats.quads, 36 + 38);
+    let origin = mesh.origin.as_vec3();
+    let points = |x0: f32, x1: f32| -> Vec<Vec3> {
+        world_quads(&mesh)
+            .into_iter()
+            .flat_map(|(p, _)| p.map(|q| q + origin))
+            .filter(|q| (x0..x1).contains(&q.x))
+            .collect()
+    };
+    // The piglin's head is 10 px wide; its ears stick out further, below their pivots.
+    let (lo, hi) = bounds_of(&points(-1.0, 2.0));
+    assert!(
+        lo.x < 0.5 - 5.5 / 16.0 && hi.x > 0.5 + 5.5 / 16.0,
+        "{lo} {hi}"
+    );
+    assert!(close(Vec3::new(0.0, hi.y, 0.0), Vec3::new(0.0, 0.5, 0.0)));
+    assert!(hi.z > 0.5 + 4.9 / 16.0);
+    // The dragon's snout reaches south past its block; its open jaw dips below the floor.
+    let (lo, hi) = bounds_of(&points(3.0, 6.0));
+    assert!(hi.z > 1.5, "{hi}");
+    assert!(lo.y < -0.05 && lo.y > -0.25, "{lo}");
+    let piglin_face = head_face(&mesh, &assets, 0.0, |c| c == [0, 200, 0, 255]).unwrap();
+    assert!(close(normal(&piglin_face.0), Vec3::Z));
+    let dragon_face = head_face(&mesh, &assets, 4.0, |c| c == [0, 0, 200, 255]);
+    assert!(
+        dragon_face.is_none(),
+        "the dragon's texture has its face elsewhere"
+    );
 }

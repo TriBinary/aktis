@@ -1,6 +1,6 @@
 //! Meshing block entities (M16): what the game draws in code for blocks whose look depends
-//! on their NBT. Done: sign text (task 2; the boards are ordinary block models in 26.x) and
-//! banners (task 3). Their pictures are made on the CPU and packed into the shared texture
+//! on their NBT. Done: sign text (task 2; the boards are ordinary block models in 26.x),
+//! banners (task 3) and heads and skulls (task 4). Their pictures are made on the CPU and packed into the shared texture
 //! array (ADR 0034); their geometry is Aktis's own (ADR 0035).
 //!
 //! Placement and conventions: `docs/subsystems/render-core.md` → "Block entities".
@@ -8,10 +8,11 @@
 use std::collections::HashMap;
 
 use aktis_assets::{
-    AssetStack, BASE_PATTERN, DyeColor, Font, PackedImage, RgbaImage, banner_base,
-    banner_pattern_texture, compose_banner, read_image,
+    AssetStack, BASE_PATTERN, DyeColor, Font, PackedImage, ResourceLocation, RgbaImage, SkinOwner,
+    Skins, banner_base, banner_pattern_texture, compose_banner, decode_textures, default_skin,
+    read_image,
 };
-use aktis_world::{BannerLayer, BlockEntityKind, BlockGrid, SignText};
+use aktis_world::{BannerLayer, BlockEntityKind, BlockGrid, Profile, SignText};
 use glam::{IVec3, Vec2, Vec3};
 
 use super::entity::{Sink, uv_rect};
@@ -140,6 +141,8 @@ pub(crate) struct BlockEntityAssets {
     signs: HashMap<IVec3, [Option<PackedImage>; 2]>,
     /// The composed texture of each banner.
     banners: HashMap<IVec3, PackedImage>,
+    /// The texture of each head and its size in the model's texels.
+    heads: HashMap<IVec3, (PackedImage, Vec2)>,
 }
 
 /// [`BlockEntityAssets`] before the texture array exists: indices into `images`.
@@ -148,15 +151,100 @@ pub(crate) struct PreparedBlockEntities {
     pub(crate) images: Vec<RgbaImage>,
     signs: Vec<(IVec3, [Option<usize>; 2])>,
     banners: Vec<(IVec3, usize)>,
+    heads: Vec<(IVec3, usize, Vec2)>,
+}
+
+/// Where a head's texture comes from (heads with the same source share one picture).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum HeadSource {
+    /// A texture from the jar or the packs.
+    Asset(String),
+    /// A skin the app has, by texture hash.
+    Skin(String),
+}
+
+/// The texture of a player head: the profile's pack texture, its own skin, the skin looked
+/// up for its UUID or name, else the default skin for its UUID (wide Steve without one).
+fn player_head_sources(profile: Option<&Profile>, skins: &Skins) -> Vec<HeadSource> {
+    let mut out = Vec::new();
+    if let Some(p) = profile {
+        if let Some(t) = &p.texture {
+            out.push(HeadSource::Asset(t.clone()));
+        }
+        let own = p.textures.as_deref().and_then(decode_textures);
+        let by_id = p.id.and_then(|id| skins.owner(&SkinOwner::Id(id)));
+        let by_name = p
+            .name
+            .as_deref()
+            .and_then(|n| skins.owner(&SkinOwner::name(n)));
+        for t in own.iter().chain(by_id).chain(by_name) {
+            if skins.image(&t.hash).is_some() {
+                out.push(HeadSource::Skin(t.hash.clone()));
+            }
+        }
+    }
+    out.push(HeadSource::Asset(
+        default_skin(profile.and_then(|p| p.id)).to_owned(),
+    ));
+    out
 }
 
 impl PreparedBlockEntities {
     /// Draws the sign texts and composes the banners of `grid`'s block entities.
-    pub(crate) fn prepare(stack: &AssetStack, grid: &BlockGrid) -> Self {
+    pub(crate) fn prepare(stack: &AssetStack, grid: &BlockGrid, skins: &Skins) -> Self {
         let mut out = Self::default();
         out.prepare_signs(stack, grid);
         out.prepare_banners(stack, grid);
+        out.prepare_heads(stack, grid, skins);
         out
+    }
+
+    fn prepare_heads(&mut self, stack: &AssetStack, grid: &BlockGrid, skins: &Skins) {
+        // Each source's picture index (`None`: it couldn't be read).
+        let mut loaded: HashMap<HeadSource, Option<usize>> = HashMap::new();
+        let mut player_heads = 0;
+        for e in grid.block_entities() {
+            let BlockEntityKind::Skull(skull) = &e.kind else {
+                continue;
+            };
+            let Some((kind, _)) = HeadKind::of(&grid.state(e.pos).name) else {
+                continue;
+            };
+            let sources = match kind.texture() {
+                Some(t) => vec![HeadSource::Asset(t.to_owned())],
+                None => {
+                    player_heads += 1;
+                    player_head_sources(skull.profile.as_ref(), skins)
+                }
+            };
+            let found = sources.into_iter().find_map(|src| {
+                *loaded.entry(src.clone()).or_insert_with(|| {
+                    let image = match &src {
+                        HeadSource::Skin(hash) => skins.image(hash).cloned(),
+                        HeadSource::Asset(id) => ResourceLocation::parse(id).ok().and_then(|loc| {
+                            read_image(stack, &loc)
+                                .map_err(|e| log::warn!("head texture {id}: {e}"))
+                                .ok()
+                        }),
+                    }?;
+                    self.images.push(image);
+                    Some(self.images.len() - 1)
+                })
+            });
+            if let Some(i) = found {
+                let img = &self.images[i];
+                let w = kind.texture_width();
+                let size = Vec2::new(w, w * img.height as f32 / img.width.max(1) as f32);
+                self.heads.push((e.pos, i, size));
+            }
+        }
+        if !self.heads.is_empty() {
+            log::info!(
+                "heads: {} ({player_heads} player heads), {} textures",
+                self.heads.len(),
+                loaded.values().flatten().count()
+            );
+        }
     }
 
     fn prepare_signs(&mut self, stack: &AssetStack, grid: &BlockGrid) {
@@ -272,6 +360,11 @@ impl PreparedBlockEntities {
                 .into_iter()
                 .filter_map(|(pos, i)| Some((pos, rect(i)?)))
                 .collect(),
+            heads: self
+                .heads
+                .into_iter()
+                .filter_map(|(pos, i, size)| Some((pos, (rect(i)?, size))))
+                .collect(),
         }
     }
 }
@@ -281,7 +374,7 @@ impl PreparedBlockEntities {
 pub struct BlockEntityMeshStats {
     /// Block entities that produced geometry.
     pub drawn: usize,
-    /// Kept block entities with nothing to draw yet (heads, pots, …; signs without text;
+    /// Kept block entities with nothing to draw yet (pots, …; signs without text;
     /// a block entity whose block isn't of its kind).
     pub skipped: usize,
     /// Quads added.
@@ -326,7 +419,16 @@ pub fn mesh_block_entities(
                     banner(&mut sink, base, wall, turn(state, wall), rect);
                 }
             }
-            BlockEntityKind::Skull(_) | BlockEntityKind::DecoratedPot(_) => {}
+            BlockEntityKind::Skull(_) => {
+                if let (Some((kind, wall)), Some((rect, size))) =
+                    (HeadKind::of(&state.name), be.heads.get(&e.pos))
+                {
+                    // Floor heads face north at rotation 0; the model faces +Z.
+                    let deg = turn(state, wall) + if wall { 0.0 } else { 180.0 };
+                    head(&mut sink, base, kind, wall, deg, rect, *size);
+                }
+            }
+            BlockEntityKind::DecoratedPot(_) => {}
         }
         if sink.quads > before {
             stats.drawn += 1;
@@ -393,30 +495,70 @@ fn sign_text(
     );
 }
 
-/// A box of the banner model (block units, front facing +Z) and where it sits in the
-/// 64×64 banner texture: texture corner `(u, v)` and size `w`, `h`, `d` in texels.
-struct BannerBox {
+/// Draw every face of a [`Cuboid`].
+const ALL_FACES: u8 = 0b11_1111;
+/// Every face but the bottom (parts sitting on another part).
+const NO_BOTTOM: u8 = ALL_FACES & !(1 << 5);
+
+/// A textured box of an entity-style model: geometry `min..max` (front facing +Z) and where
+/// it sits in its texture, box-unwrapped from texel `tex` with texel size `size` (`w`, `h`,
+/// `d`). The geometry may be bigger than the texel size (an inflated hat layer) or smaller
+/// (a scaled model). `mirror` flips the texture left to right, as the game's mirrored
+/// parts; `faces` picks faces by bit (front, back, +X, −X, top, bottom).
+#[derive(Debug, Clone, Copy)]
+struct Cuboid {
     min: Vec3,
     max: Vec3,
     tex: (f32, f32),
     size: (f32, f32, f32),
+    mirror: bool,
+    faces: u8,
 }
 
-/// The banner's boxes. Proportions from the game's model: a 20×40×1 cloth, a 2×42×2 pole
-/// and a 20×2×2 bar in model pixels, drawn at 2/3 scale (1/24 block per model pixel).
-fn banner_boxes(wall: bool) -> Vec<BannerBox> {
+impl Cuboid {
+    fn new(min: Vec3, max: Vec3, tex: (f32, f32), size: (f32, f32, f32)) -> Self {
+        Self {
+            min,
+            max,
+            tex,
+            size,
+            mirror: false,
+            faces: ALL_FACES,
+        }
+    }
+
+    fn mirrored(self) -> Self {
+        Self {
+            mirror: true,
+            ..self
+        }
+    }
+
+    fn faces(self, faces: u8) -> Self {
+        Self { faces, ..self }
+    }
+}
+
+/// The banner's boxes (block units). Proportions from the game's model: a 20×40×1 cloth, a
+/// 2×42×2 pole and a 20×2×2 bar in model pixels, drawn at 2/3 scale (1/24 block per model
+/// pixel), in the 64×64 banner texture.
+fn banner_boxes(wall: bool) -> Vec<Cuboid> {
     let m = 1.0 / 24.0;
-    let cloth = |y0: f32, y1: f32, z0: f32| BannerBox {
-        min: Vec3::new(0.5 - 10.0 * m, y0, z0),
-        max: Vec3::new(0.5 + 10.0 * m, y1, z0 + m),
-        tex: (0.0, 0.0),
-        size: (20.0, 40.0, 1.0),
+    let cloth = |y0: f32, y1: f32, z0: f32| {
+        Cuboid::new(
+            Vec3::new(0.5 - 10.0 * m, y0, z0),
+            Vec3::new(0.5 + 10.0 * m, y1, z0 + m),
+            (0.0, 0.0),
+            (20.0, 40.0, 1.0),
+        )
     };
-    let bar = |y0: f32, z: f32| BannerBox {
-        min: Vec3::new(0.5 - 10.0 * m, y0, z - m),
-        max: Vec3::new(0.5 + 10.0 * m, y0 + 2.0 * m, z + m),
-        tex: (0.0, 42.0),
-        size: (20.0, 2.0, 2.0),
+    let bar = |y0: f32, z: f32| {
+        Cuboid::new(
+            Vec3::new(0.5 - 10.0 * m, y0, z - m),
+            Vec3::new(0.5 + 10.0 * m, y0 + 2.0 * m, z + m),
+            (0.0, 42.0),
+            (20.0, 2.0, 2.0),
+        )
     };
     if wall {
         // The game's wall placement: the model origin 0.479 below the block's bottom and
@@ -428,99 +570,378 @@ fn banner_boxes(wall: bool) -> Vec<BannerBox> {
         ]
     } else {
         vec![
-            BannerBox {
-                min: Vec3::new(0.5 - m, 0.0, 0.5 - m),
-                max: Vec3::new(0.5 + m, 42.0 * m, 0.5 + m),
-                tex: (44.0, 0.0),
-                size: (2.0, 42.0, 2.0),
-            },
+            Cuboid::new(
+                Vec3::new(0.5 - m, 0.0, 0.5 - m),
+                Vec3::new(0.5 + m, 42.0 * m, 0.5 + m),
+                (44.0, 0.0),
+                (2.0, 42.0, 2.0),
+            ),
             cloth(4.0 * m, 44.0 * m, 0.5 + m),
             bar(42.0 * m, 0.5),
         ]
     }
 }
 
-/// Every face of the banner model, with the composed texture.
-fn banner(sink: &mut Sink<'_>, base: Vec3, wall: bool, deg: f32, rect: &PackedImage) {
+/// Adds the faces of `bx`, textured from `rect` (a picture `tex_size` texels big in the
+/// model's units), with `place` mapping the box's points to mesh space.
+fn cuboid(
+    sink: &mut Sink<'_>,
+    rect: &PackedImage,
+    tex_size: Vec2,
+    bx: &Cuboid,
+    place: impl Fn(Vec3) -> Vec3,
+) {
     let alpha = sink.assets.textures().alpha(rect.layer);
     let to_uv = |u: f32, v: f32| {
         Vec2::new(
-            rect.uv[0] + u / 64.0 * (rect.uv[2] - rect.uv[0]),
-            rect.uv[1] + v / 64.0 * (rect.uv[3] - rect.uv[1]),
+            rect.uv[0] + u / tex_size.x * (rect.uv[2] - rect.uv[0]),
+            rect.uv[1] + v / tex_size.y * (rect.uv[3] - rect.uv[1]),
         )
     };
-    for bx in banner_boxes(wall) {
-        let (a, b) = (bx.min, bx.max);
-        let (u, v) = bx.tex;
-        let (w, h, d) = bx.size;
-        let p = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
-        // Corners top-left, bottom-left, bottom-right, top-right seen from outside, and the
-        // texel rectangle (box unwrap: −X, front, +X, back side by side under top, bottom).
-        let faces: [([Vec3; 4], [f32; 4]); 6] = [
-            (
-                [
-                    p(a.x, b.y, b.z),
-                    p(a.x, a.y, b.z),
-                    p(b.x, a.y, b.z),
-                    p(b.x, b.y, b.z),
-                ],
-                [u + d, v + d, u + d + w, v + d + h],
-            ),
-            (
-                [
-                    p(b.x, b.y, a.z),
-                    p(b.x, a.y, a.z),
-                    p(a.x, a.y, a.z),
-                    p(a.x, b.y, a.z),
-                ],
-                [u + 2.0 * d + w, v + d, u + 2.0 * d + 2.0 * w, v + d + h],
-            ),
-            (
-                [
-                    p(b.x, b.y, b.z),
-                    p(b.x, a.y, b.z),
-                    p(b.x, a.y, a.z),
-                    p(b.x, b.y, a.z),
-                ],
-                [u + d + w, v + d, u + 2.0 * d + w, v + d + h],
-            ),
-            (
-                [
-                    p(a.x, b.y, a.z),
-                    p(a.x, a.y, a.z),
-                    p(a.x, a.y, b.z),
-                    p(a.x, b.y, b.z),
-                ],
-                [u, v + d, u + d, v + d + h],
-            ),
-            (
-                [
-                    p(a.x, b.y, a.z),
-                    p(a.x, b.y, b.z),
-                    p(b.x, b.y, b.z),
-                    p(b.x, b.y, a.z),
-                ],
-                [u + d, v, u + d + w, v + d],
-            ),
-            (
-                [
-                    p(a.x, a.y, b.z),
-                    p(a.x, a.y, a.z),
-                    p(b.x, a.y, a.z),
-                    p(b.x, a.y, b.z),
-                ],
-                [u + d + w, v, u + d + 2.0 * w, v + d],
-            ),
+    let (a, b) = (bx.min, bx.max);
+    let (u, v) = bx.tex;
+    let (w, h, d) = bx.size;
+    let p = Vec3::new;
+    // The box unwrap: −X, front, +X, back side by side under top, bottom.
+    let (mut px, mut nx) = (
+        [u + d + w, v + d, u + 2.0 * d + w, v + d + h],
+        [u, v + d, u + d, v + d + h],
+    );
+    if bx.mirror {
+        std::mem::swap(&mut px, &mut nx);
+    }
+    // Corners top-left, bottom-left, bottom-right, top-right seen from outside, and the
+    // texel rectangle.
+    let faces: [([Vec3; 4], [f32; 4]); 6] = [
+        (
+            [
+                p(a.x, b.y, b.z),
+                p(a.x, a.y, b.z),
+                p(b.x, a.y, b.z),
+                p(b.x, b.y, b.z),
+            ],
+            [u + d, v + d, u + d + w, v + d + h],
+        ),
+        (
+            [
+                p(b.x, b.y, a.z),
+                p(b.x, a.y, a.z),
+                p(a.x, a.y, a.z),
+                p(a.x, b.y, a.z),
+            ],
+            [u + 2.0 * d + w, v + d, u + 2.0 * d + 2.0 * w, v + d + h],
+        ),
+        (
+            [
+                p(b.x, b.y, b.z),
+                p(b.x, a.y, b.z),
+                p(b.x, a.y, a.z),
+                p(b.x, b.y, a.z),
+            ],
+            px,
+        ),
+        (
+            [
+                p(a.x, b.y, a.z),
+                p(a.x, a.y, a.z),
+                p(a.x, a.y, b.z),
+                p(a.x, b.y, b.z),
+            ],
+            nx,
+        ),
+        (
+            [
+                p(a.x, b.y, a.z),
+                p(a.x, b.y, b.z),
+                p(b.x, b.y, b.z),
+                p(b.x, b.y, a.z),
+            ],
+            [u + d, v, u + d + w, v + d],
+        ),
+        (
+            [
+                p(a.x, a.y, b.z),
+                p(a.x, a.y, a.z),
+                p(b.x, a.y, a.z),
+                p(b.x, a.y, b.z),
+            ],
+            [u + d + w, v, u + d + 2.0 * w, v + d],
+        ),
+    ];
+    for (i, (corners, mut t)) in faces.into_iter().enumerate() {
+        if bx.faces & (1 << i) == 0 {
+            continue;
+        }
+        if bx.mirror {
+            t.swap(0, 2);
+        }
+        let uv = [
+            to_uv(t[0], t[1]),
+            to_uv(t[0], t[3]),
+            to_uv(t[2], t[3]),
+            to_uv(t[2], t[1]),
         ];
-        for (corners, t) in faces {
-            let p = corners.map(|c| base + rotate_y(c, deg, Vec2::splat(0.5)));
-            let uv = [
-                to_uv(t[0], t[1]),
-                to_uv(t[0], t[3]),
-                to_uv(t[2], t[3]),
-                to_uv(t[2], t[1]),
-            ];
-            sink.quad(p, uv, rect.layer, alpha, [255; 3], true, 0);
+        sink.quad(
+            corners.map(&place),
+            uv,
+            rect.layer,
+            alpha,
+            [255; 3],
+            true,
+            0,
+        );
+    }
+}
+
+/// Every face of the banner model, with the composed texture.
+fn banner(sink: &mut Sink<'_>, base: Vec3, wall: bool, deg: f32, rect: &PackedImage) {
+    for bx in banner_boxes(wall) {
+        cuboid(sink, rect, Vec2::splat(64.0), &bx, |c| {
+            base + rotate_y(c, deg, Vec2::splat(0.5))
+        });
+    }
+}
+
+/// The seven heads and skulls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum HeadKind {
+    /// `skeleton_skull`.
+    Skeleton,
+    /// `wither_skeleton_skull`.
+    WitherSkeleton,
+    /// `zombie_head`.
+    Zombie,
+    /// `creeper_head`.
+    Creeper,
+    /// `dragon_head`.
+    Dragon,
+    /// `piglin_head`.
+    Piglin,
+    /// `player_head`.
+    Player,
+}
+
+impl HeadKind {
+    /// The kind of a head block and whether it hangs on a wall.
+    pub(crate) fn of(name: &str) -> Option<(Self, bool)> {
+        let n = name.split(':').next_back().unwrap_or(name);
+        let wall = n.contains("_wall_");
+        let kind = match n.replace("_wall_", "_").as_str() {
+            "skeleton_skull" => Self::Skeleton,
+            "wither_skeleton_skull" => Self::WitherSkeleton,
+            "zombie_head" => Self::Zombie,
+            "creeper_head" => Self::Creeper,
+            "dragon_head" => Self::Dragon,
+            "piglin_head" => Self::Piglin,
+            "player_head" => Self::Player,
+            _ => return None,
+        };
+        Some((kind, wall))
+    }
+
+    /// The mob's texture; `None` for player heads (their skin).
+    fn texture(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Skeleton => "minecraft:entity/skeleton/skeleton",
+            Self::WitherSkeleton => "minecraft:entity/skeleton/wither_skeleton",
+            Self::Zombie => "minecraft:entity/zombie/zombie",
+            Self::Creeper => "minecraft:entity/creeper/creeper",
+            Self::Dragon => "minecraft:entity/enderdragon/dragon",
+            Self::Piglin => "minecraft:entity/piglin/piglin",
+            Self::Player => return None,
+        })
+    }
+
+    /// The texture's width in the model's texels (its height follows the image's shape).
+    fn texture_width(self) -> f32 {
+        if self == Self::Dragon { 256.0 } else { 64.0 }
+    }
+}
+
+/// A part of a head: its boxes, turned by `x_rot` and `z_rot` (degrees, right-handed,
+/// X first) about `pivot`.
+struct HeadPart {
+    boxes: Vec<Cuboid>,
+    pivot: Vec3,
+    x_rot: f32,
+    z_rot: f32,
+}
+
+impl HeadPart {
+    fn fixed(boxes: Vec<Cuboid>) -> Self {
+        Self {
+            boxes,
+            pivot: Vec3::ZERO,
+            x_rot: 0.0,
+            z_rot: 0.0,
+        }
+    }
+
+    fn place(&self, p: Vec3) -> Vec3 {
+        if self.x_rot == 0.0 && self.z_rot == 0.0 {
+            return p;
+        }
+        let rot = glam::Quat::from_rotation_z(self.z_rot.to_radians())
+            * glam::Quat::from_rotation_x(self.x_rot.to_radians());
+        self.pivot + rot * (p - self.pivot)
+    }
+}
+
+/// The parts of a head in block pixels: x centred, y up from the head's bottom, the face
+/// towards +Z. Shapes from the game's skull, piglin head and dragon head models (the dragon
+/// at its 3/4 scale with the jaw at its resting angle; the piglin's ears at their resting
+/// angle); textures box-unwrapped like the game's.
+fn head_parts(kind: HeadKind) -> Vec<HeadPart> {
+    let b = |min: [f32; 3], max: [f32; 3], tex: (f32, f32), size: (f32, f32, f32)| {
+        Cuboid::new(Vec3::from(min), Vec3::from(max), tex, size)
+    };
+    let skull = b(
+        [-4.0, 0.0, -4.0],
+        [4.0, 8.0, 4.0],
+        (0.0, 0.0),
+        (8.0, 8.0, 8.0),
+    );
+    // The hat layer: the same box 1/4 px bigger all round.
+    let hat = b(
+        [-4.25, -0.25, -4.25],
+        [4.25, 8.25, 4.25],
+        (32.0, 0.0),
+        (8.0, 8.0, 8.0),
+    );
+    match kind {
+        HeadKind::Skeleton | HeadKind::WitherSkeleton | HeadKind::Creeper => {
+            vec![HeadPart::fixed(vec![skull])]
+        }
+        HeadKind::Zombie | HeadKind::Player => vec![HeadPart::fixed(vec![skull, hat])],
+        HeadKind::Piglin => {
+            let ear = |x0: f32, tex: (f32, f32), z_rot: f32| HeadPart {
+                boxes: vec![b(
+                    [x0, 1.0, -2.0],
+                    [x0 + 1.0, 6.0, 2.0],
+                    tex,
+                    (1.0, 5.0, 4.0),
+                )],
+                pivot: Vec3::new(if x0 < 0.0 { -4.5 } else { 4.5 }, 6.0, 0.0),
+                x_rot: 0.0,
+                z_rot,
+            };
+            vec![
+                HeadPart::fixed(vec![
+                    b(
+                        [-5.0, 0.0, -4.0],
+                        [5.0, 8.0, 4.0],
+                        (0.0, 0.0),
+                        (10.0, 8.0, 8.0),
+                    ),
+                    // Snout and tusks.
+                    b(
+                        [-2.0, 0.0, 4.0],
+                        [2.0, 4.0, 5.0],
+                        (31.0, 1.0),
+                        (4.0, 4.0, 1.0),
+                    ),
+                    b(
+                        [-3.0, 0.0, 4.0],
+                        [-2.0, 2.0, 5.0],
+                        (2.0, 0.0),
+                        (1.0, 2.0, 1.0),
+                    ),
+                    b(
+                        [2.0, 0.0, 4.0],
+                        [3.0, 2.0, 5.0],
+                        (2.0, 4.0),
+                        (1.0, 2.0, 1.0),
+                    ),
+                ]),
+                // Ears hanging out and down, 40° from the head's sides.
+                ear(-5.5, (39.0, 6.0), -40.0),
+                ear(4.5, (51.0, 6.0), 40.0),
+            ]
+        }
+        HeadKind::Dragon => vec![
+            HeadPart::fixed(vec![
+                b(
+                    [-6.0, 0.0, -4.5],
+                    [6.0, 12.0, 7.5],
+                    (112.0, 30.0),
+                    (16.0, 16.0, 16.0),
+                ),
+                // Upper jaw, nostrils and the scales on top.
+                b(
+                    [-4.5, 3.0, 6.0],
+                    [4.5, 6.75, 18.0],
+                    (176.0, 44.0),
+                    (12.0, 5.0, 16.0),
+                ),
+                b(
+                    [-3.75, 6.75, 13.5],
+                    [-2.25, 8.25, 16.5],
+                    (112.0, 0.0),
+                    (2.0, 2.0, 4.0),
+                )
+                .mirrored()
+                .faces(NO_BOTTOM),
+                b(
+                    [2.25, 6.75, 13.5],
+                    [3.75, 8.25, 16.5],
+                    (112.0, 0.0),
+                    (2.0, 2.0, 4.0),
+                )
+                .faces(NO_BOTTOM),
+                b(
+                    [-3.75, 12.0, -1.5],
+                    [-2.25, 15.0, 3.0],
+                    (0.0, 0.0),
+                    (2.0, 4.0, 6.0),
+                )
+                .mirrored()
+                .faces(NO_BOTTOM),
+                b(
+                    [2.25, 12.0, -1.5],
+                    [3.75, 15.0, 3.0],
+                    (0.0, 0.0),
+                    (2.0, 4.0, 6.0),
+                )
+                .faces(NO_BOTTOM),
+            ]),
+            // The lower jaw, hinged at the back of the mouth, a little open.
+            HeadPart {
+                boxes: vec![b(
+                    [-4.5, 0.0, 6.0],
+                    [4.5, 3.0, 18.0],
+                    (176.0, 65.0),
+                    (12.0, 4.0, 16.0),
+                )],
+                pivot: Vec3::new(0.0, 3.0, 6.0),
+                x_rot: 0.2f32.to_degrees(),
+                z_rot: 0.0,
+            },
+        ],
+    }
+}
+
+/// The head model at its block: on the floor turned by `rotation` (0 faces north), on a
+/// wall against the block behind it, a quarter block up.
+fn head(
+    sink: &mut Sink<'_>,
+    base: Vec3,
+    kind: HeadKind,
+    wall: bool,
+    deg: f32,
+    rect: &PackedImage,
+    tex_size: Vec2,
+) {
+    let lift = if wall {
+        Vec3::new(0.0, 4.0, -4.0)
+    } else {
+        Vec3::ZERO
+    };
+    for part in head_parts(kind) {
+        for bx in &part.boxes {
+            cuboid(sink, rect, tex_size, bx, |c| {
+                let q = (part.place(c) + lift) / 16.0 + Vec3::new(0.5, 0.0, 0.5);
+                base + rotate_y(q, deg, Vec2::splat(0.5))
+            });
         }
     }
 }
@@ -528,6 +949,24 @@ fn banner(sink: &mut Sink<'_>, base: Vec3, wall: bool, deg: f32, rect: &PackedIm
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn head_kinds_by_block_id() {
+        assert_eq!(
+            HeadKind::of("minecraft:skeleton_wall_skull"),
+            Some((HeadKind::Skeleton, true))
+        );
+        assert_eq!(
+            HeadKind::of("minecraft:wither_skeleton_skull"),
+            Some((HeadKind::WitherSkeleton, false))
+        );
+        assert_eq!(
+            HeadKind::of("minecraft:player_wall_head"),
+            Some((HeadKind::Player, true))
+        );
+        assert_eq!(HeadKind::of("minecraft:piston_head"), None);
+        assert_eq!(HeadKind::Dragon.texture_width(), 256.0);
+    }
 
     #[test]
     fn sign_kinds_by_block_id() {

@@ -26,6 +26,7 @@ mod model;
 mod pack;
 mod painting;
 mod pbr;
+mod skin;
 mod source;
 mod tags;
 mod texture;
@@ -54,6 +55,10 @@ pub use painting::PaintingVariant;
 pub use pbr::{
     DEFAULT_NORMAL, DEFAULT_SPECULAR, LabPbrNormal, LabPbrSpecular, Metal, Reflectance,
     decode_normal, decode_specular,
+};
+pub use skin::{
+    DEFAULT_SKINS, SKIN_HOST, SkinOwner, SkinTexture, Skins, decode_skin, decode_textures,
+    default_skin,
 };
 pub use source::{AssetSource, AssetStack, PackMeta, PackWarning, PackWarningKind};
 pub use tags::BlockTags;

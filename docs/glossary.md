@@ -21,6 +21,8 @@
 | **Block entity** | Extra data a block keeps in its chunk (`block_entities`: sign text, banner patterns, a head's owner…); Aktis reads the ones that change a block's look (`aktis_world::BlockEntity`) and meshes them with `aktis_render::mesh::mesh_block_entities` (M16). |
 | **Text component** | The game's styled-text format (text, colour, bold, italic…, with children), stored as NBT or JSON; sign lines are text components (`aktis_world::TextSpan`). |
 | **Generated texture** | An image Aktis draws on the CPU (sign text, a banner design) and packs, several to a layer, into the shared texture array (ADR 0034). |
+| **Custom head** | A player head whose profile carries only a `textures` property naming a skin (no real player), used as decoration; shown with that skin once it's cached (ADR 0036). |
+| **Default skin** | One of the 18 skins in the jar (`entity/player/{slim,wide}/<name>`) the game shows for a player without a skin, picked by the UUID's hash (`aktis_assets::default_skin`). |
 | **Banner pattern** | A layer of a banner: a white mask (`textures/entity/banner/<id>.png`) tinted with a dye colour; listed in `data/<ns>/banner_pattern/` (`aktis_assets::compose_banner`). |
 | **Baked quad** | A model face after resolving textures and applying all rotations: 4 corners, UVs, texture, tint, cullface (`aktis_assets::BakedQuad`). |
 | **Biome** | A region's climate and colours (`minecraft:plains`…), stored per 4×4×4 block cell in each chunk section and defined by `data/<ns>/worldgen/biome/<id>.json` (`aktis_world::BiomeMap`, `aktis_assets::BiomeColors`). |

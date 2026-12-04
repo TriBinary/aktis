@@ -33,9 +33,15 @@ log.workspace = true
 env_logger.workspace = true
 # `aktis render` opens a GPU device of its own (M15 task 11).
 pollster.workspace = true
+# Player-head skins (M16 task 4): downloads when the user turns them on, the OS cache
+# folder, Mojang's JSON answers.
+ureq.workspace = true
+directories.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+# Skin tests encode a profile's `textures` property.
+base64.workspace = true
 ron.workspace = true
 # The command-line test writes a handmade save's gzip `level.dat`.
 flate2.workspace = true

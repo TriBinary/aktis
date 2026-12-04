@@ -199,8 +199,9 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// App-wide Minecraft settings, shared by every project: install folders added by hand and,
-/// per game folder, the resource and shader packs offered.
+/// App-wide Minecraft settings, shared by every project: install folders added by hand,
+/// per game folder the resource and shader packs offered, and whether player-head skins are
+/// downloaded.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
@@ -210,6 +211,8 @@ pub struct Library {
     pub packs: BTreeMap<PathBuf, PackChoice>,
     /// Shader packs per game folder.
     pub shader_packs: SavedShaderPacks,
+    /// Download player-head skins from Mojang (M16 task 4); off by default.
+    pub download_skins: bool,
 }
 
 #[cfg(test)]

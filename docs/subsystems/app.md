@@ -58,6 +58,10 @@ and Merge… (see "Render dumps"), Render › Adaptive, and `aktis render` (see 
 ADR 0032); path-traced frames past the GPU's limits render in tiles (see "Render queue" →
 Tiled frames; ADR 0033).
 
+**Block entities (M16):** the loader meshes sign text, banners and heads; player-head skins
+come from the cache, or from Mojang when Home › Minecraft › Skins › Download is on (see
+"Player-head skins"; ADR 0036).
+
 ## Design
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
@@ -182,7 +186,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/home/mod.rs` | The Home screen (see "Home screen"): the banner with Projects / Minecraft, the bar (New image / New video / Open / Open file, search, mode filter, sort, grid or list), the Continue card, recents as cards or rows with thumbnails (decoded with `image`, a few per frame, reloaded when `thumbnail.png` changes), each project's menu and its actions (Rename and Move to Trash dialogs, Locate…), dropping a project on the window; `HomePrefs` (saved) |
 | `app/home/new_project.rs` | The New Project dialog (see "New Project dialog") and Create; its values and rules are in `new_project.rs` |
 | `new_project.rs` | `NewProject`: per-mode presets, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
-| `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), each instance with its client jar and the resource and shader packs added to it (Forget) |
+| `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), Skins › Download (M16), each instance with its client jar and the resource and shader packs added to it (Forget) |
 | `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: the bar, notes, bottom panel, Project panel, Inspector, viewport), the File and Edit menus and project notes, fly camera, undo/redo |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
@@ -210,6 +214,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
+| `skins.rs` | Player-head skins (M16 task 4): which skins a world's heads need, the skin cache, lookups and downloads (`gather`, `Http`), the Download switch (see "Player-head skins") |
 | `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (the loaded world kept on the CPU: blocks, entities, assets, sun and moon; every engine's geometry is meshed from it), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
 | `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
@@ -354,6 +359,30 @@ while the queue runs (`job_active`); chunks saved meanwhile are reported at the 
 The whole detail area is re-meshed; only the changed chunks are read (re-meshing only
 their sections is planned, roadmap M22 task 5).
 
+### Player-head skins (M16 task 4, ADR 0036)
+
+`skins.rs`. In the load's Assets stage, `gather(grid, downloads(), cache_dir(), &Http)`
+finds the skins of the grid's player heads and hands them to `MeshAssets::build_for_grid`;
+heads without one show a default skin (render-core.md → "Heads").
+
+| Head's profile | Skin |
+|---|---|
+| `texture` (a pack texture) | Not fetched; drawn from the packs |
+| `textures` property (player heads, custom heads) | `https://textures.minecraft.net/texture/<hash>` |
+| UUID only | Download on: `sessionserver.mojang.com/session/minecraft/profile/<uuid>`, then its skin |
+| Name only | Download on: `api.mojang.com/users/profiles/minecraft/<name>` (names of 1–16 letters, digits, `_`), then as a UUID |
+
+- **Switch:** Home › Minecraft › Skins › Download, off by default, saved as
+  `library.download_skins` and shared by every project; it takes effect on the next load.
+  `aktis render` never downloads.
+- **Cache:** `<OS cache folder>/Aktis/skins/<hash>.png` (macOS `~/Library/Caches`, Windows
+  `%LOCALAPPDATA%`), written atomically, never expired (a texture's URL changes with its
+  picture). Cached skins are used with Download off too. Lookups by UUID or name aren't
+  cached between loads.
+- **Network:** `ureq` with rustls, 5 s per request, at most 1 MiB, 8 at once. Only
+  `textures.minecraft.net` URLs are fetched for skins; a response that isn't a 64×64 or
+  64×32-shaped PNG is dropped. Failures are logged and the head keeps its default skin.
+
 ### Saved state
 
 eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
@@ -361,7 +390,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 
 | Field | Content |
 |---|---|
-| `library` | The Minecraft library (M9): `extra_dirs` (install folders added with "Add folder…"), `packs` (per game folder: `enabled`, highest priority first, and `added` resource packs), `shader_packs` (per game folder: `selected` pack and `added` packs). Saved state from before M9 has none; it's filled once from the old `project.extra_dirs`, `project.packs` and `shader_packs`, which are read but no longer written |
+| `library` | The Minecraft library (M9): `extra_dirs` (install folders added with "Add folder…"), `packs` (per game folder: `enabled`, highest priority first, and `added` resource packs), `shader_packs` (per game folder: `selected` pack and `added` packs), `download_skins` (M16, default off). Saved state from before M9 has none; it's filled once from the old `project.extra_dirs`, `project.packs` and `shader_packs`, which are read but no longer written |
 | `recent` | Recent projects (M9), most recent first, up to 50: path (project folder or older file), name, mode, canvas, fps and duration (Video), world folder name, last opened or saved (Unix seconds) |
 | `mode`, `views` | The open project's mode and an Image project's views |
 | `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
@@ -1326,6 +1355,10 @@ project file, if any, joins the recents).
 **Modules:** as planned, with autosave in its own `autosave.rs` and `app/recovery.rs` (see "Modules").
 
 ## Open questions
+
+- Player-head skins looked up by UUID or name aren't cached between loads, so with
+  Download on every load asks Mojang again (rate limits: about 200 lookups a minute).
+  (Default: accept; cache lookups for a day if worlds with many named heads hit the limit.)
 
 - ADR 0023: a light Graphite theme, if users ask for one. (Default: dark only.)
 - A world load that moves the camera (Load, Open with another world) is an undo step, so

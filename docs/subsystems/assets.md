@@ -19,8 +19,9 @@ biome colours (`BiomeColors`, M10 task 2), the moon's phase textures (`MoonPhase
 10), the cloud map (`CloudMap`, M12 task 8) and block tags (`BlockTags`, M14 task 1, for
 material overrides). M16: bitmap fonts (`Font`), the 16 dye colours (`DyeColor`), banner
 patterns (`banner_pattern_texture`, `compose_banner`) and generated images packed into the
-texture array (`TextureArray::build_with_images`, ADR 0034); see "Fonts", "Dyes and banner
-patterns" and "Textures". Pack overlays and the special item renderers are `Planned`.
+texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skins`,
+`decode_textures`, `default_skin`); see "Fonts", "Dyes and banner patterns", "Skins" and
+"Textures". Pack overlays and the special item renderers are `Planned`.
 
 ## Design
 
@@ -352,6 +353,17 @@ from the game's published colour table.
 - `compose_banner(base, layers)`: each layer's mask (white with alpha) times its colour,
   blended over `entity/banner/banner_base` in order. The banner itself is the first layer
   (`minecraft:base` in the banner's colour).
+
+### Skins (`skin.rs`, M16 task 4)
+
+Player heads' skins. Nothing here touches the network: the app fills a `Skins` (ADR 0036).
+
+| Item | Does |
+|---|---|
+| `decode_textures(value)` | A profile's `textures` property (base64 JSON `{"textures": {"SKIN": {"url", "metadata": {"model"}}}}`) → `SkinTexture { url, hash, slim }`. Only `http(s)://textures.minecraft.net/texture/<hash>` (letters and digits) is accepted; the URL is rewritten to `https` |
+| `default_skin(id)` | One of the 18 `DEFAULT_SKINS` (slim then wide: alex, ari, efe, kai, makena, noor, steve, sunny, zuri) by Java's `UUID.hashCode` floor-modulo 18; wide Steve without a UUID |
+| `Skins` | Skin images by texture hash, plus the textures looked up for a `SkinOwner` (UUID, or lowercase name) |
+| `decode_skin(png)` | A downloaded or cached skin: square or 2:1, at least 64 px wide |
 
 ### Moon phases (`celestial.rs`, M12 task 10)
 

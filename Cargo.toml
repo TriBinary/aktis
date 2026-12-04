@@ -60,6 +60,10 @@ log = "0.4"
 env_logger = "0.11"
 rayon = "1"
 directories = "6"
+# Player-head skins (M16 task 4): the base64 `textures` property of profiles.
+base64 = "0.22"
+# Downloading player-head skins when the user turns it on (M16 task 4); rustls, no OpenSSL.
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 rfd = "0.18"
 # Move project folders to the Trash / Recycle Bin from the Home screen (M9 task 4).
 trash = "5"

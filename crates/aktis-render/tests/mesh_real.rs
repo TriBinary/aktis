@@ -38,6 +38,7 @@ fn meshes_real_world() {
         &stack,
         &grid,
         &entities,
+        &aktis_assets::Skins::new(),
         aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
     );
     let t_assets = t.elapsed();

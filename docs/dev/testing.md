@@ -405,8 +405,18 @@ M16 (block entities, tasks 1–3) added:
 | aktis-assets | `dye.rs`: `names_round_trip_and_ids_follow_the_game`, `prefix_prefers_the_longest_name`, `colours_are_the_documented_values`; `font.rs`: `bitmap_glyphs_measure_their_width`, `a_missing_font_file_is_an_error_but_a_missing_reference_is_not` (handmade font JSON and PNG); `banner.rs`: `layers_draw_in_order_with_their_colours`, `pattern_ids_resolve_through_the_registry`; `texture.rs`: `generated_images_share_layers_and_raise_the_size`, `generated_images_fill_more_layers_and_shrink_under_the_cap`, `rgba_image_blends_and_halves` |
 | aktis-render | `mesh/text.rs`: `empty_sides_draw_nothing`, `lines_are_centred_and_stacked`, `dye_glow_bold_and_own_colours`, `rules_and_supersampling`; `mesh/block_entity.rs`: `sign_kinds_by_block_id`, `turns_follow_the_block_models`, `banner_boxes_match_the_game_s_proportions`; `mesh/tests.rs` (handmade jar with a font, sign models and banner masks): `sign_text_floats_over_the_board_and_glows`, `sign_text_turns_with_the_sign_and_shows_on_both_sides`, `signs_without_text_or_block_draw_nothing`, `banners_stack_their_layers_and_share_designs` |
 
+M16 (heads and skulls, task 4) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-world | `block_entities.rs`: `skulls_read_the_profile` (custom heads with only a textures property, string UUIDs of old saves, the pack `texture` field) |
+| aktis-assets | `skin.rs`: `textures_decode_and_only_trust_the_skin_host`, `default_skins_follow_the_uuid_hash`, `skin_images_are_checked` |
+| aktis-render | `mesh/block_entity.rs`: `head_kinds_by_block_id`; `mesh/tests.rs` (handmade head textures and skins): `heads_face_their_rotation_and_hang_on_walls`, `player_heads_use_their_skin_or_a_default`, `piglin_and_dragon_heads_have_their_shapes` |
+| aktis-app | `skins.rs` (a fake network, a temp cache folder): `skins_come_from_the_cache_and_downloads_only_when_on`, `bad_downloads_are_skipped`. No test touches the real network |
+
 The opt-in `world_real` test prints the block entities kept by id, and `mesh_real` prints
-how many were meshed.
+how many were meshed. Run on the 26.3 test saves (2026-12-04): Test has 32 decorated pots
+near spawn and no signs, banners or heads; Test2 has no block entities there.
 
 ## Manual smoke test (per platform)
 

@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, sign text and banners), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, sign text, banners, heads and skulls), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
 since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
@@ -174,14 +174,15 @@ MeshAssets::build(stack, grid.states())   blockstates → baked models (every we
                                           texture array, per-state face coverage and tint
 mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → SectionMesh
 mesh_entities(&entities, &assets, &mut m) entity quads added to the sections (M4)
-mesh_block_entities(&grid, &assets, &mut m) sign text and banner quads (M16)
+mesh_block_entities(&grid, &assets, &mut m) sign text, banner and head quads (M16)
 ```
 
 `MeshAssets::build_capped(stack, states, max_texture_size)` limits the texture layer size
 (ADR 0009); `build` uses the default 128 px. `build_with_entities(stack, states, entities,
 max_texture_size)` also loads what the entities need (see "Entities" below);
-`build_for_grid(stack, &grid, entities, max_texture_size)` (M16) also makes the pictures of
-the grid's block entities (see "Block entities" below). The app uses `build_for_grid`.
+`build_for_grid(stack, &grid, entities, &skins, max_texture_size)` (M16) also makes the
+pictures of the grid's block entities, player heads taking their skins from `skins` (see
+"Block entities" below). The app uses `build_for_grid`.
 
 - **Output:** `WorldMesh { origin, sections: Vec<SectionMesh>, stats }`. Each `SectionMesh`
   has `opaque`, `cutout` and `translucent` `MeshData` (four vertices per quad, CCW; no index
@@ -335,8 +336,8 @@ their `QuadOrigin` is `QuadKind::Block` with the block's state, so shader packs 
 that block (decision 12).
 
 In 26.x the sign boards, beds, bells, lecterns and enchanting tables are ordinary block
-models; done so far: **sign text** (task 2) and **banners** (task 3). Chests, shulker boxes,
-heads, decorated pots and conduits still draw nothing (tasks 4–6).
+models; done so far: **sign text** (task 2), **banners** (task 3) and **heads and skulls**
+(task 4). Chests, shulker boxes, decorated pots and conduits still draw nothing (tasks 5–6).
 
 **Sign text.** One image per sign side with text, drawn with the pack's default font
 (`aktis_assets::Font`):
@@ -380,12 +381,33 @@ texture (cloth at (0, 0), pole at (44, 0), bar at (0, 42)).
   A missing pattern texture leaves that layer out (logged).
 - Banners stand still (decision 11): no wind.
 
+**Heads and skulls.** The game's head models, box-unwrapped from their textures like its
+entity models (`Cuboid`: mirrored parts, faces left out where parts touch); each texture is
+packed once into the array (ADR 0034) and shared by every head using it.
+
+| Kind | Texture | Model (block px, x centred, y from the bottom, face +Z before turning) |
+|---|---|---|
+| Skeleton, wither skeleton, creeper | `entity/skeleton/skeleton`, `…/wither_skeleton`, `entity/creeper/creeper` (64×32) | 8×8×8 box from (0, 0) |
+| Zombie, player | `entity/zombie/zombie`, the skin (64×64 or 64×32) | 8×8×8 box plus the hat layer from (32, 0), ¼ px bigger all round |
+| Piglin | `entity/piglin/piglin` | 10×8×8 head, 4×4×1 snout and two 1×2×1 tusks on the face, two 1×5×4 ears from 6 px up at the sides, hanging out 40° |
+| Dragon | `entity/enderdragon/dragon` (256×256) | The dragon's head at ¾: 12³ head, upper jaw 9×3.75×12 and lower jaw 9×3×12 reaching 18 px forward (the lower one hinged at the mouth's back, 0.2 rad open), nostrils and the two scales on top |
+
+- **Placement:** on the floor at the block's middle, turned by `rotation × 22.5°` clockwise
+  with rotation 0 facing north; on a wall (`*_wall_*`) facing `facing`, its back against the
+  block behind, a quarter block up. The dragon's snout reaches out of its block.
+- **Player heads** take, in order: the profile's `texture` (a pack texture), its skin
+  (`textures` property, custom heads included) or the skin looked up for its UUID or name
+  when `skins` has it, else the default skin for its UUID (`aktis_assets::default_skin`).
+- Heads stand still (decision 11): mouths closed or at rest, no animation when powered.
+
 Reference (behaviour only, GPL; nothing copied): Chunky's `SignEntity`, `HangingSignEntity`,
-`WallSignEntity`, `StandingBanner`, `WallBanner` and `BannerDesign`. Numbers from the
+`WallSignEntity`, `StandingBanner`, `WallBanner`, `BannerDesign` and `SkullEntity` (dragon
+and piglin proportions, the 40° piglin ears). Numbers from the
 game's published sign and banner renderer behaviour, checked against Chunky's.
 
 Checked: mesh tests for text position, glow, turning and both sides; signs without text;
-banner layer order and shared designs; text layout and style tests; packing tests in
+banner layer order and shared designs; head rotation, wall placement, the hat layer, each
+player-head skin source, piglin and dragon shapes; text layout and style tests; packing tests in
 `aktis-assets`.
 
 ### Preview engine (`preview`)
@@ -470,7 +492,9 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   only.)
 
 - Block entities: the hanging-sign text's vertical centre is an approximation, and wall
-  banner placement hasn't been compared with the game in a save yet. (Default: check by eye
+  banner placement, the piglin's tusk and ear textures and the dragon head's scales haven't
+  been compared with the game in a save yet (the test saves have no signs, banners or heads
+  near spawn). (Default: check by eye
   on a save with signs and banners at the review.)
 - Every sign side with text adds an image to the texture array (about a quarter of a 128 px
   layer per side); a selection with thousands of signs grows the array accordingly.

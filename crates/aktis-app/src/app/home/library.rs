@@ -1,7 +1,8 @@
 //! Home › Minecraft: the library shared by every project (ADR 0022): install folders found
-//! or added by hand, and per instance the resource and shader packs added from outside its
-//! own `resourcepacks/` and `shaderpacks/`. Choosing a world and enabling packs stay in the
-//! workspace's Project panel until the World panel replaces it.
+//! or added by hand, per instance the resource and shader packs added from outside its own
+//! `resourcepacks/` and `shaderpacks/`, and whether player-head skins are downloaded (M16).
+//! Choosing a world and enabling packs stay in the workspace's Project panel until the World
+//! panel replaces it.
 
 use super::*;
 use crate::project::instance_label;
@@ -40,6 +41,16 @@ impl AktisApp {
                     }
                 });
             }
+        }
+
+        theme::section(ui, "Skins");
+        let mut download = crate::skins::downloads();
+        if ui
+            .checkbox(&mut download, "Download")
+            .on_hover_text("Fetch player-head skins from Mojang on the next load")
+            .changed()
+        {
+            crate::skins::set_downloads(download);
         }
 
         theme::section(ui, "Instances");

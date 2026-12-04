@@ -2264,6 +2264,15 @@ skulls, decorated pots, conduits, copper golem statues, end portals and gateways
 fluids, light, barrier, moving pistons). Task 2 is therefore only the sign text; the sign
 boards come from the models.
 
+Task 4 answers (maintainer, 2026-12-04, all defaults, plus custom heads): the Download
+switch on Home › Minecraft, saved app-wide; with it on, skins named by a profile's textures
+property are fetched from `textures.minecraft.net`, and profiles with only a UUID or name are
+looked up on Mojang's APIs; skins are cached by texture hash forever and used with downloads
+off too; downloads run in the Assets stage, 8 at once, 5 s each, and `aktis render` never
+downloads; all seven head kinds; name-only heads without a skin show Steve; new
+dependencies `ureq` (rustls) and `base64`. Custom texture heads (a textures property and no
+real player) show their own skin. ADR 0036.
+
 - [x] 1. **Block entity reading** (world) *([world.md](subsystems/world.md))*: `block_entities`
       per chunk with the NBT each type needs. *Verify:* generated-chunk tests.
       Done (2026-12-04): signs, banners, heads and decorated pots, 26.x and older spellings,
@@ -2277,9 +2286,13 @@ boards come from the models.
       layered patterns from the pack. *Verify:* layer order test.
       Done (2026-12-04): standing and wall banners; identical designs share one image. Wall
       placement not yet compared with the game.
-- [ ] 4. **Heads and skulls** (assets, render) *(Chunky: HeadEntity, SkullEntity)*: mob skulls
+- [x] 4. **Heads and skulls** (assets, render) *(Chunky: HeadEntity, SkullEntity)*: mob skulls
       and player heads; skins from the profile in the NBT, downloaded only when the user turns
       it on. *Verify:* fixture with a skull.
+      Done (2026-12-04): all seven kinds (hat layers, piglin ears, dragon jaws); player and
+      custom heads from the profile's texture, skin or looked-up skin, else the default skin
+      by UUID; the app's skin cache and opt-in downloads (ADR 0036). Not yet checked by eye:
+      the test saves have no heads near spawn.
 - [ ] 5. **Chests, ender chests, shulker boxes, beds** (assets, render) *(Chunky: Chest,
       ShulkerBox, Bed)*. *Verify:* double chests join; beds take their colour.
 - [ ] 6. **Lecterns, books, enchanting tables, bells, decorated pots, chiseled bookshelves,

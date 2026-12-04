@@ -244,6 +244,7 @@ fn m8_big_world() {
         &stack,
         &grid,
         &entities,
+        &aktis_assets::Skins::new(),
         aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
     );
     let celestial = CelestialTextures::load(&stack);

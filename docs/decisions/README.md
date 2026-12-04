@@ -42,3 +42,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0033](0033-tiled-rendering.md) | Images past the GPU's limits render tile by tile with the whole image's camera and seeds, denoised per tile with a margin, and put together on the CPU | Accepted |
 | [0034](0034-generated-textures-in-the-shared-array.md) | Generated textures (sign text, banner designs) are packed several to a layer into the shared texture array, whose layer size rises for them | Accepted |
 | [0035](0035-block-entities-as-mesh-quads.md) | Block entities are meshed into the shared world mesh from Aktis's own geometry tables, as terrain for shader packs | Accepted |
+| [0036](0036-player-head-skin-downloads.md) | Player-head skins are downloaded only when the user turns it on, only from Mojang's hosts, by the app; cached by texture hash and used offline | Accepted |

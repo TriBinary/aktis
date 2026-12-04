@@ -193,15 +193,18 @@ struct Saved {
 impl Saved {
     /// Moves the library into place: from `library`, or for saved state older than M9 from
     /// the Project panel's and shader packs' lists (read, never written again).
-    fn seed_library(&mut self) {
+    /// Returns whether skins are downloaded.
+    fn seed_library(&mut self) -> bool {
         let library = self.library.take().unwrap_or_else(|| Library {
             extra_dirs: std::mem::take(&mut self.project.extra_dirs),
             packs: std::mem::take(&mut self.project.packs),
             shader_packs: std::mem::take(&mut self.shader_packs),
+            download_skins: false,
         });
         self.project.extra_dirs = library.extra_dirs;
         self.project.packs = library.packs;
         self.shader_packs = library.shader_packs;
+        library.download_skins
     }
 }
 
@@ -540,7 +543,7 @@ impl AktisApp {
             .storage
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
-        saved.seed_library();
+        crate::skins::set_downloads(saved.seed_library());
         let preview = PreviewRenderer::new(&gpu);
         let saved_canvas = saved.canvas;
         let saved_autosave_era = saved.autosave_era;
@@ -881,6 +884,7 @@ impl eframe::App for AktisApp {
                 extra_dirs: self.project.settings.extra_dirs.clone(),
                 packs: self.project.settings.packs.clone(),
                 shader_packs: self.shader_pack_choices.clone(),
+                download_skins: crate::skins::downloads(),
             }),
             recent: self.recent.clone(),
             home: self.home.prefs(),

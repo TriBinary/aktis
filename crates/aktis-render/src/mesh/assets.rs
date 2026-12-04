@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use aktis_assets::{
     AlphaKind, AssetStack, BakedModel, BakedQuad, BlockStateDef, Direction, ModelBaker,
-    ResourceLocation, Selected, TextureArray, WeightedModels, referenced_textures,
+    ResourceLocation, Selected, Skins, TextureArray, WeightedModels, referenced_textures,
 };
 use aktis_world::{AIR, BlockGrid, BlockId, BlockStates};
 
@@ -152,23 +152,31 @@ impl MeshAssets {
     }
 
     /// Like [`Self::build_with_entities`] for `grid`'s block states, also drawing the sign
-    /// text and composing the banners of its block entities (M16) for
-    /// [`super::mesh_block_entities`]. Their pictures are packed into the texture array,
-    /// which then has layers of at least the pictures' size (within the cap; ADR 0034).
+    /// text, composing the banners and loading the head textures of its block entities (M16)
+    /// for [`super::mesh_block_entities`]. Player heads take their skin from `skins` when it
+    /// has one, else a default skin. These pictures are packed into the texture array, which
+    /// then has layers of at least the pictures' size (within the cap; ADR 0034).
     pub fn build_for_grid(
         stack: &AssetStack,
         grid: &BlockGrid,
         entities: &[Entity],
+        skins: &Skins,
         max_texture_size: u32,
     ) -> Self {
-        Self::build_inner(stack, grid.states(), entities, Some(grid), max_texture_size)
+        Self::build_inner(
+            stack,
+            grid.states(),
+            entities,
+            Some((grid, skins)),
+            max_texture_size,
+        )
     }
 
     fn build_inner(
         stack: &AssetStack,
         states: &BlockStates,
         entities: &[Entity],
-        grid: Option<&BlockGrid>,
+        grid: Option<(&BlockGrid, &Skins)>,
         max_texture_size: u32,
     ) -> Self {
         let mut builder = EntryBuilder {
@@ -210,7 +218,7 @@ impl MeshAssets {
             }
         }
         let prepared = grid
-            .map(|g| PreparedBlockEntities::prepare(stack, g))
+            .map(|(g, skins)| PreparedBlockEntities::prepare(stack, g, skins))
             .unwrap_or_default();
         let (textures, packed) =
             TextureArray::build_with_images(stack, wanted, &prepared.images, max_texture_size);

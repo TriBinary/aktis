@@ -360,7 +360,15 @@ fn load(
     let (stack, warnings) = AssetStack::open(&req.jar, &req.packs)
         .with_context(|| format!("opening client jar {}", req.jar.display()))?;
     let packs_used = stack.by_priority().count() - 1;
-    let mut assets = MeshAssets::build_for_grid(&stack, &grid, &entities, req.max_texture_size);
+    // Player-head skins (M16 task 4): cached, or downloaded when the user allows it.
+    let skins = crate::skins::gather(
+        &grid,
+        crate::skins::downloads(),
+        crate::skins::cache_dir().as_deref(),
+        &crate::skins::Http::new(),
+    );
+    let mut assets =
+        MeshAssets::build_for_grid(&stack, &grid, &entities, &skins, req.max_texture_size);
     assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
     // Biome colours from the jar and the save's datapacks (M10).
     let datapacks = BiomeColors::datapacks(&req.world);
@@ -871,6 +879,7 @@ pub(crate) mod tests {
             &stack,
             &b.grid,
             &b.entities,
+            &aktis_assets::Skins::new(),
             aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
         );
         Arc::new(crate::shader_pack::PackWorld {
