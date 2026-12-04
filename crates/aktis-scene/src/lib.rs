@@ -5,10 +5,12 @@
 //! interpolate over time (see `docs/subsystems/scene.md`).
 
 pub mod material;
+pub mod post;
 pub mod solar;
 pub mod timeline;
 
 pub use material::{BlockLight, MaterialGroup, MaterialOverride, MaterialTarget};
+pub use post::{LightGroup, LightGroups, MAX_GROUP_STRENGTH, Post, Tonemapper};
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -52,6 +54,9 @@ pub struct Scene {
     /// that match a block, the later one wins. At most [`material::MAX_MATERIALS`] are used.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<MaterialOverride>,
+    /// Tonemapping and other settings for the finished image (M15, `[post]`); changing them
+    /// needs no new samples.
+    pub post: Post,
 }
 
 /// Camera placement and lens.
@@ -942,11 +947,35 @@ impl Scene {
             }
         }
     }
+
+    /// Whether `self` and `other` are equal apart from [`Scene::post`]: they need the same
+    /// samples, only shown differently (M15).
+    pub fn eq_except_post(&self, other: &Self) -> bool {
+        if self.post == other.post {
+            return self == other;
+        }
+        let mut a = self.clone();
+        a.post = other.post;
+        a == *other
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn post_changes_dont_count_for_eq_except_post() {
+        let a = Scene::default();
+        let mut b = a.clone();
+        b.post.tonemapper = Tonemapper::Agx;
+        assert!(a.eq_except_post(&b) && a != b);
+        b.camera.yaw += 1.0;
+        assert!(!a.eq_except_post(&b));
+        // Files without `[post]` keep ACES.
+        let old = Scene::from_toml("[camera]\nyaw = 10.0\n").unwrap();
+        assert_eq!(old.post.tonemapper, Tonemapper::Aces);
+    }
 
     #[test]
     fn toml_roundtrip() {

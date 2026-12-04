@@ -58,7 +58,15 @@ Tracks: `water.wave_height`, `water.wave_frequency`, `water.color`, `water.clari
 `ior`, `refractive`, `subsurface`; `MAX_MATERIALS` = 255 used), not keyed (M20 task 3), path tracer
 only; files without it have no overrides, new projects get
 `MaterialOverride::new_project_defaults()`. `[block_light]` (`BlockLight`: `strength`,
-track `block_light.strength`; `strength()` clamps to ≥ 0).
+track `block_light.strength`; `strength()` clamps to ≥ 0). Post (M15 task 2): `[post]`
+(`Post`: `tonemapper`, a `Tonemapper` `aces` | `agx` | `hable` | `reinhard` | `none`, with
+`ALL`, `label()` and `code()` 0–4 for the shaders), not animatable; files without it keep
+ACES. Light groups (M15 task 4, ADR 0031): `[post.light_groups]` (`LightGroups`: `sun`,
+`sky`, `block`, each a `LightGroup` with `strength` and `color`; `weight()` = strength ≥ 0 ×
+colour clamped to 0–1, `weights()`, `is_identity()`; `MAX_GROUP_STRENGTH` 8 for the UI),
+used only with the path tracer's Passes on; tracks `post.light_groups.<group>.strength` and
+`.color` (vec3). `Scene::eq_except_post` compares everything but `post`, so engines can tell a change
+that only needs a redraw from one that needs new samples.
 
 ## Design
 
@@ -190,6 +198,21 @@ metalness = 0.0           # 0–1 (metal F0 = albedo)
 subsurface = 0.0          # 0–1: share of light passing through to the back side
 ```
 
+```toml
+[post]                    # M15; files without it: aces
+tonemapper = "aces"       # aces | agx | hable | reinhard | none; not animatable; path tracer and the preview's sky, not shader packs
+
+[post.light_groups.sun]   # M15; path tracer with Passes on; files without it: all 1
+strength = 1.0            # 0 or more (UI 0–8); animatable
+color = [1.0, 1.0, 1.0]   # linear RGB 0–1; animatable
+[post.light_groups.sky]
+strength = 1.0
+color = [1.0, 1.0, 1.0]
+[post.light_groups.block]
+strength = 1.0
+color = [1.0, 1.0, 1.0]
+```
+
 Every override field is optional: unset fields keep the LabPBR map or the vanilla look. Per
 block the winner is: block id > tag > group, and among equals the later entry; only the
 winner applies. New projects write a `group:glass` entry (refractive, ior 1.52) and
@@ -245,6 +268,8 @@ lights = "one"                   # M14: none | one | block | all (path tracer li
 light_cell = 8                   # M14: light-grid cell in blocks (2–32)
 sun = "fast"                     # M14: fast | importance | high (high: caustics)
 tint_cap = 1.0                   # M14: transmissivity cap of tinted glass (1–3)
+snapshot_every = 0               # M15: Image renders save renders/NNNN_sNNNN.png every N spp; 0 = off
+passes = false                   # M15: path tracer render passes and light groups
 shader_pack = ""                 # path; used with kind = "ShaderPack"
 
 # [camera], [sun], [sky], [fog] as above: the base scene

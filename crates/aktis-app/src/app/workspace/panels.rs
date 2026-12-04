@@ -229,6 +229,15 @@ impl AktisApp {
                     )
                     .on_hover_text("Motion blur: 180° is like film, 0 is off")
                 });
+            } else {
+                theme::row(ui, "Snapshots", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.snapshot_every)
+                            .range(0..=pt_panel::SPP_RANGE.1)
+                            .suffix(" spp"),
+                    )
+                    .on_hover_text("Saves a PNG every N samples while rendering; 0 is off")
+                });
             }
             if action.restart {
                 self.session.path_tracer.reset();
@@ -309,13 +318,13 @@ impl AktisApp {
             .clicked();
         if clicked && let Some(out) = output {
             // Save PNG saves what is shown: with "Denoised" selected, denoise first if needed.
-            let exposure = self.shown_scene().camera.exposure;
+            let look = Look::of(&self.shown_scene());
             let denoised = self.engine == EngineChoice::PathTracer
                 && self.session.denoising.prepare_export(
                     &self.session.gpu,
                     &mut self.session.path_tracer,
                     &self.denoise_settings,
-                    exposure,
+                    look,
                 );
             let world = self
                 .session

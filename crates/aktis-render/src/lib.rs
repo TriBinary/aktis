@@ -16,6 +16,7 @@ pub mod preview;
 pub mod readback;
 pub mod sky;
 pub mod textures;
+pub mod tonemap;
 pub mod water;
 
 use aktis_scene::{Camera, Scene};
@@ -216,6 +217,11 @@ pub trait RenderEngine {
     /// Progressive engines: discards the accumulated samples, so the next `render` starts a
     /// new image. One-shot engines ignore it (the default).
     fn reset(&mut self) {}
+
+    /// Progressive engines: shows the current image with `scene`'s post settings
+    /// ([`aktis_scene::Scene::post`] and the exposure) without new samples, if they changed
+    /// (M15). Others ignore it (the default): they render the new look on their next frame.
+    fn apply_post(&mut self, _gpu: &GpuContext, _scene: &Scene) {}
 
     /// Progressive engines: samples accumulated and the target. `None` (the default) marks a
     /// one-shot engine.

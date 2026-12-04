@@ -30,6 +30,7 @@ use aktis_pt::accel::QuadGrid;
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
 use aktis_render::preview::PreviewRenderer;
+use aktis_render::tonemap::Look;
 use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
 use aktis_scene::{Camera, Scene};
 use aktis_world::{Dimension, Selection, World};
@@ -326,7 +327,7 @@ fn albedo_view_matches_preview_on_real_world() {
                 &Path::new(&dir).join("pt_real_64spp.png"),
             )
             .unwrap();
-            pt.show_denoised(&gpu, &denoised, path_scene.camera.exposure)
+            pt.show_denoised(&gpu, &denoised, Look::of(&path_scene))
                 .unwrap();
             aktis_render::export::save_png(
                 &gpu,

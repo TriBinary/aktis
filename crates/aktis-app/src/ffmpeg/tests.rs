@@ -239,7 +239,7 @@ fn unavailable_formats_say_why() {
         Some("Needs ffmpeg")
     );
     assert_eq!(unavailable(&missing, OutputFormat::Png, false), None);
-    // A transparent background: only PNG and ProRes keep the alpha.
+    // A transparent background: only PNG, EXR and ProRes keep the alpha.
     assert_eq!(
         unavailable(&found, OutputFormat::Mp4H264, true),
         Some("No transparency")

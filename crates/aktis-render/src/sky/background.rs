@@ -18,6 +18,16 @@ use crate::GpuContext;
 /// Size of the baked background map.
 pub const BACKGROUND_SIZE: (u32, u32) = (256, 128);
 
+/// The background's shader: the shared tonemappers ([`crate::tonemap::TONEMAP_WGSL`])
+/// followed by `sky_background.wgsl`.
+pub(crate) fn background_source() -> String {
+    format!(
+        "{}\n{}",
+        crate::tonemap::TONEMAP_WGSL,
+        include_str!("../../shaders/sky_background.wgsl")
+    )
+}
+
 /// Uniform block, matches `Background` in `sky_background.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -99,9 +109,7 @@ impl SkyBackground {
         let device = &gpu.device;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("aktis sky background shader"),
-            source: wgpu::ShaderSource::Wgsl(
-                include_str!("../../shaders/sky_background.wgsl").into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(background_source().into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("aktis sky background layout"),
@@ -300,7 +308,12 @@ impl SkyBackground {
         let sun = scene.sun.direction();
         let uniform = BackgroundUniform {
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
-            params: [scene.camera.exposure.exp2(), 0.0, 0.0, 0.0],
+            params: [
+                scene.camera.exposure.exp2(),
+                scene.post.tonemapper.code() as f32,
+                0.0,
+                0.0,
+            ],
             eye: eye
                 .extend(if model.is_some() { 0.0 } else { 1.0 })
                 .to_array(),

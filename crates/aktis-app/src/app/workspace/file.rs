@@ -24,6 +24,7 @@ impl AktisApp {
                 pbr: pt.pbr,
                 denoise: self.denoise_settings.enabled,
                 lighting: crate::pt_panel::Lighting::of(pt),
+                snapshot_every: self.snapshot_every,
                 shader_pack: self.chosen_shader_pack(),
             },
             scene: self.scene.clone(),
@@ -305,6 +306,7 @@ impl AktisApp {
         pt.pbr = file.engine.pbr;
         file.engine.lighting.apply(pt);
         self.denoise_settings.enabled = file.engine.denoise;
+        self.snapshot_every = file.engine.snapshot_every;
         self.session.viewport.invalidate();
 
         // Project panel: the instance by game folder, else by jar.

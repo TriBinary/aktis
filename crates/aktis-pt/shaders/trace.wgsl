@@ -1,8 +1,8 @@
 // Aktis path tracer: ray traversal through the quad grid (a port of
 // `aktis_pt::accel::QuadGrid::trace`; keep the two in step), the path-traced view, the
 // debug views and the denoiser features. Colour pipeline (ADR 0008, mirrored by
-// `aktis_pt::color`): linear radiance accumulated in f32 → × 2^exposure → ACES fit → sRGB →
-// rgba8unorm output.
+// `aktis_pt::color`): linear radiance accumulated in f32 → × 2^exposure → the scene's
+// tonemapper (`tonemap.wgsl`, prepended; M15) → sRGB → rgba8unorm output.
 //
 // Buffers (see `docs/subsystems/path-tracer.md`):
 //   quads       56-byte parallelograms (or triangles, TRIANGLE_BIT), preview draw order
@@ -132,12 +132,18 @@ struct Frame {
     // xyz = light grid size in cells.
     light_dims: vec4<u32>,
     // x = sun mode (M14 task 6: 0 fast, 1 importance, 2 high quality), y = 1 when some
-    // material override is refractive, z = 1 when some quad has a material override.
+    // material override is refractive, z = 1 when some quad has a material override, w =
+    // tonemapper (M15, aktis_scene::Tonemapper::code).
     config2: vec4<u32>,
     // x = block light strength (M14 task 5), y = transmissivity cap (M14 task 2).
     config3: vec4<f32>,
     // Snapshot i: eye (mesh-relative), forward, right, up at 4i..4i+3 (xyz).
     shutter: array<vec4<f32>, 32>,
+    // Render passes (M15 tasks 3–4): x = accumulation layers per pixel (1, or PASS_LAYERS
+    // with passes: beauty, sun + depth sum, sky + hit count, block light, emission); y = 1:
+    // show the light groups mixed by `mix` (sun, sky, block light weights in xyz).
+    passes: vec4<u32>,
+    mix: array<vec4<f32>, 3>,
 }
 
 // The camera that makes this sample's ray (see `set_camera`); ray generation reads these,
@@ -2675,6 +2681,37 @@ var<private> feature_normal: vec3<f32>;
 // Coverage of the current path sample (M12 task 5): 0 when the camera ray reached the sky
 // without scattering (transparent background), else 1. Accumulated in the normal feature's w.
 var<private> path_alpha: f32;
+// Render passes (M15 tasks 3–4): the path's radiance split by light source (sun and moon,
+// sky, glowing blocks; they add up to the radiance), the glow seen at the first hit, and the
+// distance from the camera to the first scattering point (−1: none).
+var<private> group_sun: vec3<f32>;
+var<private> group_sky: vec3<f32>;
+var<private> group_block: vec3<f32>;
+var<private> group_emission: vec3<f32>;
+var<private> path_depth: f32;
+
+fn to_sun(c: vec3<f32>) -> vec3<f32> {
+    group_sun += c;
+    return c;
+}
+
+fn to_sky(c: vec3<f32>) -> vec3<f32> {
+    group_sky += c;
+    return c;
+}
+
+fn to_block(c: vec3<f32>) -> vec3<f32> {
+    group_block += c;
+    return c;
+}
+
+// Block light, also counted as emission when seen before the first bounce.
+fn to_block_seen(c: vec3<f32>, seen: bool) -> vec3<f32> {
+    if seen {
+        group_emission += c;
+    }
+    return to_block(c);
+}
 
 // Reflectance at normal incidence, for the albedo feature: the diffuse colour, or a
 // conductor's F0 (OIDN's advice for metals).
@@ -2753,6 +2790,11 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
     feature_albedo = vec3<f32>(1.0);
     feature_normal = vec3<f32>(0.0);
     path_alpha = 1.0;
+    group_sun = vec3<f32>(0.0);
+    group_sky = vec3<f32>(0.0);
+    group_block = vec3<f32>(0.0);
+    group_emission = vec3<f32>(0.0);
+    path_depth = -1.0;
     loop {
         let h = trace_scene(ro, rd, 0.0, BIG, true);
         // Murky water (M13 task 4): a free-flight distance shorter than the next surface is a
@@ -2798,6 +2840,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             throughput *= scatter_albedo;
             if !recorded {
                 recorded = true;
+                path_depth = distance(origin, p);
                 feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
                 feature_normal = vec3<f32>(0.0);
                 if features_only {
@@ -2811,7 +2854,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 if sun_mis && sun_pdf > 0.0 && bounce < frame.config.x {
                     w = power_heuristic(sun_pdf, ph);
                 }
-                radiance += throughput * ph * sun * sun_transmittance(p, l, medium) * w;
+                radiance += to_sun(throughput * ph * sun * sun_transmittance(p, l, medium) * w);
             }
             if env_sampling() {
                 // Image sky light, weighted against the phase-sampled bounce.
@@ -2822,14 +2865,14 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                     if bounce < frame.config.x {
                         w = power_heuristic(es.w, ph);
                     }
-                    radiance += throughput * ph * sky_radiance(es.xyz)
-                        * transmittance(p, es.xyz, medium) * (w / es.w);
+                    radiance += to_sky(throughput * ph * sky_radiance(es.xyz)
+                        * transmittance(p, es.xyz, medium) * (w / es.w));
                 }
             }
             if frame.lights.x > 0u {
                 let last = bounce == frame.config.x;
-                radiance += throughput * sample_lights(Shading(p, rd, rd, -rd,
-                    lambert(vec3<f32>(1.0)), false, 0.0, true), last, medium);
+                radiance += to_block(throughput * sample_lights(Shading(p, rd, rd, -rd,
+                    lambert(vec3<f32>(1.0)), false, 0.0, true), last, medium));
             }
             if bounce == frame.config.x {
                 break;
@@ -2861,6 +2904,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             let albedo = vec3<f32>(CLOUD_ALBEDO);
             if !recorded {
                 recorded = true;
+                path_depth = distance(origin, ro + rd * cloud.t);
                 feature_albedo = clamp(throughput * albedo, vec3<f32>(0.0), vec3<f32>(1.0));
                 feature_normal = n;
                 if features_only {
@@ -2875,8 +2919,8 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                     if sun_mis && sun_pdf > 0.0 && bounce < frame.config.x {
                         w = power_heuristic(sun_pdf, c / PI);
                     }
-                    radiance += throughput * albedo / PI * c * sun
-                        * sun_transmittance(p, l, medium) * w;
+                    radiance += to_sun(throughput * albedo / PI * c * sun
+                        * sun_transmittance(p, l, medium) * w);
                 }
             }
             if env_sampling() {
@@ -2887,14 +2931,14 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                     if bounce < frame.config.x {
                         w = power_heuristic(es.w, c / PI);
                     }
-                    radiance += throughput * albedo / PI * c * sky_radiance(es.xyz)
-                        * transmittance(p, es.xyz, medium) * (w / es.w);
+                    radiance += to_sky(throughput * albedo / PI * c * sky_radiance(es.xyz)
+                        * transmittance(p, es.xyz, medium) * (w / es.w));
                 }
             }
             if frame.lights.x > 0u {
                 let last = bounce == frame.config.x;
-                radiance += throughput * sample_lights(Shading(p, n, n, -rd, lambert(albedo),
-                    false, 0.0, false), last, medium);
+                radiance += to_block(throughput * sample_lights(Shading(p, n, n, -rd, lambert(albedo),
+                    false, 0.0, false), last, medium));
             }
             if bounce == frame.config.x {
                 break;
@@ -2941,27 +2985,31 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 }
             }
             let in_disk = dot(rd, frame.light.xyz) >= frame.sun_light.w;
+            // The sun disk and the moon belong to the sun's light group, the rest to the sky's
+            // (M15 task 4).
+            var disk = vec3<f32>(0.0);
             if bounce == 0u {
                 // Seen directly (M12 task 6): the seen multipliers, not the lighting ones.
                 // At night the moon's texture and the stars (M12 task 10).
                 sky *= frame.sky_scale.y;
                 if frame.light.w > 0.5 {
-                    sky += moon_seen(rd) + stars_seen(rd);
+                    disk = moon_seen(rd);
+                    sky += stars_seen(rd);
                 } else if in_disk {
-                    sky += frame.sun_disk.rgb * frame.sky_scale.z;
+                    disk = frame.sun_disk.rgb * frame.sky_scale.z;
                 }
             } else if spec_chain {
                 // Reflected off water or glass after a bounce: no shadow ray takes that path,
                 // count it. Refracted: the shadow rays (unbent) counted it already, except in
                 // the high-quality sun mode, where they stop at water and glass (caustics).
                 if in_disk && (!refracted || frame.config2.x == 2u) {
-                    sky += frame.sun_disk.rgb;
+                    disk = frame.sun_disk.rgb;
                 }
             } else if last_sun_mis && in_disk && sun_pdf > 0.0 {
                 // A BRDF-sampled bounce found the sun: weighted against the sun's own samples.
-                sky += frame.sun_disk.rgb * power_heuristic(last_pdf, sun_pdf);
+                disk = frame.sun_disk.rgb * power_heuristic(last_pdf, sun_pdf);
             }
-            radiance += throughput * sky;
+            radiance += to_sky(throughput * sky) + to_sun(throughput * disk);
             break;
         }
         let q = hit_quad(h);
@@ -3063,7 +3111,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 }
             }
         }
-        radiance += throughput * albedo * (emission * EMISSION_RADIANCE) * emission_weight;
+        radiance += to_block_seen(throughput * albedo * (emission * EMISSION_RADIANCE) * emission_weight, bounce == 0u);
 
         // Geometric normal on the ray's side: ray offsets and what's above the surface.
         var ng = normalize(cross(quad_a(q), quad_b(q)));
@@ -3093,6 +3141,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
         let sh = Shading(ro + rd * h.t + ng * RAY_OFFSET, n, ng, -rd, mat, mat_pbr, sss, false);
         if !recorded {
             recorded = true;
+            path_depth = distance(origin, ro + rd * h.t);
             feature_albedo = clamp(throughput * feature_reflectance(mat), vec3<f32>(0.0),
                 vec3<f32>(1.0));
             feature_normal = n;
@@ -3112,8 +3161,8 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 if (sun_mis || mat_pbr) && sun_pdf > 0.0 && bounce < frame.config.x {
                     w = power_heuristic(sun_pdf, fp.w);
                 }
-                radiance += throughput * fp.xyz * sun
-                    * sun_transmittance(shadow_origin(sh, l), l, medium) * w;
+                radiance += to_sun(throughput * fp.xyz * sun
+                    * sun_transmittance(shadow_origin(sh, l), l, medium) * w);
             }
         }
         if env_sampling() {
@@ -3128,14 +3177,14 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                     if bounce < frame.config.x {
                         w = power_heuristic(es.w, fp.w);
                     }
-                    radiance += throughput * fp.xyz * sky_radiance(l)
-                        * transmittance(shadow_origin(sh, l), l, medium) * (w / es.w);
+                    radiance += to_sky(throughput * fp.xyz * sky_radiance(l)
+                        * transmittance(shadow_origin(sh, l), l, medium) * (w / es.w));
                 }
             }
         }
         if frame.lights.x > 0u {
             let last = bounce == frame.config.x;
-            radiance += throughput * sample_lights(sh, last, medium);
+            radiance += to_block(throughput * sample_lights(sh, last, medium));
         }
         if bounce == frame.config.x {
             break;
@@ -3196,11 +3245,9 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
     return radiance;
 }
 
-// Narkowicz's ACES filmic fit (same as `aktis_pt::color::aces`).
-fn aces(x: vec3<f32>) -> vec3<f32> {
-    let c = max(x, vec3<f32>(0.0));
-    return clamp(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14), vec3<f32>(0.0),
-        vec3<f32>(1.0));
+// A light group's sample made safe like the radiance: NaNs dropped, clamped to 10⁶.
+fn clean(c: vec3<f32>) -> vec3<f32> {
+    return min(select(c, vec3<f32>(0.0), c != c), vec3<f32>(1e6));
 }
 
 @compute @workgroup_size(8, 8)
@@ -3273,22 +3320,49 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     // Drop NaNs and clamp infinities so one bad sample can't ruin the image (the sun disk's
-    // radiance is ~4·10⁴ and must pass).
+    // radiance is ~4·10⁴ and must pass). A dropped sample drops its passes too.
+    let bad = any(l != l);
     l = select(l, vec3<f32>(0.0), l != l);
     l = min(l, vec3<f32>(1e6));
+    let layers = frame.passes.x;
+    let base = index * layers;
     var sum = vec4<f32>(l, 1.0);
     if frame.size.z > 0u {
-        sum += accum[index];
+        sum += accum[base];
     }
-    accum[index] = sum;
+    accum[base] = sum;
+    var mean = sum.rgb / sum.a;
+    if layers > 1u {
+        // Passes: the light groups (clamped like the radiance), the depth (summed over the
+        // samples that hit, with their count) and the glow seen.
+        let keep = select(1.0, 0.0, bad);
+        let hit = select(0.0, 1.0, path_depth >= 0.0 && !bad);
+        var sun_sum = vec4<f32>(clean(group_sun) * keep, max(path_depth, 0.0) * hit);
+        var sky_sum = vec4<f32>(clean(group_sky) * keep, hit);
+        var block_sum = vec4<f32>(clean(group_block) * keep, 0.0);
+        var emission_sum = vec4<f32>(clean(group_emission) * keep, 0.0);
+        if frame.size.z > 0u {
+            sun_sum += accum[base + 1u];
+            sky_sum += accum[base + 2u];
+            block_sum += accum[base + 3u];
+            emission_sum += accum[base + 4u];
+        }
+        accum[base + 1u] = sun_sum;
+        accum[base + 2u] = sky_sum;
+        accum[base + 3u] = block_sum;
+        accum[base + 4u] = emission_sum;
+        if frame.passes.y != 0u {
+            mean = (frame.mix[0].xyz * sun_sum.rgb + frame.mix[1].xyz * sky_sum.rgb
+                + frame.mix[2].xyz * block_sum.rgb) / sum.a;
+        }
+    }
     // Mean colour; with a transparent background it is premultiplied by the coverage, so
     // un-premultiply before tonemapping (`aktis_pt::color::display_rgba`).
-    var mean = sum.rgb / sum.a;
     var alpha = 1.0;
     if frame.sky_mode.y != 0u {
         alpha = normal_sum.w / albedo_sum.a;
         mean = select(vec3<f32>(0.0), mean / alpha, alpha > 0.0);
     }
-    let shown = linear_to_srgb(aces(mean * frame.params.x));
+    let shown = linear_to_srgb(tonemap(mean * frame.params.x, frame.config2.w));
     textureStore(output, vec2<i32>(gid.xy), vec4<f32>(shown, alpha));
 }

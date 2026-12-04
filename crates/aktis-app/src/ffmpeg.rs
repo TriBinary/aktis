@@ -88,7 +88,7 @@ impl Codec {
     /// when the ffmpeg has them, else the operating system's.
     pub fn candidates(format: OutputFormat) -> &'static [Self] {
         match format {
-            OutputFormat::Png => &[],
+            OutputFormat::Png | OutputFormat::Png16 | OutputFormat::Jpeg | OutputFormat::Exr => &[],
             OutputFormat::Mp4H264 => &[
                 Self::X264,
                 Self::H264VideoToolbox,

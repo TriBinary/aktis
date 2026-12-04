@@ -112,11 +112,13 @@ dependencies = [
  "aktis-scene",
  "aktis-world",
  "bytemuck",
+ "exr",
  "glam",
  "image 0.25.10",
  "log",
  "pollster",
  "rayon",
+ "serde",
  "thiserror 2.0.21",
  "wgpu",
 ]
@@ -968,6 +970,7 @@ dependencies = [
  "lebe",
  "miniz_oxide 0.8.9",
  "multiversion",
+ "rayon-core",
  "smallvec",
  "zune-inflate",
 ]
@@ -1378,6 +1381,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

@@ -36,3 +36,5 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0027](0027-water-waves-and-medium.md) | Water waves are an analytic noise normal shared by both engines; clarity, colour, murk and the water plane are scene settings | Accepted |
 | [0028](0028-material-overrides.md) | Material overrides are an ordered scene list resolved into a material table; refractive glass is a medium like water | Accepted |
 | [0029](0029-light-sampling.md) | Lights are sampled per light block from a uniform grid; light and sun sampling modes are engine settings | Accepted |
+| [0030](0030-image-output-and-tonemappers.md) | Images are saved as radiance before the tonemapper; EXR is one multilayer part; the tonemapper is a `[post]` setting | Accepted |
+| [0031](0031-render-passes-and-light-groups.md) | Render passes are extra layers of the accumulation; the light groups split the radiance by source and are mixed at display | Accepted |

@@ -5,7 +5,7 @@ use aktis_scene::timeline::{Interp, Key, Property, Timeline, Value};
 use eframe::egui_wgpu::wgpu;
 
 use super::*;
-use crate::job::{JobKind, JobTarget, PtJobSettings};
+use crate::job::{FrameOutput, JobKind, JobTarget, PtJobSettings};
 
 fn gpu() -> Option<GpuContext> {
     let instance = wgpu::Instance::default();
@@ -118,6 +118,7 @@ fn spec(
         },
         skip_existing: false,
         shutter_angle: 0,
+        output: FrameOutput::default(),
     }
 }
 
@@ -338,4 +339,155 @@ fn real_world_ten_frame_job() {
             .collect();
         assert_ne!(frames[0], frames[9], "{engine:?}: the camera moved");
     }
+}
+
+/// M15 task 1: every format from both kinds of source (the preview's 8-bit image, the path
+/// tracer's radiance), and an EXR copy beside a path-traced PNG with the noisy layer.
+#[test]
+fn writes_every_format_and_exr_copies() {
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("formats");
+    let mut engines = Engines::new(&gpu);
+    let timeline = moving_timeline(glam::Vec3::new(0.0, 80.0, 0.0), 1);
+    for engine in [EngineChoice::Preview, EngineChoice::PathTracer] {
+        for format in ImageFormat::ALL {
+            let dir = t.0.join(format!("{engine:?}-{format:?}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut s = spec(engine, Scene::default(), timeline.clone(), (20, 12), &dir);
+            s.output.format = format;
+            let mut job = JobRunner::start(s, &mut engines.borrow());
+            run(&mut job, &gpu, &mut engines, 500);
+            assert_eq!(*job.status(), JobStatus::Done, "{engine:?} {format:?}");
+            let path = dir.join(format!("test_0001.{}", format.extension()));
+            if format == ImageFormat::Exr {
+                let image = export::read_exr(&path).unwrap();
+                assert_eq!(image.size, (20, 12));
+                assert!(image.rgba.iter().all(|p| p[3] == 1.0));
+            } else {
+                let image = ::image::open(&path).unwrap();
+                assert_eq!((image.width(), image.height()), (20, 12));
+                let want = match format {
+                    ImageFormat::Png16 => ::image::ColorType::Rgba16,
+                    ImageFormat::Jpeg => ::image::ColorType::Rgb8,
+                    _ => ::image::ColorType::Rgba8,
+                };
+                assert_eq!(image.color(), want, "{engine:?} {format:?}");
+            }
+        }
+    }
+
+    // A path-traced still with an EXR copy: the PNG is the copy tonemapped. With denoise
+    // (OIDN builds) the copy carries the raw image as `noisy`.
+    let dir = t.0.join("copy");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = spec(
+        EngineChoice::PathTracer,
+        Scene::default(),
+        timeline.clone(),
+        (20, 12),
+        &dir,
+    );
+    s.kind = JobKind::Still;
+    s.frames = 0..1;
+    s.target = JobTarget::File(dir.join("0001.png"));
+    s.output.exr_copy = true;
+    s.pt.denoise = denoise::AVAILABLE;
+    let mut job = JobRunner::start(s, &mut engines.borrow());
+    run(&mut job, &gpu, &mut engines, 2000);
+    assert_eq!(*job.status(), JobStatus::Done);
+    let copy = export::read_exr(&dir.join("0001.exr")).unwrap();
+    let png = ::image::open(dir.join("0001.png")).unwrap().to_rgba8();
+    let tonemapped = copy.to_srgb8(Some(aktis_scene::Tonemapper::Aces));
+    assert_eq!(png.into_raw(), tonemapped);
+    if denoise::AVAILABLE {
+        let noisy = export::read_exr_layer(&dir.join("0001.exr"), "noisy").unwrap();
+        assert_eq!(noisy.size, (20, 12));
+    }
+}
+
+/// M15 tasks 3–4: with passes an EXR frame holds the pass layers, unmixed, next to the
+/// mixed beauty.
+#[test]
+fn exr_frames_hold_the_pass_layers() {
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("passes");
+    let mut engines = Engines::new(&gpu);
+    let timeline = moving_timeline(glam::Vec3::new(0.0, 80.0, 0.0), 1);
+    let mut scene = Scene::default();
+    scene.post.light_groups.sky.strength = 0.5;
+    let mut s = spec(EngineChoice::PathTracer, scene, timeline, (20, 12), &t.0);
+    s.output.format = ImageFormat::Exr;
+    s.pt.lighting.passes = true;
+    s.pt.denoise = false;
+    let mut job = JobRunner::start(s, &mut engines.borrow());
+    run(&mut job, &gpu, &mut engines, 500);
+    assert_eq!(*job.status(), JobStatus::Done);
+    let path = t.0.join("test_0001.exr");
+    let beauty = export::read_exr(&path).unwrap();
+    let rgb = |name| export::read_exr_channels(&path, name, export::ExrLayer::RGB).unwrap();
+    let (sun, sky, block) = (rgb("sun"), rgb("sky"), rgb("block"));
+    for name in ["emission", "albedo"] {
+        assert_eq!(rgb(name).size, (20, 12), "{name}");
+    }
+    let normal = export::read_exr_channels(&path, "normal", export::ExrLayer::XYZ).unwrap();
+    let depth = export::read_exr_channels(&path, "depth", export::ExrLayer::Z).unwrap();
+    assert_eq!((normal.size, depth.size), ((20, 12), (20, 12)));
+    // No world: every sample reaches the sky, so there is no depth.
+    assert!(
+        depth
+            .rgba
+            .iter()
+            .all(|p| p[0] == aktis_pt::passes::NO_DEPTH)
+    );
+    for i in 0..beauty.rgba.len() {
+        for c in 0..3 {
+            let want = sun.rgba[i][c] + 0.5 * sky.rgba[i][c] + block.rgba[i][c];
+            let got = beauty.rgba[i][c];
+            assert!(
+                (got - want).abs() <= 1e-4 * want.max(1.0),
+                "pixel {i}: {got} vs {want}"
+            );
+        }
+    }
+    assert!(sky.rgba.iter().any(|p| p[2] > 0.0));
+}
+
+/// M15 task 5: a 256-spp frame with a snapshot every 64 samples saves three (64, 128, 192;
+/// the finished frame is the file itself).
+#[test]
+fn snapshots_every_n_samples() {
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("snapshots");
+    let mut engines = Engines::new(&gpu);
+    let timeline = moving_timeline(glam::Vec3::new(0.0, 80.0, 0.0), 1);
+    let mut s = spec(
+        EngineChoice::PathTracer,
+        Scene::default(),
+        timeline,
+        (16, 8),
+        &t.0,
+    );
+    s.kind = JobKind::Still;
+    s.frames = 0..1;
+    s.target = JobTarget::File(t.0.join("0007.png"));
+    s.pt.spp = 256;
+    s.output.snapshot_every = 64;
+    let mut job = JobRunner::start(s, &mut engines.borrow());
+    run(&mut job, &gpu, &mut engines, 5000);
+    assert_eq!(*job.status(), JobStatus::Done);
+    let mut names: Vec<String> = std::fs::read_dir(&t.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "0007.png",
+            "0007_s0064.png",
+            "0007_s0128.png",
+            "0007_s0192.png"
+        ]
+    );
+    assert_eq!(png_size(&t.0.join("0007_s0128.png")), (16, 8));
 }

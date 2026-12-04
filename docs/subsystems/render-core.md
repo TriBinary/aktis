@@ -9,7 +9,8 @@ reading images back.
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
 trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
-preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`) and PNG export (`export`). `catch_out_of_memory(device, f)` (M8
+preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
+since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
 `RenderError::OutOfMemory` instead of letting the uncaptured-error handler end the app. `WorldMesh::heap_bytes()` / `SectionMesh::heap_bytes()` / `MeshData::heap_bytes()` count
 the mesh's memory (M8 task 1); meshing trims each section's lists to their length
@@ -30,7 +31,10 @@ ADR 0027): `water` holds the wave model (`WAVES_WGSL`, prepended to the path tra
 the preview's shaders, and its CPU mirror `Waves`); the preview shows water from below,
 shades waves, draws the water plane and uses the flowing textures. See "Water in the
 preview" below. Translucent sorting (M14 task 8): the preview draws translucent sections
-back to front and re-sorts the quads of nearby sections; see "Preview engine".
+back to front and re-sorts the quads of nearby sections; see "Preview engine". Output (M15
+tasks 1–2): `tonemap` holds the five curves (`TONEMAP_WGSL` and its CPU mirror, `Look`) and
+`export` writes every still and frame format; `RenderEngine::apply_post` lets an engine
+redraw after a `[post]` change without new samples. See "Tonemappers" and "Export".
 
 ## Design
 
@@ -58,6 +62,9 @@ back to front and re-sorts the quads of nearby sections; see "Preview engine".
   export; the generation changes when the
   texture is recreated, so the UI re-registers it). Default `output()` is `None`. Three engines
   exist: Preview (here), Path Tracer (`aktis-pt`) and Shader Pack (`aktis-sp`). See ADR 0006.
+  `apply_post(gpu, scene)` (M15) redraws the output after a change that
+  `Scene::eq_except_post` ignores (default: nothing; the path tracer re-runs its display or
+  denoise pass with the new curve, keeping its samples).
 
   | Kind | `progress()` | `render` adds | Caller |
   |---|---|---|---|
@@ -141,11 +148,20 @@ back to front and re-sorts the quads of nearby sections; see "Preview engine".
 - **Readback:** `readback::read_rgba8(gpu, texture)` copies an RGBA8 texture into tightly
   packed bytes; `readback::read_buffer(gpu, buffer)` copies a whole buffer (needs
   `COPY_SRC`; used for the path tracer's denoiser features). Both block.
-- **Export (`export`):** `write_png(path, w, h, rgba)` writes 8-bit sRGB RGBA as PNG (checks
-  the buffer size); `save_png(gpu, texture, path)` = readback + `write_png`. Errors:
-  `ExportError::{Readback, Size, Write}` (the message names the file). Saves exactly the
-  displayed pixels (for the path tracer: tonemapped, ADR 0008). 16-bit PNG/EXR from the
-  accumulation buffer later.
+- **Export (`export`, M15 task 1):** `ImageFormat` `Png` (8-bit sRGB, the default) | `Png16`
+  (16-bit sRGB) | `Jpeg` (quality `JPEG_QUALITY` = 92, alpha dropped) | `Exr` (`label()`,
+  `extension()`, `wants_radiance()` for the two that keep more than 8 bits). `HdrImage` =
+  linear radiance with exposure applied, premultiplied alpha (`from_srgb8`, `to_srgb8`,
+  `to_srgb16`: un-premultiply, tonemap, sRGB). Writers: `write_png(path, w, h, rgba)` (checks
+  the buffer size), `write_png16`, `write_jpeg`, `write_exr(path, layers)`: one part,
+  ZIP-compressed `f32` channels, the beauty as plain `R G B A` and each `ExrLayer` prefixed
+  (`noisy.R` …); a layer's `channels` name its image's first components (`ExrLayer::RGBA`,
+  `RGB`, `XYZ`, `Z`; `ExrLayer::rgba(name, image)`). `read_exr` / `read_exr_layer(path,
+  name)` read RGB(A) back, `read_exr_channels(path, name, channels)` any channels. `save_hdr(path,
+  format, image, tonemapper, extra)` writes radiance in any format (extra layers only in EXR);
+  `save_rgba8` writes an 8-bit image in any format (16-bit = value × 257; EXR from sRGB);
+  `save_png(gpu, texture, path)` = readback + `write_png`. Errors: `ExportError::{Readback,
+  Size, Write, Exr, NoBeauty}` (the message names the file).
 
 ### CPU meshing (`mesh`)
 
@@ -346,12 +362,39 @@ Path-tracer details (formulas, units) are in [path-tracer.md → Sky and sun](pa
 | `env` | `EnvMap` (size, linear texels, a unique `id` engines re-upload on): `solid`, `gradient(stops)`, `sample(dir)` (the shaders' bilinear lookup), `resized`; `gradient_color(stops, elevation)`. `SkyCache::map_for(sky)` keeps the solid or gradient map until its colours change (task 4). Image skies (task 2): `load_map(path, projection)` / `from_texels` (errors: `SkyMapError`), skyboxes (task 3) `load_skybox(paths)` / `from_faces`, `skybox_uv`, `angular_uv`, `map_rotation(&SkyMap)`, `EnvCdf` (`build`, `sample`, `pdf`; the shader's mirror), `luminance`. `SkyCache::set_image` holds the app's loaded map and builds its table; `SkyModel` then has `env`, `rotation`, `cdf` (Preetham until a map is set) |
 | Equirect | `equirect_dir(u, v)` / `equirect_uv(dir)`: world maps, centre column north (−z), `u` growing east, `v` 0 up; `bake_equirect(model, size)` |
 | Textures | `SKY_TEXTURE_FORMAT` = `Rgba16Float`; `upload_rgb(gpu, label, size, texels)`; `f16_bits` (round to nearest even, clamped to ±65 504); `sampler` (linear; repeat in `u`, clamp in `v`) |
-| Preview background | `background::SkyBackground` (image sky via `PreviewRenderer::set_sky_image`): for non-Preetham skies, a 256 × 128 world equirect map baked from `SkyModel::radiance` when the sky changes (model, sun direction, haze, intensity, seen, sky map id, map rotation, night glow); it shows the night glow but not the moon or the stars; the cloud layer (`PreviewRenderer::set_cloud_map`, task 8) on top: the first box each pixel's ray enters (`cloud_face`, from the camera's eye, so orthographic views place them approximately) in the preview's flat face shading (top 1, bottom 0.5, north/south 0.8, west/east 0.6, × (0.6 + 0.4 sun diffuse)) at alpha 0.8 over the sky, also over the flat Preetham colour (the pass then runs for Preetham too, `eye.w` = 1); the world draws over it, so clouds are always behind; a full-screen triangle (`shaders/sky_background.wgsl`) at depth 0, no depth test or writes, unprojects two points per pixel (works for orthographic cameras), samples the map (repeat round the horizon) and shows `ACES(L × 2^exposure)`, like the path tracer. The preview's fog still fades towards the flat sky colour |
+| Preview background | `background::SkyBackground` (image sky via `PreviewRenderer::set_sky_image`): for non-Preetham skies, a 256 × 128 world equirect map baked from `SkyModel::radiance` when the sky changes (model, sun direction, haze, intensity, seen, sky map id, map rotation, night glow); it shows the night glow but not the moon or the stars; the cloud layer (`PreviewRenderer::set_cloud_map`, task 8) on top: the first box each pixel's ray enters (`cloud_face`, from the camera's eye, so orthographic views place them approximately) in the preview's flat face shading (top 1, bottom 0.5, north/south 0.8, west/east 0.6, × (0.6 + 0.4 sun diffuse)) at alpha 0.8 over the sky, also over the flat Preetham colour (the pass then runs for Preetham too, `eye.w` = 1); the world draws over it, so clouds are always behind; a full-screen triangle (`shaders/sky_background.wgsl`) at depth 0, no depth test or writes, unprojects two points per pixel (works for orthographic cameras), samples the map (repeat round the horizon) and shows `tonemap(L × 2^exposure)` with the scene's curve (M15), like the path tracer. The preview's fog still fades towards the flat sky colour |
+
+### Tonemappers (`tonemap`, M15 task 2)
+
+| Curve (`Tonemapper`) | Formula (x = linear radiance × 2^EV) |
+|---|---|
+| ACES (default) | Narkowicz's fit: `x(2.51x + 0.03) / (x(2.43x + 0.59) + 0.14)`, clamped (ADR 0008) |
+| AgX | Inset matrix, log2 between −12.47 and +4.03 EV, Wrensch's 6th-order sigmoid fit, outset matrix, then `^2.2` so the result is linear like the others |
+| Hable | Uncharted 2 curve (A 0.15, B 0.50, C 0.10, D 0.20, E 0.02, F 0.30) of 2x, divided by its value at white W = 11.2 |
+| Reinhard | `x / (1 + x)` |
+| None | Clamped to 0–1 |
+
+`TONEMAP_WGSL` (`tonemap(x, mode)`, mode = `Tonemapper::code()`) is prepended to the path
+tracer's trace and display shaders and the preview's sky background; the CPU mirror
+(`aces`, `agx`, `hable`, `reinhard`, `tonemap`, `linear_to_srgb`) is what exports and tests
+use. `Look { exposure, tonemapper, groups }` (`Look::of(scene)`, `encode(radiance)`) bundles what
+turns radiance into display values; `groups` are the light-group weights (`post.light_groups`,
+M15 task 4) for engines with light groups (the path tracer with passes), `mixes()` tells
+whether any isn't 1. AgX and Hable were written from their published
+formulas (Wrensch's AgX fit, Hable's GDC 2010 talk); no code was copied. Shader packs keep
+their own tonemapping.
 
 Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU, upload
 15 ms, ~2.9 ms per 1280×720 frame (M5 Max, Metal, release).
 
 ## Open questions
+
+- Tonemappers have no parameters (AgX is the base look, no Punchy or Golden; Hable's white
+  point is fixed) and aren't animatable; the preview's terrain isn't tonemapped, only its sky
+  background. (Decided M15.)
+- EXR is single-part with prefixed layers rather than one part per pass: the most widely read
+  layout (Nuke, Blender, Resolve). Deep data and half floats aren't written. (Default: `f32`
+  only.)
 
 - Entity placement details not compared with the game yet: the framed item's depth (7/16)
   and rotation direction, the item display's extra 180° turn, and the display rotation
@@ -379,5 +422,6 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 - Translucent quads are sorted by centre per section, and only within 64 blocks: quads
   that intersect, or big faces whose centres mislead, can still blend in the wrong order;
   the far terrain's water isn't sorted. (Decided M14.)
-- Output colour pipeline: decided for M2 (linear `f32` accumulation, exposure + ACES fit,
-  8-bit sRGB; see [path-tracer.md](path-tracer.md)). AgX, 16-bit PNG and EXR come later.
+- Output colour pipeline: decided for M2 (linear `f32` accumulation, exposure + tonemapper,
+  sRGB; see [path-tracer.md](path-tracer.md)); M15 added the curve choice, 16-bit PNG, JPEG
+  and EXR (ADR 0030).

@@ -18,6 +18,7 @@ use aktis_assets::{
 use aktis_render::camera::CameraRig;
 use aktis_render::fog::FogModel;
 use aktis_render::textures::{self, GpuTextures};
+use aktis_render::tonemap::Look;
 use aktis_render::{
     EngineOutput, FrameInput, GpuContext, Progress, RenderEngine, RenderError, SHUTTER_SAMPLES,
     readback,
@@ -33,7 +34,9 @@ use crate::far::FarField;
 use crate::lens::{LensMask, MASK_SIZE};
 use crate::lights::{Emitter, LightSet};
 use crate::materials::{GpuMaterial, MaterialMap};
+use crate::passes::{PASS_LAYERS, Passes};
 use crate::sky::{SkyCache, SkyModel};
+use crate::timer::{PassTimer, next_pass_count};
 use crate::{LightMode, PathTracerSettings, PtView};
 
 /// Format of the output texture: sRGB-encoded values in a non-sRGB format (storage textures
@@ -101,27 +104,29 @@ pub struct Features {
     pub albedo: Vec<[f32; 3]>,
     /// Mean shading normal per pixel (world space).
     pub normal: Vec<[f32; 3]>,
+    /// Mean coverage per pixel: the alpha with a transparent background (M12), else 1.
+    pub coverage: Vec<f32>,
 }
 
 impl Features {
-    /// Means from the raw feature buffer: per pixel `[albedo sum, count]`, `[normal sum, _]`.
+    /// Means from the raw feature buffer: per pixel `[albedo sum, count]`,
+    /// `[normal sum, coverage sum]`.
     fn from_sums(size: (u32, u32), sums: &[[f32; 4]]) -> Self {
-        let (albedo, normal) = sums
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|[a, n]| {
-                let count = a[3].max(1.0);
-                (
-                    [a[0] / count, a[1] / count, a[2] / count],
-                    [n[0] / count, n[1] / count, n[2] / count],
-                )
-            })
-            .unzip();
+        let pairs = sums.as_chunks::<2>().0;
+        let mut albedo = Vec::with_capacity(pairs.len());
+        let mut normal = Vec::with_capacity(pairs.len());
+        let mut coverage = Vec::with_capacity(pairs.len());
+        for [a, n] in pairs {
+            let count = a[3].max(1.0);
+            albedo.push([a[0] / count, a[1] / count, a[2] / count]);
+            normal.push([n[0] / count, n[1] / count, n[2] / count]);
+            coverage.push((n[3] / count).clamp(0.0, 1.0));
+        }
         Self {
             size,
             albedo,
             normal,
+            coverage,
         }
     }
 }
@@ -132,6 +137,8 @@ impl Features {
 struct DisplayUniform {
     size: [u32; 4],
     params: [f32; 4],
+    passes: [u32; 4],
+    mix: [[f32; 4]; 3],
 }
 
 /// What the output texture shows.
@@ -193,6 +200,8 @@ struct FrameUniform {
     config2: [u32; 4],
     config3: [f32; 4],
     shutter: [[f32; 4]; 4 * SHUTTER_SAMPLES],
+    passes: [u32; 4],
+    mix: [[f32; 4]; 3],
 }
 
 /// The water plane's texel for the albedo view without far terrain (sRGB rgba8: a mid grey
@@ -200,12 +209,22 @@ struct FrameUniform {
 const PLANE_TEXEL: u32 = u32::from_le_bytes([160, 160, 160, aktis_render::lod::WATER_ALPHA]);
 
 /// The path tracer's shader: the shared wave functions ([`aktis_render::water::WAVES_WGSL`])
-/// followed by `trace.wgsl`.
+/// and tonemappers ([`aktis_render::tonemap::TONEMAP_WGSL`]), then `trace.wgsl`.
 fn trace_source() -> String {
     format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         aktis_render::water::WAVES_WGSL,
+        aktis_render::tonemap::TONEMAP_WGSL,
         include_str!("../shaders/trace.wgsl")
+    )
+}
+
+/// The display pass's shader: the shared tonemappers, then `display.wgsl`.
+fn display_source() -> String {
+    format!(
+        "{}\n{}",
+        aktis_render::tonemap::TONEMAP_WGSL,
+        include_str!("../shaders/display.wgsl")
     )
 }
 
@@ -304,6 +323,8 @@ struct LightKey {
 /// Output texture, accumulation buffer and per-band offsets.
 struct Target {
     size: (u32, u32),
+    /// Accumulation layers per pixel: 1, or [`PASS_LAYERS`] with passes (M15).
+    layers: u32,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     accum: wgpu::Buffer,
@@ -364,6 +385,16 @@ pub struct PathTracer {
     sky_cache: SkyCache,
     /// The last pass's `sky.transparent`: the display pass reads the alpha then (M12).
     transparent: bool,
+    /// Exposure and tonemapper the output texture was last drawn with (M15).
+    look: Look,
+    /// GPU time per frame for passes (`None`: one pass per `render`; M15 task 8).
+    frame_budget: Option<std::time::Duration>,
+    /// Passes the next `render` traces under the budget.
+    passes_per_frame: u32,
+    /// GPU time per pass from the last measured batch.
+    pass_time: Option<std::time::Duration>,
+    /// Measures batches of passes for the budget.
+    timer: PassTimer,
     /// The moon's phase textures ([`PathTracer::set_moon_phases`]) and their generation.
     moon_phases: (Option<std::sync::Arc<aktis_assets::MoonPhases>>, u64),
     /// The moon texture (binding 19) and (generation, phase) it holds.
@@ -789,6 +820,11 @@ impl PathTracer {
             sky_sampler: aktis_render::sky::sampler(device),
             sky_cache: SkyCache::default(),
             transparent: false,
+            look: Look::default(),
+            frame_budget: None,
+            passes_per_frame: 1,
+            pass_time: None,
+            timer: PassTimer::new(gpu),
             moon_phases: (None, 0),
             moon_texture: {
                 let (t, v) = rgba_texture(gpu, "aktis pt moon (none)", (0, 0), &[]);
@@ -1294,6 +1330,7 @@ impl PathTracer {
         Stamp {
             accumulation: self.accumulation,
             samples: self.samples,
+            mix: self.mix_key(),
         }
     }
 
@@ -1303,8 +1340,9 @@ impl PathTracer {
         self.shown == Shown::Denoised
     }
 
-    /// Reads the path view's mean colour and the denoiser features back to the CPU (blocks
-    /// until the GPU is done). `None` outside the path view or before the first pass.
+    /// Reads the path view's mean colour (with passes: the light groups mixed as shown) and
+    /// the denoiser features back to the CPU (blocks until the GPU is done), and the pass
+    /// layers when there are any. `None` outside the path view or before the first pass.
     pub fn denoise_input(&self, gpu: &GpuContext) -> Result<Option<DenoiseInput>, RenderError> {
         if self.settings.view != PtView::Path {
             return Ok(None);
@@ -1317,28 +1355,35 @@ impl PathTracer {
         };
         let bytes = readback::read_buffer(gpu, &target.accum)?;
         let sums: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
-        let color = sums
-            .iter()
-            .map(|s| {
-                let n = s[3].max(1.0);
-                [s[0] / n, s[1] / n, s[2] / n]
-            })
-            .collect();
+        let passes = (target.layers > 1).then(|| Passes::from_sums(target.size, sums));
+        let color = match &passes {
+            // The light groups mixed, as the display shows them.
+            Some(p) if self.look.mixes() => p.mixed(self.look.groups),
+            _ => sums
+                .iter()
+                .step_by(target.layers as usize)
+                .map(|s| {
+                    let n = s[3].max(1.0);
+                    [s[0] / n, s[1] / n, s[2] / n]
+                })
+                .collect(),
+        };
         Ok(Some(DenoiseInput {
             color,
             features,
+            passes,
             stamp: self.stamp(),
         }))
     }
 
-    /// Shows `image` in the output texture, tonemapped with `exposure` (EV), if it belongs to
-    /// the current accumulation at its current pass count and size; returns whether it did. A
-    /// later pass or [`Self::show_raw`] replaces it.
+    /// Shows `image` in the output texture with `look` (exposure and tonemapper), if it
+    /// belongs to the current accumulation at its current pass count and size; returns
+    /// whether it did. A later pass or [`Self::show_raw`] replaces it.
     pub fn show_denoised(
         &mut self,
         gpu: &GpuContext,
         image: &DenoisedImage,
-        exposure: f32,
+        look: Look,
     ) -> Result<bool, RenderError> {
         let stamp = self.stamp();
         let Some(target) = self.target.as_mut() else {
@@ -1371,30 +1416,119 @@ impl PathTracer {
             gpu,
             target,
             target.denoised.as_ref().expect("just set"),
-            exposure,
+            1,
+            look,
         );
+        self.look = look;
         self.shown = Shown::Denoised;
         Ok(true)
     }
 
     /// Shows the path view's accumulation again (after [`Self::show_denoised`], or with a new
-    /// `exposure` in EV) without tracing a pass. Does nothing outside the path view or before
-    /// the first pass.
-    pub fn show_raw(&mut self, gpu: &GpuContext, exposure: f32) {
+    /// `look`) without tracing a pass. Does nothing outside the path view or before the first
+    /// pass.
+    pub fn show_raw(&mut self, gpu: &GpuContext, look: Look) {
         if self.settings.view != PtView::Path || self.samples == 0 {
             return;
         }
         if let Some(target) = self.target.as_ref() {
-            self.display(gpu, target, &target.accum, exposure);
+            self.display(gpu, target, &target.accum, target.layers, look);
         }
+        self.look = look;
         self.shown = Shown::Raw;
     }
 
-    /// Tonemaps `image` (`vec4` per pixel: rgb sum, count) into the output texture.
-    fn display(&self, gpu: &GpuContext, target: &Target, image: &wgpu::Buffer, exposure: f32) {
+    /// The exposure and tonemapper the output texture was last drawn with.
+    pub fn look(&self) -> Look {
+        self.look
+    }
+
+    /// Whether the accumulation has pass layers (M15 task 3; from the next pass after
+    /// [`PathTracerSettings::passes`] changes).
+    pub fn has_passes(&self) -> bool {
+        self.target.as_ref().is_some_and(|t| t.layers > 1)
+    }
+
+    /// Identifies the light-group mix the shown colour uses: 0 without passes or with every
+    /// weight 1 (part of [`Stamp`], so a denoised image of another mix is stale).
+    fn mix_key(&self) -> u64 {
+        if !self.has_passes() || !self.look.mixes() {
+            return 0;
+        }
+        // FNV-1a over the weights' bits.
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for w in self.look.groups {
+            for x in w.to_array() {
+                h = (h ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        h.max(1)
+    }
+
+    /// GPU time each [`RenderEngine::render`] may spend on passes (M15 task 8): with a
+    /// budget it traces as many passes as fit (measured, at least 1, ramping up); `None`
+    /// (the default) traces one pass per call, as render jobs need.
+    pub fn set_frame_budget(&mut self, budget: Option<std::time::Duration>) {
+        self.frame_budget = budget;
+        if budget.is_none() {
+            self.passes_per_frame = 1;
+        }
+    }
+
+    /// The budget set with [`Self::set_frame_budget`].
+    pub fn frame_budget(&self) -> Option<std::time::Duration> {
+        self.frame_budget
+    }
+
+    /// Passes the next `render` traces (1 without a budget).
+    pub fn passes_per_frame(&self) -> u32 {
+        self.passes_per_frame
+    }
+
+    /// GPU time per pass from the last measured batch (under a frame budget).
+    pub fn pass_time(&self) -> Option<std::time::Duration> {
+        self.pass_time
+    }
+
+    /// Whether pass times come from GPU timestamps (else from when the GPU reports done).
+    pub fn has_gpu_timer(&self) -> bool {
+        self.timer.uses_timestamps()
+    }
+
+    /// The passes this `render` traces: under a budget, updated from the last measured
+    /// batch; never more than the samples left.
+    fn passes_this_call(&mut self, gpu: &GpuContext) -> u32 {
+        let Some(budget) = self.frame_budget else {
+            return 1;
+        };
+        if let Some((time, passes)) = self.timer.poll(gpu) {
+            self.pass_time = Some(time / passes.max(1));
+            self.passes_per_frame = next_pass_count(budget, time, passes, self.passes_per_frame);
+        }
+        let left = self.target_samples().saturating_sub(self.samples).max(1);
+        self.passes_per_frame.min(left)
+    }
+
+    /// Tonemaps `image` (`layers` `vec4` per pixel, the first rgb sum and count; with pass
+    /// layers mixed by `look`'s light groups) into the output texture.
+    fn display(
+        &self,
+        gpu: &GpuContext,
+        target: &Target,
+        image: &wgpu::Buffer,
+        layers: u32,
+        look: Look,
+    ) {
         let uniform = DisplayUniform {
-            size: [target.size.0, target.size.1, u32::from(self.transparent), 0],
-            params: [exposure.exp2(), 0.0, 0.0, 0.0],
+            size: [
+                target.size.0,
+                target.size.1,
+                u32::from(self.transparent),
+                look.tonemapper.code(),
+            ],
+            params: [look.scale(), 0.0, 0.0, 0.0],
+            passes: [layers, u32::from(layers > 1 && look.mixes()), 0, 0],
+            mix: mix_uniform(look),
         };
         let uniform = gpu
             .device
@@ -1462,9 +1596,27 @@ impl PathTracer {
         }
     }
 
-    fn ensure_target(&mut self, gpu: &GpuContext, size: (u32, u32)) -> Result<(), RenderError> {
+    /// Accumulation layers the settings ask for: [`PASS_LAYERS`] with passes in the path view.
+    fn wanted_layers(&self) -> u32 {
+        if self.settings.passes && self.settings.view == PtView::Path {
+            PASS_LAYERS
+        } else {
+            1
+        }
+    }
+
+    fn ensure_target(
+        &mut self,
+        gpu: &GpuContext,
+        size: (u32, u32),
+        layers: u32,
+    ) -> Result<(), RenderError> {
         let size = (size.0.max(1), size.1.max(1));
-        if self.target.as_ref().is_some_and(|t| t.size == size) {
+        if self
+            .target
+            .as_ref()
+            .is_some_and(|t| t.size == size && t.layers == layers)
+        {
             return Ok(());
         }
         let limits = gpu.device.limits();
@@ -1475,7 +1627,7 @@ impl PathTracer {
         for (what, bytes) in [
             (
                 "path-tracer accumulation buffer",
-                pixels * ACCUM_BYTES_PER_PIXEL,
+                pixels * ACCUM_BYTES_PER_PIXEL * u64::from(layers),
             ),
             (
                 "path-tracer feature buffer",
@@ -1492,7 +1644,7 @@ impl PathTracer {
         }
         let accum = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("aktis path tracer accumulation"),
-            size: pixels * ACCUM_BYTES_PER_PIXEL,
+            size: pixels * ACCUM_BYTES_PER_PIXEL * u64::from(layers),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -1542,6 +1694,7 @@ impl PathTracer {
         self.restart();
         self.target = Some(Target {
             size,
+            layers,
             view: texture.create_view(&Default::default()),
             texture,
             accum,
@@ -1573,11 +1726,16 @@ fn water_layer(grid: &QuadGrid, textures: &TextureArray, texture: &str) -> u32 {
     if used { layer + 1 } else { 0 }
 }
 
+/// The light-group weights as the shaders' `mix` uniform.
+fn mix_uniform(look: Look) -> [[f32; 4]; 3] {
+    look.groups.map(|w| w.extend(0.0).to_array())
+}
+
 /// The display pass (`shaders/display.wgsl`) and its bind group layout.
 fn display_pipeline(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("aktis path tracer display shader"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/display.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(display_source().into()),
     });
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("aktis path tracer display layout"),
@@ -1711,11 +1869,13 @@ impl RenderEngine for PathTracer {
     }
 
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
-        self.ensure_target(gpu, input.resolution)?;
+        self.ensure_target(gpu, input.resolution, self.wanted_layers())?;
+        let passes = self.passes_this_call(gpu);
         let shaped_lens = input.scene.camera.aperture > 0.0
             && self.prepare_lens(gpu, input.scene.camera.aperture_shape);
         let model = SkyModel::with_cache(input.scene, &mut self.sky_cache);
         self.transparent = input.scene.sky.transparent;
+        self.look = Look::of(input.scene);
         let sky_mode = self.prepare_sky(gpu, &model);
         if let Some(moon) = &model.moon {
             self.prepare_moon(gpu, moon.phase);
@@ -1732,6 +1892,7 @@ impl RenderEngine for PathTracer {
         }
         let target = self.target.as_ref().expect("target just created");
         let world = self.world.as_ref().unwrap_or(&self.empty);
+        let mixing = target.layers > 1 && self.look.mixes();
 
         let rig = CameraRig::new(&input.scene.camera, world.origin, target.size);
         let (shutter_count, shutter) = shutter_uniform(input.shutter, world.origin, target.size);
@@ -1754,7 +1915,7 @@ impl RenderEngine for PathTracer {
         let water = &scene.water;
         let wave_uniform =
             aktis_render::water::Waves::new(water, world.origin, input.clock.time).uniform();
-        let frame = FrameUniform {
+        let mut frame = FrameUniform {
             eye: rig.eye.extend(rig.tan_half_fov).to_array(),
             forward: rig.forward.extend(rig.aspect).to_array(),
             right: rig.right.extend(rig.shift.x).to_array(),
@@ -1770,6 +1931,8 @@ impl RenderEngine for PathTracer {
             sun: sun.extend(scene.sun.intensity.max(0.0)).to_array(),
             sky: [sky[0], sky[1], sky[2], 0.0],
             params: [scene.camera.exposure.exp2(), world.light_power, 0.0, 0.0],
+            passes: [target.layers, u32::from(mixing), 0, 0],
+            mix: mix_uniform(self.look),
             light_layout: world.light_layout,
             light_grid: world.light_grid,
             light_dims: world.light_dims,
@@ -1777,7 +1940,7 @@ impl RenderEngine for PathTracer {
                 self.settings.sun_mode.code(),
                 u32::from(world.has_refractive),
                 u32::from(world.has_materials),
-                0,
+                scene.post.tonemapper.code(),
             ],
             config3: [
                 scene.block_light.strength(),
@@ -1901,9 +2064,6 @@ impl RenderEngine for PathTracer {
                 rig.fov,
             ],
         };
-        gpu.queue
-            .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
-
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("aktis path tracer bind group"),
             layout: &self.layout,
@@ -2010,29 +2170,48 @@ impl RenderEngine for PathTracer {
                 },
             ],
         });
-        // One submission per band of rows (see MAX_PIXELS_PER_DISPATCH).
-        for band in 0..target.band_count {
-            let mut encoder = gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("aktis path tracer band"),
-                });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("aktis path tracer trace"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, &bind_group, &[band * target.band_stride]);
-                pass.dispatch_workgroups(
-                    target.size.0.div_ceil(WORKGROUP),
-                    target.band_rows.div_ceil(WORKGROUP),
-                    1,
-                );
+        // Under a frame budget, time this batch unless a measurement is in flight.
+        let measuring = self.frame_budget.is_some() && self.timer.begin();
+        let band_count = target.band_count;
+        for p in 0..passes {
+            // Each pass has its own sample index (the random seed): the uniform is written
+            // before each pass's submissions.
+            frame.size[2] = self.samples + p;
+            gpu.queue
+                .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+            // One submission per band of rows (see MAX_PIXELS_PER_DISPATCH).
+            for band in 0..band_count {
+                let mut encoder =
+                    gpu.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("aktis path tracer band"),
+                        });
+                {
+                    let first = p == 0 && band == 0;
+                    let last = p + 1 == passes && band + 1 == band_count;
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("aktis path tracer trace"),
+                        timestamp_writes: if measuring {
+                            self.timer.writes(first, last)
+                        } else {
+                            None
+                        },
+                    });
+                    pass.set_pipeline(&self.pipeline);
+                    pass.set_bind_group(0, &bind_group, &[band * target.band_stride]);
+                    pass.dispatch_workgroups(
+                        target.size.0.div_ceil(WORKGROUP),
+                        target.band_rows.div_ceil(WORKGROUP),
+                        1,
+                    );
+                }
+                gpu.queue.submit([encoder.finish()]);
             }
-            gpu.queue.submit([encoder.finish()]);
         }
-        self.samples = (self.samples + 1).min(self.target_samples());
+        if measuring {
+            self.timer.end(gpu, passes);
+        }
+        self.samples = (self.samples + passes).min(self.target_samples());
         self.shown = Shown::Raw;
         Ok(())
     }
@@ -2050,6 +2229,30 @@ impl RenderEngine for PathTracer {
         self.restart();
     }
 
+    /// Draws the current image again when the scene's look (exposure, tonemapper, light-group
+    /// mix) differs
+    /// from the one it was drawn with: raw or denoised, as shown (M15).
+    fn apply_post(&mut self, gpu: &GpuContext, scene: &aktis_scene::Scene) {
+        let look = Look::of(scene);
+        if look == self.look || self.settings.view != PtView::Path || self.samples == 0 {
+            return;
+        }
+        if let Some(target) = self.target.as_ref() {
+            // A denoised image holds the old light-group mix: show the raw image until the
+            // denoiser has the new one (the stamp changes with the mix).
+            let mix_changed = target.layers > 1 && look.groups != self.look.groups;
+            if mix_changed {
+                self.shown = Shown::Raw;
+            }
+            let (image, layers) = match (self.shown, target.denoised.as_ref()) {
+                (Shown::Denoised, Some(denoised)) => (denoised, 1),
+                _ => (&target.accum, target.layers),
+            };
+            self.display(gpu, target, image, layers, look);
+        }
+        self.look = look;
+    }
+
     fn progress(&self) -> Option<Progress> {
         Some(Progress {
             samples: self.samples,
@@ -2063,10 +2266,7 @@ mod tests {
     /// Parses and validates the shader without a GPU, so CI (no adapter) catches WGSL errors.
     #[test]
     fn shaders_are_valid_wgsl() {
-        for source in [
-            super::trace_source(),
-            include_str!("../shaders/display.wgsl").to_owned(),
-        ] {
+        for source in [super::trace_source(), super::display_source()] {
             let module = naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             naga::valid::Validator::new(

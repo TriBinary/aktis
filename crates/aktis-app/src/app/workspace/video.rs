@@ -499,13 +499,16 @@ impl AktisApp {
                 }
             }
             JobKind::Still => {
+                // The image sequence's format, else PNG (M15).
+                let still = format.frames();
+                let ext = still.extension();
                 let picked = rfd::FileDialog::new()
                     .set_title("Save still")
-                    .add_filter("PNG image", &["png"])
-                    .set_file_name(format!("{name}_{:04}.png", frame + 1))
+                    .add_filter(still.label(), &[ext])
+                    .set_file_name(format!("{name}_{:04}.{ext}", frame + 1))
                     .save_file();
                 let Some(path) = picked else { return };
-                JobTarget::File(with_png_extension(path))
+                JobTarget::File(with_extension(path, ext))
             }
         };
         let project = self.job_snapshot();
@@ -538,6 +541,7 @@ impl AktisApp {
                 target: add.target,
                 video: add.video,
                 replace,
+                history: false,
             },
         ) {
             Ok(_) => log::info!("render queue: job added"),

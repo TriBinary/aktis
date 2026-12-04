@@ -18,6 +18,7 @@ fn spec(frames: Range<u32>, target: JobTarget) -> JobSpec {
         target,
         skip_existing: false,
         shutter_angle: 0,
+        output: FrameOutput::default(),
     }
 }
 
@@ -25,24 +26,24 @@ fn spec(frames: Range<u32>, target: JobTarget) -> JobSpec {
 fn frames_are_numbered_from_one_with_at_least_four_digits() {
     let dir = Path::new("/out");
     assert_eq!(
-        frame_path(dir, "flyover", 0, 299),
+        frame_path(dir, "flyover", 0, 299, "png"),
         PathBuf::from("/out/flyover_0001.png")
     );
     assert_eq!(
-        frame_path(dir, "flyover", 299, 299),
+        frame_path(dir, "flyover", 299, 299, "png"),
         PathBuf::from("/out/flyover_0300.png")
     );
     // Frame index 9999 is number 10000: five digits for every frame of that job.
     assert_eq!(
-        frame_path(dir, "a", 0, 9999),
+        frame_path(dir, "a", 0, 9999, "png"),
         PathBuf::from("/out/a_00001.png")
     );
     assert_eq!(
-        frame_path(dir, "a", 9998, 9999),
+        frame_path(dir, "a", 9998, 9999, "png"),
         PathBuf::from("/out/a_09999.png")
     );
     assert_eq!(
-        frame_path(dir, "a", 9998, 9998),
+        frame_path(dir, "a", 9998, 9998, "png"),
         PathBuf::from("/out/a_9999.png")
     );
 }
@@ -121,4 +122,19 @@ fn labels_and_durations() {
     assert!(JobStatus::Paused.is_active());
     assert!(!JobStatus::Done.is_active());
     assert_eq!(JobStatus::Failed("x".into()).label(), "Failed");
+}
+
+#[test]
+fn snapshots_fall_on_multiples_below_the_target() {
+    let due: Vec<u32> = (1..=256).filter(|&s| snapshot_due(s, 64, 256)).collect();
+    assert_eq!(due, [64, 128, 192], "the 256th sample is the render itself");
+    assert!(!snapshot_due(64, 0, 256), "0 is off");
+    assert_eq!(
+        snapshot_path(Path::new("renders/0004.png"), 64),
+        Path::new("renders/0004_s0064.png")
+    );
+    assert_eq!(
+        snapshot_path(Path::new("renders/0004.exr"), 12_800),
+        Path::new("renders/0004_s12800.png")
+    );
 }

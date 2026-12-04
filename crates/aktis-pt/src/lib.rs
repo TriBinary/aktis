@@ -13,7 +13,9 @@ pub mod far;
 pub mod lens;
 pub mod lights;
 pub mod materials;
+pub mod passes;
 pub mod shading;
+pub mod timer;
 pub mod water;
 
 /// The daylight skies, shared with the preview (moved to `aktis-render` in M12).
@@ -147,6 +149,10 @@ pub struct PathTracerSettings {
     /// How much brighter than its tint coloured refractive glass may let light through:
     /// 1–[`MAX_TRANSMISSIVITY_CAP`] (1 = the tint as is).
     pub transmissivity_cap: f32,
+    /// Render passes (M15 task 3): also accumulate sun, sky and block light, emission and
+    /// depth as layers (see [`passes`]), so the light groups can be mixed afterwards and
+    /// saved as EXR layers. Off by default: 5× the accumulation memory.
+    pub passes: bool,
 }
 
 impl Default for PathTracerSettings {
@@ -160,6 +166,7 @@ impl Default for PathTracerSettings {
             light_cell: DEFAULT_LIGHT_CELL,
             sun_mode: SunMode::Fast,
             transmissivity_cap: 1.0,
+            passes: false,
         }
     }
 }

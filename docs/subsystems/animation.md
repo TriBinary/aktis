@@ -21,7 +21,7 @@ the frame clock in all three engines (task 4);
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
 undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
-helper (task 7); the output resolution and Render size (task 8; since M9 task 6 the canvas and Preview scale, [app.md → Canvas](app.md#canvas)); render jobs to PNG and the
+helper (task 7); the output resolution and Render size (task 8; since M9 task 6 the canvas and Preview scale, [app.md → Canvas](app.md#canvas)); render jobs to PNG (since M15 also PNG 16-bit, JPEG and EXR) and the
 render queue (tasks 9a, 9b); video encoding through ffmpeg (task 10; releases ship an LGPL
 ffmpeg since ADR 0024); frame
 times and the warm-up check (task 11, see "Performance"). Headless rendering is `Planned`.
@@ -57,6 +57,8 @@ track; everything else is a scalar track.
 | Sky | `intensity`, `turbidity` |
 | Fog | `density`, `height_falloff`, `base_height`, `color` (vec3, linear RGB), `anisotropy` |
 | Water (M13) | `water.wave_height`, `water.wave_frequency`, `water.color` (vec3, linear RGB), `water.clarity`, `water.murk`, `water.plane.height`; wave mode, colour mode and the plane switches are not keyed. Waves also move with the timeline clock (`FrameClock::time`) without any key |
+| Block light (M14) | `block_light.strength` |
+| Light groups (M15) | `post.light_groups.sun.strength`, `.sun.color`, `.sky.strength`, `.sky.color`, `.block.strength`, `.block.color` (colours vec3, linear RGB); path tracer with Passes on |
 
 Not keyframed, but driven by the timeline clock:
 
@@ -303,7 +305,7 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
 | Setting | Values (default) |
 |---|---|
 | Resolution | 1280×720, 1920×1080 (default), 2560×1440, 3840×2160, custom (each side 16 to the device's `max_texture_dimension_2d`); "Viewport size" for stills |
-| Format | PNG sequence; MP4 H.264; MP4 H.265; MOV ProRes 422 HQ |
+| Format | PNG sequence; PNG 16-bit, JPEG and EXR sequences (M15 task 1); MP4 H.264; MP4 H.265; MOV ProRes 422 HQ |
 | Quality | Slider per codec: H.264/H.265 CRF 0–51 (18 / 22); ProRes fixed (hidden) |
 | Keep frames | Video only: keep the PNG frames after encoding (off) |
 | Shutter | Video only, path tracer: motion blur shutter angle 0–360° (180°; 0 = off), on the Inspector's Render tab (M11) |
@@ -311,9 +313,11 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
 - Frames render offscreen at the output resolution: the engines already size their output
   from `FrameInput::resolution`, so a job renders through the same engine instances as the
   viewport (no second copy of the world on the GPU). Frames are read back tonemapped
-  (8-bit sRGB, as Save PNG does).
+  (8-bit sRGB, as Save PNG does); 16-bit PNG and EXR frames from the path tracer read its
+  radiance instead (M15, ADR 0030; the preview and shader packs convert their 8-bit image).
 - **PNG sequence:** `<folder>/<name>_0001.png` (4 digits, more when needed; numbered from
-  the frame index + 1). 16-bit PNG and EXR are out of scope.
+  the frame index + 1); the other image sequences name their files the same way with their
+  extension (`.png`, `.jpg`, `.exr`). Video formats encode from 8-bit PNG frames.
 - **Save PNG…** gains an option to render at the output resolution instead of the viewport
   size. Built differently (task 8, agreed with the maintainer): a **Render size** setting
   (Output, the default, or Viewport) makes the viewport's engines render at the output

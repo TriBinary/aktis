@@ -11,6 +11,7 @@ use super::*;
 use crate::project_file::View;
 use crate::queue::NewJob;
 use crate::render_history::{self, RenderEntry, RenderHistory};
+use aktis_render::export::ImageFormat;
 
 /// Longest side of a filmstrip thumbnail in pixels.
 const THUMB_SIDE: u32 = 192;
@@ -38,6 +39,8 @@ struct PendingRender {
     started: Instant,
     /// Stop kept the image as far as it got.
     partial: bool,
+    /// The tonemapper it renders with (recorded for exports from its EXR copy).
+    tonemapper: aktis_scene::Tonemapper,
 }
 
 /// The Image workspace's state (the render history is saved in the project folder).
@@ -225,6 +228,7 @@ impl AktisApp {
                 target: JobTarget::File(dir.join(&file)),
                 video: None,
                 replace: true,
+                history: true,
             },
         );
         match added {
@@ -237,6 +241,7 @@ impl AktisApp {
                     view,
                     started: Instant::now(),
                     partial: false,
+                    tonemapper: project.scene.post.tonemapper,
                 });
                 self.start_queue();
             }
@@ -244,21 +249,43 @@ impl AktisApp {
         }
     }
 
-    /// Stop: saves the path tracer's image as it is, then ends the job.
+    /// Stop: saves the path tracer's image as it is (with its EXR copy), then ends the job.
     fn stop_render(&mut self) {
         let (Some(root), Some(render)) = (self.project_root(), self.image.render.as_mut()) else {
             return;
         };
         let path = RenderHistory::path(&root, &render.file);
-        let output = self
-            .session
-            .job
-            .as_ref()
-            .and_then(|_| self.session.path_tracer.output());
-        if let Some(out) = output {
-            match aktis_render::export::save_png(&self.session.gpu, &out.texture, &path) {
+        let Some(job) = self.session.job.as_ref() else {
+            return;
+        };
+        let look = Look::of(&job.spec().scene_at(job.spec().frames.start));
+        let gpu = &self.session.gpu;
+        let pt = &self.session.path_tracer;
+        if let Some(out) = pt.output() {
+            match aktis_render::export::save_png(gpu, &out.texture, &path) {
                 Ok(()) => render.partial = true,
                 Err(e) => log::warn!("stop: {e}"),
+            }
+        }
+        if render.partial {
+            let copy = render_history::float_copy(&root, &render.file);
+            let saved = match pt.denoise_input(gpu) {
+                Ok(Some(input)) => {
+                    let passes = input.pass_layers(look.scale());
+                    aktis_render::export::save_hdr(
+                        &copy,
+                        aktis_render::export::ImageFormat::Exr,
+                        &input.hdr(look.scale()),
+                        None,
+                        &aktis_pt::passes::exr_refs(&passes),
+                    )
+                    .map_err(|e| e.to_string())
+                }
+                Ok(None) => Ok(()),
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(e) = saved {
+                log::warn!("stop: {e}");
             }
         }
         self.cancel_queue();
@@ -306,6 +333,7 @@ impl AktisApp {
             created: crate::recent::now(),
             pinned: false,
             partial: render.partial,
+            tonemapper: (render.engine == EngineChoice::PathTracer).then_some(render.tonemapper),
         });
         render_history::delete_files(&root, &dropped);
         for f in &dropped {
@@ -411,13 +439,24 @@ impl AktisApp {
             {
                 self.image.showing = Showing::Live;
             }
-            if ui
-                .add_enabled(shown_file.is_some(), egui::Button::new("Export…"))
-                .clicked()
-                && let Some(f) = &shown_file
-            {
-                self.export_render(f);
-            }
+            let root = self.image.root.clone();
+            ui.add_enabled_ui(shown_file.is_some(), |ui| {
+                ui.menu_button("Export", |ui| {
+                    let (Some(f), Some(root)) = (&shown_file, &root) else {
+                        return;
+                    };
+                    for format in ImageFormat::ALL {
+                        let can = render_history::can_export(root, f, format);
+                        let item = ui
+                            .add_enabled(can, egui::Button::new(format.label()))
+                            .on_disabled_hover_text("Needs a path-traced render");
+                        if item.clicked() {
+                            ui.close();
+                            self.export_render(f, format);
+                        }
+                    }
+                });
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(format!(
                     "Last {} kept · right-click to compare",
@@ -519,6 +558,12 @@ impl AktisApp {
                 let path = RenderHistory::path(&root, &f);
                 match project_dir::move_to_trash(&path) {
                     Ok(()) => {
+                        // Its EXR copy and snapshots go with it.
+                        for companion in render_history::companions(&root, &f) {
+                            if let Err(e) = project_dir::move_to_trash(&companion) {
+                                log::warn!("{e:#}");
+                            }
+                        }
                         self.image.history.remove(&f);
                         self.image.thumbs.remove(&f);
                         self.image.full.remove(&f);
@@ -633,29 +678,32 @@ impl AktisApp {
         }
     }
 
-    /// Export…: copies a render to a PNG the user picks.
-    fn export_render(&mut self, file: &str) {
+    /// Export: saves a render as `format` where the user picks (M15 task 1).
+    fn export_render(&mut self, file: &str, format: ImageFormat) {
         let Some(root) = self.image.root.clone() else {
             return;
         };
+        let Some(entry) = self.image.history.get(file).cloned() else {
+            return;
+        };
+        let ext = format.extension();
         let name = format!(
-            "{} {}.png",
+            "{} {}.{ext}",
             file_stem(&project_dir::display_name(self.project_path.as_deref())),
             file.trim_end_matches(".png")
         );
         let Some(to) = rfd::FileDialog::new()
             .set_title("Export render")
-            .add_filter("PNG image", &["png"])
+            .add_filter(format.label(), &[ext])
             .set_file_name(name)
             .save_file()
         else {
             return;
         };
-        let to = with_png_extension(to);
-        if let Err(e) = std::fs::copy(RenderHistory::path(&root, file), &to) {
-            self.project_notes = vec![(true, format!("can't export to {}: {e}", to.display()))];
-        } else {
-            log::info!("exported {file} to {}", to.display());
+        let to = with_extension(to, ext);
+        match render_history::export(&root, &entry, format, &to) {
+            Ok(()) => log::info!("exported {file} to {}", to.display()),
+            Err(e) => self.project_notes = vec![(true, format!("{e:#}"))],
         }
     }
 }

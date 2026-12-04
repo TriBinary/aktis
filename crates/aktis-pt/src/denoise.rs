@@ -20,6 +20,8 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use aktis_render::export::HdrImage;
+
 use crate::Features;
 
 /// Whether this build includes OIDN (the `denoise` feature).
@@ -57,6 +59,8 @@ pub struct Stamp {
     pub accumulation: u64,
     /// Passes in the accumulation when the image was taken.
     pub samples: u32,
+    /// The light-group mix the colour was taken with (M15; 0: none, the image as rendered).
+    pub mix: u64,
 }
 
 /// What the denoiser works on: the path view's mean colour (linear radiance, before
@@ -67,8 +71,34 @@ pub struct DenoiseInput {
     pub color: Vec<[f32; 3]>,
     /// First-hit albedo and normal (the image size is `features.size`).
     pub features: Features,
+    /// The pass layers, with the engine's passes on (M15 task 3).
+    pub passes: Option<crate::passes::Passes>,
     /// The accumulation the images come from.
     pub stamp: Stamp,
+}
+
+impl DenoiseInput {
+    /// The raw image for saving (M15): mean colour × `scale` (`2^exposure`), alpha the
+    /// coverage. The colour is premultiplied already (a transparent background adds zero).
+    pub fn hdr(&self, scale: f32) -> HdrImage {
+        HdrImage {
+            size: self.features.size,
+            rgba: self
+                .color
+                .iter()
+                .zip(&self.features.coverage)
+                .map(|(c, &a)| [c[0] * scale, c[1] * scale, c[2] * scale, a])
+                .collect(),
+        }
+    }
+    /// The pass layers for an EXR (empty without passes; see
+    /// [`crate::passes::Passes::exr_layers`]).
+    pub fn pass_layers(&self, scale: f32) -> Vec<crate::passes::ExrPass> {
+        self.passes
+            .as_ref()
+            .map(|p| p.exr_layers(scale, &self.features))
+            .unwrap_or_default()
+    }
 }
 
 /// A denoised image.
@@ -82,6 +112,26 @@ pub struct DenoisedImage {
     pub stamp: Stamp,
     /// Time OIDN took (CPU).
     pub elapsed: Duration,
+}
+
+impl DenoisedImage {
+    /// The image for saving (M15): colour × `scale` (`2^exposure`) with the raw image's
+    /// alpha (`raw`, from [`DenoiseInput::hdr`]: OIDN got the premultiplied colour, so it
+    /// stays premultiplied). Alpha 1 where `raw` has no pixel.
+    pub fn hdr(&self, scale: f32, raw: &HdrImage) -> HdrImage {
+        HdrImage {
+            size: self.size,
+            rgba: self
+                .color
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    let a = raw.rgba.get(i).map_or(1.0, |p| p[3]);
+                    [c[0] * scale, c[1] * scale, c[2] * scale, a]
+                })
+                .collect(),
+        }
+    }
 }
 
 /// What [`probe`] found.
@@ -336,10 +386,13 @@ mod tests {
                 size: (size, size),
                 albedo,
                 normal: vec![[0.0, 0.0, 1.0]; n],
+                coverage: vec![1.0; n],
             },
+            passes: None,
             stamp: Stamp {
                 accumulation: 7,
                 samples: 4,
+                mix: 0,
             },
         };
         (input, clean)

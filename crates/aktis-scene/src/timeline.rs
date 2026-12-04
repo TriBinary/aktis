@@ -103,6 +103,18 @@ pub enum Property {
     WaterPlaneHeight,
     /// `block_light.strength` (M14 task 5): multiplier on every block's glow.
     BlockLightStrength,
+    /// `post.light_groups.sun.strength` (M15 task 4): Sun light group strength.
+    PostSunStrength,
+    /// `post.light_groups.sun.color` (M15 task 4, vec3, linear RGB): Sun light group colour.
+    PostSunColor,
+    /// `post.light_groups.sky.strength` (M15 task 4): Sky light group strength.
+    PostSkyStrength,
+    /// `post.light_groups.sky.color` (M15 task 4, vec3, linear RGB): Sky light group colour.
+    PostSkyColor,
+    /// `post.light_groups.block.strength` (M15 task 4): Block light group strength.
+    PostBlockStrength,
+    /// `post.light_groups.block.color` (M15 task 4, vec3, linear RGB): Block light group colour.
+    PostBlockColor,
 }
 
 /// Whether a property holds a number or a vector.
@@ -115,8 +127,8 @@ pub enum ValueKind {
 }
 
 impl Property {
-    /// Every property, in UI order (Camera, Sun, Sky, Fog, Water, Block light).
-    pub const ALL: [Property; 38] = [
+    /// Every property, in UI order (Camera, Sun, Sky, Fog, Water, Block light, Light groups).
+    pub const ALL: [Property; 44] = [
         Property::CameraPosition,
         Property::CameraYaw,
         Property::CameraPitch,
@@ -155,6 +167,12 @@ impl Property {
         Property::WaterMurk,
         Property::WaterPlaneHeight,
         Property::BlockLightStrength,
+        Property::PostSunStrength,
+        Property::PostSunColor,
+        Property::PostSkyStrength,
+        Property::PostSkyColor,
+        Property::PostBlockStrength,
+        Property::PostBlockColor,
     ];
 
     /// The property path used in files, e.g. `"camera.position"`.
@@ -198,6 +216,12 @@ impl Property {
             Property::WaterMurk => "water.murk",
             Property::WaterPlaneHeight => "water.plane.height",
             Property::BlockLightStrength => "block_light.strength",
+            Property::PostSunStrength => "post.light_groups.sun.strength",
+            Property::PostSunColor => "post.light_groups.sun.color",
+            Property::PostSkyStrength => "post.light_groups.sky.strength",
+            Property::PostSkyColor => "post.light_groups.sky.color",
+            Property::PostBlockStrength => "post.light_groups.block.strength",
+            Property::PostBlockColor => "post.light_groups.block.color",
         }
     }
 
@@ -212,7 +236,10 @@ impl Property {
             Property::CameraPosition
             | Property::CameraLookAt
             | Property::FogColor
-            | Property::WaterColor => ValueKind::Vec3,
+            | Property::WaterColor
+            | Property::PostSunColor
+            | Property::PostSkyColor
+            | Property::PostBlockColor => ValueKind::Vec3,
             _ => ValueKind::Scalar,
         }
     }
@@ -267,6 +294,12 @@ impl Property {
             Property::WaterMurk => s(scene.water.murk),
             Property::WaterPlaneHeight => s(scene.water.plane.height),
             Property::BlockLightStrength => s(scene.block_light.strength),
+            Property::PostSunStrength => s(scene.post.light_groups.sun.strength),
+            Property::PostSunColor => Value::Vec3(scene.post.light_groups.sun.color),
+            Property::PostSkyStrength => s(scene.post.light_groups.sky.strength),
+            Property::PostSkyColor => Value::Vec3(scene.post.light_groups.sky.color),
+            Property::PostBlockStrength => s(scene.post.light_groups.block.strength),
+            Property::PostBlockColor => Value::Vec3(scene.post.light_groups.block.color),
         })
     }
 
@@ -283,6 +316,18 @@ impl Property {
             }
             (Property::WaterColor, Value::Vec3(v)) => {
                 scene.water.color = v;
+                return;
+            }
+            (Property::PostSunColor, Value::Vec3(v)) => {
+                scene.post.light_groups.sun.color = v;
+                return;
+            }
+            (Property::PostSkyColor, Value::Vec3(v)) => {
+                scene.post.light_groups.sky.color = v;
+                return;
+            }
+            (Property::PostBlockColor, Value::Vec3(v)) => {
+                scene.post.light_groups.block.color = v;
                 return;
             }
             (_, Value::Vec3(_)) | (Property::CameraLookAt, _) => return,
@@ -320,8 +365,16 @@ impl Property {
             (Property::WaterMurk, _) => &mut scene.water.murk,
             (Property::WaterPlaneHeight, _) => &mut scene.water.plane.height,
             (Property::BlockLightStrength, _) => &mut scene.block_light.strength,
+            (Property::PostSunStrength, _) => &mut scene.post.light_groups.sun.strength,
+            (Property::PostSkyStrength, _) => &mut scene.post.light_groups.sky.strength,
+            (Property::PostBlockStrength, _) => &mut scene.post.light_groups.block.strength,
             (
-                Property::CameraPosition | Property::FogColor | Property::WaterColor,
+                Property::CameraPosition
+                | Property::FogColor
+                | Property::WaterColor
+                | Property::PostSunColor
+                | Property::PostSkyColor
+                | Property::PostBlockColor,
                 Value::Scalar(_),
             ) => return,
         };

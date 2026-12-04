@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aktis_render::FrameClock;
+use aktis_render::export::ImageFormat;
 use aktis_scene::Scene;
 use aktis_scene::timeline::Timeline;
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,19 @@ pub struct PtJobSettings {
     pub lighting: crate::pt_panel::Lighting,
 }
 
+/// How a job's frames are written (M15).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameOutput {
+    /// The file format of each frame.
+    pub format: ImageFormat,
+    /// Path tracer: also write each frame as an EXR next to it (`0004.png` → `0004.exr`;
+    /// an Image project's renders, M15 answer 9).
+    pub exr_copy: bool,
+    /// Path tracer: save a PNG every this many samples while a frame renders (0 = none;
+    /// M15 task 5), named [`snapshot_path`].
+    pub snapshot_every: u32,
+}
+
 /// Everything a job renders, copied when it starts: later edits don't change it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobSpec {
@@ -78,6 +92,8 @@ pub struct JobSpec {
     pub skip_existing: bool,
     /// Motion blur shutter angle in degrees (M11; 0 = off, always 0 for Image projects).
     pub shutter_angle: u32,
+    /// File format, EXR copy and snapshots.
+    pub output: FrameOutput,
 }
 
 impl JobSpec {
@@ -108,9 +124,17 @@ impl JobSpec {
             JobTarget::File(path) => path.clone(),
             JobTarget::Sequence { dir, name } => {
                 let last = self.frames.end.saturating_sub(1);
-                frame_path(dir, name, frame, last)
+                frame_path(dir, name, frame, last, self.output.format.extension())
             }
         }
+    }
+
+    /// The EXR copy of `frame` ([`FrameOutput::exr_copy`]), if the job writes one.
+    pub fn exr_copy_path(&self, frame: u32) -> Option<PathBuf> {
+        let path = self.path(frame);
+        (self.output.exr_copy && self.engine == EngineChoice::PathTracer)
+            .then(|| path.with_extension("exr"))
+            .filter(|p| *p != path)
     }
 
     /// The frames this run renders: all of them, or those without a file when
@@ -132,11 +156,27 @@ impl JobSpec {
     }
 }
 
-/// `<dir>/<name>_NNNN.png` for `frame`: numbered from the frame index + 1, with
+/// `<dir>/<name>_NNNN.<ext>` for `frame`: numbered from the frame index + 1, with
 /// [`MIN_DIGITS`] digits or as many as the last frame's number needs.
-pub fn frame_path(dir: &Path, name: &str, frame: u32, last_frame: u32) -> PathBuf {
+pub fn frame_path(dir: &Path, name: &str, frame: u32, last_frame: u32, ext: &str) -> PathBuf {
     let width = digits(last_frame.saturating_add(1)).max(MIN_DIGITS);
-    dir.join(format!("{name}_{:0width$}.png", u64::from(frame) + 1))
+    dir.join(format!("{name}_{:0width$}.{ext}", u64::from(frame) + 1))
+}
+
+/// A progress snapshot of the frame at `path` after `samples` samples (M15 task 5):
+/// `0004.png` → `0004_s0064.png` (at least four digits), always a PNG.
+pub fn snapshot_path(path: &Path, samples: u32) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{stem}_s{samples:04}.png"))
+}
+
+/// The samples at which a frame of `target` samples saves a snapshot every `every`: the
+/// multiples of `every` below the target (the finished frame is the file itself).
+pub fn snapshot_due(samples: u32, every: u32, target: u32) -> bool {
+    every > 0 && samples > 0 && samples < target && samples.is_multiple_of(every)
 }
 
 /// The ffmpeg input pattern matching [`frame_path`]: `<dir>/<name>_%04d.png` (as many

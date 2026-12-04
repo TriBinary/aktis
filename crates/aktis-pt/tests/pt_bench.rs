@@ -19,6 +19,7 @@ use aktis_assets::{AssetSource, AssetStack};
 use aktis_pt::accel::QuadGrid;
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, mesh_world};
+use aktis_render::tonemap::Look;
 use aktis_render::{FrameInput, GpuContext, RenderEngine};
 use aktis_scene::{Camera, Scene};
 use aktis_world::{BlockGrid, BlockState, Selection};
@@ -360,7 +361,17 @@ fn bench_generated_world() {
             .unwrap()
             .unwrap();
         let start = Instant::now();
-        assert!(pt.show_denoised(&gpu, &steady, 0.0).unwrap());
+        assert!(
+            pt.show_denoised(
+                &gpu,
+                &steady,
+                Look {
+                    exposure: 0.0,
+                    ..Look::default()
+                }
+            )
+            .unwrap()
+        );
         gpu.device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();

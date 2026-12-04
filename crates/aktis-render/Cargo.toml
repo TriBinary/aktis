@@ -23,4 +23,6 @@ bytemuck.workspace = true
 thiserror.workspace = true
 log.workspace = true
 image.workspace = true
+exr.workspace = true
+serde.workspace = true
 pollster.workspace = true

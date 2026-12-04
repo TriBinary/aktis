@@ -23,12 +23,13 @@ used.
 | Crate | Version | Used by | Status | Purpose / notes |
 |---|---|---|---|---|
 | `glam` | 0.34 | assets, world, scene, render, pt, sp, app | Used | Vector/matrix math (`serde`, `bytemuck` features). |
-| `serde` | 1 | assets, world, scene, app | Used | Serialization derive. |
+| `serde` | 1 | assets, world, scene, render, app | Used | Serialization derive (render: `ImageFormat`, M15). |
 | `serde_json` | 1 | assets, sp (app: tests only) | Used | Blockstate/model JSON; sp: custom textures' `.mcmeta` filtering; app tests parse saved settings. |
 | `toml` | 1 | scene, app | Used | Scene files and the timeline (scene); project files (app). |
 | `ron` | 0.12 | scene, app (tests only) | Used | Tests decode the saved state the way eframe's `persistence` does; keep on eframe's version. |
 | `zip` | 9 | assets, sp | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`). |
-| `image` | 0.25 | assets, render, sp, app (pt: tests only) | Used | PNG decode/encode; `hdr` and `exr` (M12 task 2) decode HDRI skies (`aktis_render::sky::env::load_map`), bringing `exr` (BSD-3-Clause) with `lebe` (BSD-3-Clause) and `zune-inflate` (MIT/Apache-2.0/Zlib); render: PNG export; app: decoding project thumbnails on the Home screen (M9 task 4); sp: a pack's custom textures (`texture.noise`, `texture.<stage>.<name>`, `customTexture.<name>`), and its tests write handmade textures. |
+| `image` | 0.25 | assets, render, sp, app (pt: tests only) | Used | PNG decode/encode; `jpeg` (M15 task 1) writes JPEG exports and frames (brings `zune-jpeg`, MIT/Apache-2.0/Zlib, already in the tree); `hdr` and `exr` (M12 task 2) decode HDRI skies (`aktis_render::sky::env::load_map`), bringing `exr` (BSD-3-Clause) with `lebe` (BSD-3-Clause) and `zune-inflate` (MIT/Apache-2.0/Zlib); render: PNG export; app: decoding project thumbnails on the Home screen (M9 task 4); sp: a pack's custom textures (`texture.noise`, `texture.<stage>.<name>`, `customTexture.<name>`), and its tests write handmade textures. |
+| `exr` | 1.74 | render | Used | Multilayer OpenEXR output and reading (M15 task 1, ADR 0030): `aktis_render::export::write_exr` / `read_exr`; `image` writes only one RGBA layer. BSD-3-Clause; already in the tree through `image`, the same release; its default `rayon` feature compresses lines in parallel (adds `rayon-core`, already in the tree). |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
 | `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |

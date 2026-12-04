@@ -14,6 +14,7 @@ use aktis_pt::sky::SkyModel;
 use aktis_pt::{Features, PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, WorldMesh, mesh_entities, mesh_world};
 use aktis_render::preview::PreviewRenderer;
+use aktis_render::tonemap::Look;
 use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
 use aktis_scene::{Projection, Scene};
 use aktis_world::{
@@ -22,6 +23,11 @@ use aktis_world::{
 use glam::{IVec3, Vec2, Vec3};
 
 fn gpu() -> Option<GpuContext> {
+    gpu_with(wgpu::Features::empty())
+}
+
+/// [`gpu`] with `features` where the adapter has them.
+fn gpu_with(features: wgpu::Features) -> Option<GpuContext> {
     let instance = wgpu::Instance::default();
     let adapter =
         match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -43,6 +49,7 @@ fn gpu() -> Option<GpuContext> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("aktis pt test device"),
         required_limits: adapter.limits(),
+        required_features: adapter.features() & features,
         ..Default::default()
     }))
     .ok()?;
@@ -836,6 +843,273 @@ fn path_view_sky_floor_and_exposure_match_expected_radiance() {
     let want = display(sky.radiance(Vec3::Y), 0.0);
     let p = pixel(&rgba, 32, 16, 16);
     assert!(near3(p, want, 1), "sky {p:?}, want {want:?}");
+}
+
+/// M15 task 8: under a frame budget several passes go into one `render`; the image is the
+/// same as one pass per call (each pass keeps its own sample index), reached in fewer calls.
+/// Run with GPU timestamps where the adapter has them and with the work-done fallback.
+#[test]
+fn a_frame_budget_traces_several_passes_with_the_same_result() {
+    for features in [wgpu::Features::empty(), wgpu::Features::TIMESTAMP_QUERY] {
+        let Some(gpu) = gpu_with(features) else {
+            return;
+        };
+        let pack = grey_pack();
+        let base = IVec3::new(5_000, 64, 300);
+        let (mesh, assets) = floor(&pack, base, &[IVec3::new(2, 1, 0)]);
+        let mut scene = Scene::default();
+        scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.0, -3.0);
+        scene.camera.pitch = 30.0;
+        let size = (32, 24);
+        let target = 48;
+
+        let mut one = path_tracer(&gpu, &mesh, &assets);
+        one.settings.target_spp = target;
+        passes(&gpu, &mut one, &scene, size, target);
+        let want = readback::read_rgba8(&gpu, one.output_texture().unwrap()).unwrap();
+
+        let mut many = path_tracer(&gpu, &mesh, &assets);
+        many.settings.target_spp = target;
+        many.set_frame_budget(Some(std::time::Duration::from_millis(12)));
+        let mut calls = 0;
+        while !many.progress().unwrap().is_done() {
+            render(&gpu, &mut many, &scene, size);
+            // Let the GPU finish so the timer's result is in by the next call.
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            calls += 1;
+            assert!(calls <= target, "never more calls than passes");
+        }
+        let per_pass = many.pass_time().expect("a measured batch");
+        eprintln!(
+            "timestamps {}: {target} passes in {calls} calls (now {} per call, {per_pass:?} each)",
+            many.has_gpu_timer(),
+            many.passes_per_frame()
+        );
+        assert!(
+            per_pass > std::time::Duration::ZERO && per_pass < std::time::Duration::from_millis(12),
+            "{per_pass:?}"
+        );
+        assert!(calls < target / 2, "{calls} calls for {target} passes");
+        assert_eq!(many.progress().unwrap().samples, target);
+        let got = readback::read_rgba8(&gpu, many.output_texture().unwrap()).unwrap();
+        assert_eq!(got, want, "batched passes changed the image");
+    }
+}
+
+/// M15 task 1: the radiance saved to an EXR is the accumulation's mean (× exposure), bit for
+/// bit, with the coverage as alpha; tonemapped on the CPU it gives the displayed image.
+#[test]
+fn saved_radiance_equals_the_accumulation_and_tonemaps_to_the_display() {
+    use aktis_render::export::{self, ImageFormat};
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(5_000, 64, 300);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 8;
+    let mut scene = Scene::default();
+    scene.camera.exposure = 0.5;
+    scene.post.tonemapper = aktis_scene::Tonemapper::Hable;
+    // Looking at the horizon: floor below, sky above (transparent).
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.0, 0.5);
+    scene.camera.pitch = 10.0;
+    scene.sky.transparent = true;
+    let size = (24, 16);
+    passes(&gpu, &mut pt, &scene, size, 8);
+    let input = pt.denoise_input(&gpu).unwrap().unwrap();
+    let look = Look::of(&scene);
+    let hdr = input.hdr(look.scale());
+    assert!(hdr.rgba.iter().any(|p| p[3] == 0.0), "some sky");
+    assert!(hdr.rgba.iter().any(|p| p[3] == 1.0), "some floor");
+
+    let path = std::env::temp_dir().join(format!("aktis-pt-{}.exr", std::process::id()));
+    export::save_hdr(&path, ImageFormat::Exr, &hdr, None, &[]).unwrap();
+    let back = export::read_exr(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(back, hdr);
+    for (p, c) in back.rgba.iter().zip(&input.color) {
+        for i in 0..3 {
+            assert_eq!(p[i], c[i] * look.scale());
+        }
+    }
+    let shown = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let cpu = hdr.to_srgb8(Some(look.tonemapper));
+    assert!(
+        differing(&shown, &cpu, 1) == 0.0,
+        "CPU tonemap differs from the display"
+    );
+    for (s, c) in shown.as_chunks::<4>().0.iter().zip(cpu.as_chunks::<4>().0) {
+        assert!(s[3].abs_diff(c[3]) <= 1, "alpha {s:?} vs {c:?}");
+    }
+}
+
+/// M15 task 2: each tonemapper draws the sky as the CPU curve says, in the pass and when
+/// only the post settings change (no new samples).
+#[test]
+fn tonemappers_match_the_cpu_curves_and_post_changes_redraw_without_samples() {
+    use aktis_pt::color::display_look;
+    use aktis_scene::Tonemapper;
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(5_000, 64, 300);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 4;
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.camera.exposure = 1.5;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        false,
+        30.0,
+    );
+    let sky = SkyModel::new(&scene).radiance(Vec3::Y);
+    for mode in Tonemapper::ALL {
+        scene.post.tonemapper = mode;
+        pt.reset();
+        passes(&gpu, &mut pt, &scene, (32, 32), 1);
+        let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+        let want = display_look(sky, Look::of(&scene));
+        let p = pixel(&rgba, 32, 16, 16);
+        assert!(near3(p, want, 1), "{mode:?}: sky {p:?}, want {want:?}");
+    }
+    // A post change redraws the accumulation without a pass.
+    let samples = pt.progress().unwrap().samples;
+    for mode in Tonemapper::ALL {
+        scene.post.tonemapper = mode;
+        pt.apply_post(&gpu, &scene);
+        assert_eq!(pt.look(), Look::of(&scene));
+        let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+        let want = display_look(sky, Look::of(&scene));
+        let p = pixel(&rgba, 32, 16, 16);
+        assert!(
+            near3(p, want, 1),
+            "{mode:?} after apply_post: {p:?}, want {want:?}"
+        );
+    }
+    assert_eq!(pt.progress().unwrap().samples, samples);
+}
+
+#[test]
+fn light_groups_add_up_to_the_beauty_and_remix_without_samples() {
+    use aktis_pt::color::display_look;
+    use aktis_pt::passes::{NO_DEPTH, mix};
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let base = IVec3::new(2_000, 64, -800);
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect();
+    blocks.push(("glow", IVec3::new(0, 1, 0)));
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.target_spp = 64;
+    // Sun, sky and a glowing block; the floor's corners leave the frame to the sky.
+    let mut scene = Scene::default();
+    scene.sun.altitude = 50.0;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 9.0, 0.5),
+        true,
+        100.0,
+    );
+    let size = (32, 32);
+    passes(&gpu, &mut pt, &scene, size, 8);
+    let reference = pt.denoise_input(&gpu).unwrap().unwrap();
+    assert!(reference.passes.is_none() && !pt.has_passes());
+    let reference_rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+
+    // Passes change nothing in the image: the same samples, split by light source.
+    pt.settings.passes = true;
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, size, 8);
+    assert!(pt.has_passes());
+    let input = pt.denoise_input(&gpu).unwrap().unwrap();
+    assert_eq!(input.color, reference.color, "beauty with passes");
+    assert_eq!(
+        readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap(),
+        reference_rgba
+    );
+    let p = input.passes.clone().unwrap();
+    let mut totals = [0.0f32; 4];
+    for i in 0..p.sun.len() {
+        for c in 0..3 {
+            let sum = p.sun[i][c] + p.sky[i][c] + p.block[i][c];
+            let beauty = input.color[i][c];
+            assert!(
+                (sum - beauty).abs() <= 1e-4 * beauty.abs().max(1.0),
+                "pixel {i}: groups {sum} vs beauty {beauty}"
+            );
+            assert!(
+                p.emission[i][c] <= p.block[i][c] + 1e-6,
+                "emission is block light"
+            );
+        }
+        totals[0] += p.sun[i][0];
+        totals[1] += p.sky[i][0];
+        totals[2] += p.block[i][0];
+        totals[3] += p.emission[i][0];
+    }
+    assert!(
+        totals.iter().all(|&t| t > 0.0),
+        "every layer has light: {totals:?}"
+    );
+    // Depth: the glow's top in the middle (7 blocks down), the floor beside it (8), the sky
+    // in the corners.
+    // (The glow spans about two pixels, so a few of the centre pixel's samples reach the
+    // floor a block further down: the mean over the samples that hit.)
+    let centre = p.depth[16 * 32 + 16];
+    assert!((7.0..7.25).contains(&centre), "centre depth {centre}");
+    let floor_depth = p.depth[16 * 32 + 14];
+    assert!(
+        (8.0..8.2).contains(&floor_depth),
+        "floor depth {floor_depth}"
+    );
+    assert_eq!(p.depth[0], NO_DEPTH);
+
+    // A remix redraws the accumulation without a pass and changes the stamp.
+    let samples = pt.progress().unwrap().samples;
+    let stamp = pt.stamp();
+    assert_eq!(stamp.mix, 0);
+    scene.post.light_groups.sky.strength = 0.0;
+    scene.post.light_groups.block.strength = 2.0;
+    scene.post.light_groups.block.color = Vec3::new(1.0, 0.5, 0.25);
+    let look = Look::of(&scene);
+    pt.apply_post(&gpu, &scene);
+    assert_eq!(pt.progress().unwrap().samples, samples);
+    assert_eq!(pt.stamp().accumulation, stamp.accumulation);
+    assert_ne!(pt.stamp().mix, 0);
+    let mixed = pt.denoise_input(&gpu).unwrap().unwrap();
+    assert_eq!(mixed.color, p.mixed(look.groups));
+    let check = |rgba: &[u8], p: &aktis_pt::passes::Passes, what: &str| {
+        for i in 0..p.sun.len() {
+            let want = display_look(
+                Vec3::from(mix([p.sun[i], p.sky[i], p.block[i]], look.groups)),
+                look,
+            );
+            let got = [rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2], 255];
+            assert!(
+                near3(got, want, 1),
+                "{what} pixel {i}: {got:?}, want {want:?}"
+            );
+        }
+    };
+    check(
+        &readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap(),
+        &p,
+        "after apply_post",
+    );
+    // Later passes keep the mix.
+    passes(&gpu, &mut pt, &scene, size, 1);
+    let next = pt.denoise_input(&gpu).unwrap().unwrap().passes.unwrap();
+    check(
+        &readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap(),
+        &next,
+        "next pass",
+    );
 }
 
 #[test]
@@ -2192,7 +2466,17 @@ fn denoised_images_are_shown_only_for_their_own_accumulation() {
         stamp: input.stamp,
         elapsed: std::time::Duration::ZERO,
     };
-    assert!(pt.show_denoised(&gpu, &image, 1.0).unwrap());
+    assert!(
+        pt.show_denoised(
+            &gpu,
+            &image,
+            Look {
+                exposure: 1.0,
+                ..Look::default()
+            }
+        )
+        .unwrap()
+    );
     assert!(pt.showing_denoised());
     let out = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
     for (i, p) in out.as_chunks::<4>().0.iter().enumerate() {
@@ -2204,7 +2488,7 @@ fn denoised_images_are_shown_only_for_their_own_accumulation() {
     }
 
     // Back to the accumulation: the same image as the last pass drew.
-    pt.show_raw(&gpu, scene.camera.exposure);
+    pt.show_raw(&gpu, Look::of(&scene));
     assert!(!pt.showing_denoised());
     let again = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
     assert!(differing(&raw, &again, 1) == 0.0, "raw view changed");
@@ -2212,19 +2496,46 @@ fn denoised_images_are_shown_only_for_their_own_accumulation() {
     // Stale results are refused: another pass, a reset, another size.
     passes(&gpu, &mut pt, &scene, size, 1);
     assert!(
-        !pt.show_denoised(&gpu, &image, 0.0).unwrap(),
+        !pt.show_denoised(
+            &gpu,
+            &image,
+            Look {
+                exposure: 0.0,
+                ..Look::default()
+            }
+        )
+        .unwrap(),
         "after a pass"
     );
     let mut fresh = image.clone();
     fresh.stamp = pt.stamp();
     pt.reset();
     assert!(
-        !pt.show_denoised(&gpu, &fresh, 0.0).unwrap(),
+        !pt.show_denoised(
+            &gpu,
+            &fresh,
+            Look {
+                exposure: 0.0,
+                ..Look::default()
+            }
+        )
+        .unwrap(),
         "after a reset"
     );
     passes(&gpu, &mut pt, &scene, (16, 16), 1);
     fresh.stamp = pt.stamp();
-    assert!(!pt.show_denoised(&gpu, &fresh, 0.0).unwrap(), "other size");
+    assert!(
+        !pt.show_denoised(
+            &gpu,
+            &fresh,
+            Look {
+                exposure: 0.0,
+                ..Look::default()
+            }
+        )
+        .unwrap(),
+        "other size"
+    );
 
     // Only the path view has a colour to denoise.
     pt.settings.view = PtView::Albedo;
@@ -4006,10 +4317,7 @@ fn transparent_background_gives_alpha_0_over_the_sky_and_keeps_it_when_denoised(
         stamp: input.stamp,
         elapsed: std::time::Duration::ZERO,
     };
-    assert!(
-        pt.show_denoised(&gpu, &image, scene.camera.exposure)
-            .unwrap()
-    );
+    assert!(pt.show_denoised(&gpu, &image, Look::of(&scene)).unwrap());
     let denoised = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
     for (a, b) in clear
         .as_chunks::<4>()

@@ -11,6 +11,7 @@ use crate::theme;
 
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::preview::PreviewRenderer;
+use aktis_render::tonemap::Look;
 use aktis_render::{GpuContext, RenderEngine};
 use aktis_scene::timeline::Timeline;
 use aktis_scene::{Camera, Scene};
@@ -408,6 +409,9 @@ pub struct AktisApp {
     pt_clock: ProgressClock,
     /// Denoise settings (shown only in builds with OIDN).
     denoise_settings: DenoiseSettings,
+    /// Image renders: a progress snapshot every this many samples (0 = off; M15 task 5,
+    /// `[engine] snapshot_every`).
+    snapshot_every: u32,
     /// The keyframe timeline (M7; edited from task 5 on).
     timeline: Timeline,
     /// Output format and destination (M7).
@@ -541,6 +545,16 @@ impl AktisApp {
         );
         let mut path_tracer = PathTracer::new(&gpu);
         path_tracer.settings = saved.path_tracer.to_settings();
+        // Several passes per displayed frame while the GPU has room (M15 task 8).
+        path_tracer.set_frame_budget(Some(VIEWPORT_PASS_BUDGET));
+        log::info!(
+            "path tracer pass timing: {}",
+            if path_tracer.has_gpu_timer() {
+                "GPU timestamps"
+            } else {
+                "work-done callbacks"
+            }
+        );
         let mut app = Self {
             screen: Screen::default(),
             home: home::HomeState::new(saved.home),
@@ -585,6 +599,7 @@ impl AktisApp {
             pt_paused: false,
             pt_clock: ProgressClock::default(),
             denoise_settings: saved.denoise,
+            snapshot_every: 0,
             timeline: saved.timeline,
             output: saved.output,
             canvas: saved_canvas.unwrap_or_default(),
@@ -774,6 +789,10 @@ fn timeline_has_keys(timeline: &Timeline) -> bool {
 
 /// `name` made file-safe (letters, digits, `-`, `_` and spaces), or "aktis" when nothing is
 /// left.
+/// GPU time per displayed frame the viewport's path tracer may spend on passes (M15
+/// answer 16).
+const VIEWPORT_PASS_BUDGET: std::time::Duration = std::time::Duration::from_millis(12);
+
 fn file_stem(name: &str) -> String {
     let safe: String = name
         .trim()

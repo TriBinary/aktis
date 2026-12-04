@@ -98,7 +98,7 @@ impl AktisApp {
         let (image_rect, smooth) =
             crate::viewport::display(rect, ctx.pixels_per_point(), size, true);
         let shown_scene = self.shown_scene();
-        let exposure = shown_scene.camera.exposure;
+        let look = Look::of(&shown_scene);
         let transparent = shown_scene.sky.transparent;
         let overlay = self.path_overlay();
         self.session.preview.set_overlay(overlay.clone());
@@ -178,7 +178,7 @@ impl AktisApp {
                     &self.session.gpu,
                     &mut self.session.path_tracer,
                     &self.denoise_settings,
-                    exposure,
+                    look,
                     denoise_active,
                 ) {
                     ctx.request_repaint_after(std::time::Duration::from_millis(30));

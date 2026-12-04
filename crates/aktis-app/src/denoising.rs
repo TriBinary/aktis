@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use aktis_pt::denoise::{self, DenoisedImage, Denoiser, Stamp};
 use aktis_pt::{PathTracer, PtView};
+use aktis_render::tonemap::Look;
 use aktis_render::{GpuContext, Progress, RenderEngine};
 use serde::{Deserialize, Serialize};
 
@@ -144,7 +145,7 @@ impl Denoising {
         gpu: &GpuContext,
         pt: &mut PathTracer,
         settings: &DenoiseSettings,
-        exposure: f32,
+        look: Look,
         active: bool,
     ) -> bool {
         if !denoise::AVAILABLE {
@@ -155,7 +156,7 @@ impl Denoising {
         }
         if !active || !settings.enabled {
             if pt.showing_denoised() {
-                pt.show_raw(gpu, exposure);
+                pt.show_raw(gpu, look);
             }
             self.status = DenoiseStatus::Idle;
             return false;
@@ -163,7 +164,7 @@ impl Denoising {
         if wants_auto(settings, pt.progress(), pt.stamp(), self.tried) {
             self.submit(gpu, pt);
         }
-        self.sync_output(gpu, pt, settings, exposure);
+        self.sync_output(gpu, pt, settings, look);
         if self.pending.is_some() {
             return true;
         }
@@ -182,16 +183,16 @@ impl Denoising {
         gpu: &GpuContext,
         pt: &mut PathTracer,
         settings: &DenoiseSettings,
-        exposure: f32,
+        look: Look,
     ) {
         let want = settings.show_denoised && self.have_current(pt);
         if want && !pt.showing_denoised() {
             let image = self.latest.as_ref().expect("have_current");
-            if let Err(e) = pt.show_denoised(gpu, image, exposure) {
+            if let Err(e) = pt.show_denoised(gpu, image, look) {
                 self.fail(format!("showing the denoised image failed: {e}"));
             }
         } else if !want && pt.showing_denoised() {
-            pt.show_raw(gpu, exposure);
+            pt.show_raw(gpu, look);
         }
     }
 
@@ -211,7 +212,7 @@ impl Denoising {
         gpu: &GpuContext,
         pt: &mut PathTracer,
         settings: &DenoiseSettings,
-        exposure: f32,
+        look: Look,
     ) -> bool {
         let wanted = denoise::AVAILABLE
             && settings.enabled
@@ -236,7 +237,7 @@ impl Denoising {
                 }
             }
         }
-        self.sync_output(gpu, pt, settings, exposure);
+        self.sync_output(gpu, pt, settings, look);
         pt.showing_denoised()
     }
 }
@@ -314,6 +315,7 @@ mod tests {
         Stamp {
             accumulation,
             samples,
+            mix: 0,
         }
     }
 

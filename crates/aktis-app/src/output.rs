@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use aktis_render::export::ImageFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::project_file::ProjectMode;
@@ -213,30 +214,58 @@ pub enum OutputFormat {
     Mp4H265,
     /// MOV with ProRes 422 HQ through the user's ffmpeg.
     MovProres,
+    /// A numbered 16-bit PNG sequence (M15).
+    Png16,
+    /// A numbered JPEG sequence (M15).
+    Jpeg,
+    /// A numbered OpenEXR sequence: linear, before tonemapping (M15).
+    Exr,
 }
 
 impl OutputFormat {
     /// Every format, in menu order.
-    pub const ALL: [Self; 4] = [Self::Png, Self::Mp4H264, Self::Mp4H265, Self::MovProres];
+    pub const ALL: [Self; 7] = [
+        Self::Png,
+        Self::Png16,
+        Self::Jpeg,
+        Self::Exr,
+        Self::Mp4H264,
+        Self::Mp4H265,
+        Self::MovProres,
+    ];
 
     /// Menu label.
     pub fn label(self) -> &'static str {
         match self {
             Self::Png => "PNG sequence",
+            Self::Png16 => "PNG 16-bit sequence",
+            Self::Jpeg => "JPEG sequence",
+            Self::Exr => "EXR sequence",
             Self::Mp4H264 => "MP4 H.264",
             Self::Mp4H265 => "MP4 H.265",
             Self::MovProres => "MOV ProRes 422 HQ",
         }
     }
 
-    /// Whether ffmpeg encodes it (everything but the PNG sequence).
+    /// Whether ffmpeg encodes it (everything but the image sequences).
     pub fn is_video(self) -> bool {
-        self != Self::Png
+        !matches!(self, Self::Png | Self::Png16 | Self::Jpeg | Self::Exr)
     }
 
-    /// Whether it keeps a transparent background's alpha (M12): PNG and ProRes (as 4444).
+    /// The format of each frame file: the sequence's, or PNG for the frames ffmpeg encodes.
+    pub fn frames(self) -> ImageFormat {
+        match self {
+            Self::Png16 => ImageFormat::Png16,
+            Self::Jpeg => ImageFormat::Jpeg,
+            Self::Exr => ImageFormat::Exr,
+            Self::Png | Self::Mp4H264 | Self::Mp4H265 | Self::MovProres => ImageFormat::Png,
+        }
+    }
+
+    /// Whether it keeps a transparent background's alpha (M12): PNG, EXR and ProRes (as
+    /// 4444).
     pub fn keeps_alpha(self) -> bool {
-        matches!(self, Self::Png | Self::MovProres)
+        matches!(self, Self::Png | Self::Png16 | Self::Exr | Self::MovProres)
     }
 
     /// Whether it has a quality (CRF) setting.
@@ -244,12 +273,12 @@ impl OutputFormat {
         matches!(self, Self::Mp4H264 | Self::Mp4H265)
     }
 
-    /// The video file's extension.
+    /// The video file's extension (a sequence: its frames').
     pub fn extension(self) -> &'static str {
         match self {
             Self::MovProres => "mov",
-            Self::Png => "png",
-            _ => "mp4",
+            Self::Mp4H264 | Self::Mp4H265 => "mp4",
+            _ => self.frames().extension(),
         }
     }
 
@@ -309,7 +338,7 @@ pub struct OutputPreset {
 }
 
 /// The Deliver page's presets (anything else is Custom).
-pub const OUTPUT_PRESETS: [OutputPreset; 5] = [
+pub const OUTPUT_PRESETS: [OutputPreset; 6] = [
     OutputPreset {
         label: "Web",
         format: OutputFormat::Mp4H264,
@@ -340,6 +369,12 @@ pub const OUTPUT_PRESETS: [OutputPreset; 5] = [
         quality: 18,
         hint: "Numbered PNG files",
     },
+    OutputPreset {
+        label: "EXR",
+        format: OutputFormat::Exr,
+        quality: 18,
+        hint: "Linear float files",
+    },
 ];
 
 impl OutputPreset {
@@ -350,8 +385,8 @@ impl OutputPreset {
     }
 }
 
-/// Where an animation job writes: the chosen path adapted to `format` (a video file, or for a
-/// PNG sequence a folder), else `<root>/exports/<name>.<ext>` (or `<root>/exports/<name>/`)
+/// Where an animation job writes: the chosen path adapted to `format` (a video file, or for an
+/// image sequence a folder), else `<root>/exports/<name>.<ext>` (or `<root>/exports/<name>/`)
 /// in the project folder `root`; `None` for an untitled project without a chosen path.
 pub fn destination(
     chosen: Option<&Path>,

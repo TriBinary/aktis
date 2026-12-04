@@ -186,6 +186,7 @@ impl AktisApp {
     fn scene_tab_ui(&mut self, ui: &mut egui::Ui) {
         let shown_before = self.shown_scene();
         let mut edit = shown_before.clone();
+        let passes = self.session.path_tracer.settings.passes;
         let mut lens_pick = false;
         // Sky image to choose: the HDRI (None) or a skybox face; or the skybox folder.
         let mut sky_pick: Option<Option<usize>> = None;
@@ -674,6 +675,26 @@ impl AktisApp {
                         .on_hover_text("Stops before tonemapping. Not in the preview")
                     });
                 });
+                theme::rule(ui);
+                theme::section(ui, "Tonemapping");
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "Curve", |ui| {
+                        egui::ComboBox::from_id_salt("tonemapper")
+                            .selected_text(edit.post.tonemapper.label())
+                            .show_ui(ui, |ui| {
+                                for t in aktis_scene::Tonemapper::ALL {
+                                    ui.selectable_value(&mut edit.post.tonemapper, t, t.label());
+                                }
+                            })
+                            .response
+                            .on_hover_text("Path tracer and preview sky")
+                    });
+                });
+                if passes {
+                    theme::rule(ui);
+                    theme::section(ui, "Light groups");
+                    light_groups_ui(ui, &mut edit.post.light_groups, &mut keys);
+                }
             }
             InspectorTab::Materials => {
                 let world = self.session.world.as_ref();
@@ -791,6 +812,47 @@ fn clouds_ui(ui: &mut egui::Ui, clouds: &mut aktis_scene::Clouds, keys: &mut Key
             keys.button(ui, property);
             theme::row(ui, label, |ui| {
                 ui.add(egui::DragValue::new(value).speed(0.5).suffix(" blocks"))
+            });
+        });
+    }
+}
+
+/// The light-group mix (M15 task 4): strength and colour of the sun, sky and block light,
+/// each keyable. Shown with the path tracer's Passes on.
+fn light_groups_ui(ui: &mut egui::Ui, groups: &mut aktis_scene::LightGroups, keys: &mut Keys) {
+    let rows = [
+        ("Sun", Property::PostSunStrength, Property::PostSunColor),
+        ("Sky", Property::PostSkyStrength, Property::PostSkyColor),
+        (
+            "Block light",
+            Property::PostBlockStrength,
+            Property::PostBlockColor,
+        ),
+    ];
+    for (i, (label, strength, color)) in rows.into_iter().enumerate() {
+        let group = match i {
+            0 => &mut groups.sun,
+            1 => &mut groups.sky,
+            _ => &mut groups.block,
+        };
+        ui.horizontal(|ui| {
+            keys.button(ui, strength);
+            theme::row(ui, label, |ui| {
+                theme::slider(
+                    ui,
+                    egui::Slider::new(&mut group.strength, 0.0..=aktis_scene::MAX_GROUP_STRENGTH),
+                )
+            });
+        });
+        ui.horizontal(|ui| {
+            keys.button(ui, color);
+            theme::row(ui, "Colour", |ui| {
+                let mut c = group.color.to_array();
+                let r = ui.color_edit_button_rgb(&mut c);
+                if r.changed() {
+                    group.color = glam::Vec3::from(c);
+                }
+                r
             });
         });
     }

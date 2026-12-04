@@ -94,9 +94,13 @@ fn main() -> anyhow::Result<()> {
                 info.backend,
                 limits.max_texture_array_layers
             );
+            // GPU timestamps time the path tracer's passes (M15 task 8); without them it
+            // falls back to when the GPU reports work done.
+            let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
             wgpu::DeviceDescriptor {
                 label: Some("aktis device"),
                 required_limits: limits,
+                required_features: timestamps,
                 ..Default::default()
             }
         });

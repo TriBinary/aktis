@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::job::{JobKind, JobSpec, JobTarget, PtJobSettings};
+use crate::job::{FrameOutput, JobKind, JobSpec, JobTarget, PtJobSettings};
 use crate::loader::LoadRequest;
 use crate::project_file::{EngineChoice, ProjectFile};
 
@@ -94,6 +94,10 @@ pub struct QueuedJob {
     /// The next run only encodes (Encode again: the frames are on disk).
     #[serde(default)]
     pub encode_only: bool,
+    /// An Image project's render into `renders/` (M15): path-traced frames also write an
+    /// EXR copy, and progress snapshots follow `[engine] snapshot_every`.
+    #[serde(default)]
+    pub history: bool,
     /// The next run renders every frame, replacing files (cleared once it starts, so a
     /// resume keeps what that run wrote).
     pub replace: bool,
@@ -112,14 +116,19 @@ impl QueuedJob {
     /// What the next run renders, at most `max_dimension` pixels per side.
     pub fn spec(&self, max_dimension: u32) -> Result<JobSpec, String> {
         let p = self.project()?;
-        Ok(spec_from(
+        let mut spec = spec_from(
             &p,
             self.kind,
             self.still_frame,
             self.target.clone(),
             !self.replace,
             max_dimension,
-        ))
+        );
+        if self.history {
+            spec.output.exr_copy = true;
+            spec.output.snapshot_every = p.engine.snapshot_every;
+        }
+        Ok(spec)
     }
 }
 
@@ -156,6 +165,11 @@ pub fn spec_from(
             crate::project_file::ProjectMode::Video => p.output.shutter_angle,
             crate::project_file::ProjectMode::Image => 0,
         },
+        // The format of the frames: the image sequence's, else PNG (for ffmpeg).
+        output: FrameOutput {
+            format: p.output.format.frames(),
+            ..FrameOutput::default()
+        },
     }
 }
 
@@ -174,6 +188,8 @@ pub struct NewJob {
     pub video: Option<std::path::PathBuf>,
     /// The first run replaces frames already there.
     pub replace: bool,
+    /// An Image project's render into `renders/` ([`QueuedJob::history`]).
+    pub history: bool,
 }
 
 /// The ordered jobs.
@@ -243,6 +259,7 @@ impl RenderQueue {
             target,
             video,
             replace,
+            history,
         } = job;
         let text = project
             .to_toml()
@@ -262,6 +279,7 @@ impl RenderQueue {
             target,
             video: video.filter(|_| kind == JobKind::Animation),
             encode_only: false,
+            history,
             replace,
             status: QueueStatus::Queued,
             frames_done: 0,

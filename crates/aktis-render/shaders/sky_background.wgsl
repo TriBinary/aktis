@@ -1,14 +1,14 @@
 // Aktis preview sky background (M12): a full-screen triangle behind the world that looks up
 // each pixel's view direction in a world equirectangular map of the sky (baked on the CPU
-// from aktis_render::sky::SkyModel) and shows it like the path tracer: × 2^exposure → ACES
-// fit; the sRGB target encodes it. With the Preetham sky (`eye.w` = 1) the flat clear colour
+// from aktis_render::sky::SkyModel) and shows it like the path tracer: × 2^exposure → the
+// scene's tonemapper (`tonemap.wgsl`, prepended); the sRGB target encodes it. With the Preetham sky (`eye.w` = 1) the flat clear colour
 // instead. The cloud layer (M12 task 8) goes over either as translucent, flat-shaded boxes
 // (the world is drawn after, so the clouds are always behind it).
 
 struct Background {
     // Inverse of the camera's view-projection (mesh-relative; only directions are used).
     inv_view_proj: mat4x4<f32>,
-    // x = exposure scale (2^EV).
+    // x = exposure scale (2^EV), y = tonemapper (aktis_scene::Tonemapper::code).
     params: vec4<f32>,
     // xyz = the camera's mesh-relative position, w = 1: show `flat_sky` instead of the map.
     eye: vec4<f32>,
@@ -47,13 +47,6 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
     out.clip = vec4<f32>(p, 0.0, 1.0);
     out.ndc = p;
     return out;
-}
-
-// Narkowicz's ACES filmic fit (same as `aktis_pt::color::aces`).
-fn aces(x: vec3<f32>) -> vec3<f32> {
-    let c = max(x, vec3<f32>(0.0));
-    return clamp(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14), vec3<f32>(0.0),
-        vec3<f32>(1.0));
 }
 
 // Whether column `c` holds a box (mirror of CloudLayer::is_box).
@@ -160,7 +153,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let u = 0.5 + atan2(dir.x, -dir.z) / (2.0 * PI);
     let v = acos(clamp(dir.y, -1.0, 1.0)) / PI;
     let l = textureSampleLevel(sky_map, sky_sampler, vec2<f32>(fract(u), v), 0.0).rgb;
-    var color = aces(l * bg.params.x);
+    var color = tonemap(l * bg.params.x, u32(bg.params.y));
     if bg.eye.w > 0.5 {
         color = bg.flat_sky.rgb;
     }

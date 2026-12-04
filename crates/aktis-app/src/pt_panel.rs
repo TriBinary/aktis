@@ -54,8 +54,8 @@ pub enum SavedSunMode {
     High,
 }
 
-/// The path tracer's light and sun sampling (M14 tasks 5–6), as saved in the project's
-/// `[engine]` (and between runs) and as a job renders with.
+/// The path tracer's light and sun sampling (M14 tasks 5–6) and render passes (M15 task 3),
+/// as saved in the project's `[engine]` (and between runs) and as a job renders with.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Lighting {
@@ -67,6 +67,8 @@ pub struct Lighting {
     pub sun: SavedSunMode,
     /// Transmissivity cap of tinted glass.
     pub tint_cap: f32,
+    /// Render passes and light groups ([`PathTracerSettings::passes`]).
+    pub passes: bool,
 }
 
 impl Default for Lighting {
@@ -92,6 +94,7 @@ impl Lighting {
                 SunMode::HighQuality => SavedSunMode::High,
             },
             tint_cap: s.transmissivity_cap,
+            passes: s.passes,
         }
     }
 
@@ -117,6 +120,7 @@ impl Lighting {
         } else {
             1.0
         };
+        s.passes = self.passes;
     }
 }
 
@@ -365,7 +369,7 @@ pub fn ui(
     action
 }
 
-/// Lights, light-grid cell, sun sampling and tint cap (M14 tasks 2, 5, 6).
+/// Lights, light-grid cell, sun sampling and tint cap (M14 tasks 2, 5, 6), Passes (M15).
 fn lighting_ui(ui: &mut egui::Ui, settings: &mut PathTracerSettings, path: bool) {
     ui.add_enabled_ui(path, |ui| {
         theme::row(ui, "Lights", |ui| {
@@ -410,6 +414,9 @@ fn lighting_ui(ui: &mut egui::Ui, settings: &mut PathTracerSettings, path: bool)
                 ),
             )
             .on_hover_text("Light through tinted glass; above 1 brightens it")
+        });
+        theme::row(ui, "Passes", |ui| {
+            theme::segmented(ui, &mut settings.passes, &[(true, "On"), (false, "Off")])
         });
     });
 }

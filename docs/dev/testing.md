@@ -371,6 +371,18 @@ M14 (materials and lighting) added:
 | aktis-render | `preview.rs`: `back_to_front_draws_the_farthest_quad_first`; GPU (`preview_gpu.rs`): `translucent_faces_blend_back_to_front_from_either_side` (red and blue stained glass seen from north and south, in one section and in two: the nearer colour wins; fails without sorting) |
 | aktis-app | `pt_panel.rs`: the lighting settings round-trip and clamp; `project_file`: `[engine]` `lights`, `light_cell`, `sun`, `tint_cap` round-trip, clamp and default for older files, materials and block light in a project round-trip; `new_project.rs`: new projects get the material defaults, a base project's list is kept; `materials.rs`: the search lists blocks, then tags, then groups, without targets already added |
 
+M15 (output) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-scene | `post.rs`: tonemapper codes are distinct and names round-trip; `post_changes_dont_count_for_eq_except_post` (files without `[post]` keep ACES) |
+| aktis-render | `tonemap.rs`: every curve is monotonic, bounded and black at 0, matches its formula at sample points, and `Look` applies exposure before the curve; `export.rs`: PNG and 16-bit PNG round-trip, JPEG is close and has no alpha, `exr_round_trips_exactly_with_layers` (beauty and `noisy` bit for bit, layer lookup), `display_formats_tonemap_and_unpremultiply`, wrong buffer sizes and missing folders are errors |
+| aktis-pt | `timer.rs`: `pass_count_fills_the_budget_and_ramps_up`, `implausible_timestamps_are_refused` (zero and reversed ticks, longer than the wall time); GPU (`pt_gpu.rs`): `tonemappers_match_the_cpu_curves_and_post_changes_redraw_without_samples`, `saved_radiance_equals_the_accumulation_and_tonemaps_to_the_display`, `a_frame_budget_traces_several_passes_with_the_same_result` (with and without `TIMESTAMP_QUERY`: fewer calls, a bit-identical image, a pass time within the budget) |
+| aktis-scene (passes) | `post.rs`: `light_groups_round_trip_and_default_to_identity` (weights clamp, partial tables fill in) |
+| aktis-pt (passes) | `passes.rs`: `means_depth_and_mix_from_sums`; GPU (`pt_gpu.rs`): `light_groups_add_up_to_the_beauty_and_remix_without_samples` (sun, sky and a glowing block: the beauty is bit-identical with passes on, sun + sky + block equal it per pixel within 10⁻⁴, emission ≤ block, depth of the glow, the floor and the sky; a remix keeps the samples, changes `Stamp::mix` and matches the CPU mix within 1/255, also after the next pass) |
+| aktis-app (passes) | `job_runner` (GPU): `exr_frames_hold_the_pass_layers` (every layer and channel name, the beauty equals the mixed groups, no depth without a world); `project_file`: `[engine] passes` round-trips |
+| aktis-app | `viewport.rs`: `a_post_change_keeps_the_accumulation_but_renders_the_preview`; `job`: `snapshots_fall_on_multiples_below_the_target` and output paths per format; `job_runner` (GPU): `writes_every_format_and_exr_copies` (PNG, 16-bit, JPEG, EXR, for every engine; the PNG equals its EXR copy tonemapped, with a `noisy` layer in OIDN builds), `snapshots_every_n_samples` (a 256-spp render at N = 64 writes 3); `render_history.rs`: `companions_go_with_their_render_and_exports_convert`; `project_file`: `snapshot_every` round-trips |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

@@ -664,7 +664,14 @@ fn value_fields(
         Some(Value::Vec3(x)) => {
             let mut v = x.to_array().map(f64::from);
             let mut changed = false;
-            let colour = matches!(p, Property::FogColor | Property::WaterColor);
+            let colour = matches!(
+                p,
+                Property::FogColor
+                    | Property::WaterColor
+                    | Property::PostSunColor
+                    | Property::PostSkyColor
+                    | Property::PostBlockColor
+            );
             let w = if colour { 46.0 } else { 62.0 };
             for c in &mut v {
                 changed |= drag(c, w, ui);

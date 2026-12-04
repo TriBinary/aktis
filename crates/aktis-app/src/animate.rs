@@ -499,6 +499,12 @@ pub fn label(property: Property) -> (&'static str, &'static str) {
         Property::WaterMurk => ("Water", "Murk"),
         Property::WaterPlaneHeight => ("Water", "Plane level"),
         Property::BlockLightStrength => ("Block light", "Strength"),
+        Property::PostSunStrength => ("Light groups", "Sun"),
+        Property::PostSunColor => ("Light groups", "Sun colour"),
+        Property::PostSkyStrength => ("Light groups", "Sky"),
+        Property::PostSkyColor => ("Light groups", "Sky colour"),
+        Property::PostBlockStrength => ("Light groups", "Block light"),
+        Property::PostBlockColor => ("Light groups", "Block colour"),
     }
 }
 
@@ -544,6 +550,12 @@ pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
         Property::WaterMurk => (0.001, 0.0..=f64::MAX),
         Property::WaterPlaneHeight => (0.5, any),
         Property::BlockLightStrength => (0.01, 0.0..=f64::MAX),
+        Property::PostSunStrength | Property::PostSkyStrength | Property::PostBlockStrength => {
+            (0.01, 0.0..=f64::from(aktis_scene::MAX_GROUP_STRENGTH))
+        }
+        Property::PostSunColor | Property::PostSkyColor | Property::PostBlockColor => {
+            (0.005, 0.0..=1.0)
+        }
     }
 }
 

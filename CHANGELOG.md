@@ -8,6 +8,22 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Export formats: the Image workspace's Export menu saves a render as PNG, PNG 16-bit, JPEG
+  or EXR, and Deliver adds PNG 16-bit, JPEG and EXR sequences (an EXR preset too). EXR
+  holds linear light before tonemapping, with the denoised image and a `noisy` layer.
+  Path-traced renders also keep `renders/NNNN.exr`, so later exports lose nothing. ADR 0030.
+- Tonemappers: Post › Tonemapping › Curve picks ACES (as before), AgX, Hable, Reinhard or
+  None for the path tracer and the preview's sky. Saved as `[post]`; changing it keeps the
+  samples.
+- Progress snapshots: Render › Snapshots saves a PNG every N samples while an Image render
+  runs (`renders/0004_s0064.png`).
+- Render passes: Render › Passes makes the path tracer also keep sun, sky and block light,
+  emission and depth; EXR frames and renders get them as layers, with albedo and normal.
+  ADR 0031.
+- Light groups: with Passes on, Post › Light groups changes the strength and colour of the
+  sun, sky and block light after rendering, without starting over. Each can be keyed.
+- Faster convergence: the path view traces as many passes per frame as fit in 12 ms of GPU
+  time instead of one, so images clean up several times faster on a fast GPU.
 - Material overrides: the Inspector's new Materials tab gives blocks, block tags
   (`#minecraft:leaves`, read from the game and the world's datapacks) or groups (Glass,
   Leaves, Plants, Ores, Metal blocks) their own emission, smoothness, metalness, index of

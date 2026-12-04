@@ -20,7 +20,7 @@ finishes.
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Done |
 | M13 | Water | Waves, water plane, clarity and colour, murky water, preview water | Done |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Done |
-| M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Planned |
+| M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | In progress |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Planned |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Planned |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Planned |
@@ -37,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M15–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M16–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -1973,7 +1973,138 @@ Out of scope for M14: keyed override values (answer 11, M20 task 3), viewport pi
 (answer 13, M21 task 5), overrides in the preview and shader packs (answer 14), a light BVH
 (decision 3), and lights outside the detail area (answer 20, M22 task 6).
 
-## Planned milestones (M15–M23)
+## M15: Output & render workflow (in progress)
+
+Goal: deliver renders the way artists and render farms need them.
+
+Decisions:
+1. EXR crate and compression. [Pure-Rust `exr`, ZIP compression]
+2. Render passes: saved as separate files or layers of one EXR. [Layers in one EXR, separate
+   PNGs for 8-bit]
+3. Render dump format: raw `f32` accumulation + sample count + project hash, compressed.
+   [zstd-compressed, Aktis's own format]
+4. Headless CLI name and flags. [`aktis render <project> --spp N --out file --set key=value`]
+
+Answers (maintainer, 2026-12-04, all defaults):
+
+1. EXR through the pure-Rust `exr` crate directly (the `image` crate writes only one RGBA
+   layer), ZIP compression.
+2. Passes are layers of one EXR; 8/16-bit PNG and JPEG hold the beauty only, passes as
+   separate PNGs only when asked.
+3. Render dumps: Aktis's own zstd-compressed format: a header (version, size, sample range,
+   project hash), then the raw `f32` sums of every accumulated buffer, light groups included.
+4. Headless: a subcommand, `aktis render <project> [--spp N] [--out file] [--set key=value]...
+   [--frames a-b] [--queue]`; today's flag-only command line keeps working.
+5. Built in four batches, each reviewed before the next: A = tasks 1, 2, 5, 8; B = 3, 4;
+   C = 6, 7, 11; D = 9.
+6. Passes and light groups are extra layers of the accumulation buffer (`vec4` × layers per
+   pixel, only the layers turned on), since `trace.wgsl` already uses the 8 storage buffers a
+   stage allows. Off by default: a Passes switch on the Render tab. Tiles (task 9) keep big
+   images under the buffer limit.
+7. The EXR holds linear radiance with exposure applied, before the tonemapper; premultiplied
+   alpha with a transparent background. The beauty is denoised when denoise is on, with a
+   `noisy` layer beside it.
+8. A Format choice (PNG 8-bit, PNG 16-bit, JPEG, EXR) in the Image workspace's Export… and as
+   image sequences in Deliver's presets. JPEG quality fixed at 92.
+9. Each path-tracer render in an Image project also writes `renders/NNNN.exr`; renders made
+   before that export to 8-bit formats only.
+10. Tonemapper: a new optional `[post]` table, `tonemapper = "aces" | "agx" | "hable" |
+    "reinhard" | "none"` (default `aces`); no curve parameters; not animatable. The path
+    tracer and the preview's sky background follow it; shader packs keep their own.
+11. Light-group mix: `[post.light_groups]`, sun, sky and block light, each a strength and a
+    colour, animatable; a change reruns only the display pass. Only with light groups on.
+12. Progress snapshots: Image renders only, every N spp (Render tab, 0 = off), saved as
+    `renders/NNNN_s0064.png`, not shown in the strip.
+13. Dumps: written on Stop, on closing mid-render and every N minutes, into
+    `<project>/dumps/`. The project hash covers everything that changes the image except
+    `[post]`. Merging needs different samples per machine: a sample offset
+    (`--seed-offset`). Merge in the Renders strip's menu and with `aktis render --merge`.
+14. Adaptive sampling: a spare layer holds the sum of squared luminance; finished pixels stop
+    adding (their count is the sum's `w`). Off by default; when on, a noise threshold
+    replaces the target spp. Dumps store it.
+15. Temporal denoising needs our own reprojection pass (OIDN has none): moved to M20 (task 5).
+16. More passes per frame: up to 12 ms of GPU work per displayed frame in the path view,
+    measured with timestamp queries where the device has them, else from frame time. No
+    setting.
+
+Batch B answers (maintainer, 2026-12-04, all defaults):
+
+1. One **Passes** switch on the Render tab (`[engine] passes`) turns on every extra layer;
+   the light-group mix works only with it on.
+2. Task 3's "direct sun, sky, block light" are the full light groups (direct and bounced), so
+   tasks 3 and 4 share three layers that add up to the beauty. The moon counts as sun; stars
+   and the night glow as sky.
+3. The beauty layer stays; passes add 4 `vec4` layers per pixel (sun + depth sum, sky + hit
+   count, block light, emission): 80 B per pixel instead of 16, only with Passes on. Albedo
+   and normal come from the feature buffer.
+4. Depth: distance in blocks from the camera to the first scattering point, the mean over
+   the samples that hit; 1e10 where none did. Emission: the glow seen at the first hit (part
+   of block light).
+5. Denoising works on the mixed image; a mix change runs the denoiser again. Pass layers in
+   the EXR stay noisy.
+6. The EXR's beauty is the mixed image; layers `sun`, `sky`, `block`, `emission` (RGB,
+   unmixed), `albedo` (RGB), `normal` (XYZ), `depth` (Z), plus `noisy`. Snapshots and the 8 and
+   16-bit formats hold the beauty only.
+7. Post › Light groups (only with Passes on): Sun, Sky, Block light, each a strength 0–8 and
+   a linear colour, keyable; `[post.light_groups] sun = { strength, color }`, likewise `sky`
+   and `block`.
+8. No pass viewer in the viewport and no separate pass PNGs for now.
+
+- [x] 1. **Float and 16-bit export** (render, app) *(M2, M7, M9; Chunky: PFM, TIFF32)*: EXR
+      (linear, before tonemapping), 16-bit PNG, JPEG for stills and the render queue.
+      *Verify:* round-trip tests; EXR values equal the accumulation buffer.
+      *Done:* `aktis_render::export` (`ImageFormat`, `HdrImage`, `write_exr` with the `exr`
+      crate: one part, ZIP, beauty `R G B A` plus prefixed layers); jobs write any format
+      (`FrameOutput`), EXR frames hold the denoised beauty and `noisy`; Image renders also write
+      `renders/NNNN.exr`; Export menu and EXR/16-bit/JPEG sequences in Deliver. Tests: EXR
+      round-trips bit for bit and equals the accumulation mean × 2^EV; the job's PNG equals
+      its EXR tonemapped. ADR 0030.
+- [x] 2. **Tonemappers** (scene, pt) *(Chunky: Hable, UE4, ACES, gamma-only filters)*: ACES
+      fit (today), AgX, Hable, Reinhard, none; choice in Post. *Verify:* curve unit tests.
+      *Done:* `[post] tonemapper`; `TONEMAP_WGSL` shared by the path tracer and the preview's
+      sky, CPU mirror in `aktis_render::tonemap`; Post › Tonemapping › Curve; a change redraws
+      without new samples (`eq_except_post`, `apply_post`). Tests: curve properties and
+      formulas; the GPU matches the CPU for every curve. Chunky's filters were not read.
+- [x] 3. **Render passes** (pt, render): albedo, normal, depth, emission, direct sun, sky,
+      block light. *Verify:* passes add up to the beauty image within noise.
+      *Done:* Render › Passes (`[engine] passes`): the accumulation gets `PASS_LAYERS` (5)
+      layers per pixel; every radiance term in `trace.wgsl` is credited to the sun, sky or
+      block layer; depth and emission ride along (`aktis_pt::passes`). EXR frames, Image
+      renders' EXR copies and stopped renders carry the layers (`ExrLayer` channel names).
+      Tests: sun + sky + block equal the beauty per pixel (within 10⁻⁴); the beauty is
+      bit-identical with passes on; depth and the EXR's layers. ADR 0031.
+- [x] 4. **Light groups** (pt, app): sun, sky and block light accumulated separately, mixed in
+      Post with per-group strength and colour, so a finished render can be relit. *Verify:*
+      all groups at 1 equal the normal render.
+      *Done:* `[post.light_groups]` (six tracks), Post › Light groups; the trace and display
+      passes mix the layers (`Look::groups`); a remix redraws without new samples and changes
+      the denoise `Stamp`, so the denoiser runs again. Tests: at weight 1 the image is the
+      normal render bit for bit; a remix matches the CPU mix within 1/255 without samples.
+- [x] 5. **Progress snapshots** (app) *(Chunky: saveSnapshots, dumpFrequency)*: save a PNG
+      every N samples during a long render. *Verify:* snapshot count for a 256-spp render at
+      N = 64.
+      *Done:* Render › Snapshots (Image projects, `[engine] snapshot_every`), files
+      `renders/NNNN_s0064.png` trashed with their render. Test: 3 snapshots (64, 128, 192).
+- [ ] 6. **Render dumps** (pt, app) *(Chunky: RenderDump, -merge-dump)*: save the accumulation
+      buffer; resume after closing; merge dumps of the same project from several machines;
+      the render queue resumes part-way through a frame. *Verify:* render 64 + resume 64 equals
+      128 straight (same seeds); merging two 64-spp dumps gives a 128-spp image.
+- [ ] 7. **Adaptive sampling** (pt): stop sampling pixels whose error estimate is below a
+      threshold. *Verify:* equal error at fewer total samples on the test save.
+- [x] 8. **More passes per frame** (pt, app) *(path-tracer.md)*: several passes per displayed
+      frame within a time budget. *Verify:* spp per second rises when the GPU has headroom.
+      *Done:* `PathTracer::set_frame_budget` (12 ms in the viewport, off in jobs), `PassTimer`
+      (timestamps when plausible, else submit-to-done wall time; Metal's timestamps proved
+      unusable), at most 64 passes and twice the last count. Test: 48 passes in 6 calls
+      instead of 48, bit-identical image (M5 Max).
+- [ ] 9. **Tiled rendering** (pt, app) *(M9)*: images larger than the GPU texture limit, in
+      tiles. *Verify:* a 2×2 tiled render equals the untiled one at a size both can do.
+- [ ] ~~10. Temporal denoising~~: moved to M20 task 5 (answer 15).
+- [ ] 11. **Headless rendering** (app) *(M7; Chunky: -render, -target, -set, -snapshot)*:
+      render a project or queue from the command line with setting overrides, no window.
+      *Verify:* CLI integration test renders a fixture project to PNG.
+
+## Planned milestones (M16–M23)
 
 Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
 and the subsystem docs' open questions, plus features studied in
@@ -1994,47 +2125,6 @@ Rules for building them:
   file-format or engine-architecture choices.
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M15: Output & render workflow (planned)
-
-Goal: deliver renders the way artists and render farms need them.
-
-Decisions:
-1. EXR crate and compression. [Pure-Rust `exr`, ZIP compression]
-2. Render passes: saved as separate files or layers of one EXR. [Layers in one EXR, separate
-   PNGs for 8-bit]
-3. Render dump format: raw `f32` accumulation + sample count + project hash, compressed.
-   [zstd-compressed, Aktis's own format]
-4. Headless CLI name and flags. [`aktis render <project> --spp N --out file --set key=value`]
-
-- [ ] 1. **Float and 16-bit export** (render, app) *(M2, M7, M9; Chunky: PFM, TIFF32)*: EXR
-      (linear, before tonemapping), 16-bit PNG, JPEG for stills and the render queue.
-      *Verify:* round-trip tests; EXR values equal the accumulation buffer.
-- [ ] 2. **Tonemappers** (scene, pt) *(Chunky: Hable, UE4, ACES, gamma-only filters)*: ACES
-      fit (today), AgX, Hable, Reinhard, none; choice in Post. *Verify:* curve unit tests.
-- [ ] 3. **Render passes** (pt, render): albedo, normal, depth, emission, direct sun, sky,
-      block light. *Verify:* passes add up to the beauty image within noise.
-- [ ] 4. **Light groups** (pt, app): sun, sky and block light accumulated separately, mixed in
-      Post with per-group strength and colour, so a finished render can be relit. *Verify:*
-      all groups at 1 equal the normal render.
-- [ ] 5. **Progress snapshots** (app) *(Chunky: saveSnapshots, dumpFrequency)*: save a PNG
-      every N samples during a long render. *Verify:* snapshot count for a 256-spp render at
-      N = 64.
-- [ ] 6. **Render dumps** (pt, app) *(Chunky: RenderDump, -merge-dump)*: save the accumulation
-      buffer; resume after closing; merge dumps of the same project from several machines;
-      the render queue resumes part-way through a frame. *Verify:* render 64 + resume 64 equals
-      128 straight (same seeds); merging two 64-spp dumps gives a 128-spp image.
-- [ ] 7. **Adaptive sampling** (pt): stop sampling pixels whose error estimate is below a
-      threshold. *Verify:* equal error at fewer total samples on the test save.
-- [ ] 8. **More passes per frame** (pt, app) *(path-tracer.md)*: several passes per displayed
-      frame within a time budget. *Verify:* spp per second rises when the GPU has headroom.
-- [ ] 9. **Tiled rendering** (pt, app) *(M9)*: images larger than the GPU texture limit, in
-      tiles. *Verify:* a 2×2 tiled render equals the untiled one at a size both can do.
-- [ ] 10. **Temporal denoising** (pt, app) *(M7)*: OIDN with temporal features or a reprojection
-      pass for animations. *Verify:* lower frame-to-frame flicker on a test sequence.
-- [ ] 11. **Headless rendering** (app) *(M7; Chunky: -render, -target, -set, -snapshot)*:
-      render a project or queue from the command line with setting overrides, no window.
-      *Verify:* CLI integration test renders a fixture project to PNG.
 
 ### M16: Block entities (planned)
 
@@ -2163,6 +2253,10 @@ Decisions:
       values at the playhead.
 - [ ] 4. **Centring the first load on a keyed camera** *(M8)*. *Verify:* load centre follows
       the first key.
+
+- [ ] 5. **Temporal denoising** (pt, app) *(M15 task 10, M7)*: a reprojection pass with
+      motion vectors (OIDN has no temporal mode). *Verify:* lower frame-to-frame flicker on a
+      test sequence.
 
 ### M21: Projects II (planned)
 

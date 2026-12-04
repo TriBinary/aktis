@@ -50,6 +50,11 @@ as label/value rows; all UI text cut down (see "UI text"). Then motion and acces
 motion, keyboard focus rings, screen-reader names for custom-drawn widgets, and a New
 Project dialog that keeps its size between modes.
 
+**Output (M15, in progress, ADRs 0030, 0031):** export and frames in PNG, PNG 16-bit, JPEG
+and EXR (see "Image workspace", "Video encoding" and "Render queue"), Post › Tonemapping,
+progress snapshots, several path-tracer passes per viewport frame (see "Viewport"), and
+Render › Passes with Post › Light groups (see "Video workspace").
+
 ## Design
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
@@ -182,7 +187,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
 | `app/recovery.rs` | The autosave tick, the quit question (Save / Don't Save / Cancel), the recovery question (Recover / Discard), an untitled reset at start-up |
 | `app/workspace/image.rs` | The Image workspace: Views, Render Image (a hidden still job into `renders/`, Stop and Cancel), the Renders strip, showing a render, A/B compare, Export… |
-| `render_history.rs` | An Image project's renders: `renders/NNNN.png` and `renders/index.toml` (engine, spp, size, time, view, pinned, stopped), keep 20 unpinned, numbering, delete dropped files |
+| `render_history.rs` | An Image project's renders: `renders/NNNN.png` and `renders/index.toml` (engine, spp, size, time, view, pinned, stopped, tonemapper), keep 20 unpinned, numbering, delete dropped files; companions (`NNNN.exr`, `NNNN_s<digits>.png`) go with their render; `can_export` / `export` in any format (M15) |
 | `app/workspace/deliver.rs` | Video › Deliver: output presets, format details, ffmpeg, destination, what a render covers, the frame at the playhead and the render queue |
 | `app/workspace/viewport.rs` | The viewport: engines at the canvas times the Preview scale, overlays, frame guide, composition guides and safe areas, Key camera, the job's view |
 | `app/workspace/video.rs` | Video parts: playback, the transport bar, Camera moves, the Orbit helper, the bottom panel, the render queue (adding jobs to the destination), jobs and encoding |
@@ -646,10 +651,20 @@ written). The latest failure's message shows under the list.
   (path view, the job's settings; the panel's are restored afterwards) pass after pass
   until its spp; a shader pack once, after 16 warm-up renders before the job's first frame,
   so consecutive frames get the previous frame's matrices (TAA, motion blur). The image is
-  read back (tonemapped RGBA8) and a writer thread encodes the PNG while the next frame
+  read back (tonemapped RGBA8) and a writer thread encodes the file while the next frame
   renders; at most 2 frames wait. With Denoise (builds with OIDN) the path tracer's
   radiance goes to a denoiser worker, one frame at a time (it skips older queued inputs),
-  and the writer tonemaps the result like the path tracer's display.
+  and the writer tonemaps the result like the path tracer's display. Formats (M15 task 1,
+  `JobSpec::output: FrameOutput`): PNG, PNG 16-bit, JPEG or EXR (`aktis_render::export`).
+  The path tracer's radiance is read back instead of the RGBA8 texture when the frame is
+  denoised, the format keeps more than 8 bits, or the job writes an EXR copy; EXR frames
+  hold the denoised beauty and a `noisy` layer, and with Passes the pass layers (`sun`,
+  `sky`, `block`, `emission`, `albedo`, `normal`, `depth`; M15 task 3; also in Image
+  renders' EXR copies, stopped ones included). Files are written as `.part` and renamed.
+  Image renders (`QueuedJob::history`) also write `NNNN.exr` beside a path-traced PNG
+  (`JobSpec::exr_copy_path`) and, with `[engine] snapshot_every`, an 8-bit
+  `NNNN_s0064.png` at each multiple below the target (`job::snapshot_due`,
+  `snapshot_path`).
 - **While the queue runs** (also while loading or paused): the viewport shows the job's
   engine output, fitted, with "Render job · status · frame n / N (· spp)", and can't be
   flown (while a job's world loads it shows the editor's scene). Playback, K, Orbit…, the
@@ -673,7 +688,7 @@ before):
 
 | Control | Does |
 |---|---|
-| Format | PNG sequence, MP4 H.264 (default), MP4 H.265, MOV ProRes 422 HQ. Video formats are greyed out without ffmpeg ("Needs ffmpeg") or when the ffmpeg has no encoder for them ("Not in this ffmpeg"). With a transparent background (M12) H.264 and H.265 are greyed out ("No transparency", `OutputFormat::keeps_alpha`), a format already chosen shows "Drops transparency", and ProRes encodes as 4444 with alpha. Animation jobs only; stills are always PNG. Changing it resets the quality to the codec's default |
+| Format | PNG sequence, PNG 16-bit sequence, JPEG sequence, EXR sequence (M15 task 1), MP4 H.264 (default), MP4 H.265, MOV ProRes 422 HQ. Video formats are greyed out without ffmpeg ("Needs ffmpeg") or when the ffmpeg has no encoder for them ("Not in this ffmpeg"). With a transparent background (M12) H.264, H.265 and JPEG are greyed out ("No transparency", `OutputFormat::keeps_alpha`), a format already chosen shows "Drops transparency", and ProRes encodes as 4444 with alpha. Stills (Add still) use the format's image type (`OutputFormat::frames`: PNG for the video formats). Changing it resets the quality to the codec's default |
 | Quality (CRF) | H.264/H.265 only: 0–51 (18 / 22). The bundled ffmpeg's system encoders get a bitrate derived from it |
 | Keep frames | Video only: keep the PNG frames after encoding |
 | ffmpeg line | "9.1" (path on hover; in releases the bundled one), or "Not found" with how to install it (Homebrew / winget; only `cargo run` builds without one get there). **Choose…** picks the executable (saved as `ffmpeg_path` in `app.ron`), **Automatic** searches again |
@@ -798,8 +813,9 @@ the Project panel's Centre is custom (worlds loaded with Spawn, or already re-ce
 
 eframe creates the wgpu device. `main.rs` replaces `WgpuSetupCreateNew::device_descriptor` so
 the device gets **`adapter.limits()`**: the block texture array can need more than wgpu's
-default 256 layers (up to ~1 250 for every 26.3 texture; Metal and DX12 allow 2 048). The app
-shares eframe's device and queue with the engines through `GpuContext`.
+default 256 layers (up to ~1 250 for every 26.3 texture; Metal and DX12 allow 2 048). It also
+asks for `TIMESTAMP_QUERY` when the adapter has it (the path tracer's pass timer, M15 task
+8). The app shares eframe's device and queue with the engines through `GpuContext`.
 
 ### App icon
 
@@ -946,7 +962,11 @@ with the reason. Builds without the feature skip it.
   `<n>spp` (`<n>spp denoised`) or `preview`; `.png` is added if missing. The panel shows "Saved <path>" or the error.
   Disabled until the engine has rendered once.
 - While the path tracer is on screen the overlay shows its progress ("Path Tracer 37 / 256
-  spp"); it adds one sample per frame until the target and then idles.
+  spp"); it adds samples until the target and then idles: as many passes per frame as fit
+  in 12 ms of GPU time (M15 task 8, `VIEWPORT_PASS_BUDGET`; see
+  [path-tracer.md → Frame budget](path-tracer.md#frame-budget-timer-m15-task-8-working)).
+  A Post change (exposure, tonemapper) redraws without starting over: the scheduler compares
+  scenes with `FrameKey::eq_except_post` and calls `RenderEngine::apply_post`.
 - When a world finishes loading, the camera is put 40 blocks south-east of the centre and 30
   up, looking at it.
 
@@ -1047,8 +1067,8 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 | Camera | Position, yaw and pitch readouts, Roll, **Projection** (M11 tasks 5–6: Perspective, Orthographic, Fisheye, Stereographic, 360° (equirectangular), Panoramic (slot), VR left, VR right, VR both (M11 task 7: omni-directional stereo, both = left eye on top); tooltip "Fisheye, panoramas and VR: path tracer only", the preview and shader packs show a perspective stand-in; not keyed, so it edits the base scene; choosing 360° or one VR eye sets the canvas to 2:1 and VR both to 1:1, `Canvas::with_ratio` from `Projection::canvas_ratio`, keeping the width, even sides in Video, and a note under it says "Canvas set to 2:1" (or 1:1), or warns "Canvas isn't 2:1" with **Fix** if the canvas was changed since; with a VR projection, **Eye gap**: eye separation in blocks, 0–1, ◆ keyable), FOV (vertical; stays when the canvas changes; up to 110° for perspective, 360° fisheye, 300° stereographic, 150° panoramic; none for 360°) or **Height** (orthographic view height in blocks, 0.1–1024, logarithmic, ◆ keyable) instead, **Isometric** (M11 task 5): NE, NW, SE, SW buttons turn the camera into an orthographic view from that corner (`iso::preset`: yaw 45/315/135/225°, pitch 35.26° = atan(1/√2), roll 0), keeping the first block on the view axis (or the focus point) in the middle and putting the camera 256 blocks back from it, Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
 | Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), Block light (Strength, ◆ keyable, path tracer only; M14 task 5), then Fog (density, height falloff, base height, layers, colour, forward scattering), then Water (waves, height, frequency, colour, clarity, murk, plane; M13). New projects start with the Physical sky (M12) and Noise waves (M13) |
 | Materials | M14 task 1 (ADR 0028), a "Path tracer only." note, then **Overrides**: the scene's `[[materials]]` in order, each a selectable row with its target and **−** (Remove). **Add**: a search field ("Block, #tag or group") listing up to 8 matches: the loaded world's block ids, then block tags (`#…`), then groups (`group:…`), leaving out targets already in the list; a click adds that target, Enter adds the first match or the typed id. The chosen override's section: Emission (0–16), Smoothness, Metalness, IOR (1–3), Refractive (On/Off), Subsurface, each behind a checkbox that sets the field (unset = the pack's or vanilla look). Not keyed: edits go to the base scene and are undo steps. The app resolves the list with the world's block tags whenever it or the world changes (`sync_materials`; a running job's scene while it renders). New projects start with Glass refractive and Leaves and Plants at subsurface 0.4 |
-| Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
-| Post | Exposure (EV, moved here from the path-tracer controls) |
+| Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise; lighting: Lights, Light cell, Sun, Tint cap and **Passes** On/Off (M15 task 3: render passes and light groups, saved as `[engine] passes` in `Lighting`); Image projects: **Snapshots**, every N spp, 0 = off, M15 task 5), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
+| Post | Exposure (EV, moved here from the path-tracer controls); **Tonemapping** › Curve (M15 task 2): ACES, AgX, Hable, Reinhard, None (`scene.post.tonemapper`; hover "Path tracer and preview sky"; not keyed); **Light groups** (M15 task 4, only with Passes on): Sun, Sky, Block light, each a strength slider (0–8) and a Colour button, all ◆ keyable; changing any of these keeps the path tracer's samples (after a remix, automatic denoising runs again) |
 
 In Video projects a **◆** stands in front of each animatable field (position, yaw, pitch,
 roll, FOV, sun, haze, every fog value, exposure): filled when a key is at the playhead.
@@ -1060,7 +1080,7 @@ animated yet it turns its stopwatch on with a key at the playhead
 
 | Area | Content |
 |---|---|
-| Left: Output | Presets: **Web** (H.264, CRF 18), **Small** (H.264, CRF 28), **Archive** (H.265, CRF 22), **Edit** (ProRes 422 HQ), **Frames** (PNG sequence); Custom shows when the settings match none. Video presets are greyed without ffmpeg, and H.264/H.265 ones with a transparent background. Below: format, quality, Keep frames, ffmpeg (see "Video encoding") |
+| Left: Output | Presets: **Web** (H.264, CRF 18), **Small** (H.264, CRF 28), **Archive** (H.265, CRF 22), **Edit** (ProRes 422 HQ), **Frames** (PNG sequence), **EXR** (EXR sequence, M15); Custom shows when the settings match none. Video presets are greyed without ffmpeg, and H.264/H.265 ones with a transparent background. Below: format, quality, Keep frames, ffmpeg (see "Video encoding") |
 | Left: Destination | The file or folder animation jobs write: by default `<project>/exports/<name>.mp4` (`.mov` for ProRes; a folder `exports/<name>/` for frames), created when a job is added. **Choose…** picks a video file or a frames folder (`[output] path`); **Default** goes back to the exports folder. A chosen file adapts to the format (`fly.mp4` → `fly.mov`, or the folder `fly/` for frames). An untitled project without a chosen place asks when a job is added, as before |
 | Left: Render | Frames in to out, the fps, the canvas size, the engine (and spp) |
 | Centre | The frame at the playhead, with the transport bar under it |
@@ -1107,17 +1127,21 @@ undo). Planned: a small picture per view.
 Render tab's samples (with denoise as set there), the preview and shader packs one frame.
 It runs as a still job through the render queue machinery (hidden in Image projects:
 loading the project's world and building its pack as needed), into `renders/NNNN.png` in the
-project folder; an untitled project is saved first. While it runs the bar shows
+project folder (path tracer: also `renders/NNNN.exr`, the radiance before the tonemapper, and
+with Snapshots `renders/NNNN_s0064.png`… while it runs; M15); an untitled project is saved first. While it runs the bar shows
 "120 / 256 spp" (or "Preparing") and a spinner with **Stop** (path tracer: saves the image as
-far as it got, marked "stopped") and **Cancel** (throws it away), and the viewport shows the
+far as it got, marked "stopped", with its EXR) and **Cancel** (throws it away), and the viewport shows the
 render as it accumulates. A finished render joins the strip and is shown.
 
 **Renders strip** (`render_history.rs`): newest first, with a thumbnail (decoded once,
 192 px), "#4 · 256 spp" and "pinned". Click shows the render fitted in the centre with its
 details ("#4 · Path tracer · 256 spp · 1920 × 1080 · 12 s · Gate"); **Live** or Esc goes
 back to the engine. Right-click: **Compare** (with the shown render), **Pin** (always keep) /
-Unpin, **Move to Trash**. **Export…** copies the shown render to a PNG anywhere
-(suggested "<project> 0004.png"). The last 20 unpinned renders are kept; older ones are
+Unpin, **Move to Trash** (its EXR and snapshots go too). **Export** (M15 task 1) is a menu of
+formats: PNG, PNG 16-bit, JPEG, EXR; the chosen one saves the shown render anywhere
+(suggested "<project> 0004.png", the format's extension). Renders with an EXR convert from it
+(tonemapped with the curve they were made with, `RenderEntry::tonemapper`); older ones offer
+only PNG and JPEG (`render_history::can_export`). The last 20 unpinned renders are kept; older ones are
 deleted when a new one arrives; pinned ones never drop. `renders/index.toml` lists them;
 an entry whose file was deleted by hand is dropped, and numbers are never reused.
 
@@ -1209,7 +1233,7 @@ line's `--world` keeps working: it opens an untitled Video project on that world
 | Bar | ΑΚΤΙΣ (Home) · File · Edit · name (`•` unsaved) · mode · canvas chip `3840 × 2160` (Video adds `30 fps · 0:10`) · engine (Preview / Path tracer / Shader pack) · Video: Animate / Deliver, Render (built: tasks 6–7; one bar since ADR 0023) |
 | Left: World | World and selection (today's Project panel minus the install lists), resource packs, shader pack, memory budget |
 | Centre | Viewport showing the canvas frame; Fit / 100 %; Preview scale 25 / 50 / 100 % |
-| Right: Inspector | Tabs Camera (FOV, roll, speed), Light (sun, sky, fog), Render (engine settings, samples, denoise), Post (exposure) (built: task 7, see "Video workspace") |
+| Right: Inspector | Tabs Camera (FOV, roll, speed), Light (sun, sky, fog), Render (engine settings, samples, denoise), Post (exposure, tonemapping) (built: task 7, see "Video workspace") |
 
 **Canvas chip:** a popover with the mode's presets, custom width × height, aspect lock and
 orientation swap. A change is one undo step. `camera.fov_y` stays, so a wider canvas shows

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-27
+- **Extended by:** [ADR 0030](0030-image-output-and-tonemappers.md) (M15: a choice of tonemapper, float and 16-bit output from the accumulation)
 
 ## Context
 

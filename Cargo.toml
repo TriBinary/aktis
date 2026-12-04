@@ -42,7 +42,10 @@ ron = "0.12"
 
 # --- Minecraft formats ---
 zip = { version = "9", default-features = false, features = ["deflate"] }
-image = { version = "0.25", default-features = false, features = ["png", "hdr", "exr"] }
+image = { version = "0.25", default-features = false, features = ["png", "hdr", "exr", "jpeg"] }
+# Multi-layer OpenEXR output (M15 task 1): `image` writes only one RGBA layer. Same release
+# `image` already pulls in.
+exr = "1.74"
 fastanvil = "0.32"
 fastnbt = "2"
 flate2 = "1"

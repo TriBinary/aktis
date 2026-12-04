@@ -33,6 +33,11 @@ M14 (done, ADRs 0028 and 0029): **material overrides** (see "Material overrides"
 sampling modes, and **map-only emitters** as lights (see "Glowing blocks as lights"). Chunky's
 Material, MaterialsTab, EmitterSamplingStrategy, SunSamplingStrategy, emitter grid,
 transmissivity cap and subSurfaceScattering were read for behaviour only; no code was copied.
+M15 (in progress, ADR 0030): a choice of **tonemapper** (task 2; `[post]`, see "Path view" →
+Output), radiance for **float and 16-bit export** (task 1: `DenoiseInput::hdr`,
+`DenoisedImage::hdr`, see "Denoiser"), **several passes per frame** within a time budget
+(task 8, see "Frame budget"), and **render passes and light groups** (tasks 3–4, ADR 0031,
+see "Render passes and light groups").
 
 ## Design
 
@@ -66,8 +71,10 @@ speed for a real world; generated-world numbers are under "Performance".
 ```text
 PathTracer::new(gpu)
 pt.upload_world(gpu, &quad_grid, mesh.origin, assets.textures())   replaces the world
-pt.render(gpu, &FrameInput)   one pass (compute dispatch, 8×8 workgroups)
-pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means so far (blocking)
+pt.render(gpu, &FrameInput)   one pass, or several with a frame budget (compute dispatch, 8×8 workgroups)
+pt.read_features(gpu)         Option<Features { size, albedo, normal, coverage }>: means so far (blocking)
+pt.apply_post(gpu, &scene)    redraws with the scene's look (exposure, tonemapper, light-group mix), no new samples
+pt.has_passes()               the accumulation has pass layers (settings.passes, path view)
 ```
 
 | Piece | Detail |
@@ -99,7 +106,7 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 | Sky | A ray that hits nothing adds `throughput × sky_radiance(dir)` (Preetham, Nishita or a sky map, see "Sky and sun"); nothing if it leaves the world under water. Camera rays (bounce 0) also add the sun disk's radiance inside the disk (also through water). Rays that haven't bounced (seen directly, also through glass and water) take the seen multipliers instead (M12 task 6): sky × `sky.seen_intensity`, disk × `sun.seen_intensity` (0 with `sun.draw_disc` off); shadow rays and bounces keep the lighting values, so lit surfaces don't change. Bounce rays: without maps they don't (the shadow rays already count the sun); with maps a bounce ray inside the disk adds it × the MIS weight of its BRDF density against the sun's (1/Ω). After a water event since the last bounce: reflections only → the disk counts fully, any refraction → not at all (ADR 0013) |
 | Offset | Secondary rays start 10⁻³ blocks off the surface along the geometric normal |
 | Features | At the first surface the path scatters at: albedo and shading normal (see "Denoiser features"); no random numbers used, so the image is unchanged |
-| Output | NaNs dropped, radiance clamped to 10⁶ (the sun disk is ~4·10⁴ and must pass); added to the accumulation; mean × `2^camera.exposure` → ACES fit → sRGB → output (ADR 0008; CPU mirror `aktis_pt::color`). The features are added to the feature buffer in the same pass |
+| Output | NaNs dropped, radiance clamped to 10⁶ (the sun disk is ~4·10⁴ and must pass); added to the accumulation; mean × `2^camera.exposure` → the scene's tonemapper (`[post]`, `frame.config2.w`; ACES by default, see [render-core.md → Tonemappers](render-core.md#tonemappers-tonemap-m15-task-2)) → sRGB → output (ADRs 0008, 0030; CPU mirror `aktis_pt::color::display_look`). The features are added to the feature buffer in the same pass |
 
 ### Far terrain (`far`, M8 task 7, Working)
 
@@ -384,9 +391,11 @@ Engine side (`PathTracer`):
 | Call | What it does |
 |---|---|
 | `denoise_input(gpu)` | Path view only, after the first pass: reads the accumulation (mean colour, linear radiance before exposure) and the features back → `DenoiseInput` with the current stamp. Blocks (6.5 ms at 1280×720 once the GPU is idle) |
-| `show_denoised(gpu, &image, exposure)` | If the image's stamp and size match the current accumulation: uploads it (`vec4<f32>` per pixel, a = 1, buffer created on first use) and runs the display pass into the output texture; returns `false` (and changes nothing) for a stale image. `showing_denoised()` is true until the next pass or `show_raw` |
-| `show_raw(gpu, exposure)` | Runs the display pass over the accumulation: the raw image again (or with a new exposure) without tracing |
-| Display pass | `shaders/display.wgsl`, its own pipeline and bind group (uniform, the image buffer, the output texture, the feature buffer; so `trace.wgsl` keeps its storage-buffer count): rgb / a × 2^EV → ACES fit → sRGB, the path view's colour pipeline (ADR 0008; keep in step). With the last pass's `sky.transparent` (`size.z` = 1) the alpha is the raw mean coverage from the features and the colour (premultiplied, also when denoised: OIDN gets the premultiplied colour) is un-premultiplied first, so the denoiser keeps the alpha |
+| `show_denoised(gpu, &image, look)` | If the image's stamp and size match the current accumulation: uploads it (`vec4<f32>` per pixel, a = 1, buffer created on first use) and runs the display pass into the output texture; returns `false` (and changes nothing) for a stale image. `showing_denoised()` is true until the next pass or `show_raw` |
+| `show_raw(gpu, look)` | Runs the display pass over the accumulation: the raw image again (or with a new exposure or tonemapper) without tracing; `apply_post` calls it (or `show_denoised` with the last image) when the look changed |
+| Passes (M15) | `DenoiseInput::passes` holds the pass layers' means (`Passes`) when the engine has them, and `color` is then the light groups mixed as shown; `pass_layers(scale)` gives the EXR layers. `Stamp::mix` identifies the mix (0 without passes or with all weights 1), so a denoised image of another mix is stale; `apply_post` shows the raw image after a remix until the denoiser has the new one. The denoised buffer is one layer (the mixed image) |
+| Radiance for export (M15) | `DenoiseInput::hdr(scale)` / `DenoisedImage::hdr(scale, &raw)` → `HdrImage` (mean × 2^EV, premultiplied, alpha = mean coverage; the denoised one takes the raw alpha): what EXR and 16-bit PNG save, exactly the accumulation mean |
+| Display pass | `shaders/display.wgsl`, its own pipeline and bind group (uniform, the image buffer, the output texture, the feature buffer; so `trace.wgsl` keeps its storage-buffer count): rgb / a × 2^EV → tonemapper (`size.w`) → sRGB, the path view's colour pipeline (ADR 0008; keep in step). With the last pass's `sky.transparent` (`size.z` = 1) the alpha is the raw mean coverage from the features and the colour (premultiplied, also when denoised: OIDN gets the premultiplied colour) is un-premultiplied first, so the denoiser keeps the alpha |
 
 Auxiliary images: the accumulated albedo and normal means, passed as they are (OIDN's mode
 for aux images that may hold some noise: `cleanAux` off, no prefiltering; maintainer,
@@ -416,8 +425,40 @@ Generated world (`tests/pt_bench.rs`: radius 8, hills, caves, trees and transluc
 | Albedo view | 0.9–1.5 ms per pass |
 | Path view | 1.5–1.7 ms/spp (0 bounces), 5.7–7.2 ms/spp (2), 5.9–7.4 ms/spp (5) |
 
-So 256 spp take ~2 s of GPU time at 1280×720. The app adds one sample per frame, so on a
-60 Hz display 256 spp take ~4.3 s.
+So 256 spp take ~2 s of GPU time at 1280×720. Until M15 the app added one sample per frame,
+so on a 60 Hz display 256 spp took ~4.3 s; with the frame budget (below) the viewport traces
+as many passes per frame as fit in 12 ms.
+
+### Render passes and light groups (`passes`, M15 tasks 3–4, Working)
+
+With `PathTracerSettings::passes` (Render › Passes) in the path view, the accumulation holds
+`PASS_LAYERS` = 5 `vec4<f32>` per pixel (ADR 0031); changing it restarts the accumulation.
+
+| Layer | rgb | w |
+|---|---|---|
+| 0 beauty | radiance sum (as without passes) | sample count |
+| 1 sun | sun and moon light: shadow rays (surfaces, clouds, fog), the disk or moon seen, MIS-weighted disk hits | depth sum over the samples that hit |
+| 2 sky | sky light: image-sky samples, misses (also the stars and the night glow) | samples that hit |
+| 3 block | glowing blocks: light samples and emission hits | 0 |
+| 4 emission | emission hits before the first bounce (a part of block) | 0 |
+
+| Piece | Detail |
+|---|---|
+| Shader | Every `radiance +=` in `path_radiance` goes through `to_sun`, `to_sky`, `to_block` or `to_block_seen`, which add to private group sums; a miss splits the disk/moon (sun) from the sky. New radiance terms must do the same, or the groups stop adding up. Each group is cleaned like the radiance (NaN dropped, clamped to 10⁶); a sample whose radiance is NaN drops its groups too |
+| Depth | `distance(camera ray origin, first scattering point)` (surface, cloud or fog event: where the features are recorded); `Passes::depth` = sum / hits, `NO_DEPTH` (1e10) where no sample hit |
+| Mix | `frame.passes` (x = layers, y = mixing) and `frame.mix` (the three weights from `Look::groups`): with any weight ≠ 1 the trace and display passes show Σ weight × group / count, else the beauty layer, so at weight 1 the image is the passes-off image bit for bit |
+| CPU | `aktis_pt::passes`: `Passes::from_sums`, `mixed(weights)`, `exr_layers(scale, features)` (`sun`, `sky`, `block`, `emission` RGB × 2^EV, `albedo` RGB, `normal` XYZ, `depth` Z; unmixed), `mix` (one pixel), `exr_refs` |
+| Memory | 80 B per pixel instead of 16 (166 MiB at 1920×1080, 663 MiB at 3840×2160); `DeviceLimit` past the storage-buffer limit. Speed with passes on not measured yet |
+
+### Frame budget (`timer`, M15 task 8, Working)
+
+| Piece | Detail |
+|---|---|
+| Budget | `set_frame_budget(Some(d))`: `render` traces `passes_per_frame()` passes per call, each with its own frame uniform (sample index `samples + p`), so the image is bit-identical to one pass per call. The app sets 12 ms (`VIEWPORT_PASS_BUDGET`) for the viewport; render jobs set `None` (one pass per call, as before). No setting |
+| Measuring | `PassTimer` times one batch at a time: wall time from its first submission to the queue's work-done callback (which also counts work queued before it). With `TIMESTAMP_QUERY` (requested by the app when the adapter has it) timestamps on the first band's start and the last band's end are used instead when plausible (end after start, at most the wall time); after `MAX_BAD_READINGS` (3) bad readings in a row they're dropped. Metal on Apple Silicon gave `[0, 0]` and ends before starts (2026-12-04), so it uses wall time. `pass_time()`, `has_gpu_timer()` |
+| Next count | `next_pass_count(budget, batch, passes, current)`: as many passes as fit at the measured time per pass, at least 1, at most twice the current count (ramps up smoothly; drops at once) and `MAX_PASSES_PER_FRAME` (64) |
+| Result | The generated test scene at 64 × 36: 48 passes in 6 calls (32 per call, ~133 µs per pass; M5 Max) |
+
 
 Real world (`tests/pt_real.rs`, 2026-11-28): the 26.3 test save, radius 8 around spawn,
 overview camera, same machine and size. With the LabPBR pack Roundista 128x R32 (128 px,
@@ -520,9 +561,12 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 - The Nishita table samples the Mie glow round the sun every 1.4° of azimuth, and single
   scattering misses the extra brightness multiple scattering gives at deep twilight.
   (Default: accept; a bigger table or multiple scattering if renders show it.)
-- One sample per pixel per frame: the display rate (e.g. 60 Hz) limits how fast an image
-  converges even when the GPU could do more. (Default: several passes per frame within a
-  time budget, later.)
+- Light groups split by source only: fog in-scattering belongs to the light that scattered,
+  and there is no indirect-only or direct-only pass. Pass layers in the EXR stay noisy when
+  the beauty is denoised. (Decided M15.)
+- The frame budget is fixed at 12 ms of GPU passes per displayed frame, which can make the
+  UI less smooth on a slow GPU; wall-time measuring overestimates when other work is queued,
+  which only lowers the count. (Decided M15.)
 - Memory: quads are stored per instance (~56 B each plus lists), on top of the preview's
   meshes. Instancing by block state or dropping the preview's copy may be needed for big
   worlds. (Default: accept for M2; revisit in M8.)
