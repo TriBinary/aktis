@@ -5,7 +5,7 @@
 use crate::theme;
 use std::time::Duration;
 
-use aktis_pt::{PathTracerSettings, PtView};
+use aktis_pt::{LightMode, PathTracerSettings, PtView, SunMode};
 use aktis_render::Progress;
 use serde::{Deserialize, Serialize};
 
@@ -26,14 +26,110 @@ enum SavedView {
     NormalAov,
 }
 
+/// [`LightMode`] as saved: `none`, `one`, `block`, `all`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedLightMode {
+    /// [`LightMode::None`].
+    None,
+    /// [`LightMode::One`].
+    #[default]
+    One,
+    /// [`LightMode::OneBlock`].
+    Block,
+    /// [`LightMode::All`].
+    All,
+}
+
+/// [`SunMode`] as saved: `fast`, `importance`, `high`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedSunMode {
+    /// [`SunMode::Fast`].
+    #[default]
+    Fast,
+    /// [`SunMode::Importance`].
+    Importance,
+    /// [`SunMode::HighQuality`].
+    High,
+}
+
+/// The path tracer's light and sun sampling (M14 tasks 5–6), as saved in the project's
+/// `[engine]` (and between runs) and as a job renders with.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lighting {
+    /// How glowing blocks are sampled.
+    pub lights: SavedLightMode,
+    /// Light-grid cell size in blocks.
+    pub light_cell: u32,
+    /// How the sun and moon are sampled.
+    pub sun: SavedSunMode,
+    /// Transmissivity cap of tinted glass.
+    pub tint_cap: f32,
+}
+
+impl Default for Lighting {
+    fn default() -> Self {
+        Self::of(&PathTracerSettings::default())
+    }
+}
+
+impl Lighting {
+    /// The lighting part of `s`.
+    pub fn of(s: &PathTracerSettings) -> Self {
+        Self {
+            lights: match s.light_mode {
+                LightMode::None => SavedLightMode::None,
+                LightMode::One => SavedLightMode::One,
+                LightMode::OneBlock => SavedLightMode::Block,
+                LightMode::All => SavedLightMode::All,
+            },
+            light_cell: s.light_cell,
+            sun: match s.sun_mode {
+                SunMode::Fast => SavedSunMode::Fast,
+                SunMode::Importance => SavedSunMode::Importance,
+                SunMode::HighQuality => SavedSunMode::High,
+            },
+            tint_cap: s.transmissivity_cap,
+        }
+    }
+
+    /// Sets the lighting part of `s`, with out-of-range values clamped.
+    pub fn apply(&self, s: &mut PathTracerSettings) {
+        s.light_mode = match self.lights {
+            SavedLightMode::None => LightMode::None,
+            SavedLightMode::One => LightMode::One,
+            SavedLightMode::Block => LightMode::OneBlock,
+            SavedLightMode::All => LightMode::All,
+        };
+        s.light_cell = self.light_cell.clamp(
+            *aktis_pt::LIGHT_CELL_RANGE.start(),
+            *aktis_pt::LIGHT_CELL_RANGE.end(),
+        );
+        s.sun_mode = match self.sun {
+            SavedSunMode::Fast => SunMode::Fast,
+            SavedSunMode::Importance => SunMode::Importance,
+            SavedSunMode::High => SunMode::HighQuality,
+        };
+        s.transmissivity_cap = if self.tint_cap.is_finite() {
+            self.tint_cap.clamp(1.0, aktis_pt::MAX_TRANSMISSIVITY_CAP)
+        } else {
+            1.0
+        };
+    }
+}
+
 /// Path-tracer settings as kept between runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SavedPtSettings {
     view: SavedView,
     target_spp: u32,
     max_bounces: u32,
     pbr: bool,
+    #[serde(flatten)]
+    lighting: Lighting,
 }
 
 impl Default for SavedPtSettings {
@@ -57,12 +153,13 @@ impl SavedPtSettings {
             target_spp: s.target_spp,
             max_bounces: s.max_bounces,
             pbr: s.pbr,
+            lighting: Lighting::of(s),
         }
     }
 
     /// Engine settings, with out-of-range values (hand-edited or old files) clamped.
     pub fn to_settings(&self) -> PathTracerSettings {
-        PathTracerSettings {
+        let mut s = PathTracerSettings {
             view: match self.view {
                 SavedView::Path => PtView::Path,
                 SavedView::Albedo => PtView::Albedo,
@@ -74,9 +171,10 @@ impl SavedPtSettings {
             target_spp: self.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1),
             max_bounces: self.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1),
             pbr: self.pbr,
-            // Not a user setting: always sample glowing blocks as lights.
             ..PathTracerSettings::default()
-        }
+        };
+        self.lighting.apply(&mut s);
+        s
     }
 }
 
@@ -220,6 +318,7 @@ pub fn ui(
     } else {
         response.on_disabled_hover_text(pbr_hover_text(false));
     }
+    lighting_ui(ui, settings, path);
     settings.target_spp = settings.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
     settings.max_bounces = settings.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
 
@@ -261,8 +360,58 @@ pub fn ui(
 
     action.invalidate = settings.view != before.view
         || settings.max_bounces != before.max_bounces
-        || settings.pbr != before.pbr;
+        || settings.pbr != before.pbr
+        || Lighting::of(settings) != Lighting::of(&before);
     action
+}
+
+/// Lights, light-grid cell, sun sampling and tint cap (M14 tasks 2, 5, 6).
+fn lighting_ui(ui: &mut egui::Ui, settings: &mut PathTracerSettings, path: bool) {
+    ui.add_enabled_ui(path, |ui| {
+        theme::row(ui, "Lights", |ui| {
+            theme::segmented(
+                ui,
+                &mut settings.light_mode,
+                &[
+                    (LightMode::None, "None"),
+                    (LightMode::One, "One"),
+                    (LightMode::OneBlock, "Block"),
+                    (LightMode::All, "All"),
+                ],
+            )
+        });
+        let cells = *aktis_pt::LIGHT_CELL_RANGE.start()..=*aktis_pt::LIGHT_CELL_RANGE.end();
+        theme::row(ui, "Light cell", |ui| {
+            ui.add_enabled_ui(settings.light_mode != LightMode::None, |ui| {
+                theme::slider(
+                    ui,
+                    egui::Slider::new(&mut settings.light_cell, cells).suffix(" blocks"),
+                )
+                .on_hover_text("Nearby lights are picked more often")
+            });
+        });
+        theme::row(ui, "Sun", |ui| {
+            theme::segmented(
+                ui,
+                &mut settings.sun_mode,
+                &[
+                    (SunMode::Fast, "Fast"),
+                    (SunMode::Importance, "Importance"),
+                    (SunMode::HighQuality, "High"),
+                ],
+            )
+        });
+        theme::row(ui, "Tint cap", |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(
+                    &mut settings.transmissivity_cap,
+                    1.0..=aktis_pt::MAX_TRANSMISSIVITY_CAP,
+                ),
+            )
+            .on_hover_text("Light through tinted glass; above 1 brightens it")
+        });
+    });
 }
 
 #[cfg(test)]
@@ -302,9 +451,28 @@ mod tests {
             target_spp: 0,
             max_bounces: 1000,
             pbr: true,
+            lighting: Lighting {
+                light_cell: 1,
+                tint_cap: f32::NAN,
+                ..Lighting::default()
+            },
         };
         let c = wild.to_settings();
         assert_eq!((c.target_spp, c.max_bounces), (1, BOUNCE_RANGE.1));
+        assert_eq!((c.light_cell, c.transmissivity_cap), (2, 1.0));
+        for (light_mode, sun_mode) in LightMode::ALL
+            .into_iter()
+            .zip(SunMode::ALL.into_iter().cycle())
+        {
+            let s = PathTracerSettings {
+                light_mode,
+                sun_mode,
+                light_cell: 12,
+                transmissivity_cap: 2.5,
+                ..PathTracerSettings::default()
+            };
+            assert_eq!(SavedPtSettings::from_settings(&s).to_settings(), s);
+        }
     }
 
     #[test]

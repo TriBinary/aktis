@@ -23,6 +23,7 @@ impl AktisApp {
                 bounces: pt.max_bounces,
                 pbr: pt.pbr,
                 denoise: self.denoise_settings.enabled,
+                lighting: crate::pt_panel::Lighting::of(pt),
                 shader_pack: self.chosen_shader_pack(),
             },
             scene: self.scene.clone(),
@@ -302,6 +303,7 @@ impl AktisApp {
         pt.target_spp = file.engine.spp;
         pt.max_bounces = file.engine.bounces;
         pt.pbr = file.engine.pbr;
+        file.engine.lighting.apply(pt);
         self.denoise_settings.enabled = file.engine.denoise;
         self.session.viewport.invalidate();
 

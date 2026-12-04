@@ -19,7 +19,7 @@ finishes.
 | M11 | Camera & lens | Depth of field, aperture shapes, lens shift, orthographic/fisheye/360°/VR projections, motion blur | Done |
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Done |
 | M13 | Water | Waves, water plane, clarity and colour, murky water, preview water | Done |
-| M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Planned |
+| M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | In progress |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Planned |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Planned |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Planned |
@@ -37,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M14–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M15–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -1832,29 +1832,7 @@ Out of scope for M13: caustics (answer 3, M14 task 6), waves and the water plane
 packs (answers 7 and 8), displaced wave geometry (answer 5), animated flow textures (answer
 11) and scattering in fog layers under water (answer 10).
 
-## Planned milestones (M14–M23)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M13 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M14: Materials & lighting (planned)
+## M14: Materials & lighting (in progress)
 
 Goal: material control without a PBR pack, and faster, cleaner lighting in scenes with many
 lights.
@@ -1866,30 +1844,149 @@ Decisions:
 3. Light grid: uniform grid of light lists, or a light BVH. [Uniform grid, cell size setting,
    like Chunky's emitter grid]
 
-- [ ] 1. **Material overrides** (scene, pt, app) *(Chunky: Material, MaterialsTab)*: emission,
+Answers (maintainer, 2026-12-04, all defaults):
+
+1. Overrides target a block id, a block tag (`#minecraft:leaves`) or a built-in group, saved
+   in the project.
+2. An override wins for each field it sets; unset fields fall back to the LabPBR map or the
+   vanilla look.
+3. Light grid: a uniform grid with a cell-size setting.
+4. Each quad gets a material index into a material table uploaded on its own; editing an
+   override re-uploads that table and the light list, never the mesh.
+5. Block tags are read from `data/<ns>/tags/block/*.json` in the jar and the save's
+   datapacks, like biomes, with nested `#` references resolved.
+6. Built-in groups, defined in Aktis code by name rules: Glass (blocks, panes, stained),
+   Leaves, Plants (flowers, grass, crops, vines), Ores, Metal blocks.
+7. Precedence: block id > tag > group; among equals the later entry wins.
+8. Fields: emission strength (glows in the texture's colour), smoothness 0–1, metalness 0–1
+   (F0 from the albedo when metal), index of refraction (sets a dielectric's F0),
+   refractive on/off, subsurface 0–1. No separate F0 field.
+9. Overrides apply with PBR off too; only overridden quads use the material code.
+10. Emission overrides join the light list (rebuilt on edit).
+11. Override values are not keyed in M14 (M20).
+12. An ordered `[[materials]]` list in the scene file (`target = "minecraft:stone"`,
+    `"#minecraft:leaves"`, `"group:glass"`); files without it look as before.
+13. A Materials tab in the Inspector after Light: the list with Add and Remove; the picker
+    is a searchable list of the loaded world's blocks, then tags, then groups. Viewport
+    picking stays with M21 task 5.
+14. The preview and shader packs ignore overrides (path tracer only).
+15. Only blocks whose override turns refraction on refract. New projects get a Glass group
+    override, refractive, index 1.52; old files keep pass-through glass.
+16. Refractive glass: a texel's alpha is the chance of a diffuse hit (frames stay solid),
+    otherwise a smooth Fresnel interface like water; joined glass is one volume whose tint
+    absorbs through it (the full colour after 1 block); panes refract too.
+17. Transmissivity cap: a path-tracer setting on the Render tab, default 1.
+18. Shadow rays cross refractive glass unbent, like water (ADR 0013's double-counting rule);
+    caustics only with the high-quality sun mode.
+19. Subsurface scattering: thin-surface diffuse transmission, tinted by the albedo, with the
+    sun and lights counted from behind; from the override or, with PBR, the LabPBR SSS
+    channel. New projects give Leaves and Plants 0.4; old files are unchanged.
+20. Light grid: each cell lists the lights near it, weighted by power ÷ squared distance,
+    with a 10 % chance of picking from the global list instead (unbiased); cell size on the
+    Render tab, 8 blocks (2–32); detail area only.
+21. Light-sampling modes None, One (default), One block, All on the Render tab; Block light
+    strength in the Light tab, keyed, scaling every kind of block emission, path tracer
+    only.
+22. Sun-sampling modes for the sun and the moon: Fast (default, today), Importance (MIS on
+    bounces that hit the disk, also without PBR), High quality (water and refractive glass
+    block sun shadow rays; refracted paths that reach the disk count it fully: caustics).
+23. Map-only emitters: per-layer mean emission scanned at upload; quads with emission > 0
+    join the light list when PBR is on; rebuilt when PBR is toggled.
+24. Preview sorting: sections back to front each frame; translucent quads inside a section
+    re-sorted on the CPU when the camera moves more than 1 block (per-section index buffer).
+25. Two ADRs: 0028 (material overrides: file format, material table, glass medium) and 0029
+    (light sampling: grid, light and sun modes).
+
+- [x] 1. **Material overrides** (scene, pt, app) *(Chunky: Material, MaterialsTab)*: emission,
       smoothness, metalness / F0, refractive index per block, tag or group; a Materials page
       in the Inspector with a block picker. *Verify:* project round trip; an override on stone
       makes it glow.
-- [ ] 2. **Glass refraction** (pt) *(Chunky: refractive, ior; path-tracer.md "glass doesn't
+      *Done:* `[[materials]]` in the scene (`MaterialOverride`; `MaterialTarget` = block id,
+      `#tag` or `group:` with `MaterialGroup` name rules in `aktis-scene`); block tags from
+      the jar and the save's datapacks (`aktis_assets::BlockTags`, nested tags resolved);
+      `aktis_pt::materials::MaterialMap` picks each block state's winner (block > tag >
+      group, later wins) into a material table (uniform, 255 entries) that a per-quad info
+      texture points into, so edits never re-mesh. Inspector › Materials: the list, Add
+      (search over the world's blocks, then tags, then groups; Enter takes a typed id),
+      Remove, and the chosen override's fields. New projects get refractive glass (1.52)
+      and subsurface 0.4 on leaves and plants. Tests: round trip and old files, precedence,
+      clamping, tags (nesting, datapacks add or replace), the search; GPU: an emission
+      override makes stone glow and light the floor.
+- [x] 2. **Glass refraction** (pt) *(Chunky: refractive, ior; path-tracer.md "glass doesn't
       refract")*: blocks marked refractive bend rays with their index; a transmissivity cap
       *(Chunky)* to limit fireflies. *Verify:* a glass-block GPU test displaces the image
       behind it as Snell's law predicts.
-- [ ] 3. **Subsurface scattering** (pt) *(Chunky: subSurfaceScattering; LabPBR SSS channel,
+      *Done:* refractive quads are a smooth Fresnel interface (a texel's alpha is the chance
+      of a diffuse hit instead), joined glass is one medium absorbing its tint (the full
+      colour after one block; Render › Tint cap scales it, 1–3), panes too. Shadow rays
+      cross it unbent except in the High sun mode. GPU test: a glass block shifts the image
+      behind it by Snell's law.
+- [x] 3. **Subsurface scattering** (pt) *(Chunky: subSurfaceScattering; LabPBR SSS channel,
       unused today)*: diffuse transmission for leaves and plants. *Verify:* sunlight through a
       leaf block lights its shadow side.
-- [ ] 4. **Light grid** (pt) *(Chunky: emitter grid; path-tracer.md "light list ignores
+      *Done:* thin diffuse transmission: a `subsurface` share of each hit continues through
+      the back side (cosine, tinted by the albedo) and light samples behind the surface
+      count; from the override or the LabPBR SSS channel (blue 65–255). GPU test: the
+      shadow side of a lone leaf is black without and lit with subsurface scattering.
+- [x] 4. **Light grid** (pt) *(Chunky: emitter grid; path-tracer.md "light list ignores
       distance")*: lights sampled from the cell's list. *Verify:* many-light test save:
       lower noise at equal spp; sum of light unchanged within noise.
-- [ ] 5. **Light-sampling modes and strength** (scene, pt) *(Chunky:
+      *Done:* lights grouped per light block; a uniform grid (Render › Light cell, 8 blocks,
+      2–32) whose cells list the light blocks within one cell, weighted by power ÷ squared
+      distance; 90 % of picks from the cell, 10 % from a global alias table, the same
+      probabilities on the CPU and GPU (for MIS). GPU test (64 lamps on a floor): the same
+      mean within 2 %, a third of the global list's floor noise at 16 spp.
+- [x] 5. **Light-sampling modes and strength** (scene, pt) *(Chunky:
       EmitterSamplingStrategy, emitterIntensity)*: none, one, one block, all; a global light
       multiplier. *Verify:* modes converge to the same image.
-- [ ] 6. **Sun-sampling modes** (scene, pt) *(Chunky: SunSamplingStrategy)*: fast (today),
+      *Done:* Render › Lights None / One / Block / All; Light › Block light › Strength
+      (keyed, `block_light.strength`, scales every kind of block emission). GPU test: the
+      modes converge; strength scales the glow.
+- [x] 6. **Sun-sampling modes** (scene, pt) *(Chunky: SunSamplingStrategy)*: fast (today),
       importance, high quality (correct caustics through water and glass). *Verify:* modes
       converge to the same image on a scene without refraction.
-- [ ] 7. **Map-only emitters as lights** (pt) *(path-tracer.md)*: scan LabPBR emission maps so
+      *Done:* Render › Sun Fast / Importance / High. Importance MIS-weights bounces that hit
+      the disk, also without PBR; High lets water and refractive glass block sun shadow rays
+      and counts the disk on refracted paths (caustics). GPU tests: the modes converge
+      without refraction; High lights the floor under glass through refracted paths.
+- [x] 7. **Map-only emitters as lights** (pt) *(path-tracer.md)*: scan LabPBR emission maps so
       level-0 emitters are sampled. *Verify:* a map-only emitter lights a nearby wall.
-- [ ] 8. **Preview translucency sorting** (render) *(render-core.md)*: sort translucent quads
+      *Done:* each texture layer's mean `_s` emission is scanned at upload; with PBR on, quads
+      of glowing layers join the light list (rebuilt when PBR is toggled). GPU test: a
+      level-0 lamp with an emission map is sampled (same light, under half the noise of
+      hit-only light); with PBR off it isn't a light.
+- [x] 8. **Preview translucency sorting** (render) *(render-core.md)*: sort translucent quads
       per section by depth. *Verify:* stained glass in front of water blends in order.
+      *Done:* translucent sections are drawn back to front each frame; each translucent batch
+      has its own index buffer, and sections within 64 blocks re-sort their quads on the CPU
+      when the camera moves more than a block. GPU test: red and blue stained glass seen from
+      both sides, in one section and in two (fails without sorting).
+
+Out of scope for M14: keyed override values (answer 11, M20), viewport picking (answer 13,
+M21 task 5), overrides in the preview and shader packs (answer 14), a light BVH (decision 3),
+and lights outside the detail area (answer 20).
+
+## Planned milestones (M15–M23)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M14 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
 
 ### M15: Output & render workflow (planned)
 

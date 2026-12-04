@@ -498,6 +498,7 @@ pub fn label(property: Property) -> (&'static str, &'static str) {
         Property::WaterClarity => ("Water", "Clarity"),
         Property::WaterMurk => ("Water", "Murk"),
         Property::WaterPlaneHeight => ("Water", "Plane level"),
+        Property::BlockLightStrength => ("Block light", "Strength"),
     }
 }
 
@@ -542,6 +543,7 @@ pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
         Property::WaterClarity => (0.1, f64::from(aktis_scene::MIN_WATER_CLARITY)..=f64::MAX),
         Property::WaterMurk => (0.001, 0.0..=f64::MAX),
         Property::WaterPlaneHeight => (0.5, any),
+        Property::BlockLightStrength => (0.01, 0.0..=f64::MAX),
     }
 }
 

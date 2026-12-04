@@ -9,6 +9,7 @@ fn spec(frames: Range<u32>, target: JobTarget) -> JobSpec {
             bounces: 2,
             pbr: true,
             denoise: false,
+            lighting: Default::default(),
         },
         scene: Scene::default(),
         timeline: Timeline::default(),

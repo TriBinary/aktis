@@ -2312,11 +2312,11 @@ fn light_sampling_matches_hit_only_light_with_far_less_noise() {
 
         // Light sampling adds direct light at the last vertex too, which hit-only paths only
         // reach with one bounce more: compare 3 bounces with 4.
-        pt.settings.light_sampling = true;
+        pt.settings.light_mode = aktis_pt::LightMode::One;
         pt.settings.max_bounces = 3;
         let reference = linear_image(&gpu, &mut pt, &scene, size, 4096);
         let sampled = linear_image(&gpu, &mut pt, &scene, size, 16);
-        pt.settings.light_sampling = false;
+        pt.settings.light_mode = aktis_pt::LightMode::None;
         pt.settings.max_bounces = 4;
         // Hit-only is noisy here: more samples so its mean is good to ~1 %.
         let hit_only = linear_image(&gpu, &mut pt, &scene, size, 16384);
@@ -4120,4 +4120,467 @@ fn hdri_spot_lights_from_its_direction_with_less_noise_when_importance_sampled()
     let total = |img: &[[f32; 3]]| img.iter().map(|c| f64::from(c[1])).sum::<f64>();
     let (a, b) = (total(&reference), total(&slow));
     assert!((a - b).abs() < 0.03 * a, "same mean: {a} vs {b}");
+}
+
+// ---- Materials & lighting (M14) ----
+
+/// The material map for `blocks` as `world` interns them (air first, then each name in order
+/// of first use), with `overrides`.
+fn material_map(
+    blocks: &[(&str, IVec3)],
+    overrides: &[aktis_scene::MaterialOverride],
+) -> aktis_pt::materials::MaterialMap {
+    let mut names = vec!["minecraft:air".to_owned()];
+    for (name, _) in blocks {
+        let full = format!("minecraft:{name}");
+        if !names.contains(&full) {
+            names.push(full);
+        }
+    }
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    aktis_pt::materials::MaterialMap::resolve_names(
+        overrides,
+        &refs,
+        &aktis_assets::BlockTags::default(),
+    )
+}
+
+fn override_of(target: &str) -> aktis_scene::MaterialOverride {
+    aktis_scene::MaterialOverride::new(aktis_scene::MaterialTarget::parse(target).unwrap())
+}
+
+/// `grey_pack` plus `rock` (grey cube), `glow`, `clear` (a fully clear cutout cube) and
+/// `leaf` (opaque grey cube).
+fn m14_pack() -> Pack {
+    let pack = materials_pack();
+    for name in ["rock", "leaf"] {
+        pack.block(
+            name,
+            r#"{"all": "block/grey"}"#,
+            &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+        );
+    }
+    pack.block(
+        "clear",
+        r#"{"all": "block/clear"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.png(
+        "clear",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([255, 255, 255, 0])),
+    );
+    pack
+}
+
+fn floor_blocks(r: i32) -> Vec<(&'static str, IVec3)> {
+    (-r..r)
+        .flat_map(|x| (-r..r).map(move |z| ("stone", IVec3::new(x, 0, z))))
+        .collect()
+}
+
+#[test]
+fn an_emission_override_makes_stone_glow_and_light_the_floor() {
+    let Some(gpu) = gpu() else { return };
+    let pack = m14_pack();
+    let base = IVec3::new(700, 64, -700);
+    let mut blocks = floor_blocks(8);
+    blocks.push(("rock", IVec3::new(0, 1, 0)));
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert_eq!(pt.light_count(), 0, "no glow without the override");
+    let glow = aktis_scene::MaterialOverride {
+        emission: Some(1.0),
+        ..override_of("rock")
+    };
+    pt.set_materials(material_map(&blocks, &[glow]));
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    // The rock's top face: albedo × level-15 emission.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 6.0, 0.5),
+        true,
+        8.0,
+    );
+    passes(&gpu, &mut pt, &scene, (16, 16), 4);
+    assert_eq!(pt.light_count(), 5, "the rock's five faces are lights");
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let want = display(Vec3::splat(albedo * EMISSION_RADIANCE), 0.0);
+    let p = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    assert!(near3(p, want, 2), "glowing rock {p:?}, want {want:?}");
+    // The floor beside it is lit; without the override it is black.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(1.5, 4.0, 0.5),
+        true,
+        8.0,
+    );
+    pt.reset();
+    passes(&gpu, &mut pt, &scene, (16, 16), 64);
+    let lit = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    pt.set_materials(material_map(&blocks, &[]));
+    passes(&gpu, &mut pt, &scene, (16, 16), 4);
+    let dark = mean_rgb(&readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap());
+    eprintln!("floor beside the rock: {lit:?} glowing, {dark:?} plain");
+    assert!(lit[0] > 40, "{lit:?}");
+    assert_eq!(dark[..3], [0, 0, 0]);
+    assert_eq!(pt.light_count(), 0);
+}
+
+/// Row (from the top, fractional) where the image's mean brightness per row first rises
+/// past half of its brightest row.
+fn edge_row(img: &[[f32; 3]], size: (u32, u32)) -> f32 {
+    let rows: Vec<f32> = (0..size.1)
+        .map(|y| {
+            let row = &img[(y * size.0) as usize..((y + 1) * size.0) as usize];
+            row.iter().map(|c| c[0] + c[1] + c[2]).sum::<f32>() / size.0 as f32
+        })
+        .collect();
+    let half = rows.iter().cloned().fold(0.0, f32::max) * 0.5;
+    for y in 1..rows.len() {
+        if rows[y] >= half && rows[y - 1] < half {
+            return (y - 1) as f32 + (half - rows[y - 1]) / (rows[y] - rows[y - 1]) + 0.5;
+        }
+    }
+    panic!("no edge in {rows:?}");
+}
+
+#[test]
+fn refractive_glass_shifts_the_image_behind_it_as_snell_predicts() {
+    let Some(gpu) = gpu() else { return };
+    let pack = m14_pack();
+    let base = IVec3::new(-700, 64, 700);
+    // A floor glowing for x < 0 and plain for x ≥ 0, under a 1-block layer of clear glass.
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| {
+            (-8..8).map(move |z| (if x < 0 { "glow" } else { "stone" }, IVec3::new(x, 0, z)))
+        })
+        .collect();
+    for x in -8..8 {
+        for z in -8..8 {
+            blocks.push(("clear", IVec3::new(x, 2, z)));
+        }
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 0;
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    // Parallel rays at 45° down along +x, aimed at the edge (x = 0) on the floor's top.
+    scene.camera.projection = Projection::Orthographic;
+    scene.camera.ortho_height = 4.0;
+    scene.camera.yaw = -90.0;
+    scene.camera.pitch = 45.0;
+    let target = base.as_vec3() + Vec3::new(0.0, 1.0, 0.5);
+    scene.camera.position = target - scene.camera.forward() * 6.0;
+    let size = (32, 128);
+    let plain = edge_row(&linear_image(&gpu, &mut pt, &scene, size, 64), size);
+    let glass = aktis_scene::MaterialOverride {
+        refractive: Some(true),
+        ior: Some(1.52),
+        ..override_of("clear")
+    };
+    pt.set_materials(material_map(&blocks, &[glass]));
+    let bent = edge_row(&linear_image(&gpu, &mut pt, &scene, size, 64), size);
+    // Through a slab 1 block thick a ray at 45° travels tan 45° − tan θt less along x; seen
+    // along the image's up axis that is × sin 45°.
+    let theta_t = (45f32.to_radians().sin() / 1.52).asin();
+    let shift_blocks = (1.0 - theta_t.tan()) * 45f32.to_radians().sin();
+    let want = shift_blocks * size.1 as f32 / 4.0;
+    eprintln!(
+        "edge row {plain:.2} plain, {bent:.2} through glass: shift {:.2}, want {want:.2}",
+        plain - bent
+    );
+    assert!(
+        ((plain - bent) - want).abs() < 1.0,
+        "shift {} rows, want {want}",
+        plain - bent
+    );
+}
+
+#[test]
+fn sunlight_through_a_leaf_lights_its_shadow_side() {
+    let Some(gpu) = gpu() else { return };
+    let pack = m14_pack();
+    let base = IVec3::new(400, 64, 400);
+    // A lone leaf block in the sun: nothing below lights its underside but light through it.
+    let blocks = vec![("leaf", IVec3::new(0, 3, 0))];
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 4;
+    let mut scene = Scene::default();
+    overhead_sun_only(&mut scene);
+    // From below, looking up at the leaf's bottom face (in its own shadow).
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 1.5, 0.5),
+        false,
+        20.0,
+    );
+    let size = (16, 16);
+    let without = mean_luma(&linear_image(&gpu, &mut pt, &scene, size, 512));
+    let sss = aktis_scene::MaterialOverride {
+        subsurface: Some(0.5),
+        ..override_of("leaf")
+    };
+    pt.set_materials(material_map(&blocks, &[sss]));
+    let with = mean_luma(&linear_image(&gpu, &mut pt, &scene, size, 512));
+    eprintln!("leaf underside: {without:.4} without, {with:.4} with subsurface scattering");
+    assert!(without < 1e-4, "dark without: {without}");
+    // Twice through the leaf: in through the top (sss · albedo · E / π inside), out through
+    // the bottom, which sees the top face with a view factor of about 0.2, plus light
+    // bouncing inside: roughly 0.2–0.4 × sss² × albedo² × E / π.
+    let sky = SkyModel::new(&scene);
+    let albedo = srgb_to_linear(188.0 / 255.0);
+    let bound =
+        0.25 * albedo * albedo * sky.sun_irradiance.element_sum() / 3.0 / std::f32::consts::PI;
+    assert!(
+        with > 0.15 * bound && with < 0.5 * bound,
+        "{with} vs 0.2–0.4 × {bound}"
+    );
+}
+
+/// A 32 × 32 floor with glowing blocks every 4 blocks (64 of them).
+fn many_lights(pack: &Pack, base: IVec3) -> (WorldMesh, MeshAssets) {
+    let mut blocks = floor_blocks(16);
+    for x in (-16..16).step_by(4) {
+        for z in (-16..16).step_by(4) {
+            blocks.push(("glow", IVec3::new(x, 1, z)));
+        }
+    }
+    world(pack, base, &blocks)
+}
+
+fn dark_scene(eye: Vec3, fov: f32) -> Scene {
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    vertical_camera(&mut scene, eye, true, fov);
+    scene
+}
+
+#[test]
+fn the_light_grid_lowers_noise_and_keeps_the_light() {
+    let Some(gpu) = gpu() else { return };
+    let pack = m14_pack();
+    let base = IVec3::new(-1500, 64, -1500);
+    let (mesh, assets) = many_lights(&pack, base);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert_eq!(pt.light_count(), 64 * 5);
+    // Direct light only: what the light choice decides.
+    pt.settings.max_bounces = 0;
+    let scene = dark_scene(base.as_vec3() + Vec3::new(2.5, 6.0, 2.5), 60.0);
+    let size = (32, 32);
+    pt.settings.light_cell = 4;
+    let reference = linear_image(&gpu, &mut pt, &scene, size, 2048);
+    let grid = linear_image(&gpu, &mut pt, &scene, size, 16);
+    pt.settings.light_cell = 0;
+    let global_ref = linear_image(&gpu, &mut pt, &scene, size, 2048);
+    let global = linear_image(&gpu, &mut pt, &scene, size, 16);
+    let (m_grid, m_global) = (mean_luma(&reference), mean_luma(&global_ref));
+    // The floor only: pixels that see a lamp (or its edge) are noisy from the pixel
+    // jitter, whatever the light choice.
+    let floor_rmse = |img: &[[f32; 3]]| {
+        let luma = |c: &[f32; 3]| (c[0] + c[1] + c[2]) / 3.0;
+        let top = reference.iter().map(luma).fold(0.0, f32::max);
+        let (sum, n) = img
+            .iter()
+            .zip(&reference)
+            .filter(|(_, r)| luma(r) < 0.1 * top)
+            .fold((0.0, 0), |(s, n), (x, y)| {
+                (
+                    s + (Vec3::from(*x) - Vec3::from(*y)).length_squared(),
+                    n + 1,
+                )
+            });
+        (sum / (n * 3) as f32).sqrt()
+    };
+    let (e_grid, e_global) = (floor_rmse(&grid), floor_rmse(&global));
+    eprintln!(
+        "mean {m_grid:.5} grid vs {m_global:.5} global; 16 spp RMSE {e_grid:.4} vs {e_global:.4}"
+    );
+    assert!(
+        (m_grid - m_global).abs() < 0.02 * m_global,
+        "{m_grid} vs {m_global}"
+    );
+    assert!(e_grid < 0.6 * e_global, "{e_grid} vs {e_global}");
+}
+
+#[test]
+fn light_modes_converge_and_block_light_strength_scales_the_glow() {
+    let Some(gpu) = gpu() else { return };
+    let pack = m14_pack();
+    let base = IVec3::new(1500, 64, 1500);
+    let (mesh, assets) = many_lights(&pack, base);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 2;
+    let mut scene = dark_scene(base.as_vec3() + Vec3::new(2.5, 6.0, 2.5), 60.0);
+    let size = (16, 16);
+    let mut means = Vec::new();
+    for (mode, spp) in [
+        (aktis_pt::LightMode::One, 2048),
+        (aktis_pt::LightMode::OneBlock, 1024),
+        (aktis_pt::LightMode::All, 128),
+        (aktis_pt::LightMode::None, 16384),
+    ] {
+        pt.settings.light_mode = mode;
+        // Without light samples the last vertex sees no direct light: one bounce more.
+        pt.settings.max_bounces = if mode == aktis_pt::LightMode::None {
+            3
+        } else {
+            2
+        };
+        means.push((
+            mode,
+            mean_luma(&linear_image(&gpu, &mut pt, &scene, size, spp)),
+        ));
+    }
+    eprintln!("{means:?}");
+    let one = means[0].1;
+    for &(mode, m) in &means[1..] {
+        assert!((m - one).abs() < 0.03 * one, "{mode:?}: {m} vs {one}");
+    }
+    pt.settings.light_mode = aktis_pt::LightMode::One;
+    pt.settings.max_bounces = 2;
+    scene.block_light.strength = 2.0;
+    let double = mean_luma(&linear_image(&gpu, &mut pt, &scene, size, 2048));
+    assert!(
+        (double - 2.0 * one).abs() < 0.03 * one,
+        "{double} vs 2 × {one}"
+    );
+    scene.block_light.strength = 0.0;
+    assert_eq!(
+        mean_luma(&linear_image(&gpu, &mut pt, &scene, size, 4)),
+        0.0
+    );
+}
+
+#[test]
+fn sun_modes_converge_without_refraction() {
+    let Some(gpu) = gpu() else { return };
+    let pack = m14_pack();
+    let base = IVec3::new(2500, 64, -2500);
+    let (mesh, assets) = floor_with_roof(&pack, base, "stone", 3, 1);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.settings.max_bounces = 3;
+    let mut scene = Scene::default();
+    scene.sun.altitude = 50.0;
+    scene.sun.angular_diameter = 5.0;
+    scene.camera.position = base.as_vec3() + Vec3::new(-5.0, 6.0, -5.0);
+    scene.camera.yaw = -45.0;
+    scene.camera.pitch = 35.0;
+    let size = (24, 24);
+    let mut means = Vec::new();
+    for mode in aktis_pt::SunMode::ALL {
+        pt.settings.sun_mode = mode;
+        means.push((
+            mode,
+            mean_luma(&linear_image(&gpu, &mut pt, &scene, size, 1024)),
+        ));
+    }
+    eprintln!("{means:?}");
+    let fast = means[0].1;
+    for &(mode, m) in &means[1..] {
+        assert!((m - fast).abs() < 0.01 * fast, "{mode:?}: {m} vs {fast}");
+    }
+}
+
+#[test]
+fn high_quality_sun_lights_the_floor_under_glass_through_refracted_paths() {
+    let Some(gpu) = gpu() else { return };
+    let pack = m14_pack();
+    let base = IVec3::new(-2500, 64, 2500);
+    let (mesh, assets) = floor_with_roof(&pack, base, "clear", 3, 6);
+    let blocks: Vec<(&str, IVec3)> = vec![("stone", IVec3::ZERO), ("clear", IVec3::ZERO)];
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    pt.set_materials(material_map(
+        &blocks,
+        &[aktis_scene::MaterialOverride {
+            refractive: Some(true),
+            ..override_of("clear")
+        }],
+    ));
+    pt.settings.max_bounces = 1;
+    let mut scene = Scene::default();
+    scene.sun.altitude = 90.0;
+    // A big sun, so refracted bounces find it often enough to converge.
+    scene.sun.angular_diameter = 40.0;
+    scene.sky.intensity = 0.0;
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 2.5, 0.5),
+        true,
+        30.0,
+    );
+    let size = (8, 8);
+    pt.settings.sun_mode = aktis_pt::SunMode::Fast;
+    let fast = mean_luma(&linear_image(&gpu, &mut pt, &scene, size, 256));
+    pt.settings.sun_mode = aktis_pt::SunMode::HighQuality;
+    let hq = mean_luma(&linear_image(&gpu, &mut pt, &scene, size, 8192));
+    // A flat slab bends nothing on the way through: the refracted paths carry about the
+    // light the unbent shadow rays did.
+    eprintln!("floor under glass: {fast:.4} fast, {hq:.4} high quality");
+    assert!(fast > 0.05);
+    assert!((hq - fast).abs() < 0.1 * fast, "{hq} vs {fast}");
+}
+
+/// `grey_pack` whose `glow_map` block has light level 0 but a LabPBR emission map.
+fn map_glow_pack() -> Pack {
+    let pack = grey_pack();
+    pack.block(
+        "lamp",
+        r#"{"all": "block/lamp"}"#,
+        &format!(r#"[{{"from": [0,0,0], "to": [16,16,16], "faces": {CUBE_FACES}}}]"#),
+    );
+    pack.png(
+        "lamp",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([188, 188, 188, 255])),
+    );
+    pack.png(
+        "lamp_s",
+        &image::RgbaImage::from_pixel(16, 16, image::Rgba([0, 0, 0, 200])),
+    );
+    pack
+}
+
+#[test]
+fn map_only_emitters_are_sampled_as_lights() {
+    let Some(gpu) = gpu() else { return };
+    let pack = map_glow_pack();
+    let base = IVec3::new(3000, 64, 3000);
+    let mut blocks = floor_blocks(8);
+    blocks.push(("lamp", IVec3::new(0, 1, 0)));
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    assert!(pt.has_pbr_maps());
+    assert_eq!(
+        pt.light_count(),
+        5,
+        "the map-only lamp's faces are lights with PBR"
+    );
+    let scene = dark_scene(base.as_vec3() + Vec3::new(3.5, 4.0, 0.5), 20.0);
+    pt.settings.max_bounces = 2;
+    let size = (16, 16);
+    let reference = linear_image(&gpu, &mut pt, &scene, size, 2048);
+    let sampled = linear_image(&gpu, &mut pt, &scene, size, 16);
+    pt.settings.light_mode = aktis_pt::LightMode::None;
+    pt.settings.max_bounces = 3;
+    let hit_ref = linear_image(&gpu, &mut pt, &scene, size, 16384);
+    let hit = linear_image(&gpu, &mut pt, &scene, size, 16);
+    let (m, m_hit) = (mean_luma(&reference), mean_luma(&hit_ref));
+    let (e, e_hit) = (
+        linear_rmse(&sampled, &reference),
+        linear_rmse(&hit, &reference),
+    );
+    eprintln!("wall by a map lamp: {m:.5} vs {m_hit:.5}; RMSE {e:.4} vs {e_hit:.4}");
+    assert!(m > 1e-3);
+    assert!((m - m_hit).abs() < 0.03 * m_hit, "{m} vs {m_hit}");
+    assert!(e < e_hit / 2.0, "{e} vs {e_hit}");
+    // With PBR off the map doesn't glow and nothing is a light.
+    pt.settings.pbr = false;
+    pt.settings.light_mode = aktis_pt::LightMode::One;
+    passes(&gpu, &mut pt, &scene, size, 1);
+    assert_eq!(pt.light_count(), 0);
 }

@@ -170,3 +170,11 @@
 | **ODS (omni-directional stereo) / eye separation** | VR 360° stereo: one equirectangular panorama per eye, whose rays start half the eye separation beside the camera, sideways from each direction, meeting at the poles; stacked = left eye on top (M11, path tracer only). |
 | **Motion blur / shutter angle** | Smear of what moves while the shutter is open; the shutter angle is how long it stays open, in degrees of a frame (180° = half, the film look). The path tracer picks a random time per sample between camera snapshots (M11). |
 | **Isometric** | An orthographic view from a compass corner at 35.26° down, where a block's three edges look equally long and 120° apart; the Camera tab's NE/NW/SE/SW presets (M11). |
+| **Material override** | A `[[materials]]` entry that gives a block, block tag or group its own emission, smoothness, metalness, index of refraction, refraction or subsurface value; it wins over the LabPBR map for the fields it sets (M14, path tracer only). |
+| **Block tag** | A named list of blocks (`#minecraft:leaves`) from `data/<ns>/tags/block/` in the jar or a datapack; tags may include other tags (`aktis_assets::BlockTags`). |
+| **Material group** | One of Aktis's built-in block groups (Glass, Leaves, Plants, Ores, Metal blocks), matched by name rules (`aktis_scene::MaterialGroup`). |
+| **Index of refraction (IOR)** | How strongly a material bends light entering it (air 1, water 1.33, glass 1.52); also sets a dielectric's reflectance at normal incidence, ((n − 1)/(n + 1))². |
+| **Transmissivity cap** | Render › Tint cap: divides tinted glass's absorption, so light through it gets brighter (1 = physical; from Chunky's setting of that name). |
+| **Subsurface scattering** | Light entering a surface and leaving elsewhere; Aktis's thin version lets a share of light through to a block's back side, tinted by its colour (leaves, plants). |
+| **Light block / light grid** | Glowing quads grouped by block, sampled as one light; the light grid is a uniform grid whose cells list the light blocks near them, weighted by power ÷ squared distance (M14). |
+| **Caustics** | Light focused by refraction or reflection (bright patterns under water or glass); the path tracer renders them in the High sun mode. |

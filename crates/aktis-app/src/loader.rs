@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
-use aktis_assets::{AssetStack, BiomeColors};
+use aktis_assets::{AssetStack, BiomeColors, BlockTags};
 use aktis_pt::accel::QuadGrid;
 use aktis_pt::far::FarField;
 use aktis_render::lod::{FarMesh, LodPalette, mesh_far};
@@ -204,6 +204,8 @@ pub struct LoadedWorld {
     pub moon: Option<Arc<aktis_assets::MoonPhases>>,
     /// The cloud map for both engines (M12 task 8); `None` if not found.
     pub clouds: Option<Arc<aktis_assets::CloudMap>>,
+    /// Block tags of the jar and the save's datapacks, for material overrides (M14).
+    pub tags: Arc<BlockTags>,
     /// Resource packs actually used (some may have been left out, see `pack_warnings`).
     pub packs_used: usize,
     /// Problems with resource packs, for the user (also logged).
@@ -360,7 +362,10 @@ fn load(
         MeshAssets::build_with_entities(&stack, grid.states(), &entities, req.max_texture_size);
     assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
     // Biome colours from the jar and the save's datapacks (M10).
-    let colors = BiomeColors::load(&stack, &BiomeColors::datapacks(&req.world));
+    let datapacks = BiomeColors::datapacks(&req.world);
+    let colors = BiomeColors::load(&stack, &datapacks);
+    // Block tags for material overrides (M14), read the same way.
+    let tags = Arc::new(BlockTags::load(&stack, &datapacks));
     assets.set_biomes(Some(BiomeTinting::new(
         &colors,
         grid.biome_map().biomes(),
@@ -430,6 +435,7 @@ fn load(
         celestial,
         moon,
         clouds,
+        tags,
         packs_used,
         pack_warnings: warnings.iter().map(ToString::to_string).collect(),
         seconds: start.elapsed().as_secs_f32(),

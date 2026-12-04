@@ -28,6 +28,11 @@ see "Sky and sun" → "Night lighting"); **clouds** (task 8, see "Sky and sun" �
 M13 (in progress, ADR 0027): **waves**, **clarity and colour**, **murky water** and the
 **water plane** (see "Water"). Chunky's WaterShadingStrategy, SimplexWaterShader,
 waterPlane* and waterVisibility settings were read for behaviour only; no code was copied.
+M14 (in progress, ADRs 0028 and 0029): **material overrides** (see "Material overrides"),
+**refractive glass**, **subsurface scattering**, the **light grid** with light and sun
+sampling modes, and **map-only emitters** as lights (see "Glowing blocks as lights"). Chunky's
+Material, MaterialsTab, EmitterSamplingStrategy, SunSamplingStrategy, emitter grid,
+transmissivity cap and subSurfaceScattering were read for behaviour only; no code was copied.
 
 ## Design
 
@@ -68,12 +73,12 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 | Piece | Detail |
 |---|---|
 | Shader | `shaders/trace.wgsl`: `trace()` is a line-by-line port of `QuadGrid::trace` (keep them in step); `BIG = 1e30` replaces infinity. A unit test validates it with naga, so CI (no GPU) catches WGSL errors. No writes to a vector component with a runtime index (`v[k] += …`): FXC, the DX12 compiler, rejects them, so `dda_step`/`dda2_step` update `cell`/`t_next` with a masked `select`. |
-| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start, LabPBR flag `config.z`); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit); bindings 10, 11: LabPBR `_n` and `_s` arrays (same layers as the block textures, linear; 1×1 defaults and flag 0 when the world has no maps, so the shader returns `DEFAULT_NORMAL`/`DEFAULT_SPECULAR` without sampling); binding 12: read-write feature buffer (two `vec4<f32>` per pixel, see "Denoiser features"; `DeviceLimit` like the accumulation); binding 13: the light list (alias table, see "Glowing blocks as lights"; one zeroed entry without lights); binding 14: the far terrain (`far::FarField`, one buffer; 4 zero bytes without, see "Far terrain"); binding 15: the lens mask CDF (`R32Float` texture, see "Camera ray"; 1×1 for a round lens); bindings 16, 17: the sky texture (`Rgba16Float`: the Nishita table, or an equirectangular sky map for solid, gradient and image skies; 1×1 stand-in for Preetham) and its linear sampler (repeat in `u`, clamp in `v`) (M12); binding 18: the image sky's sampling table (`R32Float`, 1×1 when unused); binding 19: the moon's texture for the current phase (`Rgba8UnormSrgb`, M12 task 10); binding 20: the cloud map (`R8Unorm`, M12 task 8; 1×1 clear without one). 8 storage buffers in all, the 8 per stage every device allows. Frame: `params.y` = total light power, `lights.x` = lights to sample (0 = light sampling off), `lights.y` = water texture layer + 1 (0 = no water); `water` = (clarity, murk, the plane's mesh-relative surface y, unused), `water_color` = the custom colour or plains water (linear), `water_misc` = (flowing-water layer + 1, the plane's texel, plane mode 0 off / 1 everywhere / 2 outside only, 1 = custom colour), `waves`/`wave_frac`/`wave_cell` = `aktis_render::water::Waves::uniform` (M13); `fog` = (density, falloff, base, g), `fog_color` = (albedo, fog layer count), `fog_layers` = 4 × (height, thickness, density, 0) (M12 task 9); `far_min`, `far_dims`, `far_misc` describe the far terrain (`far_dims.x` = 0: none); `lens` = (lens radius, focus distance, 1 = sample the lens mask, eye separation for the VR projections) (M11); `motion.x` = camera snapshots across the shutter (0 = no motion blur), `shutter` = 8 × (eye, forward, right, up) (M11 task 8); `sky_mode.x` = sky model (0 Preetham, 1 Nishita, 2 sky map), `sky_mode.y` = 1: transparent background, `sky_mode.z` = 1: importance-sample the image sky, `sky_rot` = world → map rows, `sky_scale` = (sky intensity, sky seen multiplier, sun-disk seen multiplier or 0 when hidden, unused) (M12); `light` = (direction of the directional light, 1 when it is the moon), `moon` = (seen radiance of a white texel, tan of the angular radius), `night` = (glow, star brightness) (M12 task 10); `clouds` = (mesh-relative bottom, box height, column width, 1 = on), `cloud_grid` = (texel (0, 0)'s corner x, z, reach, alpha) (M12 task 8); `sun_light`/`sun_disk` hold the directional light's irradiance and disk radiance; `projection` = (0 perspective, 1 orthographic, 2 fisheye, 3 stereographic, 4 equirectangular, 5 panoramic slot, 6/7/8 ODS left/right/stacked; orthographic view height; angle per pixel, `CameraRig::pixel_angle`; fov_y in radians) (M11) |
+| Bindings | Uniform `Frame` (camera rig, grid min/dims, quad count, size, sample index, view, sun, sky, exposure scale, sun irradiance, max bounces, roulette start, LabPBR flag `config.z`); read-only storage: quads, bricks, brick data, lists; block texture array + sampler (shared `aktis_render::textures`); output storage texture; read-write accumulation buffer (`vec4<f32>` per pixel, `DeviceLimit` if it exceeds the storage-buffer limit); bindings 10, 11: LabPBR `_n` and `_s` arrays (same layers as the block textures, linear; 1×1 defaults and flag 0 when the world has no maps, so the shader returns `DEFAULT_NORMAL`/`DEFAULT_SPECULAR` without sampling); binding 12: read-write feature buffer (two `vec4<f32>` per pixel, see "Denoiser features"; `DeviceLimit` like the accumulation); binding 13: the light set (`array<vec4<u32>>`: light blocks, quads, grid cells and cell entries, see "Glowing blocks as lights"; one zeroed record without lights); binding 14: the far terrain (`far::FarField`, one buffer; 4 zero bytes without, see "Far terrain"); binding 15: the lens mask CDF (`R32Float` texture, see "Camera ray"; 1×1 for a round lens); bindings 16, 17: the sky texture (`Rgba16Float`: the Nishita table, or an equirectangular sky map for solid, gradient and image skies; 1×1 stand-in for Preetham) and its linear sampler (repeat in `u`, clamp in `v`) (M12); binding 18: the image sky's sampling table (`R32Float`, 1×1 when unused); binding 19: the moon's texture for the current phase (`Rgba8UnormSrgb`, M12 task 10); binding 20: the cloud map (`R8Unorm`, M12 task 8; 1×1 clear without one); binding 21: the per-quad info (`Rg32Uint`, `QUAD_INFO_WIDTH` 4096 texels per row, one texel per quad: x = material entry (bits 0–7) | (light block + 1) << 8, y = f32 bits of the quad's share of its block's power; M14); binding 22: the material table (uniform, 256 × 32 B, see "Material overrides"). 8 storage buffers in all, the 8 per stage every device allows. Frame: `params.y` = total light power, `lights.x` = light blocks to sample (0 = light sampling off), `lights.w` = light mode (0–3), `light_layout` = (first quad record, first cell, first cell entry, quad count), `light_grid` = (grid corner xyz, cell size; 0 = no grid), `light_dims` = grid cells per axis, `config2` = (sun mode, 1 = refractive materials, 1 = any override), `config3` = (block light strength, transmissivity cap) (M14), `lights.y` = water texture layer + 1 (0 = no water); `water` = (clarity, murk, the plane's mesh-relative surface y, unused), `water_color` = the custom colour or plains water (linear), `water_misc` = (flowing-water layer + 1, the plane's texel, plane mode 0 off / 1 everywhere / 2 outside only, 1 = custom colour), `waves`/`wave_frac`/`wave_cell` = `aktis_render::water::Waves::uniform` (M13); `fog` = (density, falloff, base, g), `fog_color` = (albedo, fog layer count), `fog_layers` = 4 × (height, thickness, density, 0) (M12 task 9); `far_min`, `far_dims`, `far_misc` describe the far terrain (`far_dims.x` = 0: none); `lens` = (lens radius, focus distance, 1 = sample the lens mask, eye separation for the VR projections) (M11); `motion.x` = camera snapshots across the shutter (0 = no motion blur), `shutter` = 8 × (eye, forward, right, up) (M11 task 8); `sky_mode.x` = sky model (0 Preetham, 1 Nishita, 2 sky map), `sky_mode.y` = 1: transparent background, `sky_mode.z` = 1: importance-sample the image sky, `sky_rot` = world → map rows, `sky_scale` = (sky intensity, sky seen multiplier, sun-disk seen multiplier or 0 when hidden, unused) (M12); `light` = (direction of the directional light, 1 when it is the moon), `moon` = (seen radiance of a white texel, tan of the angular radius), `night` = (glow, star brightness) (M12 task 10); `clouds` = (mesh-relative bottom, box height, column width, 1 = on), `cloud_grid` = (texel (0, 0)'s corner x, z, reach, alpha) (M12 task 8); `sun_light`/`sun_disk` hold the directional light's irradiance and disk radiance; `projection` = (0 perspective, 1 orthographic, 2 fisheye, 3 stereographic, 4 equirectangular, 5 panoramic slot, 6/7/8 ODS left/right/stacked; orthographic view height; angle per pixel, `CameraRig::pixel_angle`; fov_y in radians) (M11) |
 | Output | `Rgba8Unorm` storage texture (`STORAGE_BINDING \| TEXTURE_BINDING \| COPY_SRC`) holding sRGB-encoded values, the same convention as the preview's display view; recreated on resize |
 | Limits | `upload_world` fails with `DeviceLimit` if a buffer exceeds `max_storage_buffer_binding_size`/`max_buffer_size`; with no world (or no quads) only the sky is drawn |
 | Bands | A pass is split into bands of rows of at most `MAX_PIXELS_PER_DISPATCH` (2¹⁹ ≈ 524 k) pixels, a multiple of the 8-row workgroup; each band is its own submission, selected by a dynamic offset into a small uniform buffer of `(first_row, end_row)` pairs written once per size. No single submission runs long enough to trip the Windows GPU watchdog (TDR, ~2 s) on slow GPUs or big images. 1280×720 = 2 bands, 3840×2160 = 16 |
 | Progress | `progress()` = passes / target; `reset()` restarts (the next pass overwrites the sums, features included). Target: `settings.target_spp` (default 256) for the path view and the AOV views (`PtView::is_progressive`), 1 for the other debug views |
-| Settings | `PathTracerSettings { view: Path \| Albedo \| NormalMap \| SpecularMap \| AlbedoAov \| NormalAov, target_spp, max_bounces (5), pbr (true), light_sampling (true) }`; `light_sampling` = sample glowing quads as lights (off only for tests and comparisons; not in the UI); `pbr` = use the LabPBR maps in the path view when the world has them (`has_pbr_maps()`): frame flag `config.w` = maps bound and `pbr`, while `config.z` (maps bound) keeps the map views working with PBR off; off runs the no-maps integrator, so the image equals the world without maps; changing view, bounces or `pbr` needs a reset (the app invalidates the viewport); a higher `target_spp` just continues. The app's controls: `docs/subsystems/app.md` |
+| Settings | `PathTracerSettings { view: Path \| Albedo \| NormalMap \| SpecularMap \| AlbedoAov \| NormalAov, target_spp, max_bounces (5), pbr (true), light_mode (One), light_cell (8), sun_mode (Fast), transmissivity_cap (1) }`; the M14 fields: see "Glowing blocks as lights" and "Refractive glass" (`light_cell` 0 = no grid, tests only); `pbr` = use the LabPBR maps in the path view when the world has them (`has_pbr_maps()`): frame flag `config.w` = maps bound and `pbr`, while `config.z` (maps bound) keeps the map views working with PBR off; off runs the no-maps integrator, so the image equals the world without maps; changing view, bounces or `pbr` needs a reset (the app invalidates the viewport); a higher `target_spp` just continues. The app's controls: `docs/subsystems/app.md` |
 | Alpha | `accept`: opaque quads always; cutout where alpha ≥ 0.5; translucent where alpha > 0 (sampled at the hit's mip level) |
 | Mip level | Path view and AOV views: level 0 (full-resolution texels; jittered samples anti-alias). Debug views: estimate of the preview's level: pixel footprint `t · (2·tan(fov/2)/height) / abs(cos θ)` × UV per block × layer size, `log2` |
 
@@ -85,7 +90,7 @@ pt.read_features(gpu)         Option<Features { size, albedo, normal }>: means s
 | Hit | Both faces of every quad are surfaces; geometric normal n_g = `edge_a × edge_b`, flipped towards the ray; shading normal n = n_g, or from the normal map when the world has LabPBR maps (see "Normal mapping" below); colour c = texture (level 0) × tint, linear, alpha a = texture alpha. Cutout texels with a < 0.5 (and fully clear translucent texels) are skipped by the traversal itself, for camera, shadow and bounce rays alike |
 | Fog | In the air, when `fog.density` > 0 (see "Fog"): a free-flight distance per segment; an event before the next surface scatters there (× fog colour) with the HG phase function: sun and light samples, then a phase-sampled bounce |
 | Water | Water surfaces (see "Water") aren't translucent blocks: the ray reflects with the Fresnel probability or refracts, switching the medium; inside water each segment multiplies the throughput by `exp(−σ d)`. Not bounces (counted with pass-throughs, at most 16) |
-| Translucent | With probability a the hit is a diffuse surface of colour c; otherwise the ray continues straight on (no refraction), throughput × c. Pass-throughs aren't bounces; at most 16 per path. Rays that haven't bounced (camera rays, also through glass) still see the sun disk |
+| Translucent | With probability a the hit is a diffuse surface of colour c; otherwise the ray continues straight on (no refraction), throughput × c. Quads with a refractive override refract instead (see "Refractive glass"). Pass-throughs aren't bounces; at most 16 per path. Rays that haven't bounced (camera rays, also through glass) still see the sun disk |
 | Emission | Each surface hit adds `throughput × c × light/15 × 4` (`EMISSION_RADIANCE`), light = the vertex's 0–15 level (lava 15, model elements with `light_emission`, blocks lit by their state from the block light table in `render-core.md`: glowstone, torches, lit furnaces…). With LabPBR maps: `max(light/15, e) × 4`, e = the `_s` alpha's emission (0–254 → 0–1, 255 = none), so a map can make any texel glow but never dims a glowing block (`aktis_pt::color::emission`). Counted fully on camera rays (bounce 0); after a bounce, a quad that light sampling can pick is weighted by MIS against it (power heuristic, see "Glowing blocks as lights") |
 | Lights | When the world has glowing quads: at every surface vertex one shadow ray to a point on a light picked by power (see "Glowing blocks as lights"), weighted by MIS against the BRDF (full weight at the last vertex) |
 | Sun | At every hit a shadow ray towards a uniformly sampled point of the sun disk (cone of radius `sun.angular_diameter / 2`; the exact direction for 0) → soft shadows; adds `throughput × c × E_rgb · T · max(n·l, 0) / π` (only if also n_g·l > 0: light from below the real surface never counts), `E_rgb` = sun irradiance after the atmosphere (see Sky and sun). With LabPBR maps: `throughput × f(v, l)·(n·l) × E_rgb · T × w`, f = the material's BRDF (see "Materials" below), w = power-heuristic MIS weight against BRDF sampling (1 for a point sun). Transmittance T: 0 at the first opaque/cutout surface, × (1 − a)·c per translucent layer (the expected value of the path choice, so shadows through glass are smooth); up to 16 layers |
@@ -135,7 +140,47 @@ Lambert surface and the M2 code path runs unchanged.
 | Sampling | Specular lobe with probability Schlick-F(n·v) clamped 0.05–0.95 (dielectrics), 1 (metals), 0 (Lambert); GGX visible normals (Heitz 2018); else cosine-weighted. pdf = p·D·G1/(4 n·v) + (1 − p)·cos/π |
 | Sun MIS | Power heuristic between sun-disk samples (pdf 1/Ω, Ω = 2π(1 − cos r)) and BRDF samples that escape inside the disk |
 | Translucent | The pass-through branch is unchanged; the material applies on the "surface" branch |
-| Unused | Porosity, SSS, `_n` AO and height |
+| Overrides (M14) | A quad's material entry (see "Material overrides") replaces the fields it sets, also without maps: smoothness sets the GGX roughness; metalness gives `Reflection::Blend` (the dielectric lobe, F0 = the material's own or 0.04, mixed with a metal lobe of F0 = albedo by metalness); `ior` sets the dielectric F0 to ((n − 1)/(n + 1))². Lambert surfaces get a 0.04 dielectric lobe once a field is set |
+| SSS (M14) | The `_s` blue channel 65–255 → subsurface 0–1 (see "Subsurface scattering") |
+| Unused | Porosity, `_n` AO and height |
+
+### Material overrides (`materials`, M14 task 1, Working)
+
+ADR 0028. The scene's `[[materials]]` list (`aktis_scene::MaterialOverride`,
+[scene.md](scene.md)) is resolved by the app with
+`MaterialMap::resolve(&scene.materials, grid.states(), &tags)` and handed over with
+`PathTracer::set_materials` (a changed map restarts accumulation).
+
+| Piece | Detail |
+|---|---|
+| Resolve | Per block state the winning entry: block id > tag (`aktis_assets::BlockTags`) > group (`MaterialGroup::contains`); among equals the later wins. At most 255 entries (`MAX_MATERIALS`) |
+| Table | `GpuMaterial { a: [emission, smoothness, metalness, ior], b: [refractive, subsurface, 0, 0] }`, −1 = unset, values clamped; entry 0 = none. Uniform binding 22, written when the map's generation changes |
+| Per quad | `QuadGrid::infos()` keeps each quad's block, state, layer and light level; the engine writes the state's entry into the info texture (binding 21) when the materials, PBR or cell size change, never re-meshing |
+| Shader | `apply_override(m, i)` after the material is built; `mat_refractive(i)`, `mat_shapes_brdf(i)` |
+| Scope | Path tracer only: the preview and shader packs ignore overrides; overrides apply with PBR off too |
+
+### Refractive glass (M14 task 2, Working)
+
+| Piece | Detail |
+|---|---|
+| Interface | A hit on a refractive quad (`config2.y` = 1): with probability texel alpha a diffuse surface (frames stay solid); otherwise a smooth Fresnel interface like water (`fresnel_dielectric`, `ior` from the override, default 1.52), not a bounce. Clear texels of refractive quads are hit by path rays (`quad_refractive` in the alpha test), so the clear middle refracts too |
+| Medium | `Medium { inside, sigma, glass }`: entering glass sets σ = −ln(tint) / `transmissivity_cap` per block (the full tint after one block at cap 1); joined glass is one volume (the ray leaves only through a face into air); panes too. Murk and fog are skipped inside glass |
+| Shadow rays | Cross glass unbent with its transmittance, as through translucent blocks (the double-counting rule of "Water"); in the High sun mode water and refractive glass block sun shadow rays and refracted paths that reach the disk count it |
+| Tint cap | Render › Tint cap (1–3, `MAX_TRANSMISSIVITY_CAP`): divides σ, so tinted glass lets more light through (Chunky's transmissivity cap, behaviour read only) |
+
+Check (GPU test): a striped wall seen through a glass block shifts as Snell's law predicts.
+
+### Subsurface scattering (M14 task 3, Working)
+
+Thin diffuse transmission. `Shading` carries `sss` (override, else with PBR the LabPBR SSS
+channel, else 0). `shading_bsdf` = (1 − sss) × BRDF on the front, `sss × albedo / π × |cos|`
+behind; light samples behind the surface start their shadow rays through it
+(`shadow_origin`). A bounce goes through with probability `sss` (cosine around −n_g, from
+just behind the surface, pdf `sss · cos / π`), else is the front BRDF's (pdf × (1 − sss)).
+No extra random numbers when `sss` = 0.
+
+Check (GPU test): the shadow side of a lone leaf under an overhead sun is black without and
+0.27 × sss² × albedo² × E / π with subsurface 0.5 (two passes through the leaf, the bottom face seeing part of the top).
 
 ### Normal mapping (`shading`, Working)
 
@@ -213,20 +258,39 @@ lower rows to the horizon and leaves the loaded floor alone with outside only. R
 
 ### Glowing blocks as lights (`lights`, Working)
 
-ADR 0012. `aktis_pt::lights` is the CPU mirror of the light sampling in `trace.wgsl` (keep
-them in step).
+ADRs 0012 and 0029. `aktis_pt::lights` is the CPU mirror of the light sampling in
+`trace.wgsl` (keep them in step).
 
 | Piece | Detail |
 |---|---|
-| Lights | Quads with a vertex light level > 0 (lava, model `light_emission`, the block light table in `render-core.md`). LabPBR map-only glow isn't sampled; bounces find it. `PathTracer::light_count()` |
-| List | `LightList::build(quads)`: alias table (Vose) over `power = area × level / 15`; `LightEntry { quad, prob, alias }` (16 B, `alias` is `other` in WGSL, a keyword); built at upload, logged with the quad count |
-| Pick | `u_bucket` → entry, `u_coin < prob` → its quad, else the alias's. Probability `level / total power` (area cancels with the uniform point) |
-| Point | Uniform on the parallelogram `origin + u·edge_a + v·edge_b` (triangles: half the area, points with u + v > 1 folded to (1 − u, 1 − v)); both sides emit. Density `pmf · d² / (area · \|cos θ_light\|)` |
+| Emitters | Quads with an emission override (its value), else the brighter of the vertex light level ÷ 15 (lava, model `light_emission`, the block light table in `render-core.md`) and, with PBR, the texture layer's mean `_s` emission (scanned at upload, `layer_emission`; M14 task 7). Power = area × emission. `PathTracer::light_count()` (quads) |
+| Light blocks | Quads grouped by block (`LightSet::build`); a block's power is its quads' sum; within a block a quad is picked by its share (cumulative table) |
+| Grid (M14 task 4) | Uniform over the lights' box, cell `light_cell` blocks (8, 2–32); each cell lists the light blocks within one cell (Chebyshev) with weight power ÷ max(d², (cell/2)²) from the cell centre and an alias table; capped at 2²² cells / 2²⁴ entries (else no grid) |
+| Pick | 90 % (`GRID_SHARE`) from the cell's list, 10 % from the global alias table by power; `block_pmf(b, cell)` = the combined probability, mirrored on the CPU and in WGSL. Without a grid: the global table |
+| Records | One `array<vec4<u32>>`: per block (first quad, count, power, global probability) and (centre xyz, global alias); then quads (quad, share, cumulative, 0), cells (start, count, weight, 0), entries (block, probability, alias, 0) |
+| Modes (task 5) | `LightMode`: None (no light samples; bounces find lights), One (one quad of one block), OneBlock (every quad of one block), All (every glowing quad). Rebuilt when materials, PBR or the cell size change |
+| Strength | `scene.block_light.strength` (keyed) scales all block emission, hits and samples alike; 0 turns light sampling off |
+| Point | Uniform on the parallelogram `origin + u·edge_a + v·edge_b` (triangles: half the area, points with u + v > 1 folded to (1 − u, 1 − v)); both sides emit. Density `pmf · share · d² / (area · \|cos θ_light\|)` |
 | Shadow ray | `transmittance_to(p, l, d − max(10⁻³, 10⁻⁴ d))`: opaque blocks it, translucent layers attenuate (like the sun); the sampled texel must pass the alpha test |
-| Emitted | albedo × max(level / 15, map emission with PBR) × 4; × texel alpha for translucent quads (a translucent hit is a surface with probability alpha) |
-| BRDF | Lambert `albedo / π · cos` (pdf `cos / π`) without maps; `brdf_eval` / `brdf_pdf` with maps |
-| MIS | Power heuristic both ways; the hit side uses the distance from the last scattering point (`seg_t`, through translucent layers) and the bounce's pdf (`last_pdf`, also tracked for the Lambert path now); weight 1 for the light sample at the last vertex |
+| Emitted | albedo × emission × 4 × strength; × texel alpha for translucent quads (a translucent hit is a surface with probability alpha) |
+| BRDF | Lambert `albedo / π · cos` (pdf `cos / π`) without maps; `brdf_eval` / `brdf_pdf` with maps; `shading_bsdf` with subsurface scattering |
+| MIS | Power heuristic both ways; the hit side uses the pick probability from the last scattering point (`last_p`), the distance (`seg_t`, through translucent layers) and the bounce's pdf (`last_pdf`); weight 1 for the light sample at the last vertex |
 | No lights | `lights.x = 0`: no extra random numbers or rays, images as before |
+
+**Sun sampling modes** (M14 task 6, `SunMode`, `config2.x`), for the sun and the moon:
+
+| Mode | Behaviour |
+|---|---|
+| Fast (default) | As before: shadow rays only; without PBR bounces that hit the disk add nothing |
+| Importance | Bounces that reach the disk count it, MIS-weighted against the sun samples, also without PBR |
+| High | Like Importance, but water and refractive glass block sun shadow rays, and refracted paths that reach the disk count it fully (caustics, slow to converge) |
+
+M14 checks (GPU tests, Metal): 64 lamps on a 32 × 32 floor, direct light only: the grid's
+mean equals the global list's within 2 % and its floor RMSE at 16 spp is a third (0.11 vs
+0.34); the light modes converge and strength scales the glow; the sun modes converge
+without refraction and High lights the floor under glass; a level-0 lamp with an emission
+map is sampled (same light, under half the noise of hit-only light) and isn't a light with
+PBR off.
 
 Checks (GPU tests, Metal): a floor 5 blocks from a glowing cube, no sun or sky, 3 bounces
 with light sampling vs 4 hit-only:
@@ -421,24 +485,27 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
   is 256² texels, so very large bokeh shows its texel steps faintly. (Default: accept.)
 
 - Translucent blocks other than water treat alpha as "fraction that scatters diffusely" and
-  filter the rest by their colour; glass doesn't refract. (Decided M4: only water refracts.)
+  filter the rest by their colour unless an override makes them refractive (M14; new
+  projects make all glass refractive, old files keep pass-through glass).
 - Fog is expensive where thick (≈ 3× per sample on the test save at density 0.03): every
   scattering event pays a sun and a light shadow ray. (Default: accept; a cheaper light
   choice in fog later if needed.) The preview's fog is a plain fade, not lit.
-- Water: no caustics (shadow rays cross the surface unbent; M14 task 6); waves tilt only the
-  normal (the surface stays flat, so wave silhouettes and wave shadows don't show); the
+- Water: caustics only in the High sun mode (slow to converge; no photon pass); waves tilt
+  only the normal (the surface stays flat, so wave silhouettes and wave shadows don't show); the
   vanilla texture is ignored; fog layers don't scatter under water. (Decided M13.)
 - With the block light table, a block's whole model glows (a torch's stick too) unless a
   LabPBR map says otherwise. (Decided M4.)
-- The light list ignores distance: far lava takes picks from a nearby torch, and every
-  vertex pays a shadow ray even where lights contribute little (+33 % per sample on the real
-  test saves). (Default: accept for M4; light grid or BVH if many-light scenes are noisy.)
+- Every vertex pays a light shadow ray even where lights contribute little (+33 % per
+  sample on the real test saves). The light grid covers the detail area only: far terrain
+  has no lights. (Decided M14.)
 - Across the whole light-sampling test image, light sampling comes out ~0.4 % brighter than
   hit-only at 2.5 blocks from the light, a little more than hit-only's estimated noise;
   against an analytic value at the centre both are within 0.6 %. (Default: accept; look again
   if a scene shows a visible difference.)
-- LabPBR map-only emitters (level 0) aren't sampled as lights. (Default: accept; they'd need
-  a scan of the emission maps.)
+- Map-only emitters use the layer's mean emission for their power, so a texture with a few
+  bright texels is picked as often as an evenly dim one. (Default: accept.)
+- Subsurface scattering is thin: a full leaf block scatters like two sheets, not a volume.
+  At most 255 material overrides are used. (Decided M14.)
 - Preetham's zenith luminance is brighter than measured clear skies: sky light on the ground
   is ~45 % of direct sunlight at 45° (measured: ~15–25 %), so shadows are lighter than real.
   (Default: keep the published model; lower `sky.intensity` if needed. Hosek–Wilkie later.)

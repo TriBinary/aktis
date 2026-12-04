@@ -8,6 +8,24 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Material overrides: the Inspector's new Materials tab gives blocks, block tags
+  (`#minecraft:leaves`, read from the game and the world's datapacks) or groups (Glass,
+  Leaves, Plants, Ores, Metal blocks) their own emission, smoothness, metalness, index of
+  refraction, refraction and subsurface scattering, without a PBR pack. Saved in the project
+  as `[[materials]]`; path tracer only. ADR 0028.
+- Refractive glass: glass with a refractive override bends light like water, and joined
+  glass tints light the deeper it goes. Render › Tint cap lets tinted glass pass more light.
+  New projects make all glass refractive; older projects keep see-through glass.
+- Subsurface scattering: leaves and plants (and any block given Subsurface) let light
+  through to their shadow side. On for leaves and plants in new projects.
+- Light grid: the path tracer picks nearby glowing blocks more often, so scenes with many
+  lights are much less noisy at the same samples. Render › Light cell sets its size. ADR
+  0029.
+- Light and sun sampling: Render › Lights (None, One, Block, All) and Render › Sun (Fast,
+  Importance, High). High renders caustics through water and refractive glass. Light ›
+  Block light › Strength scales every glowing block and can be keyed.
+- Glowing textures as lights: blocks that glow only through a LabPBR emission map now light
+  their surroundings smoothly instead of only through lucky bounces.
 - Water waves: Light › Water › Waves gives water moving waves (Noise, which never repeats,
   or Tiled, which repeats every 8 waves) with a keyable height and frequency. They follow the
   timeline and show in the path tracer and the preview. New projects start with Noise; older
@@ -148,6 +166,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The preview draws stained glass, water and other see-through blocks back to front, so
+  overlapping ones blend in the right order from any side.
 - Apply now sits below the Resource packs section, so it stays visible when the section is
   closed. It also applies Biome blend and Unknown.
 - Far terrain keeps a biome per column (10 bytes per column instead of 8), and the path

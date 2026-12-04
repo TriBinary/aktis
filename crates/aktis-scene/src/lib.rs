@@ -4,8 +4,11 @@
 //! they never own it. Every field is a value that a future animation system can
 //! interpolate over time (see `docs/subsystems/scene.md`).
 
+pub mod material;
 pub mod solar;
 pub mod timeline;
+
+pub use material::{BlockLight, MaterialGroup, MaterialOverride, MaterialTarget};
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -43,6 +46,12 @@ pub struct Scene {
     pub night: Night,
     /// Waves, colour, clarity, murk and the water plane (M13, `[water]`).
     pub water: Water,
+    /// Glowing blocks' strength (M14 task 5, `[block_light]`).
+    pub block_light: BlockLight,
+    /// Material overrides (M14, `[[materials]]`), in order: among overrides of the same kind
+    /// that match a block, the later one wins. At most [`material::MAX_MATERIALS`] are used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<MaterialOverride>,
 }
 
 /// Camera placement and lens.
@@ -1301,6 +1310,42 @@ mod tests {
         let scene = Scene::from_toml("[sun]\naltitude = 10.0\n").unwrap();
         assert_eq!(scene.sun.altitude, 10.0);
         assert_eq!(scene.camera, Camera::default());
+    }
+
+    #[test]
+    fn materials_round_trip_and_old_files_have_none() {
+        let old = Scene::from_toml("[sun]\naltitude = 40.0\n").unwrap();
+        assert!(old.materials.is_empty());
+        assert_eq!(old.block_light, BlockLight::default());
+        let mut scene = Scene::default();
+        assert!(!scene.to_toml().unwrap().contains("materials"));
+        scene.materials = MaterialOverride::new_project_defaults();
+        scene.materials.push(MaterialOverride {
+            emission: Some(2.0),
+            smoothness: Some(0.8),
+            metalness: Some(1.0),
+            ..MaterialOverride::new(MaterialTarget::Block("minecraft:stone".into()))
+        });
+        scene.materials.push(MaterialOverride {
+            subsurface: Some(0.3),
+            ..MaterialOverride::new(MaterialTarget::Tag("minecraft:leaves".into()))
+        });
+        scene.block_light.strength = 2.5;
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("target = \"group:glass\""), "{text}");
+        assert!(text.contains("target = \"#minecraft:leaves\""), "{text}");
+        assert!(
+            !text.contains("emission = 0"),
+            "unset fields left out: {text}"
+        );
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        // Ids without a namespace read as minecraft.
+        let s = Scene::from_toml("[[materials]]\ntarget = \"stone\"\nemission = 1.0\n").unwrap();
+        assert_eq!(
+            s.materials[0].target,
+            MaterialTarget::Block("minecraft:stone".into())
+        );
+        assert!(Scene::from_toml("[[materials]]\ntarget = \"group:nope\"\n").is_err());
     }
 
     #[test]

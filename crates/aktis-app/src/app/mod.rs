@@ -240,6 +240,8 @@ struct WorldInfo {
     reused: bool,
     /// Texture array: layers, layer size, size without the cap, layers scaled down, bytes.
     textures: TextureInfo,
+    /// Block tags for material overrides (M14).
+    tags: Arc<aktis_assets::BlockTags>,
     /// What the shader-pack engine builds its geometry from.
     pack_world: Arc<PackWorld>,
 }
@@ -341,6 +343,9 @@ struct Session {
     viewport: Viewport,
     /// Bumped whenever the preview's world changes.
     world_version: u64,
+    /// The material overrides and world version the path tracer's material map was
+    /// resolved for (M14).
+    materials: Option<(u64, Vec<aktis_scene::MaterialOverride>)>,
     world: Option<WorldInfo>,
     load: Option<PendingLoad>,
     /// Geometry being built for an engine chosen after the load (ADR 0020).
@@ -445,6 +450,8 @@ pub struct AktisApp {
     canvas_lock: bool,
     /// The Inspector's tab (not saved).
     inspector_tab: workspace::InspectorTab,
+    /// Inspector › Materials: search and selection (not saved).
+    materials_state: workspace::MaterialsState,
     /// A Video project's page (not saved).
     video_page: VideoPage,
     /// The Image workspace's state (its render history is in the project folder).
@@ -548,6 +555,7 @@ impl AktisApp {
                 shader_packs: ShaderPacks::default(),
                 viewport: Viewport::default(),
                 world_version: 0,
+                materials: None,
                 world: None,
                 load: None,
                 mesh_task: None,
@@ -596,6 +604,7 @@ impl AktisApp {
             guides: saved.guides,
             canvas_lock: false,
             inspector_tab: workspace::InspectorTab::default(),
+            materials_state: workspace::MaterialsState::default(),
             video_page: VideoPage::default(),
             image: workspace::ImageState::default(),
             autosaver: crate::autosave::Autosaver::default(),
@@ -880,6 +889,7 @@ impl eframe::App for AktisApp {
         self.live_reload_tick(ui.ctx());
         self.sync_residency();
         self.sync_shader_pack();
+        self.sync_materials();
         self.quit_ui(ui.ctx());
         self.quit_unsaved_ui(ui.ctx());
         self.recovery_ui(ui.ctx());

@@ -109,6 +109,31 @@ impl AktisApp {
             }
         }
     }
+    /// Resolves the material overrides for the path tracer when they or the world changed
+    /// (M14): the running job's while one renders, else the scene's.
+    pub(in crate::app) fn sync_materials(&mut self) {
+        let Some(w) = &self.session.world else {
+            return;
+        };
+        let materials = match &self.session.job {
+            Some(job) => &job.spec().scene.materials,
+            None => &self.scene.materials,
+        };
+        let version = self.session.world_version;
+        if self
+            .session
+            .materials
+            .as_ref()
+            .is_some_and(|(v, m)| *v == version && m == materials)
+        {
+            return;
+        }
+        let map =
+            aktis_pt::materials::MaterialMap::resolve(materials, w.blocks.grid.states(), &w.tags);
+        self.session.materials = Some((version, materials.clone()));
+        self.session.path_tracer.set_materials(map);
+    }
+
     pub(in crate::app) fn install_world(&mut self, w: LoadedWorld, pending: &PendingLoad) {
         // The previous world's geometry goes first, so both are never on the GPU together.
         self.session.mesh_task = None;
@@ -148,6 +173,7 @@ impl AktisApp {
             reused: w.reused,
             fitted: w.fitted,
             textures: TextureInfo::of(pack_world.assets.textures()),
+            tags: w.tags,
             pack_world,
             name: w.name,
             radius: w.radius,

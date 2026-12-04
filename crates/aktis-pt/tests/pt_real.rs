@@ -278,7 +278,7 @@ fn albedo_view_matches_preview_on_real_world() {
     if pt.light_count() > 0 {
         pt.settings.max_bounces = 5;
         pt.settings.pbr = true;
-        pt.settings.light_sampling = false;
+        pt.settings.light_mode = aktis_pt::LightMode::None;
         pt.reset();
         pt.render(&gpu, &input).unwrap();
         gpu.device
@@ -295,7 +295,7 @@ fn albedo_view_matches_preview_on_real_world() {
             "path view, 5 bounces, light sampling off: {:.2} ms/spp",
             t.elapsed().as_secs_f64() * 1e3 / 16.0
         );
-        pt.settings.light_sampling = true;
+        pt.settings.light_mode = aktis_pt::LightMode::One;
     }
     if aktis_pt::denoise::AVAILABLE {
         // A typical "quick look": 64 spp at 5 bounces, then readback + OIDN (CPU).

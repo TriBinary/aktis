@@ -140,6 +140,7 @@ pub fn spec_from(
             bounces: p.engine.bounces,
             pbr: p.engine.pbr,
             denoise: p.engine.denoise,
+            lighting: p.engine.lighting,
         },
         scene: p.scene.clone(),
         timeline: p.timeline.clone(),

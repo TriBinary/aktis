@@ -34,3 +34,5 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0025](0025-camera-model.md) | The camera is flat optional `[camera]` fields plus one projection enum; numbers are tracks; thin-lens rays come from the shared rig; motion blur passes camera snapshots | Accepted |
 | [0026](0026-sky-models.md) | Sky models: one `sky.model` enum, sky code shared in aktis-render, Nishita as a CPU-baked half-float table, a preview background pass for the new skies | Accepted |
 | [0027](0027-water-waves-and-medium.md) | Water waves are an analytic noise normal shared by both engines; clarity, colour, murk and the water plane are scene settings | Accepted |
+| [0028](0028-material-overrides.md) | Material overrides are an ordered scene list resolved into a material table; refractive glass is a medium like water | Accepted |
+| [0029](0029-light-sampling.md) | Lights are sampled per light block from a uniform grid; light and sun sampling modes are engine settings | Accepted |

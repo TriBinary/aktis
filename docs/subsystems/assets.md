@@ -16,7 +16,8 @@ blockstate parsing/model selection (`BlockStateDef`) and block model resolution 
 variants (`PaintingVariant`), the block
 texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its layers, and
 biome colours (`BiomeColors`, M10 task 2), the moon's phase textures (`MoonPhases`, M12 task
-10) and the cloud map (`CloudMap`, M12 task 8). Pack overlays, special blocks and special item
+10), the cloud map (`CloudMap`, M12 task 8) and block tags (`BlockTags`, M14 task 1, for
+material overrides). Pack overlays, special blocks and special item
 renderers are `Planned`.
 
 ## Design
@@ -35,6 +36,7 @@ renderers are `Planned`.
 | Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
 | LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |
 | Biome colours | Working (M10) | Biome files of the jar and datapacks, colormaps, modifiers. See "Biome colours" below. |
+| Block tags | Working (M14) | Block tags of the jar and datapacks, for material overrides. See "Block tags" below. |
 | Special-case blocks | Planned | Water/lava, chests, signs, banners, beds etc., which have no plain JSON model. |
 
 **Legal:** assets are read at runtime only. See ADR 0002.
@@ -265,6 +267,17 @@ Colormap lookup, in doubles as the game does: `t = clamp(temperature, 0, 1)`,
 A missing colormap gives the plains colour. 26.3 jar: 67 biomes; plains grass `#91BD59`,
 foliage `#77AB2F`, water `#3F76E4`; badlands grass `#90814D`; swamp water `#617B64`
 (`biome_real.rs`).
+
+### Block tags (`tags.rs`, M14 task 1)
+
+`BlockTags::load(&stack, &BiomeColors::datapacks(save))` reads every
+`data/<ns>/tags/block/<path>.json` (and the pre-1.21 `tags/blocks/`) of the client jar, id
+`<ns>:<path>`, then of the save's datapacks in the same order as biomes. A file's `values`
+are block ids, other tags (`"#ns:path"`) or `{"id": …, "required": false}`; ids without a
+namespace get `minecraft:`. A datapack's file adds to the tag unless it sets
+`"replace": true`. `blocks(id)` gives the tag's block ids with nested tags resolved (cycles
+stop); `ids()` lists every tag. The app loads them with the world; the path tracer's
+material overrides use them ([path-tracer.md](path-tracer.md)).
 
 ### Textures
 

@@ -220,6 +220,9 @@ impl NewProject {
         file.scene.sky.model = SkyKind::Nishita;
         // and noise waves (M13); files without `[water]` keep still water.
         file.scene.water.waves = aktis_scene::WaveMode::Noise;
+        // and refractive glass, subsurface leaves and plants (M14); files without
+        // `[[materials]]` keep pass-through glass.
+        file.scene.materials = aktis_scene::MaterialOverride::new_project_defaults();
         if let Some(base) = base {
             file.world = base.world.clone();
             file.packs = base.packs.clone();
@@ -431,6 +434,11 @@ mod tests {
             aktis_scene::WaveMode::Noise,
             "new projects: noise waves"
         );
+        assert_eq!(
+            blank.scene.materials,
+            aktis_scene::MaterialOverride::new_project_defaults(),
+            "new projects: refractive glass, subsurface leaves and plants"
+        );
 
         // Start from another project: its world, packs, engine and lighting, not its camera,
         // timeline or views.
@@ -448,6 +456,7 @@ mod tests {
         });
         d.mode = ProjectMode::Image;
         let from = d.build(Some(&base), None);
+        assert!(from.scene.materials.is_empty(), "the base's materials");
         assert_eq!(from.mode, ProjectMode::Image);
         assert_eq!(from.world, WorldSection::default(), "None chosen: no world");
         assert_eq!(from.engine.spp, 4096);

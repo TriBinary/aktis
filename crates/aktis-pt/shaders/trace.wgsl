@@ -31,7 +31,7 @@ struct Frame {
     sun: vec4<f32>,
     // rgb = the preview's sky colour (albedo view only).
     sky: vec4<f32>,
-    // x = exposure scale (2^EV), y = total power of the lights (see aktis_pt::lights).
+    // x = exposure scale (2^EV), y = total power of the light blocks (aktis_pt::lights).
     params: vec4<f32>,
     // x = max bounces, y = first bounce with Russian roulette, z = 1 if LabPBR maps are bound,
     // w = 1 if the path view uses them (maps bound and the PBR setting on).
@@ -47,9 +47,10 @@ struct Frame {
     perez_d: vec4<f32>,
     perez_e: vec4<f32>,
     zenith: vec4<f32>,
-    // x = number of lights to sample (0: no light sampling, glowing quads are only hit),
-    // y = water texture layer + 1 (0: no water), z = animation frame index (0 for a still:
-    // the random seed of a still image never changes).
+    // x = number of light blocks to sample (0: no light sampling, glowing quads are only
+    // hit), y = water texture layer + 1 (0: no water), z = animation frame index (0 for a
+    // still: the random seed of a still image never changes), w = light mode (M14 task 5:
+    // 1 one, 2 one block, 3 all).
     lights: vec4<u32>,
     // Height fog (aktis_render::fog::FogModel): x = extinction per block at the base height
     // (0 = no fog), y = height falloff per block, z = base height (mesh-relative), w = HG g.
@@ -122,6 +123,19 @@ struct Frame {
     waves: vec4<f32>,
     wave_frac: vec4<f32>,
     wave_cell: vec4<i32>,
+    // Light set (M14, aktis_pt::lights::LightSet::records): record offsets of the light
+    // quads (x), the grid cells (y) and the cell entries (z); w = light quad count.
+    light_layout: vec4<u32>,
+    // Light grid (M14 task 4): xyz = mesh-relative corner of cell (0, 0, 0), w = cell size in
+    // blocks (0 = no grid: the global list only).
+    light_grid: vec4<f32>,
+    // xyz = light grid size in cells.
+    light_dims: vec4<u32>,
+    // x = sun mode (M14 task 6: 0 fast, 1 importance, 2 high quality), y = 1 when some
+    // material override is refractive, z = 1 when some quad has a material override.
+    config2: vec4<u32>,
+    // x = block light strength (M14 task 5), y = transmissivity cap (M14 task 2).
+    config3: vec4<f32>,
     // Snapshot i: eye (mesh-relative), forward, right, up at 4i..4i+3 (xyz).
     shutter: array<vec4<f32>, 32>,
 }
@@ -194,15 +208,11 @@ struct Band {
 // Denoiser features, two entries per pixel (2i, 2i + 1): rgb = sum of first-hit albedo,
 // a = sample count; xyz = sum of first-hit shading normals (world space), w unused.
 @group(0) @binding(12) var<storage, read_write> features: array<vec4<f32>>;
-// Alias table of the glowing quads (aktis_pt::lights::LightEntry; `other` = its `alias`,
-// a WGSL keyword), `frame.lights.x` entries.
-struct LightEntry {
-    quad: u32,
-    prob: f32,
-    other: u32,
-    pad: u32,
-}
-@group(0) @binding(13) var<storage, read> lights: array<LightEntry>;
+// The light set (aktis_pt::lights::LightSet::records, M14): per light block two records
+// (first quad record, count, power, global prob) and (centre xyz, global alias), then the
+// light quads (quad, share, cumulative share, 0), the grid cells (first entry, count,
+// weight, 0) and the cells' alias entries (block, prob, alias, 0); floats as bits.
+@group(0) @binding(13) var<storage, read> lights: array<vec4<u32>>;
 
 @group(0) @binding(14) var<storage, read> far: array<u32>;
 // Lens mask CDF (aktis_pt::lens): LENS_MASK columns × LENS_MASK + 1 rows of f32; rows
@@ -223,6 +233,17 @@ struct LightEntry {
 @group(0) @binding(19) var moon_tex: texture_2d<f32>;
 // The cloud map (M12 task 8): `R8Unorm`, 1 = cloud, repeating; 1×1 clear without one.
 @group(0) @binding(20) var cloud_map: texture_2d<f32>;
+// Per quad (M14, QUAD_INFO_WIDTH texels per row, quad i at (i % width, i / width)):
+// x = material table entry (bits 0-7) | (light block + 1) << 8 (0: not a light), y = the
+// quad's share of its block's light power (f32 bits).
+@group(0) @binding(21) var quad_info_tex: texture_2d<u32>;
+// The material table (aktis_pt::materials::GpuMaterial, entry 0 = none): entry i at
+// m[2i] = (emission, smoothness, metalness, ior), m[2i + 1] = (refractive, subsurface, 0,
+// 0); −1 = not set.
+struct Materials {
+    m: array<vec4<f32>, 512>,
+}
+@group(0) @binding(22) var<uniform> materials: Materials;
 
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
@@ -259,6 +280,10 @@ const FAR_GROUP: i32 = 8;
 const FAR_WALL_BOTTOM: f32 = -64.0;
 const FAR_WATER_DROP: f32 = 114.0 / 1024.0;
 const FAR_HEIGHT_EPS: f32 = 1e-3;
+// Texels per row of the per-quad info texture (aktis_pt's QUAD_INFO_WIDTH).
+const QUAD_INFO_WIDTH: u32 = 4096u;
+// Index of refraction of refractive overrides that set none (GLASS_IOR).
+const GLASS_IOR: f32 = 1.52;
 
 struct Hit {
     found: bool,
@@ -348,6 +373,37 @@ fn sample_specular_map(q: Quad, uv: vec2<f32>, lod: f32) -> vec4<f32> {
     return textureSampleLevel(specular_maps, blocks_sampler, uv, q.layer & 0xffffu, lod);
 }
 
+// The per-quad info of quad `qi` (zero for far faces and without a world).
+fn quad_info(qi: u32) -> vec2<u32> {
+    if qi == FAR_QUAD || qi >= frame.dims.w {
+        return vec2<u32>(0u);
+    }
+    return textureLoad(quad_info_tex, vec2<u32>(qi % QUAD_INFO_WIDTH, qi / QUAD_INFO_WIDTH),
+        0).xy;
+}
+
+// Material table entry of quad `qi` (0 = no override).
+fn material_index(qi: u32) -> u32 {
+    if frame.config2.z == 0u {
+        return 0u;
+    }
+    return quad_info(qi).x & 0xffu;
+}
+
+fn mat_a(i: u32) -> vec4<f32> { return materials.m[2u * i]; }
+fn mat_b(i: u32) -> vec4<f32> { return materials.m[2u * i + 1u]; }
+
+// Whether entry `i` makes its blocks refractive (glass refraction, M14 task 2).
+fn mat_refractive(i: u32) -> bool {
+    return i != 0u && mat_b(i).x > 0.5;
+}
+
+// Whether quad `qi` is refractive glass (only path rays see it so: the albedo view keeps
+// matching the preview).
+fn quad_refractive(qi: u32) -> bool {
+    return frame.config2.y != 0u && uses_path_rays() && mat_refractive(material_index(qi));
+}
+
 // Alpha test: opaque quads always count; cutout quads where alpha ≥ 0.5; translucent quads
 // where they aren't fully clear.
 fn accept(q: Quad, uv: vec2<f32>, lod: f32) -> bool {
@@ -410,7 +466,8 @@ fn consider(qi: u32, ro: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: 
     if !uses_path_rays() {
         lod = hit_lod(q, t, d);
     }
-    if accept(q, uv, lod) {
+    // Refractive glass (M14 task 2): clear texels are the glass's surface too.
+    if accept(q, uv, lod) || quad_refractive(qi) {
         *best = Hit(true, qi, t, ab, uv, front, lod, no_quad());
     }
 }
@@ -1500,6 +1557,8 @@ const REFL_NONE: u32 = 0u;
 const REFL_DIELECTRIC: u32 = 1u;
 const REFL_CONDUCTOR: u32 = 2u;
 const REFL_ALBEDO_METAL: u32 = 3u;
+// A metalness override (M14): F0 between the dielectric's and the albedo, diffuse × (1 − m).
+const REFL_BLEND: u32 = 4u;
 
 // LabPBR 1.3 hard-coded metals (_s green 230–237): refractive index n and extinction k.
 const METAL_N = array<vec3<f32>, 8>(
@@ -1520,10 +1579,53 @@ struct Material {
     f0: f32,
     n: vec3<f32>,
     k: vec3<f32>,
+    // REFL_BLEND: metalness 0–1.
+    metal: f32,
 }
 
 fn lambert(albedo: vec3<f32>) -> Material {
-    return Material(albedo, 1.0, REFL_NONE, 0.0, vec3<f32>(0.0), vec3<f32>(0.0));
+    return Material(albedo, 1.0, REFL_NONE, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), 0.0);
+}
+
+// F0 of a dielectric with index of refraction `ior` (against air).
+fn ior_f0(ior: f32) -> f32 {
+    let r = (ior - 1.0) / (ior + 1.0);
+    return r * r;
+}
+
+// Whether material entry `i` changes the reflection (smoothness, metalness or ior set).
+fn mat_shapes_brdf(i: u32) -> bool {
+    let a = mat_a(i);
+    return i != 0u && (a.y >= 0.0 || a.z >= 0.0 || a.w >= 0.0);
+}
+
+// `m` with the reflection fields of material entry `i` applied (aktis_pt::brdf::
+// Material::with_override): a Lambert surface becomes a dielectric (F0 0.04, rough);
+// smoothness sets alpha, ior sets a dielectric's F0, metalness makes it REFL_BLEND.
+fn apply_override(m: Material, i: u32) -> Material {
+    let a = mat_a(i);
+    var r = m;
+    if !mat_shapes_brdf(i) {
+        return r;
+    }
+    if r.kind == REFL_NONE {
+        r.kind = REFL_DIELECTRIC;
+        r.f0 = 0.04;
+    }
+    if a.y >= 0.0 {
+        r.alpha = max((1.0 - a.y) * (1.0 - a.y), ALPHA_MIN);
+    }
+    if a.z >= 0.0 {
+        if r.kind != REFL_DIELECTRIC {
+            r.f0 = 0.04;
+        }
+        r.kind = REFL_BLEND;
+        r.metal = a.z;
+    }
+    if a.w >= 0.0 && (r.kind == REFL_DIELECTRIC || r.kind == REFL_BLEND) {
+        r.f0 = ior_f0(a.w);
+    }
+    return r;
 }
 
 // Material from the albedo and a LabPBR `_s` texel (unorm values).
@@ -1554,6 +1656,15 @@ fn map_emission(s: vec4<f32>) -> f32 {
         return 0.0;
     }
     return a / 254.0;
+}
+
+// Subsurface scattering 0–1 of a LabPBR `_s` texel: blue 65–255 → 0–1, 0–64 is porosity.
+fn labpbr_sss(s: vec4<f32>) -> f32 {
+    let b = round(s.b * 255.0);
+    if b < 65.0 {
+        return 0.0;
+    }
+    return (b - 65.0) / 190.0;
 }
 
 fn schlick(f0: f32, c: f32) -> f32 {
@@ -1606,6 +1717,9 @@ fn specular_probability(m: Material, cos_v: f32) -> f32 {
     if m.kind == REFL_DIELECTRIC {
         return clamp(schlick(m.f0, cos_v), SPEC_P_MIN, SPEC_P_MAX);
     }
+    if m.kind == REFL_BLEND {
+        return mix(clamp(schlick(m.f0, cos_v), SPEC_P_MIN, SPEC_P_MAX), 1.0, m.metal);
+    }
     return 1.0;
 }
 
@@ -1618,6 +1732,9 @@ fn fresnel(m: Material, c: f32) -> vec3<f32> {
     }
     if m.kind == REFL_ALBEDO_METAL {
         return schlick_rgb(m.albedo, c);
+    }
+    if m.kind == REFL_BLEND {
+        return mix(vec3<f32>(schlick(m.f0, c)), schlick_rgb(m.albedo, c), m.metal);
     }
     return vec3<f32>(0.0);
 }
@@ -1634,6 +1751,9 @@ fn brdf_eval(m: Material, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>) -> vec3<f32>
         diffuse = m.albedo / PI;
     } else if m.kind == REFL_DIELECTRIC {
         diffuse = m.albedo / PI * (1.0 - schlick(m.f0, cos_v)) * (1.0 - schlick(m.f0, cos_l));
+    } else if m.kind == REFL_BLEND {
+        diffuse = m.albedo / PI * (1.0 - m.metal) * (1.0 - schlick(m.f0, cos_v))
+            * (1.0 - schlick(m.f0, cos_l));
     }
     var specular = vec3<f32>(0.0);
     if m.kind != REFL_NONE {
@@ -1902,10 +2022,32 @@ const WATER_IOR: f32 = 1.33;
 // Henyey–Greenstein anisotropy of murky water's scattering (M13 task 4): mostly forward.
 const WATER_G: f32 = 0.7;
 
-// The medium a ray travels in: air, or water with absorption coefficient `sigma` (per block).
+// The medium a ray travels in: air, or water (or refractive glass, `glass`, M14 task 2)
+// with absorption coefficient `sigma` (per block). Murk scatters in water only.
 struct Medium {
     inside: bool,
     sigma: vec3<f32>,
+    glass: bool,
+}
+
+fn air() -> Medium {
+    return Medium(false, vec3<f32>(0.0), false);
+}
+
+// The medium inside refractive glass entered through a texel of colour `c`: the colour
+// (clear texels: none) brightened by up to the transmissivity cap so its brightest channel
+// stays at most 1, taken on after 1 block.
+fn glass_medium(c: vec4<f32>) -> Medium {
+    var col = select(c.rgb, vec3<f32>(1.0), c.a < 0.5 / 255.0);
+    let peak = max(col.x, max(col.y, col.z));
+    col = min(col * min(frame.config3.y, 1.0 / max(peak, 1e-4)), vec3<f32>(1.0));
+    return Medium(true, -log(max(col, vec3<f32>(1e-4))), true);
+}
+
+// Index of refraction of refractive material entry `i`.
+fn glass_ior(i: u32) -> f32 {
+    let n = mat_a(i).w;
+    return select(GLASS_IOR, n, n >= 1.0);
 }
 
 // Water surface quads: the still or flowing water texture's layer (`frame.lights.y`,
@@ -1944,6 +2086,9 @@ fn water_sigma(q: Quad) -> vec3<f32> {
 
 // Extinction inside water (absorption + murk's scattering), per block.
 fn water_extinction(m: Medium) -> vec3<f32> {
+    if m.glass {
+        return m.sigma;
+    }
     return m.sigma + vec3<f32>(frame.water.y);
 }
 
@@ -1999,7 +2144,7 @@ fn fresnel_dielectric(cos_i: f32, eta: f32) -> f32 {
 // is seen from its back (inside) before any opaque surface. Glass and other translucent
 // layers are skipped.
 fn camera_medium(origin: vec3<f32>) -> Medium {
-    var m = Medium(false, vec3<f32>(0.0));
+    var m = air();
     if !has_water() {
         return m;
     }
@@ -2012,7 +2157,7 @@ fn camera_medium(origin: vec3<f32>) -> Medium {
         let q = hit_quad(h);
         if is_water(q) {
             if !h.front {
-                m = Medium(true, water_sigma(q));
+                m = Medium(true, water_sigma(q), false);
             }
             return m;
         }
@@ -2153,15 +2298,25 @@ fn cloud_transmittance(ro: vec3<f32>, rd: vec3<f32>, t_max: f32) -> f32 {
 // shadows are smooth); a water surface lets 1 − Fresnel through, unbent (no caustics), water
 // absorbs along the way (Beer–Lambert), and so does the fog in the air (light shafts).
 fn transmittance(origin: vec3<f32>, dir: vec3<f32>, medium: Medium) -> vec3<f32> {
-    return transmittance_to(origin, dir, BIG, medium);
+    return transmittance_to(origin, dir, BIG, medium, false);
+}
+
+// `transmittance` for the sun (and moon): with the high-quality sun mode (M14 task 6) water
+// and refractive glass block it, as refracted paths that reach the disk count it instead.
+fn sun_transmittance(origin: vec3<f32>, dir: vec3<f32>, medium: Medium) -> vec3<f32> {
+    return transmittance_to(origin, dir, BIG, medium, frame.config2.x == 2u);
 }
 
 // Like `transmittance`, for surfaces closer than `t_max` only (shadow rays to a light).
-fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Medium)
-    -> vec3<f32> {
+// `caustic`: water and refractive glass block the ray instead of letting it through
+// unbent. Refractive glass otherwise acts like water (1 − Fresnel through each surface,
+// absorption inside), its texels' alpha like a translucent layer's.
+fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Medium,
+                    caustic: bool) -> vec3<f32> {
     var t = vec3<f32>(1.0);
     var t_min = 0.0;
     var m = medium;
+    var outer = air();
     var last = 0.0;
     for (var i = 0u; i < MAX_PASS_THROUGH; i++) {
         let h = trace_scene(origin, dir, t_min, t_max, true);
@@ -2187,15 +2342,35 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Mediu
             t *= exp(-fog_depth(origin.y + dir.y * last, dir.y, h.t - last));
         }
         let q = hit_quad(h);
+        let mi = material_index(h.quad);
         if is_water(q) {
+            if caustic {
+                return vec3<f32>(0.0);
+            }
             let nq = normalize(cross(quad_a(q), quad_b(q)));
             let entering = dot(dir, nq) < 0.0;
             let eta = select(WATER_IOR, 1.0 / WATER_IOR, entering);
             t *= 1.0 - fresnel_dielectric(abs(dot(dir, nq)), eta);
             if entering {
-                m = Medium(true, water_sigma(q));
+                m = Medium(true, water_sigma(q), false);
             } else {
-                m.inside = false;
+                m = air();
+            }
+        } else if mat_refractive(mi) && frame.config2.y != 0u {
+            let c = hit_color(q, h);
+            if caustic && c.a < 1.0 {
+                return vec3<f32>(0.0);
+            }
+            let nq = normalize(cross(quad_a(q), quad_b(q)));
+            let entering = dot(dir, nq) < 0.0;
+            let ior = glass_ior(mi);
+            let eta = select(ior, 1.0 / ior, entering);
+            t *= (1.0 - c.a) * (1.0 - fresnel_dielectric(abs(dot(dir, nq)), eta));
+            if entering {
+                outer = m;
+                m = glass_medium(c);
+            } else if m.glass {
+                m = outer;
             }
         } else if is_translucent(q) {
             let c = hit_color(q, h);
@@ -2212,54 +2387,217 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Mediu
     return vec3<f32>(0.0);
 }
 
-// ---- Glowing quads as lights (mirror of aktis_pt::lights, ADR 0012) ----
+// ---- Glowing quads as lights (mirror of aktis_pt::lights, ADR 0012, ADR 0029) ----
 
-// Solid-angle density of the light sampling choosing a point of quad `q` at distance `dist`
-// under `cos_light` (between the quad's normal and the direction, either side): picked by
-// power (area × level / 15) out of the total, uniform by area → level / total × d² / |cos|
-// (the area cancels, so triangles need nothing special here).
-// 0 when light sampling is off or the quad doesn't glow by its light level.
-fn light_pdf(q: Quad, dist: f32, cos_light: f32) -> f32 {
-    let level = f32(q.color >> 28u) / 15.0;
-    let c = abs(cos_light);
-    if frame.lights.x == 0u || level <= 0.0 || c <= 1e-6 || frame.params.y <= 0.0 {
-        return 0.0;
-    }
-    return level / frame.params.y * dist * dist / c;
+// Chance of picking from the light grid's cell list (lights::GRID_SHARE) and the cells
+// around a light block's own cell that list it (GRID_REACH).
+const GRID_SHARE: f32 = 0.9;
+const GRID_REACH: f32 = 1.0;
+
+// The last scattering point a light sample was taken from (for the MIS density when a
+// bounce from there hits a glowing quad).
+var<private> last_p: vec3<f32>;
+
+fn block_power(b: u32) -> f32 {
+    return bitcast<f32>(lights[2u * b].z);
 }
 
-// Radiance a glowing quad emits at `uv` (both sides): albedo × max(level / 15, map emission
-// with PBR) × EMISSION_RADIANCE, as a path that hits it counts it. A translucent quad is a
-// surface (and glows) only with probability alpha, so its expected emission is × alpha.
-fn emitted(q: Quad, uv: vec2<f32>) -> vec3<f32> {
-    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
-    let tex = sample_quad(q, uv, 0.0);
+fn block_centre(b: u32) -> vec3<f32> {
+    let r = lights[2u * b + 1u];
+    return vec3<f32>(bitcast<f32>(r.x), bitcast<f32>(r.y), bitcast<f32>(r.z));
+}
+
+// The light-grid cell holding `p` if it has a list, else −1 (LightSet::listed_cell).
+fn light_cell(p: vec3<f32>) -> i32 {
+    let s = frame.light_grid.w;
+    if s <= 0.0 {
+        return -1;
+    }
+    let c = floor((p - frame.light_grid.xyz) / s);
+    let d = vec3<f32>(frame.light_dims.xyz);
+    if any(c < vec3<f32>(0.0)) || any(c >= d) {
+        return -1;
+    }
+    let ci = vec3<u32>(c);
+    let index = ci.x + frame.light_dims.x * (ci.y + frame.light_dims.y * ci.z);
+    if lights[frame.light_layout.y + index].y == 0u {
+        return -1;
+    }
+    return i32(index);
+}
+
+// Probability of picking light block `b` from a point in `cell` (light_cell; −1 = global
+// list only), LightSet::block_pmf.
+fn block_pmf(b: u32, cell: i32) -> f32 {
+    let global = block_power(b) / frame.params.y;
+    if cell < 0 {
+        return global;
+    }
+    let index = u32(cell);
+    let record = lights[frame.light_layout.y + index];
+    let dx = frame.light_dims.x;
+    let dy = frame.light_dims.y;
+    let c = vec3<f32>(vec3<u32>(index % dx, (index / dx) % dy, index / (dx * dy)));
+    let s = frame.light_grid.w;
+    let centre = block_centre(b);
+    let bc = floor((centre - frame.light_grid.xyz) / s);
+    let gap = abs(bc - c);
+    var listed = 0.0;
+    if max(gap.x, max(gap.y, gap.z)) <= GRID_REACH {
+        let cell_centre = frame.light_grid.xyz + (c + 0.5) * s;
+        let d = centre - cell_centre;
+        let half = s * 0.5;
+        listed = block_power(b) / max(dot(d, d), half * half) / bitcast<f32>(record.z);
+    }
+    return GRID_SHARE * listed + (1.0 - GRID_SHARE) * global;
+}
+
+// Picks a light block from a point in `cell` (LightSet::pick_block): three random numbers.
+fn pick_block(cell: i32) -> u32 {
+    let u_choice = rand();
+    let u_bucket = rand();
+    let u_coin = rand();
+    if cell >= 0 && u_choice < GRID_SHARE {
+        let record = lights[frame.light_layout.y + u32(cell)];
+        let e = lights[record.x + min(u32(u_bucket * f32(record.y)), record.y - 1u)];
+        if u_coin < bitcast<f32>(e.y) {
+            return e.x;
+        }
+        return lights[e.z].x;
+    }
+    let n = frame.lights.x;
+    let i = min(u32(u_bucket * f32(n)), n - 1u);
+    if u_coin < bitcast<f32>(lights[2u * i].w) {
+        return i;
+    }
+    return lights[2u * i + 1u].w;
+}
+
+// Record index of a quad of light block `b` picked by share with `u` (LightSet::pick_quad).
+fn pick_quad(b: u32, u: f32) -> u32 {
+    let block = lights[2u * b];
+    let first = frame.light_layout.x + block.x;
+    for (var k = 0u; k + 1u < block.y; k++) {
+        if u < bitcast<f32>(lights[first + k].z) {
+            return first + k;
+        }
+    }
+    return first + block.y - 1u;
+}
+
+fn quad_area(q: Quad) -> f32 {
+    let full = length(cross(quad_a(q), quad_b(q)));
+    return select(full, full * 0.5, (q.layer & TRIANGLE_BIT) != 0u);
+}
+
+// Solid-angle density of the light sampling choosing a point of quad `qi` at distance
+// `dist` under `cos_light` (between the quad's normal and the direction, either side), from
+// the last scattering point (`last_p`): the block's pick probability there (× the quad's
+// share in mode one; 1 per quad in mode all) × d² / (area · |cos|).
+// 0 when light sampling is off or the quad isn't a light.
+fn light_pdf(qi: u32, q: Quad, dist: f32, cos_light: f32) -> f32 {
+    let info = quad_info(qi);
+    let c = abs(cos_light);
+    if frame.lights.x == 0u || (info.x >> 8u) == 0u || c <= 1e-6 || frame.params.y <= 0.0 {
+        return 0.0;
+    }
+    let b = (info.x >> 8u) - 1u;
+    var pmf = 1.0;
+    if frame.lights.w != 3u {
+        pmf = block_pmf(b, light_cell(last_p));
+        if frame.lights.w == 1u {
+            pmf *= bitcast<f32>(info.y);
+        }
+    }
+    return pmf * dist * dist / (quad_area(q) * c);
+}
+
+// Emission 0–1 (× block light strength) of quad `qi` at a texel with `_s` texel `spec`:
+// the override's if set, else the brighter of the light level and (with PBR) the map.
+fn quad_emission(qi: u32, q: Quad, spec: vec4<f32>) -> f32 {
     var e = f32(q.color >> 28u) / 15.0;
     if frame.config.w != 0u {
-        e = max(e, map_emission(sample_specular_map(q, uv, 0.0)));
+        e = max(e, map_emission(spec));
     }
-    var le = tex.rgb * tint * (e * EMISSION_RADIANCE);
+    let mi = material_index(qi);
+    if mi != 0u && mat_a(mi).x >= 0.0 {
+        e = mat_a(mi).x;
+    }
+    return e * frame.config3.x;
+}
+
+// Radiance a glowing quad emits at `uv` (both sides): albedo × quad_emission ×
+// EMISSION_RADIANCE, as a path that hits it counts it. A translucent quad is a surface (and
+// glows) only with probability alpha, so its expected emission is × alpha.
+fn emitted(qi: u32, q: Quad, uv: vec2<f32>) -> vec3<f32> {
+    let tint = srgb_to_linear(unpack4x8unorm(q.color).rgb);
+    let tex = sample_quad(q, uv, 0.0);
+    var spec = DEFAULT_SPECULAR;
+    if frame.config.w != 0u {
+        spec = sample_specular_map(q, uv, 0.0);
+    }
+    var le = tex.rgb * tint * (quad_emission(qi, q, spec) * EMISSION_RADIANCE);
     if is_translucent(q) {
         le *= tex.a;
     }
     return le;
 }
 
-// Next event estimation for the glowing quads at shading point `p`: picks one light by
-// power (alias table), a point on it uniformly, and returns f · cos · L_e · T / pdf times the
-// power-heuristic MIS weight against the BRDF's density (the matching weight is applied when
-// a bounce hits a glowing quad). At the path's last vertex (`last`: no bounce follows, so no
-// BRDF sample can find the light) the weight is 1. Texels the alpha test removes give
-// nothing, as bounces pass through them. `fog_scatter`: `p` is a scattering point in the fog
-// (no surface: the HG phase function replaces the BRDF, `n`/`ng` are ignored).
-fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: Material,
-                 use_pbr: bool, last: bool, medium: Medium, fog_scatter: bool) -> vec3<f32> {
-    let count = frame.lights.x;
-    let entry = lights[min(u32(rand() * f32(count)), count - 1u)];
-    var qi = entry.quad;
-    if rand() >= entry.prob {
-        qi = lights[entry.other].quad;
+// A shading point for the light samples: `p` the point offset to the side the ray came
+// from, `n`/`ng` shading and geometric normals facing that side, `v` towards the viewer,
+// `sss` the share of diffuse light the surface lets through to its back (M14 task 3: back-
+// side samples start from `p` moved through the surface). `fog_scatter`: a scattering
+// point in the fog (no surface: the HG phase function replaces the BRDF, `n`/`ng` ignored).
+struct Shading {
+    p: vec3<f32>,
+    n: vec3<f32>,
+    ng: vec3<f32>,
+    v: vec3<f32>,
+    mat: Material,
+    use_pbr: bool,
+    sss: f32,
+    fog_scatter: bool,
+}
+
+// The surface's scattering towards `l` (BSDF × cos) and its sampling density: the BRDF ×
+// (1 − sss) in front, sss × albedo / π × |cos| behind (thin diffuse transmission), or the
+// phase function in fog.
+fn shading_bsdf(s: Shading, l: vec3<f32>) -> vec4<f32> {
+    if s.fog_scatter {
+        let ph = hg_phase(dot(-s.v, l), frame.fog.w);
+        return vec4<f32>(vec3<f32>(ph), ph);
     }
+    let cos_g = dot(s.ng, l);
+    if cos_g < 0.0 {
+        if s.sss <= 0.0 {
+            return vec4<f32>(0.0);
+        }
+        let c = -cos_g;
+        return vec4<f32>(s.mat.albedo * (s.sss * c / PI), s.sss * c / PI);
+    }
+    let n_dot_l = dot(s.n, l);
+    if n_dot_l <= 0.0 || cos_g <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let k = 1.0 - s.sss;
+    if s.use_pbr {
+        return vec4<f32>(brdf_eval(s.mat, s.n, s.v, l) * k, brdf_pdf(s.mat, s.n, s.v, l) * k);
+    }
+    return vec4<f32>(s.mat.albedo * (n_dot_l / PI) * k, n_dot_l / PI * k);
+}
+
+// Where a shadow ray towards `l` starts: `p`, or through the surface for back-side light.
+fn shadow_origin(s: Shading, l: vec3<f32>) -> vec3<f32> {
+    if !s.fog_scatter && dot(s.ng, l) < 0.0 {
+        return s.p - s.ng * (2.0 * RAY_OFFSET);
+    }
+    return s.p;
+}
+
+// One light sample on quad `qi`, picked with probability `pmf`: a point uniformly on it,
+// f · cos · L_e · T / pdf × the power-heuristic MIS weight against the BSDF's density (1
+// at the path's last vertex). Texels the alpha test removes give nothing.
+fn light_sample(qi: u32, pmf: f32, s: Shading, last: bool, medium: Medium) -> vec3<f32> {
     let q = quads[qi];
     var ab = vec2<f32>(rand(), rand());
     // Triangles: fold the far half of the parallelogram back onto the triangle.
@@ -2267,46 +2605,68 @@ fn sample_lights(p: vec3<f32>, n: vec3<f32>, ng: vec3<f32>, v: vec3<f32>, mat: M
         ab = vec2<f32>(1.0) - ab;
     }
     let point = quad_origin(q) + quad_a(q) * ab.x + quad_b(q) * ab.y;
-    let to_light = point - p;
+    let to_light = point - s.p;
     let dist = length(to_light);
     if dist <= 1e-4 {
         return vec3<f32>(0.0);
     }
     let l = to_light / dist;
-    let n_dot_l = dot(n, l);
-    if !fog_scatter && (n_dot_l <= 0.0 || dot(ng, l) <= 0.0) {
+    let fp = shading_bsdf(s, l);
+    if fp.w <= 0.0 {
         return vec3<f32>(0.0);
     }
     let uv = quad_uv(q, ab);
     if !accept(q, uv, 0.0) {
         return vec3<f32>(0.0);
     }
-    let pdf = light_pdf(q, dist, dot(normalize(cross(quad_a(q), quad_b(q))), l));
+    let c = abs(dot(normalize(cross(quad_a(q), quad_b(q))), l));
+    if c <= 1e-6 {
+        return vec3<f32>(0.0);
+    }
+    let pdf = pmf * dist * dist / (quad_area(q) * c);
     if pdf <= 0.0 {
         return vec3<f32>(0.0);
     }
     // Stop just short of the light so its own surface doesn't shadow it.
-    let t = transmittance_to(p, l, dist - max(1e-3, dist * 1e-4), medium);
+    let t = transmittance_to(shadow_origin(s, l), l, dist - max(1e-3, dist * 1e-4), medium,
+        false);
     if max(t.x, max(t.y, t.z)) <= 0.0 {
         return vec3<f32>(0.0);
     }
-    var f: vec3<f32>;
-    var bsdf_pdf: f32;
-    if fog_scatter {
-        bsdf_pdf = hg_phase(dot(-v, l), frame.fog.w);
-        f = vec3<f32>(bsdf_pdf);
-    } else if use_pbr {
-        f = brdf_eval(mat, n, v, l);
-        bsdf_pdf = brdf_pdf(mat, n, v, l);
-    } else {
-        f = mat.albedo * (n_dot_l / PI);
-        bsdf_pdf = n_dot_l / PI;
-    }
     var w = 1.0;
     if !last {
-        w = power_heuristic(pdf, bsdf_pdf);
+        w = power_heuristic(pdf, fp.w);
     }
-    return f * emitted(q, uv) * t * (w / pdf);
+    return fp.xyz * emitted(qi, q, uv) * t * (w / pdf);
+}
+
+// Next event estimation for the glowing quads at shading point `s`, by the light mode:
+// one (a block from the light grid, one of its quads by share), one block (every quad of
+// the picked block) or all (every light quad). Records `last_p` for the hit side's MIS.
+fn sample_lights(s: Shading, last: bool, medium: Medium) -> vec3<f32> {
+    last_p = s.p;
+    let mode = frame.lights.w;
+    var sum = vec3<f32>(0.0);
+    if mode == 3u {
+        let first = frame.light_layout.x;
+        for (var k = 0u; k < frame.light_layout.w; k++) {
+            sum += light_sample(lights[first + k].x, 1.0, s, last, medium);
+        }
+        return sum;
+    }
+    let cell = light_cell(s.p);
+    let b = pick_block(cell);
+    let pmf = block_pmf(b, cell);
+    if mode == 2u {
+        let block = lights[2u * b];
+        let first = frame.light_layout.x + block.x;
+        for (var k = 0u; k < block.y; k++) {
+            sum += light_sample(lights[first + k].x, pmf, s, last, medium);
+        }
+        return sum;
+    }
+    let r = lights[pick_quad(b, rand())];
+    return light_sample(r.x, pmf * bitcast<f32>(r.y), s, last, medium);
 }
 
 // Denoiser features of the current path sample (see path_radiance).
@@ -2365,6 +2725,11 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
     // world has maps and the PBR setting is on; otherwise the M2 Lambert integrator below runs
     // unchanged (same random numbers, same images).
     let use_pbr = frame.config.w != 0u;
+    // Sun samples and bounces that reach the disk are combined by MIS with PBR and in the
+    // importance and high-quality sun modes (M14 task 6); otherwise only shadow rays count.
+    let sun_mis = use_pbr || frame.config2.x != 0u;
+    // Whether the last bounce's vertex weighted its sun sample by MIS.
+    var last_sun_mis = false;
     // Solid-angle density of the sun's light samples (0 for a point sun: no MIS needed).
     var sun_pdf = 0.0;
     if has_sun && frame.sun_light.w < 1.0 {
@@ -2381,6 +2746,8 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
     // Air or water (the camera may start under water), and the specular events since the
     // last bounce (water reflections / refractions).
     var medium = camera_medium(origin);
+    // The medium outside the refractive glass the path is in (M14 task 2).
+    var outer = air();
     var spec_chain = false;
     var refracted = false;
     feature_albedo = vec3<f32>(1.0);
@@ -2391,7 +2758,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
         // Murky water (M13 task 4): a free-flight distance shorter than the next surface is a
         // scattering event inside the water.
         var water_event = BIG;
-        if medium.inside && frame.water.y > 0.0 {
+        if medium.inside && !medium.glass && frame.water.y > 0.0 {
             let ts = -log(max(1.0 - rand(), 1e-12)) / frame.water.y;
             if ts < select(BIG, h.t, h.found) {
                 water_event = ts;
@@ -2441,10 +2808,10 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 let l = sample_sun_dir();
                 let ph = hg_phase(dot(rd, l), g);
                 var w = 1.0;
-                if use_pbr && sun_pdf > 0.0 {
+                if sun_mis && sun_pdf > 0.0 && bounce < frame.config.x {
                     w = power_heuristic(sun_pdf, ph);
                 }
-                radiance += throughput * ph * sun * transmittance(p, l, medium) * w;
+                radiance += throughput * ph * sun * sun_transmittance(p, l, medium) * w;
             }
             if env_sampling() {
                 // Image sky light, weighted against the phase-sampled bounce.
@@ -2461,12 +2828,13 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             }
             if frame.lights.x > 0u {
                 let last = bounce == frame.config.x;
-                radiance += throughput * sample_lights(p, rd, rd, -rd, lambert(vec3<f32>(1.0)),
-                    use_pbr, last, medium, true);
+                radiance += throughput * sample_lights(Shading(p, rd, rd, -rd,
+                    lambert(vec3<f32>(1.0)), false, 0.0, true), last, medium);
             }
             if bounce == frame.config.x {
                 break;
             }
+            last_sun_mis = sun_mis;
             let nd = hg_sample(rd, g);
             last_pdf = hg_phase(dot(rd, nd), g);
             if bounce + 1u >= frame.config.y {
@@ -2504,11 +2872,11 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 let c = dot(n, l);
                 if c > 0.0 {
                     var w = 1.0;
-                    if use_pbr && sun_pdf > 0.0 {
+                    if sun_mis && sun_pdf > 0.0 && bounce < frame.config.x {
                         w = power_heuristic(sun_pdf, c / PI);
                     }
-                    radiance += throughput * albedo / PI * c * sun * transmittance(p, l, medium)
-                        * w;
+                    radiance += throughput * albedo / PI * c * sun
+                        * sun_transmittance(p, l, medium) * w;
                 }
             }
             if env_sampling() {
@@ -2525,12 +2893,13 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             }
             if frame.lights.x > 0u {
                 let last = bounce == frame.config.x;
-                radiance += throughput * sample_lights(p, n, n, -rd, lambert(albedo), use_pbr,
-                    last, medium, false);
+                radiance += throughput * sample_lights(Shading(p, n, n, -rd, lambert(albedo),
+                    false, 0.0, false), last, medium);
             }
             if bounce == frame.config.x {
                 break;
             }
+            last_sun_mis = sun_mis;
             let nd = cosine_dir(n);
             last_pdf = max(dot(n, nd), 0.0) / PI;
             throughput *= albedo;
@@ -2582,12 +2951,13 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                     sky += frame.sun_disk.rgb * frame.sky_scale.z;
                 }
             } else if spec_chain {
-                // Reflected off water after a bounce: no shadow ray takes that path, count it.
-                // Refracted: the shadow rays (unbent) counted it already.
-                if in_disk && !refracted {
+                // Reflected off water or glass after a bounce: no shadow ray takes that path,
+                // count it. Refracted: the shadow rays (unbent) counted it already, except in
+                // the high-quality sun mode, where they stop at water and glass (caustics).
+                if in_disk && (!refracted || frame.config2.x == 2u) {
                     sky += frame.sun_disk.rgb;
                 }
-            } else if use_pbr && in_disk && sun_pdf > 0.0 {
+            } else if last_sun_mis && in_disk && sun_pdf > 0.0 {
                 // A BRDF-sampled bounce found the sun: weighted against the sun's own samples.
                 sky += frame.sun_disk.rgb * power_heuristic(last_pdf, sun_pdf);
             }
@@ -2618,15 +2988,48 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 ro = hit_p - nf * RAY_OFFSET;
                 refracted = true;
                 if entering {
-                    medium = Medium(true, water_sigma(q));
+                    medium = Medium(true, water_sigma(q), false);
                 } else {
-                    medium.inside = false;
+                    medium = air();
                 }
             }
             continue;
         }
         let c = hit_color(q, h);
-        if is_translucent(q) && passes < MAX_PASS_THROUGH && rand() >= c.a {
+        let mi = material_index(h.quad);
+        let glass = mat_refractive(mi) && frame.config2.y != 0u;
+        if glass && passes < MAX_PASS_THROUGH && rand() >= c.a {
+            // Refractive glass (M14 task 2): a clear texel is a smooth dielectric surface,
+            // like water; inside, the glass's tint absorbs. Not a bounce.
+            passes++;
+            var nf = normalize(cross(quad_a(q), quad_b(q)));
+            let entering = dot(rd, nf) < 0.0;
+            if !entering {
+                nf = -nf;
+            }
+            let ior = glass_ior(mi);
+            let eta = select(ior, 1.0 / ior, entering);
+            let hit_p = ro + rd * h.t;
+            seg_t += h.t;
+            spec_chain = true;
+            let refr = refract(rd, nf, eta);
+            if rand() < fresnel_dielectric(-dot(rd, nf), eta) || dot(refr, refr) == 0.0 {
+                rd = reflect(rd, nf);
+                ro = hit_p + nf * RAY_OFFSET;
+            } else {
+                rd = normalize(refr);
+                ro = hit_p - nf * RAY_OFFSET;
+                refracted = true;
+                if entering {
+                    outer = medium;
+                    medium = glass_medium(c);
+                } else if medium.glass {
+                    medium = outer;
+                }
+            }
+            continue;
+        }
+        if !glass && is_translucent(q) && passes < MAX_PASS_THROUGH && rand() >= c.a {
             throughput *= c.rgb;
             ro = ro + rd * (h.t + RAY_OFFSET);
             seg_t += h.t + RAY_OFFSET;
@@ -2636,12 +3039,12 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
         let albedo = c.rgb;
         // LabPBR `_s` texel of the hit (the default, no emission, without PBR).
         var spec = DEFAULT_SPECULAR;
-        var emission = f32(q.color >> 28u) / 15.0;
         if use_pbr {
             spec = sample_specular_map(q, h.uv, 0.0);
-            // The block's light level or the map's emission, whichever is brighter.
-            emission = max(emission, map_emission(spec));
         }
+        // The block's light level or the map's emission, whichever is brighter, or the
+        // override's; × the block light strength.
+        let emission = quad_emission(h.quad, q, spec);
         // After a bounce, a glowing quad that light sampling could have chosen is weighted
         // against that strategy (power heuristic).
         var emission_weight = 1.0;
@@ -2653,7 +3056,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                     emission_weight = 0.0;
                 }
             } else {
-                let lp = light_pdf(q, seg_t + h.t,
+                let lp = light_pdf(h.quad, q, seg_t + h.t,
                     dot(normalize(cross(quad_a(q), quad_b(q))), rd));
                 if lp > 0.0 {
                     emission_weight = power_heuristic(last_pdf, lp);
@@ -2675,6 +3078,19 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             n = shading_normal(tangent_frame(q), m, ng, -rd);
             mat = material_from(albedo, spec);
         }
+        // Material overrides (M14 task 1): the BRDF code also runs without PBR for quads
+        // whose override sets smoothness, metalness or ior.
+        let mat_pbr = use_pbr || mat_shapes_brdf(mi);
+        mat = apply_override(mat, mi);
+        // Subsurface scattering (M14 task 3): the override's, else the LabPBR SSS channel.
+        var sss = 0.0;
+        if use_pbr {
+            sss = labpbr_sss(spec);
+        }
+        if mi != 0u && mat_b(mi).y >= 0.0 {
+            sss = mat_b(mi).y;
+        }
+        let sh = Shading(ro + rd * h.t + ng * RAY_OFFSET, n, ng, -rd, mat, mat_pbr, sss, false);
         if !recorded {
             recorded = true;
             feature_albedo = clamp(throughput * feature_reflectance(mat), vec3<f32>(0.0),
@@ -2685,23 +3101,19 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             }
         }
         let v = -rd;
-        let p = ro + rd * h.t + ng * RAY_OFFSET;
+        let p = sh.p;
         if has_sun {
             let l = sample_sun_dir();
-            let n_dot_l = dot(n, l);
-            // Light from below the geometric surface can't reach it, whatever the map says.
-            if n_dot_l > 0.0 && dot(ng, l) > 0.0 {
-                if use_pbr {
-                    var w = 1.0;
-                    if sun_pdf > 0.0 {
-                        w = power_heuristic(sun_pdf, brdf_pdf(mat, n, v, l));
-                    }
-                    radiance += throughput * brdf_eval(mat, n, v, l) * sun
-                        * transmittance(p, l, medium) * w;
-                } else {
-                    radiance += throughput * albedo * sun * transmittance(p, l, medium)
-                        * (n_dot_l / PI);
+            // Light from below the geometric surface reaches it only through subsurface
+            // scattering, whatever the normal map says.
+            let fp = shading_bsdf(sh, l);
+            if fp.w > 0.0 {
+                var w = 1.0;
+                if (sun_mis || mat_pbr) && sun_pdf > 0.0 && bounce < frame.config.x {
+                    w = power_heuristic(sun_pdf, fp.w);
                 }
+                radiance += throughput * fp.xyz * sun
+                    * sun_transmittance(shadow_origin(sh, l), l, medium) * w;
             }
         }
         if env_sampling() {
@@ -2709,30 +3121,34 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             // weight at the last vertex, which doesn't bounce).
             let es = sample_env();
             let l = es.xyz;
-            let n_dot_l = dot(n, l);
-            if es.w > 0.0 && n_dot_l > 0.0 && dot(ng, l) > 0.0 {
-                var f = albedo * (n_dot_l / PI);
-                var bp = n_dot_l / PI;
-                if use_pbr {
-                    f = brdf_eval(mat, n, v, l);
-                    bp = brdf_pdf(mat, n, v, l);
+            if es.w > 0.0 {
+                let fp = shading_bsdf(sh, l);
+                if fp.w > 0.0 {
+                    var w = 1.0;
+                    if bounce < frame.config.x {
+                        w = power_heuristic(es.w, fp.w);
+                    }
+                    radiance += throughput * fp.xyz * sky_radiance(l)
+                        * transmittance(shadow_origin(sh, l), l, medium) * (w / es.w);
                 }
-                var w = 1.0;
-                if bounce < frame.config.x {
-                    w = power_heuristic(es.w, bp);
-                }
-                radiance += throughput * f * sky_radiance(l) * transmittance(p, l, medium)
-                    * (w / es.w);
             }
         }
         if frame.lights.x > 0u {
             let last = bounce == frame.config.x;
-            radiance += throughput * sample_lights(p, n, ng, v, mat, use_pbr, last, medium, false);
+            radiance += throughput * sample_lights(sh, last, medium);
         }
         if bounce == frame.config.x {
             break;
         }
-        if use_pbr {
+        // Subsurface: with probability sss the bounce leaves through the back (diffuse).
+        var back = false;
+        if sss > 0.0 {
+            back = rand() < sss;
+        }
+        if back {
+            // (sss · albedo / π · cos) / (sss · cos / π) = albedo.
+            throughput *= albedo;
+        } else if mat_pbr {
             // BRDF sampling: specular (GGX visible normals) or diffuse lobe.
             let s = brdf_sample(mat, n, v);
             if s.w == 0.0 {
@@ -2743,7 +3159,7 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 break;
             }
             throughput *= brdf_eval(mat, n, v, s.xyz) / pdf;
-            last_pdf = pdf;
+            last_pdf = pdf * (1.0 - sss);
             rd = s.xyz;
         } else {
             // Lambertian BRDF (albedo / π) × cos / cosine pdf (cos / π) = albedo.
@@ -2760,14 +3176,21 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
         seg_t = 0.0;
         spec_chain = false;
         refracted = false;
-        if !use_pbr {
-            rd = cosine_dir(n);
-            last_pdf = max(dot(n, rd), 0.0) / PI;
+        if back {
+            ro = p - ng * (2.0 * RAY_OFFSET);
+            rd = cosine_dir(-ng);
+            last_pdf = sss * max(dot(-ng, rd), 0.0) / PI;
+        } else {
+            if !mat_pbr {
+                rd = cosine_dir(n);
+                last_pdf = max(dot(n, rd), 0.0) / PI * (1.0 - sss);
+            }
+            // A bounce around a tilted shading normal can point into the surface: absorbed.
+            if dot(rd, ng) <= 0.0 {
+                break;
+            }
         }
-        // A bounce around a tilted shading normal can point into the surface: absorbed.
-        if dot(rd, ng) <= 0.0 {
-            break;
-        }
+        last_sun_mis = sun_mis || mat_pbr;
         bounce++;
     }
     return radiance;

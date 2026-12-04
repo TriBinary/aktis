@@ -28,7 +28,10 @@ a memory budget lowers the radius of loads that wouldn't fit (see "Memory budget
 M10: worlds show biome colours with a blend setting, unknown blocks are marked or hidden,
 the Camera tab moves the camera to the saved player, and the World section notes when the
 game has the save open and can reload chunks the game saves (see "World look", "Live
-reload").
+reload"). M14 (in progress): the Inspector's Materials tab edits material overrides, the
+Render tab has light and sun sampling, Light cell and Tint cap, the Light tab has Block
+light strength, and new projects get refractive glass and subsurface leaves and plants
+(see "Video workspace" and "Viewport").
 
 **M9 (ADR 0022), done:** project folders, the mode and canvas in the file, the
 recent-projects list and the Minecraft library in `app.ron` (task 2); a shared session and
@@ -174,7 +177,8 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
 | `app/workspace/header.rs` | The workspace bar: the ΑΚΤΙΣ mark (Home), File and Edit, name and `•`, mode, the canvas chip and its popover, Video's fps and length, the engine choice, and Render (Video: Animate / Deliver too) |
-| `app/workspace/inspector.rs` | The Inspector (right panel): Camera, Light, Render, Post tabs; ◆ key toggles in Video projects |
+| `app/workspace/inspector.rs` | The Inspector (right panel): Camera, Light, Materials, Render, Post tabs; ◆ key toggles in Video projects |
+| `app/workspace/materials.rs` | Inspector › Materials (M14): the override list, Add with its search, Remove, the chosen override's fields |
 | `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
 | `app/recovery.rs` | The autosave tick, the quit question (Save / Don't Save / Cancel), the recovery question (Recover / Discard), an untitled reset at start-up |
 | `app/workspace/image.rs` | The Image workspace: Views, Render Image (a hidden still job into `renders/`, Stop and Cancel), the Renders strip, showing a render, A/B compare, Export… |
@@ -908,13 +912,17 @@ with the reason. Builds without the feature skip it.
   | Samples | Target spp, 1–4096 on the slider (typed values up to 1 048 576); raising it continues the current image, lowering it below the current count finishes it |
   | Bounces | 0–16 on the slider (up to 32 typed); changing it starts over |
   | PBR materials | On by default: the path view uses the packs' LabPBR maps (normal maps, specular, metals, emission). Off renders like a world without maps. Switching starts over, without a reload. Disabled (hover says why) when the loaded packs have no maps; the map debug views show the maps either way |
+  | Lights | None / One / Block / All (M14 task 5): shadow rays to glowing blocks per point (path view only); starts over |
+  | Light cell | 2–32 blocks (M14 task 4): the light grid's cell; disabled with Lights None; starts over |
+  | Sun | Fast / Importance / High (M14 task 6): how the sun and moon are sampled; High gives caustics through water and refractive glass; starts over |
+  | Tint cap | 1–3 (M14 task 2): the transmissivity cap; above 1 tinted glass lets more light through; starts over |
   | Progress bar | "37 / 256 spp · 4.2 s · 113 ms/spp" (· paused). Time counts only frames that added a sample (paused, idle and preview frames don't count) |
   | Pause / Resume | Stops / continues adding samples (disabled once finished) |
   | Restart | Discards the samples and starts again (also resumes) |
   | Continue ×2 | Once finished: doubles the target and keeps refining the same image |
   | Shutter | Video projects only (M11 task 8): motion blur's shutter angle, 0–360° (`[output] shutter_angle`, default 180°, not keyed; 0 = off). The viewport shows the blur at the playhead as renders will: `playback::shutter` builds the camera snapshots for `FrameKey::shutter`, so a change restarts the accumulation; a still camera looks exactly as without |
 
-  View, Samples, Bounces and PBR materials are saved (`path_tracer`); the overlay adds "(paused)".
+  View, Samples, Bounces, PBR materials, Lights, Light cell, Sun and Tint cap are saved (`path_tracer`; the M14 four also in the project's `[engine]` and in queued jobs); the overlay adds "(paused)".
 - Denoise controls (path view only; hidden in builds made with `--no-default-features`;
   `denoising` module, ADR 0011):
 
@@ -1037,7 +1045,8 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 | Tab | Content |
 |---|---|
 | Camera | Position, yaw and pitch readouts, Roll, **Projection** (M11 tasks 5–6: Perspective, Orthographic, Fisheye, Stereographic, 360° (equirectangular), Panoramic (slot), VR left, VR right, VR both (M11 task 7: omni-directional stereo, both = left eye on top); tooltip "Fisheye, panoramas and VR: path tracer only", the preview and shader packs show a perspective stand-in; not keyed, so it edits the base scene; choosing 360° or one VR eye sets the canvas to 2:1 and VR both to 1:1, `Canvas::with_ratio` from `Projection::canvas_ratio`, keeping the width, even sides in Video, and a note under it says "Canvas set to 2:1" (or 1:1), or warns "Canvas isn't 2:1" with **Fix** if the canvas was changed since; with a VR projection, **Eye gap**: eye separation in blocks, 0–1, ◆ keyable), FOV (vertical; stays when the canvas changes; up to 110° for perspective, 360° fisheye, 300° stereographic, 150° panoramic; none for 360°) or **Height** (orthographic view height in blocks, 0.1–1024, logarithmic, ◆ keyable) instead, **Isometric** (M11 task 5): NE, NW, SE, SW buttons turn the camera into an orthographic view from that corner (`iso::preset`: yaw 45/315/135/225°, pitch 35.26° = atan(1/√2), roll 0), keeping the first block on the view axis (or the focus point) in the middle and putting the camera 256 blocks back from it, Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
-| Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), then Fog (density, height falloff, base height, layers, colour, forward scattering), then Water (waves, height, frequency, colour, clarity, murk, plane; M13). New projects start with the Physical sky (M12) and Noise waves (M13) |
+| Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), Block light (Strength, ◆ keyable, path tracer only; M14 task 5), then Fog (density, height falloff, base height, layers, colour, forward scattering), then Water (waves, height, frequency, colour, clarity, murk, plane; M13). New projects start with the Physical sky (M12) and Noise waves (M13) |
+| Materials | M14 task 1 (ADR 0028), a "Path tracer only." note, then **Overrides**: the scene's `[[materials]]` in order, each a selectable row with its target and **−** (Remove). **Add**: a search field ("Block, #tag or group") listing up to 8 matches: the loaded world's block ids, then block tags (`#…`), then groups (`group:…`), leaving out targets already in the list; a click adds that target, Enter adds the first match or the typed id. The chosen override's section: Emission (0–16), Smoothness, Metalness, IOR (1–3), Refractive (On/Off), Subsurface, each behind a checkbox that sets the field (unset = the pack's or vanilla look). Not keyed: edits go to the base scene and are undo steps. The app resolves the list with the world's block tags whenever it or the world changes (`sync_materials`; a running job's scene while it renders). New projects start with Glass refractive and Leaves and Plants at subsurface 0.4 |
 | Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls) |
 

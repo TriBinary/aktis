@@ -361,6 +361,16 @@ Opt-in: `aktis-assets/tests/biome_real.rs` (`AKTIS_TEST_CLIENT_JAR`) loads the j
 and checks plains, badlands and swamp colours; `world_real.rs` also prints the surface biome
 histogram (every top block has a biome) and the saved player.
 
+M14 (materials and lighting) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-scene | `material.rs`: targets parse (`minecraft:` added, `#tag`, `group:`) and rank; group name rules; `materials_round_trip_and_old_files_have_none` (`[[materials]]` and `[block_light]`); `block_light.strength` is a track |
+| aktis-assets | `tags.rs`: tag ids from `tags/block/` and `tags/blocks/` paths, nested tags resolve and cycles stop, `{"id": …}` entries, datapacks add or `replace` |
+| aktis-pt | `materials.rs`: block beats tag beats group and the later wins, unset fields stay unset, values clamp, the table caps at 255; `lights.rs`: quads group into light blocks and the global table matches their power, picks follow `block_pmf` inside and outside the grid, quads are picked by share, the records' layout, huge grids are dropped; `brdf.rs`: overrides reshape the material (blend lobe, ior → F0). GPU (`pt_gpu.rs`): `an_emission_override_makes_stone_glow_and_light_the_floor`, `refractive_glass_shifts_the_image_behind_it_as_snell_predicts`, `sunlight_through_a_leaf_lights_its_shadow_side` (black without, 0.15–0.5 × sss² albedo² E / π with), `the_light_grid_lowers_noise_and_keeps_the_light` (64 lamps, direct light: means within 2 %, floor RMSE at 16 spp under 0.6 × the global list's; 0.11 vs 0.34), `light_modes_converge_and_block_light_strength_scales_the_glow`, `sun_modes_converge_without_refraction`, `high_quality_sun_lights_the_floor_under_glass_through_refracted_paths`, `map_only_emitters_are_sampled_as_lights` |
+| aktis-render | `preview.rs`: `back_to_front_draws_the_farthest_quad_first`; GPU (`preview_gpu.rs`): `translucent_faces_blend_back_to_front_from_either_side` (red and blue stained glass seen from north and south, in one section and in two: the nearer colour wins; fails without sorting) |
+| aktis-app | `pt_panel.rs`: the lighting settings round-trip and clamp; `project_file`: `[engine]` `lights`, `light_cell`, `sun`, `tint_cap` round-trip, clamp and default for older files, materials and block light in a project round-trip; `new_project.rs`: new projects get the material defaults, a base project's list is kept; `materials.rs`: the search lists blocks, then tags, then groups, without targets already added |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -460,5 +470,11 @@ cargo run --release
 | 83 | Water › Plane on, Level 62; Outside on, then off; with far terrain on | Water reaches the horizon; with Outside on it stays out of the loaded area and the far terrain, off it covers everything at that level |
 | 84 | Preview: camera under a lake looking up; a river or a slope of flowing water and lava | The surface shows from below; sloped and side faces of water and lava use the flowing texture running downhill |
 | 85 | Set the Water section; Save, reopen; open a project from before M13; New project | Every Water setting comes back; the old project has still water; a new project starts with Noise waves |
+| 86 | Path Tracer; Materials › Add `minecraft:stone`, Emission 2; then Smoothness 0.9, Metalness 1; Remove | Stone glows and lights its surroundings, then turns into polished metal; Remove restores it; no reload |
+| 87 | Materials › Add `#minecraft:leaves`, then `group:leaves` with other values; search for a block that's only in a datapack tag | The tag override wins over the group; the search lists world blocks, then tags, then groups |
+| 88 | New project with glass, leaves and water in view; Sun High; Tint cap 2 | Glass bends what's behind it and stained glass tints deeper through more blocks; leaves glow through on their shadow side; with High, light patterns appear under water and glass; Tint cap brightens tinted glass |
+| 89 | A world with many torches or lanterns at night; Lights One, then None, Block, All; Light cell 2 then 32; Block light Strength 0 and 2 | One converges much faster than None; Block and All look the same, slower; Strength scales all glow, 0 turns it off; the cell size changes the noise, not the brightness |
+| 90 | Preview: stained glass in front of water, orbit around it; through overlapping panes of two colours | The nearer glass or water always blends on top from every side |
+| 91 | Set overrides, the four Render settings and Strength; Save, reopen; open a project from before M14 | Everything comes back; the old project has pass-through glass and no overrides |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

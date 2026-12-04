@@ -52,7 +52,13 @@ without `[water]` keep still water, the biome colour and clarity 8; new projects
 `frequency()` clamp to `MIN_WATER_CLARITY` and `MIN_WAVE_FREQUENCY`…`MAX_WAVE_FREQUENCY`;
 `WaterPlane::surface_y()` = `height + 1 − WATER_SOURCE_DROP` (the top of a source block).
 Tracks: `water.wave_height`, `water.wave_frequency`, `water.color`, `water.clarity`,
-`water.murk`, `water.plane.height`; modes and switches are not keyed.
+`water.murk`, `water.plane.height`; modes and switches are not keyed. Materials (M14, ADR
+0028): `[[materials]]` (`MaterialOverride`: `target` = `MaterialTarget` block id, `#tag` or
+`group:<id>` of `MaterialGroup`, plus optional `emission`, `smoothness`, `metalness`,
+`ior`, `refractive`, `subsurface`; `MAX_MATERIALS` = 255 used), not keyed, path tracer
+only; files without it have no overrides, new projects get
+`MaterialOverride::new_project_defaults()`. `[block_light]` (`BlockLight`: `strength`,
+track `block_light.strength`; `strength()` clamps to ≥ 0).
 
 ## Design
 
@@ -168,6 +174,28 @@ height = 62               # y of the top water block (62 = sea level); animatabl
 outside_only = true       # hidden over the loaded area and the far terrain; not animatable
 ```
 
+```toml
+[block_light]             # M14; path tracer only
+strength = 1.0            # × every kind of block emission (light levels, maps, overrides); animatable
+
+[[materials]]             # M14 overrides, in order; path tracer only; not animatable
+target = "group:glass"    # block id ("minecraft:stone"; no namespace = minecraft), "#minecraft:leaves" (block tag) or group:glass | leaves | plants | ores | metals
+refractive = true         # a smooth interface instead of pass-through; texel alpha = chance of a diffuse hit
+ior = 1.52                # 1–3: refraction and the dielectric F0
+[[materials]]
+target = "minecraft:stone"
+emission = 1.0            # 0–16: glows in the texture's colour (1 = a light level 15 block)
+smoothness = 0.8          # 0–1
+metalness = 0.0           # 0–1 (metal F0 = albedo)
+subsurface = 0.0          # 0–1: share of light passing through to the back side
+```
+
+Every override field is optional: unset fields keep the LabPBR map or the vanilla look. Per
+block the winner is: block id > tag > group, and among equals the later entry; only the
+winner applies. New projects write a `group:glass` entry (refractive, ior 1.52) and
+`group:leaves` / `group:plants` entries (subsurface 0.4); files without `[[materials]]` keep
+pass-through glass.
+
 Fog extinction at height y: `density · e^(−height_falloff · (y − base_height))`, plus
 `density · e^(−((y − height)/thickness)²)` for each layer. An empty list is left out of the
 file and renders as before. Files from
@@ -213,6 +241,10 @@ spp = 256
 bounces = 5
 pbr = true
 denoise = true
+lights = "one"                   # M14: none | one | block | all (path tracer light sampling)
+light_cell = 8                   # M14: light-grid cell in blocks (2–32)
+sun = "fast"                     # M14: fast | importance | high (high: caustics)
+tint_cap = 1.0                   # M14: transmissivity cap of tinted glass (1–3)
 shader_pack = ""                 # path; used with kind = "ShaderPack"
 
 # [camera], [sun], [sky], [fog] as above: the base scene

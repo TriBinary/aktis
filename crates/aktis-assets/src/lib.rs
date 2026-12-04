@@ -10,6 +10,7 @@
 //! - Biome colours: colormaps and the biome files of the jar and a save's datapacks.
 //! - Load PBR maps following the LabPBR convention (`_n` normal, `_s` specular).
 //! - Read the moon's phase textures and the cloud map for the sky.
+//! - Read block tags from the jar and a save's datapacks (material overrides).
 
 mod biome;
 mod blockstate;
@@ -22,6 +23,7 @@ mod pack;
 mod painting;
 mod pbr;
 mod source;
+mod tags;
 mod texture;
 
 pub use biome::{BiomeColors, BiomeInfo, BiomeTints, Colormap, DEFAULT_WATER, GrassModifier, Rgb};
@@ -47,6 +49,7 @@ pub use pbr::{
     decode_normal, decode_specular,
 };
 pub use source::{AssetSource, AssetStack, PackMeta, PackWarning, PackWarningKind};
+pub use tags::BlockTags;
 pub use texture::{
     AlphaKind, DEFAULT_MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE_CAP, MIN_TEXTURE_SIZE_CAP, MISSING_LAYER,
     TextureArray, clamp_texture_size_cap, referenced_textures, texture_array_bytes,

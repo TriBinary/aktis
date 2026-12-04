@@ -284,6 +284,36 @@ pub struct GridStats {
     pub build_time: Duration,
 }
 
+/// Where a quad came from (16 bytes, CPU only): what material overrides and the light set
+/// need after upload (M14). One per quad of [`QuadGrid::quads`]; a quad split into triangles
+/// gives both the same info.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct QuadInfo {
+    /// Mesh-relative position of the quad's block (entities: the block they stand in).
+    pub block: [i16; 3],
+    /// The block state ([`aktis_world::AIR`] for entities).
+    pub state: u16,
+    /// Texture array layer.
+    pub layer: u16,
+    /// Light level 0–15.
+    pub level: u8,
+    /// Pass ([`PASS_OPAQUE`] …).
+    pub pass: u8,
+    /// Area in blocks².
+    pub area: f32,
+}
+
+impl QuadInfo {
+    /// Mesh-relative block position.
+    pub fn block(&self) -> IVec3 {
+        IVec3::new(
+            self.block[0].into(),
+            self.block[1].into(),
+            self.block[2].into(),
+        )
+    }
+}
+
 /// The world's quads sorted into bricks and cells for ray traversal.
 #[derive(Debug, Clone, Default)]
 pub struct QuadGrid {
@@ -295,6 +325,7 @@ pub struct QuadGrid {
     brick_data: Vec<u32>,
     lists: Vec<u32>,
     quads: Vec<Quad>,
+    infos: Vec<QuadInfo>,
     stats: GridStats,
 }
 
@@ -304,19 +335,41 @@ impl QuadGrid {
         let start = Instant::now();
         let mut stats = GridStats::default();
         let mut quads = Vec::with_capacity(mesh.stats.quads);
+        let mut infos = Vec::with_capacity(mesh.stats.quads);
         let passes: [fn(&aktis_render::mesh::SectionMesh) -> &MeshData; 3] =
             [|s| &s.opaque, |s| &s.cutout, |s| &s.translucent];
         for (pass_index, pass) in passes.into_iter().enumerate() {
             for section in &mesh.sections {
                 let offset = (section.key * 16 - mesh.origin).as_vec3();
-                for v in pass(section).vertices.as_chunks::<4>().0 {
+                let data = pass(section);
+                for (k, v) in data.vertices.as_chunks::<4>().0.iter().enumerate() {
+                    let info = |q: &Quad| {
+                        let origin = data.origins.get(k);
+                        let block =
+                            origin.map_or(IVec3::ZERO, |o| o.block_pos(section.key) - mesh.origin);
+                        let clamp = |x: i32| x.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+                        QuadInfo {
+                            block: [clamp(block.x), clamp(block.y), clamp(block.z)],
+                            state: origin.map_or(0, |o| o.state),
+                            layer: v[0].layer,
+                            level: v[0].emission(),
+                            pass: pass_index as u8,
+                            area: crate::lights::area(q),
+                        }
+                    };
                     match Quad::from_vertices(v, offset, pass_index as u32) {
-                        Some((q, false)) => quads.push(q),
+                        Some((q, false)) => {
+                            infos.push(info(&q));
+                            quads.push(q);
+                        }
                         Some((_, true)) => {
                             stats.skewed += 1;
                             for t in Quad::triangles_from_vertices(v, offset, pass_index as u32) {
                                 match t {
-                                    Some(t) => quads.push(t),
+                                    Some(t) => {
+                                        infos.push(info(&t));
+                                        quads.push(t);
+                                    }
                                     None => stats.degenerate += 1,
                                 }
                             }
@@ -408,8 +461,14 @@ impl QuadGrid {
             brick_data,
             lists,
             quads,
+            infos,
             stats,
         }
+    }
+
+    /// One [`QuadInfo`] per quad of [`Self::quads`].
+    pub fn infos(&self) -> &[QuadInfo] {
+        &self.infos
     }
 
     /// Mesh-origin position (blocks) of cell (0, 0, 0).

@@ -194,6 +194,7 @@ impl JobRunner {
             s.target_spp = spec.pt.spp;
             s.max_bounces = spec.pt.bounces;
             s.pbr = spec.pt.pbr;
+            spec.pt.lighting.apply(s);
         }
         engines.preview.set_overlay(None);
         let (writer, written) = spawn_writer();

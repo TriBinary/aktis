@@ -1,5 +1,5 @@
-//! The Inspector (M9 task 7, ADR 0022): the right panel's Camera, Light, Render and Post
-//! tabs. In Video projects each animatable field has a ◆ in front of it: it adds or removes
+//! The Inspector (M9 task 7, ADR 0022): the right panel's Camera, Light, Materials (M14),
+//! Render and Post tabs. In Video projects each animatable field has a ◆ in front of it: it adds or removes
 //! the key at the playhead, turning the value's animation on first when it's off.
 
 use aktis_scene::{
@@ -21,6 +21,8 @@ pub(in crate::app) enum InspectorTab {
     Camera,
     /// Sun, sky and fog.
     Light,
+    /// Material overrides (M14).
+    Materials,
     /// The engine's controls, Save PNG, the Viewport section.
     Render,
     /// Exposure.
@@ -28,12 +30,19 @@ pub(in crate::app) enum InspectorTab {
 }
 
 impl InspectorTab {
-    const ALL: [Self; 4] = [Self::Camera, Self::Light, Self::Render, Self::Post];
+    const ALL: [Self; 5] = [
+        Self::Camera,
+        Self::Light,
+        Self::Materials,
+        Self::Render,
+        Self::Post,
+    ];
 
     fn label(self) -> &'static str {
         match self {
             Self::Camera => "Camera",
             Self::Light => "Light",
+            Self::Materials => "Materials",
             Self::Render => "Render",
             Self::Post => "Post",
         }
@@ -629,6 +638,18 @@ impl AktisApp {
                 theme::section(ui, "Night");
                 night_ui(ui, &mut edit, &mut keys);
                 theme::rule(ui);
+                theme::section(ui, "Block light");
+                ui.horizontal(|ui| {
+                    keys.button(ui, Property::BlockLightStrength);
+                    theme::row(ui, "Strength", |ui| {
+                        theme::slider(
+                            ui,
+                            egui::Slider::new(&mut edit.block_light.strength, 0.0..=4.0),
+                        )
+                        .on_hover_text("Path tracer only")
+                    });
+                });
+                theme::rule(ui);
                 theme::section(ui, "Fog");
                 let key_width = if keys.video { KEY_SIZE } else { 0.0 };
                 fog_ui(
@@ -653,6 +674,34 @@ impl AktisApp {
                         .on_hover_text("Stops before tonemapping. Not in the preview")
                     });
                 });
+            }
+            InspectorTab::Materials => {
+                let world = self.session.world.as_ref();
+                let mut blocks: Vec<&str> = world
+                    .map(|w| {
+                        w.blocks
+                            .grid
+                            .states()
+                            .iter()
+                            .map(|(_, s)| s.name.as_str())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                blocks.sort_unstable();
+                blocks.dedup();
+                blocks.retain(|b| !b.ends_with(":air"));
+                let candidates = super::materials::Candidates {
+                    blocks,
+                    tags: world.map(|w| w.tags.ids()).unwrap_or_default(),
+                };
+                ui.add_space(4.0);
+                ui.weak("Path tracer only.");
+                super::materials::materials_ui(
+                    ui,
+                    &mut edit.materials,
+                    &mut self.materials_state,
+                    &candidates,
+                );
             }
             InspectorTab::Render => {}
         }

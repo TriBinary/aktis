@@ -7,12 +7,14 @@ mod file;
 mod header;
 mod image;
 mod inspector;
+mod materials;
 mod panels;
 mod video;
 mod viewport;
 
 pub(in crate::app) use image::ImageState;
 pub(in crate::app) use inspector::InspectorTab;
+pub(in crate::app) use materials::MaterialsState;
 
 use super::*;
 

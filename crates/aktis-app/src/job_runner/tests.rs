@@ -106,6 +106,7 @@ fn spec(
             bounces: 2,
             pbr: true,
             denoise: false,
+            lighting: Default::default(),
         },
         scene,
         frames: timeline.frame_range(),

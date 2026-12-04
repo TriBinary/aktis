@@ -301,7 +301,7 @@ pub struct PacksSection {
 }
 
 /// `[engine]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineSection {
     /// Engine in the viewport and for renders.
@@ -314,6 +314,9 @@ pub struct EngineSection {
     pub pbr: bool,
     /// Path tracer: denoise.
     pub denoise: bool,
+    /// Path tracer: `lights`, `light_cell`, `sun`, `tint_cap` (M14).
+    #[serde(flatten)]
+    pub lighting: crate::pt_panel::Lighting,
     /// Shader pack (zip or folder); `None` = none chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader_pack: Option<PathBuf>,
@@ -328,6 +331,7 @@ impl Default for EngineSection {
             bounces: pt.max_bounces,
             pbr: pt.pbr,
             denoise: true,
+            lighting: crate::pt_panel::Lighting::of(&pt),
             shader_pack: None,
         }
     }
@@ -472,6 +476,11 @@ impl ProjectFile {
         let mut engine = raw.engine;
         engine.spp = engine.spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
         engine.bounces = engine.bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
+        engine.lighting = {
+            let mut pt = PathTracerSettings::default();
+            engine.lighting.apply(&mut pt);
+            crate::pt_panel::Lighting::of(&pt)
+        };
         engine.shader_pack = non_empty(engine.shader_pack);
         let from_output = Canvas {
             width: raw.output.width.unwrap_or(Canvas::default().width),

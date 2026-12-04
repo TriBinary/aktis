@@ -26,14 +26,15 @@ use aktis_scene::{ApertureShape, Projection, SkyKind};
 use glam::IVec3;
 use wgpu::util::DeviceExt;
 
-use crate::accel::{EMPTY_BRICK, PASS_TRANSLUCENT, Quad, QuadGrid};
+use crate::accel::{EMPTY_BRICK, PASS_TRANSLUCENT, Quad, QuadGrid, QuadInfo};
 use crate::color::{SKY_SRGB, srgb_to_linear};
 use crate::denoise::{DenoiseInput, DenoisedImage, Stamp};
 use crate::far::FarField;
 use crate::lens::{LensMask, MASK_SIZE};
-use crate::lights::{LightEntry, LightList};
+use crate::lights::{Emitter, LightSet};
+use crate::materials::{GpuMaterial, MaterialMap};
 use crate::sky::{SkyCache, SkyModel};
-use crate::{PathTracerSettings, PtView};
+use crate::{LightMode, PathTracerSettings, PtView};
 
 /// Format of the output texture: sRGB-encoded values in a non-sRGB format (storage textures
 /// can't be sRGB), which is also what egui and readback expect.
@@ -59,6 +60,11 @@ const FEATURE_BYTES_PER_PIXEL: u64 = 32;
 pub const MAX_PIXELS_PER_DISPATCH: u32 = 1 << 19;
 /// Bytes of one band's uniform (`Band` in the shader).
 const BAND_BYTES: u64 = 16;
+/// Texels per row of the per-quad info texture (binding 21, `QUAD_INFO_WIDTH` in the
+/// shader).
+pub const QUAD_INFO_WIDTH: u32 = 4096;
+/// Entries of the material uniform (binding 22): "none" plus one per override.
+const MATERIAL_SLOTS: usize = aktis_scene::material::MAX_MATERIALS + 1;
 
 /// Rows per band for an image `width` pixels wide: as many as fit in
 /// [`MAX_PIXELS_PER_DISPATCH`], a multiple of the workgroup height, at least one workgroup.
@@ -181,6 +187,11 @@ struct FrameUniform {
     waves: [f32; 4],
     wave_frac: [f32; 4],
     wave_cell: [i32; 4],
+    light_layout: [u32; 4],
+    light_grid: [f32; 4],
+    light_dims: [u32; 4],
+    config2: [u32; 4],
+    config3: [f32; 4],
     shutter: [[f32; 4]; 4 * SHUTTER_SAMPLES],
 }
 
@@ -253,15 +264,41 @@ struct GpuWorld {
     specular_maps: GpuTextures,
     /// The world has LabPBR maps (else the shader uses the defaults without sampling).
     has_pbr: bool,
-    /// Alias table of the emissive quads (one zeroed entry when there are none).
+    /// Where each quad came from (CPU copy, 16 bytes per quad): material overrides and the
+    /// light set are resolved from it without the mesh (M14).
+    infos: Vec<QuadInfo>,
+    /// Mean LabPBR map emission per texture layer (empty without maps).
+    layer_emission: Vec<f32>,
+    /// Per-quad info texture (binding 21): material entry and light block.
+    quad_info: (wgpu::Texture, wgpu::TextureView),
+    /// The light set's records (binding 13; one zeroed record when there are none), built
+    /// by [`PathTracer::prepare_lights`].
     lights: wgpu::Buffer,
+    /// What the light set and the info texture were built for (`None`: not yet).
+    light_key: Option<LightKey>,
+    /// Light quads and blocks, total power, record layout, grid corner and size, grid dims.
     light_count: u32,
+    light_blocks: u32,
     light_power: f32,
+    light_layout: [u32; 4],
+    light_grid: [f32; 4],
+    light_dims: [u32; 4],
+    /// Some quad has a material override / a refractive one.
+    has_materials: bool,
+    has_refractive: bool,
     /// Texture layer of the water surface + 1 when the world has water quads, else 0.
     water: u32,
     /// Texture layer of flowing water (`block/water_flow`) + 1 when quads use it, else 0.
     water_flow: u32,
     stats: PtStats,
+}
+
+/// What a world's light set and per-quad info were built for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LightKey {
+    materials: u64,
+    pbr: bool,
+    cell: u32,
 }
 
 /// Output texture, accumulation buffer and per-band offsets.
@@ -303,8 +340,10 @@ pub struct PathTracer {
     generations: u64,
     /// Passes accumulated for the current input.
     samples: u32,
-    /// Stand-in light entry for worlds without lights (bindings can't be empty).
-    empty_light: LightEntry,
+    /// Material overrides ([`PathTracer::set_materials`]) and their generation.
+    materials: (MaterialMap, u64),
+    /// The material uniform (binding 22) and the generation it holds.
+    material_buffer: (wgpu::Buffer, u64),
     /// Accumulations started so far (part of [`Stamp`]).
     accumulation: u64,
     shown: Shown,
@@ -625,6 +664,26 @@ impl PathTracer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 21,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 22,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -664,13 +723,19 @@ impl PathTracer {
             normal_maps: textures::default_map(gpu, DEFAULT_NORMAL),
             specular_maps: textures::default_map(gpu, DEFAULT_SPECULAR),
             has_pbr: false,
-            lights: storage(
-                device,
-                "aktis pt lights",
-                bytemuck::bytes_of(&<LightEntry as bytemuck::Zeroable>::zeroed()),
-            ),
+            infos: Vec::new(),
+            layer_emission: Vec::new(),
+            quad_info: quad_info_texture(gpu, &[[0, 0]]),
+            lights: storage(device, "aktis pt lights", &[0; 16]),
+            light_key: None,
             light_count: 0,
+            light_blocks: 0,
             light_power: 0.0,
+            light_layout: [0; 4],
+            light_grid: [0.0; 4],
+            light_dims: [0; 4],
+            has_materials: false,
+            has_refractive: false,
             water: 0,
             water_flow: 0,
             stats: PtStats::default(),
@@ -690,7 +755,16 @@ impl PathTracer {
             target: None,
             generations: 0,
             samples: 0,
-            empty_light: <LightEntry as bytemuck::Zeroable>::zeroed(),
+            materials: (MaterialMap::default(), 0),
+            material_buffer: (
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("aktis path tracer materials"),
+                    size: (MATERIAL_SLOTS * std::mem::size_of::<GpuMaterial>()) as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                u64::MAX,
+            ),
             accumulation: 0,
             shown: Shown::Raw,
             lens: {
@@ -885,22 +959,19 @@ impl PathTracer {
                 false,
             ),
         };
-        let light_list = LightList::build(grid.quads());
         let water = water_layer(grid, textures, "minecraft:block/water_still");
         let water_flow = water_layer(grid, textures, "minecraft:block/water_flow");
-        let light_bytes: &[u8] = if light_list.is_empty() {
-            bytemuck::bytes_of(&self.empty_light)
-        } else {
-            bytemuck::cast_slice(light_list.entries())
-        };
-        if light_bytes.len() as u64 > max {
+        let quad_count = grid.quads().len() as u32;
+        let info_rows = quad_count.div_ceil(QUAD_INFO_WIDTH);
+        if info_rows > limits.max_texture_dimension_2d {
             return Err(RenderError::DeviceLimit {
-                what: "path-tracer light list",
-                needed: light_bytes.len() as u64,
-                available: max,
+                what: "path-tracer quad info rows",
+                needed: u64::from(info_rows),
+                available: u64::from(limits.max_texture_dimension_2d),
             });
         }
-        let lights = storage(device, "path-tracer lights", light_bytes);
+        let quad_info = quad_info_texture(gpu, &vec![[0, 0]; quad_count as usize]);
+        let layer_emission = layer_emission(textures);
         let buffers = parts.map(|(what, data)| storage(device, what, data));
         let [quads, bricks, brick_data, lists] = buffers;
         let stats = PtStats {
@@ -909,13 +980,12 @@ impl PathTracer {
                 + gpu_textures.bytes
                 + normal_maps.bytes
                 + specular_maps.bytes
-                + light_bytes.len() as u64,
+                + u64::from(info_rows * QUAD_INFO_WIDTH) * 8,
             far_bytes: 0,
         };
         log::info!(
-            "path tracer upload: {} quads, {} lights, {:.1} MiB on the GPU",
+            "path tracer upload: {} quads, {:.1} MiB on the GPU",
             stats.quads,
-            light_list.len(),
             stats.gpu_bytes as f64 / 1048576.0
         );
         let d = grid.dims();
@@ -932,13 +1002,24 @@ impl PathTracer {
             normal_maps,
             specular_maps,
             has_pbr,
-            lights,
-            light_count: light_list.len() as u32,
-            light_power: light_list.total_power(),
+            infos: grid.infos().to_vec(),
+            layer_emission,
+            quad_info,
+            lights: storage(device, "aktis pt lights", &[0; 16]),
+            light_key: None,
+            light_count: 0,
+            light_blocks: 0,
+            light_power: 0.0,
+            light_layout: [0; 4],
+            light_grid: [0.0; 4],
+            light_dims: [0; 4],
+            has_materials: false,
+            has_refractive: false,
             water,
             water_flow,
             stats,
         });
+        self.prepare_lights(gpu);
         self.restart();
         Ok(())
     }
@@ -1052,6 +1133,128 @@ impl PathTracer {
     /// Number of emissive quads sampled as lights in the uploaded world (0 without a world).
     pub fn light_count(&self) -> u32 {
         self.world.as_ref().map_or(0, |w| w.light_count)
+    }
+
+    /// Sets the material overrides resolved for the uploaded world
+    /// ([`MaterialMap::resolve`], M14 task 1). The material table, the per-quad info and the
+    /// light set follow on the next pass; restarts the accumulation when they change.
+    pub fn set_materials(&mut self, map: MaterialMap) {
+        if self.materials.0 != map {
+            self.materials = (map, self.materials.1 + 1);
+            self.restart();
+        }
+    }
+
+    /// Rebuilds the light set and the per-quad info of the world when the materials, the
+    /// PBR setting or the light-grid cell size changed since they were built. Emitters: quads
+    /// with an emission override (its value), else the brighter of their light level ÷ 15
+    /// and (with PBR) their layer's mean map emission; power = area × that.
+    fn prepare_lights(&mut self, gpu: &GpuContext) {
+        let pbr = self.settings.pbr;
+        // 0 = no grid (tests and comparisons); otherwise within the allowed range.
+        let cell = match self.settings.light_cell {
+            0 => 0,
+            c => c.clamp(
+                *crate::LIGHT_CELL_RANGE.start(),
+                *crate::LIGHT_CELL_RANGE.end(),
+            ),
+        };
+        let materials = &self.materials;
+        let Some(world) = self.world.as_mut() else {
+            return;
+        };
+        let key = LightKey {
+            materials: materials.1,
+            pbr: pbr && world.has_pbr,
+            cell,
+        };
+        if world.light_key == Some(key) {
+            return;
+        }
+        let map = &materials.0;
+        let mut info: Vec<[u32; 2]> = vec![[0, 0]; world.infos.len()];
+        let mut emitters = Vec::new();
+        let (mut any, mut refractive) = (false, false);
+        for (i, q) in world.infos.iter().enumerate() {
+            let entry = map.entry(q.state);
+            info[i][0] = u32::from(entry);
+            let m = map.material(q.state);
+            any |= entry != 0;
+            refractive |= m.refractive();
+            let e = m.emission().unwrap_or_else(|| {
+                let map_e = if key.pbr {
+                    world
+                        .layer_emission
+                        .get(usize::from(q.layer))
+                        .copied()
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                (f32::from(q.level) / 15.0).max(map_e)
+            });
+            if e > 0.0 {
+                emitters.push(Emitter {
+                    quad: i as u32,
+                    block: q.block(),
+                    power: q.area * e,
+                });
+            }
+        }
+        let set = LightSet::build(emitters, (cell > 0).then_some(cell));
+        for (quad, block, share) in set.quad_blocks() {
+            let slot = &mut info[quad as usize];
+            slot[0] |= (block + 1) << 8;
+            slot[1] = share.to_bits();
+        }
+        let (records, layout) = set.records();
+        let limits = gpu.device.limits();
+        let max = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        let bytes: &[u8] = bytemuck::cast_slice(&records);
+        let set = if bytes.len() as u64 > max {
+            log::warn!(
+                "light set of {} bytes exceeds the storage-buffer limit; no light sampling",
+                bytes.len()
+            );
+            LightSet::default()
+        } else {
+            set
+        };
+        let (records, layout) = if set.is_empty() {
+            (vec![[0u32; 4]], [0; 4])
+        } else {
+            (records, layout)
+        };
+        write_quad_info(gpu, &world.quad_info.0, &info);
+        world.lights = storage(
+            &gpu.device,
+            "aktis pt lights",
+            bytemuck::cast_slice(&records),
+        );
+        world.light_count = set.quads().len() as u32;
+        world.light_blocks = set.len() as u32;
+        world.light_power = set.total_power();
+        world.light_layout = layout;
+        (world.light_grid, world.light_dims) = set.grid().map_or(([0.0; 4], [0; 4]), |g| {
+            (
+                g.min.as_vec3().extend(g.cell as f32).to_array(),
+                [g.dims.x, g.dims.y, g.dims.z, 0],
+            )
+        });
+        world.has_materials = any;
+        world.has_refractive = refractive;
+        world.light_key = Some(key);
+        log::info!(
+            "path tracer lights: {} quads in {} blocks{}",
+            world.light_count,
+            world.light_blocks,
+            set.grid().map_or(String::new(), |g| format!(
+                ", grid {}×{}×{} cells of {}",
+                g.dims.x, g.dims.y, g.dims.z, g.cell
+            ))
+        );
     }
 
     /// Whether the uploaded world has LabPBR maps (false without a world).
@@ -1419,6 +1622,81 @@ fn display_pipeline(device: &wgpu::Device) -> (wgpu::ComputePipeline, wgpu::Bind
     (pipeline, layout)
 }
 
+/// The per-quad info texture (binding 21, `Rg32Uint`, [`QUAD_INFO_WIDTH`] texels a row)
+/// holding `info`.
+fn quad_info_texture(gpu: &GpuContext, info: &[[u32; 2]]) -> (wgpu::Texture, wgpu::TextureView) {
+    let rows = (info.len() as u32).div_ceil(QUAD_INFO_WIDTH).max(1);
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("aktis path tracer quad info"),
+        size: wgpu::Extent3d {
+            width: QUAD_INFO_WIDTH,
+            height: rows,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rg32Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    write_quad_info(gpu, &texture, info);
+    let view = texture.create_view(&Default::default());
+    (texture, view)
+}
+
+/// Writes `info` into the per-quad info texture (padded to whole rows).
+fn write_quad_info(gpu: &GpuContext, texture: &wgpu::Texture, info: &[[u32; 2]]) {
+    let rows = texture.height();
+    let mut data = vec![[0u32; 2]; (rows * QUAD_INFO_WIDTH) as usize];
+    data[..info.len()].copy_from_slice(info);
+    gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&data),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(QUAD_INFO_WIDTH * 8),
+            rows_per_image: Some(rows),
+        },
+        wgpu::Extent3d {
+            width: QUAD_INFO_WIDTH,
+            height: rows,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+/// Mean LabPBR emission (0–1, `_s` alpha 0–254 → 0–1, 255 = none) of each texture layer at
+/// full size; empty without maps (M14 task 7: map-only emitters as lights).
+fn layer_emission(textures: &TextureArray) -> Vec<f32> {
+    let Some(data) = textures.specular_mip_data(0) else {
+        return Vec::new();
+    };
+    let texels = (textures.size() * textures.size()) as usize;
+    data.chunks_exact(4 * texels)
+        .map(|layer| {
+            let sum: f64 = layer
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|t| {
+                    if t[3] == 255 {
+                        0.0
+                    } else {
+                        f64::from(t[3]) / 254.0
+                    }
+                })
+                .sum();
+            (sum / texels as f64) as f32
+        })
+        .collect()
+}
+
 fn storage(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
@@ -1441,6 +1719,16 @@ impl RenderEngine for PathTracer {
         let sky_mode = self.prepare_sky(gpu, &model);
         if let Some(moon) = &model.moon {
             self.prepare_moon(gpu, moon.phase);
+        }
+        self.prepare_lights(gpu);
+        if self.material_buffer.1 != self.materials.1 {
+            let mut table = vec![GpuMaterial::NONE; MATERIAL_SLOTS];
+            for (slot, m) in table.iter_mut().zip(self.materials.0.table()) {
+                *slot = *m;
+            }
+            gpu.queue
+                .write_buffer(&self.material_buffer.0, 0, bytemuck::cast_slice(&table));
+            self.material_buffer.1 = self.materials.1;
         }
         let target = self.target.as_ref().expect("target just created");
         let world = self.world.as_ref().unwrap_or(&self.empty);
@@ -1482,6 +1770,23 @@ impl RenderEngine for PathTracer {
             sun: sun.extend(scene.sun.intensity.max(0.0)).to_array(),
             sky: [sky[0], sky[1], sky[2], 0.0],
             params: [scene.camera.exposure.exp2(), world.light_power, 0.0, 0.0],
+            light_layout: world.light_layout,
+            light_grid: world.light_grid,
+            light_dims: world.light_dims,
+            config2: [
+                self.settings.sun_mode.code(),
+                u32::from(world.has_refractive),
+                u32::from(world.has_materials),
+                0,
+            ],
+            config3: [
+                scene.block_light.strength(),
+                self.settings
+                    .transmissivity_cap
+                    .clamp(1.0, crate::MAX_TRANSMISSIVITY_CAP),
+                0.0,
+                0.0,
+            ],
             config: [
                 self.settings.max_bounces,
                 ROULETTE_START,
@@ -1496,15 +1801,18 @@ impl RenderEngine for PathTracer {
             perez: model.perez.map(|p| p.extend(0.0).to_array()),
             zenith: model.zenith.extend(0.0).to_array(),
             lights: [
-                if self.settings.light_sampling {
-                    world.light_count
-                } else {
+                // No light samples with the mode off or the glow turned down to nothing.
+                if self.settings.light_mode == LightMode::None
+                    || scene.block_light.strength() <= 0.0
+                {
                     0
+                } else {
+                    world.light_blocks
                 },
                 world.water,
                 // Animation frames get their own noise; a still (and frame 0) keeps seed 0.
                 input.clock.frame.unwrap_or(0),
-                0,
+                self.settings.light_mode.code(),
             ],
             fog: [
                 if fog.enabled() { fog.density } else { 0.0 },
@@ -1683,6 +1991,14 @@ impl RenderEngine for PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 20,
                     resource: wgpu::BindingResource::TextureView(&self.cloud_texture.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 21,
+                    resource: wgpu::BindingResource::TextureView(&world.quad_info.1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 22,
+                    resource: self.material_buffer.0.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,

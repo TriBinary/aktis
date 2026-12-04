@@ -40,7 +40,7 @@ pub enum JobTarget {
 }
 
 /// Path-tracer settings a job renders with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PtJobSettings {
     /// Samples per pixel per frame.
     pub spp: u32,
@@ -50,6 +50,8 @@ pub struct PtJobSettings {
     pub pbr: bool,
     /// Denoise each frame (builds with OIDN).
     pub denoise: bool,
+    /// Light and sun sampling (M14).
+    pub lighting: crate::pt_panel::Lighting,
 }
 
 /// Everything a job renders, copied when it starts: later edits don't change it.

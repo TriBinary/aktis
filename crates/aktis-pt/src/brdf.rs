@@ -33,6 +33,14 @@ pub enum Reflection {
     },
     /// Metal whose F0 is the albedo (Schlick Fresnel); no diffuse.
     AlbedoMetal,
+    /// A metalness override (M14): F0 between the dielectric's `f0` and the albedo by
+    /// `metal`, diffuse × (1 − `metal`).
+    Blend {
+        /// The dielectric part's F0.
+        f0: f32,
+        /// Metalness 0–1.
+        metal: f32,
+    },
 }
 
 /// A surface's material at one point.
@@ -78,6 +86,42 @@ impl Material {
         }
     }
 
+    /// The material with the reflection fields of override `o` applied (`apply_override` in
+    /// the shader): a Lambert surface becomes a dielectric with F0 0.04 (rough), smoothness
+    /// sets alpha, metalness makes it a [`Reflection::Blend`], ior sets the dielectric F0.
+    pub fn with_override(self, o: &crate::materials::GpuMaterial) -> Self {
+        let [_, smoothness, metalness, ior] = o.a;
+        if smoothness < 0.0 && metalness < 0.0 && ior < 0.0 {
+            return self;
+        }
+        let mut m = self;
+        if m.reflection == Reflection::None {
+            m.reflection = Reflection::Dielectric(0.04);
+        }
+        if smoothness >= 0.0 {
+            m.alpha = ((1.0 - smoothness) * (1.0 - smoothness)).max(ALPHA_MIN);
+        }
+        if metalness >= 0.0 {
+            let f0 = match m.reflection {
+                Reflection::Dielectric(f0) => f0,
+                _ => 0.04,
+            };
+            m.reflection = Reflection::Blend {
+                f0,
+                metal: metalness,
+            };
+        }
+        if ior >= 0.0 {
+            let r = (ior - 1.0) / (ior + 1.0);
+            m.reflection = match m.reflection {
+                Reflection::Dielectric(_) => Reflection::Dielectric(r * r),
+                Reflection::Blend { metal, .. } => Reflection::Blend { f0: r * r, metal },
+                other => other,
+            };
+        }
+        m
+    }
+
     /// Probability of sampling the specular lobe for a viewer at `n·v = cos_v`.
     pub fn specular_probability(&self, cos_v: f32) -> f32 {
         match self.reflection {
@@ -86,6 +130,10 @@ impl Material {
                 schlick(f0, cos_v).clamp(SPECULAR_PROBABILITY.0, SPECULAR_PROBABILITY.1)
             }
             Reflection::Conductor { .. } | Reflection::AlbedoMetal => 1.0,
+            Reflection::Blend { f0, metal } => {
+                let p = schlick(f0, cos_v).clamp(SPECULAR_PROBABILITY.0, SPECULAR_PROBABILITY.1);
+                p + (1.0 - p) * metal
+            }
         }
     }
 
@@ -96,6 +144,9 @@ impl Material {
             Reflection::Dielectric(f0) => Vec3::splat(schlick(f0, cos_theta)),
             Reflection::Conductor { n, k } => fresnel_conductor(n, k, cos_theta) * self.albedo,
             Reflection::AlbedoMetal => schlick_rgb(self.albedo, cos_theta),
+            Reflection::Blend { f0, metal } => {
+                Vec3::splat(schlick(f0, cos_theta)).lerp(schlick_rgb(self.albedo, cos_theta), metal)
+            }
         }
     }
 
@@ -112,6 +163,12 @@ impl Material {
                 self.albedo / PI * (1.0 - schlick(f0, cos_v)) * (1.0 - schlick(f0, cos_l))
             }
             Reflection::Conductor { .. } | Reflection::AlbedoMetal => Vec3::ZERO,
+            Reflection::Blend { f0, metal } => {
+                self.albedo / PI
+                    * (1.0 - metal)
+                    * (1.0 - schlick(f0, cos_v))
+                    * (1.0 - schlick(f0, cos_l))
+            }
         };
         let specular = if self.reflection == Reflection::None {
             Vec3::ZERO
@@ -283,7 +340,57 @@ mod tests {
                 out.push(Material::from_labpbr(white, [smooth, g, 0, 255]));
             }
         }
+        // Metalness overrides (M14).
+        for smooth in [0.0, 0.5, 0.95] {
+            for metal in [0.0, 0.3, 1.0] {
+                out.push(Material::lambert(white).with_override(&over(-1.0, smooth, metal, 1.5)));
+            }
+        }
         out
+    }
+
+    /// A material override entry with (emission, smoothness, metalness, ior).
+    fn over(e: f32, s: f32, m: f32, ior: f32) -> crate::materials::GpuMaterial {
+        crate::materials::GpuMaterial {
+            a: [e, s, m, ior],
+            b: [-1.0, -1.0, 0.0, 0.0],
+        }
+    }
+
+    #[test]
+    fn overrides_reshape_the_material() {
+        let albedo = Vec3::new(0.8, 0.5, 0.2);
+        let base = Material::lambert(albedo);
+        assert_eq!(
+            base.with_override(&over(2.0, -1.0, -1.0, -1.0)),
+            base,
+            "emission only"
+        );
+        let smooth = base.with_override(&over(-1.0, 1.0, -1.0, -1.0));
+        assert_eq!(smooth.reflection, Reflection::Dielectric(0.04));
+        assert_eq!(smooth.alpha, ALPHA_MIN);
+        let glassy = base.with_override(&over(-1.0, -1.0, -1.0, 1.5));
+        assert!(matches!(glassy.reflection, Reflection::Dielectric(f) if (f - 0.04).abs() < 1e-6));
+        assert_eq!(glassy.alpha, 1.0, "rough unless smoothness is set");
+        // Full metalness equals an albedo metal.
+        let metal = base.with_override(&over(-1.0, 0.5, 1.0, -1.0));
+        let albedo_metal = Material {
+            reflection: Reflection::AlbedoMetal,
+            ..metal
+        };
+        let (n, v, l) = (Vec3::Z, dir(30.0, 0.0), dir(40.0, 170.0));
+        assert!((metal.eval(n, v, l) - albedo_metal.eval(n, v, l)).length() < 1e-6);
+        assert!((metal.pdf(n, v, l) - albedo_metal.pdf(n, v, l)).abs() < 1e-6);
+        // Metalness 0 equals the dielectric.
+        let plain = base.with_override(&over(-1.0, 0.5, 0.0, 1.5));
+        let dielectric = base.with_override(&over(-1.0, 0.5, -1.0, 1.5));
+        assert!((plain.eval(n, v, l) - dielectric.eval(n, v, l)).length() < 1e-6);
+        // An override wins over a LabPBR metal.
+        let gold = Material::from_labpbr(albedo, [200, 231, 0, 255]);
+        assert!(matches!(
+            gold.with_override(&over(-1.0, -1.0, 0.0, -1.0)).reflection,
+            Reflection::Blend { metal: 0.0, .. }
+        ));
     }
 
     #[test]

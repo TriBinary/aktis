@@ -12,6 +12,14 @@ fn full() -> ProjectFile {
     scene.sky.turbidity = 4.5;
     scene.fog.density = 0.02;
     scene.fog.color = Vec3::new(0.9, 0.8, 0.7);
+    scene.materials = aktis_scene::MaterialOverride::new_project_defaults();
+    scene.materials.push(aktis_scene::MaterialOverride {
+        emission: Some(2.0),
+        ..aktis_scene::MaterialOverride::new(
+            aktis_scene::MaterialTarget::parse("#minecraft:logs").unwrap(),
+        )
+    });
+    scene.block_light.strength = 1.5;
     let mut timeline = Timeline {
         fps: 24,
         duration: 8.0,
@@ -65,6 +73,12 @@ fn full() -> ProjectFile {
             bounces: 7,
             pbr: false,
             denoise: false,
+            lighting: crate::pt_panel::Lighting {
+                lights: crate::pt_panel::SavedLightMode::Block,
+                light_cell: 16,
+                sun: crate::pt_panel::SavedSunMode::High,
+                tint_cap: 1.5,
+            },
             shader_pack: Some(PathBuf::from("/games/26.3/minecraft/shaderpacks/BSL.zip")),
         },
         scene,
@@ -378,7 +392,7 @@ keep_frames = false
 fn out_of_range_values_are_clamped() {
     let f = ProjectFile::from_toml(
         "[project]\nformat = 9\n[world]\nradius = 999\nfar_radius = 9999\nmemory_budget_gb = 99999\ny_range = [400, -100]\nmax_texture_size = 4\nbiome_blend = 99\n\
-         [engine]\nspp = 0\nbounces = 99\n[output]\nwidth = 3\nquality = 80\npath = \"\"\n",
+         [engine]\nspp = 0\nbounces = 99\nlight_cell = 1000\ntint_cap = -2.0\n[output]\nwidth = 3\nquality = 80\npath = \"\"\n",
     )
     .unwrap();
     assert_eq!(
@@ -401,6 +415,15 @@ fn out_of_range_values_are_clamped() {
     assert_eq!(
         (f.engine.spp, f.engine.bounces),
         (SPP_RANGE.0, BOUNCE_RANGE.1)
+    );
+    assert_eq!(
+        (f.engine.lighting.light_cell, f.engine.lighting.tint_cap),
+        (*aktis_pt::LIGHT_CELL_RANGE.end(), 1.0)
+    );
+    assert_eq!(
+        f.engine.lighting.lights,
+        crate::pt_panel::SavedLightMode::One,
+        "missing = files from before M14"
     );
     assert_eq!(
         (f.canvas.width, f.output.quality, f.output.path),

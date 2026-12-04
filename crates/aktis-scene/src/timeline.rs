@@ -101,6 +101,8 @@ pub enum Property {
     WaterMurk,
     /// `water.plane.height` (M13): world y of the water plane's top block.
     WaterPlaneHeight,
+    /// `block_light.strength` (M14 task 5): multiplier on every block's glow.
+    BlockLightStrength,
 }
 
 /// Whether a property holds a number or a vector.
@@ -113,8 +115,8 @@ pub enum ValueKind {
 }
 
 impl Property {
-    /// Every property, in UI order (Camera, Sun, Sky, Fog, Water).
-    pub const ALL: [Property; 37] = [
+    /// Every property, in UI order (Camera, Sun, Sky, Fog, Water, Block light).
+    pub const ALL: [Property; 38] = [
         Property::CameraPosition,
         Property::CameraYaw,
         Property::CameraPitch,
@@ -152,6 +154,7 @@ impl Property {
         Property::WaterClarity,
         Property::WaterMurk,
         Property::WaterPlaneHeight,
+        Property::BlockLightStrength,
     ];
 
     /// The property path used in files, e.g. `"camera.position"`.
@@ -194,6 +197,7 @@ impl Property {
             Property::WaterClarity => "water.clarity",
             Property::WaterMurk => "water.murk",
             Property::WaterPlaneHeight => "water.plane.height",
+            Property::BlockLightStrength => "block_light.strength",
         }
     }
 
@@ -262,6 +266,7 @@ impl Property {
             Property::WaterClarity => s(scene.water.clarity),
             Property::WaterMurk => s(scene.water.murk),
             Property::WaterPlaneHeight => s(scene.water.plane.height),
+            Property::BlockLightStrength => s(scene.block_light.strength),
         })
     }
 
@@ -314,6 +319,7 @@ impl Property {
             (Property::WaterClarity, _) => &mut scene.water.clarity,
             (Property::WaterMurk, _) => &mut scene.water.murk,
             (Property::WaterPlaneHeight, _) => &mut scene.water.plane.height,
+            (Property::BlockLightStrength, _) => &mut scene.block_light.strength,
             (
                 Property::CameraPosition | Property::FogColor | Property::WaterColor,
                 Value::Scalar(_),
