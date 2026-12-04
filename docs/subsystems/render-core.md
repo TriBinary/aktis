@@ -29,7 +29,8 @@ the non-Preetham skies behind the world (`sky::background`). See "Skies" below. 
 ADR 0027): `water` holds the wave model (`WAVES_WGSL`, prepended to the path tracer's and
 the preview's shaders, and its CPU mirror `Waves`); the preview shows water from below,
 shades waves, draws the water plane and uses the flowing textures. See "Water in the
-preview" below.
+preview" below. Translucent sorting (M14 task 8): the preview draws translucent sections
+back to front and re-sorts the quads of nearby sections; see "Preview engine".
 
 ## Design
 
@@ -309,7 +310,8 @@ textures to the one texture array.
 | Depth | `Depth32Float`, reverse-Z, infinite far plane (near 0.05), compare `GreaterEqual` (so coplanar faces drawn later, like the grass block's side overlay, cover the face below, as in the game), clear 0 |
 | Camera | `CameraRig::view_proj()` (see Camera above): view relative to the mesh origin, `glam::camera::rh` (`directx` projection = wgpu's 0..1 depth) |
 | Textures | One 2D array (`Rgba8UnormSrgb`, all mips), nearest mag/min, linear between mips, repeat. Upload fails with `DeviceLimit` if layers/size exceed the device limits. |
-| Geometry | Per pass, sections packed into vertex buffers of ≤ 128 MiB (and ≤ `max_buffer_size`); one shared `u32` quad index buffer; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section). |
+| Geometry | Per pass, sections packed into vertex buffers of ≤ 128 MiB (and ≤ `max_buffer_size`); one shared `u32` quad index buffer for the opaque and cutout passes; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section). |
+| Translucent order (M14 task 8) | Each translucent batch has its own index buffer (`COPY_DST`), one range per section; the CPU keeps each section's centre and its quads' centres. Every frame the translucent sections are drawn back to front by centre distance from the eye. When the eye has moved more than `RESORT_STEP` (1 block) since the last sort, sections within `RESORT_RADIUS` (64 blocks) re-sort their quads back to front (`back_to_front`) and rewrite their index range; farther sections keep their last order. Faces that cross each other still can't blend right (no per-fragment sorting) |
 | Passes | Opaque (no blend) → cutout (`discard` if alpha < 0.5) → translucent (alpha blend, no depth write; alpha composited "over" (`OVER`: one + one − source alpha), so it stays 1 over the world and builds up over a transparent background). Back faces culled (CCW front) in the opaque and cutout passes; the translucent pass culls in its shader (see "Water in the preview"). |
 | Lighting | Shaded faces: per-face brightness (up 1.0, down 0.5, N/S 0.8, W/E 0.6) × (0.6 + 0.4 × sun diffuse × intensity). Unshaded faces: 1.0. Emission raises the factor to at least light/15. Tint converted sRGB → linear. No shadows or AO. |
 | Fog | With `fog.density` > 0 or fog layers (M12 task 9; `fog.w` = layer count, `fog_layers` in the frame uniform) each fragment fades to `fog.color × sky colour` by the fog's transmittance between the eye and the fragment (`mix(fog, c, e^−τ)`, same optical depth as `aktis_render::fog`); the cleared sky behind isn't fogged. Frame uniform: `eye`, `fog`, `fog_color` (binding 0 visible to the fragment stage) |
@@ -374,7 +376,8 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 - The preview's fog fades towards the flat sky colour, also with the new skies, so fogged
   terrain doesn't blend into a Nishita horizon. (Default: accept; fade to the background's
   horizon colour later.)
-- Translucent quads are not sorted; overlapping stained glass/water may blend in the wrong
-  order. (Default: accept for M1.)
+- Translucent quads are sorted by centre per section, and only within 64 blocks: quads
+  that intersect, or big faces whose centres mislead, can still blend in the wrong order;
+  the far terrain's water isn't sorted. (Decided M14.)
 - Output colour pipeline: decided for M2 (linear `f32` accumulation, exposure + ACES fit,
   8-bit sRGB; see [path-tracer.md](path-tracer.md)). AgX, 16-bit PNG and EXR come later.

@@ -7,6 +7,10 @@
 //!   vertex buffers ("batches", each at most [`MAX_BATCH_BYTES`]). Each section is one
 //!   `draw_indexed` with `base_vertex` = its first vertex and one instance whose attribute is
 //!   the section's offset from the mesh origin.
+//! - Translucent sorting (M14 task 8): translucent sections are drawn back to front each
+//!   frame; each translucent batch has its own index buffer, and the quads of sections
+//!   within [`RESORT_RADIUS`] are re-sorted back to front on the CPU (and their indices
+//!   rewritten) when the camera has moved more than [`RESORT_STEP`] since the last sort.
 //! - Colour target `Rgba8UnormSrgb`, depth `Depth32Float` with reverse-Z (clear 0, `GreaterEqual`).
 //! - Far terrain (M8 task 6, [`crate::lod::FarMesh`]): its own vertex format and two pipelines
 //!   (opaque, translucent water), one instance per region tile. Drawn after the detail
@@ -75,6 +79,82 @@ struct Batch {
     vertices: wgpu::Buffer,
     /// (first vertex, quad count, instance index)
     draws: Vec<(u32, u32, u32)>,
+    /// Translucent batches: their own index buffer, sorted per section (M14 task 8).
+    indices: Option<wgpu::Buffer>,
+}
+
+/// Camera movement (blocks) after which nearby translucent sections are re-sorted.
+pub const RESORT_STEP: f32 = 1.0;
+/// Translucent sections whose centre is within this distance (blocks) of the camera are
+/// re-sorted quad by quad; farther ones keep their last order.
+pub const RESORT_RADIUS: f32 = 64.0;
+
+/// One translucent section's draw, for sorting.
+struct SortedSection {
+    /// Batch in the translucent pass.
+    batch: usize,
+    /// First vertex in the batch.
+    first: u32,
+    quads: u32,
+    instance: u32,
+    /// First index in the batch's index buffer.
+    index_offset: u32,
+    /// Centre of the section, relative to the mesh origin.
+    centre: glam::Vec3,
+    /// Centre of each quad, relative to the mesh origin.
+    quad_centres: Vec<glam::Vec3>,
+}
+
+/// The translucent pass's sort state.
+#[derive(Default)]
+struct Translucency {
+    sections: Vec<SortedSection>,
+    /// Sections back to front for the last frame.
+    order: Vec<u32>,
+    /// Eye (relative to the mesh origin) of the last quad sort.
+    sorted_eye: Option<glam::Vec3>,
+}
+
+/// Index data for `centres` (one per quad, 4 vertices each) drawing the farthest quad from
+/// `eye` first, with the quad pattern of [`quad_indices`].
+pub fn back_to_front(centres: &[glam::Vec3], eye: glam::Vec3) -> Vec<u32> {
+    let mut order: Vec<u32> = (0..centres.len() as u32).collect();
+    let d: Vec<f32> = centres.iter().map(|c| c.distance_squared(eye)).collect();
+    order.sort_by(|&a, &b| d[b as usize].total_cmp(&d[a as usize]));
+    order
+        .into_iter()
+        .flat_map(|k| [0, 1, 2, 0, 2, 3].map(|i| 4 * k + i))
+        .collect()
+}
+
+/// Sorts the translucent sections back to front from `eye`, and re-sorts the quads of
+/// nearby sections when the eye moved more than [`RESORT_STEP`] (M14 task 8).
+fn sort_translucent(gpu: &GpuContext, world: &mut GpuWorld, eye: glam::Vec3) {
+    let t = &mut world.translucency;
+    let sections = &t.sections;
+    t.order.sort_by(|&a, &b| {
+        let (a, b) = (&sections[a as usize], &sections[b as usize]);
+        b.centre
+            .distance_squared(eye)
+            .total_cmp(&a.centre.distance_squared(eye))
+    });
+    if t.sorted_eye.is_some_and(|e| e.distance(eye) <= RESORT_STEP) {
+        return;
+    }
+    t.sorted_eye = Some(eye);
+    for s in &t.sections {
+        if s.quads < 2 || s.centre.distance(eye) > RESORT_RADIUS {
+            continue;
+        }
+        if let Some(buffer) = &world.passes[2][s.batch].indices {
+            let data = back_to_front(&s.quad_centres, eye);
+            gpu.queue.write_buffer(
+                buffer,
+                u64::from(s.index_offset) * 4,
+                bytemuck::cast_slice(&data),
+            );
+        }
+    }
 }
 
 /// Uploaded world geometry.
@@ -82,6 +162,8 @@ struct GpuWorld {
     origin: glam::IVec3,
     /// Batches per pass: opaque, cutout, translucent.
     passes: [Vec<Batch>; 3],
+    /// The translucent pass's draws and their order (M14 task 8).
+    translucency: Translucency,
     instances: wgpu::Buffer,
     indices: wgpu::Buffer,
     stats: PreviewStats,
@@ -561,6 +643,7 @@ impl PreviewRenderer {
                         usage: wgpu::BufferUsages::VERTEX,
                     }),
                     draws: std::mem::take(draws),
+                    indices: None,
                 });
                 verts.clear();
             };
@@ -581,6 +664,45 @@ impl PreviewRenderer {
             stats.draws += batches.iter().map(|b| b.draws.len() as u64).sum::<u64>();
             batches
         });
+        // Translucent batches get their own index buffers, sorted per section (M14 task 8).
+        let mut passes = passes;
+        let mut translucency = Translucency::default();
+        for (b, batch) in passes[2].iter_mut().enumerate() {
+            let mut data: Vec<u32> = Vec::new();
+            for &(first, quads, instance) in &batch.draws {
+                let section = &mesh.sections[instance as usize];
+                let offset = (section.key * 16 - mesh.origin).as_vec3();
+                let quad_centres = section
+                    .translucent
+                    .vertices
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|q| {
+                        offset + q.iter().map(Vertex::local_position).sum::<glam::Vec3>() / 4.0
+                    })
+                    .collect();
+                translucency.order.push(translucency.sections.len() as u32);
+                translucency.sections.push(SortedSection {
+                    batch: b,
+                    first,
+                    quads,
+                    instance,
+                    index_offset: data.len() as u32,
+                    centre: offset + glam::Vec3::splat(8.0),
+                    quad_centres,
+                });
+                data.extend(quad_indices(quads));
+            }
+            stats.gpu_bytes += std::mem::size_of_val(data.as_slice()) as u64;
+            batch.indices = Some(
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("aktis preview translucent indices"),
+                    contents: bytemuck::cast_slice(&data),
+                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                }),
+            );
+        }
         let index_data = quad_indices(max_quads.max(1));
         let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("aktis preview quad indices"),
@@ -599,6 +721,7 @@ impl PreviewRenderer {
         self.world = Some(GpuWorld {
             origin: mesh.origin,
             passes,
+            translucency,
             instances,
             indices,
             stats,
@@ -642,6 +765,7 @@ impl PreviewRenderer {
                         usage: wgpu::BufferUsages::VERTEX,
                     }),
                     draws: std::mem::take(draws),
+                    indices: None,
                 });
                 verts.clear();
             };
@@ -818,6 +942,9 @@ impl RenderEngine for PreviewRenderer {
 
         let origin = self.world.as_ref().map_or(glam::IVec3::ZERO, |w| w.origin);
         let rig = CameraRig::new(&input.scene.camera, origin, target.size);
+        if let Some(world) = &mut self.world {
+            sort_translucent(gpu, world, rig.eye);
+        }
         let sun = input.scene.sun.direction();
         let fog = FogModel::new(&input.scene.fog, origin.y);
         let sky_linear =
@@ -969,9 +1096,28 @@ impl RenderEngine for PreviewRenderer {
                 pass.set_pipeline(&self.plane_pipeline);
                 pass.draw(0..3, 0..1);
             }
+            // Back to front, each section with its own sorted indices (M14 task 8).
             if let Some(world) = &self.world {
-                use_world(&mut pass, world);
-                draw(&mut pass, &self.pipelines[2], &world.passes[2]);
+                pass.set_vertex_buffer(1, world.instances.slice(..));
+                pass.set_pipeline(&self.pipelines[2]);
+                let mut bound = usize::MAX;
+                for &k in &world.translucency.order {
+                    let s = &world.translucency.sections[k as usize];
+                    let batch = &world.passes[2][s.batch];
+                    let Some(indices) = &batch.indices else {
+                        continue;
+                    };
+                    if s.batch != bound {
+                        pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                        bound = s.batch;
+                    }
+                    pass.draw_indexed(
+                        s.index_offset..s.index_offset + s.quads * 6,
+                        s.first as i32,
+                        s.instance..s.instance + 1,
+                    );
+                }
             }
             if overlay {
                 self.overlay.draw(&mut pass);
@@ -1052,5 +1198,28 @@ fn srgb_to_linear(c: f64) -> f64 {
         c / 12.92
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Vec3;
+
+    #[test]
+    fn back_to_front_draws_the_farthest_quad_first() {
+        let centres = [
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::ZERO,
+        ];
+        let from_front = back_to_front(&centres, Vec3::new(0.0, 0.0, -2.0));
+        assert_eq!(
+            from_front,
+            [4, 5, 6, 4, 6, 7, 0, 1, 2, 0, 2, 3, 8, 9, 10, 8, 10, 11]
+        );
+        let from_back = back_to_front(&centres, Vec3::new(0.0, 0.0, 9.0));
+        assert_eq!(&from_back[..6], &[8, 9, 10, 8, 10, 11]);
+        assert!(back_to_front(&[], Vec3::ZERO).is_empty());
     }
 }

@@ -864,3 +864,86 @@ fn the_preview_water_plane_reaches_the_horizon_outside_the_detail_area() {
     assert_eq!(dry, none);
     assert_ne!(wet, none);
 }
+
+// ---- Translucent sorting (M14 task 8) ----
+
+/// `Pack::new` plus `minecraft:red_glass` and `minecraft:blue_glass`: full cubes with plain
+/// half-transparent red and blue textures.
+fn glass_pack() -> Pack {
+    let pack = Pack::new();
+    let write = |rel: &str, data: &str| {
+        let p = pack.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    };
+    for (name, rgb) in [("red_glass", [255, 0, 0]), ("blue_glass", [0, 0, 255])] {
+        write(
+            &format!("assets/minecraft/blockstates/{name}.json"),
+            &format!(r#"{{"variants": {{"": {{"model": "block/{name}"}}}}}}"#),
+        );
+        write(
+            &format!("assets/minecraft/models/block/{name}.json"),
+            &format!(
+                r##"{{"textures": {{"all": "block/{name}"}}, "elements": [{{"from": [0,0,0], "to": [16,16,16],
+                "faces": {{"down": {{"texture": "#all"}}, "up": {{"texture": "#all"}},
+                "north": {{"texture": "#all"}}, "south": {{"texture": "#all"}},
+                "west": {{"texture": "#all"}}, "east": {{"texture": "#all"}}}}}}]}}"##
+            ),
+        );
+        let png = pack
+            .0
+            .join(format!("assets/minecraft/textures/block/{name}.png"));
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([rgb[0], rgb[1], rgb[2], 128]))
+            .save(png)
+            .unwrap();
+    }
+    pack
+}
+
+#[test]
+fn translucent_faces_blend_back_to_front_from_either_side() {
+    let Some(gpu) = gpu() else { return };
+    let pack = glass_pack();
+    // Section-aligned, so `gap` 2 keeps both cubes in one section and 16 puts them in two.
+    let base = IVec3::new(1600, 64, 1600);
+    for gap in [2, 16] {
+        let blocks = [
+            ("red_glass", IVec3::ZERO),
+            ("blue_glass", IVec3::new(0, 0, gap)),
+        ];
+        let (mesh, assets) = water_mesh(&pack, base, &blocks);
+        let mut preview = PreviewRenderer::new(&gpu);
+        preview
+            .upload_world(&gpu, &mesh, assets.textures())
+            .unwrap();
+        let mut scene = Scene::default();
+        scene.fog.density = 0.0;
+        // A black background and the sun overhead: north and south faces shade alike.
+        scene.sky.intensity = 0.0;
+        scene.sun.altitude = 90.0;
+        scene.camera.pitch = 0.0;
+        scene.camera.fov_y = 10.0;
+        // From the north (red in front), then from the south (blue in front).
+        let mut seen = Vec::new();
+        for (z, yaw) in [(-4.0, 0.0), (gap as f32 + 5.0, 180.0)] {
+            scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, z);
+            scene.camera.yaw = yaw;
+            let c = pixel(&draw(&gpu, &mut preview, &scene, (16, 16)), 16, 8, 8);
+            seen.push(c);
+        }
+        eprintln!(
+            "gap {gap}: from the north {:?}, from the south {:?}",
+            seen[0], seen[1]
+        );
+        assert!(
+            seen[0][0] > seen[0][2],
+            "red in front from the north: {:?}",
+            seen[0]
+        );
+        assert!(
+            seen[1][2] > seen[1][0],
+            "blue in front from the south: {:?}",
+            seen[1]
+        );
+    }
+}
