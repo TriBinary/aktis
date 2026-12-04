@@ -9,7 +9,10 @@
 //! then hand the image off: read back the engine's 8-bit image for the writer thread, or
 //! for path-traced frames that are denoised, saved with more than 8 bits or copied to an
 //! EXR, its radiance (through the denoiser worker when denoised; tonemapped and written on
-//! the writer thread). Snapshots of a frame in progress go to the writer too (M15). The next frame renders while earlier ones are written
+//! the writer thread). Snapshots of a frame in progress go to the writer too (M15), and so do
+//! render dumps (M15 task 6): of a path-traced frame in progress every
+//! [`crate::dumps::DumpPlan::every`] and on [`JobRunner::dump_now`]; a frame whose dump
+//! matches the job continues from it. The next frame renders while earlier ones are written
 //! or denoised; at most [`MAX_IN_FLIGHT`] frames wait.
 
 use std::path::{Path, PathBuf};
@@ -17,6 +20,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use aktis_pt::denoise::{self, Denoiser, Stamp};
+use aktis_pt::dump::Dump;
 use aktis_pt::{PathTracer, PathTracerSettings, PtView};
 use aktis_render::export::{self, ExrLayer, HdrImage, ImageFormat};
 use aktis_render::preview::PreviewRenderer;
@@ -97,12 +101,16 @@ enum WriteTask {
         size: (u32, u32),
         rgba: Vec<u8>,
     },
+    /// A render dump of a frame (M15 task 6), compressed here; a failure is logged.
+    Dump { path: PathBuf, dump: Box<Dump> },
+    /// A finished frame's dump goes (after any dump of it queued before).
+    RemoveDump(PathBuf),
 }
 
 /// The writer thread's answer for a frame: the frame written, or the frame and the error.
 type WriteResult = Result<u32, (u32, String)>;
 
-/// Writes one task; `Some` result for frames, `None` for snapshots.
+/// Writes one task; `Some` result for frames, `None` for snapshots and dumps.
 fn write_task(task: WriteTask) -> Option<WriteResult> {
     match task {
         WriteTask::Rgba {
@@ -148,6 +156,26 @@ fn write_task(task: WriteTask) -> Option<WriteResult> {
             });
             Some(result.map(|()| frame).map_err(|e| (frame, e)))
         }
+        WriteTask::Dump { path, dump } => {
+            match dump.write(&path) {
+                Ok(()) => log::info!(
+                    "dumped frame {} at {} spp to {}",
+                    dump.frame,
+                    dump.samples(),
+                    path.display()
+                ),
+                Err(e) => log::warn!("render dump: {e}"),
+            }
+            None
+        }
+        WriteTask::RemoveDump(path) => {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("can't delete {}: {e}", path.display());
+            }
+            None
+        }
         WriteTask::Snapshot { path, size, rgba } => {
             if let Err(e) =
                 write_atomic(&path, |part| export::write_png(part, size.0, size.1, &rgba))
@@ -159,10 +187,16 @@ fn write_task(task: WriteTask) -> Option<WriteResult> {
     }
 }
 
-fn spawn_writer() -> (Sender<WriteTask>, Receiver<WriteResult>) {
+type Writer = (
+    Sender<WriteTask>,
+    Receiver<WriteResult>,
+    std::thread::JoinHandle<()>,
+);
+
+fn spawn_writer() -> Writer {
     let (tx, tasks) = mpsc::channel::<WriteTask>();
     let (results_tx, results) = mpsc::channel();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("aktis frame writer".into())
         .spawn(move || {
             for task in tasks {
@@ -174,7 +208,7 @@ fn spawn_writer() -> (Sender<WriteTask>, Receiver<WriteResult>) {
             }
         })
         .expect("spawning the frame writer thread");
-    (tx, results)
+    (tx, results, thread)
 }
 
 /// Writes a file under a temporary name (`<file>.part`), then renames it, so a frame cut
@@ -213,6 +247,8 @@ struct Current {
     renders_left: u32,
     /// Rendered completely, waiting to be handed off (the denoiser is busy).
     finished: bool,
+    /// Started, continued from a dump or last dumped at (for the periodic dumps).
+    dumped: Instant,
 }
 
 /// One running (or finished) job.
@@ -233,6 +269,8 @@ pub struct JobRunner {
     denoiser: Option<Denoiser>,
     writer: Option<Sender<WriteTask>>,
     written: Receiver<WriteResult>,
+    /// The writer thread, joined by [`Self::wait_for_writes`].
+    writer_thread: Option<std::thread::JoinHandle<()>>,
     done: u32,
     /// Seconds from start to file of each written frame, in order written.
     frame_seconds: Vec<f64>,
@@ -262,6 +300,7 @@ impl JobRunner {
         if spec.engine == EngineChoice::PathTracer {
             saved_pt = Some((engines.pt.settings.clone(), engines.pt.frame_budget()));
             engines.pt.set_frame_budget(None);
+            engines.pt.set_seed_offset(spec.seed_offset);
             let s = &mut engines.pt.settings;
             s.view = PtView::Path;
             s.target_spp = spec.pt.spp;
@@ -270,7 +309,7 @@ impl JobRunner {
             spec.pt.lighting.apply(s);
         }
         engines.preview.set_overlay(None);
-        let (writer, written) = spawn_writer();
+        let (writer, written, writer_thread) = spawn_writer();
         let todo = spec.frames_to_render();
         log::info!(
             "job: {} of {} frame(s) {:?} at {}×{} with {:?} → {}",
@@ -294,6 +333,7 @@ impl JobRunner {
             denoiser: None,
             writer: Some(writer),
             written,
+            writer_thread: Some(writer_thread),
             done: 0,
             frame_seconds: Vec::new(),
             elapsed: Duration::ZERO,
@@ -408,6 +448,13 @@ impl JobRunner {
                         Some(p) => p.is_done(),
                         None => cur.renders_left == 0,
                     };
+                    let every = self.spec.dumps.as_ref().and_then(|d| d.every);
+                    if !cur.finished && every.is_some_and(|e| cur.dumped.elapsed() >= e) {
+                        cur.dumped = Instant::now();
+                        if let Err(e) = self.dump(gpu, engines, cur.frame) {
+                            return self.fail(e, engines);
+                        }
+                    }
                     if let Some(p) = progress
                         && job::snapshot_due(p.samples, self.spec.output.snapshot_every, p.target)
                         && let Err(e) = self.snapshot(gpu, engines, cur.frame, p.samples)
@@ -422,7 +469,7 @@ impl JobRunner {
                     if ending || holding || self.in_flight.len() >= MAX_IN_FLIGHT {
                         break;
                     }
-                    self.start_frame(engines);
+                    self.start_frame(gpu, engines);
                 }
             }
             if Instant::now() >= deadline {
@@ -447,10 +494,13 @@ impl JobRunner {
         }
     }
 
-    fn start_frame(&mut self, engines: &mut JobEngines<'_>) {
+    fn start_frame(&mut self, gpu: &GpuContext, engines: &mut JobEngines<'_>) {
         let frame = self.todo[self.next];
         self.next += 1;
         engines.get(self.spec.engine).reset();
+        let resumed = self.spec.engine == EngineChoice::PathTracer
+            && self.load_dump(gpu, engines.pt, frame)
+            && engines.pt.progress().is_some_and(|p| p.is_done());
         let follows = self.last_started.is_some_and(|f| f + 1 == frame);
         self.last_started = Some(frame);
         let renders = if self.spec.engine == EngineChoice::ShaderPack && !follows {
@@ -462,8 +512,107 @@ impl JobRunner {
             frame,
             started: Instant::now(),
             renders_left: renders,
-            finished: false,
+            finished: resumed,
+            dumped: Instant::now(),
         });
+    }
+
+    /// Loads `frame`'s dump into the path tracer when there is one of this job (same project
+    /// hash, frame and size, its samples from the job's seed offset on, no more than its
+    /// spp); returns whether it did. Another render's dump is left to be replaced.
+    fn load_dump(&self, gpu: &GpuContext, pt: &mut PathTracer, frame: u32) -> bool {
+        let (Some(plan), Some(path)) = (&self.spec.dumps, self.spec.dump_path(frame)) else {
+            return false;
+        };
+        if !path.is_file() {
+            return false;
+        }
+        let dump = match Dump::read(&path, true) {
+            Ok(d) => d,
+            Err(e) => {
+                log::warn!("{e}; starting frame {frame} over");
+                return false;
+            }
+        };
+        let start = self.spec.seed_offset;
+        let fits = dump.hash == plan.hash
+            && dump.frame == frame
+            && dump.accumulation.size == self.spec.size
+            && dump.ranges == aktis_pt::dump::one_range(start, dump.samples())
+            && dump.samples() <= self.spec.pt.spp;
+        if !fits {
+            log::warn!(
+                "{} is of another render; starting frame {frame} over",
+                path.display()
+            );
+            return false;
+        }
+        match pt.load_accumulation(gpu, &dump.accumulation) {
+            Ok(()) => {
+                log::info!(
+                    "frame {frame}: continuing from {} spp ({})",
+                    dump.samples(),
+                    path.display()
+                );
+                true
+            }
+            Err(e) => {
+                log::warn!("{}: {e}; starting frame {frame} over", path.display());
+                false
+            }
+        }
+    }
+
+    /// Sends a dump of the path tracer's accumulation of `frame` to the writer (with a dump
+    /// plan and a pass done).
+    fn dump(&self, gpu: &GpuContext, engines: &JobEngines<'_>, frame: u32) -> Result<(), String> {
+        let (Some(plan), Some(path)) = (&self.spec.dumps, self.spec.dump_path(frame)) else {
+            return Ok(());
+        };
+        let Some(accumulation) = engines
+            .pt
+            .read_accumulation(gpu)
+            .map_err(|e| format!("reading frame {frame} for a dump failed: {e}"))?
+        else {
+            return Ok(());
+        };
+        let start = self.spec.seed_offset;
+        self.send(WriteTask::Dump {
+            path,
+            dump: Box::new(Dump {
+                hash: plan.hash,
+                frame,
+                ranges: aktis_pt::dump::one_range(start, accumulation.samples),
+                project: plan.project.clone(),
+                accumulation,
+            }),
+        })
+    }
+
+    /// Dumps the path-traced frame in progress (before Stop, or quitting); returns whether
+    /// there was one. The writer writes it: call [`Self::wait_for_writes`] after the job
+    /// ends when the app is about to quit.
+    pub fn dump_now(&self, gpu: &GpuContext, engines: &JobEngines<'_>) -> Result<bool, String> {
+        match self.current {
+            Some(cur)
+                if !cur.finished
+                    && self.spec.engine == EngineChoice::PathTracer
+                    && self.spec.dumps.is_some() =>
+            {
+                self.dump(gpu, engines, cur.frame)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Blocks until the writer has written everything sent to it (after the job ended).
+    pub fn wait_for_writes(&mut self) {
+        if self.writer.is_none()
+            && let Some(thread) = self.writer_thread.take()
+        {
+            let _ = thread.join();
+        }
     }
 
     /// Sends a progress snapshot of the frame being rendered to the writer (M15 task 5).
@@ -546,6 +695,14 @@ impl JobRunner {
                 rgba,
             })?;
         }
+        // The frame's dump: kept (the command line's --dump) or deleted.
+        if pt && let Some(plan) = &self.spec.dumps {
+            if plan.keep {
+                self.dump(gpu, engines, cur.frame)?;
+            } else if let Some(path) = self.spec.dump_path(cur.frame) {
+                self.send(WriteTask::RemoveDump(path))?;
+            }
+        }
         self.in_flight.push((cur.frame, cur.started));
         Ok(())
     }
@@ -620,6 +777,7 @@ impl JobRunner {
         if let Some((settings, budget)) = self.saved_pt.take() {
             engines.pt.settings = settings;
             engines.pt.set_frame_budget(budget);
+            engines.pt.set_seed_offset(0);
         }
         engines.get(self.spec.engine).reset();
     }

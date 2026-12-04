@@ -170,6 +170,8 @@ pub fn spec_from(
             format: p.output.format.frames(),
             ..FrameOutput::default()
         },
+        dumps: None,
+        seed_offset: 0,
     }
 }
 

@@ -119,6 +119,8 @@ fn spec(
         skip_existing: false,
         shutter_angle: 0,
         output: FrameOutput::default(),
+        dumps: None,
+        seed_offset: 0,
     }
 }
 
@@ -490,4 +492,85 @@ fn snapshots_every_n_samples() {
         ]
     );
     assert_eq!(png_size(&t.0.join("0007_s0128.png")), (16, 8));
+}
+
+/// M15 task 6: a kept dump continues into the image of a straight render; a frame that
+/// finishes deletes its dump; a dump of another project is not used.
+#[test]
+fn frames_continue_from_their_dumps() {
+    use aktis_pt::dump::Dump;
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("dumps");
+    let mut engines = Engines::new(&gpu);
+    let still = |spp: u32, file: &str, keep: bool, hash: u64| {
+        let mut s = spec(
+            EngineChoice::PathTracer,
+            Scene::default(),
+            Timeline::default(),
+            (24, 16),
+            &t.0,
+        );
+        s.kind = JobKind::Still;
+        s.frames = 0..1;
+        s.target = JobTarget::File(t.0.join(file));
+        s.pt.spp = spp;
+        s.dumps = Some(crate::dumps::DumpPlan {
+            dir: t.0.join("dumps"),
+            file: None,
+            every: Some(Duration::ZERO),
+            keep,
+            hash,
+            project: "[engine]\n".into(),
+        });
+        s
+    };
+    let mut render = |s: JobSpec| {
+        let mut job = JobRunner::start(s, &mut engines.borrow());
+        run(&mut job, &gpu, &mut engines, 2000);
+        assert_eq!(*job.status(), JobStatus::Done);
+        job.wait_for_writes();
+    };
+    let dump_of = |file: &str| t.0.join("dumps").join(file.replace(".png", ".dump"));
+
+    // 8 spp, dump kept; then 16 from it; and 16 straight.
+    render(still(8, "a.png", true, 7));
+    let half = Dump::read(&dump_of("a.png"), true).unwrap();
+    assert_eq!(half.samples(), 8);
+    assert_eq!(half.ranges, aktis_pt::dump::one_range(0, 8));
+    assert_eq!(half.project, "[engine]\n");
+    render(still(16, "a.png", false, 7));
+    assert!(
+        !dump_of("a.png").exists(),
+        "a finished frame drops its dump"
+    );
+    render(still(16, "b.png", false, 7));
+    let continued = std::fs::read(t.0.join("a.png")).unwrap();
+    assert_eq!(continued, std::fs::read(t.0.join("b.png")).unwrap());
+
+    // A doctored dump (beauty zeroed) is continued from: the image is darker. With another
+    // hash it is ignored and replaced.
+    let mut dark = half.clone();
+    for (i, v) in dark.accumulation.accum.iter_mut().enumerate() {
+        if i % dark.accumulation.layers as usize == 0 {
+            v[0] = 0.0;
+            v[1] = 0.0;
+            v[2] = 0.0;
+        }
+    }
+    dark.write(&dump_of("c.png")).unwrap();
+    render(still(16, "c.png", false, 7));
+    let mean = |file: &str| {
+        let img = image::open(t.0.join(file)).unwrap().to_rgb8();
+        img.pixels()
+            .map(|p| u64::from(p[0]) + u64::from(p[1]))
+            .sum::<u64>()
+    };
+    assert!(mean("c.png") < mean("b.png"), "the doctored dump was used");
+    dark.write(&dump_of("d.png")).unwrap();
+    render(still(16, "d.png", false, 99));
+    assert_eq!(
+        std::fs::read(t.0.join("d.png")).unwrap(),
+        continued,
+        "another project's dump is ignored"
+    );
 }

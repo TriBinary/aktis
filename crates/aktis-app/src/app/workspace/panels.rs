@@ -239,6 +239,14 @@ impl AktisApp {
                     .on_hover_text("Saves a PNG every N samples while rendering; 0 is off")
                 });
             }
+            theme::row(ui, "Dump every", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut self.dump_every)
+                        .range(0..=crate::dumps::MAX_EVERY_MINUTES)
+                        .suffix(" min"),
+                )
+                .on_hover_text("Saves the render to continue later; 0: only on Stop")
+            });
             if action.restart {
                 self.session.path_tracer.reset();
                 ui.ctx().request_repaint();

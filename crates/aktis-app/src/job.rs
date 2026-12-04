@@ -94,6 +94,11 @@ pub struct JobSpec {
     pub shutter_angle: u32,
     /// File format, EXR copy and snapshots.
     pub output: FrameOutput,
+    /// Path tracer: where and when frames in progress are dumped, and resumed from (M15
+    /// task 6; `None`: never).
+    pub dumps: Option<crate::dumps::DumpPlan>,
+    /// Path tracer: added to every sample index (the command line's `--seed-offset`).
+    pub seed_offset: u32,
 }
 
 impl JobSpec {
@@ -135,6 +140,12 @@ impl JobSpec {
         (self.output.exr_copy && self.engine == EngineChoice::PathTracer)
             .then(|| path.with_extension("exr"))
             .filter(|p| *p != path)
+    }
+
+    /// The dump of `frame` (path tracer with a [`Self::dumps`] plan).
+    pub fn dump_path(&self, frame: u32) -> Option<PathBuf> {
+        let plan = self.dumps.as_ref()?;
+        (self.engine == EngineChoice::PathTracer).then(|| plan.path(&self.path(frame)))
     }
 
     /// The frames this run renders: all of them, or those without a file when

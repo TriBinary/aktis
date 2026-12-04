@@ -412,6 +412,9 @@ pub struct AktisApp {
     /// Image renders: a progress snapshot every this many samples (0 = off; M15 task 5,
     /// `[engine] snapshot_every`).
     snapshot_every: u32,
+    /// Path-traced renders: dump the accumulation every this many minutes (0 = only on Stop
+    /// and quit; M15 task 6, `[engine] dump_every`).
+    dump_every: u32,
     /// The keyframe timeline (M7; edited from task 5 on).
     timeline: Timeline,
     /// Output format and destination (M7).
@@ -600,6 +603,7 @@ impl AktisApp {
             pt_clock: ProgressClock::default(),
             denoise_settings: saved.denoise,
             snapshot_every: 0,
+            dump_every: crate::dumps::DEFAULT_EVERY_MINUTES,
             timeline: saved.timeline,
             output: saved.output,
             canvas: saved_canvas.unwrap_or_default(),
@@ -765,7 +769,12 @@ impl AktisApp {
                         pt: &mut self.session.path_tracer,
                         sp: &mut self.session.shader_packs.engine,
                     };
+                    // The frame in progress continues from its dump on the next Start.
+                    if let Err(e) = job.dump_now(&self.session.gpu, &engines) {
+                        log::warn!("quit: {e}");
+                    }
                     job.cancel(&mut engines);
+                    job.wait_for_writes();
                 }
                 self.session.job = None;
                 if let Some(e) = self.queue_job.and_then(|id| self.queue.get_mut(id)) {

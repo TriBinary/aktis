@@ -2050,6 +2050,37 @@ Batch B answers (maintainer, 2026-12-04, all defaults):
    and `block`.
 8. No pass viewer in the viewport and no separate pass PNGs for now.
 
+Batch C answers (maintainer, 2026-12-04, all defaults):
+
+1. Dumps are compressed with the `zstd` crate (libzstd built through `cc`), level 3.
+2. Render › Dump every (`[engine] dump_every`, minutes, default 10, 0 = off); path tracer
+   only.
+3. A stopped Image render keeps `dumps/NNNN.dump` until it is continued to the end or
+   deleted; a queue job keeps its current frame's dump until the frame finishes; finished
+   renders keep none unless the CLI's `--dump` asks.
+4. Resume: right-click a stopped render › Continue (renders on to the target, same number);
+   Start on an Interrupted queue job resumes its frame from the dump.
+5. Merge: right-click a render › Merge… picks `.dump` files and saves the sum as a new
+   render; another project hash or size, or overlapping sample ranges, are refused. CLI:
+   `aktis render <project> --merge a.dump b.dump --out file`.
+6. Render farms: CLI only, `--seed-offset N` (first sample index) and `--dump <file>`.
+7. Render › Adaptive On/Off; on: Noise (relative standard error of a pixel's luminance,
+   0.005–0.2, default 0.02) and the spp setting becomes the maximum; `[engine] adaptive`,
+   `noise`.
+8. One more `vec4` per pixel holds the sum of squared luminance; a pixel may stop after 16
+   samples and then skips tracing; every 16 passes the CPU counts finished pixels; done when
+   all are or at the maximum; progress shows "% done".
+9. Headless default output: an Image project adds a history render (`renders/NNNN.png` and
+   its EXR); a Video project renders its animation to the Deliver destination (ffmpeg for
+   video); `--out` overrides (format from the extension); `--queue` runs the waiting queue
+   jobs instead.
+10. `--set key=value`: a dotted path into the project TOML before it's parsed, the value read
+    as TOML (a bare word is a string); nothing is saved.
+11. No window (a wgpu device of its own), all three engines, progress on stderr (a line per
+    frame, every 10 % for stills), exit codes 0 / 1 failed / 2 bad arguments; today's
+    flag-only command line keeps working.
+12. Order: dumps, then adaptive sampling, then the CLI.
+
 - [x] 1. **Float and 16-bit export** (render, app) *(M2, M7, M9; Chunky: PFM, TIFF32)*: EXR
       (linear, before tonemapping), 16-bit PNG, JPEG for stills and the render queue.
       *Verify:* round-trip tests; EXR values equal the accumulation buffer.
@@ -2085,12 +2116,21 @@ Batch B answers (maintainer, 2026-12-04, all defaults):
       N = 64.
       *Done:* Render › Snapshots (Image projects, `[engine] snapshot_every`), files
       `renders/NNNN_s0064.png` trashed with their render. Test: 3 snapshots (64, 128, 192).
-- [ ] 6. **Render dumps** (pt, app) *(Chunky: RenderDump, -merge-dump)*: save the accumulation
+- [x] 6. **Render dumps** (pt, app) *(Chunky: RenderDump, -merge-dump)*: save the accumulation
       buffer; resume after closing; merge dumps of the same project from several machines;
       the render queue resumes part-way through a frame. *Verify:* render 64 + resume 64 equals
       128 straight (same seeds); merging two 64-spp dumps gives a 128-spp image.
-- [ ] 7. **Adaptive sampling** (pt): stop sampling pixels whose error estimate is below a
+      *Done:* `aktis_pt::dump` (zstd, project hash, sample ranges) and a seed offset in the
+      shader; dumps every `[engine] dump_every` minutes, on Stop and on quit; queue frames
+      resume from theirs; the Renders strip's Continue and Merge…. Tests: resume is
+      bit-identical to the straight render; offsets 0 + 8 merged match 16 straight samples
+      within 10⁻⁴. ADR 0032.
+- [x] 7. **Adaptive sampling** (pt): stop sampling pixels whose error estimate is below a
       threshold. *Verify:* equal error at fewer total samples on the test save.
+      *Done:* Render › Adaptive and Noise; one more accumulation layer (squared luminance);
+      pixels stop after 16 samples once their relative standard error is below the noise.
+      Test (generated scene, not the test save): at equal total samples the 98th-percentile
+      pixel error is 0.070 against 0.090 uniform; mean error is not lower.
 - [x] 8. **More passes per frame** (pt, app) *(path-tracer.md)*: several passes per displayed
       frame within a time budget. *Verify:* spp per second rises when the GPU has headroom.
       *Done:* `PathTracer::set_frame_budget` (12 ms in the viewport, off in jobs), `PassTimer`
@@ -2100,9 +2140,12 @@ Batch B answers (maintainer, 2026-12-04, all defaults):
 - [ ] 9. **Tiled rendering** (pt, app) *(M9)*: images larger than the GPU texture limit, in
       tiles. *Verify:* a 2×2 tiled render equals the untiled one at a size both can do.
 - [ ] ~~10. Temporal denoising~~: moved to M20 task 5 (answer 15).
-- [ ] 11. **Headless rendering** (app) *(M7; Chunky: -render, -target, -set, -snapshot)*:
+- [x] 11. **Headless rendering** (app) *(M7; Chunky: -render, -target, -set, -snapshot)*:
       render a project or queue from the command line with setting overrides, no window.
       *Verify:* CLI integration test renders a fixture project to PNG.
+      *Done:* `aktis render <project>` with `--spp`, `--out`, `--set`, `--frames`, `--queue`,
+      `--seed-offset`, `--dump` and `--merge` (`headless.rs`). Test: a handmade jar and world
+      render to PNG, into the history, and as two dumps that merge.
 
 ## Planned milestones (M16–M23)
 

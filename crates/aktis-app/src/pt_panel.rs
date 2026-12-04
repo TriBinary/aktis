@@ -69,6 +69,10 @@ pub struct Lighting {
     pub tint_cap: f32,
     /// Render passes and light groups ([`PathTracerSettings::passes`]).
     pub passes: bool,
+    /// Adaptive sampling ([`PathTracerSettings::adaptive`], M15 task 7).
+    pub adaptive: bool,
+    /// Its noise threshold ([`PathTracerSettings::noise`]).
+    pub noise: f32,
 }
 
 impl Default for Lighting {
@@ -95,6 +99,8 @@ impl Lighting {
             },
             tint_cap: s.transmissivity_cap,
             passes: s.passes,
+            adaptive: s.adaptive,
+            noise: s.noise,
         }
     }
 
@@ -121,6 +127,13 @@ impl Lighting {
             1.0
         };
         s.passes = self.passes;
+        s.adaptive = self.adaptive;
+        let noise = &aktis_pt::adaptive::NOISE_RANGE;
+        s.noise = if self.noise.is_finite() {
+            self.noise.clamp(*noise.start(), *noise.end())
+        } else {
+            aktis_pt::adaptive::DEFAULT_NOISE
+        };
     }
 }
 
@@ -215,9 +228,13 @@ impl ProgressClock {
     }
 }
 
-/// Progress text, e.g. "37 / 256 spp · 4.2 s · 113 ms/spp".
+/// Progress text, e.g. "37 / 256 spp · 4.2 s · 113 ms/spp" (with adaptive sampling
+/// "· 62 % done" after the samples).
 pub fn progress_text(progress: Progress, clock: &ProgressClock) -> String {
     let mut s = format!("{} / {} spp", progress.samples, progress.target);
+    if let Some(c) = progress.converged {
+        s += &format!(" · {}", done_text(c));
+    }
     if progress.samples > 0 {
         s += &format!(" · {:.1} s", clock.elapsed().as_secs_f32());
         if let Some(per) = clock.per_sample() {
@@ -225,6 +242,15 @@ pub fn progress_text(progress: Progress, clock: &ProgressClock) -> String {
         }
     }
     s
+}
+
+/// Adaptive sampling's share of pixels done: "62 % done" (rounded down, so 100 % means
+/// all).
+pub fn done_text(c: aktis_render::Converged) -> String {
+    let percent = (u64::from(c.done) * 100)
+        .checked_div(u64::from(c.pixels))
+        .unwrap_or(100);
+    format!("{percent} % done")
 }
 
 /// What the panel asks the app to do after this frame.
@@ -327,7 +353,10 @@ pub fn ui(
     settings.max_bounces = settings.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
 
     if let Some(p) = progress.filter(|_| settings.view.is_progressive()) {
-        let fraction = p.samples as f32 / p.target.max(1) as f32;
+        let fraction = match p.converged {
+            Some(c) => c.fraction().max(p.samples as f32 / p.target.max(1) as f32),
+            None => p.samples as f32 / p.target.max(1) as f32,
+        };
         let mut text = progress_text(p, clock);
         if *paused {
             text += " · paused";
@@ -418,6 +447,20 @@ fn lighting_ui(ui: &mut egui::Ui, settings: &mut PathTracerSettings, path: bool)
         theme::row(ui, "Passes", |ui| {
             theme::segmented(ui, &mut settings.passes, &[(true, "On"), (false, "Off")])
         });
+        theme::row(ui, "Adaptive", |ui| {
+            theme::segmented(ui, &mut settings.adaptive, &[(true, "On"), (false, "Off")])
+        });
+        if settings.adaptive {
+            theme::row(ui, "Noise", |ui| {
+                theme::slider(
+                    ui,
+                    egui::Slider::new(&mut settings.noise, aktis_pt::adaptive::NOISE_RANGE)
+                        .logarithmic(true)
+                        .fixed_decimals(3),
+                )
+                .on_hover_text("Pixels stop at this noise; spp is the most they get")
+            });
+        }
     });
 }
 
@@ -426,7 +469,11 @@ mod tests {
     use super::*;
 
     fn progress(samples: u32) -> Option<Progress> {
-        Some(Progress { samples, target: 8 })
+        Some(Progress {
+            samples,
+            target: 8,
+            converged: None,
+        })
     }
 
     #[test]
@@ -461,12 +508,16 @@ mod tests {
             lighting: Lighting {
                 light_cell: 1,
                 tint_cap: f32::NAN,
+                adaptive: true,
+                noise: 5.0,
                 ..Lighting::default()
             },
         };
         let c = wild.to_settings();
         assert_eq!((c.target_spp, c.max_bounces), (1, BOUNCE_RANGE.1));
         assert_eq!((c.light_cell, c.transmissivity_cap), (2, 1.0));
+        assert!(c.adaptive);
+        assert_eq!(c.noise, *aktis_pt::adaptive::NOISE_RANGE.end());
         for (light_mode, sun_mode) in LightMode::ALL
             .into_iter()
             .zip(SunMode::ALL.into_iter().cycle())
@@ -532,19 +583,33 @@ mod tests {
         let p = Progress {
             samples: 0,
             target: 256,
+            converged: None,
         };
         assert_eq!(progress_text(p, &c), "0 / 256 spp");
         c.update(
             Some(Progress {
                 samples: 1,
                 target: 256,
+                converged: None,
             }),
             Duration::from_millis(1500),
         );
         let p = Progress {
             samples: 1,
             target: 256,
+            converged: None,
         };
         assert_eq!(progress_text(p, &c), "1 / 256 spp · 1.5 s · 1500 ms/spp");
+        let adaptive = Progress {
+            converged: Some(aktis_render::Converged {
+                done: 199,
+                pixels: 200,
+            }),
+            ..p
+        };
+        assert_eq!(
+            progress_text(adaptive, &c),
+            "1 / 256 spp · 99 % done · 1.5 s · 1500 ms/spp"
+        );
     }
 }

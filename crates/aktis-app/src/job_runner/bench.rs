@@ -236,6 +236,8 @@ fn m7_frame_times() {
             skip_existing: false,
             shutter_angle: 0,
             output: crate::job::FrameOutput::default(),
+            dumps: None,
+            seed_offset: 0,
         }
     };
 

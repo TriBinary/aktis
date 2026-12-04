@@ -19,6 +19,8 @@ fn spec(frames: Range<u32>, target: JobTarget) -> JobSpec {
         skip_existing: false,
         shutter_angle: 0,
         output: FrameOutput::default(),
+        dumps: None,
+        seed_offset: 0,
     }
 }
 

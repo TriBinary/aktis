@@ -53,7 +53,9 @@ Project dialog that keeps its size between modes.
 **Output (M15, in progress, ADRs 0030, 0031):** export and frames in PNG, PNG 16-bit, JPEG
 and EXR (see "Image workspace", "Video encoding" and "Render queue"), Post › Tonemapping,
 progress snapshots, several path-tracer passes per viewport frame (see "Viewport"), and
-Render › Passes with Post › Light groups (see "Video workspace").
+Render › Passes with Post › Light groups (see "Video workspace"); render dumps with Continue
+and Merge… (see "Render dumps"), Render › Adaptive, and `aktis render` (see "Command line";
+ADR 0032).
 
 ## Design
 
@@ -165,7 +167,9 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 |---|---|
 | `theme.rs` | The Graphite theme: colour tokens, bundled fonts, type scale, egui style, shared widgets (see "Theme"), motion helpers and Reduce motion (see "Motion"), focus rings (see "Focus and screen readers") |
 | `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
-| `cli.rs` | Hand-parsed command line (no extra dependency) |
+| `cli.rs` | Hand-parsed command line (no extra dependency); `Command::parse` picks the window or `render` (`RenderArgs`) |
+| `headless.rs` | `aktis render` (M15 task 11): plans the job from the project and flags, loads world and packs, runs `JobRunner` without a window; `--merge` |
+| `dumps.rs` | Render dumps in the app (M15 task 6): `dump_hash`, `DumpPlan`, `save_images`, `merge_files` |
 | `loader.rs` | `LoadTask`: opens the world, with a `Budget` lowers the radius to fit it (`fit`: saved chunks from region headers), reads the far terrain beyond the detail radius into the grid's block-state table and, for the preview, meshes it (`build_far_mesh`; M8 task 6), reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and, only for the engines in use (`Residency`), meshes blocks and entities and builds the quad grid on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels. `MeshTask` builds an engine's geometry later from the kept world; `residency_plan` decides what to free and build (see "Engine geometry") |
 | `world_look.rs` | `WorldLook` (biome blend, unknown blocks) and `UnknownBlocksChoice` (M10, see "World look") |
 | `app/live_reload.rs` | Live reload of the shown world (M10 task 7, see "Live reload") |
@@ -187,7 +191,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
 | `app/recovery.rs` | The autosave tick, the quit question (Save / Don't Save / Cancel), the recovery question (Recover / Discard), an untitled reset at start-up |
 | `app/workspace/image.rs` | The Image workspace: Views, Render Image (a hidden still job into `renders/`, Stop and Cancel), the Renders strip, showing a render, A/B compare, Export… |
-| `render_history.rs` | An Image project's renders: `renders/NNNN.png` and `renders/index.toml` (engine, spp, size, time, view, pinned, stopped, tonemapper), keep 20 unpinned, numbering, delete dropped files; companions (`NNNN.exr`, `NNNN_s<digits>.png`) go with their render; `can_export` / `export` in any format (M15) |
+| `render_history.rs` | An Image project's renders: `renders/NNNN.png` and `renders/index.toml` (engine, spp, size, time, view, pinned, stopped, tonemapper), keep 20 unpinned, numbering, delete dropped files; companions (`NNNN.exr`, `NNNN_s<digits>.png`, `dumps/NNNN.dump`) go with their render; `can_export` / `export` in any format (M15) |
 | `app/workspace/deliver.rs` | Video › Deliver: output presets, format details, ffmpeg, destination, what a render covers, the frame at the playhead and the render queue |
 | `app/workspace/viewport.rs` | The viewport: engines at the canvas times the Preview scale, overlays, frame guide, composition guides and safe areas, Key camera, the job's view |
 | `app/workspace/video.rs` | Video parts: playback, the transport bar, Camera moves, the Orbit helper, the bottom panel, the render queue (adding jobs to the destination), jobs and encoding |
@@ -231,6 +235,33 @@ aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chu
 The command line overrides the saved choices for that run: its world loads instead of the
 saved one, with the panel's Y range. It is not remembered, so the next run without arguments
 reopens the last world loaded from the panel.
+
+**`aktis render`** (M15 task 11, `cli.rs` `RenderArgs`, `headless.rs`; ADR 0032) renders
+without a window; `aktis render --help` prints the full usage:
+
+```sh
+aktis render <project> [--spp <n>] [--out <file>] [--set <key>=<value>]... [--frames <a>-<b>] [--seed-offset <n>] [--dump <file>]
+aktis render <project> --queue
+aktis render <project> --merge <a.dump> <b.dump>... --out <file> [--dump <file>]
+```
+
+| Flag | Meaning |
+|---|---|
+| `<project>` | A project folder (`Name.aktis/`) or project file |
+| `--spp` | Path tracer samples (with Adaptive, the most) |
+| `--out` | Output file; the extension picks the format (`.png`, `.jpg`, `.exr`; Video also `.mp4`, `.mov`, or an image extension for `<stem>_0001.png`…). Without it an Image project adds a render to `renders/` (history) and a Video project renders to its Deliver destination |
+| `--set` | `key=value`: a dotted path into the project file and a TOML value (a bare word is a string), e.g. `camera.yaw=90`; repeatable |
+| `--frames` | Video: frames `a` to `b`, numbered from 1 as in the files |
+| `--seed-offset` | Path tracer: first sample index, for renders of one image on several machines |
+| `--dump` | Path tracer, one frame: keep the finished render's dump at this file |
+| `--queue` | Run the project's waiting queue jobs instead |
+| `--merge` | Sum dumps of one image (no GPU), save the image to `--out` and optionally the summed dump |
+
+It opens its own GPU device (high-performance adapter), loads the project's world and packs
+the way the queue does (`Stage::prepare`: world, materials, sky image, shader pack built
+synchronously), and runs the same `JobRunner` with progress lines on stderr (each frame;
+every 10 % for path-traced stills). Exit codes: 0 done, 1 failed (`Failure::Render`), 2 bad
+arguments or a missing project (`Failure::Args`).
 
 ### Project panel
 
@@ -643,7 +674,17 @@ written). The latest failure's message shows under the list.
   rendering or paused when the app closed come back **Interrupted**; nothing starts until
   Start.
 - **Quitting** while the queue runs asks "Stop rendering and quit?" (Quit / Cancel). Quit
-  stops the job as Interrupted and closes; the queue is saved.
+  dumps a path-traced frame in progress (see "Render dumps"), stops the job as Interrupted,
+  waits for the writer and closes; the queue is saved.
+- **Render dumps** (M15 task 6, `dumps.rs`, ADR 0032): path-traced jobs of a saved project
+  carry a `DumpPlan`. The frame in progress is dumped every Render › **Dump every** minutes
+  (`[engine] dump_every`, default 10, 0 = only on Stop and quit) to
+  `<project>/dumps/<frame file stem>.dump`, on the writer thread. When a frame starts and its
+  dump matches (project hash, frame, size, a single range from the job's seed offset, no more
+  samples than the target), the engine loads it and goes on; a dump already at the target
+  finishes the frame at once. A finished frame's dump is deleted, unless the plan keeps it
+  (`aktis render --dump`). So Start after an Interrupted job loses at most the minutes since
+  the last dump.
 
 - **Running** (`job_runner::JobRunner`, on the UI thread, at most 50 ms of GPU work per UI
   frame; each render waits for the GPU before the next, so a slice never queues work ahead
@@ -1067,7 +1108,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 | Camera | Position, yaw and pitch readouts, Roll, **Projection** (M11 tasks 5–6: Perspective, Orthographic, Fisheye, Stereographic, 360° (equirectangular), Panoramic (slot), VR left, VR right, VR both (M11 task 7: omni-directional stereo, both = left eye on top); tooltip "Fisheye, panoramas and VR: path tracer only", the preview and shader packs show a perspective stand-in; not keyed, so it edits the base scene; choosing 360° or one VR eye sets the canvas to 2:1 and VR both to 1:1, `Canvas::with_ratio` from `Projection::canvas_ratio`, keeping the width, even sides in Video, and a note under it says "Canvas set to 2:1" (or 1:1), or warns "Canvas isn't 2:1" with **Fix** if the canvas was changed since; with a VR projection, **Eye gap**: eye separation in blocks, 0–1, ◆ keyable), FOV (vertical; stays when the canvas changes; up to 110° for perspective, 360° fisheye, 300° stereographic, 150° panoramic; none for 360°) or **Height** (orthographic view height in blocks, 0.1–1024, logarithmic, ◆ keyable) instead, **Isometric** (M11 task 5): NE, NW, SE, SW buttons turn the camera into an orthographic view from that corner (`iso::preset`: yaw 45/315/135/225°, pitch 35.26° = atan(1/√2), roll 0), keeping the first block on the view axis (or the focus point) in the middle and putting the camera 256 blocks back from it, Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
 | Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), Block light (Strength, ◆ keyable, path tracer only; M14 task 5), then Fog (density, height falloff, base height, layers, colour, forward scattering), then Water (waves, height, frequency, colour, clarity, murk, plane; M13). New projects start with the Physical sky (M12) and Noise waves (M13) |
 | Materials | M14 task 1 (ADR 0028), a "Path tracer only." note, then **Overrides**: the scene's `[[materials]]` in order, each a selectable row with its target and **−** (Remove). **Add**: a search field ("Block, #tag or group") listing up to 8 matches: the loaded world's block ids, then block tags (`#…`), then groups (`group:…`), leaving out targets already in the list; a click adds that target, Enter adds the first match or the typed id. The chosen override's section: Emission (0–16), Smoothness, Metalness, IOR (1–3), Refractive (On/Off), Subsurface, each behind a checkbox that sets the field (unset = the pack's or vanilla look). Not keyed: edits go to the base scene and are undo steps. The app resolves the list with the world's block tags whenever it or the world changes (`sync_materials`; a running job's scene while it renders). New projects start with Glass refractive and Leaves and Plants at subsurface 0.4 |
-| Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise; lighting: Lights, Light cell, Sun, Tint cap and **Passes** On/Off (M15 task 3: render passes and light groups, saved as `[engine] passes` in `Lighting`); Image projects: **Snapshots**, every N spp, 0 = off, M15 task 5), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
+| Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise; lighting: Lights, Light cell, Sun, Tint cap and **Passes** On/Off (M15 task 3: render passes and light groups, saved as `[engine] passes` in `Lighting`); **Adaptive** On/Off and **Noise** (M15 task 7: adaptive sampling, a log slider 0.005–0.2, saved as `[engine] adaptive`/`noise` in `Lighting`); Image projects: **Snapshots**, every N spp, 0 = off, M15 task 5; **Dump every**, minutes, M15 task 6), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls); **Tonemapping** › Curve (M15 task 2): ACES, AgX, Hable, Reinhard, None (`scene.post.tonemapper`; hover "Path tracer and preview sky"; not keyed); **Light groups** (M15 task 4, only with Passes on): Sun, Sky, Block light, each a strength slider (0–8) and a Colour button, all ◆ keyable; changing any of these keeps the path tracer's samples (after a remix, automatic denoising runs again) |
 
 In Video projects a **◆** stands in front of each animatable field (position, yaw, pitch,
@@ -1129,15 +1170,19 @@ It runs as a still job through the render queue machinery (hidden in Image proje
 loading the project's world and building its pack as needed), into `renders/NNNN.png` in the
 project folder (path tracer: also `renders/NNNN.exr`, the radiance before the tonemapper, and
 with Snapshots `renders/NNNN_s0064.png`… while it runs; M15); an untitled project is saved first. While it runs the bar shows
-"120 / 256 spp" (or "Preparing") and a spinner with **Stop** (path tracer: saves the image as
-far as it got, marked "stopped", with its EXR) and **Cancel** (throws it away), and the viewport shows the
+"120 / 256 spp" (with Adaptive also "62 % done"; or "Preparing") and a spinner with **Stop** (path tracer: saves the image as
+far as it got, marked "stopped", with its EXR and its dump for Continue) and **Cancel** (throws it away, dump included), and the viewport shows the
 render as it accumulates. A finished render joins the strip and is shown.
 
 **Renders strip** (`render_history.rs`): newest first, with a thumbnail (decoded once,
 192 px), "#4 · 256 spp" and "pinned". Click shows the render fitted in the centre with its
 details ("#4 · Path tracer · 256 spp · 1920 × 1080 · 12 s · Gate"); **Live** or Esc goes
 back to the engine. Right-click: **Compare** (with the shown render), **Pin** (always keep) /
-Unpin, **Move to Trash** (its EXR and snapshots go too). **Export** (M15 task 1) is a menu of
+Unpin, **Move to Trash** (its EXR, snapshots and dump go too), **Continue** (M15 task 6: a
+stopped path-traced render whose dump exists; queues it again from the dump's project into
+the same entry, which keeps its number and pin and adds up the seconds) and **Merge…** (picks
+dump files, sums them with `dumps::merge_files`, saves the image, denoised if the project
+says so, as a new render). **Export** (M15 task 1) is a menu of
 formats: PNG, PNG 16-bit, JPEG, EXR; the chosen one saves the shown render anywhere
 (suggested "<project> 0004.png", the format's extension). Renders with an EXR convert from it
 (tonemapped with the curve they were made with, `RenderEntry::tonemapper`); older ones offer
@@ -1286,5 +1331,8 @@ project file, if any, joins the recents).
 - M9: format-1 files open as Video when their timeline has keys, else Image; Save writes
   a project folder beside the old file and leaves the file alone. (Default: as written.)
 - M9: Preview scale is app-wide, not per project. (Default: app-wide.)
+- M15: Merge… reads, sums and denoises on the UI thread (seconds for a large image); the
+  hash changes when a post setting is keyed on the timeline, so such dumps don't continue
+  after a post edit. (Default: accept; a background merge later.)
 - M9: on macOS the `.aktis` folder could be a document package (one icon in Finder),
   which needs a UTI in the app's `Info.plist`. (Default: plain folder first.)

@@ -482,8 +482,7 @@ impl Encoder {
         self.done.try_recv().ok()
     }
 
-    /// Waits for the result (tests).
-    #[cfg(test)]
+    /// Waits for the result (tests, `aktis render`).
     pub fn wait(self) -> Result<(), String> {
         self.done
             .recv()

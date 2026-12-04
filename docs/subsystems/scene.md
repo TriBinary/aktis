@@ -270,6 +270,9 @@ sun = "fast"                     # M14: fast | importance | high (high: caustics
 tint_cap = 1.0                   # M14: transmissivity cap of tinted glass (1–3)
 snapshot_every = 0               # M15: Image renders save renders/NNNN_sNNNN.png every N spp; 0 = off
 passes = false                   # M15: path tracer render passes and light groups
+adaptive = false                 # M15: adaptive sampling (pixels stop at the noise below)
+noise = 0.02                     # M15: its noise threshold, relative standard error (0.005–0.2)
+dump_every = 10                  # M15: minutes between render dumps (0 = only on Stop and quit; ≤ 1440)
 shader_pack = ""                 # path; used with kind = "ShaderPack"
 
 # [camera], [sun], [sky], [fog] as above: the base scene
@@ -428,6 +431,28 @@ A missing or unknown `mode` in a format-2 file reads as `video` with a warning; 
 `[[views]]` fields missing in a view take the default camera's values. Sections are written
 in this order: `[project]`, `[canvas]`, `[world]`, `[packs]`, `[engine]`, the scene tables,
 then `[timeline]` and `[output]` (Video) or `[[views]]` (Image, only when there are any).
+
+### Render dumps (M15 task 6, ADR 0032)
+
+A path-traced frame's accumulation, saved as `<project>/dumps/<frame file stem>.dump` (or
+where `aktis render --dump` says). Read and written by `aktis_pt::dump`; all numbers
+little-endian:
+
+| Field | Type | Meaning |
+|---|---|---|
+| magic | 8 bytes | `AKTISDMP` |
+| version | u32 | 1; other versions are refused |
+| width, height | u32 × 2 | Image size |
+| layers | u32 | `vec4` per pixel: 1, or 5 with passes; +1 with adaptive sampling |
+| samples | u32 | Samples in the sums (the most any pixel got) |
+| frame | u32 | Frame index (0 for stills) |
+| hash | u64 | Project hash (`dumps::dump_hash`: FNV-1a of the project without post, spp, denoise, snapshots, dumps, shader pack, output, views, canvas and watch, paths by file name, plus the size) |
+| ranges | u32 count, then u32 start/end pairs | Sample indices traced (end exclusive); several after a merge |
+| project | u32 length + UTF-8 | The project text the render used |
+| payload | u64 length + zstd (level 3) | The accumulation `f32`s, then the denoiser features (albedo and normal sums) |
+
+Two dumps merge (sums add) when hash, frame, size and layers match and their ranges don't
+overlap; adjacent ranges join.
 
 ## Open questions
 

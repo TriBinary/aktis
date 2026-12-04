@@ -320,6 +320,9 @@ pub struct EngineSection {
     /// Path tracer, Image renders: save a PNG every this many samples (0 = off; M15
     /// task 5).
     pub snapshot_every: u32,
+    /// Path tracer: dump the accumulation of a render in progress every this many minutes
+    /// (0 = only on Stop and quit; M15 task 6).
+    pub dump_every: u32,
     /// Shader pack (zip or folder); `None` = none chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader_pack: Option<PathBuf>,
@@ -336,6 +339,7 @@ impl Default for EngineSection {
             denoise: true,
             lighting: crate::pt_panel::Lighting::of(&pt),
             snapshot_every: 0,
+            dump_every: crate::dumps::DEFAULT_EVERY_MINUTES,
             shader_pack: None,
         }
     }
@@ -481,6 +485,7 @@ impl ProjectFile {
         engine.spp = engine.spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
         engine.bounces = engine.bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
         engine.snapshot_every = engine.snapshot_every.min(SPP_RANGE.1);
+        engine.dump_every = engine.dump_every.min(crate::dumps::MAX_EVERY_MINUTES);
         engine.lighting = {
             let mut pt = PathTracerSettings::default();
             engine.lighting.apply(&mut pt);

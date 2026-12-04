@@ -613,13 +613,18 @@ mod tests {
     }
 
     fn progress(samples: u32) -> Option<Kind> {
-        Some(Kind::Progressive(Progress { samples, target: 4 }))
+        Some(Kind::Progressive(Progress {
+            samples,
+            target: 4,
+            converged: None,
+        }))
     }
 
     fn warm(frames: u32) -> Option<Kind> {
         Some(Kind::WarmUp(Progress {
             samples: frames,
             target: 3,
+            converged: None,
         }))
     }
 
@@ -748,7 +753,8 @@ mod tests {
             Kind::of(&pack),
             Kind::WarmUp(Progress {
                 samples: 0,
-                target: aktis_sp::engine::WARM_UP_FRAMES
+                target: aktis_sp::engine::WARM_UP_FRAMES,
+                converged: None,
             })
         );
     }

@@ -44,6 +44,9 @@ impl AktisApp {
             .filter(|_| job.spec().engine == EngineChoice::PathTracer)
         {
             text.push_str(&format!(" · {} / {} spp", p.samples, p.target));
+            if let Some(c) = p.converged {
+                text.push_str(&format!(" · {}", crate::pt_panel::done_text(c)));
+            }
         }
         overlay_text(
             &ui.painter_at(rect),
@@ -214,10 +217,13 @@ impl AktisApp {
                         s
                     }
                     (Source::Active, Some(p)) if p.target > 1 => format!(
-                        "{} {} / {} spp{}{}",
+                        "{} {} / {} spp{}{}{}",
                         self.session.path_tracer.name(),
                         p.samples,
                         p.target,
+                        p.converged
+                            .map(|c| format!(" · {}", crate::pt_panel::done_text(c)))
+                            .unwrap_or_default(),
                         if self.pt_paused { " (paused)" } else { "" },
                         if self.session.path_tracer.showing_denoised() {
                             " · denoised"

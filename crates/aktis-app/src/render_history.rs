@@ -148,12 +148,21 @@ pub fn float_copy(root: &Path, file: &str) -> PathBuf {
     RenderHistory::path(root, file).with_extension("exr")
 }
 
-/// The files that belong to `file` in `renders/`: its EXR copy and its progress snapshots
-/// (`0004_s0064.png`), those that exist.
+/// The render dump of `file` (M15 task 6): `dumps/0004.dump` in the project folder.
+pub fn dump_path(root: &Path, file: &str) -> PathBuf {
+    root.join(crate::dumps::FOLDER).join(format!(
+        "{}.{}",
+        file.trim_end_matches(".png"),
+        aktis_pt::dump::EXTENSION
+    ))
+}
+
+/// The files that belong to `file`: its EXR copy and its progress snapshots
+/// (`0004_s0064.png`) in `renders/`, and its dump, those that exist.
 pub fn companions(root: &Path, file: &str) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = Some(float_copy(root, file))
-        .filter(|p| p.is_file())
+    let mut found: Vec<PathBuf> = [float_copy(root, file), dump_path(root, file)]
         .into_iter()
+        .filter(|p| p.is_file())
         .collect();
     let stem = file.trim_end_matches(".png");
     let prefix = format!("{stem}_s");
@@ -293,12 +302,15 @@ mod tests {
         ] {
             std::fs::write(dir.join(name), b"png").unwrap();
         }
+        std::fs::create_dir_all(root.join(crate::dumps::FOLDER)).unwrap();
+        std::fs::write(dump_path(&root, "0004.png"), b"dump").unwrap();
+        std::fs::write(dump_path(&root, "0040.png"), b"dump").unwrap();
         let mut found: Vec<String> = companions(&root, "0004.png")
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         found.sort();
-        assert_eq!(found, ["0004_s0064.png", "0004_s0128.png"]);
+        assert_eq!(found, ["0004.dump", "0004_s0064.png", "0004_s0128.png"]);
 
         // Without an EXR copy only the 8-bit formats.
         let mut e = entry("0004.png");
@@ -340,6 +352,8 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["0004_sx.png", "0040_s0064.png"]);
+        assert!(!dump_path(&root, "0004.png").exists());
+        assert!(dump_path(&root, "0040.png").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

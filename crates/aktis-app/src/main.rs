@@ -6,9 +6,11 @@ mod autosave;
 mod budget;
 mod cli;
 mod denoising;
+mod dumps;
 mod ffmpeg;
 mod fly;
 mod focus;
+mod headless;
 mod history;
 mod iso;
 mod job;
@@ -51,14 +53,32 @@ fn app_icon() -> egui::IconData {
 
 fn main() -> anyhow::Result<()> {
     env_logger::init();
-    let args = match cli::Args::parse(std::env::args().skip(1)) {
-        Ok(a) if a.help => {
+    let args = match cli::Command::parse(std::env::args().skip(1)) {
+        Ok(cli::Command::Window(a)) if a.help => {
             print!("{}", cli::USAGE);
             return Ok(());
         }
-        Ok(a) => a,
+        Ok(cli::Command::Window(a)) => a,
+        Ok(cli::Command::Render(r)) if r.help => {
+            print!("{}", cli::RENDER_USAGE);
+            return Ok(());
+        }
+        Ok(cli::Command::Render(r)) => {
+            // No window: render and exit (M15 task 11).
+            if let Err(e) = headless::run(r) {
+                eprintln!("error: {}", e.message());
+                std::process::exit(e.code());
+            }
+            return Ok(());
+        }
         Err(e) => {
-            eprint!("error: {e:#}\n\n{}", cli::USAGE);
+            let render = std::env::args().nth(1).is_some_and(|a| a == "render");
+            let usage = if render {
+                cli::RENDER_USAGE
+            } else {
+                cli::USAGE
+            };
+            eprint!("error: {e:#}\n\n{usage}");
             std::process::exit(2);
         }
     };

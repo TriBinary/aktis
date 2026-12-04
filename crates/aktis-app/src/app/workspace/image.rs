@@ -1,7 +1,7 @@
 //! The Image workspace (M9 task 8, ADR 0022): Views (camera bookmarks) in the left panel,
 //! ▶ Render Image (the canvas to the Render tab's sample count, in the background through a
 //! still job), the Renders filmstrip (`render_history.rs`), showing a render, comparing two
-//! with a split slider, and Export….
+//! with a split slider, Export…, and from render dumps (M15 task 6) Continue and Merge….
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -41,6 +41,8 @@ struct PendingRender {
     partial: bool,
     /// The tonemapper it renders with (recorded for exports from its EXR copy).
     tonemapper: aktis_scene::Tonemapper,
+    /// Render time of the stopped render it continues (0 for a new render).
+    prior_seconds: f64,
 }
 
 /// The Image workspace's state (the render history is saved in the project folder).
@@ -90,6 +92,8 @@ enum StripAction {
     Compare(String),
     Pin(String, bool),
     Delete(String),
+    Continue(String),
+    Merge,
 }
 
 impl AktisApp {
@@ -170,8 +174,7 @@ impl AktisApp {
             return;
         }
         if ui.button("Cancel").on_hover_text("Discard").clicked() {
-            self.cancel_queue();
-            self.image_job_ended(None, &JobStatus::Cancelled);
+            self.discard_render();
             return;
         }
         let pt = self
@@ -194,6 +197,9 @@ impl AktisApp {
             && let Some(p) = self.session.path_tracer.progress()
         {
             text = format!("{} / {} spp", p.samples, p.target);
+            if let Some(c) = p.converged {
+                text += &format!(" · {}", crate::pt_panel::done_text(c));
+            }
         } else if self.session.job.is_none() {
             text = "Preparing".to_owned();
         }
@@ -242,10 +248,175 @@ impl AktisApp {
                     started: Instant::now(),
                     partial: false,
                     tonemapper: project.scene.post.tonemapper,
+                    prior_seconds: 0.0,
                 });
                 self.start_queue();
             }
             Err(e) => self.project_notes = vec![(true, e)],
+        }
+    }
+
+    /// Cancel: ends the render and deletes what it wrote (its dump included).
+    fn discard_render(&mut self) {
+        let dump = self
+            .project_root()
+            .zip(self.image.render.as_ref())
+            .map(|(root, r)| render_history::dump_path(&root, &r.file));
+        let continuing = self
+            .image
+            .render
+            .as_ref()
+            .is_some_and(|r| r.prior_seconds > 0.0);
+        self.cancel_and_wait();
+        // A continued render keeps the dump it started from (its entry stays as it was).
+        if let Some(dump) = dump.filter(|_| !continuing)
+            && let Err(e) = std::fs::remove_file(&dump)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("can't delete {}: {e}", dump.display());
+        }
+        self.image_job_ended(None, &JobStatus::Cancelled);
+    }
+
+    /// Cancels the queue's job and waits until its writes (a dump) are on disk.
+    fn cancel_and_wait(&mut self) {
+        if let Some(job) = &mut self.session.job {
+            let mut engines = JobEngines {
+                preview: &mut self.session.preview,
+                pt: &mut self.session.path_tracer,
+                sp: &mut self.session.shader_packs.engine,
+            };
+            job.cancel(&mut engines);
+            job.wait_for_writes();
+        }
+        self.cancel_queue();
+    }
+
+    /// Continue: renders a stopped render on to its spp from its dump, into the same file.
+    fn continue_render(&mut self, file: &str) {
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        let Some(entry) = self.image.history.get(file).cloned() else {
+            return;
+        };
+        let dump = render_history::dump_path(&root, file);
+        let project = match aktis_pt::dump::Dump::read(&dump, false)
+            .map_err(|e| e.to_string())
+            .and_then(|d| crate::dumps::project_of(&d).map(|p| (p, d.frame)))
+        {
+            Ok(p) => p,
+            Err(e) => {
+                self.project_notes = vec![(true, format!("Can't continue: {e}"))];
+                return;
+            }
+        };
+        let (project, frame) = project;
+        let added = self.queue.add(
+            &project,
+            NewJob {
+                name: file.trim_end_matches(".png").to_owned(),
+                kind: JobKind::Still,
+                still_frame: frame,
+                target: JobTarget::File(RenderHistory::path(&root, file)),
+                video: None,
+                replace: true,
+                history: true,
+            },
+        );
+        match added {
+            Ok(id) => {
+                log::info!("continue render {file}");
+                self.image.render = Some(PendingRender {
+                    job: id,
+                    file: file.to_owned(),
+                    engine: EngineChoice::PathTracer,
+                    view: entry.view,
+                    started: Instant::now(),
+                    partial: false,
+                    tonemapper: project.scene.post.tonemapper,
+                    prior_seconds: entry.seconds.max(f64::MIN_POSITIVE),
+                });
+                self.image.showing = Showing::Live;
+                self.start_queue();
+            }
+            Err(e) => self.project_notes = vec![(true, e)],
+        }
+    }
+
+    /// Merge…: sums the render dumps picked (of one image, from other runs or machines) into
+    /// a new render.
+    fn merge_dumps(&mut self) {
+        let Some(root) = self.project_root() else {
+            return;
+        };
+        let Some(paths) = rfd::FileDialog::new()
+            .set_title("Merge render dumps")
+            .add_filter("Render dump", &[aktis_pt::dump::EXTENSION])
+            .set_directory(root.join(crate::dumps::FOLDER))
+            .pick_files()
+        else {
+            return;
+        };
+        let started = Instant::now();
+        let merged = crate::dumps::merge_files(&paths).and_then(|dump| {
+            let project = crate::dumps::project_of(&dump)?;
+            Ok((dump, project))
+        });
+        let (dump, project) = match merged {
+            Ok(m) => m,
+            Err(e) => {
+                self.project_notes = vec![(true, format!("Can't merge: {e}"))];
+                return;
+            }
+        };
+        let dir = root.join(render_history::FOLDER);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.project_notes = vec![(true, format!("can't create {}: {e}", dir.display()))];
+            return;
+        }
+        let file = self.image.history.next_file();
+        let saved = crate::dumps::save_images(
+            &dump,
+            &RenderHistory::path(&root, &file),
+            ImageFormat::Png,
+            Some(&render_history::float_copy(&root, &file)),
+            project.engine.denoise,
+        );
+        if let Err(e) = saved {
+            self.project_notes = vec![(true, format!("Can't merge: {e}"))];
+            return;
+        }
+        log::info!(
+            "merged {} dump(s) into {file} at {} spp",
+            paths.len(),
+            dump.samples()
+        );
+        let dropped = self.image.history.add(RenderEntry {
+            file: file.clone(),
+            engine: EngineChoice::PathTracer,
+            spp: Some(dump.samples()),
+            size: dump.accumulation.size,
+            seconds: started.elapsed().as_secs_f64(),
+            view: None,
+            created: crate::recent::now(),
+            pinned: false,
+            partial: false,
+            tonemapper: Some(project.scene.post.tonemapper),
+        });
+        self.history_dropped(&root, &dropped);
+        self.image.showing = Showing::Render(file);
+    }
+
+    /// Deletes the renders the history dropped and saves the history.
+    fn history_dropped(&mut self, root: &Path, dropped: &[String]) {
+        render_history::delete_files(root, dropped);
+        for f in dropped {
+            self.image.thumbs.remove(f);
+            self.image.full.remove(f);
+        }
+        if let Err(e) = self.image.history.write(root) {
+            log::warn!("{e:#}");
         }
     }
 
@@ -260,6 +431,15 @@ impl AktisApp {
         };
         let look = Look::of(&job.spec().scene_at(job.spec().frames.start));
         let gpu = &self.session.gpu;
+        // The accumulation too, for Continue.
+        let engines = JobEngines {
+            preview: &mut self.session.preview,
+            pt: &mut self.session.path_tracer,
+            sp: &mut self.session.shader_packs.engine,
+        };
+        if let Err(e) = job.dump_now(gpu, &engines) {
+            log::warn!("stop: {e}");
+        }
         let pt = &self.session.path_tracer;
         if let Some(out) = pt.output() {
             match aktis_render::export::save_png(gpu, &out.texture, &path) {
@@ -288,7 +468,7 @@ impl AktisApp {
                 log::warn!("stop: {e}");
             }
         }
-        self.cancel_queue();
+        self.cancel_and_wait();
         self.image_job_ended(None, &JobStatus::Cancelled);
     }
 
@@ -320,6 +500,14 @@ impl AktisApp {
         }
         let path = RenderHistory::path(&root, &render.file);
         let size = ::image::image_dimensions(&path).unwrap_or(self.canvas.size());
+        // A continued render replaces its stopped entry (keeping its pin).
+        let pinned = self
+            .image
+            .history
+            .remove(&render.file)
+            .is_some_and(|old| old.pinned);
+        self.image.thumbs.remove(&render.file);
+        self.image.full.remove(&render.file);
         let spp = (render.engine == EngineChoice::PathTracer)
             .then(|| self.session.path_tracer.progress().map(|p| p.samples))
             .flatten();
@@ -328,21 +516,14 @@ impl AktisApp {
             engine: render.engine,
             spp,
             size,
-            seconds: render.started.elapsed().as_secs_f64(),
+            seconds: render.prior_seconds + render.started.elapsed().as_secs_f64(),
             view: render.view,
             created: crate::recent::now(),
-            pinned: false,
+            pinned,
             partial: render.partial,
             tonemapper: (render.engine == EngineChoice::PathTracer).then_some(render.tonemapper),
         });
-        render_history::delete_files(&root, &dropped);
-        for f in &dropped {
-            self.image.thumbs.remove(f);
-            self.image.full.remove(f);
-        }
-        if let Err(e) = self.image.history.write(&root) {
-            log::warn!("{e:#}");
-        }
+        self.history_dropped(&root, &dropped);
         self.image.showing = Showing::Render(render.file);
     }
 
@@ -473,6 +654,7 @@ impl AktisApp {
             ui.weak("No renders");
             return;
         }
+        let busy = self.job_active();
         egui::ScrollArea::horizontal().show(ui, |ui| {
             ui.horizontal(|ui| {
                 for r in self.image.history.renders.iter().rev() {
@@ -512,6 +694,21 @@ impl AktisApp {
                                 .clicked()
                             {
                                 action = Some(StripAction::Compare(r.file.clone()));
+                                ui.close();
+                            }
+                            let stopped = r.partial
+                                && r.engine == EngineChoice::PathTracer
+                                && render_history::dump_path(&root, &r.file).is_file();
+                            if stopped
+                                && ui
+                                    .add_enabled(!busy, egui::Button::new("Continue"))
+                                    .clicked()
+                            {
+                                action = Some(StripAction::Continue(r.file.clone()));
+                                ui.close();
+                            }
+                            if ui.add_enabled(!busy, egui::Button::new("Merge…")).clicked() {
+                                action = Some(StripAction::Merge);
                                 ui.close();
                             }
                             let pin = if r.pinned { "Unpin" } else { "Pin" };
@@ -575,6 +772,8 @@ impl AktisApp {
                     Err(e) => self.project_notes = vec![(true, format!("{e:#}"))],
                 }
             }
+            Some(StripAction::Continue(f)) => self.continue_render(&f),
+            Some(StripAction::Merge) => self.merge_dumps(),
             None => {}
         }
     }

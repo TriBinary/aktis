@@ -308,7 +308,11 @@ mod tests {
     use super::*;
 
     fn progress(samples: u32, target: u32) -> Option<Progress> {
-        Some(Progress { samples, target })
+        Some(Progress {
+            samples,
+            target,
+            converged: None,
+        })
     }
 
     fn stamp(accumulation: u64, samples: u32) -> Stamp {

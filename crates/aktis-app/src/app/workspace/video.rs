@@ -170,10 +170,22 @@ impl AktisApp {
             }
         }
         let max = self.session.gpu.device.limits().max_texture_dimension_2d;
-        let spec = match entry.spec(max) {
+        let mut spec = match entry.spec(max) {
             Ok(spec) => spec,
             Err(e) => return self.fail_queued(id, e),
         };
+        // Path-traced frames dump into the project folder and continue from their dumps.
+        if spec.engine == EngineChoice::PathTracer
+            && let Some(root) = self.project_root()
+        {
+            spec.dumps = Some(crate::dumps::DumpPlan::new(
+                &root,
+                &project,
+                entry.project.clone(),
+                spec.size,
+                project.engine.dump_every,
+            ));
+        }
         // A video's `<name>_frames/` folder doesn't exist before its first run.
         if let JobTarget::Sequence { dir, .. } = &spec.target
             && let Err(e) = std::fs::create_dir_all(dir)

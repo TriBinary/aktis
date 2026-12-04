@@ -383,6 +383,13 @@ M15 (output) added:
 | aktis-app (passes) | `job_runner` (GPU): `exr_frames_hold_the_pass_layers` (every layer and channel name, the beauty equals the mixed groups, no depth without a world); `project_file`: `[engine] passes` round-trips |
 | aktis-app | `viewport.rs`: `a_post_change_keeps_the_accumulation_but_renders_the_preview`; `job`: `snapshots_fall_on_multiples_below_the_target` and output paths per format; `job_runner` (GPU): `writes_every_format_and_exr_copies` (PNG, 16-bit, JPEG, EXR, for every engine; the PNG equals its EXR copy tonemapped, with a `noisy` layer in OIDN builds), `snapshots_every_n_samples` (a 256-spp render at N = 64 writes 3); `render_history.rs`: `companions_go_with_their_render_and_exports_convert`; `project_file`: `snapshot_every` round-trips |
 
+M15 (dumps, adaptive sampling, command line) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-pt | `dump.rs`: `dumps_round_trip_through_bytes` (with and without the sums), `merging_adds_sums_and_refuses_other_renders` (hash, frame, size, overlap; adjacent ranges join), `files_are_written_whole`; `adaptive.rs`: `pixels_stop_when_their_error_is_small_enough` (minimum samples, the floor, exposure), `counts_pixels_done_in_an_accumulation` (with and without passes); GPU (`pt_gpu.rs`): `dumps_resume_and_merge_into_the_straight_render` (resume bit-identical, offsets 0 + 8 merged within 10⁻⁴ of 16 straight samples), `adaptive_sampling_reaches_the_error_with_fewer_samples` (98th-percentile error below a uniform render of equal total samples) |
+| aktis-app | `dumps.rs`: `the_hash_ignores_what_doesnt_change_samples`, `frames_dump_next_to_their_project`; `job_runner` (GPU): `frames_continue_from_their_dumps` (a kept dump, resuming gives the straight PNG, a finished frame drops its dump, a doctored dump is used, another hash is ignored); `render_history.rs`: companions include the dump; `cli.rs`: `render_subcommand_parses_its_flags`, `render_subcommand_rejects_bad_input`; `headless/tests.rs`: `set_edits_dotted_paths_with_toml_values`, `formats_come_from_the_extension`, `jobs_go_where_the_project_and_out_say`, GPU `renders_a_project_without_a_window` (a handmade jar, `level.dat` and one-section region file: `--out`, a history render, dumps at offsets 0 and 8 merged ≈ a straight 16-spp render, overlap refused, a missing project exits 2); `pt_panel.rs`: adaptive and noise round-trip and clamp, "% done" in the progress text; `project_file`: `dump_every` round-trips and clamps |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

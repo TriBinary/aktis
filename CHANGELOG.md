@@ -22,6 +22,17 @@ uses [Semantic Versioning](https://semver.org/).
   ADR 0031.
 - Light groups: with Passes on, Post › Light groups changes the strength and colour of the
   sun, sky and block light after rendering, without starting over. Each can be keyed.
+- Render dumps: path-traced renders save their samples to `dumps/` every few minutes
+  (Render › Dump every), on Stop and on quit. An interrupted queue job carries on from its
+  dump, the Renders strip's **Continue** adds samples to a stopped render, and **Merge…**
+  adds dumps rendered on other machines into one image. ADR 0032.
+- Adaptive sampling: Render › Adaptive stops tracing pixels once their noise is below
+  Render › Noise, so the samples go where the image is still noisy. The progress shows
+  "% done".
+- Command line rendering: `aktis render <project>` renders a project without a window
+  (`--spp`, `--out`, `--set key=value`, `--frames`, `--queue`); `--seed-offset` and
+  `--dump` render parts on several machines and `--merge` joins them. See
+  `aktis render --help`.
 - Faster convergence: the path view traces as many passes per frame as fit in 12 ms of GPU
   time instead of one, so images clean up several times faster on a fast GPU.
 - Material overrides: the Inspector's new Materials tab gives blocks, block tags

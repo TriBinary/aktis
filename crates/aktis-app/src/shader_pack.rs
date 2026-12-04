@@ -324,8 +324,7 @@ fn build(
 }
 
 /// Builds `pack` for `world` on the calling thread and puts it into `engine` (tests and
-/// benchmarks; the app builds on a worker with [`ShaderPacks::sync`]).
-#[cfg(test)]
+/// benchmarks; the app builds on a worker with [`ShaderPacks::sync`]; `aktis render`).
 pub fn build_now(
     gpu: &GpuContext,
     engine: &mut ShaderPackEngine,
