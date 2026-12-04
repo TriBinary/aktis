@@ -432,6 +432,14 @@ M16 (beacon beams, end portals and flames, task 7) added:
 |---|---|
 | aktis-render | `mesh/beacon.rs`: `glass_and_base_blocks_are_known`, `segments_are_cut_where_the_texture_repeats` (glow rings per block, inner rings per 0.4 block with a partial last ring, faces out, widths); `mesh/portal.rs`: `the_picture_adds_the_tinted_layers`, `layers_are_scaled_turned_and_shifted`, `portals_show_two_faces_and_gateways_six`; `mesh/flame.rs`: `torches_have_one_flame_with_their_sprite`, `wall_torch_flames_lean_out_from_the_wall`, `lit_candles_have_a_flame_per_candle`, `flame_quads_face_out_both_ways`; `mesh/tests.rs`: `beacon_beams_reach_the_build_limit_and_glow` (top at y 320, white then red then the red-blue mix, a pane of the same colour and bedrock change nothing, no pyramid or an opaque block above means no beam, a pyramid below the selection is assumed, unshaded, emitting at 15, translucent), `end_portals_and_gateways_show_the_starfield` (portal faces at 12/16 and 6/16, a gateway face hidden by stone, the picture's colour), `torches_and_candles_have_glowing_flames` (a torch flame at (0.5, 0.7, 0.5) at light 14, three candle flames at 9, none on an unlit candle) |
 
+M16 (maps in frames, text displays and item components, task 8) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-assets | `components.rs`: `has_takes_bare_and_namespaced_names`; `item.rs`: `components_pick_branches_and_tints` (`condition` on flags and `has_component`, `select` on strings, `range_dispatch` with `scale`, the dye, custom model data, potion and map colour tints with and without their components) |
+| aktis-world | `entities.rs`: `item_components_in_new_and_old_forms` (1.20.5+ `components` and the older `tag`), `text_displays_read_their_text_and_look`; `maps.rs`: `maps_are_read_from_both_layouts` (26.x and older paths, a wrapped and a bare root, a missing map, the wrong size), `framed_maps_share_one_picture` (one read per id, a missing file, a non-map item) |
+| aktis-render | `mesh/map.rs`: `colours_are_shaded_and_base_zero_is_clear`; `mesh/text.rs`: `display_text_wraps_at_spaces_newlines_and_long_words`, `display_text_has_background_alignment_opacity_and_shadow`; `mesh/tests.rs`: `framed_maps_show_their_picture` (the roadmap's check: a handmade map's red top-left pixel at the viewer's top-left, white top-right, see-through elsewhere, a quarter turn, the item without a picture), `item_components_pick_models_and_tints` (custom model data flags and colours, dye, `item_model`), `text_displays_show_both_sides_glow_and_tile` (placement, front and back, brightness 12, background and text texels, translucent, two tiles 242 texels across) |
+
 The opt-in `world_real` test prints the block entities kept by id, and `mesh_real` prints
 how many were meshed. Run on the 26.3 test saves (2026-12-04): Test has 32 decorated pots
 near spawn (all 32 meshed since task 6, 20 quads each) and no signs, banners or heads;

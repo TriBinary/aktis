@@ -8,7 +8,8 @@ inside a selection.
 ## Status
 
 **Working** for M1 (26.3 saves, blocks), M4 (data-driven entities), M5 (saved light),
-M10 (biomes, the saved player, live reload) and M16 task 1 (block entities).
+M10 (biomes, the saved player, live reload), M16 task 1 (block entities) and M16 task 8
+(item components, framed maps' pictures, text displays).
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
@@ -40,7 +41,7 @@ visible block along a ray (see "Selection" below).
 | Player | Working (M10) | `World::player()`: `level.dat` `Data.Player`, else the newest `playerdata/*.dat` → `Player { position, yaw, pitch, dimension }`. |
 | Live reload | Working (M10) | `RegionWatcher`, `World::reload_chunks`, `session_locked`; see "Live reload" below. |
 | Block entities | Working (M16) | Signs, banners, heads, decorated pots with the NBT their look needs; see "Block entities" below. |
-| Entities | Working (M4) | See "Entities" below: paintings, item frames, glow item frames, block and item displays. Mobs, armor stands and players: `Planned` (their geometry is in game code). |
+| Entities | Working (M4, M16) | See "Entities" below: paintings, item frames, glow item frames, block, item and text displays, item components and framed maps' pictures. Mobs, armor stands and players: `Planned` (their geometry is in game code). |
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
 | Picking (`pick`) | Working | `BlockGrid::pick(origin, dir, max_t, solid)` → `BlockHit { block, t, normal }`: clips the ray to the selection box and steps cell by cell (Amanatides–Woo DDA) to the first block whose id is `true` in `solid`. `BlockStates::pickable()` builds that table: everything but air, cave air, void air, barrier, light and structure void (`is_unseen`). Whole blocks only: a slab or flower counts as its full cube. Used by click to focus (M11). |
 | Far terrain (`lod`) | Working (M8 task 4) | Columns from `Heightmaps` + the two blocks they point at; see "Far terrain" below. |
@@ -189,19 +190,42 @@ block light 15; sampled cave air below y 0 is dark in Test (18 426 of 18 426) an
 
 ```text
 world.load_entities(dim, &selection) → (Vec<Entity>, EntityStats)
+read_map(&root, id) → Option<MapPicture>
 ```
 
 | Piece | Detail |
 |---|---|
 | Files | `entities/r.X.Z.mca` next to the dimension's region folder (`World::entity_dir`); chunk NBT `{DataVersion, Position, Entities: [...]}`. No folder or region file → no entities |
-| Kept | `minecraft:painting`, `item_frame`, `glow_item_frame`, `block_display`, `item_display` whose `Pos` (floored) is inside the selection; riders (`Passengers`) included. Other types count as `skipped` |
+| Kept | `minecraft:painting`, `item_frame`, `glow_item_frame`, `block_display`, `item_display`, `text_display` whose `Pos` (floored) is inside the selection; riders (`Passengers`) included. Other types count as `skipped` |
 | Common | `Entity { id, pos: DVec3 (Pos), rotation: [yaw, pitch] (Rotation, default 0), kind }` |
 | Painting | `variant` (string id; also `Variant`/`Motive`; `None` if inline), `facing` (byte 0 south, 1 west, 2 north, 3 east; key `facing` or `Facing`), `block_pos` (int array, or `TileX/Y/Z`, else floor of Pos) |
-| Item frame | `glow`, `Facing` (byte 0 down, 1 up, 2 north, 3 south, 4 west, 5 east), `block_pos`, `Item` (`ItemStack { id, count }`; components not read), `ItemRotation` 0–7, `Invisible` |
+| Item frame | `glow`, `Facing` (byte 0 down, 1 up, 2 north, 3 south, 4 west, 5 east), `block_pos`, `Item` (`ItemStack { id, count, components, map }`, see "Item components" below), `ItemRotation` 0–7, `Invisible` |
 | Block display | `block_state` as `{Name, Properties}` or `{id, properties}` → `BlockState`; `Display` |
 | Item display | `item`, `item_display` mode string (default `none`); `Display` |
+| Text display (M16) | `text` (a text component, as for signs), `line_width` (default 200), `background` (ARGB int, default `0x40000000`), `default_background`, `text_opacity` (byte, default 255), `shadow`, `see_through` (kept, not drawn differently), `alignment` (`center` / `left` / `right`), `brightness: {block, sky}` (only `block` kept); `Display` |
 | Display | `transformation`: 16 floats (row-major) or `{translation, left_rotation, scale, right_rotation}` (rotations as `[x, y, z, w]` quaternions or `{angle, axis}`) → `Mat4` = T · L · S · R, identity if missing; `billboard` fixed / vertical / horizontal / center |
 | Errors | Unreadable chunks → `failed_chunks`; supported entities without required data (Pos, facing, block state) → `invalid`, both logged; the load goes on |
+
+**Item components** (M16 task 8, `aktis_assets::ItemComponents`): read from the stack's
+`components` compound (1.20.5+) or its older `tag`:
+
+| Field | 1.20.5+ component | Older `tag` |
+|---|---|---|
+| `dyed_color` | `dyed_color` (int, or `{rgb}`) | `display.color` |
+| `custom_model_data` | `custom_model_data` (`{floats, flags, strings, colors}`; an int before 1.21.4 → `floats[0]`) | `CustomModelData` (int) |
+| `map_id` | `map_id` | `map` |
+| `map_color` | `map_color` | `display.MapColor` |
+| `item_model` | `item_model` | — |
+| `potion_color` | `potion_contents.custom_color` | `CustomPotionColor` |
+| `present` | every component name, namespaced (for `has_component`; `!name` removals left out) | the names of the rows above that are set |
+
+**Map pictures** (`maps.rs`): `load_entities` reads the map file of every framed
+`filled_map` with a `map_id`, once per id, and shares it between frames
+(`ItemStack::map: Option<Arc<MapPicture>>`; `EntityStats::maps` counts the files read). Files:
+`data/minecraft/maps/<id>.dat` (26.x), then `data/map_<id>.dat` (older); gzipped NBT whose
+`data` compound (or root) holds `colors`, 128 × 128 bytes, rows top to bottom. A missing or
+malformed file (not 16 384 colours) is logged and leaves `map` empty. Markers, banners and
+the scale aren't read.
 
 Real 26.3 saves (radius 4 around spawn): Test has 2 paintings (`changing`, `fighters`, facing
 east, `block_pos` form) among 86 entities; Test2 has none of the supported types (122 others).
@@ -233,6 +257,10 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
 
 - Block entities read only the NBT M16 tasks 1–3 need; chests, beacons and maps are added
   when their tasks need them (beacon colours come from blocks, not NBT).
+- Item components are read only for item frames and item displays and only the ones that
+  change an item's look (list above); maps are read only when framed. Neither test save has
+  framed maps, text displays or customised items, so these are checked on fixtures only.
+  (Default: check by eye on a save that has them at the review.)
 - Sign text components with `translate` keys show the fallback or the key, not the
   translated text (no language files are read). (Default: accept.)
 

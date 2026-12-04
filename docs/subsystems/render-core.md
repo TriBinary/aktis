@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, framed maps' pictures, text displays, item components, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
 since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
@@ -286,23 +286,28 @@ are below y = 64 (cave walls): 535 k below 0, 557 k in 0..64, 288 k above 64. Ea
 measurements were higher because bare default states (deepslate among them) were invisible
 and exposed the faces around them.
 
-### Entities (`mesh/entity.rs`, M4)
+### Entities (`mesh/entity.rs`, `mesh/map.rs`, M4, M16 task 8)
 
 `mesh_entities(&entities, &assets, &mut mesh) → EntityMeshStats` meshes the entities read by
 `World::load_entities` into the same `WorldMesh`, so both engines draw them with no other
 change. `assets` must come from `MeshAssets::build_with_entities` with the same entities:
 it loads painting variants (`aktis_assets::PaintingVariant`), the item frame block states
-(`item_frame[map=…]`, `glow_item_frame[map=…]`), item definitions per (item, display
-context) and block display states (same per-state data as grid blocks), and adds their
-textures to the one texture array.
+(`item_frame[map=…]`, `glow_item_frame[map=…]`), item definitions per (effective item id,
+components, display context) and block display states (same per-state data as grid
+blocks), and adds their textures to the one texture array. Since M16 task 8 it also packs
+framed maps' pictures (one image per map id) and text display pictures into the array,
+after the block entities' images (ADR 0034).
 
 | Entity | Geometry and placement |
 |---|---|
 | Painting | A box `width × height × 1/16` centred on the entity position, turned to `facing`. Front: the variant's texture; back: `painting/back` once per block; edges: a one-texel strip of the back texture per block |
 | Item frame | The frame block model at `block_pos`, turned to `facing` (blockstate-style: model faces north; east y 90, south y 180, west y 270, up x 270, down x 90); `map=true` model for `filled_map`; none when `invisible`. Glow frames use their own model and are **not** emissive (maintainer, 2026-11-28) |
-| Framed item | Its `fixed` models, then scale ½, then `item_rotation` × 45° about the frame's axis (clockwise seen from the front), centred 7/16 block from the block centre towards the wall; then the frame's rotation. Maps show the `filled_map` sprite (map contents aren't read) |
+| Framed item | Its `fixed` models, then scale ½, then `item_rotation` × 45° about the frame's axis (clockwise seen from the front), centred 7/16 block from the block centre towards the wall; then the frame's rotation |
+| Framed map (M16) | With a picture (`ItemStack::map`): one 1 × 1 quad over the frame face, 1/128 block in front of the framed item's plane, picture top-left at the viewer's top-left, turned by (`item_rotation` % 4) × 90° like items; cut out where the map has no colour (base colour 0); shaded, not emissive (glow frames neither). Colours: the game's 62 base colours × shade 180, 220, 255 or 135 / 255 (`map.rs`). Without a picture: the `filled_map` item as above |
+| Item components (M16) | `item_model` replaces the item's definition; the components pick branches and tints (`ItemDefinition::select_with`, see assets.md → "Item models"), for framed items and item displays |
 | Block display | Position · Ry(−yaw) · Rx(pitch) · `transformation` · the block model (0..1, corner at the position). Tint and the block light table as for blocks (glowing displays are lights) |
 | Item display | Position · Ry(−yaw) · Rx(pitch) · `transformation` · Ry(180°) · the item's display transform for its mode (`none` = identity) · model, centred on the position |
+| Text display (M16) | Text drawn with the pack's default font (`text.rs`): wrapped at `line_width` font px (at spaces, `\n`, or inside words too long for a line), lines 10 font px apart and aligned left, centred or right within the widest; the background (`default_background` → `0x40000000`) over `[−1, w) × [−1, h)`; white default colour; `text_opacity` as alpha; `shadow` one font px right and down in the colour × 0.25. The picture is cut into tiles of at most 124 texels (one 128 px layer less the packing gutters). Placement: Position · Ry(−yaw) · Rx(pitch) · `transformation` · font px (x, y) at `0.025 × (x + 1 − w/2, h − y, 0)`, front facing +Z; each tile twice, the back facing −Z (the picture mirrored). Unshaded; emission = `brightness.block` (0 without it); pass by the layer's alpha (translucent with the default background) |
 
 - **Quads** are transformed corner by corner; a mirroring transform (negative determinant)
   swaps corners 1 and 3 so fronts stay counter-clockwise. Normals, shading direction and
@@ -315,13 +320,18 @@ textures to the one texture array.
   counted (`EntityMeshStats::billboards`); the mesh is built without a camera.
 - **Skipped** (counted, logged): unknown painting variants, items without a definition or
   with only special renderers (`ItemSelection::unsupported`), blocks without models, empty
-  invisible frames.
+  invisible frames, text displays without visible text (or with no default font).
 - Checked: mesh tests for every entity type (positions, orientation, UVs, tints, light,
   mirroring, new sections) and a GPU test where a block display turned 90° renders pixel for
   pixel like the same block placed with blockstate `y: 90`. By eye on the 26.3 test save:
   both paintings the right way round, plus added frames (sword turned 45°, leather helmet in
   its default dye, map, block item, glow frame), an item display and a 2× lantern display
-  lighting the sand in the path view.
+  lighting the sand in the path view. M16 task 8: mesh tests for a fixture map (its red
+  top-left pixel at the viewer's top-left, see-through where uncoloured, quarter turns, the
+  item fallback), custom model data, dye and `item_model` choosing models and tints in
+  frames, and text displays (placement, both sides, glow, background and text texels, two
+  tiles meeting edge to edge); unit tests for the map palette, wrapping, alignment, opacity
+  and shadow.
 
 ### Block entities (`mesh/block_entity.rs`, `mesh/text.rs`, M16)
 
@@ -631,9 +641,14 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   (maintainer, end of M4). (Default: check once such a save exists.)
 - Billboarded displays face a fixed direction; facing the render camera would need meshing
   per camera. (Default: fixed.)
-- Maps in frames show the map item, not the map picture (`data/map_N.dat`). Text displays,
-  item frame/display item components and painting variants from the save's datapacks aren't
-  read. (Default: later, when needed.)
+- Painting variants from the save's datapacks aren't read. (Default: later, when needed.)
+- Framed maps, text displays and item components are checked on fixtures only (neither test
+  save has them): the map's 1/128 lift and turn direction, the text display's 1 px shift and
+  its back face haven't been compared with the game. Map markers and the frame's map
+  decorations aren't drawn. Billboarded text displays face a fixed direction like other
+  displays. (Default: check by eye on a save that has them at the review.)
+- Every text display adds its own picture (tiles of up to 124 texels); thousands of long
+  texts grow the texture array accordingly. (Default: accept, like sign text.)
 
 - Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
   cave walls (M8 keeps them; see [far-terrain.md](far-terrain.md#open-questions)). The selection's min Y (project panel, default −64) cuts them when needed; hiding

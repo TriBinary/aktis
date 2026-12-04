@@ -199,7 +199,7 @@ impl MeshAssets {
                 unknown_ids.push(id);
             }
         }
-        let entity_assets = EntityAssets::load(&mut builder, entities);
+        let mut entity_assets = EntityAssets::load(&mut builder, entities);
         let unknown = builder.unknown;
 
         let mut wanted = referenced_textures(
@@ -217,12 +217,17 @@ impl MeshAssets {
                 wanted.insert(kind.flow_texture());
             }
         }
-        let prepared = grid
+        let mut prepared = grid
             .map(|(g, skins)| PreparedBlockEntities::prepare(stack, g, skins))
             .unwrap_or_default();
+        // Block entity pictures first, then the entities' (maps, text displays).
+        let mut images = std::mem::take(&mut prepared.images);
+        let split = images.len();
+        images.append(&mut entity_assets.images);
         let (textures, packed) =
-            TextureArray::build_with_images(stack, wanted, &prepared.images, max_texture_size);
-        let block_entities = prepared.finish(&packed);
+            TextureArray::build_with_images(stack, wanted, &images, max_texture_size);
+        let block_entities = prepared.finish(&packed[..split]);
+        entity_assets.finish(&packed[split..]);
         let layer = |loc: &ResourceLocation| {
             let l = textures.layer(loc);
             if l == aktis_assets::MISSING_LAYER {

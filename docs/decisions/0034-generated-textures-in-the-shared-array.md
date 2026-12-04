@@ -31,7 +31,8 @@ block to stay readable; vanilla block textures are 16 px.
 - A world with signs uses a 128 px array: 4× the memory of a 64 px one (26.3 vanilla: about
   104 MiB instead of 26 MiB). Each sign side with text adds about a quarter of a layer.
 - Generated layers have no LabPBR maps; they're diffuse in the path tracer.
-- Later generated pictures (map contents, M16 task 8) use the same path.
+- Map pictures (one per map id) and text display tiles (M16 task 8) use the same path,
+  packed after the block entities' images.
 
 ## Alternatives considered
 

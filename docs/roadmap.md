@@ -2325,9 +2325,28 @@ real player) show their own skin. ADR 0036.
       layer rules into a 64 px picture (end portal top and bottom faces as in the game,
       gateways' six); flames as models per block state. Checked by eye against the jar's
       textures in a scratch render; the test saves have no beacons or portals near spawn.
-- [ ] 8. **Maps in frames and item components** *([render-core.md](subsystems/render-core.md#open-questions),
+- [x] 8. **Maps in frames and item components** *([render-core.md](subsystems/render-core.md#open-questions),
       world.md)*: map pictures from `data/map_N.dat`, text displays, dyed colours and custom
       model data. *Verify:* fixture map renders its colours.
+      Answers (maintainer, 2026-12-04, all defaults): framed maps show their 128×128
+      picture over the frame's face at the framed item's depth, turned in quarter turns,
+      see-through where uncoloured, one array layer per map id; a missing map file shows
+      the map item as before; no markers; Aktis's own copy of the game's 62 base colours ×
+      4 shades. Text displays are drawn with the pack's font, wrapped at `line_width`, with
+      background, opacity, shadow and alignment, cut into pieces of at most 128 px, on both
+      sides; a `brightness` override makes them emit at its block level. Components read:
+      `dyed_color`, `custom_model_data`, `map_id`, `map_color`, `item_model`,
+      `potion_contents` (custom colour) and every component's name for `has_component`,
+      plus their pre-1.20.5 spellings; item models use them in `condition`
+      (`custom_model_data`, `has_component`), `select` and `range_dispatch`
+      (`custom_model_data`) and the `dye`, `custom_model_data`, `potion` and `map_color`
+      tints. `World::load_entities` reads the framed maps' files.
+      Done (2026-12-04): map pictures from `data/minecraft/maps/<id>.dat` or
+      `data/map_<id>.dat`, shared between frames and packed one per id; text displays as
+      tiles of at most 124 texels (a 128 px layer less the packing gutters), front and
+      mirrored back; components from 1.20.5+ `components` and the older `tag`, keying the
+      item cache with `item_model` swapping the definition. Checked on fixtures only (mesh
+      tests: the map's colours, tints, text placement); the test saves have none of these.
 
 ### M17: Entities & players (planned)
 

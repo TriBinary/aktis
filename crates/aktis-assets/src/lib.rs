@@ -17,6 +17,7 @@ mod banner;
 mod biome;
 mod blockstate;
 mod celestial;
+mod components;
 mod dye;
 mod font;
 pub mod install;
@@ -38,12 +39,13 @@ pub use blockstate::{
     WeightedModels, position_seed,
 };
 pub use celestial::{CLOUDS_TEXTURE, CloudMap, MOON_PHASE_FILES, MoonPhases};
+pub use components::{CustomModelData, ItemComponents};
 pub use dye::DyeColor;
 pub use font::{Font, Glyph, GlyphBitmap};
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use item::{
     DisplayContext, DisplayTransforms, ItemDefinition, ItemModel, ItemModelRef, ItemSelection,
-    ItemTint, ItemTransform,
+    ItemTint, ItemTransform, TintSource,
 };
 pub use location::{ResourceLocation, ResourceLocationError};
 pub use model::{

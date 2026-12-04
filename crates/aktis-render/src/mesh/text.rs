@@ -9,7 +9,7 @@
 //! colour (a cream outline for black text). Colours set in the text itself win over the dye.
 
 use aktis_assets::{DyeColor, Font, Glyph, RgbaImage};
-use aktis_world::{SignText, TextSpan};
+use aktis_world::{SignText, TextAlign, TextDisplay, TextSpan, TextStyle};
 
 /// Line metrics of a sign kind.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,10 +87,10 @@ pub(crate) fn draw_sign_text(
         let mut canvas = Canvas { img: &mut img, k };
         // The outline first (all of it), then the text on top.
         for &(dx, dy) in passes {
-            draw_line(&mut canvas, font, line, x0 + dx, top + dy, |_| dark);
+            draw_line(&mut canvas, font, line, x0 + dx, top + dy, |_| opaque(dark));
         }
         draw_line(&mut canvas, font, line, x0, top, |s| {
-            s.style.color.unwrap_or(default)
+            opaque(s.style.color.unwrap_or(default))
         });
     }
     Some(img)
@@ -99,9 +99,12 @@ pub(crate) fn draw_sign_text(
 /// Texels per font px for `side`: enough for the finest glyph used (a pack with 16 px
 /// glyphs in an 8 px font gets 2), at most 4.
 pub(crate) fn supersampling(font: &Font, sides: &[&SignText]) -> u32 {
-    let finest = sides
-        .iter()
-        .flat_map(|s| s.lines.iter().flatten())
+    supersampling_of(font, sides.iter().flat_map(|s| s.lines.iter().flatten()))
+}
+
+/// [`supersampling`] for any spans.
+pub(crate) fn supersampling_of<'a>(font: &Font, spans: impl Iterator<Item = &'a TextSpan>) -> u32 {
+    let finest = spans
         .flat_map(|span| span.text.chars())
         .filter_map(|c| font.glyph(c).and_then(|g| g.bitmap))
         .map(|b| b.scale)
@@ -116,6 +119,136 @@ pub(crate) fn dark_color(color: DyeColor, glowing: bool) -> [u8; 3] {
         return [0xF0, 0xEB, 0xCC];
     }
     color.text_rgb().map(|c| (f32::from(c) * 0.4) as u8)
+}
+
+/// Font px from one text display line's top to the next.
+pub(crate) const DISPLAY_LINE_HEIGHT: u32 = 10;
+
+/// A text display's picture: the image and the size of its text block in font px.
+#[derive(Debug, Clone)]
+pub(crate) struct DisplayPicture {
+    /// The image: font px `[-1, width + 1) × [-1, height + 1)`, `k` texels per font px
+    /// (the background fills `[-1, width) × [-1, height)`; the extra column and row hold
+    /// the shadow and bold overhang).
+    pub(crate) img: RgbaImage,
+    /// Width of the widest line (font px).
+    pub(crate) width: f32,
+    /// Lines × [`DISPLAY_LINE_HEIGHT`].
+    pub(crate) height: f32,
+}
+
+/// Splits `spans` into lines at `\n` and so that no line is wider than `max` font px:
+/// at the last space that fits (the space is dropped), else before the character that
+/// doesn't fit.
+pub(crate) fn wrap(font: &Font, spans: &[TextSpan], max: f32) -> Vec<Vec<TextSpan>> {
+    let mut lines: Vec<Vec<(char, TextStyle)>> = Vec::new();
+    let mut cur: Vec<(char, TextStyle)> = Vec::new();
+    let mut width = 0.0f32;
+    let mut last_space: Option<usize> = None;
+    let adv = |c: char, st: TextStyle| advance(font.glyph_or_missing(c), st.bold);
+    for span in spans {
+        for c in span.text.chars() {
+            let st = span.style;
+            if c == '\n' {
+                lines.push(std::mem::take(&mut cur));
+                (width, last_space) = (0.0, None);
+                continue;
+            }
+            let a = adv(c, st);
+            if width + a > max && !cur.is_empty() {
+                if c == ' ' {
+                    // The space that overflows is the break.
+                    lines.push(std::mem::take(&mut cur));
+                    (width, last_space) = (0.0, None);
+                    continue;
+                }
+                let rest = match last_space {
+                    Some(i) => {
+                        let rest = cur.split_off(i + 1);
+                        cur.pop();
+                        rest
+                    }
+                    None => Vec::new(),
+                };
+                lines.push(std::mem::replace(&mut cur, rest));
+                width = cur.iter().map(|&(c, st)| adv(c, st)).sum();
+                last_space = None;
+            }
+            if c == ' ' {
+                last_space = Some(cur.len());
+            }
+            cur.push((c, st));
+            width += a;
+        }
+    }
+    lines.push(cur);
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut out: Vec<TextSpan> = Vec::new();
+            for (c, style) in line {
+                match out.last_mut() {
+                    Some(s) if s.style == style => s.text.push(c),
+                    _ => out.push(TextSpan {
+                        text: c.to_string(),
+                        style,
+                    }),
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// Draws a text display (wrapped at its line width, aligned, with its background, text
+/// opacity and shadow); `None` if it has no text. White is the default text colour; the
+/// shadow is the text colour × 0.25, one font px right and down.
+pub(crate) fn draw_text_display(font: &Font, d: &TextDisplay, k: u32) -> Option<DisplayPicture> {
+    if d.text.iter().all(|s| s.text.trim().is_empty()) {
+        return None;
+    }
+    let lines = wrap(font, &d.text, d.line_width as f32);
+    let widths: Vec<f32> = lines.iter().map(|l| line_width(font, l)).collect();
+    let width = widths.iter().copied().fold(0.0, f32::max).ceil();
+    let height = (lines.len() as u32 * DISPLAY_LINE_HEIGHT) as f32;
+    let (iw, ih) = (width as u32 + 2, height as u32 + 2);
+    let mut img = RgbaImage::new(iw * k, ih * k);
+    let mut canvas = Canvas { img: &mut img, k };
+    let bg = if d.default_background {
+        0x4000_0000
+    } else {
+        d.background
+    };
+    let [a, r, g, b] = bg.to_be_bytes();
+    if a > 0 {
+        canvas.fill(0.0, 0.0, width + 1.0, height + 1.0, [r, g, b, a]);
+    }
+    let alpha = d.text_opacity;
+    for (i, (line, w)) in lines.iter().zip(&widths).enumerate() {
+        let x = 1.0
+            + match d.alignment {
+                TextAlign::Left => 0.0,
+                TextAlign::Center => ((width - w) / 2.0).floor(),
+                TextAlign::Right => width - w,
+            };
+        let y = 1.0 + (i as u32 * DISPLAY_LINE_HEIGHT) as f32;
+        let color = |s: &TextSpan| s.style.color.unwrap_or([255; 3]);
+        if d.shadow {
+            draw_line(&mut canvas, font, line, x + 1.0, y + 1.0, |s| {
+                let c = color(s).map(|c| (f32::from(c) * 0.25) as u8);
+                [c[0], c[1], c[2], alpha]
+            });
+        }
+        draw_line(&mut canvas, font, line, x, y, |s| {
+            let c = color(s);
+            [c[0], c[1], c[2], alpha]
+        });
+    }
+    Some(DisplayPicture { img, width, height })
+}
+
+fn opaque(c: [u8; 3]) -> [u8; 4] {
+    [c[0], c[1], c[2], 255]
 }
 
 fn line_width(font: &Font, line: &[TextSpan]) -> f32 {
@@ -158,7 +291,7 @@ fn draw_line(
     line: &[TextSpan],
     x: f32,
     y: f32,
-    color: impl Fn(&TextSpan) -> [u8; 3],
+    color: impl Fn(&TextSpan) -> [u8; 4],
 ) {
     let mut pen = x;
     for span in line {
@@ -171,7 +304,7 @@ fn draw_line(
                 draw_glyph(canvas, font, g, pen + 1.0, y, c, style.italic);
             }
             let adv = advance(g, style.bold);
-            let rgba = [c[0], c[1], c[2], 255];
+            let rgba = c;
             if style.underlined {
                 canvas.fill(pen - 1.0, y + 8.0, pen + adv, y + 9.0, rgba);
             }
@@ -189,7 +322,7 @@ fn draw_glyph(
     g: &Glyph,
     x: f32,
     y: f32,
-    color: [u8; 3],
+    color: [u8; 4],
     italic: bool,
 ) {
     let Some(b) = g.bitmap else { return };
@@ -213,7 +346,7 @@ fn draw_glyph(
                 y + row_top,
                 px + b.scale,
                 y + row_top + b.scale,
-                [tint(0), tint(1), tint(2), t[3]],
+                [tint(0), tint(1), tint(2), tint(3)],
             );
         }
     }
@@ -222,7 +355,6 @@ fn draw_glyph(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aktis_world::TextStyle;
 
     fn span(text: &str, style: TextStyle) -> TextSpan {
         TextSpan {
@@ -372,5 +504,82 @@ mod tests {
         assert_eq!(img.pixel(90, 11)[3], 255);
         assert_eq!(img.pixel(90, 13)[3], 0);
         assert_eq!(supersampling(&font, &[&s]), 1);
+    }
+
+    fn texts(lines: &[Vec<TextSpan>]) -> Vec<String> {
+        lines.iter().map(|l| aktis_world::plain_text(l)).collect()
+    }
+
+    #[test]
+    fn display_text_wraps_at_spaces_newlines_and_long_words() {
+        // Every character of the empty font advances 6, a space too.
+        let font = Font::empty();
+        let plain = TextStyle::default();
+        let bold = TextStyle {
+            bold: true,
+            ..plain
+        };
+        let lines = wrap(&font, &[span("xx xx", plain), span(" xx", bold)], 30.0);
+        assert_eq!(texts(&lines), ["xx xx", "xx"]);
+        assert_eq!(lines[1][0].style, bold, "styles survive the break");
+        assert_eq!(
+            texts(&wrap(&font, &[span("xxxxxxx", plain)], 30.0)),
+            ["xxxxx", "xx"]
+        );
+        assert_eq!(
+            texts(&wrap(&font, &[span("x\nx", plain)], 200.0)),
+            ["x", "x"]
+        );
+        assert_eq!(
+            texts(&wrap(&font, &[span("xxxxx xx", plain)], 30.0)),
+            ["xxxxx", "xx"]
+        );
+    }
+
+    fn text_display(text: &str) -> TextDisplay {
+        TextDisplay {
+            text: vec![span(text, TextStyle::default())],
+            line_width: 200,
+            background: 0x4000_0000,
+            default_background: false,
+            text_opacity: 255,
+            shadow: false,
+            see_through: false,
+            alignment: TextAlign::Center,
+            brightness: None,
+            display: aktis_world::Display {
+                transformation: glam::Mat4::IDENTITY,
+                billboard: aktis_world::Billboard::Fixed,
+            },
+        }
+    }
+
+    #[test]
+    fn display_text_has_background_alignment_opacity_and_shadow() {
+        let font = Font::empty();
+        assert!(draw_text_display(&font, &text_display(" "), 1).is_none());
+        let mut d = text_display("xx\nx");
+        let pic = draw_text_display(&font, &d, 1).unwrap();
+        assert_eq!((pic.width, pic.height), (12.0, 20.0));
+        assert_eq!((pic.img.width, pic.img.height), (14, 22));
+        // Background over [-1, 12) × [-1, 20); the last column and row stay clear.
+        assert_eq!(pic.img.pixel(0, 0), [0, 0, 0, 0x40]);
+        assert_eq!(pic.img.pixel(13, 5)[3], 0);
+        // The second line ("x", 6 wide) is centred: its box starts at font px 3.
+        let row = 1 + 10 + 1; // the missing box's second row on line 2
+        assert_eq!(pic.img.pixel(1 + 3, row)[3], 255);
+        assert_eq!(pic.img.pixel(1 + 2, row)[3], 0x40);
+        d.alignment = TextAlign::Right;
+        let pic = draw_text_display(&font, &d, 1).unwrap();
+        assert_eq!(pic.img.pixel(1 + 6, row)[3], 255);
+        assert_eq!(pic.img.pixel(1 + 5, row)[3], 0x40);
+        // Half-opaque red text with a shadow, no background.
+        let mut d = text_display("x");
+        d.text[0].style.color = Some([200, 0, 0]);
+        (d.text_opacity, d.shadow, d.background) = (128, true, 0);
+        let pic = draw_text_display(&font, &d, 1).unwrap();
+        assert_eq!(pic.img.pixel(1, 1), [200, 0, 0, 128]);
+        // The shadow shows past the box's right edge: (5, 1) + (1, 1).
+        assert_eq!(pic.img.pixel(1 + 5, 2), [50, 0, 0, 128]);
     }
 }

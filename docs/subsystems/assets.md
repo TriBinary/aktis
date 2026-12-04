@@ -35,7 +35,7 @@ texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skin
 | Blockstates | Working | See "Blockstates" below. |
 | Block models | Working | See "Block models" below. |
 | Painting variants | Working | `PaintingVariant::load(stack, id)` reads `data/<ns>/painting_variant/<id>.json` (in the client jar): `width`, `height` (1–16 blocks), `asset_id` → texture `<ns>:painting/<path>`; `back_texture()` = `minecraft:painting/back`. Datapack variants in the save aren't read. |
-| Item models | Working | Definitions, tints, display transforms, extruded sprites. See "Item models" below. Special renderers `Planned`. |
+| Item models | Working | Definitions, tints, display transforms, extruded sprites, item components (M16). See "Item models" below. Special renderers `Planned`. |
 | Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
 | LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |
 | Biome colours | Working (M10) | Biome files of the jar and datapacks, colormaps, modifiers. See "Biome colours" below. |
@@ -198,30 +198,52 @@ elements (air, fluids, block entities…).
 Since 1.21.4 every item has a definition, `assets/<ns>/items/<id>.json`, whose `model` is a
 tree of nodes; leaves name ordinary model files (`item/diamond`, or `block/stone` for block
 items). `ItemDefinition::load(stack, item)` parses it into `ItemModel`;
-`def.select(context)` returns an `ItemSelection`: the `ItemModelRef`s (model + tints) to
-draw, plus the special/unknown types met (`unsupported`). `ModelBaker::bake_item(model)`
-bakes one model (cached) into a `BakedItemModel` (quads in block units, unrotated, plus
-`DisplayTransforms`).
+`def.select_with(context, &components)` returns an `ItemSelection`: the `ItemModelRef`s
+(model + resolved tints) to draw, plus the special/unknown types met (`unsupported`);
+`def.select(context)` is the same for a plain item (`ItemComponents::default()`).
+`ModelBaker::bake_item(model)` bakes one model (cached) into a `BakedItemModel` (quads in
+block units, unrotated, plus `DisplayTransforms`).
 
-**Branches.** Aktis reads no item components or game state, so `select` takes fixed
-"neutral" branches (maintainer, 2026-11-28):
+**Components** (`ItemComponents`, `components.rs`, M16 task 8): the parts of an item stack
+that change its look, filled by `aktis-world` from a save: `dyed_color`,
+`custom_model_data` (`CustomModelData { floats, flags, strings, colors }`), `map_id`,
+`map_color`, `item_model`, `potion_color` and the set of present component names
+(`has(name)` takes bare or namespaced names). It is `Eq + Hash` (floats by bits) so callers
+can key caches by it. Game state (time, the holder, the weather…) isn't known.
+
+**Branches** (game state takes "neutral" branches, maintainer, 2026-11-28; components since
+M16 task 8):
 
 | Node | Picks |
 |---|---|
 | `model` | That model, with its `tints` |
 | `composite` | Every sub-model |
-| `condition` (any property) | `on_false` |
+| `condition` on `custom_model_data` | `on_true` if flag `index` (default 0) is set, else `on_false` |
+| `condition` on `has_component` | `on_true` if `component` is present, else `on_false` |
+| `condition` (any other property) | `on_false` |
 | `select` on `display_context` | The case listing the context (`fixed` for item frames, the display mode for item displays), else `fallback` |
+| `select` on `custom_model_data` | The case listing string `index`, else `fallback` |
 | `select` on anything else | `fallback`; none → nothing |
-| `range_dispatch` | The entry with the highest threshold ≤ 0 (value 0), else `fallback` |
+| `range_dispatch` on `custom_model_data` | Value = float `index` × `scale` (missing: 0); the entry with the highest threshold ≤ the value, else `fallback` |
+| `range_dispatch` (any other property) | As above with value 0 |
 | `special` | Nothing; its `model.type` goes to `unsupported` |
 | `bundle/selected_item`, `empty` | Nothing |
 | unknown type | Nothing; listed in `unsupported` |
 
-**Tints** (`ItemTint`, by tint index): `constant` → its `value`; `dye`, `potion`,
-`firework`, `map_color`, `team`, `custom_model_data` → their `default`; `grass` →
-`ItemTint::Grass` (the caller uses its grass colour; no colormaps yet); unknown kinds →
-`None` (untinted). Colours are ARGB integers (alpha ignored) or `[r, g, b]` floats 0–1.
+**Tints** (`TintSource` as parsed, resolved to `ItemTint` per item, by tint index):
+
+| Type | Colour |
+|---|---|
+| `constant` | Its `value` |
+| `dye` | `dyed_color`, else `default` |
+| `potion` | `potion_color`, else `default` (potion effects' colours aren't mixed) |
+| `map_color` | `map_color`, else `default` |
+| `custom_model_data` | Colour `index` of `custom_model_data`, else `default` |
+| `firework`, `team` | `default` |
+| `grass` | `ItemTint::Grass` (the caller uses its grass colour; no colormaps yet) |
+| unknown | `None` (untinted) |
+
+Colours are ARGB integers (alpha ignored) or `[r, g, b]` floats 0–1.
 
 **Display transforms.** A model's `display` maps contexts (`none`, `thirdperson_*`,
 `firstperson_*`, `head`, `gui`, `ground`, `fixed`, `on_shelf`) to `rotation` (degrees),

@@ -21,6 +21,7 @@ mod level;
 mod light;
 mod load;
 pub mod lod;
+mod maps;
 mod pick;
 mod player;
 mod rings;
@@ -36,12 +37,13 @@ pub use block_entities::{
 };
 pub use entities::{
     Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemDisplay, ItemFrame,
-    ItemStack, Painting,
+    ItemStack, Painting, TextAlign, TextDisplay,
 };
 pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
 pub use level::LevelInfo;
 pub use light::{ChunkLight, Light, LightData, Nibbles, SectionLight};
 pub use load::LoadStats;
+pub use maps::{MAP_SIZE, MapPicture, read_map};
 pub use pick::{BlockHit, is_unseen};
 pub use player::Player;
 pub use rings::cumulative;
@@ -282,8 +284,9 @@ impl World {
             .filter(|d| d.is_dir())
     }
 
-    /// Reads the supported entities (paintings, item frames, glow item frames, block and item
-    /// displays) whose position is inside `selection`. A dimension without an entity folder
+    /// Reads the supported entities (paintings, item frames, glow item frames, block, item and
+    /// text displays) whose position is inside `selection`, and the pictures of framed maps
+    /// ([`ItemStack::map`], from the save's map files). A dimension without an entity folder
     /// has no entities; unreadable chunks and entities are counted in [`EntityStats`].
     pub fn load_entities(
         &self,
@@ -291,7 +294,11 @@ impl World {
         selection: &Selection,
     ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
         match self.entity_dir(dim) {
-            Some(dir) => entities::load(&dir, selection),
+            Some(dir) => {
+                let (mut entities, mut stats) = entities::load(&dir, selection)?;
+                stats.maps = maps::attach(&self.root, &mut entities);
+                Ok((entities, stats))
+            }
             None => Ok((Vec::new(), EntityStats::default())),
         }
     }

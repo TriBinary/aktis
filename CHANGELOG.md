@@ -25,6 +25,12 @@ uses [Semantic Versioning](https://semver.org/).
   limit, coloured by the stained glass above, and it lights the scene in the path tracer;
   end portals and gateways show a still starfield and glow; torches, soul and copper
   torches, lit candles and candle cakes get glowing flames.
+- Maps in item frames show their picture, read from the save's map files, and stay
+  see-through where nothing is drawn. A map without a file still shows the map item.
+- Text displays: their text is drawn with the resource pack's font, wrapped, aligned, with
+  its background, opacity and shadow, on both sides; a set brightness makes it glow.
+- Item components: framed items and item displays use their dye colour, custom model data,
+  potion and map colours and `item_model`, so resource packs' custom models show.
 - Skin downloads: Home › Minecraft › Skins › Download (off by default) fetches player-head
   skins from Mojang on the next load and keeps them in the cache folder.
 - Worlds now read block entities (signs, banners, heads, decorated pots) with their blocks.

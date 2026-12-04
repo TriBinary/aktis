@@ -852,10 +852,7 @@ fn frame(block: IVec3, facing: Direction, item: Option<&str>) -> ItemFrame {
         glow: false,
         facing,
         block_pos: block,
-        item: item.map(|id| ItemStack {
-            id: format!("minecraft:{id}"),
-            count: 1,
-        }),
+        item: item.map(|id| ItemStack::new(format!("minecraft:{id}"))),
         item_rotation: 0,
         invisible: false,
     }
@@ -1233,10 +1230,7 @@ fn display_light_billboards_sections_and_item_displays() {
     let gem = entity(
         DVec3::new(-3.5, 2.5, 0.5),
         EntityKind::ItemDisplay(ItemDisplay {
-            item: Some(ItemStack {
-                id: "minecraft:gem".into(),
-                count: 1,
-            }),
+            item: Some(ItemStack::new("minecraft:gem")),
             mode: "none".into(),
             display: display(Mat4::IDENTITY),
         }),
@@ -2236,4 +2230,208 @@ fn torches_and_candles_have_glowing_flames() {
             .filter(|(p, _)| (p[0] + origin).x > 1.5)
             .all(|(_, v)| v[0].emission() == 9)
     );
+}
+
+// ---------- maps, item components and text displays (M16 task 8) ----------
+
+#[test]
+fn framed_maps_show_their_picture() {
+    use aktis_world::{MAP_SIZE, MapPicture};
+    let pack = entity_pack("map");
+    let block = IVec3::new(0, 0, 0);
+    // Red (28) at the top-left, white (8) at the top-right, nothing elsewhere.
+    let mut colors = vec![0u8; MAP_SIZE * MAP_SIZE];
+    colors[0] = 28 * 4 + 2;
+    colors[MAP_SIZE - 1] = 8 * 4 + 2;
+    let picture = std::sync::Arc::new(MapPicture { id: 5, colors });
+    let framed = |pos: IVec3, picture: Option<std::sync::Arc<MapPicture>>, rotation: u8| {
+        let mut f = frame(pos, Direction::North, Some("filled_map"));
+        let item = f.item.as_mut().unwrap();
+        item.components.map_id = Some(5);
+        item.map = picture;
+        f.item_rotation = rotation;
+        entity(pos.as_dvec3() + 0.5, EntityKind::ItemFrame(f))
+    };
+    let (m, stats, assets) = mesh_entities_in(&pack, &[], &[framed(block, Some(picture), 0)]);
+    // The frame panel (map variant) and the picture; no item sprite.
+    assert_eq!((stats.drawn, stats.quads), (1, 2));
+    let origin = m.origin.as_vec3();
+    let quads = world_quads(&m);
+    let stone = assets
+        .textures()
+        .layer(&"minecraft:block/stone".parse_loc());
+    let (p, v) = quads
+        .iter()
+        .find(|(_, v)| u32::from(v[0].layer) != stone)
+        .expect("map picture");
+    // Facing north, just in front of where framed items sit, covering the block face.
+    assert!(close(normal(p), -Vec3::Z));
+    let (lo, hi) = bounds_of(p);
+    let z = 0.5 + 7.0 / 16.0 - 1.0 / 128.0;
+    assert!(close(lo + origin, Vec3::new(0.0, 0.0, z)), "{lo}");
+    assert!(close(hi + origin, Vec3::new(1.0, 1.0, z)), "{hi}");
+    // Seen from the north the picture's top-left is at the east (+x) top corner.
+    assert!(close(p[0] + origin, Vec3::new(1.0, 1.0, z)));
+    assert!(v[0].shaded() && v[0].emission() == 0);
+    let (tl, br) = (v[0].uv(), v[2].uv());
+    let at = |x: f32, y: f32| {
+        texel_at(
+            assets.textures(),
+            v[0].layer,
+            tl + (br - tl) * glam::Vec2::new(x, y) / MAP_SIZE as f32,
+        )
+    };
+    assert_eq!(at(0.5, 0.5), [0x99, 0x33, 0x33, 255], "the fixture's red");
+    assert_eq!(at(127.5, 0.5), [255; 4]);
+    assert_eq!(at(64.5, 64.5)[3], 0, "uncoloured pixels are see-through");
+    let cutout: usize = m.sections.iter().map(|s| s.cutout.vertices.len()).sum();
+    assert!(cutout >= 4, "the picture is drawn cut out");
+
+    // Item rotation turns the picture in quarter turns about the face's centre.
+    let picture = std::sync::Arc::new(MapPicture {
+        id: 5,
+        colors: vec![8 * 4 + 2; MAP_SIZE * MAP_SIZE],
+    });
+    let (m, _, _) = mesh_entities_in(&pack, &[], &[framed(block, Some(picture.clone()), 5)]);
+    let quads = world_quads(&m);
+    let (p, _) = quads
+        .iter()
+        .find(|(p, _)| (p[0].z + m.origin.z as f32 - z).abs() < 1e-3)
+        .unwrap();
+    // Rotation 5 % 4 = 1: the top-left corner moves a quarter of the way round.
+    let first = p[0] + m.origin.as_vec3();
+    assert!(
+        close(first, Vec3::new(0.0, 1.0, z)) || close(first, Vec3::new(1.0, 0.0, z)),
+        "{first}"
+    );
+    // Without a picture the map item is drawn as before.
+    let (_, stats, _) = mesh_entities_in(&pack, &[], &[framed(block, None, 0)]);
+    assert_eq!(stats.quads, 1 + 6);
+}
+
+#[test]
+fn item_components_pick_models_and_tints() {
+    let pack = entity_pack("components");
+    pack.write(
+        "assets/minecraft/items/badge.json",
+        r#"{"model": {"type": "minecraft:condition", "property": "minecraft:custom_model_data",
+            "index": 0,
+            "on_true": {"type": "minecraft:model", "model": "minecraft:item/gem",
+                "tints": [{"type": "minecraft:dye", "default": -1}]},
+            "on_false": {"type": "minecraft:model", "model": "minecraft:item/gem",
+                "tints": [{"type": "minecraft:custom_model_data", "default": -1}]}}}"#,
+    );
+    let framed = |x: i32, id: &str, edit: &dyn Fn(&mut aktis_assets::ItemComponents)| {
+        let pos = IVec3::new(x * 2, 0, 0);
+        let mut f = frame(pos, Direction::North, Some(id));
+        edit(&mut f.item.as_mut().unwrap().components);
+        entity(pos.as_dvec3() + 0.5, EntityKind::ItemFrame(f))
+    };
+    let entities = [
+        framed(0, "badge", &|c| {
+            c.custom_model_data.flags = vec![true];
+            c.dyed_color = Some([1, 2, 3]);
+        }),
+        framed(1, "badge", &|c| {
+            c.custom_model_data.colors = vec![[9, 8, 7]]
+        }),
+        // `item_model` swaps the definition.
+        framed(2, "gem", &|c| {
+            c.item_model = Some("minecraft:badge".into());
+            c.custom_model_data.flags = vec![true];
+            c.dyed_color = Some([4, 5, 6]);
+        }),
+        framed(3, "gem", &|_| {}),
+    ];
+    let (m, stats, _) = mesh_entities_in(&pack, &[], &entities);
+    assert_eq!((stats.drawn, stats.quads), (4, 4 * (1 + 6)));
+    let quads = world_quads(&m);
+    for tint in [[1, 2, 3], [9, 8, 7], [4, 5, 6], [0, 255, 0]] {
+        let n = quads.iter().filter(|(_, v)| v[0].tint() == tint).count();
+        assert_eq!(n, 6, "{tint:?}");
+    }
+}
+
+fn text_entity(pos: DVec3, text: &str, brightness: Option<u8>) -> Entity {
+    use aktis_world::{TextAlign, TextDisplay, TextSpan};
+    entity(
+        pos,
+        EntityKind::TextDisplay(TextDisplay {
+            text: vec![TextSpan {
+                text: text.into(),
+                style: Default::default(),
+            }],
+            line_width: 400,
+            background: 0x4000_0000,
+            default_background: false,
+            text_opacity: 255,
+            shadow: false,
+            see_through: false,
+            alignment: TextAlign::Center,
+            brightness,
+            display: display(Mat4::IDENTITY),
+        }),
+    )
+}
+
+#[test]
+fn text_displays_show_both_sides_glow_and_tile() {
+    let pack = block_entity_pack("text-display");
+    let short = text_entity(DVec3::new(0.5, 1.0, 0.5), "A", Some(12));
+    // 40 × 6 font px: 242 texels wide, two tiles.
+    let long = text_entity(DVec3::new(8.5, 1.0, 0.5), &"A".repeat(40), None);
+    let (m, stats, assets) = mesh_entities_in(&pack, &[], &[short, long]);
+    assert_eq!((stats.drawn, stats.quads), (2, 2 + 2 * 2));
+    let origin = m.origin.as_vec3();
+    let quads = world_quads(&m);
+    let near: Vec<_> = quads
+        .iter()
+        .filter(|(p, _)| p[0].x + origin.x < 4.0)
+        .collect();
+    assert_eq!(near.len(), 2);
+    let (p, v) = near
+        .iter()
+        .find(|(p, _)| close(normal(p), Vec3::Z))
+        .expect("front");
+    assert!(near.iter().any(|(p, _)| close(normal(p), -Vec3::Z)), "back");
+    // "A" is 6 font px wide: x over [-1, 7), y over [-1, 11) with the text's bottom at the
+    // entity, 0.025 block per font px and a 1 px shift right.
+    let (lo, hi) = bounds_of(p);
+    let base = Vec3::new(0.5, 1.0, 0.5);
+    assert!(
+        close(lo + origin, base + Vec3::new(-0.075, -0.025, 0.0)),
+        "{lo}"
+    );
+    assert!(
+        close(hi + origin, base + Vec3::new(0.125, 0.275, 0.0)),
+        "{hi}"
+    );
+    assert_eq!(v[0].emission(), 12);
+    assert!(!v[0].shaded());
+    let (tl, br) = (v[0].uv(), v[2].uv());
+    let at = |fx: f32, fy: f32| {
+        texel_at(
+            assets.textures(),
+            v[0].layer,
+            tl + (br - tl) * glam::Vec2::new((fx + 1.0) / 8.0, (fy + 1.0) / 12.0),
+        )
+    };
+    assert_eq!(at(-0.5, -0.5), [0, 0, 0, 0x40], "background");
+    assert_eq!(at(0.5, 0.5), [255; 4], "white text");
+    let translucent: usize = m
+        .sections
+        .iter()
+        .map(|s| s.translucent.vertices.len())
+        .sum();
+    assert_eq!(translucent, 6 * 4);
+    // The long text's tiles meet edge to edge.
+    let far: Vec<_> = quads
+        .iter()
+        .filter(|(p, _)| p[0].x + origin.x > 4.0 && close(normal(p), Vec3::Z))
+        .collect();
+    assert_eq!(far.len(), 2);
+    let (a, b) = (bounds_of(&far[0].0), bounds_of(&far[1].0));
+    let width = (a.1.x - a.0.x) + (b.1.x - b.0.x);
+    assert!((width - 242.0 * 0.025).abs() < 1e-3, "{width}");
+    assert_eq!(far[0].1[0].emission(), 0);
 }

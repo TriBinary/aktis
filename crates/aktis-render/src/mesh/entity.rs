@@ -1,6 +1,7 @@
 //! Meshing the data-driven entities (M4 task 12): paintings, item frames with their item,
-//! block displays and item displays. Their quads go into the section meshes like block
-//! quads, at arbitrary positions and orientations.
+//! block displays and item displays; since M16 task 8 also maps in frames (their picture),
+//! text displays and the item components that pick an item's models and tints. Their quads
+//! go into the section meshes like block quads, at arbitrary positions and orientations.
 //!
 //! Conventions and the transforms used are listed in `docs/subsystems/render-core.md` →
 //! "Entities". Placement details that weren't checked against the game are marked there.
@@ -9,13 +10,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use aktis_assets::{
-    AlphaKind, BakedItemModel, BakedModel, Direction, DisplayContext, ItemDefinition, ItemTint,
-    PaintingVariant, ResourceLocation, referenced_textures,
+    AlphaKind, BakedItemModel, BakedModel, Direction, DisplayContext, Font, ItemComponents,
+    ItemDefinition, ItemTint, PackedImage, PaintingVariant, ResourceLocation, RgbaImage,
+    referenced_textures,
 };
-use aktis_world::{Billboard, BlockState, Display, Entity, EntityKind};
+use aktis_world::{Billboard, BlockState, Display, Entity, EntityKind, ItemStack, TextDisplay};
 use glam::{IVec3, Mat3, Mat4, Vec2, Vec3};
 
 use super::assets::{Entry, EntryBuilder};
+use super::map::map_image;
+use super::text::{draw_text_display, supersampling_of};
 use super::tint::GRASS;
 use super::{MeshAssets, MeshData, SectionMesh, Vertex, WorldMesh};
 
@@ -26,11 +30,32 @@ const FRAME_ITEM_DEPTH: f32 = 7.0 / 16.0;
 const FRAME_ITEM_SCALE: f32 = 0.5;
 /// Painting thickness (blocks).
 const PAINTING_DEPTH: f32 = 1.0 / 16.0;
+/// How far a framed map's picture sits in front of the framed item's plane (blocks).
+const FRAME_MAP_LIFT: f32 = 1.0 / 128.0;
+/// Blocks per font px of a text display.
+const TEXT_SCALE: f32 = 0.025;
+/// Largest text display tile (texels): one 128 px layer less the packing gutters.
+const TEXT_TILE: u32 = 124;
 
 /// The models of one item in one display context, with each model's resolved tints.
 #[derive(Debug, Clone, Default)]
 struct ItemGeometry {
     parts: Vec<(Arc<BakedItemModel>, Vec<[u8; 3]>)>,
+}
+
+/// Which item models to draw: the effective item id (`item_model` or the item's own),
+/// its components and the display context.
+type ItemKey = (String, ItemComponents, DisplayContext);
+
+/// A text display's picture: tiles as `T` (an image index before packing, then where it
+/// landed in the texture array).
+#[derive(Debug, Clone)]
+struct TextPicture<T = PackedImage> {
+    /// The text block's size (font px).
+    width: f32,
+    height: f32,
+    /// Each tile and the font-px rectangle it covers (`x0, y0, x1, y1`).
+    tiles: Vec<(T, [f32; 4])>,
 }
 
 /// Everything entities need from the assets, loaded with [`MeshAssets`].
@@ -41,14 +66,26 @@ pub(crate) struct EntityAssets {
     painting_back: Option<ResourceLocation>,
     /// Item frame states (`item_frame[map=…]`) and block display states.
     blocks: HashMap<BlockState, Entry>,
-    /// By item id and context; `None` = no definition (logged once).
-    items: HashMap<(String, DisplayContext), Option<ItemGeometry>>,
+    /// By [`ItemKey`]; `None` = no definition (logged once).
+    items: HashMap<ItemKey, Option<ItemGeometry>>,
+    /// Generated pictures to pack into the texture array (maps, text tiles), taken by
+    /// [`MeshAssets`] before [`Self::finish`].
+    pub(crate) images: Vec<RgbaImage>,
+    /// Map id and its image index, until [`Self::finish`].
+    pending_maps: Vec<(i32, usize)>,
+    /// Text pictures by entity index, with image indices for tiles, until [`Self::finish`].
+    pending_texts: Vec<(usize, TextPicture<usize>)>,
+    /// Framed maps' pictures by map id.
+    maps: HashMap<i32, PackedImage>,
+    /// Text display pictures by index in the entity list.
+    texts: HashMap<usize, TextPicture>,
 }
 
 impl EntityAssets {
     /// Loads what `entities` refer to.
     pub(crate) fn load(builder: &mut EntryBuilder<'_>, entities: &[Entity]) -> Self {
         let mut a = Self::default();
+        a.prepare_texts(builder, entities);
         for e in entities {
             match &e.kind {
                 EntityKind::Painting(p) => {
@@ -68,7 +105,15 @@ impl EntityAssets {
                             .or_insert_with_key(|s| builder.entry(s));
                     }
                     if let Some(item) = &f.item {
-                        a.load_item(builder, &item.id, DisplayContext::Fixed);
+                        match &item.map {
+                            Some(map) => {
+                                if !a.pending_maps.iter().any(|(id, _)| *id == map.id) {
+                                    a.images.push(map_image(map));
+                                    a.pending_maps.push((map.id, a.images.len() - 1));
+                                }
+                            }
+                            None => a.load_item(builder, item, DisplayContext::Fixed),
+                        }
                     }
                 }
                 EntityKind::BlockDisplay(b) => {
@@ -78,26 +123,113 @@ impl EntityAssets {
                 }
                 EntityKind::ItemDisplay(d) => {
                     if let Some(item) = &d.item {
-                        a.load_item(builder, &item.id, display_context(&d.mode));
+                        a.load_item(builder, item, display_context(&d.mode));
                     }
                 }
+                EntityKind::TextDisplay(_) => {}
             }
         }
         a
     }
 
-    fn load_item(&mut self, builder: &mut EntryBuilder<'_>, id: &str, ctx: DisplayContext) {
-        let key = (id.to_owned(), ctx);
+    /// Draws every text display's picture into [`Self::images`], cut into tiles.
+    fn prepare_texts(&mut self, builder: &EntryBuilder<'_>, entities: &[Entity]) {
+        let texts: Vec<(usize, &TextDisplay)> = entities
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| match &e.kind {
+                EntityKind::TextDisplay(t) => Some((i, t)),
+                _ => None,
+            })
+            .collect();
+        if texts.is_empty() {
+            return;
+        }
+        let font = match Font::load(builder.stack, &Font::default_id()) {
+            Ok(f) => f,
+            Err(e) => {
+                log::warn!("font minecraft:default: {e}; text displays are not drawn");
+                return;
+            }
+        };
+        let k = supersampling_of(&font, texts.iter().flat_map(|(_, t)| t.text.iter()));
+        for (i, t) in texts {
+            let Some(pic) = draw_text_display(&font, t, k) else {
+                continue;
+            };
+            let mut tiles = Vec::new();
+            for ty in (0..pic.img.height).step_by(TEXT_TILE as usize) {
+                for tx in (0..pic.img.width).step_by(TEXT_TILE as usize) {
+                    let tw = TEXT_TILE.min(pic.img.width - tx);
+                    let th = TEXT_TILE.min(pic.img.height - ty);
+                    let mut tile = RgbaImage::new(tw, th);
+                    for y in 0..th {
+                        for x in 0..tw {
+                            let p = pic.img.pixel(i64::from(tx + x), i64::from(ty + y));
+                            tile.set(i64::from(x), i64::from(y), p);
+                        }
+                    }
+                    let font_px = |t: u32| t as f32 / k as f32 - 1.0;
+                    let rect = [font_px(tx), font_px(ty), font_px(tx + tw), font_px(ty + th)];
+                    self.images.push(tile);
+                    tiles.push((self.images.len() - 1, rect));
+                }
+            }
+            self.pending_texts.push((
+                i,
+                TextPicture {
+                    width: pic.width,
+                    height: pic.height,
+                    tiles,
+                },
+            ));
+        }
+    }
+
+    /// Where the generated pictures landed (`rects[i]` for `images[i]`).
+    pub(crate) fn finish(&mut self, rects: &[PackedImage]) {
+        let rect = |i: usize| rects.get(i).copied();
+        self.maps = self
+            .pending_maps
+            .drain(..)
+            .filter_map(|(id, i)| Some((id, rect(i)?)))
+            .collect();
+        self.texts = self
+            .pending_texts
+            .drain(..)
+            .filter_map(|(e, pic)| {
+                let tiles = pic
+                    .tiles
+                    .into_iter()
+                    .map(|(i, r)| Some((rect(i)?, r)))
+                    .collect::<Option<Vec<_>>>()?;
+                Some((
+                    e,
+                    TextPicture {
+                        width: pic.width,
+                        height: pic.height,
+                        tiles,
+                    },
+                ))
+            })
+            .collect();
+        self.images.clear();
+    }
+
+    fn load_item(&mut self, builder: &mut EntryBuilder<'_>, item: &ItemStack, ctx: DisplayContext) {
+        let key = item_key(item, ctx);
         if self.items.contains_key(&key) {
             return;
         }
+        let id = key.0.as_str();
+        let components = &key.1;
         let geometry = ResourceLocation::parse(id)
             .map_err(|e| e.to_string())
             .and_then(|loc| ItemDefinition::load(builder.stack, &loc).map_err(|e| e.to_string()))
             .map_err(|e| log::warn!("item {id}: {e}; it will be invisible"))
             .ok()
             .map(|def| {
-                let sel = def.select(ctx);
+                let sel = def.select_with(ctx, components);
                 if !sel.unsupported.is_empty() {
                     log::info!(
                         "item {id}: special renderers not drawn: {:?}",
@@ -145,6 +277,16 @@ fn load_painting(builder: &EntryBuilder<'_>, id: &str) -> Option<PaintingVariant
         .and_then(|loc| PaintingVariant::load(builder.stack, &loc).map_err(|e| e.to_string()))
         .map_err(|e| log::warn!("painting variant {id}: {e}; such paintings will be invisible"))
         .ok()
+}
+
+/// The cache key of `item` in `ctx`: `item_model` replaces the item's own definition.
+fn item_key(item: &ItemStack, ctx: DisplayContext) -> ItemKey {
+    let id = item
+        .components
+        .item_model
+        .clone()
+        .unwrap_or_else(|| item.id.clone());
+    (id, item.components.clone(), ctx)
 }
 
 fn is_map(item: &str) -> bool {
@@ -200,7 +342,7 @@ pub fn mesh_entities(
     let mut sink = Sink::new(assets, mesh.origin);
     let mut stats = EntityMeshStats::default();
     let ea = &assets.entities;
-    for e in entities {
+    for (index, e) in entities.iter().enumerate() {
         let before = sink.quads;
         let base = (e.pos - mesh.origin.as_dvec3()).as_vec3();
         match &e.kind {
@@ -226,10 +368,17 @@ pub fn mesh_entities(
                 {
                     sink.block(block, entry, f.block_pos);
                 }
-                if let Some(g) = f
+                let picture = f
                     .item
                     .as_ref()
-                    .and_then(|i| item(ea, &i.id, DisplayContext::Fixed))
+                    .and_then(|i| i.map.as_ref())
+                    .and_then(|m| ea.maps.get(&m.id));
+                if let Some(rect) = picture {
+                    framed_map(&mut sink, block, f.item_rotation, rect);
+                } else if let Some(g) = f
+                    .item
+                    .as_ref()
+                    .and_then(|i| item(ea, i, DisplayContext::Fixed))
                 {
                     let local = Mat4::from_translation(Vec3::new(0.5, 0.5, 0.5 + FRAME_ITEM_DEPTH))
                         * Mat4::from_rotation_z(
@@ -247,10 +396,16 @@ pub fn mesh_entities(
             }
             EntityKind::ItemDisplay(d) => {
                 let ctx = display_context(&d.mode);
-                if let Some(g) = d.item.as_ref().and_then(|i| item(ea, &i.id, ctx)) {
+                if let Some(g) = d.item.as_ref().and_then(|i| item(ea, i, ctx)) {
                     let m = display_matrix(base, e.rotation, &d.display, &mut stats)
                         * Mat4::from_rotation_y(std::f32::consts::PI);
                     sink.item(m, g, ctx);
+                }
+            }
+            EntityKind::TextDisplay(t) => {
+                if let Some(pic) = ea.texts.get(&index) {
+                    let m = display_matrix(base, e.rotation, &t.display, &mut stats);
+                    text_display(&mut sink, m, pic, t.brightness.unwrap_or(0));
                 }
             }
         }
@@ -274,8 +429,58 @@ pub fn mesh_entities(
     stats
 }
 
-fn item<'a>(ea: &'a EntityAssets, id: &str, ctx: DisplayContext) -> Option<&'a ItemGeometry> {
-    ea.items.get(&(id.to_owned(), ctx))?.as_ref()
+fn item<'a>(ea: &'a EntityAssets, it: &ItemStack, ctx: DisplayContext) -> Option<&'a ItemGeometry> {
+    ea.items.get(&item_key(it, ctx))?.as_ref()
+}
+
+/// A framed map's picture: one block square over the frame face, a hair in front of where
+/// framed items sit, turned in quarter turns. `block` is the frame's block transform (the
+/// model faces north, so the viewer's right is −X).
+fn framed_map(sink: &mut Sink<'_>, block: Mat4, rotation: u8, rect: &PackedImage) {
+    let z = 0.5 + FRAME_ITEM_DEPTH - FRAME_MAP_LIFT;
+    let turn = Mat4::from_translation(Vec3::new(0.5, 0.5, 0.0))
+        * Mat4::from_rotation_z(f32::from(rotation % 4) * 90f32.to_radians())
+        * Mat4::from_translation(Vec3::new(-0.5, -0.5, 0.0));
+    let m = block * turn;
+    // Top-left, bottom-left, bottom-right, top-right seen from the front (−Z).
+    let p = [
+        Vec3::new(1.0, 1.0, z),
+        Vec3::new(1.0, 0.0, z),
+        Vec3::new(0.0, 0.0, z),
+        Vec3::new(0.0, 1.0, z),
+    ]
+    .map(|v| m.transform_point3(v));
+    let alpha = sink.assets.textures().alpha(rect.layer);
+    let uv = uv_rect(rect.uv[0], rect.uv[1], rect.uv[2], rect.uv[3]);
+    sink.quad(p, uv, rect.layer, alpha, [255; 3], true, 0);
+}
+
+/// A text display's tiles at `m`: font px (`x`, `y`) sit at
+/// `0.025 × (x + 1 − width/2, height − y)`, the front facing +Z; the back shows the same
+/// picture mirrored. Unshaded, glowing at `light`.
+fn text_display(sink: &mut Sink<'_>, m: Mat4, pic: &TextPicture, light: u8) {
+    let at = |x: f32, y: f32| {
+        m.transform_point3(Vec3::new(
+            TEXT_SCALE * (x + 1.0 - pic.width / 2.0),
+            TEXT_SCALE * (pic.height - y),
+            0.0,
+        ))
+    };
+    for (rect, [x0, y0, x1, y1]) in &pic.tiles {
+        let alpha = sink.assets.textures().alpha(rect.layer);
+        let p = [at(*x0, *y0), at(*x0, *y1), at(*x1, *y1), at(*x1, *y0)];
+        let uv = uv_rect(rect.uv[0], rect.uv[1], rect.uv[2], rect.uv[3]);
+        sink.quad(p, uv, rect.layer, alpha, [255; 3], false, light);
+        sink.quad(
+            [p[0], p[3], p[2], p[1]],
+            [uv[0], uv[3], uv[2], uv[1]],
+            rect.layer,
+            alpha,
+            [255; 3],
+            false,
+            light,
+        );
+    }
 }
 
 /// Blockstate-style rotation that turns the north-facing model to `facing` (clockwise looking

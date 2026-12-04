@@ -1,7 +1,8 @@
 //! Reading entities from the entity region files (`entities/r.X.Z.mca`, 1.17+).
 //!
 //! Only the entity types whose look is data-driven are kept (M4): paintings, item frames,
-//! glow item frames, block displays and item displays. Others (mobs, armor stands, …) are
+//! glow item frames, block displays, item displays and (M16 task 8) text displays. Item
+//! stacks carry the components that change their look ([`ItemComponents`]). Others (mobs, armor stands, …) are
 //! counted and skipped; their geometry lives in game code (CLAUDE.md rule 5, M4 decision).
 //!
 //! Each chunk's NBT is `{DataVersion, Position: [I; x, z], Entities: [...]}`; entities are
@@ -12,11 +13,14 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
 
-use aktis_assets::Direction;
+use aktis_assets::{CustomModelData, Direction, ItemComponents};
 use fastnbt::Value;
 use glam::{DVec3, IVec3, Mat4, Quat, Vec3, Vec4};
 
+use crate::maps::MapPicture;
+use crate::text::{TextSpan, read_component};
 use crate::{BlockState, Selection, WorldError};
 
 /// An entity Aktis can draw.
@@ -43,6 +47,8 @@ pub enum EntityKind {
     BlockDisplay(BlockDisplay),
     /// `minecraft:item_display`.
     ItemDisplay(ItemDisplay),
+    /// `minecraft:text_display`.
+    TextDisplay(TextDisplay),
 }
 
 /// A painting.
@@ -73,13 +79,35 @@ pub struct ItemFrame {
     pub invisible: bool,
 }
 
-/// An item (id and count only; components are not read yet).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An item.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ItemStack {
     /// Item id, e.g. `minecraft:diamond_sword`.
     pub id: String,
     /// Stack size.
     pub count: i32,
+    /// The components that change its look (`components`, or the older `tag`).
+    pub components: ItemComponents,
+    /// A filled map's picture (`map_id`'s file), read for framed maps by
+    /// [`crate::World::load_entities`]; shared by every stack showing that map.
+    pub map: Option<Arc<MapPicture>>,
+}
+
+impl ItemStack {
+    /// One plain item with no components.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            count: 1,
+            components: ItemComponents::default(),
+            map: None,
+        }
+    }
+
+    /// Whether it is a filled map.
+    pub fn is_filled_map(&self) -> bool {
+        matches!(self.id.as_str(), "minecraft:filled_map" | "filled_map")
+    }
 }
 
 /// A block display.
@@ -100,6 +128,43 @@ pub struct ItemDisplay {
     pub mode: String,
     /// Transform and billboard.
     pub display: Display,
+}
+
+/// A text display.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextDisplay {
+    /// `text`.
+    pub text: Vec<TextSpan>,
+    /// `line_width`: lines wrap at this many font px (default 200).
+    pub line_width: u32,
+    /// `background` as ARGB (default `0x40000000`, a quarter-opaque black).
+    pub background: u32,
+    /// `default_background`: the game's default background instead of `background`.
+    pub default_background: bool,
+    /// `text_opacity` 0–255 (default 255).
+    pub text_opacity: u8,
+    /// `shadow`: text with a drop shadow.
+    pub shadow: bool,
+    /// `see_through`: visible through blocks in the game (not used by Aktis).
+    pub see_through: bool,
+    /// `alignment` of the lines.
+    pub alignment: TextAlign,
+    /// `brightness`' block light, if the display overrides its light.
+    pub brightness: Option<u8>,
+    /// Transform and billboard.
+    pub display: Display,
+}
+
+/// How a text display's lines line up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextAlign {
+    /// Centred (the default).
+    #[default]
+    Center,
+    /// Against the left edge.
+    Left,
+    /// Against the right edge.
+    Right,
 }
 
 /// What display entities share.
@@ -139,6 +204,8 @@ pub struct EntityStats {
     pub skipped: usize,
     /// Supported entities whose data couldn't be read (logged), skipped.
     pub invalid: usize,
+    /// Map pictures read for framed maps.
+    pub maps: usize,
 }
 
 /// Reads the supported entities inside `selection` from the entity region files in `dir`.
@@ -240,7 +307,12 @@ fn collect(nbt: &Value, selection: &Selection, out: &mut Vec<Entity>, stats: &mu
 fn is_supported(id: &str) -> bool {
     matches!(
         id.strip_prefix("minecraft:").unwrap_or(id),
-        "painting" | "item_frame" | "glow_item_frame" | "block_display" | "item_display"
+        "painting"
+            | "item_frame"
+            | "glow_item_frame"
+            | "block_display"
+            | "item_display"
+            | "text_display"
     )
 }
 
@@ -274,6 +346,24 @@ pub(crate) fn parse_entity(id: &str, nbt: &Value) -> Option<Entity> {
         "item_display" => EntityKind::ItemDisplay(ItemDisplay {
             item: get(nbt, &["item"]).and_then(item_stack),
             mode: string(nbt, &["item_display"]).unwrap_or_else(|| "none".to_owned()),
+            display: display(nbt),
+        }),
+        "text_display" => EntityKind::TextDisplay(TextDisplay {
+            text: get(nbt, &["text"]).map(read_component).unwrap_or_default(),
+            line_width: int(nbt, &["line_width"]).map_or(200, |w| w.clamp(0, 4096) as u32),
+            background: int(nbt, &["background"]).map_or(0x4000_0000, |b| b as u32),
+            default_background: int(nbt, &["default_background"]).unwrap_or(0) != 0,
+            text_opacity: int(nbt, &["text_opacity"]).map_or(255, |o| o as u8),
+            shadow: int(nbt, &["shadow"]).unwrap_or(0) != 0,
+            see_through: int(nbt, &["see_through"]).unwrap_or(0) != 0,
+            alignment: match string(nbt, &["alignment"]).as_deref() {
+                Some("left") => TextAlign::Left,
+                Some("right") => TextAlign::Right,
+                _ => TextAlign::Center,
+            },
+            brightness: get(nbt, &["brightness"])
+                .and_then(|b| int(b, &["block"]))
+                .map(|b| b.clamp(0, 15) as u8),
             display: display(nbt),
         }),
         _ => return None,
@@ -372,14 +462,146 @@ fn facing_3d(b: i64) -> Option<Direction> {
     })
 }
 
-/// `{id, count}` (1.20.5+) or `{id, Count}`; `None` for air or an empty compound.
+/// `{id, count, components}` (1.20.5+) or `{id, Count, tag}`; `None` for air or an empty
+/// compound.
 fn item_stack(v: &Value) -> Option<ItemStack> {
     let id = string(v, &["id"])?;
     if id == "minecraft:air" || id.is_empty() {
         return None;
     }
     let count = int(v, &["count", "Count"]).unwrap_or(1) as i32;
-    Some(ItemStack { id, count })
+    let components = match (get(v, &["components"]), get(v, &["tag"])) {
+        (Some(c), _) => components(c),
+        (None, Some(tag)) => old_components(tag),
+        (None, None) => ItemComponents::default(),
+    };
+    Some(ItemStack {
+        id,
+        count,
+        components,
+        map: None,
+    })
+}
+
+/// An RGB colour from an (A)RGB integer.
+fn rgb_int(v: &Value) -> Option<[u8; 3]> {
+    let c = as_int(v)? as u32;
+    Some([(c >> 16) as u8, (c >> 8) as u8, c as u8])
+}
+
+/// An RGB colour from an integer or a list of three 0..1 floats.
+fn rgb(v: &Value) -> Option<[u8; 3]> {
+    if let Some(c) = rgb_int(v) {
+        return Some(c);
+    }
+    let f = doubles(v, 3)?;
+    Some(std::array::from_fn(|i| {
+        (f[i].clamp(0.0, 1.0) * 255.0).round() as u8
+    }))
+}
+
+/// 1.20.5+ `components`: `{"minecraft:dyed_color": …, …}` (removed components, `!name`,
+/// are skipped).
+fn components(v: &Value) -> ItemComponents {
+    let mut out = ItemComponents::default();
+    let Value::Compound(map) = v else { return out };
+    for (key, value) in map {
+        if key.starts_with('!') {
+            continue;
+        }
+        let name = if key.contains(':') {
+            key.clone()
+        } else {
+            format!("minecraft:{key}")
+        };
+        match name.strip_prefix("minecraft:").unwrap_or("") {
+            // An integer since 1.21.5, `{rgb}` before.
+            "dyed_color" => {
+                out.dyed_color = rgb_int(value).or_else(|| get(value, &["rgb"]).and_then(rgb_int))
+            }
+            "custom_model_data" => out.custom_model_data = custom_model_data(value),
+            "map_id" => out.map_id = as_int(value).map(|i| i as i32),
+            "map_color" => out.map_color = rgb_int(value),
+            "item_model" => {
+                if let Value::String(m) = value {
+                    out.item_model = Some(m.clone());
+                }
+            }
+            "potion_contents" => out.potion_color = get(value, &["custom_color"]).and_then(rgb_int),
+            _ => {}
+        }
+        out.present.insert(name);
+    }
+    out
+}
+
+/// `custom_model_data`: `{floats, flags, strings, colors}` (1.21.4+) or one integer (before,
+/// read as `floats[0]`).
+fn custom_model_data(v: &Value) -> CustomModelData {
+    if let Some(i) = as_int(v) {
+        return CustomModelData {
+            floats: vec![i as f32],
+            ..Default::default()
+        };
+    }
+    let list = |key: &str| match get(v, &[key]) {
+        Some(Value::List(items)) => items.as_slice(),
+        _ => &[],
+    };
+    CustomModelData {
+        floats: list("floats")
+            .iter()
+            .filter_map(as_float)
+            .map(|f| f as f32)
+            .collect(),
+        flags: list("flags")
+            .iter()
+            .filter_map(as_int)
+            .map(|b| b != 0)
+            .collect(),
+        strings: list("strings")
+            .iter()
+            .filter_map(|s| match s {
+                Value::String(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        colors: list("colors").iter().filter_map(rgb).collect(),
+    }
+}
+
+/// Before 1.20.5: the item's `tag` (`display.color`, `display.MapColor`, `CustomModelData`,
+/// `map`, `CustomPotionColor`), named as the components they became.
+fn old_components(tag: &Value) -> ItemComponents {
+    let mut out = ItemComponents::default();
+    let mut mark = |name: &str| {
+        out.present.insert(format!("minecraft:{name}"));
+    };
+    let display = get(tag, &["display"]);
+    let dyed = display.and_then(|d| get(d, &["color"])).and_then(rgb_int);
+    let map_color = display
+        .and_then(|d| get(d, &["MapColor"]))
+        .and_then(rgb_int);
+    let cmd = int(tag, &["CustomModelData"]);
+    let map_id = int(tag, &["map"]);
+    let potion = get(tag, &["CustomPotionColor"]).and_then(rgb_int);
+    for (name, here) in [
+        ("dyed_color", dyed.is_some()),
+        ("map_color", map_color.is_some()),
+        ("custom_model_data", cmd.is_some()),
+        ("map_id", map_id.is_some()),
+        ("potion_contents", potion.is_some()),
+    ] {
+        if here {
+            mark(name);
+        }
+    }
+    out.dyed_color = dyed;
+    out.map_color = map_color;
+    out.custom_model_data.floats = cmd.map(|c| vec![c as f32]).unwrap_or_default();
+    out.map_id = map_id.map(|m| m as i32);
+    out.potion_color = potion;
+    out
 }
 
 /// `{Name, Properties}` or `{id, properties}`.
@@ -513,6 +735,142 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn item_components_in_new_and_old_forms() {
+        let stack = compound(vec![
+            ("id", s("minecraft:leather_helmet")),
+            ("count", Value::Int(1)),
+            (
+                "components",
+                compound(vec![
+                    ("minecraft:dyed_color", Value::Int(0x00FF_8000)),
+                    (
+                        "minecraft:custom_model_data",
+                        compound(vec![
+                            ("floats", floats_v(&[2.5])),
+                            ("flags", Value::List(vec![Value::Byte(0), Value::Byte(1)])),
+                            ("strings", Value::List(vec![s("ruby")])),
+                            (
+                                "colors",
+                                Value::List(vec![Value::Int(0x0A0B0C), floats_v(&[1.0, 0.0, 0.5])]),
+                            ),
+                        ]),
+                    ),
+                    ("minecraft:item_model", s("pack:hat")),
+                    (
+                        "minecraft:potion_contents",
+                        compound(vec![("custom_color", Value::Int(-16711936))]),
+                    ),
+                    ("minecraft:map_id", Value::Int(4)),
+                    ("enchantment_glint_override", Value::Byte(1)),
+                    ("!minecraft:lore", compound(vec![])),
+                ]),
+            ),
+        ]);
+        let item = item_stack(&stack).unwrap();
+        let c = &item.components;
+        assert_eq!(c.dyed_color, Some([255, 128, 0]));
+        assert_eq!(c.custom_model_data.floats, [2.5]);
+        assert_eq!(c.custom_model_data.flags, [false, true]);
+        assert_eq!(c.custom_model_data.strings, ["ruby"]);
+        assert_eq!(c.custom_model_data.colors, [[10, 11, 12], [255, 0, 128]]);
+        assert_eq!(c.item_model.as_deref(), Some("pack:hat"));
+        assert_eq!(c.potion_color, Some([0, 255, 0]));
+        assert_eq!(c.map_id, Some(4));
+        assert!(c.has("enchantment_glint_override") && !c.has("lore"));
+
+        // 1.20.5–1.21.4: `{rgb}` dye and an integer custom model data.
+        let mid = compound(vec![
+            ("id", s("minecraft:leather_boots")),
+            (
+                "components",
+                compound(vec![
+                    (
+                        "minecraft:dyed_color",
+                        compound(vec![("rgb", Value::Int(0x123456))]),
+                    ),
+                    ("minecraft:custom_model_data", Value::Int(7)),
+                ]),
+            ),
+        ]);
+        let c = item_stack(&mid).unwrap().components;
+        assert_eq!(
+            (c.dyed_color, c.custom_model_data.floats),
+            (Some([0x12, 0x34, 0x56]), vec![7.0])
+        );
+
+        // Before 1.20.5: the `tag`, named as the components it became.
+        let old = compound(vec![
+            ("id", s("minecraft:filled_map")),
+            ("Count", Value::Byte(1)),
+            (
+                "tag",
+                compound(vec![
+                    ("map", Value::Int(12)),
+                    ("CustomModelData", Value::Int(3)),
+                    (
+                        "display",
+                        compound(vec![("MapColor", Value::Int(0x46402E))]),
+                    ),
+                ]),
+            ),
+        ]);
+        let item = item_stack(&old).unwrap();
+        assert!(item.is_filled_map());
+        let c = &item.components;
+        assert_eq!(
+            (c.map_id, c.map_color),
+            (Some(12), Some([0x46, 0x40, 0x2E]))
+        );
+        assert_eq!(c.custom_model_data.floats, [3.0]);
+        assert!(c.has("map_id") && c.has("custom_model_data") && !c.has("dyed_color"));
+    }
+
+    #[test]
+    fn text_displays_read_their_text_and_look() {
+        let nbt = compound(vec![
+            ("id", s("minecraft:text_display")),
+            ("Pos", pos(1.5, 70.0, 2.5)),
+            ("text", s("Hello")),
+            ("line_width", Value::Int(50)),
+            ("background", Value::Int(-16777216)),
+            ("text_opacity", Value::Byte(-128)),
+            ("shadow", Value::Byte(1)),
+            ("alignment", s("left")),
+            (
+                "brightness",
+                compound(vec![("block", Value::Int(12)), ("sky", Value::Int(15))]),
+            ),
+        ]);
+        let EntityKind::TextDisplay(t) = parse_entity("minecraft:text_display", &nbt).unwrap().kind
+        else {
+            panic!("not a text display");
+        };
+        assert_eq!(crate::plain_text(&t.text), "Hello");
+        assert_eq!(
+            (t.line_width, t.background, t.text_opacity),
+            (50, 0xFF00_0000, 128)
+        );
+        assert!(t.shadow && !t.see_through && !t.default_background);
+        assert_eq!((t.alignment, t.brightness), (TextAlign::Left, Some(12)));
+        // Defaults.
+        let bare = compound(vec![("Pos", pos(0.0, 0.0, 0.0))]);
+        let EntityKind::TextDisplay(t) =
+            parse_entity("minecraft:text_display", &bare).unwrap().kind
+        else {
+            panic!()
+        };
+        assert!(t.text.is_empty());
+        assert_eq!(
+            (t.line_width, t.background, t.text_opacity),
+            (200, 0x4000_0000, 255)
+        );
+        assert_eq!(
+            (t.alignment, t.brightness, t.shadow),
+            (TextAlign::Center, None, false)
+        );
+    }
+
+    #[test]
     fn item_frames_with_items() {
         let frame = compound(vec![
             ("id", s("minecraft:glow_item_frame")),
@@ -535,10 +893,7 @@ pub(crate) mod tests {
                 glow: true,
                 facing: Direction::North,
                 block_pos: IVec3::new(0, 70, 0),
-                item: Some(ItemStack {
-                    id: "minecraft:diamond".into(),
-                    count: 1
-                }),
+                item: Some(ItemStack::new("minecraft:diamond")),
                 item_rotation: 3,
                 invisible: true,
             })
@@ -706,6 +1061,7 @@ pub(crate) mod tests {
                 kept: 2,
                 skipped: 1,
                 invalid: 1,
+                maps: 0,
             }
         );
         let EntityKind::BlockDisplay(d) = &entities[1].kind else {
