@@ -8,9 +8,11 @@
 
 pub(crate) mod assets;
 mod biome;
+mod block_entity;
 mod entity;
 pub(crate) mod fluid;
 mod light;
+mod text;
 mod tint;
 
 use aktis_assets::{AlphaKind, Direction};
@@ -20,6 +22,7 @@ use rayon::prelude::*;
 
 pub use assets::{MeshAssets, UnknownBlocks};
 pub use biome::BiomeTinting;
+pub use block_entity::{BlockEntityMeshStats, mesh_block_entities};
 pub use entity::{EntityMeshStats, mesh_entities};
 pub use light::light_level;
 pub use tint::{DRY_FOLIAGE, FOLIAGE, GRASS, TintKind, WATER, tint_color, tint_kind};

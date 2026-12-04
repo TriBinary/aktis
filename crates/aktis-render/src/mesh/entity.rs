@@ -197,12 +197,7 @@ pub fn mesh_entities(
     assets: &MeshAssets,
     mesh: &mut WorldMesh,
 ) -> EntityMeshStats {
-    let mut sink = Sink {
-        assets,
-        origin: mesh.origin,
-        out: HashMap::new(),
-        quads: 0,
-    };
+    let mut sink = Sink::new(assets, mesh.origin);
     let mut stats = EntityMeshStats::default();
     let ea = &assets.entities;
     for e in entities {
@@ -314,17 +309,31 @@ fn display_matrix(
 }
 
 /// Collects entity quads per section.
-struct Sink<'a> {
-    assets: &'a MeshAssets,
+pub(crate) struct Sink<'a> {
+    pub(crate) assets: &'a MeshAssets,
     origin: IVec3,
     out: HashMap<IVec3, SectionMesh>,
-    quads: usize,
+    pub(crate) quads: usize,
+    /// The block the next quads belong to (block entities, M16): their origin names it as
+    /// a block quad with its state. `None`: entity quads, attributed to the block holding
+    /// their centre.
+    pub(crate) owner: Option<(IVec3, aktis_world::BlockId)>,
 }
 
-impl Sink<'_> {
+impl<'a> Sink<'a> {
+    pub(crate) fn new(assets: &'a MeshAssets, origin: IVec3) -> Self {
+        Self {
+            assets,
+            origin,
+            out: HashMap::new(),
+            quads: 0,
+            owner: None,
+        }
+    }
+
     /// One quad; `p` relative to the mesh origin, counter-clockwise seen from the front.
     #[allow(clippy::too_many_arguments)]
-    fn quad(
+    pub(crate) fn quad(
         &mut self,
         p: [Vec3; 4],
         uv: [Vec2; 4],
@@ -355,11 +364,17 @@ impl Sink<'_> {
             AlphaKind::Translucent => &mut section.translucent,
         };
         let layer = u16::try_from(layer).unwrap_or(u16::MAX);
-        // A hair back against the normal, so a face on a block boundary counts towards
-        // the block it closes off (the top of a painting belongs to its own block).
-        let inside = centre - n.normalize() * 1e-3;
-        let block = (inside + self.origin.as_vec3()).floor().as_ivec3();
-        let origin = super::origin(block - key * 16, super::QuadKind::Entity, aktis_world::AIR);
+        let origin = match self.owner {
+            Some((block, state)) => super::origin(block - key * 16, super::QuadKind::Block, state),
+            None => {
+                // A hair back against the normal, so a face on a block boundary counts
+                // towards the block it closes off (the top of a painting belongs to its own
+                // block).
+                let inside = centre - n.normalize() * 1e-3;
+                let block = (inside + self.origin.as_vec3()).floor().as_ivec3();
+                super::origin(block - key * 16, super::QuadKind::Entity, aktis_world::AIR)
+            }
+        };
         target.push_quad(
             std::array::from_fn(|i| {
                 Vertex::new(
@@ -529,7 +544,7 @@ impl Sink<'_> {
     }
 
     /// Adds the collected quads to `mesh`, keeping its sections sorted.
-    fn merge_into(self, mesh: &mut WorldMesh) {
+    pub(crate) fn merge_into(self, mesh: &mut WorldMesh) {
         let mut index: HashMap<IVec3, usize> = mesh
             .sections
             .iter()
@@ -556,7 +571,7 @@ impl Sink<'_> {
 }
 
 /// UV corners top-left, bottom-left, bottom-right, top-right of a rectangle.
-fn uv_rect(u0: f32, v0: f32, u1: f32, v1: f32) -> [Vec2; 4] {
+pub(crate) fn uv_rect(u0: f32, v0: f32, u1: f32, v1: f32) -> [Vec2; 4] {
     [
         Vec2::new(u0, v0),
         Vec2::new(u0, v1),

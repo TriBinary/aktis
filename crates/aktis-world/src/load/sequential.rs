@@ -106,6 +106,10 @@ fn decode_chunk(bytes: &[u8], cx: i32, cz: i32, grid: &mut BlockGrid) -> Result<
         return Ok(false);
     }
     let sel = *grid.selection();
+    // Block entities (M16; added after the parallel loader replaced this one).
+    for e in read_block_entities(&chunk.block_entities, cx, cz, &sel) {
+        grid.insert_block_entity(e);
+    }
     // Light of every section (a missing sky array looks upwards, past the selection).
     if chunk.is_light_on.unwrap_or(0) != 0 {
         let mut light = crate::light::ChunkLight::default();

@@ -167,6 +167,13 @@ fn loads_real_world_around_spawn() {
     }
     eprintln!("block light at glowing blocks (level → count): {glow:?}");
 
+    // Block entities kept in the selection (M16).
+    let mut by_kind = std::collections::BTreeMap::<&str, usize>::new();
+    for e in grid.block_entities() {
+        *by_kind.entry(e.id.as_str()).or_default() += 1;
+    }
+    eprintln!("block entities kept by id: {by_kind:?}");
+
     // Entities in the same area: none of the chunks may fail; print what was found.
     let (entities, estats) = world
         .load_entities(Dimension::Overworld, &sel)

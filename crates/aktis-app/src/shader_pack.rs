@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
 use aktis_render::GpuContext;
-use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
+use aktis_render::mesh::{MeshAssets, mesh_block_entities, mesh_entities, mesh_world};
 use aktis_sp::atlas::Atlas;
 use aktis_sp::runner::ShaderPackRenderer;
 use aktis_sp::sky::CelestialTextures;
@@ -254,6 +254,7 @@ fn build(
         // mesh as it goes, so the whole world's pack vertices never sit on the CPU.
         let mut world_mesh = mesh_world(&w.grid, &w.assets);
         mesh_entities(&w.entities, &w.assets, &mut world_mesh);
+        mesh_block_entities(&w.grid, &w.assets, &mut world_mesh);
         let origin = world_mesh.origin;
         check()?;
         stage(BuildStage::Uploading);

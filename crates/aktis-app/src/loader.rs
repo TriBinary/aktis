@@ -26,7 +26,9 @@ use aktis_assets::{AssetStack, BiomeColors, BlockTags};
 use aktis_pt::accel::QuadGrid;
 use aktis_pt::far::FarField;
 use aktis_render::lod::{FarMesh, LodPalette, mesh_far};
-use aktis_render::mesh::{BiomeTinting, MeshAssets, WorldMesh, mesh_entities, mesh_world};
+use aktis_render::mesh::{
+    BiomeTinting, MeshAssets, WorldMesh, mesh_block_entities, mesh_entities, mesh_world,
+};
 use aktis_sp::sky::CelestialTextures;
 use aktis_world::lod::{FarArea, FarTerrain};
 use aktis_world::{BlockGrid, Dimension, Entity, Selection, World};
@@ -358,8 +360,7 @@ fn load(
     let (stack, warnings) = AssetStack::open(&req.jar, &req.packs)
         .with_context(|| format!("opening client jar {}", req.jar.display()))?;
     let packs_used = stack.by_priority().count() - 1;
-    let mut assets =
-        MeshAssets::build_with_entities(&stack, grid.states(), &entities, req.max_texture_size);
+    let mut assets = MeshAssets::build_for_grid(&stack, &grid, &entities, req.max_texture_size);
     assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
     // Biome colours from the jar and the save's datapacks (M10).
     let datapacks = BiomeColors::datapacks(&req.world);
@@ -493,10 +494,11 @@ pub fn build_far_field(
     Some(field)
 }
 
-/// Meshes blocks and entities (the same for every engine).
+/// Meshes blocks, entities and block entities (the same for every engine).
 pub fn build_mesh(grid: &BlockGrid, entities: &[Entity], assets: &MeshAssets) -> WorldMesh {
     let mut mesh = mesh_world(grid, assets);
     mesh_entities(entities, assets, &mut mesh);
+    mesh_block_entities(grid, assets, &mut mesh);
     mesh
 }
 
@@ -865,9 +867,9 @@ pub(crate) mod tests {
     pub(crate) fn pack_world(t: &Temp) -> Arc<crate::shader_pack::PackWorld> {
         let b = blocks();
         let (stack, _) = AssetStack::open(&jar(t), &[]).unwrap();
-        let assets = MeshAssets::build_with_entities(
+        let assets = MeshAssets::build_for_grid(
             &stack,
-            b.grid.states(),
+            &b.grid,
             &b.entities,
             aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
         );

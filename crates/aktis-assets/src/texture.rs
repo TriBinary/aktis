@@ -89,16 +89,31 @@ impl TextureArray {
         textures: impl IntoIterator<Item = ResourceLocation>,
         max_size: u32,
     ) -> Self {
+        Self::build_with_images(stack, textures, &[], max_size).0
+    }
+
+    /// Like [`Self::build_capped`], also packing `images` made by Aktis (sign text, banner
+    /// designs; M16, ADR 0034) into extra layers after the textures. Several images share a
+    /// layer (shelf packing, a 2-texel transparent gutter around each image that has room
+    /// for one); the layer size rises to fit the largest image, within the cap. An image too
+    /// big for a layer is halved until it fits. Returns where each image landed, in
+    /// `images`' order.
+    pub fn build_with_images(
+        stack: &AssetStack,
+        textures: impl IntoIterator<Item = ResourceLocation>,
+        images: &[RgbaImage],
+        max_size: u32,
+    ) -> (Self, Vec<PackedImage>) {
         let unique: BTreeSet<ResourceLocation> = textures.into_iter().collect();
-        let mut images = vec![Image::missing()];
+        let mut layers = vec![Image::missing()];
         let mut sources = vec![None];
         let mut index = HashMap::with_capacity(unique.len());
         for loc in unique {
             match load_first_frame(stack, &loc) {
                 Ok((img, frame)) => {
-                    index.insert(loc.clone(), images.len() as u32);
+                    index.insert(loc.clone(), layers.len() as u32);
                     sources.push(Some((loc, frame)));
-                    images.push(img);
+                    layers.push(img);
                 }
                 Err(e) => {
                     log::warn!("texture {loc}: {e}; using the missing texture");
@@ -106,9 +121,39 @@ impl TextureArray {
                 }
             }
         }
-        let mut array = Self::from_images(images, index, clamp_texture_size_cap(max_size));
+        let cap = clamp_texture_size_cap(max_size);
+        let image_need = images
+            .iter()
+            .map(|i| i.width.max(i.height).next_power_of_two())
+            .max()
+            .unwrap_or(1);
+        let mut packed = Vec::new();
+        if !images.is_empty() {
+            let texture_need = layers
+                .iter()
+                .map(|i| i.width.max(i.height))
+                .max()
+                .unwrap_or(1)
+                .next_power_of_two();
+            let size = texture_need.max(image_need).min(cap);
+            let (pages, rects) = pack_images(images, size, layers.len() as u32);
+            log::info!(
+                "{} generated images packed into {} layers of {size} px",
+                images.len(),
+                pages.len()
+            );
+            for page in pages {
+                layers.push(page);
+                sources.push(None);
+            }
+            packed = rects;
+        }
+        let mut array = Self::from_images(layers, index, cap);
+        if !images.is_empty() {
+            array.natural_size = array.natural_size.max(image_need);
+        }
         array.pbr = PbrMaps::build(stack, &sources, array.size);
-        array
+        (array, packed)
     }
 
     fn from_images(images: Vec<Image>, index: HashMap<ResourceLocation, u32>, cap: u32) -> Self {
@@ -247,6 +292,195 @@ impl TextureArray {
             .copied()
             .unwrap_or(AlphaKind::Opaque)
     }
+}
+
+/// Transparent border around each packed image, in texels (keeps the first mip level from
+/// mixing neighbours).
+const PACK_GUTTER: u32 = 2;
+
+/// An RGBA8 (sRGB, straight alpha) image: a texture read with [`read_image`], or one Aktis
+/// makes (sign text, banner designs) for [`TextureArray::build_with_images`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RgbaImage {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Pixels, rows top to bottom, 4 bytes each.
+    pub rgba: Vec<u8>,
+}
+
+impl RgbaImage {
+    /// A fully transparent image.
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            rgba: vec![0; (width * height * 4) as usize],
+        }
+    }
+
+    /// The pixel at (`x`, `y`); transparent outside the image.
+    pub fn pixel(&self, x: i64, y: i64) -> [u8; 4] {
+        if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
+            return [0; 4];
+        }
+        let i = ((y as usize) * self.width as usize + x as usize) * 4;
+        self.rgba[i..i + 4].try_into().expect("4 bytes")
+    }
+
+    /// Sets the pixel at (`x`, `y`); outside the image does nothing.
+    pub fn set(&mut self, x: i64, y: i64, p: [u8; 4]) {
+        if x < 0 || y < 0 || x >= i64::from(self.width) || y >= i64::from(self.height) {
+            return;
+        }
+        let i = ((y as usize) * self.width as usize + x as usize) * 4;
+        self.rgba[i..i + 4].copy_from_slice(&p);
+    }
+
+    /// Draws `p` over the pixel at (`x`, `y`) ("over" blending in sRGB, as the game's
+    /// framebuffer does); outside the image does nothing.
+    pub fn blend(&mut self, x: i64, y: i64, p: [u8; 4]) {
+        let d = self.pixel(x, y);
+        let (sa, da) = (f32::from(p[3]) / 255.0, f32::from(d[3]) / 255.0);
+        let a = sa + da * (1.0 - sa);
+        if a <= 0.0 {
+            return;
+        }
+        let mut out = [0u8; 4];
+        for c in 0..3 {
+            let v = (f32::from(p[c]) * sa + f32::from(d[c]) * da * (1.0 - sa)) / a;
+            out[c] = v.round().clamp(0.0, 255.0) as u8;
+        }
+        out[3] = (a * 255.0).round() as u8;
+        self.set(x, y, out);
+    }
+
+    /// Half the size (rounded up), each pixel the alpha-weighted mean of up to 2×2 pixels in
+    /// linear light.
+    pub fn halved(&self) -> Self {
+        let (w, h) = (
+            self.width.div_ceil(2).max(1),
+            self.height.div_ceil(2).max(1),
+        );
+        let mut out = Self::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let (x2, y2) = (i64::from(2 * x), i64::from(2 * y));
+                let quad = [
+                    self.pixel(x2, y2),
+                    self.pixel(x2 + 1, y2),
+                    self.pixel(x2, y2 + 1),
+                    self.pixel(x2 + 1, y2 + 1),
+                ];
+                out.set(i64::from(x), i64::from(y), albedo_filter(&quad));
+            }
+        }
+        out
+    }
+}
+
+impl From<Image> for RgbaImage {
+    fn from(i: Image) -> Self {
+        Self {
+            width: i.width,
+            height: i.height,
+            rgba: i.rgba,
+        }
+    }
+}
+
+/// Decodes a whole texture image, `assets/<ns>/textures/<path>.png` (no animation frame
+/// cut out): font pages, banner patterns.
+pub fn read_image(stack: &AssetStack, loc: &ResourceLocation) -> Result<RgbaImage, AssetError> {
+    read_png(stack, loc).map(RgbaImage::from)
+}
+
+/// Where a packed image landed in the array.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PackedImage {
+    /// Its layer.
+    pub layer: u32,
+    /// Its rectangle in the layer's UVs: `u0, v0, u1, v1` (v down).
+    pub uv: [f32; 4],
+}
+
+/// Shelf-packs `images` into `size`×`size` layers numbered from `first_layer`.
+fn pack_images(
+    images: &[RgbaImage],
+    size: u32,
+    first_layer: u32,
+) -> (Vec<Image>, Vec<PackedImage>) {
+    let g = PACK_GUTTER;
+    // Halve images that don't fit a layer.
+    let fitted: Vec<std::borrow::Cow<'_, RgbaImage>> = images
+        .iter()
+        .map(|img| {
+            let mut img = std::borrow::Cow::Borrowed(img);
+            while img.width > size || img.height > size {
+                if img.width <= 1 && img.height <= 1 {
+                    break;
+                }
+                img = std::borrow::Cow::Owned(img.halved());
+            }
+            img
+        })
+        .collect();
+    let mut order: Vec<usize> = (0..images.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse((fitted[i].height, fitted[i].width)));
+    let mut pages: Vec<Image> = Vec::new();
+    let mut rects = vec![
+        PackedImage {
+            layer: 0,
+            uv: [0.0; 4]
+        };
+        images.len()
+    ];
+    let (mut x, mut y, mut shelf) = (size, 0u32, 0u32);
+    for i in order {
+        let img = &fitted[i];
+        // An image filling the layer (a 64 px banner in a 64 px layer) goes without gutter.
+        let g = if img.width + 2 * g <= size && img.height + 2 * g <= size {
+            g
+        } else {
+            0
+        };
+        let (cw, ch) = (img.width + 2 * g, img.height + 2 * g);
+        if x + cw > size {
+            // Next shelf, or a new layer.
+            y += shelf;
+            x = 0;
+            shelf = 0;
+        }
+        if pages.is_empty() || y + ch > size {
+            pages.push(Image::solid(size, [0; 4]));
+            x = 0;
+            y = 0;
+            shelf = 0;
+        }
+        let page = pages.last_mut().expect("a page");
+        for py in 0..img.height {
+            for px in 0..img.width {
+                let (tx, ty) = (x + g + px, y + g + py);
+                let s = img.pixel(i64::from(px), i64::from(py));
+                let d = ((ty * size + tx) * 4) as usize;
+                page.rgba[d..d + 4].copy_from_slice(&s);
+            }
+        }
+        let f = size as f32;
+        rects[i] = PackedImage {
+            layer: first_layer + pages.len() as u32 - 1,
+            uv: [
+                (x + g) as f32 / f,
+                (y + g) as f32 / f,
+                (x + g + img.width) as f32 / f,
+                (y + g + img.height) as f32 / f,
+            ],
+        };
+        x += cw;
+        shelf = shelf.max(ch);
+    }
+    (pages, rects)
 }
 
 /// Every texture referenced by `models` (deduplicated), for [`TextureArray::build`].
@@ -675,6 +909,118 @@ mod tests {
             let s = (16 >> level) as usize;
             assert_eq!(a.mip_data(level).len(), 4 * s * s * 4);
         }
+    }
+
+    fn solid_image(w: u32, h: u32, p: [u8; 4]) -> RgbaImage {
+        let mut img = RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                img.set(i64::from(x), i64::from(y), p);
+            }
+        }
+        img
+    }
+
+    #[test]
+    fn generated_images_share_layers_and_raise_the_size() {
+        let pack = Pack::new("packed");
+        pack.png("block/red", 16, 16, |_, _| [255, 0, 0, 255]);
+        let stack = pack.stack();
+        let images = [
+            solid_image(94, 42, [10, 20, 30, 255]),
+            solid_image(94, 42, [40, 50, 60, 255]),
+            solid_image(8, 8, [70, 80, 90, 255]),
+        ];
+        let (a, rects) = TextureArray::build_with_images(&stack, [loc("block/red")], &images, 128);
+        // The 94 px images need 128 px layers; the block texture is scaled up to them.
+        assert_eq!(a.size(), 128);
+        assert_eq!(a.natural_size(), 128);
+        assert_eq!(a.layer_count(), 3); // missing, red, one page
+        assert_eq!(
+            pixel(&a, 0, a.layer(&loc("block/red")), 100, 100),
+            [255, 0, 0, 255]
+        );
+        for (img, r) in images.iter().zip(&rects) {
+            assert_eq!(r.layer, 2);
+            let (x, y) = ((r.uv[0] * 128.0) as u32, (r.uv[1] * 128.0) as u32);
+            assert_eq!(((r.uv[2] - r.uv[0]) * 128.0).round() as u32, img.width);
+            assert_eq!(((r.uv[3] - r.uv[1]) * 128.0).round() as u32, img.height);
+            assert_eq!(pixel(&a, 0, 2, x, y), img.pixel(0, 0));
+            assert_eq!(
+                pixel(&a, 0, 2, x + img.width - 1, y + img.height - 1),
+                img.pixel(0, 0)
+            );
+            // The gutter stays transparent.
+            assert_eq!(pixel(&a, 0, 2, x - 1, y)[3], 0);
+        }
+        // Rectangles don't overlap.
+        for (i, a) in rects.iter().enumerate() {
+            for b in &rects[i + 1..] {
+                let apart = a.uv[2] <= b.uv[0]
+                    || b.uv[2] <= a.uv[0]
+                    || a.uv[3] <= b.uv[1]
+                    || b.uv[3] <= a.uv[1];
+                assert!(apart, "{a:?} overlaps {b:?}");
+            }
+        }
+        assert_eq!(a.alpha(2), AlphaKind::Cutout);
+    }
+
+    #[test]
+    fn generated_images_fill_more_layers_and_shrink_under_the_cap() {
+        let pack = Pack::new("packed-cap");
+        pack.png("block/red", 16, 16, |_, _| [255, 0, 0, 255]);
+        let stack = pack.stack();
+        // Four 60×60 images: one per 64 px layer.
+        let images: Vec<_> = (0..4)
+            .map(|i| solid_image(60, 60, [i, 0, 0, 255]))
+            .collect();
+        let (a, rects) = TextureArray::build_with_images(&stack, [loc("block/red")], &images, 128);
+        assert_eq!(a.size(), 64);
+        assert_eq!(
+            rects.iter().map(|r| r.layer).collect::<Vec<_>>(),
+            [2, 3, 4, 5]
+        );
+        // A 64 px image fills a 64 px layer without gutter.
+        let (a, rects) = TextureArray::build_with_images(
+            &stack,
+            [loc("block/red")],
+            &[solid_image(64, 64, [9, 9, 9, 255])],
+            128,
+        );
+        assert_eq!(a.size(), 64);
+        assert_eq!(rects[0].uv, [0.0, 0.0, 1.0, 1.0]);
+        // Under a 32 px cap a 94 px image is halved twice (24 × 11).
+        let (a, rects) = TextureArray::build_with_images(
+            &stack,
+            [loc("block/red")],
+            &[solid_image(94, 42, [1, 2, 3, 255])],
+            32,
+        );
+        assert_eq!(a.size(), 32);
+        assert_eq!(a.natural_size(), 128);
+        let w = ((rects[0].uv[2] - rects[0].uv[0]) * 32.0).round() as u32;
+        let h = ((rects[0].uv[3] - rects[0].uv[1]) * 32.0).round() as u32;
+        assert_eq!((w, h), (24, 11));
+    }
+
+    #[test]
+    fn rgba_image_blends_and_halves() {
+        let mut img = RgbaImage::new(3, 1);
+        img.set(0, 0, [255, 0, 0, 255]);
+        img.blend(0, 0, [0, 0, 255, 128]);
+        let p = img.pixel(0, 0);
+        assert_eq!(p[3], 255);
+        assert!(
+            p[0] > 120 && p[0] < 135 && p[2] > 120 && p[2] < 135,
+            "{p:?}"
+        );
+        img.blend(1, 0, [0, 255, 0, 255]);
+        assert_eq!(img.pixel(1, 0), [0, 255, 0, 255]);
+        assert_eq!(img.pixel(-1, 0), [0; 4]);
+        let half = img.halved();
+        assert_eq!((half.width, half.height), (2, 1));
+        assert_eq!(half.pixel(1, 0), [0; 4]); // the transparent third column
     }
 
     #[test]

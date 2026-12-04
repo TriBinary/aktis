@@ -1,10 +1,12 @@
 //! The loaded part of a world: sections of interned block-state ids.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use glam::IVec3;
 
-use crate::{BiomeId, BiomeMap, Biomes, BlockState, Light, LightData, Selection, WorldError};
+use crate::{
+    BiomeId, BiomeMap, Biomes, BlockEntity, BlockState, Light, LightData, Selection, WorldError,
+};
 
 /// Index into [`BlockStates`].
 pub type BlockId = u16;
@@ -108,6 +110,18 @@ pub struct BlockGrid {
     sections: HashMap<IVec3, Section>,
     light: LightData,
     biomes: BiomeMap,
+    /// Block entities inside the selection, by position (M16).
+    block_entities: BTreeMap<IVec3Key, BlockEntity>,
+}
+
+/// A block position ordered y, z, x (so block entities list in the order sections do).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct IVec3Key(i32, i32, i32);
+
+impl From<IVec3> for IVec3Key {
+    fn from(p: IVec3) -> Self {
+        Self(p.y, p.z, p.x)
+    }
 }
 
 impl BlockGrid {
@@ -119,6 +133,7 @@ impl BlockGrid {
             sections: HashMap::new(),
             light: LightData::default(),
             biomes: BiomeMap::default(),
+            block_entities: BTreeMap::new(),
         }
     }
 
@@ -231,8 +246,36 @@ impl BlockGrid {
         }
     }
 
-    /// Forgets a chunk column's blocks, light and biomes (before it is read again).
+    /// The block entities inside the selection (M16), ordered by y, then z, then x.
+    pub fn block_entities(&self) -> impl Iterator<Item = &BlockEntity> {
+        self.block_entities.values()
+    }
+
+    /// The block entity at a position, if any.
+    pub fn block_entity(&self, pos: IVec3) -> Option<&BlockEntity> {
+        self.block_entities.get(&pos.into())
+    }
+
+    /// Number of block entities.
+    pub fn block_entity_count(&self) -> usize {
+        self.block_entities.len()
+    }
+
+    /// Stores a block entity (replacing one at the same position). Positions outside the
+    /// selection are ignored (returns false).
+    pub fn insert_block_entity(&mut self, entity: BlockEntity) -> bool {
+        if !self.selection.contains(entity.pos) {
+            return false;
+        }
+        self.block_entities.insert(entity.pos.into(), entity);
+        true
+    }
+
+    /// Forgets a chunk column's blocks, light, biomes and block entities (before it is read
+    /// again).
     pub(crate) fn clear_chunk(&mut self, cx: i32, cz: i32) {
+        self.block_entities
+            .retain(|_, e| (e.pos.x.div_euclid(16), e.pos.z.div_euclid(16)) != (cx, cz));
         self.sections.retain(|k, _| (k.x, k.z) != (cx, cz));
         self.light.remove_chunk(cx, cz);
         self.biomes.remove_column(cx, cz);

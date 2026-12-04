@@ -11,10 +11,14 @@
 //! - Load PBR maps following the LabPBR convention (`_n` normal, `_s` specular).
 //! - Read the moon's phase textures and the cloud map for the sky.
 //! - Read block tags from the jar and a save's datapacks (material overrides).
+//! - Fonts, dye colours and banner patterns for block entities (sign text, banners).
 
+mod banner;
 mod biome;
 mod blockstate;
 mod celestial;
+mod dye;
+mod font;
 pub mod install;
 mod item;
 mod location;
@@ -26,12 +30,15 @@ mod source;
 mod tags;
 mod texture;
 
+pub use banner::{BANNER_BASE, BASE_PATTERN, banner_base, banner_pattern_texture, compose_banner};
 pub use biome::{BiomeColors, BiomeInfo, BiomeTints, Colormap, DEFAULT_WATER, GrassModifier, Rgb};
 pub use blockstate::{
     BlockStateDef, Condition, ModelRef, MultipartCase, PropTest, Properties, Selected,
     WeightedModels, position_seed,
 };
 pub use celestial::{CLOUDS_TEXTURE, CloudMap, MOON_PHASE_FILES, MoonPhases};
+pub use dye::DyeColor;
+pub use font::{Font, Glyph, GlyphBitmap};
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use item::{
     DisplayContext, DisplayTransforms, ItemDefinition, ItemModel, ItemModelRef, ItemSelection,
@@ -52,7 +59,8 @@ pub use source::{AssetSource, AssetStack, PackMeta, PackWarning, PackWarningKind
 pub use tags::BlockTags;
 pub use texture::{
     AlphaKind, DEFAULT_MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE_CAP, MIN_TEXTURE_SIZE_CAP, MISSING_LAYER,
-    TextureArray, clamp_texture_size_cap, referenced_textures, texture_array_bytes,
+    PackedImage, RgbaImage, TextureArray, clamp_texture_size_cap, read_image, referenced_textures,
+    texture_array_bytes,
 };
 
 /// Errors produced while loading assets.

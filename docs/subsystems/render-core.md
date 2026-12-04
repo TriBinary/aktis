@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, sign text and banners), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
 since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
@@ -174,11 +174,14 @@ MeshAssets::build(stack, grid.states())   blockstates → baked models (every we
                                           texture array, per-state face coverage and tint
 mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → SectionMesh
 mesh_entities(&entities, &assets, &mut m) entity quads added to the sections (M4)
+mesh_block_entities(&grid, &assets, &mut m) sign text and banner quads (M16)
 ```
 
 `MeshAssets::build_capped(stack, states, max_texture_size)` limits the texture layer size
 (ADR 0009); `build` uses the default 128 px. `build_with_entities(stack, states, entities,
-max_texture_size)` also loads what the entities need (see "Entities" below).
+max_texture_size)` also loads what the entities need (see "Entities" below);
+`build_for_grid(stack, &grid, entities, max_texture_size)` (M16) also makes the pictures of
+the grid's block entities (see "Block entities" below). The app uses `build_for_grid`.
 
 - **Output:** `WorldMesh { origin, sections: Vec<SectionMesh>, stats }`. Each `SectionMesh`
   has `opaque`, `cutout` and `translucent` `MeshData` (four vertices per quad, CCW; no index
@@ -319,6 +322,72 @@ textures to the one texture array.
   its default dye, map, block item, glow frame), an item display and a 2× lantern display
   lighting the sand in the path view.
 
+### Block entities (`mesh/block_entity.rs`, `mesh/text.rs`, M16)
+
+`mesh_block_entities(&grid, &assets, &mut mesh) → BlockEntityMeshStats { drawn, skipped,
+quads }` adds what the game draws in code for the block entities `aktis-world` reads, into
+the same `WorldMesh` as blocks and entities, so every engine draws them. `assets` must come
+from `MeshAssets::build_for_grid` with the same grid: it draws sign text and banner designs
+on the CPU and packs them into the shared texture array (ADR 0034; see
+[assets.md → Textures](assets.md#textures)). Geometry is Aktis's own tables (ADR 0035).
+Quads go through the entity sink (sections, fixed-point vertices, light as for entities), but
+their `QuadOrigin` is `QuadKind::Block` with the block's state, so shader packs see them as
+that block (decision 12).
+
+In 26.x the sign boards, beds, bells, lecterns and enchanting tables are ordinary block
+models; done so far: **sign text** (task 2) and **banners** (task 3). Chests, shulker boxes,
+heads, decorated pots and conduits still draw nothing (tasks 4–6).
+
+**Sign text.** One image per sign side with text, drawn with the pack's default font
+(`aktis_assets::Font`):
+
+| | Standing / wall sign | Hanging / wall hanging sign |
+|---|---|---|
+| Line height, max width (font px) | 10, 90 | 9, 60 |
+| Block per font px | 1/96 | 0.9/64 |
+| Board centre (block px, x, y) | standing (8, 13.333), wall (8, 8.333) | (8, 5) |
+| Front / back face z (block px) | standing 8.667 / 7.333, wall 1.667 / 0.333 | 9 / 7 |
+
+- The image is (max width + 4) × (4 × line height + 4) font px: a 2 px margin round four
+  lines, each line centred and cut at the max width. Finer fonts than vanilla (glyph scale
+  < 1) draw at 2–4 texels per font px.
+- Styles: colour (a span's own colour, else the sign's dye `text_rgb`), bold (drawn twice,
+  1 px apart, +1 advance), italic (slanted a quarter pixel per pixel, top to the right),
+  underline, strikethrough;
+  obfuscated is drawn plain.
+- Plain text uses the dark colour (dye text colour × 0.4). **Glowing** text uses the dye
+  colour with a one-pixel outline in eight directions in the dark colour (black glowing text:
+  cream `#F0EBCC`), is unshaded and emits at block light 15.
+- The text quad floats 0.08 block px off the board. The back side is the front turned 180°
+  about the board's middle, so it reads the right way from behind.
+- Turn (clockwise seen from above): standing kinds `rotation × 22.5°`; wall kinds facing
+  south 0°, west 90°, north 180°, east 270°.
+- Signs without text, or whose block isn't a sign, draw nothing and count as `skipped`.
+
+**Banners.** The game's banner model (a 20×40×1 cloth, a 2×42×2 pole, a 20×2×2 bar in
+model px) at 2/3 scale, 1/24 block per model px; faces are box-unwrapped in the 64×64 banner
+texture (cloth at (0, 0), pole at (44, 0), bar at (0, 42)).
+
+| | Pole | Bar (y) | Cloth (y, z) |
+|---|---|---|---|
+| Standing | x, z 0.5 ± 1/24, y 0..1.75 | 1.75..1.833 | 1/6..1.833, 0.542..0.583 |
+| Wall | none | 0.771..0.854 | −0.8125..0.854, 0.104..0.146 |
+
+- Standing banners turn by `rotation × 22.5°`, wall banners by `facing` as wall signs.
+- Each banner's design is `banner_base` plus the `base` pattern in the banner's colour,
+  then its layers, tinted with the dyes' `texture_rgb` (`aktis_assets::compose_banner`).
+  Identical designs (same colour and layers) share one image; pattern masks are loaded once.
+  A missing pattern texture leaves that layer out (logged).
+- Banners stand still (decision 11): no wind.
+
+Reference (behaviour only, GPL; nothing copied): Chunky's `SignEntity`, `HangingSignEntity`,
+`WallSignEntity`, `StandingBanner`, `WallBanner` and `BannerDesign`. Numbers from the
+game's published sign and banner renderer behaviour, checked against Chunky's.
+
+Checked: mesh tests for text position, glow, turning and both sides; signs without text;
+banner layer order and shared designs; text layout and style tests; packing tests in
+`aktis-assets`.
+
 ### Preview engine (`preview`)
 
 `PreviewRenderer::new(gpu)`, `upload_world(gpu, &mesh, assets.textures())`, then
@@ -399,6 +468,13 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 - EXR is single-part with prefixed layers rather than one part per pass: the most widely read
   layout (Nuke, Blender, Resolve). Deep data and half floats aren't written. (Default: `f32`
   only.)
+
+- Block entities: the hanging-sign text's vertical centre is an approximation, and wall
+  banner placement hasn't been compared with the game in a save yet. (Default: check by eye
+  on a save with signs and banners at the review.)
+- Every sign side with text adds an image to the texture array (about a quarter of a 128 px
+  layer per side); a selection with thousands of signs grows the array accordingly.
+  (Default: accept; dedupe identical text if it matters.)
 
 - Entity placement details not compared with the game yet: the framed item's depth (7/16)
   and rotation direction, the item display's extra 180° turn, and the display rotation

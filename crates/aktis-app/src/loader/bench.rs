@@ -21,7 +21,7 @@ use aktis_assets::AssetStack;
 use aktis_pt::PathTracer;
 use aktis_pt::accel::QuadGrid;
 use aktis_render::GpuContext;
-use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
+use aktis_render::mesh::{MeshAssets, mesh_block_entities, mesh_entities, mesh_world};
 use aktis_render::preview::PreviewRenderer;
 use aktis_sp::engine::ShaderPackEngine;
 use aktis_sp::sky::CelestialTextures;
@@ -240,9 +240,9 @@ fn m8_big_world() {
 
     t.start();
     let (stack, _) = AssetStack::open(std::path::Path::new(&jar), &[]).unwrap();
-    let assets = MeshAssets::build_with_entities(
+    let assets = MeshAssets::build_for_grid(
         &stack,
-        grid.states(),
+        &grid,
         &entities,
         aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
     );
@@ -254,6 +254,7 @@ fn m8_big_world() {
     t.start();
     let mut mesh = mesh_world(&grid, &assets);
     mesh_entities(&entities, &assets, &mut mesh);
+    mesh_block_entities(&grid, &assets, &mut mesh);
     let mesh_bytes = mesh.heap_bytes();
     let quads = mesh.stats.quads;
     t.row(&gpu, "Mesh (CPU)", Some(mesh_bytes));

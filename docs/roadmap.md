@@ -21,7 +21,7 @@ finishes.
 | M13 | Water | Waves, water plane, clarity and colour, murky water, preview water | Done |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Done |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Done |
-| M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Planned |
+| M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | In progress |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Planned |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Planned |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Planned |
@@ -2211,7 +2211,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M16: Block entities (planned)
+### M16: Block entities (in progress)
 
 Goal: the blocks the game draws with code instead of models look right.
 
@@ -2223,12 +2223,60 @@ Decisions:
 3. Entity models: rebuilt in code from the game's geometry, described in Aktis's own data. [Yes;
    textures always from the user's jar]
 
-- [ ] 1. **Block entity reading** (world) *([world.md](subsystems/world.md))*: `block_entities`
+Answers (maintainer, 2026-12-04, all defaults):
+
+1. Order: signs, banners, heads, chests and shulker boxes, beds first; the rest after.
+2. Sign text is drawn with the pack's font into a texture per sign face. Generated textures
+   (sign text, banner designs, later maps) are packed several to a layer into the shared
+   texture array, so no engine gets a new binding (ADR 0034). Text needs about 96 px per
+   block: when a selection has generated textures the array's layer size rises to the cap
+   (default 128; a lower cap gives blurrier text). Asked mid-task, answered: raise the array.
+3. Entity models are Aktis's own tables in code, producing baked quads like block models;
+   textures always come from the user's jar.
+4. Built in rounds with a review between: tasks 1–3 first.
+5. Block entities whose look depends only on the block state (chests, beds, shulker boxes,
+   bells, lecterns, conduits) are extra models per state, meshed with the blocks; NBT is read
+   only for signs, banners, heads, decorated pots, beacons and maps.
+6. Sign text: colour, bold, italic (slanted), strikethrough, underline and the glow outline;
+   obfuscated text is drawn plain.
+7. Glowing sign text emits at level 15 in the path tracer; its small area keeps it a weak
+   light.
+8. Font providers: `bitmap`, `space` and `reference`; `unihex` later. Missing glyphs show the
+   game's placeholder box.
+9. Head skins: download with `ureq` (rustls) behind an app setting, off by default, cached in
+   the app's cache folder; without it player heads use the default skin picked by UUID.
+10. Copper chests join chests; shelves and campfires show their items; copper golem statues
+    wait for M17's entity models.
+11. Frozen states: chest lids closed, banners still, the enchanting-table book closed at a
+    fixed angle, conduits inactive (shell only), bells still.
+12. Shader packs draw block entities as terrain with the block's `mc_Entity` id until M19
+    adds `gbuffers_block`; the beacon beam as translucent terrain.
+13. Beacon beams reach the build limit even above the selection, with colours mixed from the
+    stained glass above, emissive at level 15 and scaled by the block light strength.
+14. Flames: emissive flame sprites above torches, soul torches and candles.
+15. ADRs for block entities as mesh quads with Aktis's own geometry tables (0035) and for
+    generated textures in the shared array (0034).
+
+Found while building (26.3 jar, 2026-12-04): signs, hanging signs, beds, bells, lecterns and
+enchanting tables already have JSON block models, which Aktis draws. Only 96 block states
+still draw nothing: banners, chests (all kinds, copper included), shulker boxes, heads and
+skulls, decorated pots, conduits, copper golem statues, end portals and gateways (plus air,
+fluids, light, barrier, moving pistons). Task 2 is therefore only the sign text; the sign
+boards come from the models.
+
+- [x] 1. **Block entity reading** (world) *([world.md](subsystems/world.md))*: `block_entities`
       per chunk with the NBT each type needs. *Verify:* generated-chunk tests.
-- [ ] 2. **Signs and hanging signs** (assets, render) *(Chunky: SignEntity, HangingSignEntity,
+      Done (2026-12-04): signs, banners, heads and decorated pots, 26.x and older spellings,
+      text components from NBT or JSON; kept in the grid, cleared on reload.
+- [x] 2. **Signs and hanging signs** (assets, render) *(Chunky: SignEntity, HangingSignEntity,
       font loaders)*: board, text with colours and glow. *Verify:* a fixture sign shows its text.
-- [ ] 3. **Banners** (assets, render) *(Chunky: BannerDesign, StandingBanner, WallBanner)*:
+      Done (2026-12-04): the boards are 26.x block models; the text is drawn with the pack's
+      bitmap font into images packed into the texture array (ADR 0034) and meshed on both
+      sides (ADR 0035). Not yet checked by eye in a real save (no Minecraft install here).
+- [x] 3. **Banners** (assets, render) *(Chunky: BannerDesign, StandingBanner, WallBanner)*:
       layered patterns from the pack. *Verify:* layer order test.
+      Done (2026-12-04): standing and wall banners; identical designs share one image. Wall
+      placement not yet compared with the game.
 - [ ] 4. **Heads and skulls** (assets, render) *(Chunky: HeadEntity, SkullEntity)*: mob skulls
       and player heads; skins from the profile in the NBT, downloaded only when the user turns
       it on. *Verify:* fixture with a skull.

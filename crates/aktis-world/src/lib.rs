@@ -10,8 +10,11 @@
 //! - Notice the game saving chunks ([`RegionWatcher`]) or holding the world open
 //!   ([`session_locked`]), and read changed chunks again ([`World::reload_chunks`]).
 //! - Read the data-driven entities (paintings, item frames, displays) of that box.
+//! - Read the block entities that need their NBT to be drawn (signs, banners, heads, pots),
+//!   with their styled text ([`TextSpan`]).
 
 mod biome;
+mod block_entities;
 mod entities;
 mod grid;
 mod level;
@@ -21,12 +24,16 @@ pub mod lod;
 mod pick;
 mod player;
 mod rings;
+mod text;
 mod watch;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use biome::{BiomeId, BiomeMap, BiomeSection, Biomes, PLAINS};
+pub use block_entities::{
+    Banner, BannerLayer, BlockEntity, BlockEntityKind, DecoratedPot, Profile, Sign, SignText, Skull,
+};
 pub use entities::{
     Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemDisplay, ItemFrame,
     ItemStack, Painting,
@@ -38,6 +45,7 @@ pub use load::LoadStats;
 pub use pick::{BlockHit, is_unseen};
 pub use player::Player;
 pub use rings::cumulative;
+pub use text::{TextSpan, TextStyle, parse_color, plain_text, read_component};
 pub use watch::{RegionWatcher, session_locked};
 
 /// A block state such as `minecraft:oak_stairs[facing=north,half=bottom]`.

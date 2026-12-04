@@ -40,3 +40,5 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0031](0031-render-passes-and-light-groups.md) | Render passes are extra layers of the accumulation; the light groups split the radiance by source and are mixed at display | Accepted |
 | [0032](0032-render-dumps-adaptive-sampling-and-headless-rendering.md) | Render dumps are zstd files of the raw accumulation tied to a project hash and sample ranges; adaptive sampling adds a layer; `aktis render` runs the queue machinery without a window | Accepted |
 | [0033](0033-tiled-rendering.md) | Images past the GPU's limits render tile by tile with the whole image's camera and seeds, denoised per tile with a margin, and put together on the CPU | Accepted |
+| [0034](0034-generated-textures-in-the-shared-array.md) | Generated textures (sign text, banner designs) are packed several to a layer into the shared texture array, whose layer size rises for them | Accepted |
+| [0035](0035-block-entities-as-mesh-quads.md) | Block entities are meshed into the shared world mesh from Aktis's own geometry tables, as terrain for shader packs | Accepted |

@@ -8,6 +8,14 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Sign text: signs and hanging signs show their text on both sides, in the resource pack's
+  font, with colours, bold, italic, underline, strikethrough and glowing text (which lights
+  the scene in the path tracer). ADR 0034.
+- Banners: standing and wall banners show their colour and pattern layers from the
+  resource pack, in all three engines. ADR 0035.
+- Worlds now read block entities (signs, banners, heads, decorated pots) with their blocks.
+  A world with signs or banners uses 128 px texture layers so text stays sharp.
+
 - Export formats: the Image workspace's Export menu saves a render as PNG, PNG 16-bit, JPEG
   or EXR, and Deliver adds PNG 16-bit, JPEG and EXR sequences (an EXR preset too). EXR
   holds linear light before tonemapping, with the denoised image and a `noisy` layer.

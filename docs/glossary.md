@@ -17,7 +17,11 @@
 | **Generated item model** | A model whose parent chain ends in `builtin/generated`: its `layerN` sprites are extruded into a 1/16-thick model. |
 | **Display entity** | A block display or item display: an entity that shows a block state or an item with a free transformation (scale, rotation, translation); drawn by `aktis_render::mesh::mesh_entities`. |
 | **Painting variant** | A painting's size and picture (`data/<ns>/painting_variant/<id>.json` in the jar; `aktis_assets::PaintingVariant`). |
-| **Special renderer** | An item drawn by code in the game rather than from asset JSON (chests, banners, heads…); Aktis doesn't draw them. |
+| **Special renderer** | An item drawn by code in the game rather than from asset JSON (chests, banners, heads…); Aktis doesn't draw them as items yet. |
+| **Block entity** | Extra data a block keeps in its chunk (`block_entities`: sign text, banner patterns, a head's owner…); Aktis reads the ones that change a block's look (`aktis_world::BlockEntity`) and meshes them with `aktis_render::mesh::mesh_block_entities` (M16). |
+| **Text component** | The game's styled-text format (text, colour, bold, italic…, with children), stored as NBT or JSON; sign lines are text components (`aktis_world::TextSpan`). |
+| **Generated texture** | An image Aktis draws on the CPU (sign text, a banner design) and packs, several to a layer, into the shared texture array (ADR 0034). |
+| **Banner pattern** | A layer of a banner: a white mask (`textures/entity/banner/<id>.png`) tinted with a dye colour; listed in `data/<ns>/banner_pattern/` (`aktis_assets::compose_banner`). |
 | **Baked quad** | A model face after resolving textures and applying all rotations: 4 corners, UVs, texture, tint, cullface (`aktis_assets::BakedQuad`). |
 | **Biome** | A region's climate and colours (`minecraft:plains`…), stored per 4×4×4 block cell in each chunk section and defined by `data/<ns>/worldgen/biome/<id>.json` (`aktis_world::BiomeMap`, `aktis_assets::BiomeColors`). |
 | **Colormap** | A 256×256 image (`textures/colormap/grass.png`, `foliage.png`, `dry_foliage.png`) looked up by a biome's temperature and downfall to colour grass and leaves. |

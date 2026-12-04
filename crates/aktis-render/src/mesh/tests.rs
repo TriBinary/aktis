@@ -1354,3 +1354,325 @@ fn entity_quads_record_the_block_they_are_in() {
         "{origins:?}"
     );
 }
+
+// --- Block entities (M16) -------------------------------------------------------------
+
+/// A pack with a one-glyph font (`A`: a 5×8 white block), element-less sign and banner
+/// models (as in 26.x, where banners draw nothing), and banner textures: a grey base, the
+/// `base` mask over the cloth and a `stripe_top` mask over the cloth's top 14 rows.
+fn block_entity_pack(tag: &str) -> Pack {
+    let pack = Pack::empty(tag);
+    pack.write(
+        "assets/minecraft/font/default.json",
+        r#"{"providers":[{"type":"space","advances":{" ":4}},
+            {"type":"bitmap","file":"minecraft:font/ascii.png","ascent":7,"chars":["AB"]}]}"#,
+    );
+    let save = |name: &str, w: u32, h: u32, f: &dyn Fn(u32, u32) -> [u8; 4]| {
+        let p = pack.0.join(format!("assets/minecraft/textures/{name}.png"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::RgbaImage::from_fn(w, h, |x, y| image::Rgba(f(x, y)))
+            .save(p)
+            .unwrap();
+    };
+    save("font/ascii", 16, 8, &|x, _| {
+        if x < 5 { [255; 4] } else { [0; 4] }
+    });
+    let cloth = |x: u32, y: u32| x < 42 && y < 41;
+    save("entity/banner/banner_base", 64, 64, &|_, _| {
+        [128, 128, 128, 255]
+    });
+    save("entity/banner/base", 64, 64, &|x, y| {
+        if cloth(x, y) { [255; 4] } else { [0; 4] }
+    });
+    save("entity/banner/stripe_top", 64, 64, &|x, y| {
+        if cloth(x, y) && y < 14 {
+            [255; 4]
+        } else {
+            [0; 4]
+        }
+    });
+    for p in ["base", "stripe_top"] {
+        pack.write(
+            &format!("data/minecraft/banner_pattern/{p}.json"),
+            &format!(r#"{{"asset_id":"minecraft:{p}","translation_key":"x"}}"#),
+        );
+    }
+    pack.write(
+        "assets/minecraft/models/block/empty.json",
+        r#"{"textures":{}}"#,
+    );
+    for block in ["oak_sign", "oak_wall_sign", "red_banner", "red_wall_banner"] {
+        pack.write(
+            &format!("assets/minecraft/blockstates/{block}.json"),
+            r#"{"variants": {"": {"model": "block/empty"}}}"#,
+        );
+    }
+    pack
+}
+
+fn sign_entity(pos: IVec3, front: &str, back: &str, glowing: bool) -> aktis_world::BlockEntity {
+    use aktis_world::{BlockEntityKind, Sign, SignText, TextSpan};
+    let side = |text: &str, glowing: bool| SignText {
+        lines: [
+            if text.is_empty() {
+                vec![]
+            } else {
+                vec![TextSpan {
+                    text: text.into(),
+                    style: Default::default(),
+                }]
+            },
+            vec![],
+            vec![],
+            vec![],
+        ],
+        color: aktis_assets::DyeColor::Black,
+        glowing,
+    };
+    aktis_world::BlockEntity {
+        pos,
+        id: "minecraft:sign".into(),
+        kind: BlockEntityKind::Sign(Sign {
+            front: side(front, glowing),
+            back: side(back, false),
+            waxed: false,
+        }),
+    }
+}
+
+fn banner_entity(
+    pos: IVec3,
+    layers: &[(&str, aktis_assets::DyeColor)],
+) -> aktis_world::BlockEntity {
+    use aktis_world::{Banner, BannerLayer, BlockEntityKind};
+    aktis_world::BlockEntity {
+        pos,
+        id: "minecraft:banner".into(),
+        kind: BlockEntityKind::Banner(Banner {
+            patterns: layers
+                .iter()
+                .map(|(p, c)| BannerLayer {
+                    pattern: (*p).into(),
+                    color: *c,
+                })
+                .collect(),
+        }),
+    }
+}
+
+/// Meshes blocks with their block entities.
+fn mesh_block_entities_in(
+    pack: &Pack,
+    blocks: &[(IVec3, BlockState)],
+    entities: Vec<aktis_world::BlockEntity>,
+) -> (WorldMesh, BlockEntityMeshStats, MeshAssets) {
+    let mut grid = BlockGrid::new(Selection::new(IVec3::splat(-16), IVec3::splat(31)));
+    for (pos, state) in blocks {
+        let id = grid.states_mut().intern(state.clone()).unwrap();
+        grid.set(*pos, id);
+    }
+    for e in entities {
+        assert!(grid.insert_block_entity(e));
+    }
+    let stack = pack.stack();
+    let assets = MeshAssets::build_for_grid(&stack, &grid, &[], 128);
+    let mut mesh = mesh_world(&grid, &assets);
+    let stats = mesh_block_entities(&grid, &assets, &mut mesh);
+    (mesh, stats, assets)
+}
+
+/// Texel of a texture-array layer at `uv` (nearest).
+fn texel_at(a: &aktis_assets::TextureArray, layer: u16, uv: glam::Vec2) -> [u8; 4] {
+    let s = a.size();
+    let x = ((uv.x * s as f32) as u32).min(s - 1);
+    let y = ((uv.y * s as f32) as u32).min(s - 1);
+    let i = ((u32::from(layer) * s * s + y * s + x) * 4) as usize;
+    a.mip_data(0)[i..i + 4].try_into().unwrap()
+}
+
+#[test]
+fn sign_text_floats_over_the_board_and_glows() {
+    let pack = block_entity_pack("sign");
+    let pos = IVec3::new(2, 3, 4);
+    let sign = b("oak_sign").with("rotation", "0");
+    let (mesh, stats, assets) =
+        mesh_block_entities_in(&pack, &[(pos, sign)], vec![sign_entity(pos, "A", "", true)]);
+    assert_eq!((stats.drawn, stats.quads), (1, 1));
+    // Text needs 128 px layers.
+    assert_eq!(assets.textures().size(), 128);
+    let quads = world_quads(&mesh);
+    let (p, v) = &quads[0];
+    assert!(close(normal(p), Vec3::Z));
+    let base = (pos - mesh.origin).as_vec3();
+    let (lo, hi) = bounds_of(p);
+    // Over the front face (z 8.667/16) by the game's 0.005 block; 94 font px wide at 1/96
+    // block each, centred; 44 px tall around y 13.333/16.
+    assert!(close(
+        lo,
+        base + Vec3::new(
+            0.5 - 47.0 / 96.0,
+            13.333_333 / 16.0 - 22.0 / 96.0,
+            8.746_667 / 16.0
+        )
+    ));
+    assert!(close(
+        hi,
+        base + Vec3::new(
+            0.5 + 47.0 / 96.0,
+            13.333_333 / 16.0 + 22.0 / 96.0,
+            8.746_667 / 16.0
+        )
+    ));
+    assert_eq!(v[0].emission(), 15);
+    assert!(!v[0].shaded());
+    // The glyph is in the picture: the box's top-left texel at font px (44, 2).
+    let tl = v[0].uv();
+    let br = v[2].uv();
+    let at = |fx: f32, fy: f32| {
+        texel_at(
+            assets.textures(),
+            v[0].layer,
+            tl + (br - tl) * glam::Vec2::new(fx / 94.0, fy / 44.0),
+        )
+    };
+    // Glowing black text: black glyph, cream outline.
+    assert_eq!(at(44.5, 2.5), [0, 0, 0, 255]);
+    assert_eq!(at(43.5, 2.5), [0xF0, 0xEB, 0xCC, 255]);
+    assert_eq!(at(10.5, 30.5)[3], 0);
+    // The quad belongs to the sign block.
+    let origin = mesh
+        .sections
+        .iter()
+        .flat_map(|s| s.cutout.origins.iter().map(move |o| (s.key, *o)))
+        .next()
+        .unwrap();
+    assert_eq!(origin.1.kind, QuadKind::Block);
+    assert_eq!(origin.1.block_pos(origin.0), pos);
+}
+
+#[test]
+fn sign_text_turns_with_the_sign_and_shows_on_both_sides() {
+    let pack = block_entity_pack("sign-turn");
+    let pos = IVec3::ZERO;
+    let base = |m: &WorldMesh| (pos - m.origin).as_vec3();
+    // Rotation 4: a quarter turn clockwise from above; the front faces west.
+    let (mesh, stats, _) = mesh_block_entities_in(
+        &pack,
+        &[(pos, b("oak_sign").with("rotation", "4"))],
+        vec![sign_entity(pos, "A", "B", false)],
+    );
+    assert_eq!(stats.quads, 2);
+    let quads = world_quads(&mesh);
+    let mut normals: Vec<Vec3> = quads.iter().map(|(p, _)| normal(p)).collect();
+    normals.sort_by(|a, b| a.x.total_cmp(&b.x));
+    assert!(close(normals[0], -Vec3::X) && close(normals[1], Vec3::X));
+    let front = quads
+        .iter()
+        .find(|(p, _)| close(normal(p), -Vec3::X))
+        .unwrap();
+    // West of the post: x = 1 − 8.7467/16.
+    assert!((front.0[0].x - (base(&mesh).x + 1.0 - 8.746_667 / 16.0)).abs() < 2e-3);
+    assert_eq!(front.1[0].emission(), 0);
+    // A wall sign facing north (hung on the south wall of its block): text faces north.
+    let (mesh, _, _) = mesh_block_entities_in(
+        &pack,
+        &[(pos, b("oak_wall_sign").with("facing", "north"))],
+        vec![sign_entity(pos, "A", "", false)],
+    );
+    let (p, _) = &world_quads(&mesh)[0];
+    assert!(close(normal(p), -Vec3::Z));
+    // Against the south wall: z = 1 − 1.7467/16, centred at y 8.333/16.
+    let c = (p[0] + p[2]) / 2.0 - base(&mesh);
+    assert!(
+        close(c, Vec3::new(0.5, 8.333_333 / 16.0, 1.0 - 1.746_667 / 16.0)),
+        "{c}"
+    );
+}
+
+#[test]
+fn signs_without_text_or_block_draw_nothing() {
+    let pack = block_entity_pack("sign-empty");
+    let (_, stats, assets) = mesh_block_entities_in(
+        &pack,
+        &[
+            (IVec3::ZERO, b("oak_sign")),
+            (IVec3::X, b("stone")), // a sign entity whose block isn't a sign
+        ],
+        vec![
+            sign_entity(IVec3::ZERO, "", "", false),
+            sign_entity(IVec3::X, "A", "", false),
+        ],
+    );
+    assert_eq!((stats.drawn, stats.skipped, stats.quads), (0, 2, 0));
+    // No pictures: the array keeps its small layers.
+    assert!(assets.textures().size() < 128);
+}
+
+#[test]
+fn banners_stack_their_layers_and_share_designs() {
+    use aktis_assets::DyeColor;
+    let pack = block_entity_pack("banner");
+    let stripe = [("minecraft:stripe_top", DyeColor::Black)];
+    let (mesh, stats, assets) = mesh_block_entities_in(
+        &pack,
+        &[
+            (IVec3::ZERO, b("red_banner").with("rotation", "0")),
+            (IVec3::new(4, 0, 0), b("red_banner").with("rotation", "8")),
+            (
+                IVec3::new(8, 2, 0),
+                b("red_wall_banner").with("facing", "south"),
+            ),
+        ],
+        vec![
+            banner_entity(IVec3::ZERO, &stripe),
+            banner_entity(IVec3::new(4, 0, 0), &stripe),
+            banner_entity(IVec3::new(8, 2, 0), &[]),
+        ],
+    );
+    // Standing: pole, cloth, bar; wall: cloth and bar; six faces each.
+    assert_eq!(stats.drawn, 3);
+    assert_eq!(stats.quads, 18 + 18 + 12);
+    // Two designs (red with a stripe, plain red), 64 px each: one layer each.
+    assert_eq!(assets.textures().size(), 64);
+    let quads = world_quads(&mesh);
+    let origin = mesh.origin.as_vec3();
+    // The first banner's cloth front: the biggest +Z face near x 0.5.
+    let front = quads
+        .iter()
+        .filter(|(p, _)| close(normal(p), Vec3::Z) && (p[0].x + origin.x) < 2.0)
+        .max_by(|a, b| {
+            let area = |p: &[Vec3; 4]| (p[1] - p[0]).cross(p[2] - p[0]).length();
+            area(&a.0).total_cmp(&area(&b.0))
+        })
+        .unwrap();
+    let (lo, hi) = bounds_of(&front.0);
+    assert!(close(
+        lo + origin,
+        Vec3::new(0.5 - 10.0 / 24.0, 4.0 / 24.0, 0.5 + 2.0 / 24.0)
+    ));
+    assert!(close(
+        hi + origin,
+        Vec3::new(0.5 + 10.0 / 24.0, 44.0 / 24.0, 0.5 + 2.0 / 24.0)
+    ));
+    // Its texture: the black stripe over the top, red below (grey base × white masks).
+    let v = &front.1;
+    let (tl, br) = (v[0].uv(), v[2].uv());
+    let at = |fy: f32| texel_at(assets.textures(), v[0].layer, tl.lerp(br, fy));
+    let black = DyeColor::Black.texture_rgb();
+    let red = DyeColor::Red.texture_rgb();
+    assert_eq!(at(0.05), [black[0], black[1], black[2], 255]);
+    assert_eq!(at(0.9), [red[0], red[1], red[2], 255]);
+    // The second banner (turned half round) shares the first one's picture.
+    let layers: std::collections::BTreeSet<u16> = quads.iter().map(|(_, v)| v[0].layer).collect();
+    assert_eq!(layers.len(), 2);
+    // The wall banner hangs from the bar near the top of its block down below it.
+    let wall: Vec<_> = quads
+        .iter()
+        .filter(|(p, _)| (p[0].x + origin.x) > 7.0)
+        .flat_map(|(p, _)| p.iter().map(|q| *q + origin))
+        .collect();
+    let (lo, hi) = bounds_of(&wall);
+    assert!((lo.y - (2.0 - 0.8125)).abs() < 2e-3, "{lo}");
+    assert!((hi.y - (2.0 + 0.854_167)).abs() < 2e-3, "{hi}");
+    assert!(lo.z > -1e-3 && hi.z < 0.15);
+}

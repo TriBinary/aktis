@@ -7,16 +7,17 @@ inside a selection.
 
 ## Status
 
-**Working** for M1 (26.3 saves, blocks), M4 (data-driven entities), M5 (saved light) and
-M10 (biomes, the saved player, live reload).
+**Working** for M1 (26.3 saves, blocks), M4 (data-driven entities), M5 (saved light),
+M10 (biomes, the saved player, live reload) and M16 task 1 (block entities).
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
 entities (`World::load_entities`). Biomes are read into the grid (`BlockGrid::biome`,
 M10 task 1, see "Biomes"). `World::player` reads the saved player (M10 task 6);
 `RegionWatcher`, `World::reload_chunks` and `session_locked` support live reload and the
-open-world note (M10 task 7, see "Live reload"). Block entities
-and other entities (mobs, armor stands) are `Planned`. `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1).
+open-world note (M10 task 7, see "Live reload"). Block entities (signs, banners, heads,
+decorated pots) are read into the grid (`BlockGrid::block_entities`, M16 task 1, see "Block
+entities"); other entities (mobs, armor stands) are `Planned`. `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1).
 Parallel chunk reading (M8 task 2b, see "Loading"); `BlockGrid`, `BlockStates` and
 `LightData` compare with `==`. `World::chunk_rings` counts saved chunks per ring from region
 headers (M8 task 3, see "Loading"). Far terrain: `World::load_far` reads one column per
@@ -38,7 +39,7 @@ visible block along a ray (see "Selection" below).
 | Biomes | Working (M10) | 4×4×4 cells per section into a `BiomeMap`; see "Biomes" below. Colours are `aktis-assets`' and `aktis-render`'s job. |
 | Player | Working (M10) | `World::player()`: `level.dat` `Data.Player`, else the newest `playerdata/*.dat` → `Player { position, yaw, pitch, dimension }`. |
 | Live reload | Working (M10) | `RegionWatcher`, `World::reload_chunks`, `session_locked`; see "Live reload" below. |
-| Block entities | Planned | Signs, chests, banners, heads… for special rendering. |
+| Block entities | Working (M16) | Signs, banners, heads, decorated pots with the NBT their look needs; see "Block entities" below. |
 | Entities | Working (M4) | See "Entities" below: paintings, item frames, glow item frames, block and item displays. Mobs, armor stands and players: `Planned` (their geometry is in game code). |
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
 | Picking (`pick`) | Working | `BlockGrid::pick(origin, dir, max_t, solid)` → `BlockHit { block, t, normal }`: clips the ray to the selection box and steps cell by cell (Amanatides–Woo DDA) to the first block whose id is `true` in `solid`. `BlockStates::pickable()` builds that table: everything but air, cave air, void air, barrier, light and structure void (`is_unseen`). Whole blocks only: a slab or flower counts as its full cube. Used by click to focus (M11). |
@@ -205,7 +206,35 @@ world.load_entities(dim, &selection) → (Vec<Entity>, EntityStats)
 Real 26.3 saves (radius 4 around spawn): Test has 2 paintings (`changing`, `fighters`, facing
 east, `block_pos` form) among 86 entities; Test2 has none of the supported types (122 others).
 
+### Block entities (`block_entities.rs`, `text.rs`, M16 task 1)
+
+Each chunk's `block_entities` list is read with its blocks (parallel and sequential loads
+alike) and kept in the grid, ordered by y, z, x:
+`grid.block_entities()`, `grid.block_entity(pos)`, `grid.block_entity_count()`. Only
+entries inside the selection are kept; reloading a chunk (live reload) drops its old ones.
+
+| `id` | Kept as | NBT read (26.x, then older spellings) |
+|---|---|---|
+| `sign`, `hanging_sign` | `Sign { front, back, waxed }` | `front_text` / `back_text`: `messages` (4 text components), `color` (dye name, default black), `has_glowing_text`; older saves: `Text1…4`, `Color`, `GlowingText` (front only). `is_waxed` |
+| `banner` | `Banner { patterns }` | `patterns: [{pattern, color}]` (`pattern` an id or an inline `{asset_id}`); older: `Patterns: [{Pattern, Color: int}]` |
+| `skull` | `Skull { profile }` | `profile` as a name string or `{name, id: int[4], properties: [{name: "textures", value}]}`; older: `SkullOwner` |
+| `decorated_pot` | `DecoratedPot { sherds }` | `sherds` (4 item ids, back/left/right/front, default `minecraft:brick`) |
+
+- **Others** (chests, furnaces, beacons, …) look the same whatever their NBT says and are
+  skipped silently; a kept type without a usable `x/y/z` is logged as invalid.
+- **Text components** (`text.rs`): read from NBT (26.x) or JSON strings (older saves) into
+  `Vec<TextSpan { text, style }>`. Styles (`color` as one of 16 names or `#RRGGBB`, `bold`,
+  `italic`, `underlined`, `strikethrough`, `obfuscated`) inherit from parent to child; a
+  list's first element is the parent of the rest. `translate` keys are shown as their
+  `fallback`, or the key itself; `keybind` as the key name; scores, selectors and NBT
+  components show nothing.
+
 ## Open questions
+
+- Block entities read only the NBT M16 tasks 1–3 need; chests, beacons and maps are added
+  when their tasks need them (beacon colours come from blocks, not NBT).
+- Sign text components with `translate` keys show the fallback or the key, not the
+  translated text (no language files are read). (Default: accept.)
 
 - Picking treats every visible block as a full cube, and blocks hidden by the app's
   Unknown → Hide setting still stop it. Error up to a block on partial blocks. (Decided M11:

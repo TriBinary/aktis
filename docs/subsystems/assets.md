@@ -17,8 +17,10 @@ variants (`PaintingVariant`), the block
 texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its layers, and
 biome colours (`BiomeColors`, M10 task 2), the moon's phase textures (`MoonPhases`, M12 task
 10), the cloud map (`CloudMap`, M12 task 8) and block tags (`BlockTags`, M14 task 1, for
-material overrides). Pack overlays, special blocks and special item
-renderers are `Planned`.
+material overrides). M16: bitmap fonts (`Font`), the 16 dye colours (`DyeColor`), banner
+patterns (`banner_pattern_texture`, `compose_banner`) and generated images packed into the
+texture array (`TextureArray::build_with_images`, ADR 0034); see "Fonts", "Dyes and banner
+patterns" and "Textures". Pack overlays and the special item renderers are `Planned`.
 
 ## Design
 
@@ -299,9 +301,57 @@ one array with a cap: ADR 0009.
 Upload layout: `mip_data(level)` holds all layers back to back, `(size >> level)²` texels
 each, rows top to bottom; one `write_texture` per mip level.
 
+**Generated images** (M16, ADR 0034): `build_with_images(stack, textures, images,
+max_size) → (TextureArray, Vec<PackedImage>)` also packs CPU-made `RgbaImage`s (sign text,
+banner designs) into extra layers after the textures, several to a layer, and returns each
+image's `PackedImage { layer, uv: [u0, v0, u1, v1] }` in input order.
+
+| Rule | Detail |
+|---|---|
+| Layer size | Raised to the next power of two of the largest image side (within the cap), so text gets its full resolution; `natural_size()` includes it |
+| Too big | An image bigger than the layer is halved (2×2 box in sRGB, `RgbaImage::halved`) until it fits |
+| Packing | Tallest first, left to right on shelves; a 2-texel transparent gutter around each image, left out when the image plus gutter doesn't fit (an image filling a layer gets `uv` 0..1) |
+| Mips and PBR | Same mip chain and alpha kind as textures; no PBR maps (`None` sources) |
+
+`RgbaImage { width, height, rgba }` is the shared CPU image: `pixel` (transparent outside),
+`set`, `blend` ("over" in sRGB) and `halved`; `read_image(stack, loc)` reads a texture's
+first frame as one.
+
 26.3 numbers: 1 249 referenced textures → 1 250 layers at **64 px** (because of
 `block/straw_bed.png`; everything else is 16 or 32 px), 7 mips, 26 MiB, built in ~40–75 ms.
 Vanilla has no LabPBR maps, so no PBR arrays are built.
+
+### Fonts (`font.rs`, M16 task 2)
+
+`Font::load(stack, Font::default_id())` reads `assets/<ns>/font/<id>.json` and its
+providers, top of the stack first, the way the game builds a font: the first provider that
+has a character wins.
+
+| Provider | Read |
+|---|---|
+| `bitmap` | `file` (a texture under `textures/`), `ascent`, `height` (default 8), `chars` (rows of code points; `\0` and space are gaps). Glyph width = the rightmost non-transparent column + 1; scale = `height` / cell height; advance = floor(0.5 + width × scale) + 1; top = 7 − ascent |
+| `space` | `advances`: characters with an advance and no bitmap |
+| `reference` | Another font's providers, nested up to 8 deep |
+| `unihex`, `ttf` | Skipped (logged); characters only they have show the missing glyph |
+
+- A provider's `filter` is honoured for the default options (`uniform` off, `jp` off).
+- The missing glyph is the game's placeholder: a 5×8 hollow box, advance 6.
+- `Font::texel(bitmap, x, y)` reads a glyph's pixels from its page; `width(text)` sums
+  advances.
+
+### Dyes and banner patterns (`dye.rs`, `banner.rs`, M16 task 3)
+
+`DyeColor` holds the 16 dye colours with their id (0–15), name, texture colour
+(`texture_rgb`, used to tint banner layers) and text colour (`text_rgb`, sign text); numbers
+from the game's published colour table.
+
+- `banner_pattern_texture(stack, id)`: the pattern's `asset_id` from
+  `data/<ns>/banner_pattern/<path>.json`, then `textures/entity/banner/<asset>.png`. An id
+  the registry doesn't list is tried as an asset id itself (inline patterns); no texture →
+  `NotFound`.
+- `compose_banner(base, layers)`: each layer's mask (white with alpha) times its colour,
+  blended over `entity/banner/banner_base` in order. The banner itself is the first layer
+  (`minecraft:base` in the banner's colour).
 
 ### Moon phases (`celestial.rs`, M12 task 10)
 
@@ -390,6 +440,9 @@ includes the maps.
 - Packs in older LabPBR versions (F0 stored as √F0 before 1.3) or other PBR formats (old
   SEUS/"specular" layouts) are read as 1.3. (Default: 1.3 only.)
 - Height (POM), porosity and SSS are loaded but not used. (Default: out of scope for M3.)
+- Fonts: `unihex` (the game's Unicode fallback) and `ttf` providers aren't read, so
+  characters outside the bitmap pages show the placeholder box. (Decided M16: `unihex`
+  later.)
 - Special item renderers (chests, shulker boxes, banners, heads, shields, trident, decorated
   pot, conduit, copper golem statues) draw nothing: their geometry is in the game's code.
   (Default: hand-built models in a later milestone.)

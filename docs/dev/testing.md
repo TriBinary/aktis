@@ -397,6 +397,17 @@ M15 (tiled rendering) added:
 | aktis-pt | `tiles.rs`: `small_images_are_one_tile`, `large_images_split_into_equal_tiles_that_fit` (8K with passes at a 128 MiB buffer: every render rectangle fits, cores cover the image once), `margins_shrink_to_fit_small_limits`, `margins_stop_at_the_image_edge`, `tiles_paste_into_the_whole_image`; `dump.rs`: `tiles_round_trip_and_version_one_still_reads`, a tile dump won't merge with another tile; GPU (`pt_gpu.rs`): `tiled_renders_equal_the_untiled_render` (2×2 tiles with margins: beauty and passes bit-identical; a tile's dump loads into its tile only) |
 | aktis-app | `job_runner` (GPU): `tiled_frames_equal_whole_frames_and_resume_by_tile` (a capped tile side: the tiled EXR equals the whole render; 4 tile dumps kept at 8 spp resume to the same 16-spp image and are then deleted; Stop's image holds the current tile and leaves the last transparent; denoised per tile in OIDN builds, with the whole raw image as `noisy`); `dumps.rs`: `tiled_dumps_merge_per_tile_and_save_one_image`, `tile_dumps_are_found_in_order`, `tile_path`; `render_history.rs`: tile dumps are companions |
 
+M16 (block entities, tasks 1–3) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-world | `block_entities.rs`: `signs_read_both_sides`, `old_signs_read_their_json_lines`, `banners_keep_their_layers_in_order`, `skulls_read_the_profile`, `pots_default_to_bricks_and_other_types_are_skipped`; `text.rs`: `a_plain_string_is_its_text`, `nbt_compounds_carry_style_and_extras_inherit_it`, `json_strings_of_older_saves_are_parsed`, `a_list_s_first_element_styles_the_rest`, `translations_show_their_fallback_or_key`, `colours_parse_names_and_hex`; `load.rs`: `reads_block_entities_inside_the_selection` (generated chunk: parallel equals sequential, outside the selection dropped, a reload clears them) |
+| aktis-assets | `dye.rs`: `names_round_trip_and_ids_follow_the_game`, `prefix_prefers_the_longest_name`, `colours_are_the_documented_values`; `font.rs`: `bitmap_glyphs_measure_their_width`, `a_missing_font_file_is_an_error_but_a_missing_reference_is_not` (handmade font JSON and PNG); `banner.rs`: `layers_draw_in_order_with_their_colours`, `pattern_ids_resolve_through_the_registry`; `texture.rs`: `generated_images_share_layers_and_raise_the_size`, `generated_images_fill_more_layers_and_shrink_under_the_cap`, `rgba_image_blends_and_halves` |
+| aktis-render | `mesh/text.rs`: `empty_sides_draw_nothing`, `lines_are_centred_and_stacked`, `dye_glow_bold_and_own_colours`, `rules_and_supersampling`; `mesh/block_entity.rs`: `sign_kinds_by_block_id`, `turns_follow_the_block_models`, `banner_boxes_match_the_game_s_proportions`; `mesh/tests.rs` (handmade jar with a font, sign models and banner masks): `sign_text_floats_over_the_board_and_glows`, `sign_text_turns_with_the_sign_and_shows_on_both_sides`, `signs_without_text_or_block_draw_nothing`, `banners_stack_their_layers_and_share_designs` |
+
+The opt-in `world_real` test prints the block entities kept by id, and `mesh_real` prints
+how many were meshed.
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

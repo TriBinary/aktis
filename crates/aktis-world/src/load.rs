@@ -113,14 +113,15 @@ fn load_batched(
     }
     let (block_arrays, sky_arrays) = grid.light_data().array_count();
     log::info!(
-        "loaded {} chunks ({} missing, {} not fully generated, {} failed, {} without light), {} sections, {} block states, light arrays {block_arrays} block / {sky_arrays} sky",
+        "loaded {} chunks ({} missing, {} not fully generated, {} failed, {} without light), {} sections, {} block states, {} block entities, light arrays {block_arrays} block / {sky_arrays} sky",
         stats.loaded,
         stats.missing,
         stats.not_full,
         stats.failed,
         stats.unlit,
         grid.section_count(),
-        grid.states().len()
+        grid.states().len(),
+        grid.block_entity_count()
     );
     Ok((grid, stats))
 }
@@ -215,6 +216,8 @@ struct ParsedChunk {
     /// Biomes of the sections inside the selection's height: section y, palette, packed
     /// cells.
     biomes: Vec<(i8, Vec<String>, Option<Vec<i64>>)>,
+    /// Kept block entities inside the selection (M16).
+    block_entities: Vec<crate::BlockEntity>,
     /// The first invalid section's palette and why it's invalid: the chunk counts as failed
     /// after the sections before it (as the sequential loader did, which interned that
     /// palette before finding the problem and read no further).
@@ -344,6 +347,7 @@ fn parse_chunk(
         }
         light
     });
+    let block_entities = read_block_entities(&chunk.block_entities, cx, cz, sel);
     let mut sections = Vec::new();
     let mut biomes = Vec::new();
     let mut failure = None;
@@ -389,8 +393,30 @@ fn parse_chunk(
         light,
         sections,
         biomes,
+        block_entities,
         failure,
     }))
+}
+
+/// The block entities of a chunk that Aktis keeps and whose position is inside `sel`. Other
+/// types are skipped quietly; entries without an id or position are logged.
+pub(crate) fn read_block_entities(
+    list: &[fastnbt::Value],
+    cx: i32,
+    cz: i32,
+    sel: &Selection,
+) -> Vec<crate::BlockEntity> {
+    let mut out = Vec::new();
+    for nbt in list {
+        match crate::block_entities::parse(nbt) {
+            Ok(e) if sel.contains(e.pos) => out.push(e),
+            Ok(_) | Err(crate::block_entities::Skip::Other) => {}
+            Err(crate::block_entities::Skip::Invalid) => {
+                log::warn!("chunk {cx},{cz}: a block entity without id or position, skipped");
+            }
+        }
+    }
+    out
 }
 
 /// Checks a section's packed indices against its palette (the sequential loader's messages).
@@ -422,6 +448,9 @@ fn merge_chunk(
     let (cx, cz) = (chunk.cx, chunk.cz);
     if let Some(light) = chunk.light {
         grid.light_data_mut().insert_chunk(cx, cz, light);
+    }
+    for e in chunk.block_entities {
+        grid.insert_block_entity(e);
     }
     for (y, palette, data) in &chunk.biomes {
         grid.biome_map_mut().insert_raw(
@@ -512,6 +541,8 @@ struct RawChunk {
     is_light_on: Option<i8>,
     #[serde(default)]
     sections: Vec<RawSection>,
+    #[serde(default)]
+    block_entities: Vec<fastnbt::Value>,
 }
 
 #[derive(Deserialize)]
@@ -1031,6 +1062,90 @@ pub(crate) mod tests {
         );
         assert_eq!(name(IVec3::new(-3, 4, 4)), "minecraft:glass");
         assert_eq!(grid.get(IVec3::new(20, 3, 5)), AIR); // not-full chunk stays air
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A full chunk at (0, 0) with one stone section at Y=0 and `block_entities`.
+    fn chunk_with_block_entities(entities: Vec<Value>) -> Vec<u8> {
+        fastnbt::to_bytes(&compound(vec![
+            ("Status", s("minecraft:full")),
+            ("DataVersion", Value::Int(5023)),
+            (
+                "sections",
+                Value::List(vec![section(
+                    0,
+                    Value::List(vec![s("minecraft:stone")]),
+                    None,
+                )]),
+            ),
+            ("block_entities", Value::List(entities)),
+        ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn reads_block_entities_inside_the_selection() {
+        use crate::block_entities::tests::{banner_nbt, sign_nbt};
+        use crate::{BlockEntityKind, plain_text};
+        let root = std::env::temp_dir().join(format!("aktis-world-be-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        write_level_dat(&root, compound(vec![("LevelName", s("Signs"))]));
+        let chest = compound(vec![
+            ("id", s("minecraft:chest")),
+            ("x", Value::Int(1)),
+            ("y", Value::Int(2)),
+            ("z", Value::Int(3)),
+        ]);
+        let entities = vec![
+            sign_nbt(IVec3::new(4, 5, 6), ["Hi", "", "", ""], "black", false),
+            banner_nbt(IVec3::new(2, 40, 2), &[("minecraft:cross", "red")]),
+            banner_nbt(IVec3::new(7, 1, 7), &[("minecraft:cross", "red")]),
+            chest,
+        ];
+        let region = root.join("region");
+        write_region(
+            &region,
+            0,
+            0,
+            &[((0, 0), chunk_with_block_entities(entities))],
+        );
+        let world = World::open(&root).unwrap();
+        // The banner at y 40 is above the selection.
+        let sel = Selection::new(IVec3::new(0, 0, 0), IVec3::new(15, 15, 15));
+        let (grid, _) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
+        let (reference, _) = sequential::load(&region, &sel, |_, _| {}).unwrap();
+        assert_eq!(grid, reference);
+        let kept: Vec<_> = grid
+            .block_entities()
+            .map(|e| (e.pos, e.id.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (IVec3::new(7, 1, 7), "minecraft:banner"),
+                (IVec3::new(4, 5, 6), "minecraft:sign"),
+            ]
+        );
+        let Some(BlockEntityKind::Sign(sign)) =
+            grid.block_entity(IVec3::new(4, 5, 6)).map(|e| &e.kind)
+        else {
+            panic!("no sign")
+        };
+        assert_eq!(plain_text(&sign.front.lines[0]), "Hi");
+
+        // Live reload: the chunk saved again without block entities loses them.
+        let mut grid = grid;
+        write_region(
+            &region,
+            0,
+            0,
+            &[((0, 0), chunk_with_block_entities(vec![]))],
+        );
+        world
+            .reload_chunks(Dimension::Overworld, &mut grid, &[(0, 0)])
+            .unwrap();
+        assert_eq!(grid.block_entity_count(), 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 

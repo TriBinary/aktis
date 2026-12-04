@@ -8,11 +8,12 @@ use aktis_assets::{
     AlphaKind, AssetStack, BakedModel, BakedQuad, BlockStateDef, Direction, ModelBaker,
     ResourceLocation, Selected, TextureArray, WeightedModels, referenced_textures,
 };
-use aktis_world::{AIR, BlockId, BlockStates};
+use aktis_world::{AIR, BlockGrid, BlockId, BlockStates};
 
 use aktis_world::{BlockState, Entity};
 
 use super::biome::BiomeTinting;
+use super::block_entity::{BlockEntityAssets, PreparedBlockEntities};
 use super::entity::EntityAssets;
 use super::fluid::{Fluid, FluidKind, fluid_of};
 use super::tint::{TintKind, tint_kind};
@@ -117,6 +118,8 @@ pub struct MeshAssets {
     unknown_ids: Vec<BlockId>,
     unknown_mode: UnknownBlocks,
     pub(crate) entities: EntityAssets,
+    /// Sign text and banner pictures of the grid's block entities (M16).
+    pub(crate) block_entities: BlockEntityAssets,
     /// Biome colours and blend (M10); `None`: plains colours everywhere.
     pub(crate) biomes: Option<BiomeTinting>,
 }
@@ -143,6 +146,29 @@ impl MeshAssets {
         stack: &AssetStack,
         states: &BlockStates,
         entities: &[Entity],
+        max_texture_size: u32,
+    ) -> Self {
+        Self::build_inner(stack, states, entities, None, max_texture_size)
+    }
+
+    /// Like [`Self::build_with_entities`] for `grid`'s block states, also drawing the sign
+    /// text and composing the banners of its block entities (M16) for
+    /// [`super::mesh_block_entities`]. Their pictures are packed into the texture array,
+    /// which then has layers of at least the pictures' size (within the cap; ADR 0034).
+    pub fn build_for_grid(
+        stack: &AssetStack,
+        grid: &BlockGrid,
+        entities: &[Entity],
+        max_texture_size: u32,
+    ) -> Self {
+        Self::build_inner(stack, grid.states(), entities, Some(grid), max_texture_size)
+    }
+
+    fn build_inner(
+        stack: &AssetStack,
+        states: &BlockStates,
+        entities: &[Entity],
+        grid: Option<&BlockGrid>,
         max_texture_size: u32,
     ) -> Self {
         let mut builder = EntryBuilder {
@@ -183,7 +209,12 @@ impl MeshAssets {
                 wanted.insert(kind.flow_texture());
             }
         }
-        let textures = TextureArray::build_capped(stack, wanted, max_texture_size);
+        let prepared = grid
+            .map(|g| PreparedBlockEntities::prepare(stack, g))
+            .unwrap_or_default();
+        let (textures, packed) =
+            TextureArray::build_with_images(stack, wanted, &prepared.images, max_texture_size);
+        let block_entities = prepared.finish(&packed);
         let layer = |loc: &ResourceLocation| {
             let l = textures.layer(loc);
             if l == aktis_assets::MISSING_LAYER {
@@ -214,6 +245,7 @@ impl MeshAssets {
             unknown_ids,
             unknown_mode: UnknownBlocks::Hide,
             entities: entity_assets,
+            block_entities,
             biomes: None,
         };
         assets.set_unknown_blocks(UnknownBlocks::default());

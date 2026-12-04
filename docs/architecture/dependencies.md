@@ -24,7 +24,7 @@ used.
 |---|---|---|---|---|
 | `glam` | 0.34 | assets, world, scene, render, pt, sp, app | Used | Vector/matrix math (`serde`, `bytemuck` features). |
 | `serde` | 1 | assets, world, scene, render, app | Used | Serialization derive (render: `ImageFormat`, M15). |
-| `serde_json` | 1 | assets, sp (app: tests only) | Used | Blockstate/model JSON; sp: custom textures' `.mcmeta` filtering; app tests parse saved settings. |
+| `serde_json` | 1 | assets, world, sp (app: tests only) | Used | Blockstate/model JSON; world: text components of pre-1.21.5 signs (JSON strings, M16); sp: custom textures' `.mcmeta` filtering; app tests parse saved settings. |
 | `toml` | 1 | scene, app | Used | Scene files and the timeline (scene); project files (app). |
 | `ron` | 0.12 | scene, app (tests only) | Used | Tests decode the saved state the way eframe's `persistence` does; keep on eframe's version. |
 | `zip` | 9 | assets, sp, app (tests only) | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`); app tests write a handmade jar for `aktis render`. |
