@@ -476,6 +476,14 @@ impl EntryBuilder<'_> {
                 }
             }
         }
+        // Chests and shulker boxes: Aktis's own model for the state (M16 task 5).
+        if let Some(model) = super::special::special_model(&state.name, &props) {
+            entry.parts.push(Part {
+                models: None,
+                salt: None,
+                baked: vec![Arc::new(model)],
+            });
+        }
         entry
     }
 }

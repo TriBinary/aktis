@@ -414,6 +414,12 @@ M16 (heads and skulls, task 4) added:
 | aktis-render | `mesh/block_entity.rs`: `head_kinds_by_block_id`; `mesh/tests.rs` (handmade head textures and skins): `heads_face_their_rotation_and_hang_on_walls`, `player_heads_use_their_skin_or_a_default`, `piglin_and_dragon_heads_have_their_shapes` |
 | aktis-app | `skins.rs` (a fake network, a temp cache folder): `skins_come_from_the_cache_and_downloads_only_when_on`, `bad_downloads_are_skipped`. No test touches the real network |
 
+M16 (chests and shulker boxes, task 5) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-render | `mesh/special.rs`: `chest_kinds_pick_their_textures`, `chests_turn_and_double_halves_meet`, `shulker_boxes_fill_the_block_and_face_their_lid`; `mesh/tests.rs`: `chests_and_shulker_boxes_mesh_with_the_blocks` (bare default states, a double chest, a shulker box through `mesh_world`) |
+
 The opt-in `world_real` test prints the block entities kept by id, and `mesh_real` prints
 how many were meshed. Run on the 26.3 test saves (2026-12-04): Test has 32 decorated pots
 near spawn and no signs, banners or heads; Test2 has no block entities there.

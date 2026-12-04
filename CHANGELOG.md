@@ -16,6 +16,8 @@ uses [Semantic Versioning](https://semver.org/).
 - Heads and skulls: skeleton, wither skeleton, zombie, creeper, piglin, dragon and player
   heads, on the floor or on walls. Player heads and custom texture heads show their skin
   when it's in the skin cache, else the default skin for their UUID. ADR 0036.
+- Chests and shulker boxes: normal, trapped, ender and copper chests (single and double)
+  and all shulker boxes now show in every engine, with their lids closed.
 - Skin downloads: Home › Minecraft › Skins › Download (off by default) fetches player-head
   skins from Mojang on the next load and keeps them in the cache folder.
 - Worlds now read block entities (signs, banners, heads, decorated pots) with their blocks.

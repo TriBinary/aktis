@@ -1917,3 +1917,69 @@ fn piglin_and_dragon_heads_have_their_shapes() {
         "the dragon's texture has its face elsewhere"
     );
 }
+
+#[test]
+fn chests_and_shulker_boxes_mesh_with_the_blocks() {
+    // Their blockstates point at models without elements, as in the jar.
+    let pack = block_entity_pack("chests");
+    for (tex, color) in [
+        ("entity/chest/normal", [150, 100, 40, 255]),
+        ("entity/chest/normal_left", [150, 100, 40, 255]),
+        ("entity/chest/normal_right", [150, 100, 40, 255]),
+        ("entity/shulker/shulker_red", [160, 30, 30, 255]),
+    ] {
+        let p = pack.0.join(format!("assets/minecraft/textures/{tex}.png"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba(color))
+            .save(p)
+            .unwrap();
+    }
+    for block in ["chest", "red_shulker_box"] {
+        pack.write(
+            &format!("assets/minecraft/blockstates/{block}.json"),
+            r#"{"variants": {"": {"model": "block/empty"}}}"#,
+        );
+    }
+    let mut grid = BlockGrid::new(Selection::new(IVec3::splat(-16), IVec3::splat(31)));
+    for (pos, state) in [
+        // A bare chest (the save's default state: facing north, single).
+        (IVec3::ZERO, b("chest")),
+        (
+            IVec3::new(4, 0, 0),
+            b("chest").with("facing", "south").with("type", "right"),
+        ),
+        (
+            IVec3::new(5, 0, 0),
+            b("chest").with("facing", "south").with("type", "left"),
+        ),
+        (
+            IVec3::new(8, 0, 0),
+            b("red_shulker_box").with("facing", "up"),
+        ),
+    ] {
+        let id = grid.states_mut().intern(state).unwrap();
+        grid.set(pos, id);
+    }
+    let assets = MeshAssets::build(&pack.stack(), grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    // Bottom, lid and lock per chest; base and lid for the shulker box.
+    assert_eq!(mesh.stats.quads, 18 * 3 + 12);
+    let origin = mesh.origin.as_vec3();
+    let points: Vec<Vec3> = world_quads(&mesh)
+        .into_iter()
+        .flat_map(|(p, _)| p.map(|q| q + origin))
+        .collect();
+    // The double chest spans both blocks without a gap at its seam.
+    let (lo, hi) = bounds_of(points.iter().filter(|p| (4.0..6.0).contains(&p.x)));
+    assert!(
+        close(lo, Vec3::new(4.0 + 1.0 / 16.0, 0.0, 1.0 / 16.0)),
+        "{lo}"
+    );
+    assert!(
+        close(hi, Vec3::new(6.0 - 1.0 / 16.0, 14.0 / 16.0, 1.0)),
+        "{hi}"
+    );
+    // The shulker box fills its block.
+    let (lo, hi) = bounds_of(points.iter().filter(|p| p.x >= 8.0));
+    assert!(close(lo, Vec3::new(8.0, 0.0, 0.0)) && close(hi, Vec3::new(9.0, 1.0, 1.0)));
+}

@@ -336,8 +336,9 @@ their `QuadOrigin` is `QuadKind::Block` with the block's state, so shader packs 
 that block (decision 12).
 
 In 26.x the sign boards, beds, bells, lecterns and enchanting tables are ordinary block
-models; done so far: **sign text** (task 2), **banners** (task 3) and **heads and skulls**
-(task 4). Chests, shulker boxes, decorated pots and conduits still draw nothing (tasks 5–6).
+models; done so far: **sign text** (task 2), **banners** (task 3), **heads and skulls**
+(task 4), and **chests and shulker boxes** (task 5, models per block state; see "Chests and
+shulker boxes" below). Decorated pots and conduits still draw nothing (task 6).
 
 **Sign text.** One image per sign side with text, drawn with the pack's default font
 (`aktis_assets::Font`):
@@ -400,14 +401,38 @@ packed once into the array (ADR 0034) and shared by every head using it.
   when `skins` has it, else the default skin for its UUID (`aktis_assets::default_skin`).
 - Heads stand still (decision 11): mouths closed or at rest, no animation when powered.
 
+**Chests and shulker boxes** (`mesh/special.rs`, task 5). Their look depends only on the
+block state (decision 5), so `special_model(name, props)` builds a `BakedModel` per state
+from Aktis's box tables (`mesh/cuboid.rs`, the same unwrap as heads), added to the state's
+entry by `MeshAssets`. They are meshed with the blocks (`mesh_world`): culling, saved light,
+the light table (ender chests glow at 7), shader-pack block ids and far-terrain colours work
+as for any block. They hide nothing (no cull faces). Lids are closed (decision 11).
+
+| Blocks | Texture (`entity/…`, 64×64) | Model (block px, y up, before turning) |
+|---|---|---|
+| `chest`, `trapped_chest`, `[waxed_][exposed_\|weathered_\|oxidized_]copper_chest` | `chest/normal`, `trapped`, `copper[_exposed\|_weathered\|_oxidized]`, plus `_left` / `_right` for `type=left` / `right` | Bottom 14×10×14 from (1, 0, 1), texture (0, 19); lid 14×5×14 from (1, 9, 1), texture (0, 0); lock 2×4×1 from (7, 7, 15), texture (0, 0). Double halves are 15 px wide, reaching the block edge towards their partner (left: clockwise of `facing`), each with a 1 px half of the lock at that edge |
+| `ender_chest` | `chest/ender` | Single always |
+| `shulker_box`, `<colour>_shulker_box` | `shulker/shulker`, `shulker/shulker_<colour>` | Base 16×8×16, texture (0, 28); lid 16×12×16 over it from 4 px up, texture (0, 0) |
+
+- Chests face `facing` (default north; the lock side); shulker boxes turn their lid to
+  `facing` (default up) with the game's roll for each side.
+- The game unwraps these models as y-down ones although they are built y up, which is why
+  the chest textures look upside down in the file; Aktis builds them half-turned about X
+  and turns them back.
+- Where the lid overlaps the lower box, the lower box is pulled in by 0.005 px so their
+  shared sides don't flicker.
+- Christmas chests (the game's December 24–26 textures) aren't used.
+
 Reference (behaviour only, GPL; nothing copied): Chunky's `SignEntity`, `HangingSignEntity`,
-`WallSignEntity`, `StandingBanner`, `WallBanner`, `BannerDesign` and `SkullEntity` (dragon
-and piglin proportions, the 40° piglin ears). Numbers from the
+`WallSignEntity`, `StandingBanner`, `WallBanner`, `BannerDesign`, `SkullEntity` (dragon
+and piglin proportions, the 40° piglin ears), `ChestModel` and `SplitLargeChestTexture`
+(double-chest halves and the flipped texture layout). Numbers from the
 game's published sign and banner renderer behaviour, checked against Chunky's.
 
 Checked: mesh tests for text position, glow, turning and both sides; signs without text;
 banner layer order and shared designs; head rotation, wall placement, the hat layer, each
-player-head skin source, piglin and dragon shapes; text layout and style tests; packing tests in
+player-head skin source, piglin and dragon shapes; chest and shulker textures, turns and
+double halves, and chests meshed with the blocks; text layout and style tests; packing tests in
 `aktis-assets`.
 
 ### Preview engine (`preview`)

@@ -2293,8 +2293,13 @@ real player) show their own skin. ADR 0036.
       custom heads from the profile's texture, skin or looked-up skin, else the default skin
       by UUID; the app's skin cache and opt-in downloads (ADR 0036). Not yet checked by eye:
       the test saves have no heads near spawn.
-- [ ] 5. **Chests, ender chests, shulker boxes, beds** (assets, render) *(Chunky: Chest,
+- [x] 5. **Chests, ender chests, shulker boxes, beds** (assets, render) *(Chunky: Chest,
       ShulkerBox, Bed)*. *Verify:* double chests join; beds take their colour.
+      Done (2026-12-04): normal, trapped, ender and copper chests (every oxidation stage,
+      waxed too), single and double, and the 17 shulker boxes, as models per block state
+      meshed with the blocks (decision 5); lids closed, no Christmas textures. Beds need
+      nothing: 26.x gives them block models with their colour. Checked by eye against the
+      jar's textures in a scratch render; the test saves have no chests near spawn.
 - [ ] 6. **Lecterns, books, enchanting tables, bells, decorated pots, chiseled bookshelves,
       conduits** (assets, render) *(Chunky)*. *Verify:* fixture per block.
 - [ ] 7. **Beacon beams, campfire flames, end portals and gateways** (render, pt) *(Chunky:

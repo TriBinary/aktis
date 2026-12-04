@@ -15,6 +15,7 @@ use aktis_assets::{
 use aktis_world::{BannerLayer, BlockEntityKind, BlockGrid, Profile, SignText};
 use glam::{IVec3, Vec2, Vec3};
 
+use super::cuboid::{Cuboid, NO_BOTTOM};
 use super::entity::{Sink, uv_rect};
 use super::text::{
     HANGING_LAYOUT, SIGN_LAYOUT, TEXT_MARGIN, TextLayout, draw_sign_text, supersampling,
@@ -495,50 +496,6 @@ fn sign_text(
     );
 }
 
-/// Draw every face of a [`Cuboid`].
-const ALL_FACES: u8 = 0b11_1111;
-/// Every face but the bottom (parts sitting on another part).
-const NO_BOTTOM: u8 = ALL_FACES & !(1 << 5);
-
-/// A textured box of an entity-style model: geometry `min..max` (front facing +Z) and where
-/// it sits in its texture, box-unwrapped from texel `tex` with texel size `size` (`w`, `h`,
-/// `d`). The geometry may be bigger than the texel size (an inflated hat layer) or smaller
-/// (a scaled model). `mirror` flips the texture left to right, as the game's mirrored
-/// parts; `faces` picks faces by bit (front, back, +X, −X, top, bottom).
-#[derive(Debug, Clone, Copy)]
-struct Cuboid {
-    min: Vec3,
-    max: Vec3,
-    tex: (f32, f32),
-    size: (f32, f32, f32),
-    mirror: bool,
-    faces: u8,
-}
-
-impl Cuboid {
-    fn new(min: Vec3, max: Vec3, tex: (f32, f32), size: (f32, f32, f32)) -> Self {
-        Self {
-            min,
-            max,
-            tex,
-            size,
-            mirror: false,
-            faces: ALL_FACES,
-        }
-    }
-
-    fn mirrored(self) -> Self {
-        Self {
-            mirror: true,
-            ..self
-        }
-    }
-
-    fn faces(self, faces: u8) -> Self {
-        Self { faces, ..self }
-    }
-}
-
 /// The banner's boxes (block units). Proportions from the game's model: a 20×40×1 cloth, a
 /// 2×42×2 pole and a 20×2×2 bar in model pixels, drawn at 2/3 scale (1/24 block per model
 /// pixel), in the 64×64 banner texture.
@@ -592,98 +549,16 @@ fn cuboid(
     place: impl Fn(Vec3) -> Vec3,
 ) {
     let alpha = sink.assets.textures().alpha(rect.layer);
-    let to_uv = |u: f32, v: f32| {
+    let to_uv = |t: Vec2| {
         Vec2::new(
-            rect.uv[0] + u / tex_size.x * (rect.uv[2] - rect.uv[0]),
-            rect.uv[1] + v / tex_size.y * (rect.uv[3] - rect.uv[1]),
+            rect.uv[0] + t.x / tex_size.x * (rect.uv[2] - rect.uv[0]),
+            rect.uv[1] + t.y / tex_size.y * (rect.uv[3] - rect.uv[1]),
         )
     };
-    let (a, b) = (bx.min, bx.max);
-    let (u, v) = bx.tex;
-    let (w, h, d) = bx.size;
-    let p = Vec3::new;
-    // The box unwrap: −X, front, +X, back side by side under top, bottom.
-    let (mut px, mut nx) = (
-        [u + d + w, v + d, u + 2.0 * d + w, v + d + h],
-        [u, v + d, u + d, v + d + h],
-    );
-    if bx.mirror {
-        std::mem::swap(&mut px, &mut nx);
-    }
-    // Corners top-left, bottom-left, bottom-right, top-right seen from outside, and the
-    // texel rectangle.
-    let faces: [([Vec3; 4], [f32; 4]); 6] = [
-        (
-            [
-                p(a.x, b.y, b.z),
-                p(a.x, a.y, b.z),
-                p(b.x, a.y, b.z),
-                p(b.x, b.y, b.z),
-            ],
-            [u + d, v + d, u + d + w, v + d + h],
-        ),
-        (
-            [
-                p(b.x, b.y, a.z),
-                p(b.x, a.y, a.z),
-                p(a.x, a.y, a.z),
-                p(a.x, b.y, a.z),
-            ],
-            [u + 2.0 * d + w, v + d, u + 2.0 * d + 2.0 * w, v + d + h],
-        ),
-        (
-            [
-                p(b.x, b.y, b.z),
-                p(b.x, a.y, b.z),
-                p(b.x, a.y, a.z),
-                p(b.x, b.y, a.z),
-            ],
-            px,
-        ),
-        (
-            [
-                p(a.x, b.y, a.z),
-                p(a.x, a.y, a.z),
-                p(a.x, a.y, b.z),
-                p(a.x, b.y, b.z),
-            ],
-            nx,
-        ),
-        (
-            [
-                p(a.x, b.y, a.z),
-                p(a.x, b.y, b.z),
-                p(b.x, b.y, b.z),
-                p(b.x, b.y, a.z),
-            ],
-            [u + d, v, u + d + w, v + d],
-        ),
-        (
-            [
-                p(a.x, a.y, b.z),
-                p(a.x, a.y, a.z),
-                p(b.x, a.y, a.z),
-                p(b.x, a.y, b.z),
-            ],
-            [u + d + w, v, u + d + 2.0 * w, v + d],
-        ),
-    ];
-    for (i, (corners, mut t)) in faces.into_iter().enumerate() {
-        if bx.faces & (1 << i) == 0 {
-            continue;
-        }
-        if bx.mirror {
-            t.swap(0, 2);
-        }
-        let uv = [
-            to_uv(t[0], t[1]),
-            to_uv(t[0], t[3]),
-            to_uv(t[2], t[3]),
-            to_uv(t[2], t[1]),
-        ];
+    for (corners, texels) in bx.faces() {
         sink.quad(
             corners.map(&place),
-            uv,
+            texels.map(to_uv),
             rect.layer,
             alpha,
             [255; 3],
@@ -880,14 +755,14 @@ fn head_parts(kind: HeadKind) -> Vec<HeadPart> {
                     (2.0, 2.0, 4.0),
                 )
                 .mirrored()
-                .faces(NO_BOTTOM),
+                .with_faces(NO_BOTTOM),
                 b(
                     [2.25, 6.75, 13.5],
                     [3.75, 8.25, 16.5],
                     (112.0, 0.0),
                     (2.0, 2.0, 4.0),
                 )
-                .faces(NO_BOTTOM),
+                .with_faces(NO_BOTTOM),
                 b(
                     [-3.75, 12.0, -1.5],
                     [-2.25, 15.0, 3.0],
@@ -895,14 +770,14 @@ fn head_parts(kind: HeadKind) -> Vec<HeadPart> {
                     (2.0, 4.0, 6.0),
                 )
                 .mirrored()
-                .faces(NO_BOTTOM),
+                .with_faces(NO_BOTTOM),
                 b(
                     [2.25, 12.0, -1.5],
                     [3.75, 15.0, 3.0],
                     (0.0, 0.0),
                     (2.0, 4.0, 6.0),
                 )
-                .faces(NO_BOTTOM),
+                .with_faces(NO_BOTTOM),
             ]),
             // The lower jaw, hinged at the back of the mouth, a little open.
             HeadPart {

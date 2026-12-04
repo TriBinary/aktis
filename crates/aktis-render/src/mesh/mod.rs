@@ -9,9 +9,11 @@
 pub(crate) mod assets;
 mod biome;
 mod block_entity;
+mod cuboid;
 mod entity;
 pub(crate) mod fluid;
 mod light;
+mod special;
 mod text;
 mod tint;
 

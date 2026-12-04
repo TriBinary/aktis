@@ -1,6 +1,6 @@
 # 0035: Block entities are meshed into the shared world mesh from Aktis's own geometry tables
 
-- **Status:** Accepted (M16 tasks 2–3)
+- **Status:** Accepted (M16 tasks 2–3; per-state models since task 5)
 - **Date:** 2026-12-04
 - **Extends:** [ADR 0015](0015-shader-pack-geometry.md)
 
