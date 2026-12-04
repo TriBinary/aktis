@@ -15,7 +15,7 @@ used.
 | `egui` | 0.37 | app | Used | Immediate-mode UI. Since 0.37, `eframe::App::ui(&mut Ui, …)` replaces `update(&Context, …)`, and `egui::Panel` replaces `SidePanel`. Feature `monochrome_emoji_fonts` (since 2026-12-02): egui 0.37's default fonts no longer include the emoji fonts, so symbols such as ⏶ ⏷ ✕ ⚠ drew as boxes; it adds NotoEmoji and emoji-icon-font (about 0.7 MB of binary). |
 | `naga` | 30 | pt (tests), sp | Used | Shader translation/validation. pt: validates `trace.wgsl` in a unit test (`wgsl-in`), so CI without a GPU catches WGSL errors. sp: `spv-in` (SPIR-V from glslang → module, validated, uniform offsets read back); its tests add `msl-out`/`hlsl-out` (census). Same major version as wgpu. |
 | `bytemuck` | 1 | render, pt, sp | Used | Safe casting of GPU buffer structs (sp: `PackVertex`). |
-| `pollster` | 1 | render, pt (tests), sp, app (tests) | Used | Blocking on wgpu futures in tests; sp: reading the error scope after building a pipeline; render: reading the out-of-memory scope around uploads (`catch_out_of_memory`, M8 task 3). |
+| `pollster` | 1 | render, pt (tests), sp, app | Used | Blocking on wgpu futures in tests; app: opening the GPU device for `aktis render` (M15 task 11); sp: reading the error scope after building a pipeline; render: reading the out-of-memory scope around uploads (`catch_out_of_memory`, M8 task 3). |
 | `shaderc` | 0.10 | sp | Used | GLSL → SPIR-V via glslang for shader packs (ADR 0004, ADR 0014), and its preprocessor with an include callback. Feature `build-from-source`: always builds glslang (~1.5 min the first time on an M5 Max), never a system or Vulkan SDK library; needs CMake, Python 3 and a C++ toolchain for every build of `aktis-sp` and the app. |
 
 ## Data & formats
@@ -27,12 +27,13 @@ used.
 | `serde_json` | 1 | assets, sp (app: tests only) | Used | Blockstate/model JSON; sp: custom textures' `.mcmeta` filtering; app tests parse saved settings. |
 | `toml` | 1 | scene, app | Used | Scene files and the timeline (scene); project files (app). |
 | `ron` | 0.12 | scene, app (tests only) | Used | Tests decode the saved state the way eframe's `persistence` does; keep on eframe's version. |
-| `zip` | 9 | assets, sp | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`). |
+| `zip` | 9 | assets, sp, app (tests only) | Used | Reading the client jar and zipped resource packs (`deflate` only); zipped shader packs (`ShaderPack::open`); app tests write a handmade jar for `aktis render`. |
+| `zstd` | 0.13 | pt | Used | Compresses render dumps (level 3; M15 task 6, ADR 0032). Builds the zstd C library with the `cc` crate (C toolchain, already needed on both platforms). |
 | `image` | 0.25 | assets, render, sp, app (pt: tests only) | Used | PNG decode/encode; `jpeg` (M15 task 1) writes JPEG exports and frames (brings `zune-jpeg`, MIT/Apache-2.0/Zlib, already in the tree); `hdr` and `exr` (M12 task 2) decode HDRI skies (`aktis_render::sky::env::load_map`), bringing `exr` (BSD-3-Clause) with `lebe` (BSD-3-Clause) and `zune-inflate` (MIT/Apache-2.0/Zlib); render: PNG export; app: decoding project thumbnails on the Home screen (M9 task 4); sp: a pack's custom textures (`texture.noise`, `texture.<stage>.<name>`, `customTexture.<name>`), and its tests write handmade textures. |
 | `exr` | 1.74 | render | Used | Multilayer OpenEXR output and reading (M15 task 1, ADR 0030): `aktis_render::export::write_exr` / `read_exr`; `image` writes only one RGBA layer. BSD-3-Clause; already in the tree through `image`, the same release; its default `rayon` feature compresses lines in parallel (adds `rayon-core`, already in the tree). |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
 | `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
-| `flate2` | 1 | world | Used | Gzip for `level.dat`. Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |
+| `flate2` | 1 | world, app (tests only) | Used | Gzip for `level.dat` (app tests write a handmade one). Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |
 
 ## Rendering extras
 

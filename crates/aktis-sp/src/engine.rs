@@ -212,6 +212,7 @@ impl RenderEngine for ShaderPackEngine {
         Some(Progress {
             samples: self.warm.min(self.warm_up_frames),
             target: self.warm_up_frames,
+            converged: None,
         })
     }
 }

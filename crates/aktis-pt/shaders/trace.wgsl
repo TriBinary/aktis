@@ -135,13 +135,16 @@ struct Frame {
     // material override is refractive, z = 1 when some quad has a material override, w =
     // tonemapper (M15, aktis_scene::Tonemapper::code).
     config2: vec4<u32>,
-    // x = block light strength (M14 task 5), y = transmissivity cap (M14 task 2).
+    // x = block light strength (M14 task 5), y = transmissivity cap (M14 task 2), z =
+    // adaptive sampling's noise threshold (M15 task 7; 0 = off, else the last accumulation
+    // layer sums the squared luminance).
     config3: vec4<f32>,
     // Snapshot i: eye (mesh-relative), forward, right, up at 4i..4i+3 (xyz).
     shutter: array<vec4<f32>, 32>,
     // Render passes (M15 tasks 3–4): x = accumulation layers per pixel (1, or PASS_LAYERS
     // with passes: beauty, sun + depth sum, sky + hit count, block light, emission); y = 1:
-    // show the light groups mixed by `mix` (sun, sky, block light weights in xyz).
+    // show the light groups mixed by `mix` (sun, sky, block light weights in xyz); z = seed
+    // offset added to the sample index (M15 task 6).
     passes: vec4<u32>,
     mix: array<vec4<f32>, 3>,
 }
@@ -3250,6 +3253,26 @@ fn clean(c: vec3<f32>) -> vec3<f32> {
     return min(select(c, vec3<f32>(0.0), c != c), vec3<f32>(1e6));
 }
 
+// Rec. 709 luminance (`aktis_pt::adaptive::luminance`).
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// Adaptive sampling (M15 task 7): whether a pixel needs no more samples, from its beauty sums
+// and its squared-luminance sum; mirror of `aktis_pt::adaptive::converged`.
+const ADAPTIVE_MIN_SAMPLES: f32 = 16.0;
+const ADAPTIVE_FLOOR: f32 = 0.01;
+fn adaptive_done(beauty: vec4<f32>, stats: vec4<f32>) -> bool {
+    let n = beauty.w;
+    if n < ADAPTIVE_MIN_SAMPLES {
+        return false;
+    }
+    let mean = luminance(beauty.rgb) / n;
+    let variance = max(stats.x / n - mean * mean, 0.0);
+    let error = sqrt(variance / n);
+    return error < frame.config3.z * max(mean, ADAPTIVE_FLOOR / max(frame.params.x, 1e-6));
+}
+
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let gid = vec2<u32>(id.x, id.y + band.first_row);
@@ -3282,7 +3305,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     let index = gid.y * frame.size.x + gid.x;
-    rng_seed(index, frame.size.z, frame.lights.z);
+    let layers = frame.passes.x;
+    let base = index * layers;
+    // Adaptive sampling: a pixel whose noise is low enough gets no more samples.
+    let adaptive = frame.config3.z > 0.0 && frame.size.w == VIEW_PATH;
+    if adaptive && frame.size.z > 0u
+        && adaptive_done(accum[base], accum[base + layers - 1u]) {
+        return;
+    }
+    rng_seed(index, frame.size.z + frame.passes.z, frame.lights.z);
     // Jittered position inside the pixel (anti-aliasing).
     let pixel = vec2<f32>(gid.xy) + vec2<f32>(rand(), rand());
     let feature_view = frame.size.w != VIEW_PATH;
@@ -3324,15 +3355,23 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let bad = any(l != l);
     l = select(l, vec3<f32>(0.0), l != l);
     l = min(l, vec3<f32>(1e6));
-    let layers = frame.passes.x;
-    let base = index * layers;
     var sum = vec4<f32>(l, 1.0);
     if frame.size.z > 0u {
         sum += accum[base];
     }
     accum[base] = sum;
     var mean = sum.rgb / sum.a;
-    if layers > 1u {
+    var pass_layers = layers;
+    if adaptive {
+        pass_layers = layers - 1u;
+        let y = luminance(l);
+        var stats = vec4<f32>(y * y, 0.0, 0.0, 0.0);
+        if frame.size.z > 0u {
+            stats += accum[base + pass_layers];
+        }
+        accum[base + pass_layers] = stats;
+    }
+    if pass_layers > 1u {
         // Passes: the light groups (clamped like the radiance), the depth (summed over the
         // samples that hit, with their count) and the glow seen.
         let keep = select(1.0, 0.0, bad);

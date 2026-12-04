@@ -183,3 +183,7 @@
 | **Subsurface scattering** | Light entering a surface and leaving elsewhere; Aktis's thin version lets a share of light through to a block's back side, tinted by its colour (leaves, plants). |
 | **Light block / light grid** | Glowing quads grouped by block, sampled as one light; the light grid is a uniform grid whose cells list the light blocks near them, weighted by power ÷ squared distance (M14). |
 | **Caustics** | Light focused by refraction or reflection (bright patterns under water or glass); the path tracer renders them in the High sun mode. |
+| **Render dump** | A path-traced frame's sample sums saved to a `.dump` file, so the render can go on later or be merged with dumps rendered elsewhere (M15, ADR 0032). |
+| **Seed offset** | The first sample index a render traces; renders of one image with different offsets trace different samples, so their dumps can be added. |
+| **Project hash** | A hash of the project settings that change a render's samples (not post, spp or output), stored in dumps; only dumps of the same hash continue or merge. |
+| **Adaptive sampling** | Stopping a pixel once its estimated noise (standard error of its mean luminance) is below a threshold, so samples go where the image is still noisy. |

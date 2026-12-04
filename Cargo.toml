@@ -49,6 +49,9 @@ exr = "1.74"
 fastanvil = "0.32"
 fastnbt = "2"
 flate2 = "1"
+# Render dumps (M15 task 6): the accumulation compressed with zstd level 3 (libzstd built
+# from source through `cc`).
+zstd = "0.13"
 
 # --- utilities ---
 thiserror = "2"

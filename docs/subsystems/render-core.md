@@ -72,6 +72,10 @@ redraw after a `[post]` change without new samples. See "Tonemappers" and "Expor
   | Progressive (Path Tracer) | `Some(Progress { samples, target })` | One sample pass to the accumulation | Calls `reset()` when the input changes, then `render` until `Progress::is_done()` |
   | Real-time with warm-up (Shader Pack) | `None`; `warm_up()` = `Some(Progress { frames, target })` | A finished frame | Renders every frame while the input changes (calling `reset()` on each change), then keeps rendering a still view until the warm-up is done (temporal effects settle) |
 
+  `Progress::converged` (M15 task 7): `Some(Converged { done, pixels })` while adaptive
+  sampling runs (pixels that need no more samples, counted every 16 passes), else `None`;
+  `is_done()` is also true when every pixel is done. `Converged::all()`, `fraction()`.
+
 - **Camera (`camera`):** `CameraRig::new(&camera, origin, size)` gives the eye relative to
   the mesh origin, an orthonormal basis (`forward`, `right`, `up`) from `Camera::basis()`
   (roll included; at roll 0 `right` is parallel to the ground), `view()` (looks along

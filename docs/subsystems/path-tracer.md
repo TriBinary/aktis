@@ -37,7 +37,8 @@ M15 (in progress, ADR 0030): a choice of **tonemapper** (task 2; `[post]`, see "
 Output), radiance for **float and 16-bit export** (task 1: `DenoiseInput::hdr`,
 `DenoisedImage::hdr`, see "Denoiser"), **several passes per frame** within a time budget
 (task 8, see "Frame budget"), and **render passes and light groups** (tasks 3–4, ADR 0031,
-see "Render passes and light groups").
+see "Render passes and light groups"), **render dumps** with a seed offset (task 6, ADR
+0032, see "Render dumps") and **adaptive sampling** (task 7, see "Adaptive sampling").
 
 ## Design
 
@@ -450,6 +451,32 @@ With `PathTracerSettings::passes` (Render › Passes) in the path view, the accu
 | CPU | `aktis_pt::passes`: `Passes::from_sums`, `mixed(weights)`, `exr_layers(scale, features)` (`sun`, `sky`, `block`, `emission` RGB × 2^EV, `albedo` RGB, `normal` XYZ, `depth` Z; unmixed), `mix` (one pixel), `exr_refs` |
 | Memory | 80 B per pixel instead of 16 (166 MiB at 1920×1080, 663 MiB at 3840×2160); `DeviceLimit` past the storage-buffer limit. Speed with passes on not measured yet |
 
+### Render dumps (`dump`, M15 task 6, Working)
+
+A dump is the accumulation of one frame on disk (format: `scene.md` → "Render dumps"; ADR
+0032), so a render can stop and go on later or be split across machines.
+
+| Piece | Detail |
+|---|---|
+| Read | `PathTracer::read_accumulation()`: the raw sums of every layer and the feature sums, with size, layers and samples (`dump::Accumulation`); `denoise_input` uses it too |
+| Load | `load_accumulation(acc)`: refused unless the path view is shown and the layers match `wanted_layers` and the sums fit the size; restarts, writes both buffers (now `COPY_DST`), sets the sample count and shows it. Tracing goes on from there |
+| Seed offset | `set_seed_offset(n)`: the shader seeds sample `i` as `n + i` (`frame.passes.z`), so renders with offsets 0 and 512 trace different samples. A dump's `ranges` record which ones; resuming sets the offset to the range's start |
+| File | `Dump{hash, frame, ranges, project, accumulation}`: `encode`/`decode` (with or without the sums), `write` (to `.part`, then renamed), `read`. zstd level 3 (size not measured yet) |
+| Merge | `Dump::merge`: sums add, sample counts add; refused for another hash, frame, size or layer count, or overlapping ranges (`DumpError::Mismatch`, `Overlap`) |
+| Result | Resuming a dump gives sums bit-identical to the straight render; two dumps at offsets 0 and 8 merge to within 1e-4 of 16 straight samples (`pt_gpu.rs`) |
+
+### Adaptive sampling (`adaptive`, M15 task 7, Working)
+
+With `PathTracerSettings::adaptive` the accumulation gets one more `vec4` per pixel, last,
+whose `x` sums the squared luminance; changing it restarts.
+
+| Piece | Detail |
+|---|---|
+| Test | `adaptive_done` (shader) and `adaptive::converged` (CPU): a pixel with n ≥ 16 samples stops when the standard error of its mean luminance is below `noise` × max(mean, 0.01 / 2^EV). The floor lets dark pixels stop at a small absolute error |
+| Skip | A stopped pixel traces nothing; its sums stay, so the display is unchanged. The threshold is `frame.config3.z` (0 = off) |
+| Count | Every 16 passes the engine reads the accumulation back and counts the stopped pixels (`Progress::converged`); the render is done when every pixel stopped or spp is reached. `spp` is the most a pixel gets |
+| Result | The generated test scene, max 1024 spp, noise 0.02: average 76 spp; 98th-percentile pixel error 0.070 against 0.090 for a uniform render of the same total samples (`pt_gpu.rs`) |
+
 ### Frame budget (`timer`, M15 task 8, Working)
 
 | Piece | Detail |
@@ -543,6 +570,11 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
   hit-only at 2.5 blocks from the light, a little more than hit-only's estimated noise;
   against an analytic value at the centre both are within 0.6 %. (Default: accept; look again
   if a scene shows a visible difference.)
+- Adaptive sampling counts the stopped pixels with a blocking read-back every 16 passes,
+  which can make the viewport hitch on large images. Mean error is not lower than a uniform
+  render at equal samples; the worst pixels are. (Default: accept; an async count later.)
+- A dump holds the whole accumulation (80 B per pixel with passes, before zstd), so dumps of
+  large passes renders are hundreds of MB. (Default: accept.)
 - Map-only emitters use the layer's mean emission for their power, so a texture with a few
   bright texels is picked as often as an evenly dim one. (Default: accept.)
 - Subsurface scattering is thin: a full leaf block scatters like two sheets, not a volume.

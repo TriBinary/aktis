@@ -174,16 +174,47 @@ pub struct EngineOutput {
 /// How far a progressive engine's accumulation has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
-    /// Samples per pixel accumulated so far.
+    /// Samples per pixel accumulated so far (with adaptive sampling: passes traced, the
+    /// most any pixel has).
     pub samples: u32,
-    /// Samples per pixel at which the image counts as finished.
+    /// Samples per pixel at which the image counts as finished (with adaptive sampling: the
+    /// most a pixel gets).
     pub target: u32,
+    /// With adaptive sampling (M15 task 7): the pixels that need no more samples, as last
+    /// counted.
+    pub converged: Option<Converged>,
 }
 
 impl Progress {
-    /// The target has been reached; further passes aren't needed.
+    /// The target has been reached, or every pixel has converged; further passes aren't
+    /// needed.
     pub fn is_done(&self) -> bool {
-        self.samples >= self.target
+        self.samples >= self.target || self.converged.is_some_and(|c| c.all())
+    }
+}
+
+/// How many pixels of an adaptively sampled image are done (M15 task 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Converged {
+    /// Pixels below the noise threshold.
+    pub done: u32,
+    /// Pixels in the image.
+    pub pixels: u32,
+}
+
+impl Converged {
+    /// Every pixel is done.
+    pub fn all(&self) -> bool {
+        self.done >= self.pixels
+    }
+
+    /// The share of pixels done, 0–1.
+    pub fn fraction(&self) -> f32 {
+        if self.pixels == 0 {
+            1.0
+        } else {
+            self.done as f32 / self.pixels as f32
+        }
     }
 }
 

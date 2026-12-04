@@ -5,9 +5,11 @@
 //! `docs/subsystems/path-tracer.md`.
 
 pub mod accel;
+pub mod adaptive;
 pub mod brdf;
 pub mod color;
 pub mod denoise;
+pub mod dump;
 mod engine;
 pub mod far;
 pub mod lens;
@@ -153,6 +155,12 @@ pub struct PathTracerSettings {
     /// depth as layers (see [`passes`]), so the light groups can be mixed afterwards and
     /// saved as EXR layers. Off by default: 5× the accumulation memory.
     pub passes: bool,
+    /// Adaptive sampling (M15 task 7, [`adaptive`]): pixels stop getting samples once their
+    /// noise is below [`Self::noise`]; [`Self::target_spp`] is then the most a pixel gets.
+    pub adaptive: bool,
+    /// Adaptive sampling's noise threshold: relative standard error of a pixel's mean
+    /// luminance ([`adaptive::NOISE_RANGE`]).
+    pub noise: f32,
 }
 
 impl Default for PathTracerSettings {
@@ -167,6 +175,8 @@ impl Default for PathTracerSettings {
             sun_mode: SunMode::Fast,
             transmissivity_cap: 1.0,
             passes: false,
+            adaptive: false,
+            noise: adaptive::DEFAULT_NOISE,
         }
     }
 }

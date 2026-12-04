@@ -38,3 +38,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0029](0029-light-sampling.md) | Lights are sampled per light block from a uniform grid; light and sun sampling modes are engine settings | Accepted |
 | [0030](0030-image-output-and-tonemappers.md) | Images are saved as radiance before the tonemapper; EXR is one multilayer part; the tonemapper is a `[post]` setting | Accepted |
 | [0031](0031-render-passes-and-light-groups.md) | Render passes are extra layers of the accumulation; the light groups split the radiance by source and are mixed at display | Accepted |
+| [0032](0032-render-dumps-adaptive-sampling-and-headless-rendering.md) | Render dumps are zstd files of the raw accumulation tied to a project hash and sample ranges; adaptive sampling adds a layer; `aktis render` runs the queue machinery without a window | Accepted |

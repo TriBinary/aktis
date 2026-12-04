@@ -30,11 +30,12 @@ use wgpu::util::DeviceExt;
 use crate::accel::{EMPTY_BRICK, PASS_TRANSLUCENT, Quad, QuadGrid, QuadInfo};
 use crate::color::{SKY_SRGB, srgb_to_linear};
 use crate::denoise::{DenoiseInput, DenoisedImage, Stamp};
+use crate::dump::Accumulation;
 use crate::far::FarField;
 use crate::lens::{LensMask, MASK_SIZE};
 use crate::lights::{Emitter, LightSet};
 use crate::materials::{GpuMaterial, MaterialMap};
-use crate::passes::{PASS_LAYERS, Passes};
+use crate::passes::PASS_LAYERS;
 use crate::sky::{SkyCache, SkyModel};
 use crate::timer::{PassTimer, next_pass_count};
 use crate::{LightMode, PathTracerSettings, PtView};
@@ -111,7 +112,7 @@ pub struct Features {
 impl Features {
     /// Means from the raw feature buffer: per pixel `[albedo sum, count]`,
     /// `[normal sum, coverage sum]`.
-    fn from_sums(size: (u32, u32), sums: &[[f32; 4]]) -> Self {
+    pub(crate) fn from_sums(size: (u32, u32), sums: &[[f32; 4]]) -> Self {
         let pairs = sums.as_chunks::<2>().0;
         let mut albedo = Vec::with_capacity(pairs.len());
         let mut normal = Vec::with_capacity(pairs.len());
@@ -323,7 +324,8 @@ struct LightKey {
 /// Output texture, accumulation buffer and per-band offsets.
 struct Target {
     size: (u32, u32),
-    /// Accumulation layers per pixel: 1, or [`PASS_LAYERS`] with passes (M15).
+    /// Accumulation layers per pixel: 1, or [`PASS_LAYERS`] with passes (M15), and one more
+    /// with adaptive sampling.
     layers: u32,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
@@ -403,6 +405,10 @@ pub struct PathTracer {
     /// 20; 1×1 clear without a map).
     clouds: Option<std::sync::Arc<aktis_assets::CloudMap>>,
     cloud_texture: (wgpu::Texture, wgpu::TextureView),
+    /// Added to every pass's sample index, the random seed ([`Self::set_seed_offset`]).
+    seed_offset: u32,
+    /// Adaptive sampling: the pixels done at the last count.
+    converged: Option<aktis_render::Converged>,
 }
 
 /// An `R8Unorm` texture of `map`'s cells (read with `textureLoad`).
@@ -832,6 +838,8 @@ impl PathTracer {
             },
             clouds: None,
             cloud_texture: cloud_texture(gpu, &aktis_assets::CloudMap::default()),
+            seed_offset: 0,
+            converged: None,
         }
     }
 
@@ -1344,36 +1352,74 @@ impl PathTracer {
     /// the denoiser features back to the CPU (blocks until the GPU is done), and the pass
     /// layers when there are any. `None` outside the path view or before the first pass.
     pub fn denoise_input(&self, gpu: &GpuContext) -> Result<Option<DenoiseInput>, RenderError> {
+        Ok(self
+            .read_accumulation(gpu)?
+            .map(|acc| acc.denoise_input(&self.look, self.stamp())))
+    }
+
+    /// Reads the path view's raw sums back to the CPU (blocks until the GPU is done), for a
+    /// render dump (M15 task 6). `None` outside the path view or before the first pass.
+    pub fn read_accumulation(&self, gpu: &GpuContext) -> Result<Option<Accumulation>, RenderError> {
         if self.settings.view != PtView::Path {
             return Ok(None);
         }
         let Some(target) = self.target.as_ref().filter(|_| self.samples > 0) else {
             return Ok(None);
         };
-        let Some(features) = self.read_features(gpu)? else {
-            return Ok(None);
-        };
-        let bytes = readback::read_buffer(gpu, &target.accum)?;
-        let sums: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
-        let passes = (target.layers > 1).then(|| Passes::from_sums(target.size, sums));
-        let color = match &passes {
-            // The light groups mixed, as the display shows them.
-            Some(p) if self.look.mixes() => p.mixed(self.look.groups),
-            _ => sums
-                .iter()
-                .step_by(target.layers as usize)
-                .map(|s| {
-                    let n = s[3].max(1.0);
-                    [s[0] / n, s[1] / n, s[2] / n]
-                })
-                .collect(),
-        };
-        Ok(Some(DenoiseInput {
-            color,
-            features,
-            passes,
-            stamp: self.stamp(),
+        let accum = readback::read_buffer(gpu, &target.accum)?;
+        let features = readback::read_buffer(gpu, &target.features)?;
+        Ok(Some(Accumulation {
+            size: target.size,
+            layers: target.layers,
+            samples: self.samples,
+            accum: bytemuck::cast_slice(&accum).to_vec(),
+            features: bytemuck::cast_slice(&features).to_vec(),
         }))
+    }
+
+    /// Starts a new accumulation from `acc`'s sums (a render dump, M15 task 6): the next pass
+    /// adds to them. Its layers must be the ones the settings ask for (passes, adaptive
+    /// sampling) in the path view; set the seed offset ([`Self::set_seed_offset`]) so that
+    /// the next pass's sample index follows the dump's.
+    pub fn load_accumulation(
+        &mut self,
+        gpu: &GpuContext,
+        acc: &Accumulation,
+    ) -> Result<(), RenderError> {
+        if self.settings.view != PtView::Path {
+            return Err(RenderError::MissingInput("the path view (to load a dump)"));
+        }
+        if acc.layers != self.wanted_layers() {
+            return Err(RenderError::MissingInput(
+                "the dump's passes and adaptive sampling settings",
+            ));
+        }
+        if !acc.is_consistent() || acc.samples == 0 {
+            return Err(RenderError::MissingInput("a complete dump"));
+        }
+        self.ensure_target(gpu, acc.size, acc.layers)?;
+        self.restart();
+        let target = self.target.as_ref().expect("target just created");
+        gpu.queue
+            .write_buffer(&target.accum, 0, bytemuck::cast_slice(&acc.accum));
+        gpu.queue
+            .write_buffer(&target.features, 0, bytemuck::cast_slice(&acc.features));
+        self.samples = acc.samples;
+        let look = self.look;
+        self.show_raw(gpu, look);
+        self.count_converged(gpu)
+    }
+
+    /// Sets the number added to every pass's sample index (0 by default): renders of one
+    /// image with offsets far enough apart trace different samples, so their dumps can be
+    /// merged (M15 task 6). Takes effect from the next pass.
+    pub fn set_seed_offset(&mut self, offset: u32) {
+        self.seed_offset = offset;
+    }
+
+    /// The seed offset ([`Self::set_seed_offset`]).
+    pub fn seed_offset(&self) -> u32 {
+        self.seed_offset
     }
 
     /// Shows `image` in the output texture with `look` (exposure and tonemapper), if it
@@ -1446,7 +1492,9 @@ impl PathTracer {
     /// Whether the accumulation has pass layers (M15 task 3; from the next pass after
     /// [`PathTracerSettings::passes`] changes).
     pub fn has_passes(&self) -> bool {
-        self.target.as_ref().is_some_and(|t| t.layers > 1)
+        self.target
+            .as_ref()
+            .is_some_and(|t| t.layers >= PASS_LAYERS)
     }
 
     /// Identifies the light-group mix the shown colour uses: 0 without passes or with every
@@ -1527,7 +1575,12 @@ impl PathTracer {
                 look.tonemapper.code(),
             ],
             params: [look.scale(), 0.0, 0.0, 0.0],
-            passes: [layers, u32::from(layers > 1 && look.mixes()), 0, 0],
+            passes: [
+                layers,
+                u32::from(layers >= PASS_LAYERS && look.mixes()),
+                0,
+                0,
+            ],
             mix: mix_uniform(look),
         };
         let uniform = gpu
@@ -1583,6 +1636,7 @@ impl PathTracer {
     /// Starts a new accumulation: the next pass overwrites the sums.
     fn restart(&mut self) {
         self.samples = 0;
+        self.converged = None;
         self.accumulation += 1;
         self.shown = Shown::Raw;
     }
@@ -1596,13 +1650,44 @@ impl PathTracer {
         }
     }
 
-    /// Accumulation layers the settings ask for: [`PASS_LAYERS`] with passes in the path view.
+    /// Accumulation layers the settings ask for in the path view: [`PASS_LAYERS`] with
+    /// passes, else 1; one more with adaptive sampling.
     fn wanted_layers(&self) -> u32 {
-        if self.settings.passes && self.settings.view == PtView::Path {
-            PASS_LAYERS
-        } else {
-            1
+        if self.settings.view != PtView::Path {
+            return 1;
         }
+        let base = if self.settings.passes { PASS_LAYERS } else { 1 };
+        base + u32::from(self.settings.adaptive)
+    }
+
+    /// Adaptive sampling's noise threshold for the shader: 0 when off or outside the path
+    /// view.
+    fn noise_threshold(&self) -> f32 {
+        if self.settings.adaptive && self.settings.view == PtView::Path {
+            self.settings.noise.clamp(
+                *crate::adaptive::NOISE_RANGE.start(),
+                *crate::adaptive::NOISE_RANGE.end(),
+            )
+        } else {
+            0.0
+        }
+    }
+
+    /// Counts the converged pixels (adaptive sampling) from a read-back of the accumulation.
+    fn count_converged(&mut self, gpu: &GpuContext) -> Result<(), RenderError> {
+        let threshold = self.noise_threshold();
+        let Some(target) = self.target.as_ref().filter(|_| threshold > 0.0) else {
+            self.converged = None;
+            return Ok(());
+        };
+        let bytes = readback::read_buffer(gpu, &target.accum)?;
+        self.converged = Some(crate::adaptive::count(
+            bytemuck::cast_slice(&bytes),
+            target.layers,
+            threshold,
+            self.look.scale(),
+        ));
+        Ok(())
     }
 
     fn ensure_target(
@@ -1645,13 +1730,17 @@ impl PathTracer {
         let accum = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("aktis path tracer accumulation"),
             size: pixels * ACCUM_BYTES_PER_PIXEL * u64::from(layers),
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let features = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("aktis path tracer features"),
             size: pixels * FEATURE_BYTES_PER_PIXEL,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -1892,7 +1981,7 @@ impl RenderEngine for PathTracer {
         }
         let target = self.target.as_ref().expect("target just created");
         let world = self.world.as_ref().unwrap_or(&self.empty);
-        let mixing = target.layers > 1 && self.look.mixes();
+        let mixing = target.layers >= PASS_LAYERS && self.look.mixes();
 
         let rig = CameraRig::new(&input.scene.camera, world.origin, target.size);
         let (shutter_count, shutter) = shutter_uniform(input.shutter, world.origin, target.size);
@@ -1931,7 +2020,7 @@ impl RenderEngine for PathTracer {
             sun: sun.extend(scene.sun.intensity.max(0.0)).to_array(),
             sky: [sky[0], sky[1], sky[2], 0.0],
             params: [scene.camera.exposure.exp2(), world.light_power, 0.0, 0.0],
-            passes: [target.layers, u32::from(mixing), 0, 0],
+            passes: [target.layers, u32::from(mixing), self.seed_offset, 0],
             mix: mix_uniform(self.look),
             light_layout: world.light_layout,
             light_grid: world.light_grid,
@@ -1947,7 +2036,7 @@ impl RenderEngine for PathTracer {
                 self.settings
                     .transmissivity_cap
                     .clamp(1.0, crate::MAX_TRANSMISSIVITY_CAP),
-                0.0,
+                self.noise_threshold(),
                 0.0,
             ],
             config: [
@@ -2211,8 +2300,17 @@ impl RenderEngine for PathTracer {
         if measuring {
             self.timer.end(gpu, passes);
         }
+        let before = self.samples;
         self.samples = (self.samples + passes).min(self.target_samples());
         self.shown = Shown::Raw;
+        // Adaptive sampling: count the pixels done every CHECK_EVERY passes.
+        let every = crate::adaptive::CHECK_EVERY;
+        if self.noise_threshold() > 0.0
+            && self.samples >= crate::adaptive::MIN_SAMPLES
+            && before / every != self.samples / every
+        {
+            self.count_converged(gpu)?;
+        }
         Ok(())
     }
 
@@ -2240,7 +2338,7 @@ impl RenderEngine for PathTracer {
         if let Some(target) = self.target.as_ref() {
             // A denoised image holds the old light-group mix: show the raw image until the
             // denoiser has the new one (the stamp changes with the mix).
-            let mix_changed = target.layers > 1 && look.groups != self.look.groups;
+            let mix_changed = target.layers >= PASS_LAYERS && look.groups != self.look.groups;
             if mix_changed {
                 self.shown = Shown::Raw;
             }
@@ -2257,6 +2355,7 @@ impl RenderEngine for PathTracer {
         Some(Progress {
             samples: self.samples,
             target: self.target_samples(),
+            converged: self.converged.filter(|_| self.noise_threshold() > 0.0),
         })
     }
 }

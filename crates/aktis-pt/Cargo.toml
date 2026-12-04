@@ -23,6 +23,7 @@ glam.workspace = true
 thiserror.workspace = true
 log.workspace = true
 rayon.workspace = true
+zstd.workspace = true
 oidn = { workspace = true, optional = true }
 
 [features]

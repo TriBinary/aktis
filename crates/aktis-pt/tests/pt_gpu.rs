@@ -4892,3 +4892,188 @@ fn map_only_emitters_are_sampled_as_lights() {
     passes(&gpu, &mut pt, &scene, size, 1);
     assert_eq!(pt.light_count(), 0);
 }
+
+/// M15 task 6: 64 samples, dumped and loaded into a fresh engine, then 64 more give the
+/// image of 128 straight, bit for bit; two dumps of 64 at seed offsets 0 and 64 merge into
+/// the same 128-sample means.
+#[test]
+fn dumps_resume_and_merge_into_the_straight_render() {
+    use aktis_pt::dump::{Accumulation, Dump};
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(5_000, 64, 300);
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(2, 1, 0), IVec3::new(0, 1, 2)]);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.0, -3.0);
+    scene.camera.pitch = 30.0;
+    let size = (32, 24);
+    for with_passes in [false, true] {
+        let fresh = |spp: u32, offset: u32| {
+            let mut pt = path_tracer(&gpu, &mesh, &assets);
+            pt.settings.target_spp = spp;
+            pt.settings.passes = with_passes;
+            pt.set_seed_offset(offset);
+            pt
+        };
+        let mut straight = fresh(128, 0);
+        passes(&gpu, &mut straight, &scene, size, 128);
+        let want = straight.read_accumulation(&gpu).unwrap().unwrap();
+        let want_rgba = readback::read_rgba8(&gpu, straight.output_texture().unwrap()).unwrap();
+
+        // Resume: 64, dump (through the file format), load, 64 more.
+        let mut first = fresh(128, 0);
+        passes(&gpu, &mut first, &scene, size, 64);
+        let half = first.read_accumulation(&gpu).unwrap().unwrap();
+        assert_eq!(half.samples, 64);
+        let dump = Dump {
+            hash: 1,
+            frame: 0,
+            ranges: aktis_pt::dump::one_range(0, 64),
+            project: String::new(),
+            accumulation: half,
+        };
+        let back = Dump::decode(&dump.encode().unwrap(), true).unwrap();
+        assert_eq!(back, dump);
+        let mut second = fresh(128, 0);
+        second.load_accumulation(&gpu, &back.accumulation).unwrap();
+        assert_eq!(second.progress().unwrap().samples, 64);
+        passes(&gpu, &mut second, &scene, size, 64);
+        assert!(second.progress().unwrap().is_done());
+        let resumed = second.read_accumulation(&gpu).unwrap().unwrap();
+        assert_eq!(resumed, want, "passes {with_passes}: resumed sums differ");
+        let rgba = readback::read_rgba8(&gpu, second.output_texture().unwrap()).unwrap();
+        assert_eq!(rgba, want_rgba);
+
+        // Merge: two machines, 64 samples each at seed offsets 0 and 64.
+        let part = |offset: u32| -> Accumulation {
+            let mut pt = fresh(64, offset);
+            passes(&gpu, &mut pt, &scene, size, 64);
+            pt.read_accumulation(&gpu).unwrap().unwrap()
+        };
+        let mut merged = part(64);
+        merged.add(&part(0)).unwrap();
+        assert_eq!(merged.samples, 128);
+        let a = merged.denoise_input(&Look::default(), Default::default());
+        let b = want.denoise_input(&Look::default(), Default::default());
+        for (x, y) in a.color.iter().zip(&b.color) {
+            for i in 0..3 {
+                assert!(
+                    (x[i] - y[i]).abs() <= 1e-4 * y[i].abs().max(1.0),
+                    "merged {x:?} vs straight {y:?}"
+                );
+            }
+        }
+        // A dump of other layers can't be loaded.
+        let mut other = fresh(128, 0);
+        other.settings.passes = !with_passes;
+        assert!(other.load_accumulation(&gpu, &want).is_err());
+    }
+}
+
+/// M15 task 7: adaptive sampling stops clean pixels (the sky) early and keeps tracing noisy
+/// ones (the shadowed floor): fewer samples in all for no more error than a uniform render
+/// of as many samples, and the pixels it stopped are within their threshold.
+#[test]
+fn adaptive_sampling_reaches_the_error_with_fewer_samples() {
+    use aktis_pt::adaptive::{self, luminance};
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(5_000, 64, 300);
+    let (mesh, assets) = floor(
+        &pack,
+        base,
+        &[
+            IVec3::new(2, 1, 0),
+            IVec3::new(0, 1, 2),
+            IVec3::new(0, 2, 2),
+        ],
+    );
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 2.5, -3.0);
+    scene.camera.pitch = 15.0;
+    let size = (32, 24);
+    let pixels = (size.0 * size.1) as usize;
+    let lum = |acc: &aktis_pt::dump::Accumulation| -> Vec<(f32, f32)> {
+        acc.accum
+            .chunks_exact(acc.layers as usize)
+            .map(|px| {
+                let n = px[0][3].max(1.0);
+                (
+                    luminance([px[0][0] / n, px[0][1] / n, px[0][2] / n]),
+                    px[0][3],
+                )
+            })
+            .collect()
+    };
+    let run = |spp: u32, adaptive_noise: Option<f32>| {
+        let mut pt = path_tracer(&gpu, &mesh, &assets);
+        pt.settings.target_spp = spp;
+        if let Some(noise) = adaptive_noise {
+            pt.settings.adaptive = true;
+            pt.settings.noise = noise;
+        }
+        let mut passes_done = 0;
+        while !pt.progress().unwrap().is_done() {
+            render(&gpu, &mut pt, &scene, size);
+            passes_done += 1;
+        }
+        (
+            pt.read_accumulation(&gpu).unwrap().unwrap(),
+            pt.progress().unwrap(),
+            passes_done,
+        )
+    };
+    let (reference, _, _) = run(4096, None);
+    let reference = lum(&reference);
+    // The 98th percentile of the pixels' relative errors: adaptive sampling evens the noise
+    // out, so its worst pixels are much better than a uniform render's.
+    let error = |got: &[(f32, f32)]| -> f64 {
+        let mut e: Vec<f64> = got
+            .iter()
+            .zip(&reference)
+            .map(|(g, r)| f64::from((g.0 - r.0).abs() / r.0.max(adaptive::FLOOR)))
+            .collect();
+        e.sort_by(f64::total_cmp);
+        e[e.len() * 98 / 100]
+    };
+
+    let noise = 0.03;
+    let (acc, progress, traced) = run(1024, Some(noise));
+    assert_eq!(acc.layers, 2, "beauty and the squared-luminance layer");
+    let got = lum(&acc);
+    let total: f64 = got.iter().map(|p| f64::from(p.1)).sum();
+    let converged = progress.converged.expect("counted");
+    eprintln!(
+        "adaptive: {traced} passes, {:.0} spp on average, {:.1} % done, error {:.4}",
+        total / pixels as f64,
+        converged.fraction() * 100.0,
+        error(&got)
+    );
+    assert!(got.iter().all(|p| p.1 >= adaptive::MIN_SAMPLES as f32));
+    assert!(got.iter().any(|p| p.1 < 64.0), "some pixels stopped early");
+    assert!(
+        total < 1024.0 * pixels as f64 * 0.75,
+        "fewer samples in all"
+    );
+
+    // A uniform render of the same samples in all is noisier.
+    let even = (total / pixels as f64).round() as u32;
+    let (uniform, _, _) = run(even, None);
+    let uniform_error = error(&lum(&uniform));
+    eprintln!("uniform at {even} spp: error {uniform_error:.4}");
+    assert!(error(&got) < uniform_error);
+
+    // Stopped pixels are close to the reference (relative error a few standard errors).
+    let stopped: Vec<f32> = got
+        .iter()
+        .zip(&reference)
+        .filter(|(g, _)| g.1 < 1024.0)
+        .map(|(g, r)| (g.0 - r.0).abs() / r.0.max(adaptive::FLOOR))
+        .collect();
+    let close = stopped.iter().filter(|e| **e < 4.0 * noise).count();
+    assert!(
+        close as f64 >= stopped.len() as f64 * 0.95,
+        "{close} of {} stopped pixels within 4× the threshold",
+        stopped.len()
+    );
+}

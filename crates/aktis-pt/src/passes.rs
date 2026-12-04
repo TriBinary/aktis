@@ -60,7 +60,14 @@ pub struct Passes {
 impl Passes {
     /// Means from the raw accumulation with [`PASS_LAYERS`] layers per pixel.
     pub fn from_sums(size: (u32, u32), sums: &[[f32; 4]]) -> Self {
-        let pixels = sums.len() / PASS_LAYERS as usize;
+        Self::from_sums_layers(size, sums, PASS_LAYERS)
+    }
+
+    /// Means from a raw accumulation of `layers` (≥ [`PASS_LAYERS`]) layers per pixel, the
+    /// pass layers first (with adaptive sampling one more follows them).
+    pub fn from_sums_layers(size: (u32, u32), sums: &[[f32; 4]], layers: u32) -> Self {
+        let layers = layers.max(PASS_LAYERS) as usize;
+        let pixels = sums.len() / layers;
         let mut p = Self {
             size,
             sun: Vec::with_capacity(pixels),
@@ -69,7 +76,7 @@ impl Passes {
             emission: Vec::with_capacity(pixels),
             depth: Vec::with_capacity(pixels),
         };
-        for px in sums.as_chunks::<{ PASS_LAYERS as usize }>().0 {
+        for px in sums.chunks_exact(layers) {
             let n = px[0][3].max(1.0);
             let mean = |l: [f32; 4]| [l[0] / n, l[1] / n, l[2] / n];
             p.sun.push(mean(px[1]));
