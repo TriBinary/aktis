@@ -202,6 +202,9 @@ uses [Semantic Versioning](https://semver.org/).
   closed. It also applies Biome blend and Unknown.
 - Far terrain keeps a biome per column (10 bytes per column instead of 8), and the path
   tracer's far field 12 bytes per column instead of 8.
+- M15 (output & render workflow) is done (2026-12-04). Its leftovers moved to M23 (the
+  Windows smoke test), M21 (a pass viewer and pass PNGs; Merge… and the adaptive count off
+  the UI thread) and M22 (images past 16 384 px). Smoke-test rows 92–98 cover it.
 - M14 (materials & lighting) is done (2026-12-04). Its leftovers moved to M23 (the Windows
   smoke test), M20 (keying material override values) and M22 (lights in far terrain).
   Smoke-test rows 86–91 cover it.

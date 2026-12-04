@@ -502,5 +502,12 @@ cargo run --release
 | 89 | A world with many torches or lanterns at night; Lights One, then None, Block, All; Light cell 2 then 32; Block light Strength 0 and 2 | One converges much faster than None; Block and All look the same, slower; Strength scales all glow, 0 turns it off; the cell size changes the noise, not the brightness |
 | 90 | Preview: stained glass in front of water, orbit around it; through overlapping panes of two colours | The nearer glass or water always blends on top from every side |
 | 91 | Set overrides, the four Render settings and Strength; Save, reopen; open a project from before M14 | Everything comes back; the old project has pass-through glass and no overrides |
+| 92 | Image project, path tracer: Render; Export as PNG, PNG 16-bit, JPEG and EXR; Post › Tonemapping › Curve through all five | Each file opens in another app; the EXR is linear with a `noisy` layer (denoised); each curve changes the look without restarting the samples |
+| 93 | Render › Passes On, Render; Post › Light groups: Sun 0, then Block colour orange; key Sky strength in a Video project | The EXR has `sun`, `sky`, `block`, `emission`, `albedo`, `normal`, `depth`; the image relights at once without new samples; the key plays back |
+| 94 | Render › Snapshots 64 at 256 spp; Deliver an EXR sequence | `renders/NNNN_s0064.png`… appear while it renders; the sequence writes one EXR per frame |
+| 95 | Render at 1024 spp, Stop halfway; quit and reopen; right-click the render › Continue | The stopped render is kept; Continue goes on from its spp to the target in the same entry (`dumps/NNNN.dump` gone after) |
+| 96 | Start a queue job, quit mid-frame (Dump every 1 min), reopen, Start; then Merge… two dumps from `aktis render --seed-offset 0` and `--seed-offset 512 --dump` | The job continues the frame from its dump; Merge… adds a render with the summed spp; dumps of another project are refused |
+| 97 | Render › Adaptive On, Noise 0.02; watch the progress | "% done" rises; the render stops before the spp when every pixel is done; clean areas stop first |
+| 98 | `aktis render <project> --spp 64 --out x.png`; `--set camera.yaw=90`; `--queue`; a canvas past the GPU texture limit with the path tracer (or Passes at 8K) | Images are written with exit code 0 and progress on stderr; the big canvas renders full size in tiles ("Tile 3 / 16"), the viewport filling in tile by tile |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

@@ -20,7 +20,7 @@ finishes.
 | M12 | Sky & atmosphere | Nishita sky, HDRI skymaps, gradient skies, transparent background, clouds, layered fog, moon and stars | Done |
 | M13 | Water | Waves, water plane, clarity and colour, murky water, preview water | Done |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Done |
-| M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | In progress |
+| M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Done |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Planned |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Planned |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Planned |
@@ -28,7 +28,7 @@ finishes.
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M14, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M15, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -1973,7 +1973,7 @@ Out of scope for M14: keyed override values (answer 11, M20 task 3), viewport pi
 (answer 13, M21 task 5), overrides in the preview and shader packs (answer 14), a light BVH
 (decision 3), and lights outside the detail area (answer 20, M22 task 6).
 
-## M15: Output & render workflow (in progress)
+## M15: Output & render workflow (done)
 
 Goal: deliver renders the way artists and render farms need them.
 
@@ -2175,6 +2175,20 @@ Batch D answers (maintainer, 2026-12-04, all defaults):
       `--seed-offset`, `--dump` and `--merge` (`headless.rs`). Test: a handmade jar and world
       render to PNG, into the history, and as two dumps that merge.
 
+M15 closed on 2026-12-04 (maintainer): reviewed and smoke-tested on macOS. Smoke-test rows
+92–98 were written at closing, for the Windows run. Leftovers: the Windows (DX12/Vulkan)
+smoke test (rows 92–98, M23), a pass viewer and separate pass PNGs (batch B answer 8, M21
+task 10), Merge… and adaptive sampling's pixel count off the UI thread (M21 task 11) and
+images past 16 384 px written tile by tile instead of put together in RAM (M22 task 7).
+Accepted limits stay documented where they are:
+- `path-tracer.md`: adaptive sampling lowers the worst pixels' error, not the mean; dumps are
+  as large as the accumulation; tiles are denoised one by one, with the progress per tile.
+- `app.md`: the project hash changes with a keyed post setting.
+
+Out of scope for M15: temporal denoising (answer 15, M20 task 5), a pass viewer (batch B
+answer 8, M21 task 10), curve parameters for the tonemappers (answer 10) and canvases past
+16 384 px (batch D answer 11, M22 task 7).
+
 ## Planned milestones (M16–M23)
 
 Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
@@ -2352,6 +2366,13 @@ Decisions:
 - [ ] 8. **`.aktis` as a macOS document package** (app, scripts). *Verify:* Finder shows one icon.
 - [ ] 9. **Translations** (app) *(app.md)*: English first, strings in one module, Chinese next.
       *Verify:* every UI string comes from the module.
+- [ ] 10. **Pass viewer and pass PNGs** (pt, app) *(M15 leftover, batch B answer 8)*: show one
+      render pass or light group in the viewport, and save passes as separate PNGs when
+      asked. *Verify:* the shown pass equals its EXR layer tonemapped.
+- [ ] 11. **Render work off the UI thread** (pt, app) *(M15 leftover; app.md, path-tracer.md
+      "Adaptive sampling")*: Merge… reads, sums and denoises on a worker; adaptive sampling
+      counts finished pixels from an asynchronous read-back. *Verify:* no UI frame over
+      100 ms during a 4K merge; the count still ends the render.
 
 ### M22: Big worlds II (planned)
 
@@ -2373,6 +2394,10 @@ Goal: bigger and smoother worlds. Items from [far-terrain.md](subsystems/far-ter
       lights")*: glowing blocks beyond the detail area (lava, lit far columns) join the light
       grid. *Verify:* far lava lights the terrain round it; the sum of light unchanged within
       noise.
+- [ ] 7. **Images past 16 384 px** (pt, render, app) *(M15 leftover; app.md "Render queue" →
+      Tiled frames)*: tiled frames written to disk tile by tile (EXR tiles, PNG rows) instead of
+      put together in RAM, so the canvas cap can rise. *Verify:* a 32 768² render stays
+      within a set memory bound and matches the in-RAM result at a size both can do.
 
 ### M23: Platforms & signing (planned)
 
@@ -2380,7 +2405,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M14 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M15 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 

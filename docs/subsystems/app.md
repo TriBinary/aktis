@@ -50,7 +50,7 @@ as label/value rows; all UI text cut down (see "UI text"). Then motion and acces
 motion, keyboard focus rings, screen-reader names for custom-drawn widgets, and a New
 Project dialog that keeps its size between modes.
 
-**Output (M15, in progress, ADRs 0030, 0031):** export and frames in PNG, PNG 16-bit, JPEG
+**Output (M15, done, ADRs 0030–0033):** export and frames in PNG, PNG 16-bit, JPEG
 and EXR (see "Image workspace", "Video encoding" and "Render queue"), Post › Tonemapping,
 progress snapshots, several path-tracer passes per viewport frame (see "Viewport"), and
 Render › Passes with Post › Light groups (see "Video workspace"); render dumps with Continue
@@ -1350,9 +1350,9 @@ project file, if any, joins the recents).
 - M9: Preview scale is app-wide, not per project. (Default: app-wide.)
 - M15: a tiled frame is put together in RAM (16 B per pixel, twice with denoising, plus
   the pass layers: ~13 GB for a 16 384² frame with denoise and passes). (Default:
-  accept; writing tiles straight to disk later.)
+  accept; writing tiles straight to disk: M22 task 7.)
 - M15: Merge… reads, sums and denoises on the UI thread (seconds for a large image); the
   hash changes when a post setting is keyed on the timeline, so such dumps don't continue
-  after a post edit. (Default: accept; a background merge later.)
+  after a post edit. (Default: accept; a background merge: M21 task 11.)
 - M9: on macOS the `.aktis` folder could be a document package (one icon in Finder),
   which needs a UTI in the app's `Info.plist`. (Default: plain folder first.)

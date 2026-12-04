@@ -33,7 +33,7 @@ M14 (done, ADRs 0028 and 0029): **material overrides** (see "Material overrides"
 sampling modes, and **map-only emitters** as lights (see "Glowing blocks as lights"). Chunky's
 Material, MaterialsTab, EmitterSamplingStrategy, SunSamplingStrategy, emitter grid,
 transmissivity cap and subSurfaceScattering were read for behaviour only; no code was copied.
-M15 (in progress, ADR 0030): a choice of **tonemapper** (task 2; `[post]`, see "Path view" →
+M15 (done, ADRs 0030–0033): a choice of **tonemapper** (task 2; `[post]`, see "Path view" →
 Output), radiance for **float and 16-bit export** (task 1: `DenoiseInput::hdr`,
 `DenoisedImage::hdr`, see "Denoiser"), **several passes per frame** within a time budget
 (task 8, see "Frame budget"), and **render passes and light groups** (tasks 3–4, ADR 0031,
@@ -587,7 +587,8 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
   if a scene shows a visible difference.)
 - Adaptive sampling counts the stopped pixels with a blocking read-back every 16 passes,
   which can make the viewport hitch on large images. Mean error is not lower than a uniform
-  render at equal samples; the worst pixels are. (Default: accept; an async count later.)
+  render at equal samples; the worst pixels are. (Default: accept; an asynchronous count:
+  M21 task 11.)
 - Tiles render one after the other, so adaptive sampling's "% done" and the progress are
   per tile, and Stop leaves later tiles empty. Each tile is denoised on its own with a
   64 px margin; seams are not measured against a whole-image denoise. (Default: accept.)
