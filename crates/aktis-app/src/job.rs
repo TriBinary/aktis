@@ -144,8 +144,13 @@ impl JobSpec {
 
     /// The dump of `frame` (path tracer with a [`Self::dumps`] plan).
     pub fn dump_path(&self, frame: u32) -> Option<PathBuf> {
+        self.tile_dump_path(frame, None)
+    }
+
+    /// The dump of tile `tile` of `frame` (M15 task 9), or of the whole frame (`None`).
+    pub fn tile_dump_path(&self, frame: u32, tile: Option<usize>) -> Option<PathBuf> {
         let plan = self.dumps.as_ref()?;
-        (self.engine == EngineChoice::PathTracer).then(|| plan.path(&self.path(frame)))
+        (self.engine == EngineChoice::PathTracer).then(|| plan.tile_path(&self.path(frame), tile))
     }
 
     /// The frames this run renders: all of them, or those without a file when

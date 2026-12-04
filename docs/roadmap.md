@@ -2081,6 +2081,28 @@ Batch C answers (maintainer, 2026-12-04, all defaults):
     flag-only command line keeps working.
 12. Order: dumps, then adaptive sampling, then the CLI.
 
+Batch D answers (maintainer, 2026-12-04, all defaults):
+
+1. Tiles for the path tracer only; the preview and shader packs keep rendering past-limit
+   canvases smaller.
+2. Tiling is automatic, past the texture or storage-buffer limit, with no setting (tests can
+   cap the tile side).
+3. Equal tiles up to 4096 px that fit both limits.
+4. Tile by tile, each to its full spp, rows from the top left.
+5. Each tile uses the whole image's camera and pixel seeds, so a 2×2 tiled render equals the
+   untiled one exactly.
+6. Denoising per tile with a 64 px margin that is cut off.
+7. One dump per tile (`dumps/0004.t03.dump`, dump format 2 with the tile); a resume skips
+   finished tiles; Merge… merges tile by tile.
+8. Stop saves the finished tiles and the current one, the rest transparent; Continue goes on
+   at the first unfinished tile.
+9. Snapshots are off for tiled renders.
+10. The viewport shows the whole image scaled down, filled in tile by tile; progress reads
+    "Tile 3 / 16 · 120 / 256 spp".
+11. The canvas cap stays 16 384; the path tracer no longer shows the "Over the GPU limit"
+    note.
+12. Video jobs and `aktis render` tile the same way.
+
 - [x] 1. **Float and 16-bit export** (render, app) *(M2, M7, M9; Chunky: PFM, TIFF32)*: EXR
       (linear, before tonemapping), 16-bit PNG, JPEG for stills and the render queue.
       *Verify:* round-trip tests; EXR values equal the accumulation buffer.
@@ -2137,8 +2159,14 @@ Batch C answers (maintainer, 2026-12-04, all defaults):
       (timestamps when plausible, else submit-to-done wall time; Metal's timestamps proved
       unusable), at most 64 passes and twice the last count. Test: 48 passes in 6 calls
       instead of 48, bit-identical image (M5 Max).
-- [ ] 9. **Tiled rendering** (pt, app) *(M9)*: images larger than the GPU texture limit, in
+- [x] 9. **Tiled rendering** (pt, app) *(M9)*: images larger than the GPU texture limit, in
       tiles. *Verify:* a 2×2 tiled render equals the untiled one at a size both can do.
+      *Done:* `aktis_pt::tiles` (`TilePlan`, `Assembly`), `PathTracer::set_tile` with the
+      whole image's camera and seeds; the job runner renders, denoises (64 px margin) and
+      dumps tile by tile; Stop, Continue and Merge… handle tiles; the viewport fills in a
+      picture of the frame. Tests: 2×2 tiles with margins are bit-identical to the untiled
+      render, passes included; a tiled job equals the whole job and resumes from tile dumps.
+      ADR 0033.
 - [ ] ~~10. Temporal denoising~~: moved to M20 task 5 (answer 15).
 - [x] 11. **Headless rendering** (app) *(M7; Chunky: -render, -target, -set, -snapshot)*:
       render a project or queue from the command line with setting overrides, no window.

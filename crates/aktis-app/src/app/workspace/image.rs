@@ -200,6 +200,9 @@ impl AktisApp {
             if let Some(c) = p.converged {
                 text += &format!(" · {}", crate::pt_panel::done_text(c));
             }
+            if let Some((tile, count)) = self.session.job.as_ref().and_then(|j| j.tile_progress()) {
+                text = format!("Tile {tile} / {count} · {text}");
+            }
         } else if self.session.job.is_none() {
             text = "Preparing".to_owned();
         }
@@ -256,24 +259,26 @@ impl AktisApp {
         }
     }
 
-    /// Cancel: ends the render and deletes what it wrote (its dump included).
+    /// Cancel: ends the render and deletes what it wrote (its dumps included).
     fn discard_render(&mut self) {
-        let dump = self
+        let target = self
             .project_root()
-            .zip(self.image.render.as_ref())
-            .map(|(root, r)| render_history::dump_path(&root, &r.file));
+            .zip(self.image.render.as_ref().map(|r| r.file.clone()));
         let continuing = self
             .image
             .render
             .as_ref()
             .is_some_and(|r| r.prior_seconds > 0.0);
         self.cancel_and_wait();
-        // A continued render keeps the dump it started from (its entry stays as it was).
-        if let Some(dump) = dump.filter(|_| !continuing)
-            && let Err(e) = std::fs::remove_file(&dump)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("can't delete {}: {e}", dump.display());
+        // A continued render keeps the dumps it started from (its entry stays as it was).
+        if let Some((root, file)) = target.filter(|_| !continuing) {
+            for dump in render_history::dump_files(&root, &file) {
+                if let Err(e) = std::fs::remove_file(&dump)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("can't delete {}: {e}", dump.display());
+                }
+            }
         }
         self.image_job_ended(None, &JobStatus::Cancelled);
     }
@@ -300,7 +305,11 @@ impl AktisApp {
         let Some(entry) = self.image.history.get(file).cloned() else {
             return;
         };
-        let dump = render_history::dump_path(&root, file);
+        // A tiled render's tiles share the project: any of its dumps will do.
+        let dump = render_history::dump_files(&root, file)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| render_history::dump_path(&root, file));
         let project = match aktis_pt::dump::Dump::read(&dump, false)
             .map_err(|e| e.to_string())
             .and_then(|d| crate::dumps::project_of(&d).map(|p| (p, d.frame)))
@@ -359,11 +368,11 @@ impl AktisApp {
             return;
         };
         let started = Instant::now();
-        let merged = crate::dumps::merge_files(&paths).and_then(|dump| {
-            let project = crate::dumps::project_of(&dump)?;
-            Ok((dump, project))
+        let merged = crate::dumps::merge_files(&paths).and_then(|dumps| {
+            let project = crate::dumps::project_of(&dumps[0])?;
+            Ok((dumps, project))
         });
-        let (dump, project) = match merged {
+        let (dumps, project) = match merged {
             Ok(m) => m,
             Err(e) => {
                 self.project_notes = vec![(true, format!("Can't merge: {e}"))];
@@ -377,7 +386,7 @@ impl AktisApp {
         }
         let file = self.image.history.next_file();
         let saved = crate::dumps::save_images(
-            &dump,
+            &dumps,
             &RenderHistory::path(&root, &file),
             ImageFormat::Png,
             Some(&render_history::float_copy(&root, &file)),
@@ -390,13 +399,13 @@ impl AktisApp {
         log::info!(
             "merged {} dump(s) into {file} at {} spp",
             paths.len(),
-            dump.samples()
+            crate::dumps::samples(&dumps)
         );
         let dropped = self.image.history.add(RenderEntry {
             file: file.clone(),
             engine: EngineChoice::PathTracer,
-            spp: Some(dump.samples()),
-            size: dump.accumulation.size,
+            spp: Some(crate::dumps::samples(&dumps)),
+            size: crate::dumps::image_size(&dumps).unwrap_or_default(),
             seconds: started.elapsed().as_secs_f64(),
             view: None,
             created: crate::recent::now(),
@@ -429,7 +438,6 @@ impl AktisApp {
         let Some(job) = self.session.job.as_ref() else {
             return;
         };
-        let look = Look::of(&job.spec().scene_at(job.spec().frames.start));
         let gpu = &self.session.gpu;
         // The accumulation too, for Continue.
         let engines = JobEngines {
@@ -440,33 +448,28 @@ impl AktisApp {
         if let Err(e) = job.dump_now(gpu, &engines) {
             log::warn!("stop: {e}");
         }
-        let pt = &self.session.path_tracer;
-        if let Some(out) = pt.output() {
-            match aktis_render::export::save_png(gpu, &out.texture, &path) {
-                Ok(()) => render.partial = true,
-                Err(e) => log::warn!("stop: {e}"),
-            }
-        }
-        if render.partial {
-            let copy = render_history::float_copy(&root, &render.file);
-            let saved = match pt.denoise_input(gpu) {
-                Ok(Some(input)) => {
-                    let passes = input.pass_layers(look.scale());
-                    aktis_render::export::save_hdr(
-                        &copy,
-                        aktis_render::export::ImageFormat::Exr,
-                        &input.hdr(look.scale()),
-                        None,
-                        &aktis_pt::passes::exr_refs(&passes),
-                    )
-                    .map_err(|e| e.to_string())
+        // The image as far as it got: a tiled render's done tiles and its current one.
+        match job.partial_image(gpu, &engines) {
+            Ok(Some((image, passes, tonemapper))) => {
+                use aktis_render::export::{ImageFormat, save_hdr};
+                let copy = render_history::float_copy(&root, &render.file);
+                let saved = save_hdr(&path, ImageFormat::Png, &image, Some(tonemapper), &[])
+                    .and_then(|()| {
+                        save_hdr(
+                            &copy,
+                            ImageFormat::Exr,
+                            &image,
+                            None,
+                            &aktis_pt::passes::exr_refs(&passes),
+                        )
+                    });
+                match saved {
+                    Ok(()) => render.partial = true,
+                    Err(e) => log::warn!("stop: {e}"),
                 }
-                Ok(None) => Ok(()),
-                Err(e) => Err(e.to_string()),
-            };
-            if let Err(e) = saved {
-                log::warn!("stop: {e}");
             }
+            Ok(None) => {}
+            Err(e) => log::warn!("stop: {e}"),
         }
         self.cancel_and_wait();
         self.image_job_ended(None, &JobStatus::Cancelled);
@@ -698,7 +701,7 @@ impl AktisApp {
                             }
                             let stopped = r.partial
                                 && r.engine == EngineChoice::PathTracer
-                                && render_history::dump_path(&root, &r.file).is_file();
+                                && !render_history::dump_files(&root, &r.file).is_empty();
                             if stopped
                                 && ui
                                     .add_enabled(!busy, egui::Button::new("Continue"))

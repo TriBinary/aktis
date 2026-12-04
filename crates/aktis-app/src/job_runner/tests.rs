@@ -574,3 +574,90 @@ fn frames_continue_from_their_dumps() {
         "another project's dump is ignored"
     );
 }
+
+/// M15 task 9: a still too large for the (capped) tile limit renders in tiles into the same
+/// image as a whole render; its tiles' dumps resume it tile by tile; Stop's image holds the
+/// tiles done and the rest is transparent; with denoise the tiles are denoised one by one.
+#[test]
+fn tiled_frames_equal_whole_frames_and_resume_by_tile() {
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("tiles");
+    let mut engines = Engines::new(&gpu);
+    let still = |spp: u32, file: &str, dumps: Option<bool>| {
+        let mut s = spec(
+            EngineChoice::PathTracer,
+            Scene::default(),
+            Timeline::default(),
+            (40, 30),
+            &t.0,
+        );
+        s.kind = JobKind::Still;
+        s.frames = 0..1;
+        s.target = JobTarget::File(t.0.join(file));
+        s.output.format = ImageFormat::Exr;
+        s.pt.spp = spp;
+        s.dumps = dumps.map(|keep| crate::dumps::DumpPlan {
+            dir: t.0.join("dumps"),
+            file: None,
+            every: None,
+            keep,
+            hash: 5,
+            project: "[engine]\n".into(),
+        });
+        s
+    };
+    let render = |engines: &mut Engines, s: JobSpec| {
+        let mut job = JobRunner::start(s, &mut engines.borrow());
+        run(&mut job, &gpu, engines, 4000);
+        assert_eq!(*job.status(), JobStatus::Done);
+        job.wait_for_writes();
+    };
+    let read = |file: &str| export::read_exr(&t.0.join(file)).unwrap();
+
+    render(&mut engines, still(16, "whole.exr", None));
+    engines.pt.set_max_tile_side(Some(24));
+    render(&mut engines, still(16, "tiled.exr", None));
+    assert_eq!(read("tiled.exr").rgba, read("whole.exr").rgba);
+
+    // 8 spp with the tiles' dumps kept, then on to 16 from them.
+    render(&mut engines, still(8, "a.exr", Some(true)));
+    let tile_dumps = crate::dumps::tile_files(&t.0.join("dumps").join("a.dump"));
+    assert_eq!(tile_dumps.len(), 4, "{tile_dumps:?}");
+    let first = aktis_pt::dump::Dump::read(&tile_dumps[0], false).unwrap();
+    assert_eq!(first.samples(), 8);
+    assert_eq!(first.accumulation.tile.unwrap().image, (40, 30));
+    render(&mut engines, still(16, "a.exr", Some(false)));
+    assert_eq!(read("a.exr").rgba, read("whole.exr").rgba);
+    assert!(
+        crate::dumps::tile_files(&t.0.join("dumps").join("a.dump")).is_empty(),
+        "a finished frame drops its tiles' dumps"
+    );
+
+    // Stop in the first tile (too many samples to finish): its pixels so far are in, the
+    // other tiles are transparent.
+    let mut job = JobRunner::start(still(1 << 20, "b.exr", None), &mut engines.borrow());
+    while engines.pt.progress().map_or(0, |p| p.samples) < 2 {
+        job.step(&gpu, &mut engines.borrow());
+    }
+    assert_eq!(job.tile_progress(), Some((1, 4)));
+    let (image, _, _) = job.partial_image(&gpu, &engines.borrow()).unwrap().unwrap();
+    assert_eq!(image.size, (40, 30));
+    assert!(image.rgba[0][3] > 0.0, "the current tile is in");
+    assert_eq!(*image.rgba.last().unwrap(), [0.0; 4], "the last tile isn't");
+    assert!(job.overview().is_some());
+    job.cancel(&mut engines.borrow());
+    assert_eq!(engines.pt.tile(), None, "the engine renders whole again");
+
+    // Denoised per tile (OIDN builds): the image is complete and has its noisy layer.
+    if denoise::AVAILABLE {
+        let mut s = still(16, "c.exr", None);
+        s.pt.denoise = true;
+        render(&mut engines, s);
+        let c = read("c.exr");
+        assert_eq!(c.size, (40, 30));
+        assert!(c.rgba.iter().all(|p| p[3] > 0.0));
+        let noisy = export::read_exr_layer(&t.0.join("c.exr"), "noisy").unwrap();
+        assert_eq!(noisy.rgba, read("whole.exr").rgba);
+    }
+    engines.pt.set_max_tile_side(None);
+}

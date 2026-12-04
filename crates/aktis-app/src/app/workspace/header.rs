@@ -142,7 +142,8 @@ impl AktisApp {
         ui.weak(self.canvas.aspect_label());
         let max = self.session.gpu.device.limits().max_texture_dimension_2d;
         let fitted = self.canvas.fitted(max);
-        if fitted != self.canvas.size() {
+        // The path tracer tiles instead (M15 task 9).
+        if fitted != self.canvas.size() && self.engine != EngineChoice::PathTracer {
             theme::warn(
                 ui,
                 format!("Over the GPU limit: renders at {} × {}", fitted.0, fitted.1),

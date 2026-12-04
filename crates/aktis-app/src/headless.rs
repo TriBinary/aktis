@@ -97,20 +97,34 @@ fn merge(args: &RenderArgs) -> Result<(), Failure> {
     let out = args.out.as_deref().expect("checked by the parser");
     let format = image_format(out)
         .ok_or_else(|| Failure::Args(format!("--out {}: use .png, .jpg or .exr", out.display())))?;
-    let dump = crate::dumps::merge_files(&args.merge).map_err(Failure::Render)?;
-    let project = crate::dumps::project_of(&dump).map_err(Failure::Render)?;
+    let dumps = crate::dumps::merge_files(&args.merge).map_err(Failure::Render)?;
+    let project = crate::dumps::project_of(&dumps[0]).map_err(Failure::Render)?;
+    let tiled = dumps[0].accumulation.tile.is_some();
     eprintln!(
-        "merged {} dumps: {} spp in {:?}",
+        "merged {} dumps: {} spp in {:?}{}",
         args.merge.len(),
-        dump.samples(),
-        dump.ranges
+        crate::dumps::samples(&dumps),
+        dumps[0].ranges,
+        if tiled {
+            format!(" ({} tiles)", dumps.len())
+        } else {
+            String::new()
+        }
     );
-    crate::dumps::save_images(&dump, out, format, None, project.engine.denoise)
+    crate::dumps::save_images(&dumps, out, format, None, project.engine.denoise)
         .map_err(Failure::Render)?;
     eprintln!("wrote {}", out.display());
     if let Some(path) = &args.dump {
-        dump.write(path).map_err(fail)?;
-        eprintln!("wrote {}", path.display());
+        for (i, dump) in dumps.iter().enumerate() {
+            // Tiles: one file per tile next to it (`a.t01.dump`…).
+            let file = if tiled {
+                crate::dumps::tile_file(path, i)
+            } else {
+                path.clone()
+            };
+            dump.write(&file).map_err(fail)?;
+            eprintln!("wrote {}", file.display());
+        }
     }
     Ok(())
 }
@@ -592,10 +606,16 @@ impl Stage {
                 if let Some(c) = p.converged {
                     fraction = fraction.max(c.fraction());
                 }
+                // Tiled: the share of all tiles, and which tile.
+                let mut tile = String::new();
+                if let Some((t, count)) = job.tile_progress() {
+                    fraction = ((t - 1) as f32 + fraction.min(1.0)) / count as f32;
+                    tile = format!("tile {t}/{count} · ");
+                }
                 let now = (fraction * 10.0).floor() as u32;
                 if now > tenth && now < 10 {
                     tenth = now;
-                    eprintln!("{} % · {} / {} spp", now * 10, p.samples, p.target);
+                    eprintln!("{} % · {tile}{} / {} spp", now * 10, p.samples, p.target);
                 }
             } else {
                 std::thread::sleep(Duration::from_millis(1));

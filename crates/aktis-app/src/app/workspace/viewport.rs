@@ -16,7 +16,72 @@ impl AktisApp {
             sp: &mut self.session.shader_packs.engine,
         };
         let transparent = job.spec().scene.sky.transparent;
-        if let Some(out) = engines.output(job.spec().engine) {
+        if let Some(overview) = job.overview() {
+            // A tiled render (M15 task 9): the whole image, the tiles done so far, and the
+            // tile being rendered live on top.
+            let size = overview.image;
+            let (image_rect, smooth) =
+                crate::viewport::display(rect, ui.ctx().pixels_per_point(), size, true);
+            if transparent {
+                paint_checkerboard(ui.painter(), image_rect);
+            }
+            if self.job_overview.as_ref().map(|(v, _)| *v) != Some(overview.version) {
+                let picture = egui::ColorImage::from_rgba_unmultiplied(
+                    [overview.size.0 as usize, overview.size.1 as usize],
+                    &overview.rgba,
+                );
+                let options = egui::TextureOptions::LINEAR;
+                match &mut self.job_overview {
+                    Some((v, handle)) => {
+                        handle.set(picture, options);
+                        *v = overview.version;
+                    }
+                    None => {
+                        let handle = ui.ctx().load_texture("aktis tiles", picture, options);
+                        self.job_overview = Some((overview.version, handle));
+                    }
+                }
+            }
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            if let Some((_, handle)) = &self.job_overview {
+                ui.painter()
+                    .image(handle.id(), image_rect, uv, egui::Color32::WHITE);
+            }
+            if let (Some(tile), Some(out)) = (job.current_tile(), engines.output(job.spec().engine))
+            {
+                // The live tile's core, where it sits in the image.
+                let at = |x: u32, y: u32| {
+                    image_rect.min
+                        + egui::vec2(
+                            x as f32 / size.0 as f32 * image_rect.width(),
+                            y as f32 / size.1 as f32 * image_rect.height(),
+                        )
+                };
+                let (c, r) = (tile.core, tile.render);
+                let dest =
+                    egui::Rect::from_min_max(at(c.x, c.y), at(c.x + c.width, c.y + c.height));
+                let local = |v: u32, from: u32, n: u32| (v - from) as f32 / n as f32;
+                let tile_uv = egui::Rect::from_min_max(
+                    egui::pos2(local(c.x, r.x, r.width), local(c.y, r.y, r.height)),
+                    egui::pos2(
+                        local(c.x + c.width, r.x, r.width),
+                        local(c.y + c.height, r.y, r.height),
+                    ),
+                );
+                let id = self
+                    .session
+                    .viewport
+                    .show_output(&self.session.render_state, out, smooth);
+                ui.painter().image(id, dest, tile_uv, egui::Color32::WHITE);
+                ui.painter().rect_stroke(
+                    dest,
+                    0.0,
+                    egui::Stroke::new(1.0, theme::LINE_STRONG),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            paint_frame_guide(ui.painter(), rect, size);
+        } else if let Some(out) = engines.output(job.spec().engine) {
             let size = out.size;
             let (image_rect, smooth) =
                 crate::viewport::display(rect, ui.ctx().pixels_per_point(), size, true);
@@ -43,6 +108,9 @@ impl AktisApp {
             .progress()
             .filter(|_| job.spec().engine == EngineChoice::PathTracer)
         {
+            if let Some((tile, count)) = job.tile_progress() {
+                text.push_str(&format!(" · tile {tile} / {count}"));
+            }
             text.push_str(&format!(" · {} / {} spp", p.samples, p.target));
             if let Some(c) = p.converged {
                 text.push_str(&format!(" · {}", crate::pt_panel::done_text(c)));

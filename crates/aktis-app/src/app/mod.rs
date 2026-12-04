@@ -415,6 +415,9 @@ pub struct AktisApp {
     /// Path-traced renders: dump the accumulation every this many minutes (0 = only on Stop
     /// and quit; M15 task 6, `[engine] dump_every`).
     dump_every: u32,
+    /// The texture of a tiled render's picture ([`crate::job_runner::Overview`]) and its
+    /// version.
+    job_overview: Option<(u64, egui::TextureHandle)>,
     /// The keyframe timeline (M7; edited from task 5 on).
     timeline: Timeline,
     /// Output format and destination (M7).
@@ -604,6 +607,7 @@ impl AktisApp {
             denoise_settings: saved.denoise,
             snapshot_every: 0,
             dump_every: crate::dumps::DEFAULT_EVERY_MINUTES,
+            job_overview: None,
             timeline: saved.timeline,
             output: saved.output,
             canvas: saved_canvas.unwrap_or_default(),

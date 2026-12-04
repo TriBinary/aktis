@@ -29,6 +29,9 @@ uses [Semantic Versioning](https://semver.org/).
 - Adaptive sampling: Render › Adaptive stops tracing pixels once their noise is below
   Render › Noise, so the samples go where the image is still noisy. The progress shows
   "% done".
+- Tiled rendering: path-traced images too large for the GPU render in tiles instead of
+  smaller, up to the canvas limit of 16 384 px. Each tile is denoised on its own; Stop,
+  Continue, dumps and Merge… work tile by tile. ADR 0033.
 - Command line rendering: `aktis render <project>` renders a project without a window
   (`--spp`, `--out`, `--set key=value`, `--frames`, `--queue`); `--seed-offset` and
   `--dump` render parts on several machines and `--merge` joins them. See

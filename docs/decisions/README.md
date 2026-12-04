@@ -39,3 +39,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0030](0030-image-output-and-tonemappers.md) | Images are saved as radiance before the tonemapper; EXR is one multilayer part; the tonemapper is a `[post]` setting | Accepted |
 | [0031](0031-render-passes-and-light-groups.md) | Render passes are extra layers of the accumulation; the light groups split the radiance by source and are mixed at display | Accepted |
 | [0032](0032-render-dumps-adaptive-sampling-and-headless-rendering.md) | Render dumps are zstd files of the raw accumulation tied to a project hash and sample ranges; adaptive sampling adds a layer; `aktis render` runs the queue machinery without a window | Accepted |
+| [0033](0033-tiled-rendering.md) | Images past the GPU's limits render tile by tile with the whole image's camera and seeds, denoised per tile with a margin, and put together on the CPU | Accepted |

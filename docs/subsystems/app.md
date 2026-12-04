@@ -55,7 +55,8 @@ and EXR (see "Image workspace", "Video encoding" and "Render queue"), Post › T
 progress snapshots, several path-tracer passes per viewport frame (see "Viewport"), and
 Render › Passes with Post › Light groups (see "Video workspace"); render dumps with Continue
 and Merge… (see "Render dumps"), Render › Adaptive, and `aktis render` (see "Command line";
-ADR 0032).
+ADR 0032); path-traced frames past the GPU's limits render in tiles (see "Render queue" →
+Tiled frames; ADR 0033).
 
 ## Design
 
@@ -255,12 +256,12 @@ aktis render <project> --merge <a.dump> <b.dump>... --out <file> [--dump <file>]
 | `--seed-offset` | Path tracer: first sample index, for renders of one image on several machines |
 | `--dump` | Path tracer, one frame: keep the finished render's dump at this file |
 | `--queue` | Run the project's waiting queue jobs instead |
-| `--merge` | Sum dumps of one image (no GPU), save the image to `--out` and optionally the summed dump |
+| `--merge` | Sum dumps of one image (no GPU), save the image to `--out` and optionally the summed dump; tile dumps merge per tile into one image, and `--dump a.dump` then writes `a.t01.dump`… |
 
 It opens its own GPU device (high-performance adapter), loads the project's world and packs
 the way the queue does (`Stage::prepare`: world, materials, sky image, shader pack built
 synchronously), and runs the same `JobRunner` with progress lines on stderr (each frame;
-every 10 % for path-traced stills). Exit codes: 0 done, 1 failed (`Failure::Render`), 2 bad
+every 10 % for path-traced stills, of all tiles when tiled: "40 % · tile 2/4 · …"). Exit codes: 0 done, 1 failed (`Failure::Render`), 2 bad
 arguments or a missing project (`Failure::Args`).
 
 ### Project panel
@@ -591,7 +592,7 @@ outside; greyed while a job runs):
 | Width × height | 16–16 384 px; Video rounds up to even (H.264/H.265 need even sides), Image keeps odd sides |
 | Lock | Keep the aspect: the other side follows (not saved) |
 | Swap | Swap width and height |
-| Notes | "Aspect 16:9"; past the GPU's `max_texture_dimension_2d`, "renders at …" (the largest even size with the same aspect, `Canvas::fitted`); "The vertical field of view stays: a wider canvas shows more at the sides." |
+| Notes | "Aspect 16:9"; past the GPU's `max_texture_dimension_2d`, "renders at …" (the largest even size with the same aspect, `Canvas::fitted`; not with the path tracer, which renders full size in tiles, M15 task 9); "The vertical field of view stays: a wider canvas shows more at the sides." |
 
 - **Undo:** a canvas change is one step (a drag or a typed value counts once; see "Undo and
   redo"). `camera.fov_y` is vertical, so it never changes with the canvas.
@@ -650,8 +651,8 @@ written). The latest failure's message shows under the list.
   mode (`ProjectFile::for_job`), so the timeline and output always go with the job;
   format-1 snapshots from 0.1.0 read as Video projects (`ProjectFile::from_job_toml`). When it
   runs, `job::JobSpec` is made from it: engine, path-tracer spp/bounces/PBR and Denoise,
-  scene, timeline, frames, output size fitted to the GPU, target, and whether to skip
-  frames on disk.
+  scene, timeline, frames, output size (fitted to the GPU, except for the path tracer, which
+  tiles: M15 task 9), target, and whether to skip frames on disk.
 - **Between jobs** (`app/workspace/video.rs`, once per UI frame, whichever screen is shown): if the job's world, selection, packs or
   texture cap differ from what's on screen (`queue::needs_load`), the queue loads them (the
   normal background load, keeping the editor's camera; status Loading); a failed load or a
@@ -706,8 +707,23 @@ written). The latest failure's message shows under the list.
   (`JobSpec::exr_copy_path`) and, with `[engine] snapshot_every`, an 8-bit
   `NNNN_s0064.png` at each multiple below the target (`job::snapshot_due`,
   `snapshot_path`).
+- **Tiled frames** (M15 task 9, ADR 0033): at the first frame of a path-traced job the
+  runner plans tiles (`aktis_pt::tiles::TilePlan` from `PathTracer::tile_limit`, with a
+  64 px denoise margin when the job denoises). When the canvas fits the GPU there is one tile
+  and nothing changes. Otherwise each tile renders to the spp in turn (`set_tile`), is read
+  back, denoised on its own (when denoised; the next tile renders meanwhile) and pasted into
+  the frame's `Assembly`; when the last tile is in, the frame is written from it (radiance,
+  in any format). With a dump plan each finished tile is dumped at once
+  (`dumps/0004.t01.dump`…, `DumpPlan::tile_path`), and the periodic dumps, Stop and quit dump
+  the current tile, so a resume reloads the finished tiles and goes on in the first
+  unfinished one; the frame's tile dumps are deleted when it is written (unless kept).
+  Snapshots are off for tiled frames. `JobRunner::tile_progress`, `current_tile`,
+  `overview` (a ≤ 1024 px picture of the tiles done) and `partial_image` (Stop's image: the
+  tiles done, also one with the denoiser, and the current one; the rest transparent).
 - **While the queue runs** (also while loading or paused): the viewport shows the job's
-  engine output, fitted, with "Render job · status · frame n / N (· spp)", and can't be
+  engine output, fitted, with "Render job · status · frame n / N (· tile t / T) (· spp)"
+  (a tiled frame: the overview with the live tile's core drawn where it sits, outlined),
+  and can't be
   flown (while a job's world loads it shows the editor's scene). Playback, K, Orbit…, the
   Project panel, New/Open and the Render and Output sections are disabled; the scene panels,
   the timeline and Add stay usable for the project and new jobs (the viewport shows edits
@@ -1170,7 +1186,7 @@ It runs as a still job through the render queue machinery (hidden in Image proje
 loading the project's world and building its pack as needed), into `renders/NNNN.png` in the
 project folder (path tracer: also `renders/NNNN.exr`, the radiance before the tonemapper, and
 with Snapshots `renders/NNNN_s0064.png`… while it runs; M15); an untitled project is saved first. While it runs the bar shows
-"120 / 256 spp" (with Adaptive also "62 % done"; or "Preparing") and a spinner with **Stop** (path tracer: saves the image as
+"120 / 256 spp" (with Adaptive also "62 % done"; in tiles "Tile 3 / 16 · …"; or "Preparing") and a spinner with **Stop** (path tracer: saves the image as
 far as it got, marked "stopped", with its EXR and its dump for Continue) and **Cancel** (throws it away, dump included), and the viewport shows the
 render as it accumulates. A finished render joins the strip and is shown.
 
@@ -1178,11 +1194,12 @@ render as it accumulates. A finished render joins the strip and is shown.
 192 px), "#4 · 256 spp" and "pinned". Click shows the render fitted in the centre with its
 details ("#4 · Path tracer · 256 spp · 1920 × 1080 · 12 s · Gate"); **Live** or Esc goes
 back to the engine. Right-click: **Compare** (with the shown render), **Pin** (always keep) /
-Unpin, **Move to Trash** (its EXR, snapshots and dump go too), **Continue** (M15 task 6: a
-stopped path-traced render whose dump exists; queues it again from the dump's project into
+Unpin, **Move to Trash** (its EXR, snapshots and dumps go too), **Continue** (M15 task 6: a
+stopped path-traced render whose dump, or a tile's dump, exists; queues it again from the dump's project into
 the same entry, which keeps its number and pin and adds up the seconds) and **Merge…** (picks
 dump files, sums them with `dumps::merge_files`, saves the image, denoised if the project
-says so, as a new render). **Export** (M15 task 1) is a menu of
+says so, as a new render; tile dumps merge per tile and are pasted into one image,
+`dumps::merge_tiles`). **Export** (M15 task 1) is a menu of
 formats: PNG, PNG 16-bit, JPEG, EXR; the chosen one saves the shown render anywhere
 (suggested "<project> 0004.png", the format's extension). Renders with an EXR convert from it
 (tonemapped with the curve they were made with, `RenderEntry::tonemapper`); older ones offer
@@ -1331,6 +1348,9 @@ project file, if any, joins the recents).
 - M9: format-1 files open as Video when their timeline has keys, else Image; Save writes
   a project folder beside the old file and leaves the file alone. (Default: as written.)
 - M9: Preview scale is app-wide, not per project. (Default: app-wide.)
+- M15: a tiled frame is put together in RAM (16 B per pixel, twice with denoising, plus
+  the pass layers: ~13 GB for a 16 384² frame with denoise and passes). (Default:
+  accept; writing tiles straight to disk later.)
 - M15: Merge… reads, sums and denoises on the UI thread (seconds for a large image); the
   hash changes when a post setting is keyed on the timeline, so such dumps don't continue
   after a post edit. (Default: accept; a background merge later.)

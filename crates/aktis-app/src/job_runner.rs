@@ -14,6 +14,12 @@
 //! [`crate::dumps::DumpPlan::every`] and on [`JobRunner::dump_now`]; a frame whose dump
 //! matches the job continues from it. The next frame renders while earlier ones are written
 //! or denoised; at most [`MAX_IN_FLIGHT`] frames wait.
+//!
+//! A path-traced frame too large for the GPU renders in tiles (M15 task 9,
+//! [`aktis_pt::tiles`]): one tile after the other to its spp, each read back, denoised on its
+//! own (with a margin) and pasted into the frame's [`Assembly`]; the whole frame is written
+//! when the last tile is in. A finished tile is dumped at once (with a dump plan), so a
+//! resume skips it; snapshots are off.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -21,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use aktis_pt::denoise::{self, Denoiser, Stamp};
 use aktis_pt::dump::Dump;
+use aktis_pt::tiles::{self, Assembly, Tile, TilePlan};
 use aktis_pt::{PathTracer, PathTracerSettings, PtView};
 use aktis_render::export::{self, ExrLayer, HdrImage, ImageFormat};
 use aktis_render::preview::PreviewRenderer;
@@ -225,7 +232,7 @@ fn write_atomic(
     std::fs::rename(&part, path).map_err(|e| fail(e.to_string()))
 }
 
-/// The frame with the denoiser.
+/// The frame (or tile) with the denoiser.
 #[derive(Debug)]
 struct Denoising {
     stamp: Stamp,
@@ -236,6 +243,79 @@ struct Denoising {
     raw: HdrImage,
     /// The pass layers for EXRs.
     passes: PassLayers,
+    /// A tile of a tiled frame: which, and for the last tile the frame's assembly (the
+    /// frame is written when it comes back; earlier tiles paste into the current frame's).
+    tile: Option<(Tile, Option<Box<Assembly>>)>,
+}
+
+/// Longest side of [`Overview`].
+pub const OVERVIEW_SIDE: u32 = 1024;
+
+/// A small picture of a tiled frame, filled in as its tiles are done, for the viewport
+/// (M15 task 9).
+#[derive(Debug, Clone)]
+pub struct Overview {
+    /// The whole image's size.
+    pub image: (u32, u32),
+    /// The picture's size (the image scaled to at most [`OVERVIEW_SIDE`]).
+    pub size: (u32, u32),
+    /// sRGB RGBA, tonemapped; transparent where no tile is done.
+    pub rgba: Vec<u8>,
+    /// Changes whenever a tile is pasted.
+    pub version: u64,
+}
+
+impl Overview {
+    fn new(image: (u32, u32)) -> Self {
+        let long = image.0.max(image.1).max(1);
+        let scale = (f64::from(OVERVIEW_SIDE) / f64::from(long)).min(1.0);
+        let side = |v: u32| ((f64::from(v) * scale).round() as u32).max(1);
+        let size = (side(image.0), side(image.1));
+        Self {
+            image,
+            size,
+            rgba: vec![0; size.0 as usize * size.1 as usize * 4],
+            version: 0,
+        }
+    }
+
+    /// Paints `tile`'s core from `src` (an image of its render rectangle, radiance ×
+    /// exposure), tonemapped with `tonemapper`.
+    fn paste(&mut self, tile: &Tile, src: &HdrImage, tonemapper: Tonemapper) {
+        let (w, h) = self.size;
+        let source = |o: u32, n: u32, full: u32| {
+            ((2 * u64::from(o) + 1) * u64::from(full) / (2 * u64::from(n))) as u32
+        };
+        let core = tile.core;
+        let mut at = Vec::new();
+        let mut picked = Vec::new();
+        for oy in 0..h {
+            let y = source(oy, h, self.image.1);
+            if y < core.y || y >= core.y + core.height {
+                continue;
+            }
+            for ox in 0..w {
+                let x = source(ox, w, self.image.0);
+                if x < core.x || x >= core.x + core.width {
+                    continue;
+                }
+                let s = (y - tile.render.y) as usize * src.size.0 as usize
+                    + (x - tile.render.x) as usize;
+                at.push((oy * w + ox) as usize);
+                picked.push(src.rgba[s]);
+            }
+        }
+        let n = picked.len() as u32;
+        let rgba = HdrImage {
+            size: (n, 1),
+            rgba: picked,
+        }
+        .to_srgb8(Some(tonemapper));
+        for (i, px) in at.into_iter().zip(rgba.as_chunks::<4>().0) {
+            self.rgba[i * 4..i * 4 + 4].copy_from_slice(px);
+        }
+        self.version += 1;
+    }
 }
 
 /// The frame being rendered.
@@ -249,6 +329,8 @@ struct Current {
     finished: bool,
     /// Started, continued from a dump or last dumped at (for the periodic dumps).
     dumped: Instant,
+    /// The tile being rendered (index into the job's tile plan; 0 when untiled).
+    tile: usize,
 }
 
 /// One running (or finished) job.
@@ -280,6 +362,15 @@ pub struct JobRunner {
     /// The path tracer's settings and frame budget before the job (restored when it ends;
     /// a job traces one pass per `render`, so it can save snapshots between them).
     saved_pt: Option<(PathTracerSettings, Option<Duration>)>,
+    /// The tiles of a tiled path-traced job (M15 task 9), planned at the first frame;
+    /// `None` when frames render whole.
+    tiles: Option<TilePlan>,
+    /// Whether the tiles were planned.
+    planned: bool,
+    /// The current tiled frame put together so far.
+    assembly: Option<Assembly>,
+    /// A small picture of the current tiled frame.
+    overview: Option<Overview>,
 }
 
 impl std::fmt::Debug for JobRunner {
@@ -339,7 +430,29 @@ impl JobRunner {
             elapsed: Duration::ZERO,
             active_since: Some(Instant::now()),
             saved_pt,
+            tiles: None,
+            planned: false,
+            assembly: None,
+            overview: None,
         }
+    }
+
+    /// The tile being rendered and the tile count, 1-based, while a tiled frame renders.
+    pub fn tile_progress(&self) -> Option<(usize, usize)> {
+        let plan = self.tiles.as_ref()?;
+        let cur = self.current?;
+        Some((cur.tile + 1, plan.tiles.len()))
+    }
+
+    /// The tile being rendered of a tiled frame.
+    pub fn current_tile(&self) -> Option<Tile> {
+        let plan = self.tiles.as_ref()?;
+        Some(plan.tiles[self.current?.tile])
+    }
+
+    /// The picture of the tiled frame being rendered, with the tiles done so far.
+    pub fn overview(&self) -> Option<&Overview> {
+        self.overview.as_ref().filter(|_| self.current.is_some())
     }
 
     /// The job's snapshot.
@@ -414,14 +527,22 @@ impl JobRunner {
         let deadline = Instant::now() + STEP_BUDGET;
         loop {
             match self.current {
-                Some(cur) if cur.finished => {
+                Some(mut cur) if cur.finished => {
                     if self.denoising.is_some() {
                         break; // wait for the denoiser
                     }
-                    if let Err(e) = self.hand_off(gpu, engines, cur) {
-                        return self.fail(e, engines);
+                    if self.tiles.is_some() {
+                        match self.tile_done(gpu, engines, &mut cur) {
+                            Ok(true) => self.current = None,
+                            Ok(false) => self.current = Some(cur),
+                            Err(e) => return self.fail(e, engines),
+                        }
+                    } else {
+                        if let Err(e) = self.hand_off(gpu, engines, cur) {
+                            return self.fail(e, engines);
+                        }
+                        self.current = None;
                     }
-                    self.current = None;
                 }
                 Some(mut cur) => {
                     let scene = self.spec.scene_at(cur.frame);
@@ -451,11 +572,13 @@ impl JobRunner {
                     let every = self.spec.dumps.as_ref().and_then(|d| d.every);
                     if !cur.finished && every.is_some_and(|e| cur.dumped.elapsed() >= e) {
                         cur.dumped = Instant::now();
-                        if let Err(e) = self.dump(gpu, engines, cur.frame) {
+                        let tile = self.tiles.as_ref().map(|_| cur.tile);
+                        if let Err(e) = self.dump(gpu, engines, cur.frame, tile) {
                             return self.fail(e, engines);
                         }
                     }
                     if let Some(p) = progress
+                        && self.tiles.is_none()
                         && job::snapshot_due(p.samples, self.spec.output.snapshot_every, p.target)
                         && let Err(e) = self.snapshot(gpu, engines, cur.frame, p.samples)
                     {
@@ -498,8 +621,35 @@ impl JobRunner {
         let frame = self.todo[self.next];
         self.next += 1;
         engines.get(self.spec.engine).reset();
-        let resumed = self.spec.engine == EngineChoice::PathTracer
-            && self.load_dump(gpu, engines.pt, frame)
+        let pt = self.spec.engine == EngineChoice::PathTracer;
+        if pt && !self.planned {
+            self.planned = true;
+            let margin = if self.spec.pt.denoise && denoise::AVAILABLE {
+                tiles::DENOISE_MARGIN
+            } else {
+                0
+            };
+            let plan = TilePlan::new(self.spec.size, engines.pt.tile_limit(gpu), margin);
+            if plan.is_tiled() {
+                log::info!(
+                    "job: {}×{} renders in {} tiles",
+                    self.spec.size.0,
+                    self.spec.size.1,
+                    plan.tiles.len()
+                );
+                self.tiles = Some(plan);
+            }
+        }
+        let first = self.tiles.as_ref().map(|p| p.tiles[0]);
+        if pt {
+            engines.pt.set_tile(first);
+        }
+        if first.is_some() {
+            self.assembly = Some(Assembly::new(self.spec.size));
+            self.overview = Some(Overview::new(self.spec.size));
+        }
+        let resumed = pt
+            && self.load_dump(gpu, engines.pt, frame, first.map(|_| 0))
             && engines.pt.progress().is_some_and(|p| p.is_done());
         let follows = self.last_started.is_some_and(|f| f + 1 == frame);
         self.last_started = Some(frame);
@@ -514,14 +664,173 @@ impl JobRunner {
             renders_left: renders,
             finished: resumed,
             dumped: Instant::now(),
+            tile: 0,
         });
     }
 
-    /// Loads `frame`'s dump into the path tracer when there is one of this job (same project
-    /// hash, frame and size, its samples from the job's seed offset on, no more than its
-    /// spp); returns whether it did. Another render's dump is left to be replaced.
-    fn load_dump(&self, gpu: &GpuContext, pt: &mut PathTracer, frame: u32) -> bool {
-        let (Some(plan), Some(path)) = (&self.spec.dumps, self.spec.dump_path(frame)) else {
+    /// A tile of a tiled frame is rendered: dumps it (with a dump plan, for a resume), reads
+    /// it back and pastes it (through the denoiser when denoised), then starts the next
+    /// tile; returns whether this was the frame's last tile (handed off).
+    fn tile_done(
+        &mut self,
+        gpu: &GpuContext,
+        engines: &mut JobEngines<'_>,
+        cur: &mut Current,
+    ) -> Result<bool, String> {
+        let plan = self.tiles.as_ref().ok_or("no tiles")?;
+        let tile = plan.tiles[cur.tile];
+        let count = plan.tiles.len();
+        let last = cur.tile + 1 == count;
+        self.dump(gpu, engines, cur.frame, Some(cur.tile))?;
+        let input = engines
+            .pt
+            .denoise_input(gpu)
+            .map_err(|e| format!("reading frame {} back failed: {e}", cur.frame))?
+            .ok_or("the path tracer has no image")?;
+        let look = Look::of(&self.spec.scene_at(cur.frame));
+        let raw = input.hdr(look.scale());
+        let passes = input.pass_layers(look.scale());
+        if self.spec.pt.denoise && denoise::AVAILABLE {
+            let assembly = if last {
+                Some(Box::new(self.assembly.take().ok_or("no tiled frame")?))
+            } else {
+                None
+            };
+            self.denoising = Some(Denoising {
+                stamp: input.stamp,
+                frame: cur.frame,
+                look,
+                raw,
+                passes,
+                tile: Some((tile, assembly)),
+            });
+            self.denoiser
+                .get_or_insert_with(Denoiser::new)
+                .submit(input);
+        } else {
+            self.assembly
+                .as_mut()
+                .ok_or("no tiled frame")?
+                .paste(&tile, &raw, None, &passes);
+            if let Some(o) = &mut self.overview {
+                o.paste(&tile, &raw, look.tonemapper);
+            }
+            if last {
+                let assembly = self.assembly.take().ok_or("no tiled frame")?;
+                self.finish_tiled(cur.frame, assembly, look)?;
+            }
+        }
+        if last {
+            self.in_flight.push((cur.frame, cur.started));
+            return Ok(true);
+        }
+        cur.tile += 1;
+        let next = self.tiles.as_ref().ok_or("no tiles")?.tiles[cur.tile];
+        engines.pt.set_tile(Some(next));
+        engines.pt.reset();
+        cur.finished = self.load_dump(gpu, engines.pt, cur.frame, Some(cur.tile))
+            && engines.pt.progress().is_some_and(|p| p.is_done());
+        cur.dumped = Instant::now();
+        Ok(false)
+    }
+
+    /// Writes a tiled frame whose tiles are all pasted, and drops its tiles' dumps unless
+    /// the plan keeps them.
+    fn finish_tiled(&mut self, frame: u32, assembly: Assembly, look: Look) -> Result<(), String> {
+        let Assembly {
+            raw,
+            denoised,
+            passes,
+            ..
+        } = assembly;
+        let (image, noisy) = match denoised {
+            Some(d) => (d, Some(raw)),
+            None => (raw, None),
+        };
+        self.send(WriteTask::Hdr {
+            frame,
+            path: self.spec.path(frame),
+            format: self.spec.output.format,
+            image,
+            noisy,
+            passes,
+            tonemapper: look.tonemapper,
+            exr_copy: self.spec.exr_copy_path(frame),
+        })?;
+        let count = self.tiles.as_ref().map_or(0, |p| p.tiles.len());
+        if self.spec.dumps.as_ref().is_some_and(|p| !p.keep) {
+            for i in 0..count {
+                if let Some(path) = self.spec.tile_dump_path(frame, Some(i)) {
+                    self.send(WriteTask::RemoveDump(path))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The image of the frame being rendered as far as it got (Stop): the raw radiance ×
+    /// exposure with its pass layers and the tonemapper; for a tiled frame the tiles done
+    /// (also one with the denoiser) and the current one, the rest transparent. `None` without
+    /// a path-traced image.
+    pub fn partial_image(
+        &self,
+        gpu: &GpuContext,
+        engines: &JobEngines<'_>,
+    ) -> Result<Option<(HdrImage, PassLayers, Tonemapper)>, String> {
+        if self.spec.engine != EngineChoice::PathTracer {
+            return Ok(None);
+        }
+        let frame = self.current.map_or(self.spec.frames.start, |c| c.frame);
+        let look = Look::of(&self.spec.scene_at(frame));
+        let input = engines
+            .pt
+            .denoise_input(gpu)
+            .map_err(|e| format!("reading frame {frame} back failed: {e}"))?;
+        let pending = self
+            .denoising
+            .as_ref()
+            .and_then(|d| d.tile.as_ref().map(|(tile, last)| (d, tile, last)));
+        let base = self
+            .assembly
+            .clone()
+            .or_else(|| pending.and_then(|(_, _, last)| last.as_deref().cloned()));
+        let Some(mut assembly) = base else {
+            let image = input.map(|i| {
+                (
+                    i.hdr(look.scale()),
+                    i.pass_layers(look.scale()),
+                    look.tonemapper,
+                )
+            });
+            return Ok(image);
+        };
+        if let Some((d, tile, _)) = pending {
+            assembly.paste(tile, &d.raw, None, &d.passes);
+        }
+        if let (Some(tile), Some(input)) = (self.current_tile(), input) {
+            assembly.paste(
+                &tile,
+                &input.hdr(look.scale()),
+                None,
+                &input.pass_layers(look.scale()),
+            );
+        }
+        Ok(Some((assembly.raw, assembly.passes, look.tonemapper)))
+    }
+
+    /// Loads `frame`'s dump (or its tile `tile`'s) into the path tracer when there is one of
+    /// this job (same project hash, frame, size and tile, its samples from the job's seed
+    /// offset on, no more than its spp); returns whether it did. Another render's dump is
+    /// left to be replaced.
+    fn load_dump(
+        &self,
+        gpu: &GpuContext,
+        pt: &mut PathTracer,
+        frame: u32,
+        tile: Option<usize>,
+    ) -> bool {
+        let (Some(plan), Some(path)) = (&self.spec.dumps, self.spec.tile_dump_path(frame, tile))
+        else {
             return false;
         };
         if !path.is_file() {
@@ -535,9 +844,11 @@ impl JobRunner {
             }
         };
         let start = self.spec.seed_offset;
+        let placement = dump.accumulation.tile;
         let fits = dump.hash == plan.hash
             && dump.frame == frame
-            && dump.accumulation.size == self.spec.size
+            && placement.map(|t| t.tile) == pt.tile()
+            && placement.map_or(dump.accumulation.size, |t| t.image) == self.spec.size
             && dump.ranges == aktis_pt::dump::one_range(start, dump.samples())
             && dump.samples() <= self.spec.pt.spp;
         if !fits {
@@ -563,10 +874,17 @@ impl JobRunner {
         }
     }
 
-    /// Sends a dump of the path tracer's accumulation of `frame` to the writer (with a dump
-    /// plan and a pass done).
-    fn dump(&self, gpu: &GpuContext, engines: &JobEngines<'_>, frame: u32) -> Result<(), String> {
-        let (Some(plan), Some(path)) = (&self.spec.dumps, self.spec.dump_path(frame)) else {
+    /// Sends a dump of the path tracer's accumulation of `frame` (or of its tile `tile`) to
+    /// the writer (with a dump plan and a pass done).
+    fn dump(
+        &self,
+        gpu: &GpuContext,
+        engines: &JobEngines<'_>,
+        frame: u32,
+        tile: Option<usize>,
+    ) -> Result<(), String> {
+        let (Some(plan), Some(path)) = (&self.spec.dumps, self.spec.tile_dump_path(frame, tile))
+        else {
             return Ok(());
         };
         let Some(accumulation) = engines
@@ -599,7 +917,8 @@ impl JobRunner {
                     && self.spec.engine == EngineChoice::PathTracer
                     && self.spec.dumps.is_some() =>
             {
-                self.dump(gpu, engines, cur.frame)?;
+                let tile = self.tiles.as_ref().map(|_| cur.tile);
+                self.dump(gpu, engines, cur.frame, tile)?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -665,6 +984,7 @@ impl JobRunner {
                     look,
                     raw,
                     passes,
+                    tile: None,
                 });
                 self.denoiser
                     .get_or_insert_with(Denoiser::new)
@@ -698,7 +1018,7 @@ impl JobRunner {
         // The frame's dump: kept (the command line's --dump) or deleted.
         if pt && let Some(plan) = &self.spec.dumps {
             if plan.keep {
-                self.dump(gpu, engines, cur.frame)?;
+                self.dump(gpu, engines, cur.frame, None)?;
             } else if let Some(path) = self.spec.dump_path(cur.frame) {
                 self.send(WriteTask::RemoveDump(path))?;
             }
@@ -723,10 +1043,30 @@ impl JobRunner {
                 look,
                 raw,
                 passes,
+                tile,
             } = self.denoising.take().ok_or("unexpected denoise")?;
             let image = result.map_err(|e| format!("denoising frame {frame} failed: {e}"))?;
             if image.stamp != stamp {
                 return Err(format!("denoiser returned another image for frame {frame}"));
+            }
+            if let Some((tile, last)) = tile {
+                let denoised = image.hdr(look.scale(), &raw);
+                if let Some(o) = &mut self.overview {
+                    o.paste(&tile, &denoised, look.tonemapper);
+                }
+                match last {
+                    Some(mut assembly) => {
+                        assembly.paste(&tile, &raw, Some(&denoised), &passes);
+                        self.finish_tiled(frame, *assembly, look)?;
+                    }
+                    None => self.assembly.as_mut().ok_or("no tiled frame")?.paste(
+                        &tile,
+                        &raw,
+                        Some(&denoised),
+                        &passes,
+                    ),
+                }
+                return self.collect_written();
             }
             self.send(WriteTask::Hdr {
                 frame,
@@ -739,6 +1079,11 @@ impl JobRunner {
                 exr_copy: self.spec.exr_copy_path(frame),
             })?;
         }
+        self.collect_written()
+    }
+
+    /// Takes the writer's answers.
+    fn collect_written(&mut self) -> Result<(), String> {
         while let Ok(result) = self.written.try_recv() {
             let frame = result.map_err(|(_, e)| e)?;
             let started = self
@@ -772,12 +1117,15 @@ impl JobRunner {
         self.current = None;
         self.denoiser = None;
         self.denoising = None;
+        self.assembly = None;
+        self.overview = None;
         // Closing the channel ends the writer once queued frames are written.
         self.writer = None;
         if let Some((settings, budget)) = self.saved_pt.take() {
             engines.pt.settings = settings;
             engines.pt.set_frame_budget(budget);
             engines.pt.set_seed_offset(0);
+            engines.pt.set_tile(None);
         }
         engines.get(self.spec.engine).reset();
     }

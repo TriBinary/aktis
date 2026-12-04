@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use aktis_pt::denoise::{self, Stamp};
-use aktis_pt::dump::Dump;
+use aktis_pt::dump::{Dump, DumpError};
+use aktis_pt::tiles::Assembly;
 use aktis_render::export::{self, ImageFormat};
 use aktis_render::tonemap::Look;
 
@@ -70,6 +71,56 @@ impl DumpPlan {
         self.dir
             .join(format!("{stem}.{}", aktis_pt::dump::EXTENSION))
     }
+
+    /// The dump of tile `tile` of the frame written to `frame_file` (M15 task 9), or of the
+    /// whole frame (`None`).
+    pub fn tile_path(&self, frame_file: &Path, tile: Option<usize>) -> PathBuf {
+        let path = self.path(frame_file);
+        match tile {
+            Some(i) => tile_file(&path, i),
+            None => path,
+        }
+    }
+}
+
+/// The dump of tile `index` (from 0) next to a frame's dump `path`: `0004.dump` →
+/// `0004.t01.dump`.
+pub fn tile_file(path: &Path, index: usize) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(
+        "{stem}.t{:02}.{}",
+        index + 1,
+        aktis_pt::dump::EXTENSION
+    ))
+}
+
+/// The tile dumps next to a frame's dump `path` that exist, in tile order.
+pub fn tile_files(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(stem)) = (path.parent(), path.file_stem()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.t", stem.to_string_lossy());
+    let suffix = format!(".{}", aktis_pt::dump::EXTENSION);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u32, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let digits = name.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
+            let n = digits
+                .chars()
+                .all(|c| c.is_ascii_digit())
+                .then(|| digits.parse().ok())??;
+            Some((n, e.path()))
+        })
+        .collect();
+    found.sort();
+    found.into_iter().map(|(_, p)| p).collect()
 }
 
 /// A file name without its folders (`/a/b/world` → `world`), so a project moved to another
@@ -114,29 +165,63 @@ pub fn project_of(dump: &Dump) -> Result<ProjectFile, String> {
     ProjectFile::from_job_toml(&dump.project).map_err(|e| format!("the dump's project: {e}"))
 }
 
-/// Saves `dump`'s image as `format` at `out` (tonemapped with its project's look for the
-/// display formats), and as an EXR at `exr_copy` when given; denoised first when `denoise`
-/// and this build has OIDN (on this thread: seconds for a large image).
+/// Saves the image of `dumps` (one dump, or one per tile of a tiled render: M15 task 9) as
+/// `format` at `out` (tonemapped with its project's look for the display formats), and as
+/// an EXR at `exr_copy` when given; denoised first (per tile) when `denoise` and this build
+/// has OIDN (on this thread: seconds for a large image). Tiles missing from `dumps` stay
+/// transparent.
 pub fn save_images(
-    dump: &Dump,
+    dumps: &[Dump],
     out: &Path,
     format: ImageFormat,
     exr_copy: Option<&Path>,
     denoise: bool,
 ) -> Result<(), String> {
-    let project = project_of(dump)?;
+    let first = dumps.first().ok_or("no render dump")?;
+    let project = project_of(first)?;
     let scene = project
         .timeline
-        .scene_at(&project.scene, project.timeline.frame_time(dump.frame));
+        .scene_at(&project.scene, project.timeline.frame_time(first.frame));
     let look = Look::of(&scene);
-    let input = dump.accumulation.denoise_input(&look, Stamp::default());
-    let raw = input.hdr(look.scale());
-    let passes = input.pass_layers(look.scale());
-    let (image, noisy) = if denoise && denoise::AVAILABLE {
-        let d = denoise::denoise(&input).map_err(|e| format!("denoising failed: {e}"))?;
-        (d.hdr(look.scale(), &raw), Some(raw))
-    } else {
-        (raw, None)
+    let denoise = denoise && denoise::AVAILABLE;
+    let (image, noisy, passes) = match (dumps, first.accumulation.tile) {
+        ([only], None) => {
+            let input = only.accumulation.denoise_input(&look, Stamp::default());
+            let raw = input.hdr(look.scale());
+            let passes = input.pass_layers(look.scale());
+            if denoise {
+                let d = denoise::denoise(&input).map_err(|e| format!("denoising failed: {e}"))?;
+                (d.hdr(look.scale(), &raw), Some(raw), passes)
+            } else {
+                (raw, None, passes)
+            }
+        }
+        _ => {
+            let image = image_size(dumps).map_err(|e| e.to_string())?;
+            let mut assembly = Assembly::new(image);
+            for dump in dumps {
+                let placement = dump
+                    .accumulation
+                    .tile
+                    .ok_or(DumpError::Mismatch("tile"))
+                    .map_err(|e| e.to_string())?;
+                let input = dump.accumulation.denoise_input(&look, Stamp::default());
+                let raw = input.hdr(look.scale());
+                let denoised = if denoise {
+                    let d =
+                        denoise::denoise(&input).map_err(|e| format!("denoising failed: {e}"))?;
+                    Some(d.hdr(look.scale(), &raw))
+                } else {
+                    None
+                };
+                let passes = input.pass_layers(look.scale());
+                assembly.paste(&placement.tile, &raw, denoised.as_ref(), &passes);
+            }
+            match assembly.denoised {
+                Some(d) => (d, Some(assembly.raw), assembly.passes),
+                None => (assembly.raw, None, assembly.passes),
+            }
+        }
     };
     let extra: Vec<export::ExrLayer<'_>> = noisy
         .as_ref()
@@ -158,13 +243,69 @@ pub fn save_images(
     Ok(())
 }
 
-/// Reads and merges the dumps at `paths` ([`Dump::merge`]).
-pub fn merge_files(paths: &[PathBuf]) -> Result<Dump, String> {
+/// The whole image's size of `dumps` (all tiles of one image, or one untiled dump).
+pub fn image_size(dumps: &[Dump]) -> Result<(u32, u32), DumpError> {
+    let first = dumps
+        .first()
+        .ok_or(DumpError::Corrupt("nothing to merge".into()))?;
+    let size = first
+        .accumulation
+        .tile
+        .map_or(first.accumulation.size, |t| t.image);
+    for d in dumps {
+        if d.accumulation.tile.map_or(d.accumulation.size, |t| t.image) != size {
+            return Err(DumpError::Mismatch("size"));
+        }
+    }
+    Ok(size)
+}
+
+/// Reads the dumps at `paths` and merges them ([`Dump::merge`]) per tile: one dump for an
+/// untiled render, else one per tile, in tile order (rows from the top). Dumps of one image
+/// in tiles and whole can't be mixed.
+pub fn merge_files(paths: &[PathBuf]) -> Result<Vec<Dump>, String> {
     let dumps = paths
         .iter()
         .map(|p| Dump::read(p, true).map_err(|e| format!("{}: {e}", p.display())))
         .collect::<Result<Vec<_>, _>>()?;
-    Dump::merge(dumps).map_err(|e| e.to_string())
+    merge_tiles(dumps).map_err(|e| e.to_string())
+}
+
+/// [`merge_files`] on dumps already read.
+pub fn merge_tiles(dumps: Vec<Dump>) -> Result<Vec<Dump>, DumpError> {
+    let first = dumps
+        .first()
+        .ok_or(DumpError::Corrupt("nothing to merge".into()))?;
+    let (hash, frame) = (first.hash, first.frame);
+    if dumps.iter().any(|d| d.hash != hash) {
+        return Err(DumpError::Mismatch("project settings"));
+    }
+    if dumps.iter().any(|d| d.frame != frame) {
+        return Err(DumpError::Mismatch("frame"));
+    }
+    image_size(&dumps)?;
+    let tiled = dumps
+        .iter()
+        .filter(|d| d.accumulation.tile.is_some())
+        .count();
+    if tiled != 0 && tiled != dumps.len() {
+        return Err(DumpError::Mismatch("tile"));
+    }
+    let mut groups: Vec<(Option<aktis_pt::tiles::Tile>, Vec<Dump>)> = Vec::new();
+    for d in dumps {
+        let key = d.accumulation.tile.map(|t| t.tile);
+        match groups.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, g)) => g.push(d),
+            None => groups.push((key, vec![d])),
+        }
+    }
+    groups.sort_by_key(|(k, _)| k.map(|t| (t.core.y, t.core.x)));
+    groups.into_iter().map(|(_, g)| Dump::merge(g)).collect()
+}
+
+/// Samples per pixel of merged dumps: the fewest of any tile.
+pub fn samples(dumps: &[Dump]) -> u32 {
+    dumps.iter().map(Dump::samples).min().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -222,6 +363,10 @@ mod tests {
             plan.path(Path::new("/out/frames/shot_0012.exr")),
             Path::new("/p/dumps/shot_0012.dump")
         );
+        assert_eq!(
+            plan.tile_path(Path::new("/p/renders/0004.png"), Some(2)),
+            Path::new("/p/dumps/0004.t03.dump")
+        );
         let once = DumpPlan {
             file: Some(PathBuf::from("/tmp/a.dump")),
             ..plan
@@ -235,5 +380,95 @@ mod tests {
             0,
         );
         assert_eq!(off.every, None);
+    }
+
+    #[test]
+    fn tiled_dumps_merge_per_tile_and_save_one_image() {
+        use aktis_pt::dump::Accumulation;
+        use aktis_pt::tiles::{Placement, Rect, Tile};
+        let project = ProjectFile::default().to_toml().unwrap();
+        // A 4×2 image in two 2×2 tiles (no margins); each pixel's value is its tile + 1.
+        let dump = |tile: u32, samples: std::ops::Range<u32>| {
+            let n = (samples.end - samples.start) as f32;
+            let rect = Rect::new(2 * tile, 0, 2, 2);
+            Dump {
+                hash: 3,
+                frame: 0,
+                ranges: vec![samples.clone()],
+                project: project.clone(),
+                accumulation: Accumulation {
+                    tile: Some(Placement {
+                        tile: Tile {
+                            core: rect,
+                            render: rect,
+                        },
+                        image: (4, 2),
+                    }),
+                    size: (2, 2),
+                    layers: 1,
+                    samples: samples.end - samples.start,
+                    accum: vec![[(tile + 1) as f32 * n, 0.0, 0.0, n]; 4],
+                    features: [[0.5 * n, 0.5 * n, 0.5 * n, n], [0.0, 0.0, 1.0 * n, n]].repeat(4),
+                },
+            }
+        };
+        let merged = merge_tiles(vec![
+            dump(1, 0..4),
+            dump(0, 4..8),
+            dump(0, 0..4),
+            dump(1, 4..8),
+        ])
+        .unwrap();
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].accumulation.tile.unwrap().tile.core.x, 0);
+        assert_eq!(merged[1].ranges, aktis_pt::dump::one_range(0, 8));
+        assert_eq!(samples(&merged), 8);
+        assert_eq!(image_size(&merged).unwrap(), (4, 2));
+
+        let mut whole = dump(0, 8..12);
+        whole.accumulation.tile = None;
+        assert!(merge_tiles(vec![dump(0, 0..4), whole]).is_err());
+
+        let dir = std::env::temp_dir().join(format!("aktis-tile-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("m.exr");
+        save_images(&merged, &out, ImageFormat::Exr, None, false).unwrap();
+        let image = export::read_exr(&out).unwrap();
+        assert_eq!(image.size, (4, 2));
+        let scale = Look::of(&ProjectFile::default().scene).scale();
+        assert!(
+            (image.rgba[0][0] - scale).abs() < 1e-5,
+            "{:?}",
+            image.rgba[0]
+        );
+        assert!(
+            (image.rgba[3][0] - 2.0 * scale).abs() < 1e-5,
+            "{:?}",
+            image.rgba[3]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tile_dumps_are_found_in_order() {
+        let dir = std::env::temp_dir().join(format!("aktis-tile-dumps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frame = dir.join("0004.dump");
+        for name in [
+            "0004.t02.dump",
+            "0004.t10.dump",
+            "0004.t01.dump",
+            "0040.t01.dump",
+            "0004.tx.dump",
+        ] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        assert_eq!(tile_file(&frame, 0), dir.join("0004.t01.dump"));
+        let found = tile_files(&frame);
+        assert_eq!(
+            found,
+            ["0004.t01.dump", "0004.t02.dump", "0004.t10.dump"].map(|n| dir.join(n))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

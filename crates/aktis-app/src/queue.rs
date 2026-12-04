@@ -157,7 +157,13 @@ pub fn spec_from(
             JobKind::Animation => p.timeline.frame_range(),
             JobKind::Still => still_frame..still_frame + 1,
         },
-        size: p.canvas.fitted(max_dimension),
+        // The path tracer renders images past the GPU's limits in tiles (M15 task 9); the
+        // other engines render them smaller.
+        size: if p.engine.kind == EngineChoice::PathTracer {
+            p.canvas.size()
+        } else {
+            p.canvas.fitted(max_dimension)
+        },
         target,
         skip_existing,
         // Motion blur is for Video projects only (answer 4).
