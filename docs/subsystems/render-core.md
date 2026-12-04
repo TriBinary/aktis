@@ -623,8 +623,8 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 - Block entities: the hanging-sign text's vertical centre is an approximation, and wall
   banner placement, the piglin's tusk and ear textures and the dragon head's scales haven't
   been compared with the game in a save yet (the test saves have no signs, banners or heads
-  near spawn). (Default: check by eye
-  on a save with signs and banners at the review.)
+  near spawn). (Accepted at M16's review and smoke test; smoke-test rows 99–100 cover
+  them.)
 - Beacon beams stop at y 320 in every dimension (the grid doesn't know its dimension's
   height), where the game draws them on far above; the column above the selection and a
   pyramid outside it are assumed. (Default: accept.)
@@ -641,12 +641,12 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   (maintainer, end of M4). (Default: check once such a save exists.)
 - Billboarded displays face a fixed direction; facing the render camera would need meshing
   per camera. (Default: fixed.)
-- Painting variants from the save's datapacks aren't read. (Default: later, when needed.)
+- Painting variants from the save's datapacks aren't read. (Planned: roadmap M17 task 1.)
 - Framed maps, text displays and item components are checked on fixtures only (neither test
   save has them): the map's 1/128 lift and turn direction, the text display's 1 px shift and
   its back face haven't been compared with the game. Map markers and the frame's map
   decorations aren't drawn. Billboarded text displays face a fixed direction like other
-  displays. (Default: check by eye on a save that has them at the review.)
+  displays. (Accepted at M16's review and smoke test; smoke-test row 103 covers them.)
 - Every text display adds its own picture (tiles of up to 124 texels); thousands of long
   texts grow the texture array accordingly. (Default: accept, like sign text.)
 

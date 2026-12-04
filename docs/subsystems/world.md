@@ -255,12 +255,13 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
 
 ## Open questions
 
-- Block entities read only the NBT M16 tasks 1–3 need; chests, beacons and maps are added
-  when their tasks need them (beacon colours come from blocks, not NBT).
+- Block entities read only the NBT their look needs (signs, banners, heads, decorated
+  pots); chests, beacons and the rest look the same whatever their NBT says, and beacon
+  colours come from blocks. (Decided M16.)
 - Item components are read only for item frames and item displays and only the ones that
   change an item's look (list above); maps are read only when framed. Neither test save has
-  framed maps, text displays or customised items, so these are checked on fixtures only.
-  (Default: check by eye on a save that has them at the review.)
+  framed maps, text displays or customised items. (Accepted at M16's review and smoke
+  test; smoke-test row 103 covers them.)
 - Sign text components with `translate` keys show the fallback or the key, not the
   translated text (no language files are read). (Default: accept.)
 
@@ -276,10 +277,8 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
 - Oversized chunks stored in external `c.<x>.<z>.mcc` files are not read (they count as
   `failed`). Rare; add if a real world needs it.
 - `BlockId` is `u16` (65 536 states). Enough for vanilla; revisit for heavily modded worlds.
-- Item components (custom model data, dyed colours, …) aren't read; item models that depend
-  on them will show their default look. (Default: id and count only for M4.)
-- Inline painting variants (a compound instead of an id) aren't supported. (Default: `None`,
-  drawn as nothing; revisit if worlds use them.)
+- Inline painting variants (a compound instead of an id) aren't supported: `None`, drawn
+  as nothing. (Planned: roadmap M17 task 1.)
 - The rule for missing sky arrays in sections that hold blocks is inferred from the test
   saves (the documented rule contradicts them). A uniformly lit section made only of glass,
   or a fully dark all-air cave section under an open column, would read wrong. (Default:

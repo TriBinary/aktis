@@ -476,12 +476,12 @@ includes the maps.
 - Height (POM), porosity and SSS are loaded but not used. (Default: out of scope for M3.)
 - Fonts: `unihex` (the game's Unicode fallback) and `ttf` providers aren't read, so
   characters outside the bitmap pages show the placeholder box. (Decided M16: `unihex`
-  later.)
+  later, roadmap M21 task 12.)
 - Special item renderers (chests, shulker boxes, banners, heads, shields, trident, decorated
   pot, conduit, copper golem statues) draw nothing: their geometry is in the game's code.
-  (Default: hand-built models in a later milestone.)
-- Item branches ignore components (trims, dyes, bundle contents, custom model data) because
-  entities' item components aren't read (`world.md`). (Default: read them when needed.)
+  (Default: drawn with M16's block-entity geometry, roadmap M17 task 6.)
+- Item branches read only the components listed under "Item models" (no trims or bundle
+  contents) and no game state. (Decided M16.)
 - The display transform rotation order (`Rx · Ry · Rz`, Z applied first) follows the game's
   documented behaviour but isn't checked against an in-game screenshot yet (no test save
   with item frames or displays at the end of M4).

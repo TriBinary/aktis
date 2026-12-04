@@ -557,5 +557,11 @@ cargo run --release
 | 96 | Start a queue job, quit mid-frame (Dump every 1 min), reopen, Start; then Merge… two dumps from `aktis render --seed-offset 0` and `--seed-offset 512 --dump` | The job continues the frame from its dump; Merge… adds a render with the summed spp; dumps of another project are refused |
 | 97 | Render › Adaptive On, Noise 0.02; watch the progress | "% done" rises; the render stops before the spp when every pixel is done; clean areas stop first |
 | 98 | `aktis render <project> --spp 64 --out x.png`; `--set camera.yaw=90`; `--queue`; a canvas past the GPU texture limit with the path tracer (or Passes at 8K) | Images are written with exit code 0 and progress on stderr; the big canvas renders full size in tiles ("Tile 3 / 16"), the viewport filling in tile by tile |
+| 99 | A world with signs and hanging signs (text on both sides, dyed, glowing) and banners: Load, Preview, then Path Tracer | Text is readable on both sides in its colours; glowing text lights its board in the path view; banners show their pattern layers |
+| 100 | Mob skulls and player heads, floor and wall; Home › Minecraft › Skins › Download On, Load again | Each skull has its shape; player heads show their skin after the download, the default skin by UUID with downloads off |
+| 101 | Chests (single and double), shulker boxes, decorated pots with sherds, a lectern with a book, a bell, a conduit | All are drawn with closed lids; pots show their sherds; the lectern's book lies open |
+| 102 | A beacon on a pyramid under stained glass, a filled end portal, torches and lit candles; Path Tracer | A coloured beam rises to the sky and lights the ground; the portal shows a glowing starfield; flames glow |
+| 103 | An item frame with a filled map, frames with a dyed leather helmet and a custom-model item from a pack, a text display with a background | The map shows its picture; the helmet takes its dye; the pack's custom model shows; the text is readable from both sides |
+| 104 | The same world with a shader pack (BSL) | Block entities draw as terrain with no errors in the log |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

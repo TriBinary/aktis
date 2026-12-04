@@ -21,14 +21,14 @@ finishes.
 | M13 | Water | Waves, water plane, clarity and colour, murky water, preview water | Done |
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Done |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Done |
-| M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | In progress |
+| M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Done |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Planned |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Planned |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Planned |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M15, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M16, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -37,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M16–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M17–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -2189,29 +2189,7 @@ Out of scope for M15: temporal denoising (answer 15, M20 task 5), a pass viewer 
 answer 8, M21 task 10), curve parameters for the tonemappers (answer 10) and canvases past
 16 384 px (batch D answer 11, M22 task 7).
 
-## Planned milestones (M16–M23)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M14 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M16: Block entities (in progress)
+## M16: Block entities (done)
 
 Goal: the blocks the game draws with code instead of models look right.
 
@@ -2348,6 +2326,49 @@ real player) show their own skin. ADR 0036.
       item cache with `item_model` swapping the definition. Checked on fixtures only (mesh
       tests: the map's colours, tints, text placement); the test saves have none of these.
 
+M16 closed on 2026-12-04 (maintainer): reviewed and smoke-tested on macOS. Smoke-test rows
+99–104 were written at closing, for the Windows run. Leftovers: the Windows (DX12/Vulkan)
+smoke test (rows 99–104, M23), special item renderers (chests, banners, heads, shields,
+pots and the like as items in frames, displays and hands) and copper golem statues (decision
+10) with M17's entity models (M17 task 6), painting variants from the save's datapacks and
+inline painting variants (M17 task 1), the `unihex` font fallback for text outside the
+bitmap pages (decision 8, M21 task 12) and block entities in shader packs' own
+`gbuffers_block` program (decision 12, M19 task 5). Accepted limits stay documented where
+they are:
+- `render-core.md`: beacon beams stop at y 320; the end portal picture is still and repeats
+  per block; each sign side and text display adds its own picture to the texture array;
+  billboarded displays face a fixed direction; map markers and decorations aren't drawn;
+  some placements (hanging-sign text centre, wall banners, framed maps, text displays)
+  haven't been measured against the game.
+- `world.md`: `translate` text shows its fallback or key; item components are read only
+  for framed and displayed items.
+- `app.md`: looked-up player-head skins aren't cached between loads.
+
+Out of scope for M16: animated block entities (decision 11: lids, banners, books and bells
+stay still), map markers, and the end gateway's beam (task 7 answers).
+
+## Planned milestones (M17–M23)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M14 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
+
 ### M17: Entities & players (planned)
 
 Goal: people and creatures in the scene, from the save or placed by hand.
@@ -2360,7 +2381,9 @@ Decisions:
 3. Placed props saved in the project. [Yes, `[[props]]` in the project file]
 
 - [ ] 1. **Entity reading** (world): mobs, armor stands, players from entity files and
-      `playerdata`. *Verify:* generated entity-file tests.
+      `playerdata`; painting variants from the save's datapacks and inline variants *(M16
+      leftover; world.md, render-core.md)*. *Verify:* generated entity-file tests; a
+      datapack painting variant shows.
 - [ ] 2. **Armor stands** (render) *(Chunky: ArmorStand)*: pose, arms, base plate, worn armor
       and held items. *Verify:* fixture pose test.
 - [ ] 3. **Players and skins** (assets, render) *(Chunky: PlayerEntity, MojangApi)*: classic
@@ -2371,6 +2394,12 @@ Decisions:
       *Verify:* project round trip.
 - [ ] 5. **Common mobs** (assets, render) *(Chunky: Cow, Pig, Sheep, Chicken, Squid,
       Mooshroom entities)*. *Verify:* fixture per mob.
+- [ ] 6. **Special item renderers and copper golem statues** (assets, render) *(M16
+      leftover, decision 10; assets.md "Item models")*: items whose definition is `special`
+      (chests, shulker boxes, banners, heads, shields, tridents, decorated pots, conduits)
+      drawn in frames, displays and hands with M16's block-entity geometry; copper golem
+      statues with the golem's entity model. *Verify:* a framed chest and a head item match
+      the placed blocks; fixture statue.
 
 ### M18: Selection & imports (planned)
 
@@ -2419,7 +2448,8 @@ Decisions:
 - [ ] 3. **Raw and resource-location custom textures** (sp). *Verify:* fixture pack.
 - [ ] 4. **`dh_shadow`** (sp): far terrain in the shadow pass. *Verify:* far terrain casts shadows.
 - [ ] 5. **Cloud, weather and entity programs** (sp): `gbuffers_clouds`, `_weather`,
-      `_entities`, `_block` for block entities (M16) and entities (M17). *Verify:* fixture pack.
+      `_entities`, `_block` for block entities (M16 decision 12: drawn as terrain until
+      then) and entities (M17). *Verify:* fixture pack.
 - [ ] 6. **Moon phase sprite** (sp) *(M12 leftover; shader-packs.md "Sky")*: the
       `gbuffers_skytextured` moon quad shows `Scene::moon_phase`'s texture instead of always
       the full moon. *Verify:* handmade-pack GPU test: a new moon draws nothing, a quarter
@@ -2478,6 +2508,10 @@ Decisions:
       "Adaptive sampling")*: Merge… reads, sums and denoises on a worker; adaptive sampling
       counts finished pixels from an asynchronous read-back. *Verify:* no UI frame over
       100 ms during a 4K merge; the count still ends the render.
+- [ ] 12. **Unicode font fallback** (assets) *(M16 leftover, decision 8; assets.md "Fonts")*:
+      the `unihex` provider, so sign and text display text outside the bitmap pages (Chinese
+      among it) shows its glyphs instead of the placeholder box. *Verify:* a handmade
+      `.hex` file draws its glyph.
 
 ### M22: Big worlds II (planned)
 
@@ -2510,7 +2544,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M15 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M16 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 
