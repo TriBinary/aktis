@@ -2062,3 +2062,178 @@ fn decorated_pots_show_their_sherds() {
         assert!(n.distance(out) < 1e-4, "pot at x {x}: {n}");
     }
 }
+
+/// Saves a one-colour PNG into `pack`'s textures.
+fn solid_png(pack: &Pack, tex: &str, size: u32, color: [u8; 4]) {
+    let p = pack.0.join(format!("assets/minecraft/textures/{tex}.png"));
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    image::RgbaImage::from_pixel(size, size, image::Rgba(color))
+        .save(p)
+        .unwrap();
+}
+
+#[test]
+fn beacon_beams_reach_the_build_limit_and_glow() {
+    let pack = block_entity_pack("beacons");
+    solid_png(&pack, "entity/beacon/beacon_beam", 16, [255; 4]);
+    let mut blocks = Vec::new();
+    // A beacon on a pyramid layer, with red then blue glass above it.
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            blocks.push((IVec3::new(dx, -1, dz), b("iron_block")));
+        }
+    }
+    blocks.push((IVec3::ZERO, b("beacon")));
+    blocks.push((IVec3::new(0, 3, 0), b("red_stained_glass")));
+    blocks.push((IVec3::new(0, 4, 0), b("red_stained_glass_pane")));
+    blocks.push((IVec3::new(0, 5, 0), b("blue_stained_glass")));
+    blocks.push((IVec3::new(0, 8, 0), b("bedrock")));
+    // No pyramid: no beam.
+    blocks.push((IVec3::new(8, 0, 0), b("beacon")));
+    // A pyramid but an opaque block above: no beam at all, as in the game.
+    for dz in -1..=1 {
+        for dx in -1..=1 {
+            blocks.push((IVec3::new(16 + dx, -1, dz), b("gold_block")));
+        }
+    }
+    blocks.push((IVec3::new(16, 0, 0), b("beacon")));
+    blocks.push((IVec3::new(16, 6, 0), b("stone")));
+    // At the selection's floor: the pyramid is outside it, so it is taken as there.
+    blocks.push((IVec3::new(8, -16, 8), b("beacon")));
+    let (mesh, stats, _) = mesh_block_entities_in(&pack, &blocks, vec![]);
+    assert_eq!((stats.drawn, stats.skipped), (2, 2));
+
+    let origin = mesh.origin.as_vec3();
+    let beam: Vec<([Vec3; 4], [Vertex; 4])> = world_quads(&mesh)
+        .into_iter()
+        .map(|(p, v)| (p.map(|c| c + origin), v))
+        .filter(|(p, _)| (p[0].x - 0.5).abs() < 0.5 && (p[0].z - 0.5).abs() < 0.5)
+        .filter(|(_, v)| v[0].emission() == 15)
+        .collect();
+    // Rings: 3 + 2 + 315 blocks of glow, and of 0.4-block inner rings 8 + 5 + 788.
+    assert_eq!(beam.len(), (320 + 8 + 5 + 788) * 4);
+    let top = beam
+        .iter()
+        .flat_map(|(p, _)| p)
+        .map(|c| c.y)
+        .fold(0.0, f32::max);
+    assert!((top - 320.0).abs() < 1e-3, "reaches the build limit: {top}");
+    let tint_at = |y: f32| {
+        beam.iter()
+            .find(|(p, _)| p[1].y <= y && p[0].y > y)
+            .map(|(_, v)| v[0].tint())
+            .unwrap()
+    };
+    let (red, blue) = (
+        aktis_assets::DyeColor::Red.texture_rgb(),
+        aktis_assets::DyeColor::Blue.texture_rgb(),
+    );
+    assert_eq!(tint_at(1.5), [255; 3], "white under the glass");
+    assert_eq!(tint_at(3.5), red, "the first glass sets the colour");
+    assert_eq!(tint_at(4.5), red, "a pane of the same colour keeps it");
+    let mixed: [u8; 3] = std::array::from_fn(|i| ((red[i] as u16 + blue[i] as u16) / 2) as u8);
+    assert_eq!(tint_at(5.5), mixed, "a new colour mixes with the last");
+    assert_eq!(tint_at(300.5), mixed, "bedrock lets it through");
+    // Unshaded and translucent: every translucent quad is a beam's (the other beam runs
+    // 336 blocks from the selection's floor: 336 glow and 840 inner rings).
+    assert!(beam.iter().all(|(_, v)| !v[0].shaded()));
+    let translucent: usize = mesh
+        .sections
+        .iter()
+        .map(|s| s.translucent.quad_count())
+        .sum();
+    assert_eq!(translucent, beam.len() + (336 + 840) * 4);
+}
+
+#[test]
+fn end_portals_and_gateways_show_the_starfield() {
+    let pack = block_entity_pack("portals");
+    solid_png(&pack, "environment/end_sky", 16, [0, 0, 0, 255]);
+    solid_png(&pack, "entity/end_portal/end_portal", 16, [64, 64, 64, 255]);
+    // Like the game's: models with no elements.
+    pack.write("assets/minecraft/models/block/no_elements.json", "{}");
+    for name in ["end_portal", "end_gateway"] {
+        pack.write(
+            &format!("assets/minecraft/blockstates/{name}.json"),
+            r#"{"variants": {"": {"model": "block/no_elements"}}}"#,
+        );
+    }
+    let blocks = [
+        (IVec3::ZERO, b("end_portal")),
+        (IVec3::new(4, 0, 0), b("end_gateway")),
+        // Hides the gateway's top.
+        (IVec3::new(4, 1, 0), b("stone")),
+    ];
+    let (mesh, stats, assets) = mesh_block_entities_in(&pack, &blocks, vec![]);
+    assert_eq!((stats.drawn, stats.skipped, stats.quads), (2, 0, 2 + 5));
+    let origin = mesh.origin.as_vec3();
+    let quads: Vec<_> = world_quads(&mesh)
+        .into_iter()
+        .filter(|(_, v)| v[0].emission() == 15)
+        .collect();
+    assert_eq!(quads.len(), 7);
+    let portal: Vec<f32> = quads
+        .iter()
+        .filter(|(p, _)| (p[0] + origin).x < 2.0)
+        .map(|(p, _)| (p[0] + origin).y)
+        .collect();
+    assert_eq!(portal, [0.75, 0.375]);
+    // Grey stars: every layer adds a quarter of its tint, so the picture is teal blue.
+    let (_, v) = &quads[0];
+    let mid = v[0].uv().lerp(v[2].uv(), 0.5);
+    let texel = texel_at(assets.textures(), v[0].layer, mid);
+    assert!(texel[2] > texel[0] && texel[3] == 255, "{texel:?}");
+}
+
+#[test]
+fn torches_and_candles_have_glowing_flames() {
+    let pack = Pack::new("flames");
+    solid_png(&pack, "particle/flame", 8, [255, 200, 80, 255]);
+    pack.write(
+        "assets/minecraft/blockstates/candle.json",
+        r#"{"variants": {"": {"model": "block/torch"}}}"#,
+    );
+    let (mesh, assets, _) = mesh(
+        &pack,
+        &[
+            (IVec3::ZERO, b("torch")),
+            (
+                IVec3::new(2, 0, 0),
+                b("candle").with("lit", "true").with("candles", "3"),
+            ),
+            (IVec3::new(4, 0, 0), b("candle").with("lit", "false")),
+        ],
+    );
+    let flame_layer = assets
+        .textures()
+        .layer(&aktis_assets::ResourceLocation::parse("minecraft:particle/flame").unwrap());
+    let flames: Vec<_> = world_quads(&mesh)
+        .into_iter()
+        .filter(|(_, v)| u32::from(v[0].layer) == flame_layer)
+        .collect();
+    assert_eq!(
+        flames.len(),
+        4 + 3 * 4,
+        "a torch flame and three candle flames"
+    );
+    let origin = mesh.origin.as_vec3();
+    let torch: Vec<_> = flames
+        .iter()
+        .filter(|(p, _)| (p[0] + origin).x < 1.0)
+        .collect();
+    assert_eq!(torch.len(), 4);
+    assert!(
+        torch
+            .iter()
+            .all(|(_, v)| v[0].emission() == 14 && !v[0].shaded())
+    );
+    let c = torch[0].0.iter().sum::<Vec3>() / 4.0 + origin;
+    assert!(close(c, Vec3::new(0.5, 0.7, 0.5)), "{c}");
+    // Three lit candles glow at 9.
+    assert!(
+        flames
+            .iter()
+            .filter(|(p, _)| (p[0] + origin).x > 1.5)
+            .all(|(_, v)| v[0].emission() == 9)
+    );
+}

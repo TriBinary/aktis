@@ -2307,9 +2307,24 @@ real player) show their own skin. ADR 0036.
       models; decorated pots per block entity with each side's sherd pattern. Chiseled
       bookshelves need nothing (26.x multipart models). Checked by eye against the jar's
       textures in a scratch render; the Test save's 32 pots mesh.
-- [ ] 7. **Beacon beams, campfire flames, end portals and gateways** (render, pt) *(Chunky:
+- [x] 7. **Beacon beams, campfire flames, end portals and gateways** (render, pt) *(Chunky:
       BeaconBeam, FlameParticles)*: beams and flames glow and light the scene. *Verify:* a
       beacon beam reaches the build limit and is a light.
+      Answers (maintainer, 2026-12-04, all defaults): a beacon has a beam when the 3×3
+      layer under it is a pyramid layer where it lies in the selection (assumed outside it);
+      above the selection the column is clear; the game's rules for what blocks and tints
+      it; the game's two layers (a 0.4-block inner beam and a translucent 0.5-block glow),
+      not scrolling, both emitting at 15. End portals and gateways show a fixed picture
+      composed once from `end_sky` and the tinted `end_portal` layers, packed into the
+      texture array and emitting at 15 (portal top at 12/16, gateways all six faces, no
+      gateway beam). Flames are two crossed quads about 1/8 block tall at the torch tip or
+      candle wick, emitting at their block's level. Campfires need nothing (their fire is
+      in the 26.x models); no smoke.
+      Done (2026-12-04): beams with their glass colours as two translucent emitting
+      layers to y 320, one light block per row; the starfield composed from the game's
+      layer rules into a 64 px picture (end portal top and bottom faces as in the game,
+      gateways' six); flames as models per block state. Checked by eye against the jar's
+      textures in a scratch render; the test saves have no beacons or portals near spawn.
 - [ ] 8. **Maps in frames and item components** *([render-core.md](subsystems/render-core.md#open-questions),
       world.md)*: map pictures from `data/map_N.dat`, text displays, dyed colours and custom
       model data. *Verify:* fixture map renders its colours.

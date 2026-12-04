@@ -21,6 +21,10 @@ uses [Semantic Versioning](https://semver.org/).
 - Decorated pots, bells, lecterns, enchanting tables and conduits: pots show their sherd
   patterns, bells their bell, lecterns with a book an open book, enchanting tables their
   closed floating book and conduits their shell, in every engine.
+- Beacon beams, end portals and flames: beacons on a pyramid send a beam to the build
+  limit, coloured by the stained glass above, and it lights the scene in the path tracer;
+  end portals and gateways show a still starfield and glow; torches, soul and copper
+  torches, lit candles and candle cakes get glowing flames.
 - Skin downloads: Home › Minecraft › Skins › Download (off by default) fetches player-head
   skins from Mojang on the next load and keeps them in the cache folder.
 - Worlds now read block entities (signs, banners, heads, decorated pots) with their blocks.

@@ -7,12 +7,15 @@
 //! no index data is stored (see [`quad_indices`]).
 
 pub(crate) mod assets;
+mod beacon;
 mod biome;
 mod block_entity;
 mod cuboid;
 mod entity;
+mod flame;
 pub(crate) mod fluid;
 mod light;
+mod portal;
 mod special;
 mod text;
 mod tint;

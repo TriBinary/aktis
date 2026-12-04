@@ -1,8 +1,10 @@
 //! Meshing block entities (M16): what the game draws in code for blocks whose look depends
-//! on their NBT. Done: sign text (task 2; the boards are ordinary block models in 26.x),
-//! banners (task 3), heads and skulls (task 4) and decorated pots (task 6). Their pictures
-//! are made or read on the CPU and packed into the shared texture array (ADR 0034); their
-//! geometry is Aktis's own (ADR 0035).
+//! on their NBT or on the blocks around them. Done: sign text (task 2; the boards are
+//! ordinary block models in 26.x), banners (task 3), heads and skulls (task 4), decorated
+//! pots (task 6), and beacon beams and end portals and gateways (task 7, found by block
+//! state: [`super::beacon`], [`super::portal`]). Their pictures are made or read on the CPU
+//! and packed into the shared texture array (ADR 0034); their geometry is Aktis's own
+//! (ADR 0035).
 //!
 //! Placement and conventions: `docs/subsystems/render-core.md` → "Block entities".
 
@@ -10,15 +12,17 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use aktis_assets::{
-    AssetStack, BASE_PATTERN, DyeColor, Font, PackedImage, ResourceLocation, RgbaImage, SkinOwner,
-    Skins, banner_base, banner_pattern_texture, compose_banner, decode_textures, default_skin,
-    read_image,
+    AlphaKind, AssetStack, BASE_PATTERN, Direction, DyeColor, Font, PackedImage, ResourceLocation,
+    RgbaImage, SkinOwner, Skins, banner_base, banner_pattern_texture, compose_banner,
+    decode_textures, default_skin, read_image,
 };
-use aktis_world::{BannerLayer, BlockEntityKind, BlockGrid, Profile, SignText};
+use aktis_world::{AIR, BannerLayer, BlockEntityKind, BlockGrid, BlockId, Profile, SignText};
 use glam::{Affine3A, IVec3, Vec2, Vec3};
 
+use super::beacon::{self, GLOW_ALPHA};
 use super::cuboid::{Cuboid, FRONT, NO_BOTTOM, TOP_AND_BOTTOM, model_point, part_pose};
 use super::entity::{Sink, uv_rect};
+use super::portal::{self, PortalKind};
 use super::text::{
     HANGING_LAYOUT, SIGN_LAYOUT, TEXT_MARGIN, TextLayout, draw_sign_text, supersampling,
     text_image_size,
@@ -148,6 +152,14 @@ pub(crate) struct BlockEntityAssets {
     heads: HashMap<IVec3, (PackedImage, Vec2)>,
     /// The textures of each decorated pot: base, then the back, left, right and front side.
     pots: HashMap<IVec3, [PackedImage; 5]>,
+    /// Beacons in the grid (their beams are worked out when meshing).
+    beacons: Vec<IVec3>,
+    /// The beam's inner and glow textures.
+    beam: Option<[PackedImage; 2]>,
+    /// End portals and gateways in the grid.
+    portals: Vec<(IVec3, PortalKind)>,
+    /// The starfield of end portals and of end gateways (`PortalKind as usize`).
+    portal_pictures: [Option<PackedImage>; 2],
 }
 
 /// [`BlockEntityAssets`] before the texture array exists: indices into `images`.
@@ -158,6 +170,10 @@ pub(crate) struct PreparedBlockEntities {
     banners: Vec<(IVec3, usize)>,
     heads: Vec<(IVec3, usize, Vec2)>,
     pots: Vec<(IVec3, [usize; 5])>,
+    beacons: Vec<IVec3>,
+    beam: Option<[usize; 2]>,
+    portals: Vec<(IVec3, PortalKind)>,
+    portal_pictures: [Option<usize>; 2],
 }
 
 /// Where a head's texture comes from (heads with the same source share one picture).
@@ -203,7 +219,58 @@ impl PreparedBlockEntities {
         out.prepare_banners(stack, grid);
         out.prepare_heads(stack, grid, skins);
         out.prepare_pots(stack, grid);
+        out.prepare_beacons(stack, grid);
+        out.prepare_portals(stack, grid);
         out
+    }
+
+    fn prepare_beacons(&mut self, stack: &AssetStack, grid: &BlockGrid) {
+        self.beacons = find_blocks(grid, |n| {
+            n.strip_prefix("minecraft:").unwrap_or(n) == "beacon"
+        })
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect();
+        if self.beacons.is_empty() {
+            return;
+        }
+        let Some(inner) = read_first(stack, &BEAM_TEXTURES) else {
+            log::warn!("beacon beam texture is missing; beams are not drawn");
+            return;
+        };
+        let mut glow = inner.clone();
+        for p in glow.rgba.chunks_mut(4) {
+            p[3] = GLOW_ALPHA;
+        }
+        self.images.push(inner);
+        self.images.push(glow);
+        let n = self.images.len();
+        self.beam = Some([n - 2, n - 1]);
+        log::info!("beacons: {}", self.beacons.len());
+    }
+
+    fn prepare_portals(&mut self, stack: &AssetStack, grid: &BlockGrid) {
+        self.portals = find_blocks(grid, |n| PortalKind::of(n).is_some())
+            .into_iter()
+            .filter_map(|(p, _)| Some((p, PortalKind::of(&grid.state(p).name)?)))
+            .collect();
+        if self.portals.is_empty() {
+            return;
+        }
+        let (Some(sky), Some(stars)) = (
+            read_first(stack, &[END_SKY]),
+            read_first(stack, &END_PORTAL_TEXTURES),
+        ) else {
+            log::warn!("end portal textures are missing; end portals and gateways are not drawn");
+            return;
+        };
+        for kind in [PortalKind::Portal, PortalKind::Gateway] {
+            if self.portals.iter().any(|(_, k)| *k == kind) {
+                self.images.push(portal::compose(kind, &sky, &stars));
+                self.portal_pictures[kind as usize] = Some(self.images.len() - 1);
+            }
+        }
+        log::info!("end portals and gateways: {}", self.portals.len());
     }
 
     fn prepare_pots(&mut self, stack: &AssetStack, grid: &BlockGrid) {
@@ -433,20 +500,101 @@ impl PreparedBlockEntities {
                     Some((pos, r))
                 })
                 .collect(),
+            beacons: self.beacons,
+            beam: self.beam.and_then(|[a, b]| Some([rect(a)?, rect(b)?])),
+            portals: self.portals,
+            portal_pictures: self.portal_pictures.map(|i| i.and_then(rect)),
         }
     }
+}
+
+/// The beam texture: 26.x's place, then the older one.
+const BEAM_TEXTURES: [&str; 2] = [
+    "minecraft:entity/beacon/beacon_beam",
+    "minecraft:entity/beacon_beam",
+];
+/// The sky under the end portal's stars.
+const END_SKY: &str = "minecraft:environment/end_sky";
+/// The end portal's stars: 26.x's place, then the older one.
+const END_PORTAL_TEXTURES: [&str; 2] = [
+    "minecraft:entity/end_portal/end_portal",
+    "minecraft:entity/end_portal",
+];
+
+/// The first of `ids` the packs have.
+fn read_first(stack: &AssetStack, ids: &[&str]) -> Option<RgbaImage> {
+    ids.iter().find_map(|id| {
+        ResourceLocation::parse(id)
+            .ok()
+            .and_then(|loc| read_image(stack, &loc).ok())
+    })
+}
+
+/// Every block of `grid` inside the selection whose state's name passes `wanted`, in the
+/// order sections are listed (y, z, x). Sections without such a state are skipped whole.
+fn find_blocks(grid: &BlockGrid, wanted: impl Fn(&str) -> bool) -> Vec<(IVec3, BlockId)> {
+    let ids: Vec<BlockId> = grid
+        .states()
+        .iter()
+        .filter(|(id, s)| *id != AIR && wanted(&s.name))
+        .map(|(id, _)| id)
+        .collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (key, section) in grid.sections() {
+        if let aktis_world::Section::Uniform(id) = section
+            && !ids.contains(id)
+        {
+            continue;
+        }
+        for y in 0..16 {
+            for z in 0..16 {
+                for x in 0..16 {
+                    let id = section.get(x, y, z);
+                    let pos = key * 16 + IVec3::new(x as i32, y as i32, z as i32);
+                    if ids.contains(&id) && grid.selection().contains(pos) {
+                        out.push((pos, id));
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by_key(|(p, _)| (p.y, p.z, p.x));
+    out
+}
+
+/// Where texture coordinate `t` (0..1 in the picture) lands in the layer.
+fn rect_uv(rect: &PackedImage, t: Vec2) -> Vec2 {
+    Vec2::new(
+        rect.uv[0] + t.x * (rect.uv[2] - rect.uv[0]),
+        rect.uv[1] + t.y * (rect.uv[3] - rect.uv[1]),
+    )
 }
 
 /// What [`mesh_block_entities`] did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BlockEntityMeshStats {
-    /// Block entities that produced geometry.
+    /// Block entities that produced geometry (beacons with a beam, end portals and gateways
+    /// included).
     pub drawn: usize,
-    /// Kept block entities with nothing to draw: signs without text, a block entity whose
-    /// block isn't of its kind or whose textures are missing.
+    /// Ones with nothing to draw: signs without text, a block entity whose block isn't of
+    /// its kind or whose textures are missing, a beacon without a beam, a portal with every
+    /// face hidden.
     pub skipped: usize,
     /// Quads added.
     pub quads: usize,
+}
+
+impl BlockEntityMeshStats {
+    fn count(&mut self, drawn: bool) {
+        if drawn {
+            self.drawn += 1;
+        } else {
+            self.skipped += 1;
+        }
+    }
 }
 
 /// Adds the quads of `grid`'s block entities to `mesh` (new sections are created where
@@ -503,16 +651,58 @@ pub fn mesh_block_entities(
                 }
             }
         }
-        if sink.quads > before {
-            stats.drawn += 1;
-        } else {
-            stats.skipped += 1;
+        stats.count(sink.quads > before);
+    }
+    for &pos in &be.beacons {
+        let before = sink.quads;
+        if let (Some(rects), Some(segments)) = (be.beam, beacon::beam(grid, assets, pos)) {
+            let id = grid.get(pos);
+            let column = (IVec3::new(pos.x, 0, pos.z) - mesh.origin).as_vec3();
+            for seg in &segments {
+                for (glow, rect) in [(false, rects[0]), (true, rects[1])] {
+                    for (corners, uv, row) in beacon::segment_quads(seg, glow) {
+                        // Each block row of the beam is its own light block.
+                        sink.owner = Some((IVec3::new(pos.x, row, pos.z), id));
+                        sink.quad(
+                            corners.map(|c| column + c),
+                            uv.map(|t| rect_uv(&rect, t)),
+                            rect.layer,
+                            AlphaKind::Translucent,
+                            seg.color,
+                            false,
+                            15,
+                        );
+                    }
+                }
+            }
         }
+        stats.count(sink.quads > before);
+    }
+    for &(pos, kind) in &be.portals {
+        let before = sink.quads;
+        if let Some(rect) = be.portal_pictures[kind as usize] {
+            sink.owner = Some((pos, grid.get(pos)));
+            let base = (pos - mesh.origin).as_vec3();
+            let uv = uv_rect(rect.uv[0], rect.uv[1], rect.uv[2], rect.uv[3]);
+            for (dir, corners) in portal::faces(kind) {
+                let hidden = Direction::ALL
+                    .into_iter()
+                    .find(|d| dir != IVec3::ZERO && d.normal().as_ivec3() == -dir)
+                    .is_some_and(|towards| {
+                        assets.entry(grid.get(pos + dir)).occludes[towards as usize]
+                    });
+                if !hidden {
+                    let p = corners.map(|c| base + c);
+                    sink.quad(p, uv, rect.layer, AlphaKind::Opaque, [255; 3], false, 15);
+                }
+            }
+        }
+        stats.count(sink.quads > before);
     }
     sink.owner = None;
     stats.quads = sink.quads;
     sink.merge_into(mesh);
-    if grid.block_entity_count() > 0 {
+    if stats.drawn + stats.skipped > 0 {
         log::info!(
             "meshed {} block entities ({} not drawn): {} quads",
             stats.drawn,

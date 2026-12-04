@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books and conduit shells), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
 since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
@@ -326,8 +326,9 @@ textures to the one texture array.
 ### Block entities (`mesh/block_entity.rs`, `mesh/text.rs`, M16)
 
 `mesh_block_entities(&grid, &assets, &mut mesh) → BlockEntityMeshStats { drawn, skipped,
-quads }` adds what the game draws in code for the block entities `aktis-world` reads, into
-the same `WorldMesh` as blocks and entities, so every engine draws them. `assets` must come
+quads }` adds what the game draws in code for the block entities `aktis-world` reads, and
+for beacons, end portals and end gateways (found by block state, task 7), into the same
+`WorldMesh` as blocks and entities, so every engine draws them. `assets` must come
 from `MeshAssets::build_for_grid` with the same grid: it draws sign text and banner designs
 on the CPU and packs them into the shared texture array (ADR 0034; see
 [assets.md → Textures](assets.md#textures)). Geometry is Aktis's own tables (ADR 0035).
@@ -338,9 +339,11 @@ that block (decision 12).
 In 26.x the sign boards, beds, chiseled bookshelves and the frames, stands and tables of
 bells, lecterns and enchanting tables are ordinary block models; done so far: **sign text**
 (task 2), **banners** (task 3), **heads and skulls** (task 4), **chests and shulker boxes**
-(task 5) and, in task 6, **decorated pots** (per block entity) and the **bell body**,
+(task 5); in task 6, **decorated pots** (per block entity) and the **bell body**,
 **lectern and enchanting-table books** and **conduit shell** (models per block state; see
-"Models per block state" below).
+"Models per block state" below); in task 7, **beacon beams**, **end portals and gateways**
+and **flames** over torches and candles (models per block state). Campfires need nothing:
+their fire is in the 26.x block models.
 
 **Sign text.** One image per sign side with text, drawn with the pack's default font
 (`aktis_assets::Font`):
@@ -419,6 +422,58 @@ packed once into the array (ADR 0034) and shared by every head using it.
 - The front faces away from `facing` (the way the placer looked), so it faces them.
 - Pots stand still (decision 11): no wobble.
 
+**Beacon beams** (`mesh/beacon.rs`, task 7, decision 13). Every `beacon` in the selection
+is checked when meshing:
+
+| Step | Rule |
+|---|---|
+| Pyramid | The 3×3 layer under it must be iron, gold, emerald, diamond or netherite blocks where it lies in the selection; outside it, it is taken as there |
+| Column | Up from the beacon: the first stained glass or pane starts a segment of its dye's `texture_rgb`; a later one of another colour starts a segment of the average of the two (same colour: nothing changes). An opaque block (all faces occluding) or tinted glass means no beam at all, as in the game; bedrock lets it through. Above the selection the column is taken as clear |
+| Height | From the beacon's own block to the build limit, y 320 (`BEAM_TOP`) |
+
+| Layer | Width (blocks) | Turn | Texture repeats every | Opacity |
+|---|---|---|---|---|
+| Inner beam | 0.4 | 45° | 0.4 blocks | as the texture |
+| Glow | 0.5 | none | 1 block | 32/255 |
+
+- Texture `entity/beacon/beacon_beam` (26.x; `entity/beacon_beam` before), packed twice
+  (ADR 0034): as it is for the inner beam and with alpha 32 for the glow. Not scrolling.
+- Each layer is four outward faces, cut where the texture repeats, tinted with the
+  segment's colour, unshaded, emitting at 15 and in the translucent pass (decision 12).
+  Each block row is its own light block in the path tracer (`QuadOrigin` at that row, with
+  the beacon's state).
+- A beacon without a beam counts as `skipped`. A beam from y 64 is about 3,600 quads.
+
+**End portals and gateways** (`mesh/portal.rs`, task 7). The game draws a starfield in
+screen space: `environment/end_sky` times the first colour, plus 15 (portal) or 16 (gateway)
+layers of `entity/end_portal/end_portal` (`entity/end_portal` before 26.x), layer *i*
+scaled by `(4.5 − i/4) × 2`, turned by `(i² × 4321 + i × 9) × 2`°, shifted `17/i` across,
+halved about the middle and tinted with its own colour. Aktis composes it once per kind at
+time 0 (no scrolling), for one block standing for 1/16 of the screen, as a 64×64 picture
+(4×4 samples a pixel) packed into the array.
+
+| Block | Faces | Hidden by |
+|---|---|---|
+| `end_portal` | top at y 12/16, bottom at y 6/16 (facing down) | nothing |
+| `end_gateway` | all six sides of the block | an opaque neighbour |
+
+- Opaque pass, unshaded, emitting at 15. Every block shows the same picture, so it repeats
+  block by block. The gateway's beam isn't drawn.
+
+**Flames** (`mesh/flame.rs`, task 7, decision 14). The game's flame particles face the
+camera; Aktis draws each as two upright quads crossed at 45° (each seen from both sides),
+added per block state through `special_model`, so they glow at the block's light level
+(torches 14, soul torches 10, candles 3 per lit candle). Unshaded; cutout like the sprite.
+
+| Block | Sprite (`particle/…`) | Size (block px) | Centre (block px) |
+|---|---|---|---|
+| `torch`, `soul_torch`, `copper_torch` | `flame`, `soul_fire_flame`, `copper_fire_flame` | 2 | (8, 11.2, 8) |
+| `wall_torch`, `soul_wall_torch`, `copper_wall_torch` | same | 2 | 14.72 up, 4.32 from the centre towards the wall (the side `facing` points away from) |
+| lit `candle`, `<colour>_candle` (1–4) | `flame` (the game's small flame) | 1 | 1 px above each wick of the 26.x candle models: (8, 8, 8); (6, 7, 8), (10, 8, 7); (8, 5, 10), (6, 7, 8), (9, 8, 7); (7, 5, 9), (10, 7, 9), (6, 7, 6), (9, 8, 6) |
+| lit `candle_cake`, `<colour>_candle_cake` | `flame` | 1 | (8, 16, 8) |
+
+- Redstone torches (dust, not flames) and campfires (fire in the model) get none; no smoke.
+
 **Models per block state** (`mesh/special.rs`, tasks 5–6). Chests, shulker boxes, the bell
 body, lectern and enchanting-table books and the conduit shell depend only on the block
 state (decision 5), so `special_model(name, props)` builds a `BakedModel` per state from
@@ -459,15 +514,20 @@ and piglin proportions, the 40° piglin ears), `ChestModel` and `SplitLargeChest
 (double-chest halves and the flipped texture layout), `BellModel` (bell size and place),
 `DecoratedPotModel` (neck, lip and side texture rectangles), `ConduitModel`, `Book` and
 `Lectern` (book texture layout). Numbers from the
-game's published sign and banner renderer behaviour, checked against Chunky's.
+game's published sign and banner renderer behaviour, checked against Chunky's. Task 7
+didn't use Chunky: beam and flame placement follow the game's behaviour, the candle wicks
+the 26.x models, and the starfield's colours and layer transform the game's end portal
+shader (read in the user's jar; nothing of it is shipped).
 
 Checked: mesh tests for text position, glow, turning and both sides; signs without text;
 banner layer order and shared designs; head rotation, wall placement, the hat layer, each
 player-head skin source, piglin and dragon shapes; chest and shulker textures, turns and
 double halves, and chests meshed with the blocks; bell, conduit and book models and the
 lectern book's lean per facing; pot geometry, sherd textures and turning, meshed per block
-entity; text layout and style tests; packing tests in `aktis-assets`. The task 6 models were
-also drawn with the 26.3 jar's textures (scratch render) and the Test save's 32 pots meshed.
+entity; beam pyramid, column colours, blocking, height and rings; portal faces, hiding and
+the picture's layer sum; flame placement, sprites and light; text layout and style tests;
+packing tests in `aktis-assets`. The task 6 and 7 models were also drawn with the 26.3
+jar's textures (scratch renders) and the Test save's 32 pots meshed.
 
 ### Preview engine (`preview`)
 
@@ -555,6 +615,12 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   been compared with the game in a save yet (the test saves have no signs, banners or heads
   near spawn). (Default: check by eye
   on a save with signs and banners at the review.)
+- Beacon beams stop at y 320 in every dimension (the grid doesn't know its dimension's
+  height), where the game draws them on far above; the column above the selection and a
+  pyramid outside it are assumed. (Default: accept.)
+- The end portal picture is the same in every block, so stars repeat and break at block
+  edges; the game's starfield moves with the camera. (Default: accept; a parallax shader in
+  each engine if it matters.)
 - Every sign side with text adds an image to the texture array (about a quarter of a 128 px
   layer per side); a selection with thousands of signs grows the array accordingly.
   (Default: accept; dedupe identical text if it matters.)

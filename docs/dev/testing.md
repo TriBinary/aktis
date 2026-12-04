@@ -426,6 +426,12 @@ M16 (pots, bells, books and conduits, task 6) added:
 |---|---|
 | aktis-render | `mesh/special.rs`: `bells_books_and_conduits_have_their_models` (sizes, places, textures, a lectern without a book has none, the closed book leaves out the loose pages), `lectern_books_open_towards_the_facing`; `mesh/block_entity.rs`: `pot_sides_follow_their_sherds`, `pot_matches_the_game_s_model` (sides by texture face out, neck and lip height, turning); `mesh/tests.rs`: `decorated_pots_show_their_sherds` (a heart sherd on the front faces away from `facing`, an unknown sherd gives a plain side, a pot entity on another block draws nothing) |
 
+M16 (beacon beams, end portals and flames, task 7) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-render | `mesh/beacon.rs`: `glass_and_base_blocks_are_known`, `segments_are_cut_where_the_texture_repeats` (glow rings per block, inner rings per 0.4 block with a partial last ring, faces out, widths); `mesh/portal.rs`: `the_picture_adds_the_tinted_layers`, `layers_are_scaled_turned_and_shifted`, `portals_show_two_faces_and_gateways_six`; `mesh/flame.rs`: `torches_have_one_flame_with_their_sprite`, `wall_torch_flames_lean_out_from_the_wall`, `lit_candles_have_a_flame_per_candle`, `flame_quads_face_out_both_ways`; `mesh/tests.rs`: `beacon_beams_reach_the_build_limit_and_glow` (top at y 320, white then red then the red-blue mix, a pane of the same colour and bedrock change nothing, no pyramid or an opaque block above means no beam, a pyramid below the selection is assumed, unshaded, emitting at 15, translucent), `end_portals_and_gateways_show_the_starfield` (portal faces at 12/16 and 6/16, a gateway face hidden by stone, the picture's colour), `torches_and_candles_have_glowing_flames` (a torch flame at (0.5, 0.7, 0.5) at light 14, three candle flames at 9, none on an unlit candle) |
+
 The opt-in `world_real` test prints the block entities kept by id, and `mesh_real` prints
 how many were meshed. Run on the 26.3 test saves (2026-12-04): Test has 32 decorated pots
 near spawn (all 32 meshed since task 6, 20 quads each) and no signs, banners or heads;

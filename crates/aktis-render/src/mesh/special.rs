@@ -7,7 +7,8 @@
 //! are closed, bells still, the enchanting-table book closed and conduits inactive
 //! (decision 11).
 //!
-//! Beds and chiseled bookshelves need nothing here: 26.x gives them block models.
+//! The flames over torches and candles (task 7) come from [`super::flame`] through the same
+//! door. Beds and chiseled bookshelves need nothing here: 26.x gives them block models.
 
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -25,7 +26,8 @@ const TEXTURE_SIZE: Vec2 = Vec2::splat(64.0);
 /// lid its base by 4 px.
 const INSET: f32 = 0.005;
 
-/// The model of a chest or shulker box state; `None` for other blocks.
+/// Aktis's own model of a block state (chests, shulker boxes, bells, books, conduits, and
+/// the flames of [`super::flame`]); `None` for other blocks.
 pub(crate) fn special_model(name: &str, props: &BTreeMap<String, String>) -> Option<BakedModel> {
     let id = name.strip_prefix("minecraft:").unwrap_or(name);
     if let Some(texture) = chest_texture(id) {
@@ -63,7 +65,7 @@ pub(crate) fn special_model(name: &str, props: &BTreeMap<String, String>) -> Opt
         }
         "enchanting_table" => Some(enchanting_book()),
         "conduit" => Some(conduit()),
-        _ => None,
+        _ => super::flame::flames(id, props),
     }
 }
 
