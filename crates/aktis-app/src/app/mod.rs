@@ -233,6 +233,8 @@ struct WorldInfo {
     resident: Residency,
     /// Resource packs on top of the jar.
     packs: usize,
+    /// Mod jars between the jar and the packs (M18 task 6).
+    mods: Vec<std::path::PathBuf>,
     /// Problems with resource packs, shown under the stats.
     pack_warnings: Vec<String>,
     load_seconds: f32,
@@ -735,6 +737,7 @@ impl AktisApp {
             let request = LoadRequest {
                 jar,
                 packs: args.packs,
+                mods: args.mods,
                 max_texture_size: aktis_assets::clamp_texture_size_cap(
                     app.project.settings.max_texture_size,
                 ),

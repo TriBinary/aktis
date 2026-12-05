@@ -231,13 +231,14 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 ### Command line
 
 ```sh
-aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chunks>] [--center <x>,<z>] [--far-radius <chunks>] [--memory-budget <GB>] [--shaderpack <path>]
+aktis --jar <client.jar> --world <save folder> [--mod <jar>]... [--pack <path>]... [--radius <chunks>] [--center <x>,<z>] [--far-radius <chunks>] [--memory-budget <GB>] [--shaderpack <path>]
 ```
 
 | Flag | Default | Meaning |
 |---|---|---|
 | `--jar` | — | Client jar with the vanilla assets (Prism: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`) |
 | `--world` | — | Save folder (contains `level.dat`), or a structure file (`.nbt`, `.schem`, `.litematic`, M18 task 4: loaded with its floor, the area flags unused); must be given with `--jar` |
+| `--mod` | none | Mod jar whose assets and data go between the jar and the packs (M18 task 6); repeatable, later mods win; needs `--jar`/`--world`. A project uses its instance's mods by itself |
 | `--pack` | none | Resource pack (zip or folder) on top of the jar; repeatable, **later packs win**; needs `--jar`/`--world` |
 | `--radius` | 8 | Detail radius around the centre; lowered to fit the memory budget |
 | `--far-radius` | the panel's | Far-terrain radius in chunks (0–512, 0 = none) |
@@ -289,6 +290,7 @@ arguments or a missing project (`Failure::Args`).
 | Biome blend | 0–7 blocks (default 2): the square grass, foliage and water colours are averaged over (see "World look") |
 | Unknown | Mark (default) / Hide: blocks without a model show as a magenta-black cube or nothing (hover: "Blocks without a model") |
 | Live reload | Off by default: reads chunks again when the game saves them (see "Live reload") |
+| Mods | Only when the instance has mod jars (M18 task 6): on by default, loads them between the jar and the packs (hover: "37 mod jars"); `[world] mods`. A change enables Apply. The list is read when instances are scanned (start, Add folder, Rescan) |
 | Apply | See "Resource packs" below: now also enabled when Biome blend or Unknown differ from the loaded world |
 | Floor | Only with a structure, in place of Chunks, Centre, Radius, Far, Height and the estimate (M18 task 4): grass under the structure and 32 blocks around it, on by default (`[world] floor`). Memory stays; a structure over the budget loads whole and warns |
 | Chunks | Only with a chunk set from the map (M18 task 2): the number of chunks and Clear (back to Centre and Radius). Centre and Radius are greyed out while a set is chosen |
@@ -311,7 +313,9 @@ peak against the budget), quads ("—" until a mesh was built), Preview ("85 MiB
 draws" or "not loaded"; far terrain included), Far terrain when loaded ("radius 128 · 0.82 M
 columns · 0.84 M quads", the quads while the preview holds them), Path tracer (its GPU memory, "not loaded", or "unavailable" if its
 upload failed; the preview still works and an error explains why), Shader pack (its
-geometry's GPU memory or "not loaded"), the number of resource packs ("vanilla" for none), the
+geometry's GPU memory or "not loaded"), the number of resource packs ("vanilla" for none),
+Mods when mod jars were loaded (their count; hover: the first 20 file names, then "…", M18
+task 6), the
 texture array ("1250 × 128 px · 104 MiB", plus ", LabPBR: 900 normal, 1100 specular maps"
 when a pack has maps and "(37 scaled down from up to 512 px)" when the cap applied; memory
 includes the maps), Unknown when the world has blocks without a model ("3 · marked" or

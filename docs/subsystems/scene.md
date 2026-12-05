@@ -308,6 +308,7 @@ mobs = true                      # draw the save's mobs (M17)
 armor_stands = true              # draw the save's armor stands (M17)
 players = false                  # draw the save's players (M17)
 watch = false                    # live reload
+mods = false                     # the instance's mod jars (M18); missing = on, written only when off
 
 [packs]
 enabled = ["/path/to/pbr-pack.zip"]   # highest priority first
@@ -399,6 +400,10 @@ estimate is over it loads a smaller radius. `far_radius` (task 6: 0–512 chunks
 missing = 0 so files from before M8 render as they did; always written, new projects take
 the Project panel's, 64 by default). `radius` keeps its meaning as the detail radius. The
 format number stays 1: both fields are optional.
+
+M18 task 6: `mods`, whether the instance's mod jars (`<game_folder>/mods/*.jar`, found again
+on each load, `.disabled` ones skipped) are loaded; written only when off, missing = on. The
+mod list itself isn't stored. The format number is unchanged; older versions ignore it.
 
 M18 task 4 ([ADR 0040](../decisions/0040-structures-as-a-world-source.md)): `structure`, a
 structure file (`.nbt`, `.schem`, `.litematic`), written only when one is open. When

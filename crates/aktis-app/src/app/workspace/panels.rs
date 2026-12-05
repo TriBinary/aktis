@@ -176,6 +176,9 @@ impl AktisApp {
                         n => n.to_string(),
                     },
                 );
+                if !w.mods.is_empty() {
+                    info(ui, "Mods", w.mods.len().to_string()).on_hover_text(mod_names(&w.mods));
+                }
                 info(ui, "Textures", w.textures.label());
                 let unknown = w.pack_world.assets.unknown_blocks();
                 if !unknown.is_empty() {
@@ -520,4 +523,20 @@ fn fog_layers_ui(ui: &mut egui::Ui, layers: &mut Vec<aktis_scene::FogLayer>, key
             });
         });
     }
+}
+
+/// The first 20 mod jars' file names, one per line, then "…" for the rest.
+fn mod_names(mods: &[std::path::PathBuf]) -> String {
+    let mut names: Vec<String> = mods
+        .iter()
+        .take(20)
+        .map(|p| {
+            p.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        })
+        .collect();
+    if mods.len() > 20 {
+        names.push("…".to_owned());
+    }
+    names.join("\n")
 }

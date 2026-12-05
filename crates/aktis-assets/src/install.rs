@@ -62,6 +62,8 @@ pub struct GameInstance {
     /// Expected client jar location. It may be missing until the game has been launched once;
     /// check [`GameInstance::has_client_jar`].
     pub client_jar: PathBuf,
+    /// The mod jars found in its `mods/` when it was scanned ([`mod_jars`], M18 task 6).
+    pub mods: Vec<PathBuf>,
 }
 
 /// A save folder inside a game folder's `saves/`.
@@ -123,6 +125,29 @@ impl GameInstance {
         packs.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(packs)
     }
+}
+
+/// The mod jars a game folder loads (M18 task 6): every `*.jar` directly in `mods/`, sorted
+/// by file name (`*.jar.disabled` files are skipped). None for a vanilla launcher root (a
+/// folder with `versions/`): its versions don't load mods, the `mods/` folder there belongs
+/// to a mod loader's own version. A folder that can't be read gives none, with a log line.
+pub fn mod_jars(game_dir: &Path) -> Vec<PathBuf> {
+    if game_dir.join("versions").is_dir() {
+        return Vec::new();
+    }
+    let found = match entries(&game_dir.join("mods")) {
+        Ok(found) => found,
+        Err(e) => {
+            log::warn!("{}: {e}", game_dir.join("mods").display());
+            return Vec::new();
+        }
+    };
+    let mut mods: Vec<PathBuf> = found
+        .into_iter()
+        .filter(|p| p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar")))
+        .collect();
+    mods.sort_by_key(|p| file_name(p));
+    mods
 }
 
 /// Default launcher folders for this OS that exist on disk, with their layout. `<data>` is
@@ -282,6 +307,7 @@ pub fn scan_vanilla(root: &Path) -> Result<Vec<GameInstance>, AssetError> {
                 version: id,
                 game_dir: root.to_path_buf(),
                 client_jar: jar,
+                mods: Vec::new(),
             })
         })
         .collect();
@@ -371,6 +397,7 @@ fn read_prism_instance(
         name,
         launcher,
         version,
+        mods: mod_jars(&game_dir),
         game_dir,
         client_jar,
     }))
@@ -719,6 +746,33 @@ mod tests {
         fake_jar(&single, "meta/versions/1.21.4/1.21.4.jar", 4189);
         single.dir("profiles/Fresh");
         assert_eq!(scan_modrinth(&single.0).unwrap()[0].version, "1.21.4");
+    }
+
+    #[test]
+    fn mod_jars_are_the_jars_in_mods_by_name() {
+        let t = TempDir::new("mods");
+        t.file(
+            "Instances/P/minecraftinstance.json",
+            r#"{"gameVersion":"1.21.4"}"#,
+        );
+        t.file("Instances/P/mods/b-mod.jar", "");
+        t.file("Instances/P/mods/A-mod.JAR", "");
+        t.file("Instances/P/mods/off.jar.disabled", "");
+        t.file("Instances/P/mods/readme.txt", "");
+        t.dir("Instances/P/mods/folder.jar");
+        t.file("Instances/P/mods/sub/nested.jar", "");
+        t.dir("Install");
+        let found = scan_curseforge(&t.0).unwrap();
+        let names: Vec<_> = found[0].mods.iter().map(|p| file_name(p)).collect();
+        assert_eq!(names, ["A-mod.JAR", "b-mod.jar"]);
+
+        // A vanilla root's mods/ belongs to a mod loader's version, not to these.
+        let v = TempDir::new("mods-vanilla");
+        v.file("versions/26.3/26.3.jar", "");
+        v.file("mods/fabric-api.jar", "");
+        assert!(mod_jars(&v.0).is_empty());
+        assert!(scan_vanilla(&v.0).unwrap()[0].mods.is_empty());
+        assert!(mod_jars(&v.0.join("nowhere")).is_empty());
     }
 
     #[test]

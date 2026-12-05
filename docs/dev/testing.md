@@ -513,6 +513,13 @@ M18 task 5 (more launchers) added:
 |---|---|
 | aktis-assets | `install.rs`, handmade layouts in temp folders: `multimc_forks_name_their_launcher_and_config` (PolyMC with its own `InstanceDir`, MultiMC with the old `versions/` jar), `single_instance_finds_its_data_folder_through_instance_dir` (a moved instances folder, the instances folder itself), `scans_curseforge_root_instances_folder_and_instance` (name fallback, no jar, broken manifest, the three picked folders), `modrinth_version_from_profile_json_options_or_only_download` (handmade jars holding only a `version.json`; an unknown profile skipped; the only download used) |
 
+M18 task 6 (modded assets) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-assets | `source.rs`: `mods_sit_between_the_jar_and_the_packs` (handmade mod zips without `pack.mcmeta`: packs win over mods, later mods over earlier ones and the jar, a broken jar left out, no warnings, `read_each` lowest first). `install.rs`: `mod_jars_are_the_jars_in_mods_by_name` (case-insensitive `.jar`, `.disabled`, folders, sub-folders and other files skipped; none for a vanilla root). `tags.rs`: `tag_files_add_up_across_the_jar_and_mods` |
+| aktis-app | `loader.rs`: `a_mod_block_draws_with_the_mods_assets` (a handmade mod jar with a blockstate, cube model and generated 16 px texture for `testmod:block`: unknown without it; with it the texture is in the array, six more quads, not counted as a pack). `project_file/tests.rs`: `mods_come_from_the_game_folder_unless_switched_off` (sorted from `<game_folder>/mods`, `mods = false` written only when off). `cli.rs`: `--mod` order and needing `--jar` |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -642,5 +649,6 @@ cargo run --release
 | 113 | Inspector › Light › Clip: turn On (fills the loaded area), lower Max Y, drag Min X; switch to the path tracer and a shader pack (BSL); in a Video project key Min and Max at two times and play | Blocks above Max Y and west of Min X vanish at once in every engine, far terrain included; cut faces show into the ground; no shadows from cut blocks; in BSL terrain, water and shadows follow the box; the keyed box moves smoothly; Fit puts it back to the loaded area |
 | 114 | File › Open Structure… on a `.nbt`, a `.schem` and a `.litematic` (with signs, lamps and an armor stand); turn Floor off and Load; drop a `.schem` on Home; save the project and reopen it; with Live reload on, save the structure again from another tool | Each opens framed from the south-east on a grass floor, with its block entities and entities in place; torches light interiors in BSL; the Project panel shows Structure with format and size and hides the area settings and the map switch; Floor off leaves it floating; the Home drop starts an untitled Image project; the reopened project loads the structure with its camera; the saved file reloads on its own |
 | 115 | With PolyMC, CurseForge or the Modrinth App installed, open Home's library; Add folder on a MultiMC folder, a CurseForge instance and a Modrinth `profiles` folder; open a world from one of them | Their instances show with the launcher in brackets and the Minecraft version; one never launched is greyed out ("No client jar"); the world opens with that instance's packs |
+| 116 | Open a world from a modded instance (Fabric or Forge, with a content mod such as a decoration mod); turn Mods off and Apply; open the chunk map | Modded blocks draw with their textures (not magenta) and modded biomes tint grass; the Loaded box shows Mods with the count and names; Mods off brings back the unknown markers; the map colours modded blocks |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

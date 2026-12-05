@@ -192,6 +192,7 @@ impl AktisApp {
             world: r.world.clone(),
             jar: r.jar.clone(),
             packs: r.packs.clone(),
+            mods: r.mods.clone(),
         });
         let camera = self.shown_scene().camera;
         let camera = (camera.position, camera.forward());

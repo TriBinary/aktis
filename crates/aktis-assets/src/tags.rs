@@ -1,6 +1,6 @@
 //! Block tags (M14 task 1): `data/<ns>/tags/block/<path>.json` (`tags/blocks/` before
-//! 1.21), id `<ns>:<path>`, from the client jar and then a save's datapacks, the way
-//! biomes are read ([`crate::BiomeColors::load`]).
+//! 1.21), id `<ns>:<path>`, from the client jar, the mod jars (M18 task 6) and then a
+//! save's datapacks, the way biomes are read ([`crate::BiomeColors::load`]).
 //!
 //! A tag file lists `values`: block ids, other tags (`"#ns:path"`), or
 //! `{"id": …, "required": false}`. A datapack's file adds to the tag unless it sets
@@ -21,8 +21,9 @@ pub struct BlockTags {
 }
 
 impl BlockTags {
-    /// Reads the block tags of `stack` (the jar's `data/`), then of `datapacks` (zip files
-    /// or folders, lowest priority first). Unreadable files are logged and skipped.
+    /// Reads the block tags of `stack` (the jar's and mods' `data/`; a file in several
+    /// sources adds up, lowest first), then of `datapacks` (zip files or folders, lowest
+    /// priority first). Unreadable files are logged and skipped.
     pub fn load(stack: &AssetStack, datapacks: &[PathBuf]) -> Self {
         let mut out = Self::default();
         out.read(stack);
@@ -48,8 +49,8 @@ impl BlockTags {
         };
         for file in files {
             let Some(id) = tag_id(&file) else { continue };
-            match stack.read(&file) {
-                Ok(bytes) => self.add(&id, &bytes),
+            match stack.read_each(&file) {
+                Ok(files) => files.iter().for_each(|bytes| self.add(&id, bytes)),
                 Err(e) => log::warn!("{file}: {e}"),
             }
         }
@@ -229,5 +230,33 @@ mod tests {
             ["minecraft:blue_ice"]
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tag_files_add_up_across_the_jar_and_mods() {
+        let dir = std::env::temp_dir().join(format!("aktis-tags-mods-{}", std::process::id()));
+        let file = |rel: &str, json: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, json).unwrap();
+        };
+        let logs = "data/minecraft/tags/block/logs.json";
+        file(&format!("jar/{logs}"), r#"{"values": ["oak_log"]}"#);
+        file(&format!("a/{logs}"), r#"{"values": ["a:log"]}"#);
+        file(&format!("b/{logs}"), r#"{"values": ["b:log"]}"#);
+        let mut stack = AssetStack::new();
+        stack
+            .push(AssetSource::ResourcePack(dir.join("jar")))
+            .unwrap();
+        stack.push(AssetSource::Mod(dir.join("a"))).unwrap();
+        stack.push(AssetSource::Mod(dir.join("b"))).unwrap();
+        let tags = BlockTags::load(&stack, &[]);
+        assert_eq!(
+            tags.blocks("minecraft:logs")
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["a:log", "b:log", "minecraft:oak_log"]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

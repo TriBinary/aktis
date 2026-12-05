@@ -1,4 +1,5 @@
-//! Asset sources (client jar, resource packs) and the priority stack that reads from them.
+//! Asset sources (client jar, mod jars, resource packs) and the priority stack that reads
+//! from them.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
@@ -16,13 +17,16 @@ pub enum AssetSource {
     ClientJar(PathBuf),
     /// A resource pack, either a `.zip` file or an unpacked directory.
     ResourcePack(PathBuf),
+    /// A mod jar of the instance (M18 task 6): its `assets/` and `data/` are read like a
+    /// pack's, but it needs no `pack.mcmeta` and never gives a [`PackWarning`].
+    Mod(PathBuf),
 }
 
 impl AssetSource {
     /// Path of the jar, zip or folder.
     pub fn path(&self) -> &Path {
         match self {
-            Self::ClientJar(p) | Self::ResourcePack(p) => p,
+            Self::ClientJar(p) | Self::ResourcePack(p) | Self::Mod(p) => p,
         }
     }
 }
@@ -152,10 +156,33 @@ impl OpenSource {
             reader,
             meta: None,
         };
-        if matches!(open.source, AssetSource::ResourcePack(_)) {
-            open.meta = open.read_pack_meta();
+        match open.source {
+            AssetSource::ResourcePack(_) => open.meta = open.read_pack_meta(),
+            AssetSource::Mod(_) => open.log_nested_jars(),
+            AssetSource::ClientJar(_) => {}
         }
         Ok(open)
+    }
+
+    /// Mod loaders bundle other jars inside a mod (Fabric `META-INF/jars/`, Forge
+    /// `META-INF/jarjar/`), mostly libraries. They aren't opened; this only says how many.
+    fn log_nested_jars(&self) {
+        let Reader::Zip { names, .. } = &self.reader else {
+            return;
+        };
+        let nested = names
+            .iter()
+            .filter(|n| {
+                (n.starts_with("META-INF/jars/") || n.starts_with("META-INF/jarjar/"))
+                    && n.ends_with(".jar")
+            })
+            .count();
+        if nested > 0 {
+            log::info!(
+                "{}: {nested} bundled jars not read",
+                self.source.path().display()
+            );
+        }
     }
 
     fn read_pack_meta(&self) -> Option<PackMeta> {
@@ -264,8 +291,24 @@ impl AssetStack {
     /// one without a readable `pack.mcmeta` or declaring other formats than the jar's is used
     /// anyway; each of these gives a [`PackWarning`] (also logged).
     pub fn open(jar: &Path, packs: &[PathBuf]) -> Result<(Self, Vec<PackWarning>), AssetError> {
+        Self::open_with_mods(jar, &[], packs)
+    }
+
+    /// [`Self::open`] with the instance's mod jars between the client jar and the packs
+    /// (M18 task 6), in the order given (later wins). A mod jar that can't be opened is left
+    /// out with a log line; mods give no [`PackWarning`]s.
+    pub fn open_with_mods(
+        jar: &Path,
+        mods: &[PathBuf],
+        packs: &[PathBuf],
+    ) -> Result<(Self, Vec<PackWarning>), AssetError> {
         let mut stack = Self::new();
         stack.push(AssetSource::ClientJar(jar.to_path_buf()))?;
+        for path in mods {
+            if let Err(e) = stack.push(AssetSource::Mod(path.clone())) {
+                log::warn!("mod {} left out: {e}", path.display());
+            }
+        }
         let game = stack.game_pack_format();
         let mut warnings = Vec::new();
         for path in packs {
@@ -341,6 +384,27 @@ impl AssetStack {
             }
         }
         Err(AssetError::FileNotFound(path.to_owned()))
+    }
+
+    /// Reads the file at `path` from every source that has it, **lowest priority first**:
+    /// for files that add up across sources, like block tags.
+    pub fn read_each(&self, path: &str) -> Result<Vec<Vec<u8>>, AssetError> {
+        if !valid_path(path) {
+            return Err(AssetError::InvalidPath(path.to_owned()));
+        }
+        let mut out = Vec::new();
+        for source in &self.sources {
+            out.extend(source.read(path)?);
+        }
+        Ok(out)
+    }
+
+    /// The mod jars in the stack, lowest priority first.
+    pub fn mods(&self) -> impl Iterator<Item = &Path> {
+        self.sources.iter().filter_map(|s| match &s.source {
+            AssetSource::Mod(p) => Some(p.as_path()),
+            _ => None,
+        })
     }
 
     /// Reads an asset by location, e.g. kind `blockstates` + extension `json`.
@@ -712,6 +776,60 @@ mod tests {
             "old: made for an older game version (pack format 34, game 97.1)"
         );
         assert_eq!(kinds[2], (&packs[3], &PackWarningKind::NoMeta));
+    }
+
+    #[test]
+    fn mods_sit_between_the_jar_and_the_packs() {
+        let t = TempDir::new("mods");
+        let jar = t.zip(
+            "client.jar",
+            &[
+                (STONE, b"jar-stone"),
+                (DIRT, b"jar-dirt"),
+                ("data/x.json", b"jar"),
+            ],
+        );
+        // Mods carry no pack.mcmeta; one bundles a library jar.
+        let a = t.zip(
+            "a.jar",
+            &[
+                (STONE, b"a-stone"),
+                (DIRT, b"a-dirt"),
+                ("data/x.json", b"a"),
+                ("META-INF/jars/lib.jar", b""),
+            ],
+        );
+        let b = t.zip("b.jar", &[(DIRT, b"b-dirt"), ("data/x.json", b"b")]);
+        let pack = t.zip(
+            "pack.zip",
+            &[
+                ("pack.mcmeta", br#"{"pack":{"description":"P"}}"#),
+                (STONE, b"pack-stone"),
+            ],
+        );
+        let mods = [a.clone(), t.0.join("broken.jar"), b.clone()];
+        let (s, warnings) = AssetStack::open_with_mods(&jar, &mods, &[pack]).unwrap();
+
+        assert!(
+            warnings.is_empty(),
+            "mods give no pack warnings: {warnings:?}"
+        );
+        assert_eq!(s.read(STONE).unwrap(), b"pack-stone", "packs win over mods");
+        assert_eq!(
+            s.read(DIRT).unwrap(),
+            b"b-dirt",
+            "later mods win, over the jar"
+        );
+        assert_eq!(s.mods().collect::<Vec<_>>(), [a.as_path(), b.as_path()]);
+        assert_eq!(s.by_priority().count(), 4, "the broken jar is left out");
+        assert_eq!(s.pack_meta(&AssetSource::Mod(a)), None);
+        assert_eq!(
+            s.read_each("data/x.json").unwrap(),
+            [b"jar".to_vec(), b"a".to_vec(), b"b".to_vec()],
+            "lowest first"
+        );
+        assert!(s.read_each("data/none.json").unwrap().is_empty());
+        assert!(s.read_each("../x").is_err());
     }
 
     #[test]

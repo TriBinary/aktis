@@ -236,7 +236,8 @@ pub struct BiomeColors {
 }
 
 impl BiomeColors {
-    /// Reads the colormaps and biome files of `stack` (the jar's `data/`), then the
+    /// Reads the colormaps and biome files of `stack` (the jar's and mods' `data/`, the
+    /// highest source winning), then the
     /// datapacks in `datapacks` (zip files or folders, lowest priority first; a later one
     /// replaces a biome an earlier one defines). Unreadable files are logged and skipped.
     pub fn load(stack: &AssetStack, datapacks: &[PathBuf]) -> Self {

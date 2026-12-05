@@ -248,6 +248,10 @@ pub struct WorldSection {
     pub players: bool,
     /// Reload chunks the game saves while the world is shown (M10); missing = off.
     pub watch: bool,
+    /// Load the instance's mod jars from `game_folder`'s `mods/` (M18 task 6); missing =
+    /// on, written only when off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub mods: bool,
 }
 
 impl Default for WorldSection {
@@ -272,6 +276,7 @@ impl Default for WorldSection {
             armor_stands: true,
             players: false,
             watch: false,
+            mods: true,
         }
     }
 }
@@ -652,6 +657,10 @@ impl ProjectFile {
         Ok(LoadRequest {
             jar: self.world.jar.clone().expect("checked"),
             packs: self.packs.enabled.iter().rev().cloned().collect(),
+            mods: match &self.world.game_folder {
+                Some(dir) if self.world.mods => aktis_assets::install::mod_jars(dir),
+                _ => Vec::new(),
+            },
             max_texture_size: clamp_texture_size_cap(self.world.max_texture_size),
             world: self
                 .world

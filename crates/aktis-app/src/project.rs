@@ -138,6 +138,8 @@ pub struct ProjectSettings {
     pub look: WorldLook,
     /// Reload chunks the game saves while the world is shown (M10 task 7).
     pub watch: bool,
+    /// Load the instance's mod jars (M18 task 6).
+    pub mods: bool,
 }
 
 impl Default for ProjectSettings {
@@ -154,6 +156,7 @@ impl Default for ProjectSettings {
             max_texture_size: DEFAULT_MAX_TEXTURE_SIZE,
             look: WorldLook::default(),
             watch: false,
+            mods: true,
         }
     }
 }
@@ -199,6 +202,7 @@ impl ProjectSettings {
                 .get(&instance.game_dir)
                 .map(PackChoice::stack_order)
                 .unwrap_or_default(),
+            mods: self.mods_of(instance),
             max_texture_size: clamp_texture_size_cap(self.max_texture_size),
             world: world.clone(),
             radius: sel.radius,
@@ -211,6 +215,17 @@ impl ProjectSettings {
             look: self.look.normalized(),
             structure: structure.map(|_| StructureOptions { floor: self.floor }),
         })
+    }
+}
+
+impl ProjectSettings {
+    /// The mod jars a load from `instance` uses: its own, or none with Mods off.
+    pub fn mods_of(&self, instance: &GameInstance) -> Vec<PathBuf> {
+        if self.mods {
+            instance.mods.clone()
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -654,6 +669,12 @@ impl ProjectPanel {
                     );
                     chosen = Some((packs, size));
                 });
+            if !instance.mods.is_empty() {
+                theme::row(ui, "Mods", |ui| {
+                    ui.checkbox(&mut self.settings.mods, "")
+                        .on_hover_text(format!("{} mod jars", instance.mods.len()))
+                });
+            }
             look_ui(ui, &mut self.settings.look);
             theme::row(ui, "Live reload", |ui| {
                 ui.checkbox(&mut self.settings.watch, "")
@@ -672,6 +693,7 @@ impl ProjectPanel {
                 });
                 let wanted = LoadRequest {
                     packs,
+                    mods: self.settings.mods_of(&instance),
                     max_texture_size,
                     look: self.settings.look.normalized(),
                     ..s.request.clone()
@@ -1127,6 +1149,7 @@ mod tests {
             version: "26.3".into(),
             game_dir: game.clone(),
             client_jar: jar.clone(),
+            mods: Vec::new(),
         };
         let mut s = ProjectSettings {
             instance: Some(game.clone()),

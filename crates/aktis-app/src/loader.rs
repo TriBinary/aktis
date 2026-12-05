@@ -67,6 +67,9 @@ pub struct LoadRequest {
     pub jar: PathBuf,
     /// Resource packs (zip or folder) stacked on the jar, lowest priority first.
     pub packs: Vec<PathBuf>,
+    /// The instance's mod jars (M18 task 6), between the jar and the packs, lowest priority
+    /// first; empty with the Mods switch off. A change reuses the blocks (Apply).
+    pub mods: Vec<PathBuf>,
     /// Largest texture layer size in pixels.
     pub max_texture_size: u32,
     /// Save folder, or the structure file when [`Self::structure`] is set.
@@ -246,10 +249,13 @@ pub struct LoadedWorld {
     pub moon: Option<Arc<aktis_assets::MoonPhases>>,
     /// The cloud map for both engines (M12 task 8); `None` if not found.
     pub clouds: Option<Arc<aktis_assets::CloudMap>>,
-    /// Block tags of the jar and the save's datapacks, for material overrides (M14).
+    /// Block tags of the jar, the mods and the save's datapacks, for material overrides
+    /// (M14).
     pub tags: Arc<BlockTags>,
     /// Resource packs actually used (some may have been left out, see `pack_warnings`).
     pub packs_used: usize,
+    /// Mod jars actually used (one that couldn't be opened is left out), lowest first.
+    pub mods_used: Vec<PathBuf>,
     /// Problems with resource packs, for the user (also logged).
     pub pack_warnings: Vec<String>,
     /// Wall-clock time spent on the worker.
@@ -410,9 +416,10 @@ fn load(
     check()?;
     stage(LoadStage::Assets);
     let t = Instant::now();
-    let (stack, warnings) = AssetStack::open(&req.jar, &req.packs)
+    let (stack, warnings) = AssetStack::open_with_mods(&req.jar, &req.mods, &req.packs)
         .with_context(|| format!("opening client jar {}", req.jar.display()))?;
-    let packs_used = stack.by_priority().count() - 1;
+    let mods_used: Vec<PathBuf> = stack.mods().map(Path::to_path_buf).collect();
+    let packs_used = stack.by_priority().count() - 1 - mods_used.len();
     // Player-head skins (M16 task 4): cached, or downloaded when the user allows it.
     let mut skins = crate::skins::gather(
         &grid,
@@ -434,7 +441,7 @@ fn load(
     let mut assets =
         MeshAssets::build_for_grid(&stack, &grid, &shown_entities, &skins, req.max_texture_size);
     assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
-    // Biome colours from the jar and the save's datapacks (M10).
+    // Biome colours from the jar, the mods (M18 task 6) and the save's datapacks (M10).
     let datapacks = BiomeColors::datapacks(&req.world);
     let colors = BiomeColors::load(&stack, &datapacks);
     // Block tags for material overrides (M14), read the same way.
@@ -512,6 +519,7 @@ fn load(
         clouds,
         tags,
         packs_used,
+        mods_used,
         pack_warnings: warnings.iter().map(ToString::to_string).collect(),
         seconds: start.elapsed().as_secs_f32(),
     })
@@ -1033,6 +1041,7 @@ pub(crate) mod tests {
         LoadRequest {
             jar: jar.to_path_buf(),
             packs,
+            mods: Vec::new(),
             max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
             // Never opened when blocks are reused: loading it would fail.
             world: PathBuf::from("/no/such/save"),
@@ -1286,6 +1295,80 @@ pub(crate) mod tests {
         ));
     }
 
+    /// A handmade mod jar adding `testmod:block`: blockstate, cube model and a 16 px texture.
+    fn mod_jar(t: &Temp) -> PathBuf {
+        use std::io::Write;
+        let path = t.0.join("mods/testmod.jar");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([200, 30, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in [
+            (
+                "assets/testmod/blockstates/block.json",
+                br#"{"variants": {"": {"model": "testmod:block/block"}}}"#.to_vec(),
+            ),
+            (
+                "assets/testmod/models/block/block.json",
+                br##"{"textures": {"all": "testmod:block/block"}, "elements": [{"from": [0,0,0], "to": [16,16,16],
+                    "faces": {"up": {"texture": "#all", "cullface": "up"}, "down": {"texture": "#all", "cullface": "down"},
+                              "north": {"texture": "#all"}, "south": {"texture": "#all"},
+                              "west": {"texture": "#all"}, "east": {"texture": "#all"}}}]}"##
+                    .to_vec(),
+            ),
+            ("assets/testmod/textures/block/block.png", png),
+            ("fabric.mod.json", br#"{"id":"testmod"}"#.to_vec()),
+        ] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(&data).unwrap();
+        }
+        w.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn a_mod_block_draws_with_the_mods_assets() {
+        let t = Temp::new("mods");
+        let jar = jar(&t);
+        let modded = mod_jar(&t);
+        let mut blocks = blocks();
+        let mut grid = (*blocks.grid).clone();
+        let id = grid
+            .states_mut()
+            .intern(BlockState::new("testmod:block"))
+            .unwrap();
+        grid.set(IVec3::new(3, 0, 0), id);
+        blocks.grid = Arc::new(grid);
+
+        let without = run(request(&jar, vec![]), Some(blocks.clone())).unwrap();
+        assert_eq!(without.assets.unknown_blocks(), ["testmod:block"]);
+        assert!(without.mods_used.is_empty());
+
+        let with = run(
+            LoadRequest {
+                mods: vec![modded.clone()],
+                ..request(&jar, vec![])
+            },
+            Some(blocks),
+        )
+        .unwrap();
+        assert!(with.assets.unknown_blocks().is_empty());
+        assert_eq!(with.mods_used, [modded]);
+        assert_eq!(with.packs_used, 0, "a mod isn't a pack");
+        assert!(with.pack_warnings.is_empty());
+        let texture = aktis_assets::ResourceLocation::parse("testmod:block/block").unwrap();
+        assert_ne!(
+            with.assets.textures().layer(&texture),
+            aktis_assets::MISSING_LAYER,
+            "the mod's texture is in the array"
+        );
+        // Ten stone faces plus the mod block's six.
+        assert_eq!(with.mesh.as_ref().unwrap().stats.quads, 16);
+    }
+
     /// A gzip vanilla structure (`.nbt`): 2 × 2 × 1 with two stone blocks.
     pub(crate) fn structure_file(t: &Temp) -> PathBuf {
         use fastnbt::Value;
@@ -1406,6 +1489,7 @@ pub(crate) mod tests {
             .unwrap_or_default();
         let req = LoadRequest {
             jar: jar.into(),
+            mods: Vec::new(),
             packs: Vec::new(),
             max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
             world: world.into(),
@@ -1534,6 +1618,7 @@ pub(crate) mod tests {
                 .unwrap_or(d)
         };
         let req = LoadRequest {
+            mods: Vec::new(),
             jar: jar.into(),
             packs: Vec::new(),
             max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,

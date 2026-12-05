@@ -79,5 +79,6 @@ fn read_instance(dir: &Path, root: &Path) -> Result<Option<GameInstance>, AssetE
         version,
         game_dir: dir.to_path_buf(),
         client_jar,
+        mods: super::mod_jars(dir),
     }))
 }

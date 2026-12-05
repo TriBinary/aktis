@@ -223,6 +223,7 @@ impl AktisApp {
             pt_failed: false,
             resident: Residency::default(),
             packs: w.packs_used,
+            mods: w.mods_used,
             pack_warnings: w.pack_warnings,
             load_seconds: w.seconds,
             from_panel: pending.from_panel,

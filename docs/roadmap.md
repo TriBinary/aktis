@@ -2588,8 +2588,19 @@ Answers (maintainer, 2026-12-05, all defaults):
       folder through the launcher's `InstanceDir` (this fixes the old Prism assumption);
       old MultiMC jars under `versions/`. Tests: handmade layouts of every launcher. Not
       yet checked against real installs (smoke-test row 115).
-- [ ] 6. **Modded assets** (assets) *(assets.md)*: mod jars as extra asset sources. *Verify:*
-      handmade mod jar fixture.
+- [x] 6. **Modded assets** (assets) *(assets.md)*: mod jars as extra asset sources. *Verify:*
+      handmade mod jar fixture. Done: `AssetSource::Mod`, `AssetStack::open_with_mods`,
+      `read_each` (block tags add up over the jar and mods), `install::mod_jars` and
+      `GameInstance::mods`, `LoadRequest::mods`, `[world] mods`, the panel's Mods switch,
+      the Loaded box's Mods row, `--mod`; the chunk map uses the mods too. Follow-up
+      answers (maintainer, 2026-12-05, defaults): top-level `mods/*.jar` only; bundled jars
+      skipped with a log line; the mods' `data/` adds biomes and tags below the save's
+      datapacks; no pack warnings for mods; no live reload of `mods/`. Defaults taken
+      while building: a vanilla launcher root's `mods/` is never used (its versions don't
+      load mods); the mod list is read when instances are scanned, so a mod added while
+      the app runs needs Rescan. Tests: a handmade mod jar's block meshes with its own
+      texture, stack order, tag merging, the folder listing, the project file and the
+      CLI. Not yet checked against a real modpack (smoke-test row 116).
 - [ ] 7. **Older worlds** (world) *(Chunky: legacy blocks)*: 1.13–1.17 chunk formats (with
       their per-chunk biome arrays, which M10 doesn't read: those chunks show plains), then
       pre-1.13 numeric ids. Low priority. *Verify:* generated legacy chunks.

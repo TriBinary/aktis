@@ -35,6 +35,13 @@ uses [Semantic Versioning](https://semver.org/).
   folder takes any launcher's data folder, its instances folder or one instance. Old
   MultiMC jars under `versions/` are found too.
 
+- Mod assets: an instance's mod jars (`mods/*.jar`, `.disabled` ones skipped) load between
+  the client jar and the resource packs, so modded blocks draw with their own blockstates,
+  models and textures, and modded biomes and block tags are known. A Mods switch in the
+  Project panel turns them off (`[world] mods`); the Loaded box shows how many loaded.
+  `--mod <jar>` adds one on the command line. Blocks a mod draws with its own code still
+  show as unknown.
+
 - Clip box: Inspector › Light › Clip cuts the world down to a box of whole blocks, in
   every engine and without reloading. Blocks outside it, far terrain, entities and props
   included, don't show, cast shadows or give light; cut faces stay open. On fills the

@@ -11,11 +11,14 @@ pub const DEFAULT_RADIUS: i32 = 8;
 
 /// Usage text printed for `--help` and on bad arguments.
 pub const USAGE: &str = "\
-Usage: aktis [--jar <client.jar> --world <save folder>] [--pack <path>]... [--radius <chunks>]
+Usage: aktis [--jar <client.jar> --world <save folder>] [--mod <jar>]... [--pack <path>]...
+             [--radius <chunks>]
              [--center <x>,<z>] [--far-radius <chunks>] [--memory-budget <GB>]
              [--shaderpack <path>]
 
   --jar <path>      Minecraft client jar to read block assets from
+  --mod <path>      mod jar whose assets go between the jar and the packs; repeat for
+                    more, later mods win
   --pack <path>     resource pack (zip or folder) on top of the jar; repeat for more,
                     later packs win
   --world <path>    save folder to load (the one containing level.dat), or a
@@ -229,6 +232,8 @@ pub struct Args {
     pub jar: Option<PathBuf>,
     /// Resource packs, lowest priority first (later `--pack` flags win).
     pub packs: Vec<PathBuf>,
+    /// Mod jars, lowest priority first (later `--mod` flags win; M18 task 6).
+    pub mods: Vec<PathBuf>,
     /// Save folder.
     pub world: Option<PathBuf>,
     /// Chunk radius around the centre.
@@ -250,6 +255,7 @@ impl Default for Args {
         Self {
             jar: None,
             packs: Vec::new(),
+            mods: Vec::new(),
             world: None,
             radius: DEFAULT_RADIUS,
             center: None,
@@ -282,6 +288,7 @@ impl Args {
                 "--jar" => out.jar = Some(value("--jar")?.into()),
                 "--world" => out.world = Some(value("--world")?.into()),
                 "--pack" => out.packs.push(value("--pack")?.into()),
+                "--mod" => out.mods.push(value("--mod")?.into()),
                 "--shaderpack" => out.shaderpack = Some(value("--shaderpack")?.into()),
                 "--radius" => {
                     let v = value("--radius")?;
@@ -324,6 +331,9 @@ impl Args {
         }
         if !out.packs.is_empty() && out.jar.is_none() {
             bail!("--pack needs --jar and --world");
+        }
+        if !out.mods.is_empty() && out.jar.is_none() {
+            bail!("--mod needs --jar and --world");
         }
         if out.jar.is_some() != out.world.is_some() {
             bail!("--jar and --world must be given together");
@@ -388,6 +398,19 @@ mod tests {
             [PathBuf::from("/p/low.zip"), PathBuf::from("/p/high")]
         );
         assert!(parse(&["--pack", "/p/x.zip"]).is_err());
+        let m = parse(&[
+            "--jar=j",
+            "--world=w",
+            "--mod",
+            "/m/a.jar",
+            "--mod=/m/b.jar",
+        ])
+        .unwrap();
+        assert_eq!(
+            m.mods,
+            [PathBuf::from("/m/a.jar"), PathBuf::from("/m/b.jar")]
+        );
+        assert!(parse(&["--mod", "/m/a.jar"]).is_err());
         assert!(parse(&["--jar", "j", "--world", "w", "--pack"]).is_err());
     }
 

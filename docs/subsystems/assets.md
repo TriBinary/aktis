@@ -34,6 +34,7 @@ texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skin
 | Resource pack reader | Working | Zip or folder; `pack.mcmeta` description and declared formats are read. Overlays (`overlays.entries`) `Planned`. |
 | Pack formats | Working | Pack vs. jar format check, warning only. See "Pack formats" below. |
 | Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
+| Mod jars | Working (M18) | An instance's `mods/*.jar` between the jar and the packs, `assets/` and `data/` both. See "Mod jars" below. |
 | Blockstates | Working | See "Blockstates" below. |
 | Block models | Working | See "Block models" below. |
 | Painting variants | Working | `PaintingVariant::load(stack, id)` reads `data/<ns>/painting_variant/<id>.json` (in the client jar): `width`, `height` (1–16 blocks), `asset_id` → texture `<ns>:painting/<path>`; `back_texture()` = `minecraft:painting/back`. `PaintingVariant::from_parts(asset_id, width, height)` builds one from an inline save compound (M17); `aktis-world` reads the save's datapack variants with an `AssetStack` of its packs. |
@@ -93,10 +94,25 @@ profile's `options.txt` (`version:NNNN`) matched to the `world_version` in each 
 jar's `version.json`; the only downloaded version. Otherwise the profile is skipped with a
 log line. The name is the profile's folder name.
 
+### Mod jars
+
+M18 task 6. `install::mod_jars(game_dir)` lists every `*.jar` directly in `mods/`, sorted by
+file name; `*.jar.disabled`, folders and sub-folders are skipped. A vanilla launcher root (a
+folder with `versions/`) gives none: its versions don't load mods. Each scanned
+`GameInstance` keeps its list in `mods`.
+
+A mod jar is read like a pack without `pack.mcmeta`: it needs none and never gives a
+`PackWarning`. Its `assets/` add blockstates, models and textures for the mod's blocks;
+blocks a mod draws with its own code (block entity renderers, connected models) still show
+as unknown. Its `data/` adds biomes (a mod's file replaces a vanilla one) and block tags
+(files add up across the jar and mods, then the save's datapacks). Jars bundled inside a
+mod (Fabric `META-INF/jars/`, Forge `META-INF/jarjar/`) are mostly libraries: they aren't
+opened, only counted in a log line.
+
 ### Asset stack
 
 `AssetStack::push(AssetSource)` opens a source and puts it on top; the client jar goes in
-first, then packs from lowest to highest priority.
+first, then mod jars (`AssetSource::Mod`, M18), then packs from lowest to highest priority.
 
 | Method | Does |
 |---|---|
@@ -109,6 +125,9 @@ first, then packs from lowest to highest priority.
 | `pack_meta(source)` | `PackMeta` of a pack: description (text components flattened) and declared `formats` |
 | `game_pack_format()` | The jar's resource-pack format from its `version.json` |
 | `AssetStack::open(jar, packs)` | New stack: the jar, then `packs` **lowest priority first** (the last wins); returns `PackWarning`s (see below) |
+| `AssetStack::open_with_mods(jar, mods, packs)` | `open` with mod jars between the jar and the packs, lowest first; a mod that can't be opened is left out with a log line |
+| `read_each(path)` | Bytes of `path` from every source that has it, lowest first (block tags add up this way) |
+| `mods()` | The mod jars in the stack, lowest first |
 
 - **Paths** are zip-style: relative, `/`-separated. Empty, absolute, `\`, `.` and `..` paths
   are rejected (`InvalidPath`), so a folder pack can't be escaped. Folder sources join path
@@ -519,7 +538,12 @@ includes the maps.
 - Default properties are guessed (see "Blockstates"). A block whose real default differs and
   isn't in the override list shows in the wrong state. Fix by adding an override when seen;
   reading the game's generated data reports would need the server jar. (Default: overrides.)
-- How to load modded assets (Fabric/Forge mod jars as extra sources)?
+- How to load modded assets? **Decided for M18 task 6:** mod jars as sources between the
+  jar and the packs; bundled jars aren't read.
+- A mod's blocks drawn with its own code (block entity renderers, custom baked models) show
+  as unknown. (Default: accept; nothing short of running the mod could draw them.)
+- The mod list is read when instances are scanned, so a mod added while the app runs needs
+  Rescan. (Default: accept.)
 - Swamp grass patches use Aktis's own noise, so they don't line up with the game's. (Default:
   accept; matching needs the game's Perlin implementation and seed.)
 - Resource packs can't change biome colours except through colormaps (as in the game).

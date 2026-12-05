@@ -23,6 +23,7 @@ Runs on **macOS (Apple Silicon)** and **Windows**.
   CurseForge or the Modrinth App and select
   an area to render
 - Vanilla look from your own Minecraft installation, with resource packs stacked on top
+  and the instance's mod assets in between
 - Fly-through preview of the selected area
 - Progressive GPU path tracing with LabPBR materials (normal and specular maps, metals,
   emission) and denoising (Open Image Denoise)

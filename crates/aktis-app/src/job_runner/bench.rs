@@ -165,6 +165,7 @@ fn m7_frame_times() {
     let request = crate::loader::LoadRequest {
         jar: jar.into(),
         packs: Vec::new(),
+        mods: Vec::new(),
         max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
         world: world.into(),
         radius,

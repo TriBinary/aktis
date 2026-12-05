@@ -241,6 +241,7 @@ fn a_job_loads_its_world_only_when_it_differs() {
     let request = crate::loader::LoadRequest {
         jar: "/mc/client.jar".into(),
         packs: vec![],
+        mods: Vec::new(),
         max_texture_size: 128,
         world: "/mc/saves/A".into(),
         radius: 8,

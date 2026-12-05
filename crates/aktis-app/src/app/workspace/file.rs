@@ -77,6 +77,7 @@ impl AktisApp {
             world.max_texture_size = r.max_texture_size;
             world.set_look(r.look);
             world.watch = self.project.settings.watch;
+            world.mods = self.project.settings.mods;
             let packs = PacksSection {
                 enabled: r.packs.iter().rev().cloned().collect(),
             };
@@ -92,6 +93,7 @@ impl AktisApp {
         world.max_texture_size = aktis_assets::clamp_texture_size_cap(settings.max_texture_size);
         world.set_look(settings.look);
         world.watch = settings.watch;
+        world.mods = settings.mods;
         let packs = PacksSection {
             enabled: settings
                 .instance
@@ -391,6 +393,7 @@ impl AktisApp {
         );
         self.project.settings.structure = file.world.structure.clone();
         self.project.settings.floor = file.world.floor;
+        self.project.settings.mods = file.world.mods;
 
         // Shader pack: the instance's choice.
         let key = instance.unwrap_or_default();

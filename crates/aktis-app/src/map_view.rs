@@ -44,6 +44,8 @@ pub struct MapSource {
     pub jar: PathBuf,
     /// Resource packs, lowest priority first.
     pub packs: Vec<PathBuf>,
+    /// The instance's mod jars, lowest priority first (M18 task 6).
+    pub mods: Vec<PathBuf>,
 }
 
 /// Chunks `(x, z)` on the line from chunk `a` to chunk `b`, both included, with no
@@ -218,7 +220,7 @@ fn run(
         spawn,
         players,
     });
-    let (stack, _) = match AssetStack::open(&source.jar, &source.packs) {
+    let (stack, _) = match AssetStack::open_with_mods(&source.jar, &source.mods, &source.packs) {
         Ok(s) => s,
         Err(e) => return send(Message::Failed(format!("Can't open the client jar: {e}"))),
     };

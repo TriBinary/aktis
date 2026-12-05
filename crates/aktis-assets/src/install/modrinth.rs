@@ -30,6 +30,7 @@ pub fn scan_modrinth(data_dir: &Path) -> Result<Vec<GameInstance>, AssetError> {
                 launcher: LauncherKind::Modrinth,
                 client_jar: jar_path(data_dir, &version),
                 version,
+                mods: super::mod_jars(&dir),
                 game_dir: dir,
             }),
             None => log::info!(

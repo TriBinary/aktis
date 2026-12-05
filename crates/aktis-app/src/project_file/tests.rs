@@ -88,6 +88,7 @@ fn full() -> ProjectFile {
             players: true,
             watch: true,
             chunks: None,
+            mods: false,
         },
         packs: PacksSection {
             enabled: vec![
@@ -626,5 +627,34 @@ fn a_structure_replaces_the_save() {
     );
     f.world.structure = None;
     assert_eq!(f.request().unwrap_err().len(), 1, "the save doesn't exist");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn mods_come_from_the_game_folder_unless_switched_off() {
+    let dir = std::env::temp_dir().join(format!("aktis-projectfile-mods-{}", std::process::id()));
+    let game = dir.join("instance");
+    std::fs::create_dir_all(game.join("saves/W")).unwrap();
+    std::fs::create_dir_all(game.join("mods")).unwrap();
+    std::fs::write(game.join("saves/W/level.dat"), b"").unwrap();
+    std::fs::write(game.join("mods/b.jar"), b"").unwrap();
+    std::fs::write(game.join("mods/a.jar"), b"").unwrap();
+    let jar = dir.join("client.jar");
+    std::fs::write(&jar, b"").unwrap();
+
+    let mut f = full();
+    f.world.game_folder = Some(game.clone());
+    f.world.jar = Some(jar);
+    f.world.save = Some(game.join("saves/W"));
+    f.world.mods = true;
+    let text = f.to_toml().unwrap();
+    assert!(!text.contains("mods ="), "written only when off: {text}");
+    assert_eq!(
+        f.request().unwrap().mods,
+        [game.join("mods/a.jar"), game.join("mods/b.jar")]
+    );
+    f.world.mods = false;
+    assert!(f.to_toml().unwrap().contains("mods = false"));
+    assert!(f.request().unwrap().mods.is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
