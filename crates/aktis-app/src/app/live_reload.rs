@@ -2,6 +2,9 @@
 //! are checked; chunks the game saved again are read into a copy of the loaded blocks on a
 //! worker thread, and the world is rebuilt from those blocks like Apply (no other chunk is
 //! read; far terrain isn't refreshed). Paused while a load, a video render or the queue runs.
+//!
+//! A structure file (M18 task 4) is watched by its modification time instead: when it
+//! changes, the whole file is loaded again, keeping the camera.
 
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -14,12 +17,22 @@ use super::*;
 /// How often region files are checked.
 const POLL: Duration = Duration::from_secs(2);
 
+/// What is watched.
+enum Watched {
+    /// A save's region files.
+    Save {
+        world: Arc<World>,
+        watcher: RegionWatcher,
+    },
+    /// A structure file, by its modification time when loaded.
+    Structure(Option<std::time::SystemTime>),
+}
+
 /// Watching the loaded world.
 pub(super) struct LiveReload {
     /// The world version watched (a new load starts a new watcher).
     version: u64,
-    world: Arc<World>,
-    watcher: RegionWatcher,
+    watched: Watched,
     next_poll: Instant,
     /// Reading changed chunks: the new blocks and how many chunks were read.
     task: Option<JoinHandle<anyhow::Result<(BlockGrid, usize)>>>,
@@ -42,6 +55,16 @@ impl AktisApp {
             .as_ref()
             .is_none_or(|l| l.version != version)
         {
+            if w.request.structure.is_some() {
+                log::info!("live reload: watching {}", w.request.world.display());
+                self.live_reload = Some(LiveReload {
+                    version,
+                    watched: Watched::Structure(modified(&w.request.world)),
+                    next_poll: Instant::now() + POLL,
+                    task: None,
+                });
+                return;
+            }
             let world = match World::open(&w.request.world) {
                 Ok(world) => Arc::new(world),
                 Err(e) => {
@@ -54,8 +77,7 @@ impl AktisApp {
             log::info!("live reload: watching {}", watcher.dir().display());
             self.live_reload = Some(LiveReload {
                 version,
-                world,
-                watcher,
+                watched: Watched::Save { world, watcher },
                 next_poll: Instant::now() + POLL,
                 task: None,
             });
@@ -82,7 +104,21 @@ impl AktisApp {
         }
         live.next_poll = now + POLL;
         ctx.request_repaint_after(POLL);
-        let mut changed = live.watcher.poll();
+        let (world, watcher) = match &mut live.watched {
+            Watched::Save { world, watcher } => (world, watcher),
+            Watched::Structure(seen) => {
+                let now = modified(&w.request.world);
+                if now.is_some() && now != *seen {
+                    *seen = now;
+                    log::info!("live reload: {} changed", w.request.world.display());
+                    let (request, from_panel) = (w.request.clone(), w.from_panel);
+                    let camera = Some(self.scene.camera.clone());
+                    self.start_load(request, from_panel, camera, None);
+                }
+                return;
+            }
+        };
+        let mut changed = watcher.poll();
         // A chunk set (M18 task 2) reads only its own chunks again.
         if let Some(set) = &w.request.chunks {
             changed.retain(|&c| set.contains(c));
@@ -92,7 +128,7 @@ impl AktisApp {
         }
         log::info!("live reload: {} saved chunks changed", changed.len());
         let grid = Arc::clone(&w.blocks.grid);
-        let world = Arc::clone(&live.world);
+        let world = Arc::clone(world);
         let ctx = ctx.clone();
         live.task = Some(std::thread::spawn(move || {
             let mut grid = (*grid).clone();
@@ -120,4 +156,9 @@ impl AktisApp {
             l.recentre = auto_centre;
         }
     }
+}
+
+/// A file's modification time, if it can be read.
+fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }

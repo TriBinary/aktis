@@ -293,6 +293,7 @@ fn real_world_ten_frame_job() {
         memory_budget_gb: 0,
         look: Default::default(),
         chunks: None,
+        structure: None,
     };
     let all = crate::loader::Residency {
         preview: true,

@@ -38,14 +38,17 @@ impl AktisApp {
     pub(in crate::app) fn project_ui(&mut self, ui: &mut egui::Ui) {
         let shown_camera_position = self.shown_scene().camera.position;
         let loading = self.session.load.is_some();
-        let shown = self
-            .session
-            .world
-            .as_ref()
-            .map(|w| (w.request.clone(), w.textures.layers));
-        let shown = shown.as_ref().map(|(request, layers)| Shown {
+        let shown = self.session.world.as_ref().map(|w| {
+            (
+                w.request.clone(),
+                w.textures.layers,
+                w.blocks.structure.clone(),
+            )
+        });
+        let shown = shown.as_ref().map(|(request, layers, structure)| Shown {
             request,
             texture_layers: *layers,
+            structure: structure.as_ref(),
         });
         let engines = self.engines_in_use();
         match self
@@ -83,7 +86,15 @@ impl AktisApp {
                 };
                 info(ui, "Name", w.name.clone());
                 let c = w.blocks.center;
-                if w.request.chunks.is_none() && (w.request.center.is_none() || w.auto_centre) {
+                if let Some(s) = &w.blocks.structure {
+                    info(
+                        ui,
+                        "Size",
+                        format!("{} × {} × {}", s.size.x, s.size.y, s.size.z),
+                    );
+                } else if w.request.chunks.is_none()
+                    && (w.request.center.is_none() || w.auto_centre)
+                {
                     info(ui, "Centre", format!("{}, {} (follows)", c.x, c.z))
                         .on_hover_text("Reloads around the camera when it moves far");
                 } else {

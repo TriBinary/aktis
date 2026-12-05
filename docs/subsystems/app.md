@@ -237,7 +237,7 @@ aktis --jar <client.jar> --world <save folder> [--pack <path>]... [--radius <chu
 | Flag | Default | Meaning |
 |---|---|---|
 | `--jar` | — | Client jar with the vanilla assets (Prism: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`) |
-| `--world` | — | Save folder (contains `level.dat`); must be given with `--jar` |
+| `--world` | — | Save folder (contains `level.dat`), or a structure file (`.nbt`, `.schem`, `.litematic`, M18 task 4: loaded with its floor, the area flags unused); must be given with `--jar` |
 | `--pack` | none | Resource pack (zip or folder) on top of the jar; repeatable, **later packs win**; needs `--jar`/`--world` |
 | `--radius` | 8 | Detail radius around the centre; lowered to fit the memory budget |
 | `--far-radius` | the panel's | Far-terrain radius in chunks (0–512, 0 = none) |
@@ -283,12 +283,14 @@ arguments or a missing project (`Failure::Args`).
 | Instance | Instances from `install::discover()` plus added folders; versions without a client jar are greyed out ("No client jar") |
 | Add folder | Native folder dialog (`rfd`); accepts a vanilla root, a Prism data folder or one Prism instance; remembered |
 | Rescan | Re-reads install folders and saves |
+| Structure | Only with a structure file open (M18 task 4, ADR 0040; File › Open Structure… or a drop): its file name and Clear (back to the save); once loaded "Sponge v2 · 31 × 18 × 24" (format and size), or "File not found". Choosing a save clears it. The chosen instance's jar loads it |
 | Save | Saves of the chosen instance; shows the in-game name and version from `level.dat`. "Open in Minecraft" (warning colour) when the game holds the save's `session.lock` (checked at most every 5 s, `aktis_world::session_locked`); the world is still read, never written |
 | Resource packs | See "Resource packs" below |
 | Biome blend | 0–7 blocks (default 2): the square grass, foliage and water colours are averaged over (see "World look") |
 | Unknown | Mark (default) / Hide: blocks without a model show as a magenta-black cube or nothing (hover: "Blocks without a model") |
 | Live reload | Off by default: reads chunks again when the game saves them (see "Live reload") |
 | Apply | See "Resource packs" below: now also enabled when Biome blend or Unknown differ from the loaded world |
+| Floor | Only with a structure, in place of Chunks, Centre, Radius, Far, Height and the estimate (M18 task 4): grass under the structure and 32 blocks around it, on by default (`[world] floor`). Memory stays; a structure over the budget loads whole and warns |
 | Chunks | Only with a chunk set from the map (M18 task 2): the number of chunks and Clear (back to Centre and Radius). Centre and Radius are greyed out while a set is chosen |
 | Centre | Spawn (default) or Custom block X/Z; "From camera" copies the camera's column |
 | Radius | 0–128 chunks (default 8): every block is loaded within it (the former Radius) |
@@ -299,7 +301,10 @@ arguments or a missing project (`Failure::Args`).
 | Load / Cancel | Starts a background load with the instance's enabled packs; Cancel stops it at the next stage (a chunk read finishes first) |
 
 Loading progress shows in the viewport. When it finishes the world replaces the previous one
-(the old world's GPU data is freed first), the camera moves to an overview of the centre,
+(the old world's GPU data is freed first), the camera moves to an overview of the centre
+(a structure, M18 task 4: from the south-east, 30° down, far enough that its box fits the
+field of view; an orthographic camera's height fits it too; a reopened project keeps its
+camera; a structure is never re-centred), the "Loaded" box shows a structure's Size,
 and the "Loaded" box lists the centre ("…, … (follows the camera)" when it re-centres, M8
 task 9), the detail radius actually loaded (hover: saved chunks and the estimated
 peak against the budget), quads ("—" until a mesh was built), Preview ("85 MiB · 4114
@@ -373,7 +378,8 @@ re-centred world keeps following the camera). Engines restart their accumulation
 new world. Far terrain isn't refreshed. Paused while a load runs, during video renders and
 while the queue runs (`job_active`); chunks saved meanwhile are reported at the next poll.
 The whole detail area is re-meshed; only the changed chunks are read (re-meshing only
-their sections is planned, roadmap M22 task 5).
+their sections is planned, roadmap M22 task 5). A structure (M18 task 4) is watched by its
+file's modification time instead: when it changes the whole file loads again, camera kept.
 
 ### Player-head skins (M16 task 4, ADR 0036)
 
@@ -485,6 +491,7 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
 | New… | Cmd/Ctrl-N | Opens the New Project dialog on the open project's mode (see "New Project dialog"); Home's New Image / New Video open it on that mode |
 | Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder") |
 | Open File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
+| Open Structure… | — | Picks a `.nbt`, `.schem` or `.litematic` file and makes it the open project's world, like choosing a save (M18 task 4, ADR 0040): it loads with the Project panel's instance (without one, a note asks for it) and the camera frames it. Not an undo step, as choosing a save isn't |
 | Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
 | Save As… | Shift-Cmd/Ctrl-S | Asks for a name and place, then writes the folder `<name>.aktis` there (a `.toml` or `.aktis.toml` ending is dropped). An existing project folder is overwritten (the dialog asks first); an existing folder that isn't empty and isn't a project folder is refused |
 
@@ -1142,7 +1149,8 @@ PNG… is enabled after the warm-up and suggests `<world> <pack>.png` (`.zip` dr
 view) switches the middle of the workspace to a top-down map of the Project panel's save;
 **Radius | Chunks** beside it picks the selecting tool (M18 task 2), and **Surface |
 Biomes** picks the layer. While a job holds the engines the viewport
-shows and the switch is hidden. Not saved: the app starts on Viewport.
+shows and the switch is hidden. Not saved: the app starts on Viewport. With a structure as
+the world (M18 task 4) there is no map: the switch is hidden and the viewport shows.
 
 | Piece | Does |
 |---|---|
@@ -1328,7 +1336,7 @@ Image / Video), sort (Recent / Name) and Grid / List. There is no sidebar.
 | Recents | `recent` from `app.ron`, filtered by the mode filter and the search (name or world, ignoring case), sorted by Recent (last opened, default) or Name. Grid: borderless cards that share the row's width (at least 200 pt each) with an outlined 16:9 thumbnail (an empty box without one; white outline for the open project), name with its age ("3 h ago", "Yesterday", then the date; "open" for the open project) and ⋯, then mode and canvas (Video adds `30 fps · 0:10`). List: one row each with a small thumbnail, mode and canvas, world and age. Click opens (asking to save first, as Open does). Empty: "No projects", or "No matches" |
 | Project menu | ⋯ on the card or row, or right-click: Open, Reveal (Finder `open -R`, Explorer `/select,`, Linux opens the folder), Duplicate (`"<name> copy"`, `"<name> copy 2"` …; a folder is copied whole except `.autosave.toml`, and the copy goes first in Recents), Rename… (a dialog; refuses a taken name; the open project keeps working under its new path), Remove from recent, Move to Trash… / Move to Recycle Bin… (confirmed; greyed for the open project; `trash` crate) |
 | Missing project | Greyed, "Missing" with Locate: a folder (or a `.toml` for an older file) is picked and the entry points there, keeping its place and date |
-| Drop | Dropping a project folder or `.aktis.toml` file anywhere on the window opens it (asking to save first); "Drop to open" covers the window while files hover |
+| Drop | Dropping a project folder or `.aktis.toml` file anywhere on the window opens it (asking to save first); "Drop to open" covers the window while files hover. A structure file (M18 task 4) dropped on a workspace becomes its world (as Open Structure…); dropped on Home it starts a new untitled Image project on it (asking to save the open one first) |
 | Minecraft | Installs found and folders added (Add folder, Rescan, Remove), and per instance its game folder, a warning when it has no client jar, and the resource and shader packs added from outside its own folders, each with Forget. Choosing worlds and enabling packs stays in the workspace's Project panel for now |
 | Notes | Errors (a failed rename, trash, open or locate) show at the top, with Dismiss |
 

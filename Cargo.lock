@@ -58,6 +58,7 @@ dependencies = [
  "eframe",
  "egui",
  "env_logger",
+ "fastnbt",
  "flate2",
  "glam",
  "image 0.25.10",

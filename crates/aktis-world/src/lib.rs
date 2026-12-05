@@ -13,6 +13,8 @@
 //!   since M17, armor stands, the common mobs and the save's players.
 //! - Read whole regions as top-down columns for the chunk map ([`map::MapRegion`], M18).
 //! - Load free-shape selections ([`ChunkSet`], [`World::load_only`], M18).
+//! - Read structure files (`.nbt`, `.schem`, `.litematic`) as a world of their own
+//!   ([`structure::load_structure`], M18), lit with [`light_level`].
 //! - Read the block entities that need their NBT to be drawn (signs, banners, heads, pots),
 //!   with their styled text ([`TextSpan`]).
 
@@ -20,6 +22,7 @@ mod biome;
 mod block_entities;
 mod chunks;
 mod datapacks;
+mod emission;
 mod entities;
 mod grid;
 mod level;
@@ -32,6 +35,7 @@ mod maps;
 mod pick;
 mod player;
 mod rings;
+pub mod structure;
 mod text;
 mod watch;
 
@@ -43,6 +47,7 @@ pub use block_entities::{
     Banner, BannerLayer, BlockEntity, BlockEntityKind, DecoratedPot, Profile, Sign, SignText, Skull,
 };
 pub use chunks::ChunkSet;
+pub use emission::light_level;
 pub use entities::{
     Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemBlockData, ItemDisplay,
     ItemFrame, ItemStack, Painting, PaintingRef, TextAlign, TextDisplay,

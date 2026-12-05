@@ -151,6 +151,7 @@ pub fn dump_hash(p: &ProjectFile, size: (u32, u32)) -> u64 {
     file_name(&mut p.world.game_folder);
     file_name(&mut p.world.jar);
     file_name(&mut p.world.save);
+    file_name(&mut p.world.structure);
     for pack in &mut p.packs.enabled {
         *pack = pack.file_name().map(PathBuf::from).unwrap_or_default();
     }

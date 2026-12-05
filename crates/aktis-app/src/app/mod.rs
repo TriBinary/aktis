@@ -120,6 +120,8 @@ enum ReplaceProject {
     OpenPath(PathBuf),
     /// Open a queued job's snapshot as an untitled project.
     Job(u64),
+    /// A new untitled Image project on this structure file (dropped on Home, M18 task 4).
+    Structure(PathBuf),
 }
 
 /// An animation job waiting for "frames already there: Replace / Keep / Cancel".
@@ -727,6 +729,9 @@ impl AktisApp {
         if let (Some(jar), Some(world)) = (args.jar, args.world) {
             // A world on the command line skips Home.
             app.screen = Screen::Workspace;
+            // A structure file on the command line opens like a save (M18 task 4).
+            let structure = aktis_world::structure::is_structure_file(&world)
+                .then(aktis_world::structure::StructureOptions::default);
             let request = LoadRequest {
                 jar,
                 packs: args.packs,
@@ -742,6 +747,7 @@ impl AktisApp {
                 memory_budget_gb: args.memory_budget_gb.unwrap_or(sel.memory_budget_gb),
                 chunks: None,
                 look: app.project.settings.look.normalized(),
+                structure,
             };
             app.start_load(request, false, None, None);
         } else if app.project.settings.reopen && !reopened {
@@ -894,6 +900,32 @@ fn overview_camera(target: Vec3, base: &Camera) -> Camera {
     }
 }
 
+/// The first camera on a structure (M18 task 4): from the south-east, 30° down, far enough
+/// that the box `min..max` (block corners) fits the vertical field of view; an orthographic
+/// camera gets a view height that fits it.
+fn structure_camera(min: Vec3, max: Vec3, base: &Camera) -> Camera {
+    let center = (min + max) * 0.5;
+    let radius = ((max - min).length() * 0.5).max(1.0);
+    let half_fov = (base.fov_y.clamp(10.0, 120.0) * 0.5).to_radians();
+    let distance = radius / half_fov.sin() * 1.05;
+    let pitch = 30.0f32.to_radians();
+    let back = Vec3::new(
+        pitch.cos() * std::f32::consts::FRAC_1_SQRT_2,
+        pitch.sin(),
+        pitch.cos() * std::f32::consts::FRAC_1_SQRT_2,
+    );
+    let mut camera = overview_camera(center, base);
+    let eye = center + back * distance;
+    let dir = (center - eye).normalize();
+    camera.position = eye;
+    camera.yaw = (-dir.x).atan2(dir.z).to_degrees().rem_euclid(360.0);
+    camera.pitch = (-dir.y).asin().to_degrees();
+    if base.projection == aktis_scene::Projection::Orthographic {
+        camera.ortho_height = (radius * 2.1).max(aktis_scene::MIN_ORTHO_HEIGHT);
+    }
+    camera
+}
+
 impl eframe::App for AktisApp {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         // Progress waits up to 2 s for `queue.toml`; write it now (also on quit).
@@ -977,6 +1009,31 @@ impl eframe::App for AktisApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_structure_camera_sees_the_whole_box() {
+        let (min, max) = (Vec3::new(0.0, 64.0, 0.0), Vec3::new(31.0, 80.0, 9.0));
+        let cam = structure_camera(min, max, &Camera::default());
+        let center = (min + max) * 0.5;
+        assert!(
+            cam.forward()
+                .abs_diff_eq((center - cam.position).normalize(), 1e-5)
+        );
+        assert!((cam.pitch - 30.0).abs() < 1e-3, "{}", cam.pitch);
+        // From the south-east: the eye is east (+x) and south (+z) of the centre.
+        assert!(cam.position.x > center.x && cam.position.z > center.z);
+        // Every corner is inside the vertical field of view.
+        let half = (Camera::default().fov_y * 0.5).to_radians();
+        for i in 0..8 {
+            let corner = Vec3::new(
+                if i & 1 == 0 { min.x } else { max.x },
+                if i & 2 == 0 { min.y } else { max.y },
+                if i & 4 == 0 { min.z } else { max.z },
+            );
+            let to = (corner - cam.position).normalize();
+            assert!(to.dot(cam.forward()) > half.cos(), "corner {corner}");
+        }
+    }
 
     #[test]
     fn overview_camera_looks_at_target() {

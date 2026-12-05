@@ -11,7 +11,8 @@ inside a selection.
 M10 (biomes, the saved player, live reload), M16 task 1 (block entities), M16 task 8
 (item components, framed maps' pictures, text displays), M17 tasks 1–3 (mobs, armor
 stands, players, datapack painting variants), M17 task 6 (what special items carry:
-`ItemBlockData`), M18 task 1 (map tiles) and M18 task 2 (chunk sets).
+`ItemBlockData`), M18 task 1 (map tiles), M18 task 2 (chunk sets) and M18 task 4
+(structure files).
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
@@ -29,7 +30,10 @@ headers (M8 task 3, see "Loading"). Far terrain: `World::load_far` reads one col
 top (M10), see "Far terrain". Picking (M11 task 2): `BlockGrid::pick` finds the first
 visible block along a ray (see "Selection" below). Map tiles (M18 task 1):
 `World::load_map_region` reads one region as top-down columns, `World::map_regions` lists
-the region files (see "Map tiles").
+the region files (see "Map tiles"). Structure files (M18 task 4, ADR 0040):
+`structure::load_structure` reads `.nbt`, `.schem` and `.litematic` into a lit grid with
+its entities (see "Structure files"). The block light-level table lives here since M18
+(`light_level`, module `emission`; `aktis_render::mesh::light_level` re-exports it).
 
 ## Design
 
@@ -146,6 +150,29 @@ chunks of `selection` in `set`; the rest stay air and, since sections are stored
 take no memory. Progress counts only the set's chunks. `World::load_far_around` reads far
 terrain leaving the set's chunks out (see far-terrain.md → "Areas"), and
 `World::saved_chunks(dim, &set)` counts the set's chunks the save has, from region headers.
+
+### Structure files (`structure.rs`, `structure/`, M18 task 4, ADR 0040)
+
+`load_structure(path, StructureOptions { floor })` → `StructureWorld { grid, entities, info }`
+(`StructureInfo`: name, `StructureFormat`, size, data version, blocks placed;
+`StructureWorld::bounds`). `is_structure_file` checks the extension.
+
+| Piece | Rule |
+|---|---|
+| Decoding | Gzip (magic `1f 8b`) or plain NBT. The extension picks the reader (`nbt`, `schem`/`schematic`, `litematic`); otherwise `Regions` → Litematica, `blocks` → vanilla, else Sponge |
+| Vanilla (`vanilla.rs`) | `size`, `palette` (or the first of `palettes`), `blocks` (`pos`, `state`, optional `nbt`; outside the size skipped), `entities` (`pos` relative, `nbt` with the saved `Pos`), `DataVersion` |
+| Sponge (`sponge.rs`) | `Version` 1–3 (other: `Unsupported`); v3 under `Schematic` with blocks under `Blocks`. `Width`/`Height`/`Length` (unsigned shorts), `Palette` (`name[props]` → index), varint `BlockData`/`Data` in `x + z·W + y·W·L` order. Block entities (`BlockEntities`, v1 `TileEntities`: `Pos`, `Id`, data inline or v3 `Data`), entities (v2, v3: `Pos` relative to the lowest corner, `Id`, data). `Offset` ignored |
+| Litematica (`litematica.rs`) | Every region of `Regions`: `Position`, `Size` (a negative side grows to lower coordinates), `BlockStatePalette`, `BlockStates` packed tightly (`max(2, ⌈log2 n⌉)` bits, values span longs), `TileEntities` (`x`, `y`, `z` in the region), `Entities` (`Pos` in the region). The lowest corner of all regions is the structure's; `Metadata.Name` names it |
+| Placement | Lowest corner at `ORIGIN` (0, 64, 0). Air, cave and void air and `structure_void` place nothing. Names without a namespace get `minecraft:` |
+| Floor | With `floor` (default): `grass_block[snowy=false]` at y 63 over the box `FLOOR_MARGIN` (32) blocks wider on each side; the grid's selection is that box up to the structure's top. Without: the structure's box |
+| Block entities | Moved (`x`, `y`, `z` set) and parsed by the save reader |
+| Entities | `Pos`, `block_pos`/`TileX–Z` and passengers move with the entity (`rebase`, `shift_entity`); then `tidy_positions`: a block position more than 2 blocks from `Pos` becomes the block at `Pos`, a passenger more than 4 blocks from its vehicle is put on it. Parsed by the save reader (supported types only) |
+| Light (`structure/light.rs`) | Sky: 15 down each column to the highest solid block, 0 from it down. Block: breadth-first from blocks with a `light_level`, 1 less per step into non-solid neighbours. Stored as saved light for every section of the grid's box. Solid = `blocks_light(state)`: not air, fluid, glass, leaves, plants, slabs, stairs, fences, doors, torches and other partial blocks (by name) |
+| Biomes | None stored: plains |
+
+Tests: `structure/tests.rs` (handmade files built in the test: vanilla with floor, sign,
+riding entities and several palettes; Sponge v1–v3 with two-byte varints; Litematica with a
+negative region and spanning values; light; reading by path; solid guesses).
 
 ### File format (26.3, data version 5023)
 
@@ -328,6 +355,11 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
   components show nothing.
 
 ## Open questions
+
+- Structures (M18 task 4): sky light doesn't spread sideways or dim through leaves and
+  water, and the solid-block guess is by name. Sponge entity positions are taken as
+  relative to the lowest corner (the format's documents differ between versions).
+  Pre-1.13 names show as unknown blocks until task 7.
 
 - Block entities read only the NBT their look needs (signs, banners, heads, decorated
   pots); chests, beacons and the rest look the same whatever their NBT says, and beacon

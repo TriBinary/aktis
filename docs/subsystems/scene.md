@@ -290,6 +290,8 @@ format = 1                       # bumped on breaking changes
 game_folder = "/Users/me/Library/Application Support/PrismLauncher/instances/26.3/minecraft"
 jar = "/Users/me/Library/Application Support/PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar"
 save = "/Users/me/Library/Application Support/PrismLauncher/instances/26.3/minecraft/saves/Test"
+structure = "/Users/me/Builds/tower.schem"  # optional (M18, ADR 0040): .nbt, .schem or .litematic; present = the world instead of save
+floor = false                    # grass under a structure; missing = on, written only when off
 center = [0, 0]                  # block x, z; omitted = spawn
 radius = 8                       # chunks: the detail radius
 chunks = [                       # optional chunk set (M18, ADR 0038): row runs [z, x0, x1];
@@ -397,6 +399,14 @@ estimate is over it loads a smaller radius. `far_radius` (task 6: 0–512 chunks
 missing = 0 so files from before M8 render as they did; always written, new projects take
 the Project panel's, 64 by default). `radius` keeps its meaning as the detail radius. The
 format number stays 1: both fields are optional.
+
+M18 task 4 ([ADR 0040](../decisions/0040-structures-as-a-world-source.md)): `structure`, a
+structure file (`.nbt`, `.schem`, `.litematic`), written only when one is open. When
+present it is the world: `save` stays in the file but isn't loaded, and the area fields
+(`center`, `radius`, `chunks`, `far_radius`, `y_range`) aren't used; `memory_budget_gb`
+only warns. `floor` (grass under the structure) is written only when off; missing = on. A
+project whose structure file is gone says "Structure not found: …". The format number is
+unchanged; older versions ignore both keys and load the save.
 
 M18 task 2 ([ADR 0038](../decisions/0038-chunk-sets.md)): `chunks`, a free-shape
 selection as row runs `[z, x0, x1]` (chunks `x0..=x1` of row `z`; ends in either order,

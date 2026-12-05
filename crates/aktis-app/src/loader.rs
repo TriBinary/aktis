@@ -15,6 +15,9 @@
 //! With a far radius (M8 task 6) it then reads the far terrain beyond the detail radius
 //! into the grid's block-state table and, for the preview, meshes it ([`build_far_mesh`]);
 //! for the path tracer it packs it ([`build_far_field`], M8 task 7).
+//!
+//! A request with [`LoadRequest::structure`] (M18 task 4, ADR 0040) reads a structure file
+//! instead of a save ([`read_structure`]): no far terrain, no shrinking to the budget.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,6 +34,7 @@ use aktis_render::mesh::{
 };
 use aktis_sp::sky::CelestialTextures;
 use aktis_world::lod::{FarArea, FarTerrain};
+use aktis_world::structure::{StructureInfo, StructureOptions, load_structure};
 use aktis_world::{BlockGrid, ChunkSet, Dimension, Entity, Selection, World};
 use anyhow::Context;
 use glam::IVec3;
@@ -65,7 +69,7 @@ pub struct LoadRequest {
     pub packs: Vec<PathBuf>,
     /// Largest texture layer size in pixels.
     pub max_texture_size: u32,
-    /// Save folder.
+    /// Save folder, or the structure file when [`Self::structure`] is set.
     pub world: PathBuf,
     /// Chunk radius around the centre (the detail radius).
     pub radius: i32,
@@ -84,6 +88,9 @@ pub struct LoadRequest {
     pub chunks: Option<Arc<ChunkSet>>,
     /// Biome blend and unknown blocks (M10); a change reuses the blocks (Apply).
     pub look: crate::world_look::WorldLook,
+    /// `world` is a structure file, built with these options (M18 task 4); the selection
+    /// fields are then unused.
+    pub structure: Option<StructureOptions>,
 }
 
 impl LoadRequest {
@@ -99,6 +106,7 @@ impl LoadRequest {
             self.max_y,
             self.memory_budget_gb,
             &self.chunks,
+            self.structure,
         ) == (
             &other.world,
             other.radius,
@@ -108,6 +116,7 @@ impl LoadRequest {
             other.max_y,
             other.memory_budget_gb,
             &other.chunks,
+            other.structure,
         )
     }
 }
@@ -195,6 +204,8 @@ pub struct Reuse {
     pub fitted: Option<Fitted>,
     /// Far terrain around the selection, if the request had a far radius (M8 task 6).
     pub far: Option<Arc<FarTerrain>>,
+    /// What the structure file held, when the world is one (M18 task 4).
+    pub structure: Option<StructureInfo>,
 }
 
 /// A loaded, meshed world ready for upload.
@@ -221,6 +232,8 @@ pub struct LoadedWorld {
     pub far_field: Option<FarField>,
     /// The blocks came from a [`Reuse`] instead of the save.
     pub reused: bool,
+    /// What the structure file held, when the world is one (M18 task 4).
+    pub structure: Option<StructureInfo>,
     /// The meshed selection, if the [`Residency`] asked for any (dropped after the uploads).
     pub mesh: Option<WorldMesh>,
     /// The mesh's quads sorted for the path tracer, if it was asked for.
@@ -392,6 +405,7 @@ fn load(
     // The look's Mobs / Armor stands / Players switches (M17).
     let shown_entities = Arc::new(req.look.shown(&entities));
     let (radius, fitted, far) = (blocks.radius, blocks.fitted, blocks.far);
+    let structure = blocks.structure;
 
     check()?;
     stage(LoadStage::Assets);
@@ -489,6 +503,7 @@ fn load(
         far_mesh,
         far_field,
         reused,
+        structure,
         mesh,
         quad_grid,
         assets,
@@ -662,6 +677,9 @@ fn read_blocks(
     budget: Option<Budget>,
     stage: &mut impl FnMut(LoadStage),
 ) -> anyhow::Result<Reuse> {
+    if let Some(options) = req.structure {
+        return read_structure(req, options, budget, stage);
+    }
     let world = World::open(&req.world)
         .with_context(|| format!("opening world {}", req.world.display()))?;
     let info = world.info();
@@ -794,7 +812,60 @@ fn read_blocks(
         radius,
         fitted,
         far,
+        structure: None,
     })
+}
+
+/// Reads a structure file as the world (M18 task 4, ADR 0040). The centre is the
+/// structure's middle; the "radius" reaches the grid's edge (floor included). Over the
+/// memory budget it only warns.
+fn read_structure(
+    req: &LoadRequest,
+    options: StructureOptions,
+    budget: Option<Budget>,
+    stage: &mut impl FnMut(LoadStage),
+) -> anyhow::Result<Reuse> {
+    stage(LoadStage::Chunks(0, 1));
+    let world = load_structure(&req.world, options)
+        .with_context(|| format!("reading structure {}", req.world.display()))?;
+    stage(LoadStage::Chunks(1, 1));
+    let bounds = world.bounds();
+    let center = (bounds.min + bounds.max).div_euclid(IVec3::splat(2));
+    let sel = *world.grid.selection();
+    let reach = (sel.max - center).max(center - sel.min);
+    let radius = (reach.x.max(reach.z) + 15) / 16;
+    let fitted = budget.map(|b| structure_estimate(&sel, b));
+    if let Some(m) = fitted.as_ref().and_then(Fitted::message) {
+        log::warn!("{m}");
+    }
+    let info = world.info;
+    Ok(Reuse {
+        name: info.name.clone(),
+        center,
+        grid: Arc::new(world.grid),
+        entities: Arc::new(world.entities),
+        radius,
+        fitted,
+        far: None,
+        structure: Some(info),
+    })
+}
+
+/// The memory estimate of a structure's grid: its chunk columns, counted by the share of a
+/// full-height chunk (24 sections) its height takes.
+pub fn structure_estimate(sel: &Selection, budget: Budget) -> Fitted {
+    let columns = sel.chunks().count() as u64;
+    let sections = (sel.max.y.div_euclid(16) - sel.min.y.div_euclid(16) + 1) as u64;
+    let chunks = (columns * sections).div_ceil(24);
+    let estimate = budget.estimate(chunks);
+    Fitted {
+        requested: 0,
+        radius: 0,
+        chunks,
+        estimate,
+        far_estimate: 0,
+        budget: budget.bytes,
+    }
 }
 
 /// Whether position `pos` lies in a chunk of `set`.
@@ -954,6 +1025,7 @@ pub(crate) mod tests {
             radius: 0,
             fitted: None,
             far: None,
+            structure: None,
         }
     }
 
@@ -972,6 +1044,7 @@ pub(crate) mod tests {
             memory_budget_gb: 0,
             look: Default::default(),
             chunks: None,
+            structure: None,
         }
     }
 
@@ -1213,6 +1286,98 @@ pub(crate) mod tests {
         ));
     }
 
+    /// A gzip vanilla structure (`.nbt`): 2 × 2 × 1 with two stone blocks.
+    pub(crate) fn structure_file(t: &Temp) -> PathBuf {
+        use fastnbt::Value;
+        let ints = |v: [i32; 3]| Value::List(v.iter().map(|&i| Value::Int(i)).collect());
+        let compound = |e: Vec<(&str, Value)>| {
+            Value::Compound(e.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+        };
+        let block = |pos| compound(vec![("pos", ints(pos)), ("state", Value::Int(0))]);
+        let root = compound(vec![
+            ("size", ints([2, 2, 1])),
+            (
+                "palette",
+                Value::List(vec![compound(vec![(
+                    "Name",
+                    Value::String("minecraft:stone".into()),
+                )])]),
+            ),
+            (
+                "blocks",
+                Value::List(vec![block([0, 0, 0]), block([1, 1, 0])]),
+            ),
+        ]);
+        let raw = fastnbt::to_bytes(&root).unwrap();
+        let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut z, &raw).unwrap();
+        let path = t.0.join("hut.nbt");
+        std::fs::write(&path, z.finish().unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_structure_file_loads_as_the_world() {
+        let t = Temp::new("structure");
+        let jar = jar(&t);
+        let file = structure_file(&t);
+        let req = LoadRequest {
+            world: file.clone(),
+            structure: Some(StructureOptions { floor: false }),
+            ..request(&jar, vec![])
+        };
+        let w = run(req.clone(), None).unwrap();
+        let info = w.structure.as_ref().expect("structure info");
+        assert_eq!((w.name.as_str(), info.size), ("hut", IVec3::new(2, 2, 1)));
+        assert!(w.far.is_none() && w.fitted.is_none());
+        // Two separate stone blocks: every face shows.
+        assert_eq!(w.mesh.as_ref().unwrap().stats.quads, 12);
+        let origin = aktis_world::structure::ORIGIN;
+        assert_eq!(w.center, origin);
+        assert_eq!(
+            *w.grid.selection(),
+            Selection::new(origin, origin + IVec3::new(1, 1, 0))
+        );
+
+        // With the floor: grass under it, and a reach that covers the floor.
+        let floored = run(
+            LoadRequest {
+                structure: Some(StructureOptions::default()),
+                ..req.clone()
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(floored.radius, 3);
+        assert_eq!(
+            floored.grid.state(origin - IVec3::Y).name,
+            aktis_world::structure::FLOOR_BLOCK
+        );
+        assert!(!req.same_blocks(&LoadRequest {
+            structure: Some(StructureOptions::default()),
+            ..req.clone()
+        }));
+    }
+
+    #[test]
+    fn a_structure_estimate_counts_its_share_of_full_chunks() {
+        let mut b = Budget {
+            bytes: 0,
+            per_chunk: 1 << 20,
+            per_far_column: 0,
+        };
+        // The fixed share plus 100 chunks.
+        b.bytes = b.estimate(100);
+        // 4 × 4 chunk columns, one section tall: 16 sections → 1 full chunk (24 sections).
+        let small = structure_estimate(&Selection::new(IVec3::ZERO, IVec3::new(63, 15, 63)), b);
+        assert_eq!(small.chunks, 1);
+        assert!(!small.over());
+        // 48 × 48 columns × 24 sections → 2304 chunks: over.
+        let big = structure_estimate(&Selection::new(IVec3::ZERO, IVec3::new(767, 383, 767)), b);
+        assert_eq!(big.chunks, 48 * 48);
+        assert!(big.over() && big.message().is_some());
+    }
+
     #[test]
     fn without_reuse_the_save_is_read() {
         let t = Temp::new("noreuse");
@@ -1252,6 +1417,7 @@ pub(crate) mod tests {
             memory_budget_gb: 0,
             look: Default::default(),
             chunks: None,
+            structure: None,
         };
         let full = run(req.clone(), None).unwrap();
         let blocks = Reuse {
@@ -1262,6 +1428,7 @@ pub(crate) mod tests {
             radius: full.radius,
             fitted: None,
             far: None,
+            structure: None,
         };
         let rebuilt = run(
             LoadRequest {
@@ -1379,6 +1546,7 @@ pub(crate) mod tests {
             memory_budget_gb: 0,
             look: Default::default(),
             chunks: None,
+            structure: None,
         };
         let preview_only = Residency {
             preview: true,

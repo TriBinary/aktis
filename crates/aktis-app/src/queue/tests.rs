@@ -251,6 +251,7 @@ fn a_job_loads_its_world_only_when_it_differs() {
         memory_budget_gb: 0,
         look: Default::default(),
         chunks: None,
+        structure: None,
     };
     assert!(needs_load(&request, None));
     assert!(!needs_load(&request, Some(&request.clone())));

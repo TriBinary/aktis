@@ -54,9 +54,11 @@ impl AktisApp {
     /// or rendering jobs, and not when the user chose the centre or a chunk set.
     pub(in crate::app) fn maybe_recentre(&mut self) {
         let Some(w) = &self.session.world else { return };
-        // A chunk set is placed by hand: never re-centred (M18 task 2).
-        let auto_centre =
-            w.request.chunks.is_none() && (w.request.center.is_none() || w.auto_centre);
+        // A chunk set is placed by hand and a structure is all there is: never re-centred
+        // (M18 tasks 2 and 4).
+        let auto_centre = w.request.chunks.is_none()
+            && w.request.structure.is_none()
+            && (w.request.center.is_none() || w.auto_centre);
         if !auto_centre
             || self.session.load.is_some()
             || self.queue_running
@@ -188,6 +190,9 @@ impl AktisApp {
         self.session.path_tracer.set_prop_source(Some(props));
         if let Some(camera) = &pending.camera {
             self.scene.camera = camera.clone();
+        } else if let Some(s) = &w.structure {
+            let min = aktis_world::structure::ORIGIN.as_vec3();
+            self.scene.camera = structure_camera(min, min + s.size.as_vec3(), &self.scene.camera);
         } else {
             self.scene.camera = overview_camera(w.center.as_vec3(), &self.scene.camera);
         }
@@ -201,6 +206,7 @@ impl AktisApp {
                 radius: w.radius,
                 fitted: w.fitted.clone(),
                 far: w.far.clone(),
+                structure: w.structure.clone(),
             },
             reused: w.reused,
             fitted: w.fitted,

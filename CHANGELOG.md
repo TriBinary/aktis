@@ -21,6 +21,14 @@ uses [Semantic Versioning](https://semver.org/).
   the memory estimate (a chunk set is never shrunk, it warns instead). Saved in project
   files as `[world] chunks` row runs.
 
+- Structure files: File › Open Structure… (or dropping a file on the window) opens a
+  vanilla `.nbt`, a Sponge `.schem` (versions 1–3) or a Litematica `.litematic` as the
+  world, with the Project panel's instance. It stands on a grass floor (Floor in the
+  Project panel), with its signs, banners, heads, mobs, armor stands and displays, lit from
+  the sky and its lamps, and the camera frames it. Dropped on Home it starts a new Image
+  project. Saved as `[world] structure`; live reload reloads the file when it changes.
+  ADR 0040.
+
 - Clip box: Inspector › Light › Clip cuts the world down to a box of whole blocks, in
   every engine and without reloading. Blocks outside it, far terrain, entities and props
   included, don't show, cast shadows or give light; cut faces stay open. On fills the
@@ -271,6 +279,9 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `--world` also takes a structure file (`.nbt`, `.schem`, `.litematic`).
+- For contributors: the block light-level table moved from `aktis-render` to `aktis-world`
+  (`aktis_world::light_level`; `aktis_render::mesh::light_level` still works).
 - The preview draws stained glass, water and other see-through blocks back to front, so
   overlapping ones blend in the right order from any side.
 - Apply now sits below the Resource packs section, so it stays visible when the section is

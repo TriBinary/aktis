@@ -73,6 +73,8 @@ fn full() -> ProjectFile {
             game_folder: Some(PathBuf::from("/games/26.3/minecraft")),
             jar: Some(PathBuf::from("/games/libraries/minecraft-26.3-client.jar")),
             save: Some(PathBuf::from("/games/26.3/minecraft/saves/Test")),
+            structure: None,
+            floor: true,
             center: Some([120, -48]),
             radius: 12,
             far_radius: 96,
@@ -588,4 +590,41 @@ fn session_storage_round_trips_the_timeline() {
         serde_json::from_str::<OutputSettings>(&json).unwrap(),
         file.output
     );
+}
+
+#[test]
+fn a_structure_replaces_the_save() {
+    let dir = std::env::temp_dir().join(format!("aktis-projectfile-st-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let jar = dir.join("client.jar");
+    std::fs::write(&jar, b"not really a jar").unwrap();
+    let file = dir.join("tower.schem");
+
+    let mut f = full();
+    f.world.jar = Some(jar.clone());
+    f.world.structure = Some(file.clone());
+    // The floor is written only when off; the save stays in the file.
+    let text = f.to_toml().unwrap();
+    assert!(text.contains("structure = "), "{text}");
+    assert!(!text.contains("floor"), "{text}");
+    f.world.floor = false;
+    let text = f.to_toml().unwrap();
+    assert!(text.contains("floor = false"), "{text}");
+    assert_eq!(ProjectFile::from_toml(&text).unwrap(), f);
+    let old = ProjectFile::from_toml(&full().to_toml().unwrap()).unwrap();
+    assert_eq!((old.world.structure, old.world.floor), (None, true));
+
+    let missing = f.request().unwrap_err();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].starts_with("Structure not found"), "{missing:?}");
+    std::fs::write(&file, b"").unwrap();
+    let request = f.request().unwrap();
+    assert_eq!(request.world, file);
+    assert_eq!(
+        request.structure,
+        Some(aktis_world::structure::StructureOptions { floor: false })
+    );
+    f.world.structure = None;
+    assert_eq!(f.request().unwrap_err().len(), 1, "the save doesn't exist");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -33,7 +33,7 @@ used.
 | `image` | 0.25 | assets, render, sp, app (pt: tests only) | Used | PNG decode/encode; `jpeg` (M15 task 1) writes JPEG exports and frames (brings `zune-jpeg`, MIT/Apache-2.0/Zlib, already in the tree); `hdr` and `exr` (M12 task 2) decode HDRI skies (`aktis_render::sky::env::load_map`), bringing `exr` (BSD-3-Clause) with `lebe` (BSD-3-Clause) and `zune-inflate` (MIT/Apache-2.0/Zlib); render: PNG export; app: decoding project thumbnails on the Home screen (M9 task 4); sp: a pack's custom textures (`texture.noise`, `texture.<stage>.<name>`, `customTexture.<name>`), and its tests write handmade textures. |
 | `exr` | 1.74 | render | Used | Multilayer OpenEXR output and reading (M15 task 1, ADR 0030): `aktis_render::export::write_exr` / `read_exr`; `image` writes only one RGBA layer. BSD-3-Clause; already in the tree through `image`, the same release; its default `rayon` feature compresses lines in parallel (adds `rayon-core`, already in the tree). |
 | `fastanvil` | 0.32 | world | Used | Region (`.mca`) reading and chunk decoding. |
-| `fastnbt` | 2 | world | Used | NBT via serde (chunks, `level.dat`). |
+| `fastnbt` | 2 | world; app (dev) | Used | NBT via serde (chunks, `level.dat`, structure files). The app's tests write a handmade structure file with it (M18 task 4). |
 | `flate2` | 1 | world, app (tests only) | Used | Gzip for `level.dat` (app tests write a handmade one). Already in the tree through `fastanvil`; pure Rust backend (miniz_oxide). |
 
 ## Rendering extras

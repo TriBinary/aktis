@@ -3,9 +3,10 @@
 //! The game gives many blocks a light level in code (glowstone, torches, lanterns, lit
 //! furnaces, candles…); their models carry no `light_emission`. This is Aktis's own table of
 //! those levels, written from the publicly documented light levels of Java Edition (not from
-//! game code), so the path tracer can make these blocks glow and the preview can draw them
-//! bright. The whole model glows at the level (M4 decision; LabPBR emission maps still
-//! decide texel by texel in the path tracer). Lava is handled with the fluids.
+//! game code), so the path tracer can make these blocks glow, the preview can draw them
+//! bright and structures can be lit (M18 task 4; moved here from `aktis-render` then). The
+//! whole model glows at the level (M4 decision; LabPBR emission maps still decide texel by
+//! texel in the path tracer). Lava is handled with the fluids.
 
 use std::collections::BTreeMap;
 

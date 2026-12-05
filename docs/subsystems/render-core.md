@@ -229,7 +229,8 @@ pictures of the grid's block entities, player heads taking their skins from `ski
   anything else → grass. The colour of the biome kinds comes from `BiomeTinting` (see
   "Biome tints"); without one (`MeshAssets::set_biomes(None)`) they are plains: grass
   `#91BD59`, foliage `#77AB2F`, dry foliage `#A37546`, water `#3F76E4`.
-- **Block light** (`mesh/light.rs`, M4): `light_level(name, props)` gives the light level of
+- **Block light** (`aktis_world::light_level`, M4; in `mesh/light.rs` until M18, when it
+  moved to the world crate for structure light, re-exported as `mesh::light_level`): `light_level(name, props)` gives the light level of
   blocks that glow by block state rather than by model (`MeshAssets` stores it per state,
   after missing properties are filled with their defaults). Our own table from the publicly
   documented Java Edition levels:

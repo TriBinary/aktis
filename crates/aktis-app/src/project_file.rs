@@ -19,6 +19,7 @@ use crate::pt_panel::{BOUNCE_RANGE, SPP_RANGE};
 use crate::world_look::{UnknownBlocksChoice, WorldLook};
 use aktis_assets::{DEFAULT_MAX_TEXTURE_SIZE, clamp_texture_size_cap};
 use aktis_world::ChunkSet;
+use aktis_world::structure::StructureOptions;
 
 /// Current format version (`[project] format`).
 pub const FORMAT: u32 = 2;
@@ -208,6 +209,13 @@ pub struct WorldSection {
     /// Save folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save: Option<PathBuf>,
+    /// A structure file (`.nbt`, `.schem`, `.litematic`; M18 task 4, ADR 0040); present =
+    /// it is the world in place of `save`, and the area settings aren't used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structure: Option<PathBuf>,
+    /// A grass floor under a structure; missing = on, written only when off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub floor: bool,
     /// Block `[x, z]` centre; omitted = spawn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub center: Option<[i32; 2]>,
@@ -249,6 +257,8 @@ impl Default for WorldSection {
             game_folder: None,
             jar: None,
             save: None,
+            structure: None,
+            floor: true,
             center: None,
             radius: sel.radius,
             chunks: None,
@@ -499,6 +509,7 @@ impl ProjectFile {
         world.game_folder = non_empty(world.game_folder);
         world.jar = non_empty(world.jar);
         world.save = non_empty(world.save);
+        world.structure = non_empty(world.structure);
         let sel = world.selection();
         world.set_selection(&sel);
         world.max_texture_size = clamp_texture_size_cap(world.max_texture_size);
@@ -627,10 +638,12 @@ impl ProjectFile {
             Some(jar) => missing.push(format!("Client jar not found: {}", jar.display())),
             None => missing.push("The project names no client jar.".to_owned()),
         }
-        match &self.world.save {
-            Some(save) if save.join("level.dat").is_file() => {}
-            Some(save) => missing.push(format!("World not found: {}", save.display())),
-            None => missing.push("The project names no world.".to_owned()),
+        match (&self.world.structure, &self.world.save) {
+            (Some(file), _) if file.is_file() => {}
+            (Some(file), _) => missing.push(format!("Structure not found: {}", file.display())),
+            (None, Some(save)) if save.join("level.dat").is_file() => {}
+            (None, Some(save)) => missing.push(format!("World not found: {}", save.display())),
+            (None, None) => missing.push("The project names no world.".to_owned()),
         }
         if !missing.is_empty() {
             return Err(missing);
@@ -640,7 +653,12 @@ impl ProjectFile {
             jar: self.world.jar.clone().expect("checked"),
             packs: self.packs.enabled.iter().rev().cloned().collect(),
             max_texture_size: clamp_texture_size_cap(self.world.max_texture_size),
-            world: self.world.save.clone().expect("checked"),
+            world: self
+                .world
+                .structure
+                .clone()
+                .or_else(|| self.world.save.clone())
+                .expect("checked"),
             radius: sel.radius,
             far_radius: sel.far_radius,
             center: sel.center,
@@ -649,8 +667,16 @@ impl ProjectFile {
             memory_budget_gb: sel.memory_budget_gb,
             chunks: sel.chunks.map(std::sync::Arc::new),
             look: self.world.look(),
+            structure: self.world.structure.as_ref().map(|_| StructureOptions {
+                floor: self.world.floor,
+            }),
         })
     }
+}
+
+/// For `skip_serializing_if`: a switch that is on by default.
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 /// `[world] chunks` with one run per line (`[z, x0, x1],`), not the pretty printer's one

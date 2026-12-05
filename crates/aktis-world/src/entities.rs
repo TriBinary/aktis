@@ -343,7 +343,7 @@ fn collect(nbt: &Value, selection: &Selection, out: &mut Vec<Entity>, stats: &mu
     }
 }
 
-fn is_supported(id: &str) -> bool {
+pub(crate) fn is_supported(id: &str) -> bool {
     let short = id.strip_prefix("minecraft:").unwrap_or(id);
     mob_kind(short).is_some()
         || matches!(

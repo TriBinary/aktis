@@ -71,8 +71,9 @@ impl RecentProject {
             duration: video.then_some(project.timeline.duration),
             world: project
                 .world
-                .save
+                .structure
                 .as_deref()
+                .or(project.world.save.as_deref())
                 .and_then(Path::file_name)
                 .map(|n| n.to_string_lossy().into_owned()),
             opened,

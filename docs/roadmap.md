@@ -2559,8 +2559,21 @@ Answers (maintainer, 2026-12-05, all defaults):
       cut with a warning. Tests: scene round trip, the injected GLSL, preview and path
       tracer GPU tests. Not yet checked by eye in the app (smoke-test row 113). Chunky's
       code wasn't read.
-- [ ] 4. **Structure files** (world, app): open `.nbt`, `.schem`, `.litematic` as a world of
-      their own on an empty ground. *Verify:* handmade structure fixtures.
+- [x] 4. **Structure files** (world, app): open `.nbt`, `.schem`, `.litematic` as a world of
+      their own on an empty ground. *Verify:* handmade structure fixtures. Done:
+      `aktis_world::structure` (vanilla, Sponge v1–3, Litematica regions; floor; light
+      worked out on load; block entities and entities through the save readers),
+      `LoadRequest::structure`, `[world] structure` and `floor`, the panel's Structure and
+      Floor rows, File › Open Structure…, drops on the workspace and Home, the framing
+      camera, live reload by modification time (ADR 0040). Follow-up answers (maintainer,
+      2026-12-05, defaults): lowest corner at (0, 64, 0); light from a column sky test and
+      spread block light, with solid blocks guessed by name; plains; no map, far terrain,
+      re-centring or shrinking; floor 32 blocks wider, a switch; Home drops start an Image
+      project; the camera frames from the south-east 30° down; no instance = a note. One
+      default changed while building: opening a structure isn't an undo step (undo covers
+      the scene, timeline and canvas, not the world; choosing a save isn't one either). The
+      light-level table moved to `aktis-world`. Tests: every format, light, the loader and
+      the project file. Not yet checked by eye in the app (smoke-test row 114).
 - [ ] 5. **More launchers** *([assets.md](subsystems/assets.md#open-questions))*: MultiMC
       forks, CurseForge, Modrinth App. *Verify:* layout fixtures.
 - [ ] 6. **Modded assets** (assets) *(assets.md)*: mod jars as extra asset sources. *Verify:*

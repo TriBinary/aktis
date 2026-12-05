@@ -529,8 +529,8 @@ impl AktisApp {
         }
     }
 
-    /// A project dropped on the window opens (asking to save first); while files hover, a
-    /// hint covers the window.
+    /// A project dropped on the window opens (asking to save first), a structure file opens
+    /// as the world (M18 task 4); while files hover, a hint covers the window.
     pub(in crate::app) fn drop_ui(&mut self, ctx: &egui::Context) {
         let (hovering, dropped) = ctx.input(|i| {
             (
@@ -564,7 +564,17 @@ impl AktisApp {
             );
         }
         if let Some(path) = dropped {
-            self.request_replace(ReplaceProject::OpenPath(path));
+            // A structure file (M18 task 4) becomes the workspace's world, or on Home a new
+            // untitled Image project's.
+            if aktis_world::structure::is_structure_file(&path) && path.is_file() {
+                if self.screen == Screen::Workspace {
+                    self.open_structure(path);
+                } else {
+                    self.request_replace(ReplaceProject::Structure(path));
+                }
+            } else {
+                self.request_replace(ReplaceProject::OpenPath(path));
+            }
         }
     }
 }

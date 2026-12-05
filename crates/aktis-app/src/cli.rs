@@ -18,7 +18,8 @@ Usage: aktis [--jar <client.jar> --world <save folder>] [--pack <path>]... [--ra
   --jar <path>      Minecraft client jar to read block assets from
   --pack <path>     resource pack (zip or folder) on top of the jar; repeat for more,
                     later packs win
-  --world <path>    save folder to load (the one containing level.dat)
+  --world <path>    save folder to load (the one containing level.dat), or a
+                    structure file (.nbt, .schem, .litematic)
   --radius <n>      detail radius in chunks around the centre (default 8)
   --far-radius <n>  far-terrain radius in chunks, 0 = none (default: the Project panel's)
   --center <x>,<z>  block position to centre the selection on (default: world spawn)

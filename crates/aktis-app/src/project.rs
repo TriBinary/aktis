@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use aktis_assets::install::{self, GameInstance, LauncherKind, SaveEntry};
+use aktis_world::structure::{StructureInfo, StructureOptions};
 use aktis_world::{ChunkSet, World};
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,10 @@ pub struct ProjectSettings {
     pub instance: Option<PathBuf>,
     /// Chosen save folder.
     pub world: Option<PathBuf>,
+    /// A structure file opened as the world (M18 task 4); `Some` = it replaces the save.
+    pub structure: Option<PathBuf>,
+    /// A grass floor under a structure.
+    pub floor: bool,
     /// Selection to load.
     pub selection: SelectionSettings,
     /// Whether a world from the panel was shown when the app closed (reload it on start).
@@ -141,6 +146,8 @@ impl Default for ProjectSettings {
             extra_dirs: Vec::new(),
             instance: None,
             world: None,
+            structure: None,
+            floor: true,
             selection: SelectionSettings::default(),
             reopen: false,
             packs: BTreeMap::new(),
@@ -161,6 +168,8 @@ pub struct Shown<'a> {
     pub request: &'a LoadRequest,
     /// Texture layers it uses (for the memory estimate).
     pub texture_layers: u32,
+    /// What its structure file held, when it is one (M18 task 4).
+    pub structure: Option<&'a StructureInfo>,
 }
 
 impl ProjectSettings {
@@ -170,8 +179,16 @@ impl ProjectSettings {
         let instance = instances
             .iter()
             .find(|i| Some(&i.game_dir) == self.instance.as_ref())?;
-        let world = self.world.as_ref()?;
-        if !instance.has_client_jar() || !world.join("level.dat").is_file() {
+        let structure = self.structure.as_ref().filter(|f| f.is_file());
+        let world = match structure {
+            Some(file) => file,
+            None if self.structure.is_some() => return None,
+            None => self
+                .world
+                .as_ref()
+                .filter(|w| w.join("level.dat").is_file())?,
+        };
+        if !instance.has_client_jar() {
             return None;
         }
         let sel = self.selection.normalized();
@@ -192,6 +209,7 @@ impl ProjectSettings {
             memory_budget_gb: sel.memory_budget_gb,
             chunks: sel.chunks.map(std::sync::Arc::new),
             look: self.look.normalized(),
+            structure: structure.map(|_| StructureOptions { floor: self.floor }),
         })
     }
 }
@@ -545,11 +563,40 @@ impl ProjectPanel {
             });
         });
         if let Some(path) = picked
-            && self.settings.world.as_ref() != Some(&path)
+            && (self.settings.world.as_ref() != Some(&path) || self.settings.structure.is_some())
         {
             self.settings.world = Some(path);
+            self.settings.structure = None;
             self.settings.selection.center = None;
             self.refresh_world_summary();
+        }
+        // A structure file (M18 task 4) is the world in place of the save.
+        if let Some(file) = self.settings.structure.clone() {
+            let mut clear = false;
+            theme::row(ui, "Structure", |ui| {
+                ui.label(file_label(&file))
+                    .on_hover_text(file.display().to_string());
+                clear = ui.small_button("Clear").clicked();
+            });
+            let info = shown
+                .filter(|s| s.request.world == file)
+                .and_then(|s| s.structure);
+            if let Some(info) = info {
+                theme::row(ui, "", |ui| {
+                    ui.weak(format!(
+                        "{} · {} × {} × {}",
+                        info.format.label(),
+                        info.size.x,
+                        info.size.y,
+                        info.size.z
+                    ))
+                });
+            } else if !file.is_file() {
+                theme::warn(ui, "File not found");
+            }
+            if clear {
+                self.settings.structure = None;
+            }
         }
         let summary_path = match &self.world_summary {
             Some(Ok(w)) if Some(&w.path) == self.settings.world.as_ref() => Some(w.path.clone()),
@@ -581,7 +628,12 @@ impl ProjectPanel {
             theme::rule(ui);
             let this_world = shown.filter(|s| {
                 s.request.jar == instance.client_jar
-                    && Some(&s.request.world) == self.settings.world.as_ref()
+                    && Some(&s.request.world)
+                        == self
+                            .settings
+                            .structure
+                            .as_ref()
+                            .or(self.settings.world.as_ref())
             });
             let mut chosen = None;
             egui::CollapsingHeader::new(egui::RichText::new("Resource packs").color(theme::DIM))
@@ -637,96 +689,104 @@ impl ProjectPanel {
         }
         theme::rule(ui);
         theme::section(ui, "Area");
-        let sel = &mut self.settings.selection;
-        if let Some(set) = &sel.chunks {
-            // A chunk set from the map (M18 task 2) replaces Centre and Radius.
-            let n = set.len();
-            let mut clear = false;
-            theme::row(ui, "Chunks", |ui| {
-                ui.label(format!("{n}"));
-                clear = ui.small_button("Clear").clicked();
+        if self.settings.structure.is_some() {
+            theme::row(ui, "Floor", |ui| {
+                ui.checkbox(&mut self.settings.floor, "")
+                    .on_hover_text("Grass under the structure")
             });
-            if clear {
-                sel.chunks = None;
+            budget_ui(ui, &mut self.settings.selection.memory_budget_gb);
+        } else {
+            let sel = &mut self.settings.selection;
+            if let Some(set) = &sel.chunks {
+                // A chunk set from the map (M18 task 2) replaces Centre and Radius.
+                let n = set.len();
+                let mut clear = false;
+                theme::row(ui, "Chunks", |ui| {
+                    ui.label(format!("{n}"));
+                    clear = ui.small_button("Clear").clicked();
+                });
+                if clear {
+                    sel.chunks = None;
+                }
             }
-        }
-        let has_set = sel.chunks.is_some();
-        ui.add_enabled_ui(!has_set, |ui| {
-            let mut custom = sel.center.is_some();
-            theme::row(ui, "Centre", |ui| {
-                if theme::segmented(ui, &mut custom, &[(false, "Spawn"), (true, "Custom")]) {
-                    sel.center = if custom {
-                        let s = spawn.unwrap_or_default();
-                        Some((s.x, s.z))
-                    } else {
-                        None
-                    };
-                }
-            });
-            match &mut sel.center {
-                Some((x, z)) => {
-                    theme::row(ui, "X  Z", |ui| {
-                        ui.add(egui::DragValue::new(x).speed(4));
-                        ui.add(egui::DragValue::new(z).speed(4));
-                    });
-                    theme::row(ui, "", |ui| {
-                        if ui.small_button("From camera").clicked() {
-                            sel.center = Some((camera.x.floor() as i32, camera.z.floor() as i32));
+            let has_set = sel.chunks.is_some();
+            ui.add_enabled_ui(!has_set, |ui| {
+                let mut custom = sel.center.is_some();
+                theme::row(ui, "Centre", |ui| {
+                    if theme::segmented(ui, &mut custom, &[(false, "Spawn"), (true, "Custom")]) {
+                        sel.center = if custom {
+                            let s = spawn.unwrap_or_default();
+                            Some((s.x, s.z))
+                        } else {
+                            None
+                        };
+                    }
+                });
+                match &mut sel.center {
+                    Some((x, z)) => {
+                        theme::row(ui, "X  Z", |ui| {
+                            ui.add(egui::DragValue::new(x).speed(4));
+                            ui.add(egui::DragValue::new(z).speed(4));
+                        });
+                        theme::row(ui, "", |ui| {
+                            if ui.small_button("From camera").clicked() {
+                                sel.center =
+                                    Some((camera.x.floor() as i32, camera.z.floor() as i32));
+                            }
+                        });
+                    }
+                    None => {
+                        if let Some(s) = spawn {
+                            theme::row(ui, "", |ui| ui.weak(format!("{}, {}", s.x, s.z)));
                         }
-                    });
-                }
-                None => {
-                    if let Some(s) = spawn {
-                        theme::row(ui, "", |ui| ui.weak(format!("{}, {}", s.x, s.z)));
                     }
                 }
-            }
-            theme::row(ui, "Radius", |ui| {
+                theme::row(ui, "Radius", |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut sel.radius)
+                            .range(0..=MAX_RADIUS)
+                            .suffix(" chunks"),
+                    )
+                    .on_hover_text("Full detail")
+                });
+            });
+            theme::row(ui, "Far", |ui| {
                 ui.add(
-                    egui::DragValue::new(&mut sel.radius)
-                        .range(0..=MAX_RADIUS)
+                    egui::DragValue::new(&mut sel.far_radius)
+                        .range(0..=MAX_FAR_RADIUS)
                         .suffix(" chunks"),
                 )
-                .on_hover_text("Full detail")
+                .on_hover_text("Coarse terrain beyond the radius. 0 = off")
             });
-        });
-        theme::row(ui, "Far", |ui| {
-            ui.add(
-                egui::DragValue::new(&mut sel.far_radius)
-                    .range(0..=MAX_FAR_RADIUS)
-                    .suffix(" chunks"),
-            )
-            .on_hover_text("Coarse terrain beyond the radius. 0 = off")
-        });
-        theme::row(ui, "Height", |ui| {
-            ui.add(egui::DragValue::new(&mut sel.min_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
-            ui.weak("to");
-            ui.add(egui::DragValue::new(&mut sel.max_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
-        });
-        budget_ui(ui, &mut sel.memory_budget_gb);
-        let sel = sel.normalized();
-        let center = sel.center_chunk(spawn.map_or((0, 0), |s| (s.x, s.z)));
-        let budget = Budget::new(sel.memory_budget_gb, engines.iter().copied());
-        let set_saved = sel.chunks.as_ref().and_then(|set| self.set_saved(set));
-        match (self.saved_chunks(center), set_saved) {
-            (Some(Ok(rings)), Some(Ok(saved))) => {
-                let set = sel.chunks.as_ref().expect("counted");
-                set_estimate_ui(ui, set, saved, center, sel.far_radius, rings, budget);
-            }
-            (_, Some(Err(e))) => {
-                ui.weak(format!("{} chunks", sel.chunk_count()));
-                theme::warn(ui, format!("Can't count chunks: {e}"));
-            }
-            (Some(Ok(rings)), None) => estimate_ui(ui, &sel, rings, budget),
-            (Some(Err(e)), _) => {
-                ui.weak(format!("{} chunks", sel.chunk_count()));
-                theme::warn(ui, format!("Can't count chunks: {e}"));
-            }
-            _ => {
-                ui.weak(format!("{} chunks", sel.chunk_count()));
+            theme::row(ui, "Height", |ui| {
+                ui.add(egui::DragValue::new(&mut sel.min_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
+                ui.weak("to");
+                ui.add(egui::DragValue::new(&mut sel.max_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
+            });
+            budget_ui(ui, &mut sel.memory_budget_gb);
+            let sel = sel.normalized();
+            let center = sel.center_chunk(spawn.map_or((0, 0), |s| (s.x, s.z)));
+            let budget = Budget::new(sel.memory_budget_gb, engines.iter().copied());
+            let set_saved = sel.chunks.as_ref().and_then(|set| self.set_saved(set));
+            match (self.saved_chunks(center), set_saved) {
+                (Some(Ok(rings)), Some(Ok(saved))) => {
+                    let set = sel.chunks.as_ref().expect("counted");
+                    set_estimate_ui(ui, set, saved, center, sel.far_radius, rings, budget);
+                }
+                (_, Some(Err(e))) => {
+                    ui.weak(format!("{} chunks", sel.chunk_count()));
+                    theme::warn(ui, format!("Can't count chunks: {e}"));
+                }
+                (Some(Ok(rings)), None) => estimate_ui(ui, &sel, rings, budget),
+                (Some(Err(e)), _) => {
+                    ui.weak(format!("{} chunks", sel.chunk_count()));
+                    theme::warn(ui, format!("Can't count chunks: {e}"));
+                }
+                _ => {
+                    ui.weak(format!("{} chunks", sel.chunk_count()));
+                }
             }
         }
-
         ui.add_space(6.0);
         if loading {
             if ui.button("Cancel").clicked() {
@@ -740,7 +800,7 @@ impl ProjectPanel {
                     request.is_some(),
                     theme::primary("Load").min_size(egui::vec2(width, 26.0)),
                 )
-                .on_disabled_hover_text("Choose an instance and a save")
+                .on_disabled_hover_text("Choose an instance and a save or structure")
                 .clicked()
             {
                 action = request.map(PanelAction::Load);
@@ -748,6 +808,14 @@ impl ProjectPanel {
         }
         action
     }
+}
+
+/// A file's name for a label.
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
 }
 
 /// Memory budget: Auto (half of the RAM) or a number of GB.

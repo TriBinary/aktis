@@ -129,12 +129,17 @@ impl AktisApp {
     pub(in crate::app) fn view_area_ui(&mut self, ui: &mut egui::Ui) {
         let rect = ui.available_rect_before_wrap();
         let busy = self.engines_busy();
+        // A structure has no map (M18 task 4).
+        let structure = self.project.settings.structure.is_some();
+        if structure {
+            self.view_area = ViewArea::Viewport;
+        }
         if self.view_area == ViewArea::Map && !busy {
             self.map_ui(ui);
         } else {
             self.viewport_ui(ui);
         }
-        if busy {
+        if busy || structure {
             return;
         }
         let strip = egui::Rect::from_min_max(

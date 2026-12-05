@@ -57,7 +57,14 @@ impl AktisApp {
         if let Some(r) = request {
             world.game_folder = self.project.instance_for_jar(&r.jar);
             world.jar = Some(r.jar.clone());
-            world.save = Some(r.world.clone());
+            match r.structure {
+                Some(options) => {
+                    world.structure = Some(r.world.clone());
+                    world.floor = options.floor;
+                    world.save = self.project.settings.world.clone();
+                }
+                None => world.save = Some(r.world.clone()),
+            }
             world.set_selection(&SelectionSettings {
                 center: r.center,
                 radius: r.radius,
@@ -79,6 +86,8 @@ impl AktisApp {
         world.game_folder = settings.instance.clone();
         world.jar = self.project.chosen_jar();
         world.save = settings.world.clone();
+        world.structure = settings.structure.clone();
+        world.floor = settings.floor;
         world.set_selection(&settings.selection);
         world.max_texture_size = aktis_assets::clamp_texture_size_cap(settings.max_texture_size);
         world.set_look(settings.look);
@@ -270,6 +279,50 @@ impl AktisApp {
                 Some(Err(e)) => self.project_notes = vec![(true, e)],
                 None => {}
             },
+            ReplaceProject::Structure(path) => {
+                self.autosaver.reset();
+                self.reset_untitled();
+                self.mode = ProjectMode::Image;
+                self.screen = Screen::Workspace;
+                self.open_structure(path);
+            }
+        }
+    }
+
+    /// Opens a structure file as the project's world (M18 task 4, ADR 0040), like choosing
+    /// a save: the Project panel shows it and it loads with the chosen instance's jar. The
+    /// camera frames it. Without an instance it waits, with a note.
+    pub(in crate::app) fn open_structure(&mut self, path: PathBuf) {
+        log::info!("opening structure {}", path.display());
+        self.world_override = None;
+        self.project.settings.structure = Some(path);
+        match self.project.settings.request(self.project.instances()) {
+            Some(request) => self.start_load(request, true, None, None),
+            None => {
+                self.project_notes = vec![(
+                    false,
+                    "Choose an instance in the Project panel to load the structure".to_owned(),
+                )];
+            }
+        }
+    }
+
+    /// File › Open Structure…: picks a structure file and opens it.
+    pub(in crate::app) fn choose_structure(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Open structure")
+            .add_filter("Structure", &["nbt", "schem", "litematic"]);
+        if let Some(dir) = self
+            .project
+            .settings
+            .structure
+            .as_deref()
+            .and_then(std::path::Path::parent)
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.open_structure(path);
         }
     }
 
@@ -336,6 +389,8 @@ impl AktisApp {
             file.world.watch,
             file.packs.enabled.clone(),
         );
+        self.project.settings.structure = file.world.structure.clone();
+        self.project.settings.floor = file.world.floor;
 
         // Shader pack: the instance's choice.
         let key = instance.unwrap_or_default();

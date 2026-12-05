@@ -230,6 +230,9 @@ impl AktisApp {
                 if ui.button("Open File…").clicked() {
                     self.request_replace(ReplaceProject::OpenFile);
                 }
+                if ui.button("Open Structure…").clicked() {
+                    self.choose_structure();
+                }
                 ui.separator();
                 if item(ui, "Save", &SHORTCUT_SAVE) {
                     self.save_project();

@@ -47,6 +47,8 @@ ron.workspace = true
 flate2.workspace = true
 # …and its handmade client jar.
 zip.workspace = true
+# The structure loader test writes a handmade structure file (M18 task 4).
+fastnbt.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true
