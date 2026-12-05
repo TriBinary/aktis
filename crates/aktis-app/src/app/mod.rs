@@ -367,6 +367,15 @@ struct Session {
 }
 
 /// Top-level application state.
+/// What the middle of the workspace shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ViewArea {
+    /// The engines' live view.
+    Viewport,
+    /// The chunk map.
+    Map,
+}
+
 pub struct AktisApp {
     /// The GPU, the engines and the world they draw (shared by every screen).
     session: Session,
@@ -401,6 +410,10 @@ pub struct AktisApp {
     frame_rate: FrameRate,
     /// Where a right-drag look started (points); the cursor is held there while it lasts.
     look_anchor: Option<egui::Pos2>,
+    /// Viewport or Map in the middle of the workspace (M18; not saved).
+    view_area: ViewArea,
+    /// The chunk map's tiles, worker and view (M18 task 1).
+    map: crate::map_view::MapView,
     /// The Camera tab's focus Pick is on: the next click in the viewport sets the focus.
     focus_pick: bool,
     /// The aperture image the path tracer holds (resolved path; `None`: none).
@@ -607,6 +620,8 @@ impl AktisApp {
             error: None,
             frame_rate: FrameRate::default(),
             look_anchor: None,
+            view_area: ViewArea::Viewport,
+            map: crate::map_view::MapView::default(),
             focus_pick: false,
             aperture_mask_loaded: None,
             sky_map_loaded: None,

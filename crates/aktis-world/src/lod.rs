@@ -339,19 +339,44 @@ pub fn grid_columns(grid: &crate::BlockGrid) -> Vec<(i32, i32, Vec<Column>)> {
 }
 
 /// One chunk's columns with block states local to the chunk.
-struct ParsedFar {
-    cx: i32,
-    cz: i32,
-    level: u8,
+pub(crate) struct ParsedFar {
+    pub(crate) cx: i32,
+    pub(crate) cz: i32,
+    pub(crate) level: u8,
     palette: Vec<BlockState>,
     /// Biome names met; columns' `biome` indexes it.
     biomes: Vec<String>,
     /// Columns whose `state`/`floor_state` index `palette`.
     columns: Vec<Column>,
-    from_blocks: bool,
+    pub(crate) from_blocks: bool,
 }
 
-enum FarRead {
+impl ParsedFar {
+    /// The columns with their states and biomes interned into the shared tables.
+    pub(crate) fn intern(
+        self,
+        states: &mut BlockStates,
+        biomes: &mut Biomes,
+    ) -> Result<impl Iterator<Item = Column>, WorldError> {
+        let ids: Vec<BlockId> = self
+            .palette
+            .into_iter()
+            .map(|s| states.intern(s))
+            .collect::<Result<_, _>>()?;
+        let biome_ids: Vec<BiomeId> = self.biomes.iter().map(|n| biomes.intern(n)).collect();
+        Ok(self.columns.into_iter().map(move |c| Column {
+            state: ids[usize::from(c.state)],
+            floor_state: ids[usize::from(c.floor_state)],
+            biome: biome_ids
+                .get(usize::from(c.biome))
+                .copied()
+                .unwrap_or(PLAINS),
+            ..c
+        }))
+    }
+}
+
+pub(crate) enum FarRead {
     Missing,
     NotFull,
     Failed,
@@ -386,33 +411,17 @@ pub(crate) fn load(
                 FarRead::NotFull => stats.not_full += 1,
                 FarRead::Failed => stats.failed += 1,
                 FarRead::Parsed(p) => {
-                    let ids: Vec<BlockId> = p
-                        .palette
-                        .into_iter()
-                        .map(|s| states.intern(s))
-                        .collect::<Result<_, _>>()?;
-                    let biome_ids: Vec<BiomeId> =
-                        p.biomes.iter().map(|n| biomes.intern(n)).collect();
                     let start = u32::try_from(columns.len()).expect("fewer than 4 G columns");
-                    columns.extend(p.columns.into_iter().map(|c| {
-                        Column {
-                            state: ids[usize::from(c.state)],
-                            floor_state: ids[usize::from(c.floor_state)],
-                            biome: biome_ids
-                                .get(usize::from(c.biome))
-                                .copied()
-                                .unwrap_or(PLAINS),
-                            ..c
-                        }
-                    }));
+                    let (cx, cz, level, from_blocks) = (p.cx, p.cz, p.level, p.from_blocks);
+                    columns.extend(p.intern(states, biomes)?);
                     chunks.push(FarChunk {
-                        cx: p.cx,
-                        cz: p.cz,
-                        level: p.level,
+                        cx,
+                        cz,
+                        level,
                         start,
                     });
                     stats.loaded += 1;
-                    stats.from_blocks += usize::from(p.from_blocks);
+                    stats.from_blocks += usize::from(from_blocks);
                 }
             }
             done += 1;
@@ -474,27 +483,30 @@ fn read_region(
                     log::warn!("chunk {cx},{cz} in {}: {e}", path.display());
                     FarRead::Failed
                 }
-                Some(Ok(Some(bytes))) => match parse_chunk(&bytes, level) {
-                    Ok(Some((palette, biomes, columns, from_blocks))) => {
-                        FarRead::Parsed(ParsedFar {
-                            cx,
-                            cz,
-                            level,
-                            palette,
-                            biomes,
-                            columns,
-                            from_blocks,
-                        })
-                    }
-                    Ok(None) => FarRead::NotFull,
-                    Err(msg) => {
-                        log::warn!("far chunk {cx},{cz}: {msg}");
-                        FarRead::Failed
-                    }
-                },
+                Some(Ok(Some(bytes))) => parse_read(cx, cz, level, &bytes),
             }
         })
         .collect())
+}
+
+/// Parses one saved chunk `(cx, cz)` into its columns at `level`.
+pub(crate) fn parse_read(cx: i32, cz: i32, level: u8, bytes: &[u8]) -> FarRead {
+    match parse_chunk(bytes, level) {
+        Ok(Some((palette, biomes, columns, from_blocks))) => FarRead::Parsed(ParsedFar {
+            cx,
+            cz,
+            level,
+            palette,
+            biomes,
+            columns,
+            from_blocks,
+        }),
+        Ok(None) => FarRead::NotFull,
+        Err(msg) => {
+            log::warn!("far chunk {cx},{cz}: {msg}");
+            FarRead::Failed
+        }
+    }
 }
 
 /// A parsed chunk: local palette, local biome names, columns at `level`, whether it was
@@ -916,7 +928,7 @@ struct RawFarBlockStates<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::level::tests::compound;
     use crate::load::tests::{pack, s, section, write_region};
@@ -1014,7 +1026,7 @@ mod tests {
     }
 
     /// The handmade chunk's NBT, with or without heightmaps.
-    fn handmade_chunk(with_heightmaps: bool) -> Vec<u8> {
+    pub(crate) fn handmade_chunk(with_heightmaps: bool) -> Vec<u8> {
         let mut sections = Vec::new();
         for sy in [3i8, 5] {
             let names = [

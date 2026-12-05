@@ -93,7 +93,7 @@ impl AktisApp {
             });
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.viewport_ui(ui));
+            .show(ui, |ui| self.view_area_ui(ui));
     }
 
     /// Right-drag look: hides and grabs the cursor for the drag and turns the camera by raw

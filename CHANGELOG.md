@@ -8,6 +8,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
+  of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
+  per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a
+  point; spawn, the save's players and the camera are marked, the area to load is
+  outlined, and the block position and biome under the pointer show at the bottom left.
+
 - Mobs: cows, mooshrooms (with their mushrooms), pigs, sheep (in their wool colour, or
   sheared), chickens, squid and glow squid from the save are drawn in their rest pose in
   every engine, with the 26.x cold and warm variants and babies.

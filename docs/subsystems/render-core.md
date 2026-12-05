@@ -17,6 +17,8 @@ the mesh's memory (M8 task 1); meshing trims each section's lists to their lengt
 (`shrink_to_fit`, M8 task 2a: 100 → 70 bytes per quad, no slack). Far-terrain colours: `lod::LodPalette` (M8 task 5), one linear colour per block
 state from the meshing assets, see
 [far-terrain.md → Far-terrain colours](far-terrain.md#far-terrain-colours-aktis_renderlod-task-5-working).
+Map pictures (M18 task 1): `map::paint_tile` paints a map tile on the CPU, `map::map_palette`
+builds its colours, see "Map pictures" below.
 Far terrain in the preview (M8 task 6): `lod::mesh_far` meshes the columns per region tile
 (12-byte `FarVertex`), `PreviewRenderer::upload_far` / `clear_far` and two more pipelines
 draw them; see [far-terrain.md → Preview far terrain](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working).
@@ -669,6 +671,21 @@ entity; beam pyramid, column colours, blocking, height and rings; portal faces, 
 the picture's layer sum; flame placement, sprites and light; text layout and style tests;
 packing tests in `aktis-assets`. The task 6 and 7 models were also drawn with the 26.3
 jar's textures (scratch renders) and the Test save's 32 pots meshed.
+
+### Map pictures (`map`, M18 task 1)
+
+`paint_tile(&MapRegion, &LodPalette, &Biomes, MapLayer)` → RGBA8 (sRGB, straight alpha), one
+pixel per column, row by row. Columns without blocks are transparent.
+
+| Layer | Pixel |
+|---|---|
+| `Surface` | The top block's far-terrain colour in its biome (`LodPalette::color_in`). Under water: the ground's colour behind the water's, `min(0.5 + 0.03 · depth, 0.9)` water. Dry columns shaded like the game's maps by the column to the north: higher × 1.0, level × 0.86, lower × 0.71 (a tile's first row counts as level) |
+| `Biomes` | `biome_color(name)`: oceans blue (deep darker, cold and frozen paler), rivers light blue, beaches and deserts sand, badlands orange, snowy, frozen and ice biomes near white, swamps olive, jungles green, nether biomes red, crimson, warped, basalt and soul tones, the end purple; others a hue from an FNV-1a hash of the name (saturation 0.55, lightness 0.5), so a biome keeps its colour everywhere |
+
+`map_palette(stack, states, biomes, colors)` builds the colours: `MeshAssets::build_capped`
+with 16 px textures (`MAP_TEXTURE_SIZE`; only texture means are used), `BiomeTinting` with no
+blend, then `LodPalette::build_for`. The app rebuilds it when its map's state or biome table
+grows.
 
 ### Preview engine (`preview`)
 

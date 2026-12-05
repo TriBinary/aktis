@@ -124,6 +124,68 @@ impl AktisApp {
             egui::Color32::WHITE,
         );
     }
+    /// The middle of the workspace: the viewport or the chunk map (M18), with the Viewport |
+    /// Map switch in its top-right corner. A job's frame always shows the viewport.
+    pub(in crate::app) fn view_area_ui(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        let busy = self.engines_busy();
+        if self.view_area == ViewArea::Map && !busy {
+            self.map_ui(ui);
+        } else {
+            self.viewport_ui(ui);
+        }
+        if busy {
+            return;
+        }
+        let strip = egui::Rect::from_min_max(
+            rect.left_top() + egui::vec2(8.0, 8.0),
+            rect.right_top() + egui::vec2(-8.0, 36.0),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(strip)
+                .layout(egui::Layout::right_to_left(egui::Align::Min)),
+            |ui| {
+                theme::segmented(
+                    ui,
+                    &mut self.view_area,
+                    &[(ViewArea::Viewport, "Viewport"), (ViewArea::Map, "Map")],
+                );
+                if self.view_area == ViewArea::Map {
+                    ui.add_space(8.0);
+                    theme::segmented(
+                        ui,
+                        &mut self.map.layer,
+                        &[
+                            (aktis_render::map::MapLayer::Surface, "Surface"),
+                            (aktis_render::map::MapLayer::Biomes, "Biomes"),
+                        ],
+                    );
+                }
+            },
+        );
+    }
+
+    /// The chunk map of the Project panel's save, with its area outlined.
+    fn map_ui(&mut self, ui: &mut egui::Ui) {
+        let settings = &self.project.settings;
+        let request = settings.request(self.project.instances());
+        let source = request.as_ref().map(|r| crate::map_view::MapSource {
+            world: r.world.clone(),
+            jar: r.jar.clone(),
+            packs: r.packs.clone(),
+        });
+        let sel = settings.selection.normalized();
+        let area = crate::map_view::AreaOutline {
+            center: sel.center,
+            radius: sel.radius,
+            far_radius: sel.far_radius,
+        };
+        let camera = self.shown_scene().camera;
+        let camera = (camera.position, camera.forward());
+        self.map.ui(ui, source, area, camera);
+    }
+
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) {
         self.sync_aperture_mask();
         self.sync_sky_map();

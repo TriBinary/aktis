@@ -8,6 +8,8 @@
 //! - `far_terrain_time_and_memory`: reads the far terrain around `AKTIS_TEST_CENTER` with
 //!   detail radius `AKTIS_TEST_DETAIL` (default 8) and far radius `AKTIS_TEST_FAR` (default
 //!   64) and prints time, counts and memory per level.
+//! - `map_tiles_time`: reads every region as a map tile (M18) at levels 0, 2 and 4 and prints
+//!   the time per region.
 
 use std::time::Instant;
 
@@ -170,4 +172,34 @@ fn far_terrain_time_and_memory() {
         secs * 1e6 / (stats.loaded + stats.not_full + stats.failed).max(1) as f64
     );
     assert_eq!(stats.failed, 0);
+}
+
+/// Map tiles (M18 task 1): reads every region of the save at each level and prints the time
+/// per tile and the chunks read.
+#[test]
+fn map_tiles_time() {
+    let Some((world, _)) = open() else {
+        eprintln!("AKTIS_TEST_WORLD not set; skipping");
+        return;
+    };
+    let regions = world.map_regions(Dimension::Overworld).expect("regions");
+    assert!(!regions.is_empty(), "the save has region files");
+    for level in [0u8, 2, 4] {
+        let (mut states, mut biomes) = Default::default();
+        let t = Instant::now();
+        let mut chunks = 0;
+        for &r in &regions {
+            let tile = world
+                .load_map_region(Dimension::Overworld, r, level, &mut states, &mut biomes)
+                .expect("tile");
+            assert_eq!(tile.columns().len(), tile.side() * tile.side());
+            chunks += tile.stats.loaded;
+        }
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        eprintln!(
+            "level {level}: {} regions, {chunks} chunks in {ms:.0} ms ({:.1} ms per region)",
+            regions.len(),
+            ms / regions.len() as f64
+        );
+    }
 }

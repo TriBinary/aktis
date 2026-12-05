@@ -64,6 +64,7 @@
 | **Far terrain / far radius** | Terrain beyond the detail area, loaded only as a column heightfield and drawn coarser with distance, out to the far radius in chunks (M8, ADR 0019). |
 | **LOD (level of detail)** | Drawing far things with less data. Far-terrain levels L0–L4 keep one column per 1, 2, 4, 8 or 16 blocks square. |
 | **Heightmap (chunk)** | Per-column highest-block heights saved in each chunk (`Heightmaps`: `WORLD_SURFACE`, `MOTION_BLOCKING`, `MOTION_BLOCKING_NO_LEAVES`, `OCEAN_FLOOR`); far terrain is read from them. |
+| **Map tile** | One region file (32 × 32 chunks) read as top-down columns for the chunk map, at the far-terrain level that matches the zoom (`aktis_world::map::MapRegion`, M18). |
 | **Memory budget** | The most memory a load may use (Auto = 50 % of RAM); over it, the detail radius shrinks (M8, ADR 0020). |
 | **Re-centring** | Loading a new detail area around the camera in the background when it flies out of the current one (M8). |
 | **Scene** | Camera, sun, sky and fog settings: plain, serializable, animation-ready data. |

@@ -27,7 +27,9 @@ Parallel chunk reading (M8 task 2b, see "Loading"); `BlockGrid`, `BlockStates` a
 headers (M8 task 3, see "Loading"). Far terrain: `World::load_far` reads one column per
 `2ⁿ × 2ⁿ` blocks from chunk heightmaps (`lod`, M8 task 4), with the biome at each column's
 top (M10), see "Far terrain". Picking (M11 task 2): `BlockGrid::pick` finds the first
-visible block along a ray (see "Selection" below).
+visible block along a ray (see "Selection" below). Map tiles (M18 task 1):
+`World::load_map_region` reads one region as top-down columns, `World::map_regions` lists
+the region files (see "Map tiles").
 
 ## Design
 
@@ -48,6 +50,7 @@ visible block along a ray (see "Selection" below).
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
 | Picking (`pick`) | Working | `BlockGrid::pick(origin, dir, max_t, solid)` → `BlockHit { block, t, normal }`: clips the ray to the selection box and steps cell by cell (Amanatides–Woo DDA) to the first block whose id is `true` in `solid`. `BlockStates::pickable()` builds that table: everything but air, cave air, void air, barrier, light and structure void (`is_unseen`). Whole blocks only: a slab or flower counts as its full cube. Used by click to focus (M11). |
 | Far terrain (`lod`) | Working (M8 task 4) | Columns from `Heightmaps` + the two blocks they point at; see "Far terrain" below. |
+| Map tiles (`map`) | Working (M18 task 1) | One region file as far-terrain columns for the chunk map; see "Map tiles" below. |
 | Version range | Working (26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. Older chunk formats `Planned`. |
 
 ### Loading
@@ -106,6 +109,25 @@ worlds in tests, M8 task 6). `lod::grid_columns(&grid)` scans a block grid's who
 level-0 columns (highest non-air block; under fluids the highest other block; plants count),
 and `FarTerrain::with_detail_area(&grid)` adds them under the detail area (shader packs'
 Distant Horizons programs, M8 task 8).
+
+### Map tiles (`map.rs`, M18 task 1)
+
+`World::load_map_region(dim, (rx, rz), level, &mut BlockStates, &mut Biomes)` returns a
+`MapRegion`: the region's 32 × 32 chunks as far-terrain `Column`s at `level` (0–4), a tile
+`32 · (16 >> level)` columns a side, row by row from the north-west, with `FarStats` for its
+1024 chunks. Columns come from the same chunk parser as far terrain (heightmaps, else a
+block scan; `lod::parse_read`), so a tile's columns equal far terrain's for the same chunks.
+Chunks that are missing, not fully generated or unreadable stay `Column::EMPTY`; a missing
+region file is an empty tile. The chunks' bytes are read from the file in order and parsed
+in parallel (`rayon`); states and biomes are interned in chunk order, so ids don't depend on
+thread timing. `World::map_regions(dim)` lists `r.<x>.<z>.mca` files of at least a header
+(8 KiB), sorted. `MapRegion::set_chunk` places one chunk's columns (generated tiles in
+tests).
+
+Times (release, M5 Max, every region of the save, 2026-12-05; `lod_real.rs` →
+`map_tiles_time`): `Test` 16 regions (6 820 chunks) 44 ms per region at level 0, 18 ms at
+levels 2 and 4; `Test2` 9 regions (1 804 chunks) 25 and 10 ms. Level 0 includes the first
+reads from disk.
 
 ### File format (26.3, data version 5023)
 

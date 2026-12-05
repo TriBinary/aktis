@@ -11,6 +11,7 @@
 //!   ([`session_locked`]), and read changed chunks again ([`World::reload_chunks`]).
 //! - Read the entities of that box: data-driven ones (paintings, item frames, displays) and,
 //!   since M17, armor stands, the common mobs and the save's players.
+//! - Read whole regions as top-down columns for the chunk map ([`map::MapRegion`], M18).
 //! - Read the block entities that need their NBT to be drawn (signs, banners, heads, pots),
 //!   with their styled text ([`TextSpan`]).
 
@@ -24,6 +25,7 @@ mod light;
 mod living;
 mod load;
 pub mod lod;
+pub mod map;
 mod maps;
 mod pick;
 mod player;
@@ -380,6 +382,32 @@ impl World {
             .region_dir(dim)
             .ok_or(WorldError::NoDimension(dim.id()))?;
         lod::load(&dir, area, states, biomes, progress)
+    }
+
+    /// Reads region `region` of `dim` as one map tile at far-terrain `level` (0–4; M18 task
+    /// 1): the top column of every `2ⁿ × 2ⁿ` blocks of its saved, fully generated chunks,
+    /// interning blocks into `states` and biomes into `biomes`.
+    pub fn load_map_region(
+        &self,
+        dim: Dimension,
+        region: (i32, i32),
+        level: u8,
+        states: &mut BlockStates,
+        biomes: &mut Biomes,
+    ) -> Result<map::MapRegion, WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        map::load_region(&dir, region, level, states, biomes)
+    }
+
+    /// Region files of `dim` (`r.<x>.<z>.mca`), sorted; none when the dimension has no
+    /// region folder.
+    pub fn map_regions(&self, dim: Dimension) -> Result<Vec<(i32, i32)>, WorldError> {
+        match self.region_dir(dim) {
+            Some(dir) => map::list_regions(&dir),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Reads every block in `selection` of `dim` into a [`BlockGrid`].

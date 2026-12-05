@@ -17,6 +17,7 @@ mod job;
 mod job_runner;
 mod lens;
 mod loader;
+mod map_view;
 mod new_project;
 mod orbit;
 mod output;

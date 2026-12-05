@@ -204,7 +204,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/workspace/image.rs` | The Image workspace: Views, Render Image (a hidden still job into `renders/`, Stop and Cancel), the Renders strip, showing a render, A/B compare, Export… |
 | `render_history.rs` | An Image project's renders: `renders/NNNN.png` and `renders/index.toml` (engine, spp, size, time, view, pinned, stopped, tonemapper), keep 20 unpinned, numbering, delete dropped files; companions (`NNNN.exr`, `NNNN_s<digits>.png`, `dumps/NNNN.dump`) go with their render; `can_export` / `export` in any format (M15) |
 | `app/workspace/deliver.rs` | Video › Deliver: output presets, format details, ffmpeg, destination, what a render covers, the frame at the playhead and the render queue |
-| `app/workspace/viewport.rs` | The viewport: engines at the canvas times the Preview scale, overlays, frame guide, composition guides and safe areas, Key camera, the job's view |
+| `app/workspace/viewport.rs` | The viewport: engines at the canvas times the Preview scale, overlays, frame guide, composition guides and safe areas, Key camera, the job's view; `view_area_ui` (Viewport \| Map switch, M18) |
 | `app/workspace/video.rs` | Video parts: playback, the transport bar, Camera moves, the Orbit helper, the bottom panel, the render queue (adding jobs to the destination), jobs and encoding |
 | `project_dir.rs` | Project folders (M9): finding a picked project (`locate`: folder, its file, or a format-1 file), folder names, Save into a folder (refuses unrelated folders), a format-1 file's folder, the shown name, `thumbnail.png` (box-filtered to 512 px) |
 | `recent.rs` | The recent-projects list (`Recents`, up to 50, most recent first) and the Minecraft `Library` (install folders, resource and shader pack lists), both in `app.ron` |
@@ -225,6 +225,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
 | `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
 | `lens.rs` | Aperture images (M11): `import` into `lens/`, `load` (greyscale = luma × alpha, padded to a square, resampled to 256²), `resolve` against the project folder. `sync_aperture_mask` (Inspector) hands the shown camera's image to the path tracer each frame it changes; an unreadable image is a project note and the lens is round |
+| `map_view.rs` | The chunk map (M18 task 1): `MapView` (tiles as textures, pan, zoom, icons, area outline, hover line), its worker thread (reads and paints tiles), `level_for`, `biome_label`; see "Chunk map" |
 | `focus.rs` | Click to focus (M11): `pick_focus` = the focus distance of the block under a pixel (`BlockGrid::pick` along the pinhole ray, distance along the view direction) |
 
 ### Command line
@@ -1134,6 +1135,23 @@ BSL takes ~4 ms per frame) and 16 warm-up frames for a still view, then idles (s
 kind "warm-up"). The overlay shows "Shader Pack · <pack>" and "· warming up n / 16". Save
 PNG… is enabled after the warm-up and suggests `<world> <pack>.png` (`.zip` dropped).
 
+### Chunk map (M18 task 1)
+
+**Viewport | Map** in the top-right corner of the viewport area (Animate, and Image's live
+view) switches the middle of the workspace to a top-down map of the Project panel's save;
+**Surface | Biomes** beside it picks the layer. While a job holds the engines the viewport
+shows and the switch is hidden. Not saved: the app starts on Viewport.
+
+| Piece | Does |
+|---|---|
+| Source | The Project panel's instance (client jar and enabled packs) and save, as Load would use them; "Choose an instance and a save" without them. A new save starts over; new packs repaint the tiles. The overworld only (the app loads only the overworld) |
+| Worker | A thread per source: opens the save (region list, spawn, every saved player via `load_players`), the asset stack and biome colours, then reads wanted tiles (`World::load_map_region`) nearest the middle first and paints them (`aktis_render::map`). One block-state and biome table for the whole map; the palette is rebuilt when it grows. Tiles sent are not read again until the UI drops them |
+| Tiles | One region at the far-terrain level for the zoom: `level_for(blocks per pixel)` = 0 below 2, else ⌊log₂⌋ up to 4, so a tile is never coarser than the screen. Textures magnify with nearest and minify linearly. While a tile is read, another level of it (if held) is drawn. Least recently drawn tiles are dropped past 384 MiB (RGBA plus biome ids, `TILE_BUDGET`). Layers are separate tiles |
+| Pan, zoom | Drag pans; the scroll wheel zooms around the pointer, 1/8 to 16 blocks per point. The map opens on the area's centre (Custom centre or spawn) at 1 block per point and keeps its view while the save stays |
+| Marks | The detail square (ink) and far square (dim) of the Area settings, in whole chunks; spawn (a warning-colour diamond), saved players (ink dots), the camera (an error-colour arrow along its heading). Bottom left: the block x, z under the pointer and its biome ("Dark forest", other namespaces in brackets) |
+
+Selecting on the map (radius tool and chunk painting) is M18 task 2.
+
 ### To player (M10 task 6)
 
 The Camera tab's "To player" button puts the camera at the saved player's eyes (feet +
@@ -1416,6 +1434,8 @@ project file, if any, joins the recents).
   costlier engine afterwards (Shader Pack → Path Tracer) builds its geometry for the radius
   already loaded, which can exceed the budget by up to ~25 %. (Default: accept; the GPU
   out-of-memory scope keeps it from crashing. Revisit with re-centring, task 9.)
+- M18: the chunk map reads only the overworld, as loads do, and keeps no tiles on disk (a
+  big save is read again each run; about 10–45 ms per region). (Default: accept.)
 - Changing the selection doesn't reload by itself; press Load. (Default: explicit loads, since
   a big radius takes seconds.)
 - Raw mouse motion units differ by platform (macOS vs Windows raw input), so look speed may

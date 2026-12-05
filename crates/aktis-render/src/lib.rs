@@ -10,6 +10,7 @@ pub mod camera;
 pub mod export;
 pub mod fog;
 pub mod lod;
+pub mod map;
 pub mod mesh;
 pub mod path_overlay;
 pub mod preview;

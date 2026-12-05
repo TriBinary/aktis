@@ -23,7 +23,7 @@ finishes.
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Done |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Done |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Done |
-| M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Planned |
+| M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | In progress |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Planned |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
@@ -2476,7 +2476,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M18: Selection & imports (planned)
+### M18: Selection & imports (in progress)
 
 Goal: pick what to render on a map, cut into it, and render builds that aren't in a world.
 
@@ -2487,9 +2487,56 @@ Decisions:
    the default tool]
 3. Structure formats. [Vanilla `.nbt` structures, Sponge `.schem`, Litematica `.litematic`]
 
-- [ ] 1. **Chunk map** (world, app) *(Chunky: ChunkMap, MapView, SurfaceLayer, BiomeLayer;
+Answers (maintainer, 2026-12-05, all defaults):
+1. The map is drawn on the CPU from chunk heightmaps (the far-terrain column reader at level
+   0) with the far-terrain colours, biome tints and height shading; cached per region, in
+   memory only.
+2. Free-shape selections: any set of chunks; the radius tool stays the default.
+3. Structures: vanilla `.nbt`, Sponge `.schem`, Litematica `.litematic`. MCEdit
+   `.schematic` (numeric ids) is out.
+4. The map is a Viewport | Map switch over the viewport area; the Project panel's Centre
+   and Radius stay and follow the map.
+5. Zoom from 8 px per block to 1 px per 16 blocks; regions load lazily as they come into
+   view. Icons: spawn, every saved player (`load_players`) and the camera with its heading.
+   The map shows the chosen dimension.
+6. With a chunk set, far terrain stays a square around the set's bounding-box centre and
+   leaves out the selected chunks; re-centring is off (as with a custom Centre); the memory
+   estimate counts the set's chunks.
+7. Project file: `[world] chunks = [[z, x0, x1], …]` row runs; present = it overrides
+   `center` and `radius`. Format number stays 1; ADR.
+8. Clip box: a full box (min/max x, y, z) in a new `[clip]` scene table, off by default,
+   corners animatable.
+9. Whole blocks; clips detail blocks, far terrain, entities and props; cut faces stay open
+   (no caps).
+10. Applied without reloading: a uniform test in the preview and path tracer (camera and
+    shadow rays); shader packs get a discard injected into their terrain, entity and shadow
+    programs.
+11. Structures stand on a one-block grass floor under their footprint plus a 2-chunk
+    margin (can be turned off); their block entities and entities are read with the world's
+    readers.
+12. File › Open Structure… and drag and drop; the project stores `[world] structure` in
+    place of `save`; the jar comes from the Project panel's instance.
+13. Launchers: MultiMC forks, CurseForge, Modrinth App, with handmade layout fixtures;
+    also fix `scan_dir` on a single Prism instance assuming the default `InstanceDir`.
+14. Mod jars: every `mods/*.jar` of the instance (`.disabled` skipped), sorted by name,
+    above the client jar and below resource packs; on automatically and listed in the
+    Loaded box. Blocks mods draw with their own code aren't supported.
+15. Older worlds: 1.13–1.17 in M18 (pre-1.16 spanning long arrays, 1024-int biome arrays,
+    a small rename table so old names find the current jar's models). Pre-1.13 numeric ids
+    move to a later milestone.
+16. Pack overlays: each overlay whose format range includes the jar's format applies over
+    the base files, in listed order.
+17. One task at a time in roadmap order, with a review after each. ADRs: the chunk set in
+    the project file, the clip box across engines, structures as a world source.
+
+- [x] 1. **Chunk map** (world, app) *(Chunky: ChunkMap, MapView, SurfaceLayer, BiomeLayer;
       M1 "map-based selection")*: pan and zoom a top-down map; spawn, player and camera icons.
-      *Verify:* map tile tests on a generated world.
+      *Verify:* map tile tests on a generated world. Done: `World::load_map_region` (a
+      region as far-terrain columns), `aktis_render::map` (Surface and Biomes pictures),
+      the app's Viewport | Map switch with a tile worker; tile tests on a handmade region
+      and tiles, 10–45 ms per region on the test saves. Not yet checked by eye in the app
+      (smoke-test row 111). Chunky's map classes weren't read; the shading follows the
+      game's own maps.
 - [ ] 2. **Selecting on the map** (app, world) *(Chunky: SelectChunksInRadiusDialog)*: radius
       tool and free chunk painting; the project stores the chunk set. *Verify:* project round
       trip; the loader reads only selected chunks.

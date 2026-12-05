@@ -157,8 +157,8 @@ impl AktisApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| match showing {
-                _ if busy => self.viewport_ui(ui),
-                Showing::Live => self.viewport_ui(ui),
+                _ if busy => self.view_area_ui(ui),
+                Showing::Live => self.view_area_ui(ui),
                 Showing::Render(file) => self.render_view_ui(ui, &file),
                 Showing::Compare { a, b, split } => self.compare_ui(ui, &a, &b, split),
             });
