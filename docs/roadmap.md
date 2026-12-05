@@ -2601,9 +2601,20 @@ Answers (maintainer, 2026-12-05, all defaults):
       the app runs needs Rescan. Tests: a handmade mod jar's block meshes with its own
       texture, stack order, tag merging, the folder listing, the project file and the
       CLI. Not yet checked against a real modpack (smoke-test row 116).
-- [ ] 7. **Older worlds** (world) *(Chunky: legacy blocks)*: 1.13–1.17 chunk formats (with
+- [x] 7. **Older worlds** (world) *(Chunky: legacy blocks)*: 1.13–1.17 chunk formats (with
       their per-chunk biome arrays, which M10 doesn't read: those chunks show plains), then
-      pre-1.13 numeric ids. Low priority. *Verify:* generated legacy chunks.
+      pre-1.13 numeric ids. Low priority. *Verify:* generated legacy chunks. Done:
+      `aktis_world::legacy` turns a `Level` chunk into a 1.18+ one for the block loader
+      and the far-terrain reader (map included): spanning and unspanned packing, 256- and
+      1024-int biomes through a numeric biome table, renames (`legacy::rename`, also for
+      structure palettes), `TileEntities`, heightmaps from y 0, in-chunk entities before
+      20w45a; the panel's "Made before 1.13: not supported". Follow-up answers
+      (maintainer, 2026-12-05, defaults): 1.13's `postprocessed`/`fullchunk` count as full;
+      the packing follows the data version with the other as fallback; a 26.x jar is
+      assumed; lit by `isLightOn` or (1.13) light arrays; pre-1.13 chunks fail with one
+      log line. Pre-1.13 numeric ids move to a later milestone. Tests: generated 1.13,
+      1.15 and 1.16 chunks and a pre-1.13 one in a handmade save. Not yet checked on a
+      real old save (smoke-test row 117). Chunky's code wasn't read.
 - [ ] 8. **Large chunks and pack overlays** *(world.md, assets.md)*: external `.mcc` chunk
       files; `overlays.entries` in `pack.mcmeta`. *Verify:* fixtures.
 

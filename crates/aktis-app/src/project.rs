@@ -247,6 +247,8 @@ struct WorldSummary {
     name: String,
     version: Option<String>,
     spawn: Option<IVec3>,
+    /// Saved before 1.13 (numeric block ids, M18 task 7): its chunks can't be read.
+    pre_flattening: bool,
 }
 
 /// Save folder and centre chunk the saved-chunk counts belong to.
@@ -327,6 +329,10 @@ impl ProjectPanel {
                     name: w.info().name.clone(),
                     version: w.info().version_name.clone(),
                     spawn: w.info().spawn,
+                    pre_flattening: w
+                        .info()
+                        .data_version
+                        .is_none_or(|v| v < aktis_world::legacy::FLATTENING),
                 })
                 .map_err(|e| e.to_string())
         });
@@ -618,6 +624,10 @@ impl ProjectPanel {
             _ => None,
         };
         let open_in_game = summary_path.is_some_and(|p| self.session_locked(&p));
+        let pre_flattening = matches!(
+            &self.world_summary,
+            Some(Ok(w)) if w.pre_flattening && Some(&w.path) == self.settings.world.as_ref()
+        );
         let spawn = match &self.world_summary {
             Some(Ok(w)) if Some(&w.path) == self.settings.world.as_ref() => {
                 theme::row(ui, "", |ui| {
@@ -638,6 +648,9 @@ impl ProjectPanel {
 
         if open_in_game {
             theme::warn(ui, "Open in Minecraft");
+        }
+        if pre_flattening {
+            theme::warn(ui, "Made before 1.13: not supported");
         }
         if let Some(instance) = self.chosen_instance().cloned() {
             theme::rule(ui);

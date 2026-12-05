@@ -19,7 +19,7 @@ Runs on **macOS (Apple Silicon)** and **Windows**.
 
 ## Features
 
-- Open any Java Edition world (26.3) from the vanilla launcher, Prism Launcher, MultiMC forks,
+- Open any Java Edition world (1.13 to 26.3) from the vanilla launcher, Prism Launcher, MultiMC forks,
   CurseForge or the Modrinth App and select
   an area to render
 - Vanilla look from your own Minecraft installation, with resource packs stacked on top

@@ -25,6 +25,7 @@ mod datapacks;
 mod emission;
 mod entities;
 mod grid;
+pub mod legacy;
 mod level;
 mod light;
 mod living;
@@ -303,14 +304,22 @@ impl World {
     /// text displays; since M17 armor stands and the mobs of [`MobKind`]) whose position is
     /// inside `selection`, and the pictures of framed maps ([`ItemStack::map`], from the
     /// save's map files). Painting variants the save's enabled datapacks define are resolved
-    /// into [`PaintingRef::Inline`]. A dimension without an entity folder has no entities;
-    /// unreadable chunks and entities are counted in [`EntityStats`].
+    /// into [`PaintingRef::Inline`]. A dimension without an entity folder has no entities,
+    /// unless the save is older than 20w45a: its entities are read from the chunks (M18
+    /// task 7). Unreadable chunks and entities are counted in [`EntityStats`].
     pub fn load_entities(
         &self,
         dim: Dimension,
         selection: &Selection,
     ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
-        match self.entity_dir(dim) {
+        let in_chunks = self
+            .info
+            .data_version
+            .is_some_and(|v| (legacy::FLATTENING..legacy::ENTITY_FILES).contains(&v));
+        let dir = self
+            .entity_dir(dim)
+            .or_else(|| self.region_dir(dim).filter(|_| in_chunks));
+        match dir {
             Some(dir) => {
                 let (mut entities, mut stats) = entities::load(&dir, selection)?;
                 stats.maps = maps::attach(&self.root, &mut entities);

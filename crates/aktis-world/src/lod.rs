@@ -544,7 +544,10 @@ pub(crate) fn parse_read(cx: i32, cz: i32, level: u8, bytes: &[u8]) -> FarRead {
         }),
         Ok(None) => FarRead::NotFull,
         Err(msg) => {
-            log::warn!("far chunk {cx},{cz}: {msg}");
+            // An empty message was logged already (legacy chunks).
+            if !msg.is_empty() {
+                log::warn!("far chunk {cx},{cz}: {msg}");
+            }
             FarRead::Failed
         }
     }
@@ -554,9 +557,20 @@ pub(crate) fn parse_read(cx: i32, cz: i32, level: u8, bytes: &[u8]) -> FarRead {
 /// read from blocks.
 type ChunkColumns = (Vec<BlockState>, Vec<String>, Vec<Column>, bool);
 
-/// Parses one chunk's columns at `level`; `Ok(None)` if it isn't fully generated.
+/// Parses one chunk's columns at `level`; `Ok(None)` if it isn't fully generated. A 1.13–1.17
+/// chunk is converted first ([`crate::legacy`]); its problems are logged at debug level and
+/// come back as an empty message (the detail loader warns about them).
 fn parse_chunk(bytes: &[u8], level: u8) -> Result<Option<ChunkColumns>, String> {
     let chunk: RawFarChunk<'_> = fastnbt::from_bytes(bytes).map_err(|e| format!("bad NBT: {e}"))?;
+    if let Some(legacy) = &chunk.level {
+        return match crate::legacy::modernize(legacy, chunk.data_version) {
+            Ok(modern) => parse_chunk(&modern, level),
+            Err(e) => {
+                log::debug!("far chunk: {e:?}");
+                Err(String::new())
+            }
+        };
+    }
     if chunk.status.as_deref() != Some("minecraft:full") {
         return Ok(None);
     }
@@ -925,6 +939,11 @@ fn index_at(data: &[i64], palette_len: usize, k: usize) -> Option<u16> {
 
 #[derive(Deserialize)]
 struct RawFarChunk<'a> {
+    #[serde(rename = "DataVersion")]
+    data_version: Option<i32>,
+    /// 1.13–1.17 chunks keep everything in here.
+    #[serde(rename = "Level")]
+    level: Option<fastnbt::Value>,
     #[serde(rename = "Status")]
     status: Option<String>,
     #[serde(rename = "yPos")]

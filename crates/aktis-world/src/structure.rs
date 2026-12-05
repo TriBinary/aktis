@@ -245,9 +245,13 @@ impl Parsed {
             Selection::new(min, max)
         };
         let mut grid = BlockGrid::new(selection);
+        // Names of older versions under today's (M18 task 7); without a data version only
+        // the names that can't mean anything else.
+        let dv = self.data_version.unwrap_or(i32::MAX);
         let ids: Vec<BlockId> = self
             .palette
             .into_iter()
+            .map(|s| crate::legacy::rename(s, dv))
             .map(|s| {
                 if is_air(&s.name) {
                     Ok(AIR)

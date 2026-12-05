@@ -11,8 +11,8 @@ inside a selection.
 M10 (biomes, the saved player, live reload), M16 task 1 (block entities), M16 task 8
 (item components, framed maps' pictures, text displays), M17 tasks 1–3 (mobs, armor
 stands, players, datapack painting variants), M17 task 6 (what special items carry:
-`ItemBlockData`), M18 task 1 (map tiles), M18 task 2 (chunk sets) and M18 task 4
-(structure files).
+`ItemBlockData`), M18 task 1 (map tiles), M18 task 2 (chunk sets), M18 task 4
+(structure files) and M18 task 7 (1.13–1.17 saves).
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
@@ -56,7 +56,7 @@ its entities (see "Structure files"). The block light-level table lives here sin
 | Far terrain (`lod`) | Working (M8 task 4) | Columns from `Heightmaps` + the two blocks they point at; see "Far terrain" below. |
 | Map tiles (`map`) | Working (M18 task 1) | One region file as far-terrain columns for the chunk map; see "Map tiles" below. |
 | Chunk sets (`chunks`) | Working (M18 task 2) | `ChunkSet`: free-shape selections, loaded through their bounding box; see "Chunk sets" below. |
-| Version range | Working (26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. Older chunk formats `Planned`. |
+| Version range | Working (1.13–26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. 1.13–1.17 chunks are converted (M18 task 7, see "Older saves"). Pre-1.13 numeric ids `Planned` (a later milestone). |
 
 ### Loading
 
@@ -187,6 +187,40 @@ negative region and spanning values; light; reading by path; solid guesses).
 | `biomes` | `{palette: ["minecraft:plains", …], data?}`: 64 cells of 4×4×4 blocks, `⌈log2(len)⌉` bits each (no minimum), no spanning, index = `y·16 + z·4 + x`. Absent `data` = one biome. |
 | `Data.Player` / `players/data/<uuid>.dat` (26.x) / `playerdata/<uuid>.dat` (older) | `Pos: [d; x, y, z]` (feet), `Rotation: [f; yaw, pitch]`, `Dimension: "minecraft:overworld"` (before 1.16 an int: −1, 0, 1). |
 | Region header | 8 KiB: 1024 location entries (offset, sectors), then 1024 big-endian save times (seconds), entry = `x + 32·z` of the chunk in the region. |
+
+### Older saves (`legacy.rs`, M18 task 7)
+
+A chunk with a `Level` compound (data version below 2844) is turned into the NBT of a
+1.18+ chunk by `legacy::modernize`, then parsed like any other; the detail loader and
+the far-terrain reader (so far terrain and the chunk map too) share it.
+
+| Data version | Layout | Handling |
+|---|---|---|
+| < 1451 (before 1.13) | `Blocks` byte arrays, numeric ids | Counted as `failed`; one log line per run. The Project panel says "Made before 1.13: not supported" (from `level.dat`) |
+| 1451–2202 (1.13–1.14) | `Level.Biomes`: 256 ints, one per column | Each 4×4×4 cell takes the column near its middle |
+| 2203–2843 (1.15–1.17) | `Level.Biomes`: 1024 ints, cells `y·16 + z·4 + x` from y 0 | Section `Y` takes ints `Y·64…Y·64+63` |
+| < 2529 (before 1.16) | `BlockStates` and heightmaps span longs | Unpacked spanning (the other layout is tried if the length doesn't fit), packed again unspanned |
+| < 2681 (before 20w45a) | Entities in `Level.Entities` | Read from the chunk region files when `level.dat` is older and there is no `entities/` folder |
+| all | `Status` `full` (1.13: `postprocessed`, `fullchunk`) | Fully generated |
+| all | `TileEntities`, `Heightmaps` (from y 0, `yPos` 0) | Read as `block_entities` and the far-terrain heightmaps |
+
+Light: `isLightOn`, or (1.13, which has none) any section light array. Biome ids become
+names through `legacy::biome_name` (vanilla ids; removed biomes get what 1.18 turned them
+into, e.g. `mountains` → `windswept_hills`; others plains). Block names go through
+`legacy::rename`, also used for structure palettes:
+
+| Old | Now |
+|---|---|
+| `grass` | `short_grass` |
+| `grass_path` | `dirt_path` |
+| `sign`, `wall_sign` | `oak_sign`, `oak_wall_sign` |
+| `chain` | `iron_chain` |
+| `stone_slab` (before 18w43a) | `smooth_stone_slab` |
+| `cauldron` with `level` 1–3 | `water_cauldron` (level 0: `cauldron` without it) |
+| `*_wall` sides `true` / `false` | `low` / `none` |
+
+A 26.x jar is assumed; older client jars aren't supported. Old worlds span y 0–255, so
+the default height of −64…319 finds nothing below 0.
 
 ### Block grid
 
@@ -359,7 +393,7 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
 - Structures (M18 task 4): sky light doesn't spread sideways or dim through leaves and
   water, and the solid-block guess is by name. Sponge entity positions are taken as
   relative to the lowest corner (the format's documents differ between versions).
-  Pre-1.13 names show as unknown blocks until task 7.
+  Pre-1.13 structure formats (MCEdit `.schematic`) aren't read.
 
 - Block entities read only the NBT their look needs (signs, banners, heads, decorated
   pots); chests, beacons and the rest look the same whatever their NBT says, and beacon
@@ -378,8 +412,10 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
 - Reading worlds the game has open: answered in M10 (read-only, a note in the app,
   optional live reload). A chunk saved while Aktis reads its region could read as failed;
   the next save reports it again.
-- Biomes of 1.17-and-older chunks (a 1024-int array per chunk) aren't read; those chunks
-  read as plains. (Default: `Planned` with older chunk formats.)
+- Older saves (M18 task 7): the rename table covers only renames that change a model;
+  other old states (e.g. a property the game later changed) may show as unknown. Old
+  entities and block entities go through today's readers; fields that changed name since
+  are lost. Pre-1.13 saves aren't read. (Default: add renames when seen.)
 - Oversized chunks stored in external `c.<x>.<z>.mcc` files are not read (they count as
   `failed`). Rare; add if a real world needs it.
 - `BlockId` is `u16` (65 536 states). Enough for vanilla; revisit for heavily modded worlds.

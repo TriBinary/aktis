@@ -285,7 +285,7 @@ arguments or a missing project (`Failure::Args`).
 | Add folder | Native folder dialog (`rfd`); accepts a launcher's data folder, its instances folder or one instance (vanilla, Prism, MultiMC forks, CurseForge, Modrinth App); hover text "A launcher folder or one instance"; remembered |
 | Rescan | Re-reads install folders and saves |
 | Structure | Only with a structure file open (M18 task 4, ADR 0040; File › Open Structure… or a drop): its file name and Clear (back to the save); once loaded "Sponge v2 · 31 × 18 × 24" (format and size), or "File not found". Choosing a save clears it. The chosen instance's jar loads it |
-| Save | Saves of the chosen instance; shows the in-game name and version from `level.dat`. "Open in Minecraft" (warning colour) when the game holds the save's `session.lock` (checked at most every 5 s, `aktis_world::session_locked`); the world is still read, never written |
+| Save | Saves of the chosen instance; shows the in-game name and version from `level.dat`. "Open in Minecraft" (warning colour) when the game holds the save's `session.lock` (checked at most every 5 s, `aktis_world::session_locked`); the world is still read, never written. "Made before 1.13: not supported" (warning colour) for a save older than the flattening (M18 task 7); 1.13–1.17 saves load |
 | Resource packs | See "Resource packs" below |
 | Biome blend | 0–7 blocks (default 2): the square grass, foliage and water colours are averaged over (see "World look") |
 | Unknown | Mark (default) / Hide: blocks without a model show as a magenta-black cube or nothing (hover: "Blocks without a model") |

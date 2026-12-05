@@ -42,6 +42,12 @@ uses [Semantic Versioning](https://semver.org/).
   `--mod <jar>` adds one on the command line. Blocks a mod draws with its own code still
   show as unknown.
 
+- Older worlds: saves from 1.13 to 1.17 load, with their biomes, light, signs and other
+  block entities, mobs and armor stands, far terrain and chunk map. Renamed blocks (tall
+  grass, paths, signs, chains, cauldrons, walls…) show with today's models, and old
+  structure files get the same renames. Saves from before 1.13 aren't supported; the
+  Project panel says so.
+
 - Clip box: Inspector › Light › Clip cuts the world down to a box of whole blocks, in
   every engine and without reloading. Blocks outside it, far terrain, entities and props
   included, don't show, cast shadows or give light; cut faces stay open. On fills the

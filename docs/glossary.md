@@ -4,6 +4,7 @@
 |---|---|
 | **Client jar** | The Minecraft Java Edition client (vanilla: `versions/<v>/<v>.jar`; Prism and MultiMC forks: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`; CurseForge: `Install/versions/<v>/<v>.jar`; Modrinth App: `meta/versions/<v>/<v>.jar`); a zip with vanilla assets. |
 | **Game instance** | A game folder (`saves/`, `resourcepacks/`) plus the client jar of its version (`aktis_assets::GameInstance`). One per version for vanilla, one per instance or profile for the other launchers (Prism, MultiMC forks, CurseForge, Modrinth App). |
+| **Flattening** | The 1.13 change (data version 1451) from numeric block ids to named block states. Aktis reads saves from 1.13 on; 1.13–1.17 chunks are converted to the 1.18+ layout (`aktis_world::legacy`, M18 task 7). |
 | **Mod jar** | A jar in a game folder's `mods/` (Fabric, Forge, NeoForge, Quilt). Aktis reads only its `assets/` and `data/`, between the client jar and the resource packs (M18 task 6); it never runs mod code. |
 | **Game folder** | The folder holding `saves/` and `resourcepacks/` (vanilla root, a Prism or MultiMC instance's `.minecraft`/`minecraft`, or the CurseForge instance or Modrinth profile folder itself). |
 | **Resource pack** | Zip or folder that overrides assets (textures, models, blockstates). |

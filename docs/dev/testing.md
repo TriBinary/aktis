@@ -520,6 +520,12 @@ M18 task 6 (modded assets) added:
 | aktis-assets | `source.rs`: `mods_sit_between_the_jar_and_the_packs` (handmade mod zips without `pack.mcmeta`: packs win over mods, later mods over earlier ones and the jar, a broken jar left out, no warnings, `read_each` lowest first). `install.rs`: `mod_jars_are_the_jars_in_mods_by_name` (case-insensitive `.jar`, `.disabled`, folders, sub-folders and other files skipped; none for a vanilla root). `tags.rs`: `tag_files_add_up_across_the_jar_and_mods` |
 | aktis-app | `loader.rs`: `a_mod_block_draws_with_the_mods_assets` (a handmade mod jar with a blockstate, cube model and generated 16 px texture for `testmod:block`: unknown without it; with it the texture is in the array, six more quads, not counted as a pack). `project_file/tests.rs`: `mods_come_from_the_game_folder_unless_switched_off` (sorted from `<game_folder>/mods`, `mods = false` written only when off). `cli.rs`: `--mod` order and needing `--jar` |
 
+M18 task 7 (older worlds) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-world | `legacy/tests.rs`, a handmade save with generated chunks: `old_chunks_load_under_todays_names` (1.15.2 spanning 5-bit data, 1024-int biomes, renames incl. wall sides, block light, an old sign, an in-chunk armor stand; 1.13.2 `postprocessed` without `isLightOn`, 256-int biomes, the old stone slab; 1.16.5 unspanned, cauldrons, chains; a pre-1.13 chunk failing; a `carved` chunk not full), `old_heightmaps_give_far_columns` (spanning heightmaps, and the block scan without them), `both_packings_unpack_and_a_wrong_guess_falls_back`, `renames_follow_the_data_version` |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -650,5 +656,6 @@ cargo run --release
 | 114 | File › Open Structure… on a `.nbt`, a `.schem` and a `.litematic` (with signs, lamps and an armor stand); turn Floor off and Load; drop a `.schem` on Home; save the project and reopen it; with Live reload on, save the structure again from another tool | Each opens framed from the south-east on a grass floor, with its block entities and entities in place; torches light interiors in BSL; the Project panel shows Structure with format and size and hides the area settings and the map switch; Floor off leaves it floating; the Home drop starts an untitled Image project; the reopened project loads the structure with its camera; the saved file reloads on its own |
 | 115 | With PolyMC, CurseForge or the Modrinth App installed, open Home's library; Add folder on a MultiMC folder, a CurseForge instance and a Modrinth `profiles` folder; open a world from one of them | Their instances show with the launcher in brackets and the Minecraft version; one never launched is greyed out ("No client jar"); the world opens with that instance's packs |
 | 116 | Open a world from a modded instance (Fabric or Forge, with a content mod such as a decoration mod); turn Mods off and Apply; open the chunk map | Modded blocks draw with their textures (not magenta) and modded biomes tint grass; the Loaded box shows Mods with the count and names; Mods off brings back the unknown markers; the map colours modded blocks |
+| 117 | Open a 1.16 save and a 1.13 save (made with those game versions) with a 26.x instance; open the chunk map; choose a 1.12 save | Both load with their blocks, biome tints, signs and armor stands, far terrain and map; paths, tall grass and walls draw with today's models; the 1.12 save shows "Made before 1.13: not supported" |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

@@ -3,7 +3,8 @@
 //! Chunk format handled (1.18+ with 26.x palettes):
 //! `{Status, sections: [{Y, block_states: {palette, data}}]}`. Palette entries may be a plain
 //! string id, `{"": id}` (a string wrapped inside a mixed list), `{id, properties}` (26.x) or
-//! `{Name, Properties}` (before 26.x).
+//! `{Name, Properties}` (before 26.x). 1.13–1.17 chunks (a `Level` compound) are converted
+//! to this layout first ([`crate::legacy`], M18 task 7).
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -290,7 +291,10 @@ fn read_region(
                 Ok(Some(c)) => ChunkRead::Parsed(c),
                 Ok(None) => ChunkRead::NotFull,
                 Err(msg) => {
-                    log::warn!("chunk {cx},{cz}: {msg}");
+                    // An empty message was logged already (legacy chunks).
+                    if !msg.is_empty() {
+                        log::warn!("chunk {cx},{cz}: {msg}");
+                    }
                     ChunkRead::Failed
                 }
             },
@@ -305,7 +309,8 @@ enum DecodeError {
     Chunk(String),
 }
 
-/// Parses one chunk's NBT. Returns `Ok(None)` if the chunk isn't fully generated.
+/// Parses one chunk's NBT. Returns `Ok(None)` if the chunk isn't fully generated. A
+/// legacy chunk's problem is logged here and comes back as an empty message.
 fn parse_chunk(
     bytes: &[u8],
     cx: i32,
@@ -313,6 +318,15 @@ fn parse_chunk(
     sel: &Selection,
 ) -> Result<Option<ParsedChunk>, String> {
     let chunk: RawChunk = fastnbt::from_bytes(bytes).map_err(|e| format!("bad NBT: {e}"))?;
+    if let Some(level) = &chunk.level {
+        return match crate::legacy::modernize(level, chunk.data_version) {
+            Ok(modern) => parse_chunk(&modern, cx, cz, sel),
+            Err(e) => {
+                e.log(cx, cz);
+                Err(String::new())
+            }
+        };
+    }
     if chunk.status.as_deref() != Some("minecraft:full") {
         return Ok(None);
     }
@@ -541,6 +555,11 @@ fn unpack(data: &[i64], palette_len: usize) -> Option<Box<[u16; 4096]>> {
 
 #[derive(Deserialize)]
 struct RawChunk {
+    #[serde(rename = "DataVersion")]
+    data_version: Option<i32>,
+    /// 1.13–1.17: everything is in here (converted by [`crate::legacy::modernize`]).
+    #[serde(rename = "Level")]
+    level: Option<fastnbt::Value>,
     #[serde(rename = "Status")]
     status: Option<String>,
     #[serde(rename = "isLightOn")]

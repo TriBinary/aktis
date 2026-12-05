@@ -247,8 +247,9 @@ pub struct EntityStats {
     pub maps: usize,
 }
 
-/// Reads the supported entities inside `selection` from the entity region files in `dir`.
-/// A missing folder or region file just means no entities.
+/// Reads the supported entities inside `selection` from the entity region files in `dir`
+/// (`Entities`), or from the chunk region files of a save before 20w45a, which keep them in
+/// `Level.Entities` (M18 task 7). A missing folder or region file just means no entities.
 pub(crate) fn load(
     dir: &Path,
     selection: &Selection,
@@ -296,7 +297,9 @@ pub(crate) fn load(
                 }
             };
             stats.chunks += 1;
-            if let Some(Value::List(list)) = get(&root, &["Entities"]) {
+            let list = get(&root, &["Entities"])
+                .or_else(|| get(&root, &["Level"]).and_then(|l| get(l, &["Entities"])));
+            if let Some(Value::List(list)) = list {
                 for e in list {
                     collect(e, selection, &mut entities, &mut stats);
                 }
