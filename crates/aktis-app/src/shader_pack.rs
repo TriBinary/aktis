@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
-use aktis_render::GpuContext;
 use aktis_render::mesh::{MeshAssets, mesh_block_entities, mesh_entities, mesh_world};
+use aktis_render::{GpuContext, RenderEngine};
 use aktis_sp::atlas::Atlas;
 use aktis_sp::runner::ShaderPackRenderer;
 use aktis_sp::sky::CelestialTextures;
@@ -72,14 +72,23 @@ pub struct PackWorld {
     pub grid: Arc<BlockGrid>,
     /// The selection's drawable entities (paintings, item frames, displays).
     pub entities: Arc<Vec<Entity>>,
-    /// Block assets (the texture array the atlas is built from).
-    pub assets: MeshAssets,
+    /// Block assets (the texture array the atlas is built from), shared with the engines'
+    /// prop sources.
+    pub assets: Arc<MeshAssets>,
     /// Sun and moon textures from the world's jar and resource packs.
     pub celestial: CelestialTextures,
     /// View distance in blocks (`far`): the selection's radius plus half a chunk.
     pub render_distance: f32,
     /// Far terrain around the selection (M8 task 6; drawn by the preview so far).
     pub far: Option<Arc<aktis_world::lod::FarTerrain>>,
+}
+
+impl PackWorld {
+    /// A prop source for this world (M17 task 4): meshes the scene's props with its assets,
+    /// relative to its mesh origin.
+    pub fn prop_source(&self) -> aktis_render::mesh::PropSource {
+        aktis_render::mesh::PropSource::new(Arc::clone(&self.assets), self.grid.selection().min)
+    }
 }
 
 /// What a build is for: the pack and the world version (`None` = no world yet).
@@ -335,6 +344,7 @@ pub fn build_now(
     let grid = Arc::clone(&world.grid);
     let distance = world.render_distance;
     let biomes = world.assets.biomes().cloned();
+    let source = world.prop_source();
     let built = build(
         gpu,
         (pack.to_path_buf(), Some(0)),
@@ -346,6 +356,7 @@ pub fn build_now(
     engine.set_renderer(Some(built.renderer));
     engine.set_world(Some(grid), distance);
     engine.set_biomes(biomes);
+    engine.set_prop_source(Some(source));
     Ok(())
 }
 
@@ -476,10 +487,12 @@ impl ShaderPacks {
                         self.engine
                             .set_world(Some(Arc::clone(&w.grid)), w.render_distance);
                         self.engine.set_biomes(w.assets.biomes().cloned());
+                        self.engine.set_prop_source(Some(w.prop_source()));
                     }
                     _ => {
                         self.engine.set_world(None, 128.0);
                         self.engine.set_biomes(None);
+                        self.engine.set_prop_source(None);
                     }
                 }
                 self.built = Some((b.key, b.pack, b.compile_seconds, b.world_seconds));
@@ -507,6 +520,7 @@ impl ShaderPacks {
         }
         self.engine.set_world(None, 128.0);
         self.engine.set_biomes(None);
+        self.engine.set_prop_source(None);
         log::info!("shader pack: world geometry freed while another engine is in use");
     }
 

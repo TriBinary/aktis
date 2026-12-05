@@ -402,6 +402,8 @@ struct LoadedWorldData {
     pack_world: Arc<crate::shader_pack::PackWorld>,
     /// The shader pack built for it.
     pack: Option<PathBuf>,
+    /// The prop skins loaded with it (M17 task 4).
+    prop_skins: crate::loader::PropSkins,
 }
 
 /// A GPU device of its own, with every limit the adapter has and timestamps when there.
@@ -448,17 +450,19 @@ impl Stage {
             .request()
             .map_err(|missing| Failure::Render(missing.join(" ")))?;
         let engine = spec.engine;
+        let skins = crate::loader::prop_skins(self.root.as_deref(), &spec.scene.props);
         let loaded = self
             .world
             .as_ref()
-            .is_some_and(|(r, e, _)| *r == request && *e == engine);
+            .is_some_and(|(r, e, d)| *r == request && *e == engine && d.prop_skins == skins);
         if !loaded {
             self.world = None;
             self.preview.clear_world();
             self.pt.clear_world();
             self.sp.set_renderer(None);
-            let world = load_world(request.clone(), engine)?;
-            let data = self.upload(world, engine)?;
+            let world = load_world(request.clone(), skins.clone(), engine)?;
+            let mut data = self.upload(world, engine)?;
+            data.prop_skins = skins;
             self.world = Some((request, engine, data));
         }
         let (_, _, data) = self.world.as_mut().expect("just loaded");
@@ -556,16 +560,20 @@ impl Stage {
         let pack_world = Arc::new(crate::shader_pack::PackWorld {
             grid: Arc::clone(&w.grid),
             entities: Arc::clone(&w.shown_entities),
-            assets: w.assets,
+            assets: Arc::new(w.assets),
             celestial: w.celestial,
             render_distance: (w.radius as f32 + 0.5) * 16.0,
             far: w.far.clone(),
         });
+        // Props are meshed by each engine (ADR 0037).
+        self.preview.set_prop_source(Some(pack_world.prop_source()));
+        self.pt.set_prop_source(Some(pack_world.prop_source()));
         Ok(LoadedWorldData {
             grid: w.grid,
             tags: w.tags,
             pack_world,
             pack: None,
+            prop_skins: Vec::new(),
         })
     }
 
@@ -793,10 +801,21 @@ impl Stage {
 }
 
 /// Loads `request`'s world with the geometry `engine` renders, reporting the stages.
-fn load_world(request: LoadRequest, engine: EngineChoice) -> Result<LoadedWorld, Failure> {
+fn load_world(
+    request: LoadRequest,
+    prop_skins: crate::loader::PropSkins,
+    engine: EngineChoice,
+) -> Result<LoadedWorld, Failure> {
     eprintln!("loading {}", request.world.display());
     let started = Instant::now();
-    let mut task = LoadTask::spawn(request, None, Residency::for_engine(engine), None, || {});
+    let mut task = LoadTask::spawn(
+        request,
+        prop_skins,
+        None,
+        Residency::for_engine(engine),
+        None,
+        || {},
+    );
     loop {
         match task.poll() {
             LoadPoll::Running => std::thread::sleep(Duration::from_millis(20)),

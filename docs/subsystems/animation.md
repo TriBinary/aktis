@@ -58,6 +58,7 @@ track; everything else is a scalar track.
 | Fog | `density`, `height_falloff`, `base_height`, `color` (vec3, linear RGB), `anisotropy` |
 | Water (M13) | `water.wave_height`, `water.wave_frequency`, `water.color` (vec3, linear RGB), `water.clarity`, `water.murk`, `water.plane.height`; wave mode, colour mode and the plane switches are not keyed. Waves also move with the timeline clock (`FrameClock::time`) without any key |
 | Block light (M14) | `block_light.strength` |
+| Props (M17 task 4) | Per prop: `props.<name>.position` (vec3), `.yaw` (wraps like the camera's yaw), `.head`, `.body`, `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 degrees, each component on its own). Renaming a prop renames its tracks; deleting it removes them. The dope sheet shows one group per prop, named after it, with rows Position, Yaw, Head, Body, Left arm, Right arm, Left leg, Right leg |
 | Light groups (M15) | `post.light_groups.sun.strength`, `.sun.color`, `.sky.strength`, `.sky.color`, `.block.strength`, `.block.color` (colours vec3, linear RGB); path tracer with Passes on |
 
 Not keyframed, but driven by the timeline clock:
@@ -100,10 +101,10 @@ Interpolation modes (`Interp`):
 No editable Bézier handles in M7. Before the first key a track holds the first value; after
 the last key it holds the last.
 
-**Angles** (`yaw`, `roll`, `sun.azimuth`) take the shorter way round: before interpolating,
+**Angles** (`yaw`, `roll`, `sun.azimuth`, prop yaw) take the shorter way round: before interpolating,
 each key is unwrapped against the previous one (350° → 10° goes through 360°/0°); a
-difference of exactly 180° goes the positive way. Results are normalised: yaw and azimuth
-to 0–360°, roll to −180…180°. `pitch` and `sun.altitude` are not wrapped (they are clamped
+difference of exactly 180° goes the positive way. Results are normalised: yaw, prop yaw
+and azimuth to 0–360°, roll to −180…180°. `pitch` and `sun.altitude` are not wrapped (they are clamped
 ranges). Vector tracks other than position (`look_at`, `fog.color`) interpolate each
 component on its own.
 

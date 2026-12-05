@@ -16,7 +16,7 @@
 //! into the grid's block-state table and, for the preview, meshes it ([`build_far_mesh`]);
 //! for the path tracer it packs it ([`build_far_field`], M8 task 7).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -36,6 +36,25 @@ use anyhow::Context;
 use glam::IVec3;
 
 use crate::budget::{self, Budget, Fitted};
+
+/// Prop skin files (M17 task 4): (the prop's `skin` key, the file in the project folder),
+/// sorted, without repeats. Loaded into the texture array with the world's assets.
+pub type PropSkins = Vec<(String, PathBuf)>;
+
+/// The skin files `props` use, in the project folder `root` (none without a folder).
+pub fn prop_skins(root: Option<&Path>, props: &[aktis_scene::Prop]) -> PropSkins {
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    let mut out: PropSkins = props
+        .iter()
+        .filter(|p| p.kind == aktis_scene::PropKind::Player && !p.skin.is_empty())
+        .map(|p| (p.skin.clone(), root.join(&p.skin)))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
 
 /// What to load.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -265,9 +284,11 @@ impl LoadTask {
     /// Starts loading on a new thread. With `reuse`, its blocks are used instead of reading
     /// the save (the caller checks [`LoadRequest::same_blocks`]). With `budget`, the radius
     /// shrinks to the largest whose estimate fits it (ADR 0020). `wake` is called after every
-    /// progress message (use it to request a repaint).
+    /// progress message (use it to request a repaint). `prop_skins` are read into the
+    /// texture array (a missing or bad file is logged and the prop gets the default skin).
     pub fn spawn(
         request: LoadRequest,
+        prop_skins: PropSkins,
         reuse: Option<Reuse>,
         wanted: Residency,
         budget: Option<Budget>,
@@ -284,9 +305,15 @@ impl LoadTask {
                     let _ = tx.send(m);
                     wake();
                 };
-                let result = load(&request, reuse, wanted, budget, &cancelled, |stage| {
-                    send(Message::Stage(stage))
-                })
+                let result = load(
+                    &request,
+                    &prop_skins,
+                    reuse,
+                    wanted,
+                    budget,
+                    &cancelled,
+                    |stage| send(Message::Stage(stage)),
+                )
                 .map(Box::new);
                 match &result {
                     Err(_) if cancelled.load(Ordering::Relaxed) => {
@@ -325,8 +352,10 @@ impl LoadTask {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load(
     req: &LoadRequest,
+    prop_skins: &PropSkins,
     reuse: Option<Reuse>,
     wanted: Residency,
     budget: Option<Budget>,
@@ -366,13 +395,23 @@ fn load(
         .with_context(|| format!("opening client jar {}", req.jar.display()))?;
     let packs_used = stack.by_priority().count() - 1;
     // Player-head skins (M16 task 4): cached, or downloaded when the user allows it.
-    let skins = crate::skins::gather(
+    let mut skins = crate::skins::gather(
         &grid,
         &shown_entities,
         crate::skins::downloads(),
         crate::skins::cache_dir().as_deref(),
         &crate::skins::Http::new(),
     );
+    // Prop skins (M17 task 4), from the project's skins/ folder.
+    for (key, file) in prop_skins {
+        match std::fs::read(file)
+            .map_err(anyhow::Error::from)
+            .and_then(|png| Ok(aktis_assets::decode_skin(&png)?))
+        {
+            Ok(img) => skins.insert_prop_skin(key, img),
+            Err(e) => log::warn!("prop skin {}: {e:#}", file.display()),
+        }
+    }
     let mut assets =
         MeshAssets::build_for_grid(&stack, &grid, &shown_entities, &skins, req.max_texture_size);
     assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
@@ -870,7 +909,7 @@ pub(crate) mod tests {
     };
 
     fn run(req: LoadRequest, reuse: Option<Reuse>) -> anyhow::Result<Box<LoadedWorld>> {
-        let mut task = LoadTask::spawn(req, reuse, ALL, None, || {});
+        let mut task = LoadTask::spawn(req, Vec::new(), reuse, ALL, None, || {});
         loop {
             if let LoadPoll::Finished(r) = task.poll() {
                 return r;
@@ -897,7 +936,7 @@ pub(crate) mod tests {
         Arc::new(crate::shader_pack::PackWorld {
             grid: b.grid,
             entities: b.entities,
-            assets,
+            assets: Arc::new(assets),
             celestial: CelestialTextures::load(&stack),
             render_distance: 24.0,
             far: None,
@@ -909,7 +948,7 @@ pub(crate) mod tests {
         reuse: Option<Reuse>,
         wanted: Residency,
     ) -> anyhow::Result<Box<LoadedWorld>> {
-        let mut task = LoadTask::spawn(req, reuse, wanted, None, || {});
+        let mut task = LoadTask::spawn(req, Vec::new(), reuse, wanted, None, || {});
         loop {
             if let LoadPoll::Finished(r) = task.poll() {
                 return r;

@@ -266,6 +266,12 @@ pub trait RenderEngine {
     fn warm_up(&self) -> Option<Progress> {
         None
     }
+
+    /// Gives the engine what it needs to draw the scene's props (M17 task 4, ADR 0037):
+    /// from then on each `render` meshes `input.scene.props` when they change and draws
+    /// them beside the world. `None` drops the props. Engines without props ignore it (the
+    /// default).
+    fn set_prop_source(&mut self, _source: Option<mesh::PropSource>) {}
 }
 
 #[cfg(test)]

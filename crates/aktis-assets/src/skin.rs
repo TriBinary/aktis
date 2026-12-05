@@ -118,6 +118,8 @@ impl SkinOwner {
 pub struct Skins {
     images: HashMap<String, RgbaImage>,
     owners: HashMap<SkinOwner, SkinTexture>,
+    /// Keys of the props' skin files (M17 task 4), loaded whether or not an entity uses them.
+    props: std::collections::BTreeSet<String>,
 }
 
 impl Skins {
@@ -129,6 +131,18 @@ impl Skins {
     /// Adds the image of the skin with texture hash `hash`.
     pub fn insert_image(&mut self, hash: &str, image: RgbaImage) {
         self.images.insert(hash.to_owned(), image);
+    }
+
+    /// Adds a prop's skin file (M17 task 4) under `key` (the app uses its project path). The
+    /// meshing assets load every prop skin, so props can wear it without new assets.
+    pub fn insert_prop_skin(&mut self, key: &str, image: RgbaImage) {
+        self.props.insert(key.to_owned());
+        self.insert_image(key, image);
+    }
+
+    /// The keys of the prop skins.
+    pub fn prop_skins(&self) -> impl Iterator<Item = &str> {
+        self.props.iter().map(String::as_str)
     }
 
     /// Records the skin looked up for `owner`.

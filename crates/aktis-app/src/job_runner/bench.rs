@@ -179,7 +179,7 @@ fn m7_frame_times() {
         preview: true,
         path_tracer: true,
     };
-    let mut task = crate::loader::LoadTask::spawn(request, None, all, None, || {});
+    let mut task = crate::loader::LoadTask::spawn(request, Vec::new(), None, all, None, || {});
     let mut w = loop {
         match task.poll() {
             crate::loader::LoadPoll::Running => std::thread::sleep(Duration::from_millis(20)),
@@ -204,7 +204,7 @@ fn m7_frame_times() {
     let pack_world = Arc::new(PackWorld {
         grid: Arc::clone(&w.grid),
         entities: Arc::clone(&w.shown_entities),
-        assets: w.assets,
+        assets: Arc::new(w.assets),
         celestial: w.celestial,
         render_distance: (radius as f32 + 0.5) * 16.0,
         far: None,

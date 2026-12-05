@@ -6,11 +6,13 @@
 
 pub mod material;
 pub mod post;
+pub mod prop;
 pub mod solar;
 pub mod timeline;
 
 pub use material::{BlockLight, MaterialGroup, MaterialOverride, MaterialTarget};
 pub use post::{LightGroup, LightGroups, MAX_GROUP_STRENGTH, Post, Tonemapper};
+pub use prop::{Prop, PropField, PropKind, PropName, PropPose, SkinModel};
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -54,6 +56,10 @@ pub struct Scene {
     /// that match a block, the later one wins. At most [`material::MAX_MATERIALS`] are used.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub materials: Vec<MaterialOverride>,
+    /// Placed players and armor stands (M17 task 4, `[[props]]`), names unique. At most
+    /// [`prop::MAX_PROPS`] are drawn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<Prop>,
     /// Tonemapping and other settings for the finished image (M15, `[post]`); changing them
     /// needs no new samples.
     pub post: Post,

@@ -458,6 +458,16 @@ M17 round 1 (entity reading, armor stands, players, mobs) added:
 on the 26.3 saves (radius 8, 2026-12-05): Test meshes all 49 entities (2 778 quads), Test2
 its 26 mobs and 1 player (1 554 quads); none skipped.
 
+M17 round 2 (task 4: pose editor and props, ADR 0037) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-scene | `prop.rs`: `names_and_paths` (valid names, interned handles, track paths, `unique_prop_name`), `stands_start_in_their_default_pose`; `timeline/tests.rs`: `prop_tracks_animate_their_prop` (paths and kinds, keys on a prop's position and yaw taking the short way round, a missing prop changes nothing, the TOML round trip, rename and remove follow the prop) |
+| aktis-render | `mesh/tests.rs`: `props_mesh_with_their_pose_and_skin_file` (handmade jar: the default wide skin's 72 quads at the prop's feet, the stand drawn, `merged` counts every quad, a right arm at −90° reaches further south, a handmade skin file's texels used) |
+| aktis-pt | `props.rs`: `boxes_cover_each_prop_and_the_nearest_wins` (empty props get no box, the nearer prop wins, `t_max`, misses); GPU (`pt_gpu.rs`): `props_are_traced_and_match_the_preview` (a blue-skinned player prop: blue in the albedo view's centre, ≤ 1 % of pixels differ from the preview, moving the prop leaves the sky) |
+| aktis-sp | GPU (`engine_gpu.rs`): `props_are_drawn_in_the_terrain_passes` (a handmade terrain pack draws the blue prop through the engine's prop source; moving it away leaves the sky) |
+| aktis-app | `skins.rs`: `prop_skins_import_and_download_by_name` (copied into `skins/`, numbered on a clash, reused when the same, slim guessed, bad PNGs refused; download through the profile API and texture host only, bad names and unknown players refused); `focus.rs`: `place_stands_on_top_of_the_clicked_block`; project files: two props (one with a skin, one small stand without base plate) and a prop track round-trip, `[[props]]` and the `"props.<name>.head"` track key in the text, the scene through serde |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -576,5 +586,8 @@ cargo run --release
 | 102 | A beacon on a pyramid under stained glass, a filled end portal, torches and lit candles; Path Tracer | A coloured beam rises to the sky and lights the ground; the portal shows a glowing starfield; flames glow |
 | 103 | An item frame with a filled map, frames with a dyed leather helmet and a custom-model item from a pack, a text display with a background | The map shows its picture; the helmet takes its dye; the pack's custom model shows; the text is readable from both sides |
 | 104 | The same world with a shader pack (BSL) | Block entities draw as terrain with no errors in the log |
+| 105 | Inspector › Props: Add Player and Armor stand; Place each on a block; set yaw, arms and legs; rename one; Delete one; Undo | Props stand where clicked in every engine (Preview, Path Tracer, a shader pack); poses follow the fields; the rename keeps the prop; Undo brings back the deleted prop |
+| 106 | A Video project: key a prop's position and right arm at two times; play; rename it | The prop walks and waves in playback and in a rendered frame; its tracks follow the rename |
+| 107 | Skin › Choose… a slim skin PNG; Download a player's skin by name (Skins › Download off); Save, reopen | The skins show after a short reload, Model set from each skin; files appear in the project's `skins/`; everything comes back after reopening |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

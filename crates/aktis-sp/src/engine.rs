@@ -43,6 +43,10 @@ pub struct ShaderPackEngine {
     /// The last animation frame rendered and its camera: the next frame's "previous" when
     /// it follows directly (`FrameClock::follows`).
     last_frame: Option<(u32, Camera)>,
+    /// Meshes the scene's props (M17 task 4, ADR 0037).
+    prop_source: Option<aktis_render::mesh::PropSource>,
+    /// The renderer's prop layer is out of date (new renderer, world or source).
+    props_stale: bool,
 }
 
 impl Default for ShaderPackEngine {
@@ -58,6 +62,8 @@ impl Default for ShaderPackEngine {
             generation: 0,
             size: None,
             last_frame: None,
+            prop_source: None,
+            props_stale: true,
         }
     }
 }
@@ -71,12 +77,14 @@ impl ShaderPackEngine {
         self.size = None;
         self.last_frame = None;
         self.generation += 1;
+        self.props_stale = true;
     }
 
     /// Takes the renderer out (e.g. to upload another world on a worker thread).
     pub fn take_renderer(&mut self) -> Option<ShaderPackRenderer> {
         self.size = None;
         self.generation += 1;
+        self.props_stale = true;
         self.renderer.take()
     }
 
@@ -97,6 +105,35 @@ impl ShaderPackEngine {
         self.grid = grid;
         self.render_distance = render_distance.max(16.0);
         self.warm = 0;
+        self.props_stale = true;
+    }
+
+    /// Brings the renderer's prop layer up to `props`: meshed by the prop source, turned
+    /// into pack vertices as entities (`mc_Entity` −1) with the world's light.
+    fn prepare_props(&mut self, gpu: &GpuContext, props: &[aktis_scene::Prop]) {
+        let (Some(source), Some(renderer), Some(grid)) =
+            (&mut self.prop_source, &mut self.renderer, &self.grid)
+        else {
+            return;
+        };
+        if self.props_stale {
+            source.invalidate();
+            self.props_stale = false;
+        }
+        let Some(meshes) = source.update(props) else {
+            return;
+        };
+        let Some(atlas) = renderer.atlas_layout() else {
+            return;
+        };
+        let ids = crate::block_ids::BlockIdMap::default();
+        let builder = crate::geometry::SectionBuilder::new(grid, atlas, &ids);
+        let sections: Vec<_> = meshes
+            .props
+            .iter()
+            .flat_map(|m| m.sections.iter().map(|s| builder.section(s, m.origin)))
+            .collect();
+        renderer.set_props(gpu, meshes.origin, &sections);
     }
 
     /// Horizontal distance from `p` to the nearest edge of the detail area (the world's
@@ -140,6 +177,7 @@ impl RenderEngine for ShaderPackEngine {
     }
 
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
+        self.prepare_props(gpu, &input.scene.props);
         let edge = self.distance_to_detail_edge(input.scene.camera.position);
         let biome = self.camera_biome(input.scene.camera.position.floor().as_ivec3());
         let Some(renderer) = self.renderer.as_mut() else {
@@ -206,6 +244,11 @@ impl RenderEngine for ShaderPackEngine {
 
     fn reset(&mut self) {
         self.warm = 0;
+    }
+
+    fn set_prop_source(&mut self, source: Option<aktis_render::mesh::PropSource>) {
+        self.prop_source = source;
+        self.props_stale = true;
     }
 
     fn warm_up(&self) -> Option<Progress> {

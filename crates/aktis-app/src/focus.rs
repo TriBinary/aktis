@@ -1,9 +1,10 @@
-//! Click to focus (M11 task 2): the focus distance from the block under a pixel.
+//! Click to focus (M11 task 2): the focus distance from the block under a pixel; and
+//! Props › Place (M17 task 4): the spot on top of the block under a pixel.
 
 use aktis_render::camera::CameraRig;
 use aktis_scene::{Camera, MIN_FOCUS_DISTANCE};
 use aktis_world::BlockGrid;
-use glam::{IVec3, Vec2};
+use glam::{IVec3, Vec2, Vec3};
 
 /// How far a pick looks, in blocks.
 pub const MAX_PICK_DISTANCE: f32 = 4096.0;
@@ -20,11 +21,25 @@ pub fn pick_focus(grid: &BlockGrid, camera: &Camera, size: (u32, u32), pixel: Ve
     Some((hit.t * dir.dot(rig.forward)).max(MIN_FOCUS_DISTANCE))
 }
 
+/// Where a prop dropped on the block under `pixel` stands: the middle of that block's top
+/// (feet position, world blocks); `None` over the sky.
+pub fn pick_place(
+    grid: &BlockGrid,
+    camera: &Camera,
+    size: (u32, u32),
+    pixel: Vec2,
+) -> Option<Vec3> {
+    let rig = CameraRig::new(camera, IVec3::ZERO, size);
+    let (origin, dir) = rig.ray(pixel)?;
+    let solid = grid.states().pickable();
+    let hit = grid.pick(origin, dir, MAX_PICK_DISTANCE, &solid)?;
+    Some(hit.block.as_vec3() + Vec3::new(0.5, 1.0, 0.5))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use aktis_world::{BlockState, Selection};
-    use glam::Vec3;
 
     fn wall_grid() -> BlockGrid {
         // A stone wall at z = 20, x −4…4, y 60…68.
@@ -92,6 +107,18 @@ mod tests {
         up.pitch = -60.0;
         assert_eq!(
             pick_focus(&wall_grid(), &up, (200, 100), Vec2::new(100.0, 50.0)),
+            None
+        );
+    }
+
+    #[test]
+    fn place_stands_on_top_of_the_clicked_block() {
+        let p = pick_place(&wall_grid(), &camera(), (200, 100), Vec2::new(100.0, 50.0)).unwrap();
+        assert_eq!(p, Vec3::new(0.5, 65.0, 20.5));
+        let mut up = camera();
+        up.pitch = -60.0;
+        assert_eq!(
+            pick_place(&wall_grid(), &up, (200, 100), Vec2::new(100.0, 50.0)),
             None
         );
     }

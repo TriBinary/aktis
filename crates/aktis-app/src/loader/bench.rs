@@ -294,7 +294,7 @@ fn m8_big_world() {
     let pack_world = Arc::new(PackWorld {
         grid: Arc::clone(&grid),
         entities: Arc::new(entities),
-        assets,
+        assets: Arc::new(assets),
         celestial,
         render_distance: (radius as f32 + 0.5) * 16.0,
         far: None,

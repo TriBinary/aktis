@@ -95,6 +95,17 @@ impl Atlas {
         })
     }
 
+    /// The layout alone (tile grid, no texels): enough for [`Self::uv`] and [`Self::size`],
+    /// kept to build the prop layer's vertices after the texels are uploaded.
+    pub fn layout(&self) -> Self {
+        Self {
+            mips: Vec::new(),
+            normal: None,
+            specular: None,
+            ..*self
+        }
+    }
+
     /// Atlas size in pixels (the `atlasSize` uniform).
     pub fn size(&self) -> (u32, u32) {
         (self.columns * self.tile, self.rows * self.tile)

@@ -43,3 +43,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0034](0034-generated-textures-in-the-shared-array.md) | Generated textures (sign text, banner designs) are packed several to a layer into the shared texture array, whose layer size rises for them | Accepted |
 | [0035](0035-block-entities-as-mesh-quads.md) | Block entities are meshed into the shared world mesh from Aktis's own geometry tables, as terrain for shader packs; since M17 also save mobs, armor stands and players | Accepted |
 | [0036](0036-player-head-skin-downloads.md) | Player-head skins are downloaded only when the user turns it on, only from Mojang's hosts, by the app; cached by texture hash and used offline | Accepted |
+| [0037](0037-prop-layer-per-engine.md) | Props are a small layer of their own in every engine (preview buffers, a path-traced box table, an extra shader-pack draw), meshed by each engine from the kept assets | Accepted |

@@ -16,6 +16,7 @@ pub mod lens;
 pub mod lights;
 pub mod materials;
 pub mod passes;
+pub mod props;
 pub mod shading;
 pub mod tiles;
 pub mod timer;

@@ -688,17 +688,60 @@ pub(crate) struct LivingAssets {
     /// Image sizes (width, height) by image index, until finished.
     sizes: HashMap<usize, (u32, u32)>,
     equipment: HashMap<String, Option<EquipmentAsset>>,
-    plans: HashMap<usize, Plan>,
+    plans: HashMap<PlayerKey, Plan>,
 }
 
+/// What picks a player's skin.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PlayerKey {
+    id: Option<u128>,
+    skin: Option<String>,
+    slim: Option<bool>,
+}
+
+impl PlayerKey {
+    fn of(p: &PlayerData) -> Self {
+        Self {
+            id: p.id,
+            skin: p.skin.clone(),
+            slim: p.slim,
+        }
+    }
+}
+
+/// Textures always loaded, so props (M17 task 4) can be added without new assets: the armor
+/// stand and the classic and slim default skins.
+const PROP_TEXTURES: [&str; 3] = [
+    "minecraft:entity/player/wide/steve",
+    "minecraft:entity/player/slim/alex",
+    "minecraft:entity/armorstand/armorstand",
+];
+
 impl LivingAssets {
-    /// Loads what entity `index` needs. Items held and worn as items go through
+    /// Loads the textures props may need: [`PROP_TEXTURES`] (the armor stand's old name
+    /// too) and every prop skin in `skins`.
+    pub(crate) fn load_prop_textures(
+        ea: &mut EntityAssets,
+        builder: &mut EntryBuilder<'_>,
+        skins: &Skins,
+    ) {
+        let fixed = [
+            asset(&[PROP_TEXTURES[0]]),
+            asset(&[PROP_TEXTURES[1]]),
+            asset(&ARMOR_STAND),
+        ];
+        let files = skins.prop_skins().map(|k| TexKey::Skin(k.to_owned()));
+        for key in fixed.into_iter().chain(files) {
+            ea.living.request(builder, &mut ea.images, key, skins);
+        }
+    }
+
+    /// Loads what entity `e` needs. Items held and worn as items go through
     /// `ea.load_item`.
     pub(crate) fn load(
         ea: &mut EntityAssets,
         builder: &mut EntryBuilder<'_>,
         skins: &Skins,
-        index: usize,
         e: &Entity,
     ) {
         match &e.kind {
@@ -724,7 +767,7 @@ impl LivingAssets {
                 ea.living
                     .request(builder, &mut ea.images, key.clone(), skins);
                 ea.living.plans.insert(
-                    index,
+                    PlayerKey::of(p),
                     Plan {
                         skin: Some((key, slim)),
                     },
@@ -838,6 +881,16 @@ impl LivingAssets {
 /// The skin of a player: the one the app looked up for its UUID, else the default skin for
 /// the UUID; and whether the arms are slim.
 fn player_skin(p: &PlayerData, skins: &Skins) -> (TexKey, bool) {
+    if let Some(key) = &p.skin
+        && skins.image(key).is_some()
+    {
+        return (TexKey::Skin(key.clone()), p.slim.unwrap_or(false));
+    }
+    if p.skin.is_some() || p.slim.is_some() {
+        // A prop without a usable skin file: the default skin of its arm width.
+        let id = PROP_TEXTURES[usize::from(p.slim == Some(true))];
+        return (asset(&[id]), p.slim == Some(true));
+    }
     if let Some(t) = p.id.and_then(|id| skins.owner(&SkinOwner::Id(id)))
         && skins.image(&t.hash).is_some()
     {
@@ -905,20 +958,27 @@ fn baby_head_offset(kind: MobKind) -> Option<Vec3> {
 }
 
 /// Draws a mob, armor stand or player; `false` if it has nothing to draw.
-pub(crate) fn draw(
-    sink: &mut Sink<'_>,
-    ea: &EntityAssets,
-    index: usize,
-    e: &Entity,
-    base: Vec3,
-) -> bool {
+pub(crate) fn draw(sink: &mut Sink<'_>, ea: &EntityAssets, e: &Entity, base: Vec3) -> bool {
     let before = sink.quads;
     match &e.kind {
         EntityKind::Mob(m) => draw_mob(sink, ea, m, e, base),
         EntityKind::ArmorStand(a) => draw_stand(sink, ea, a, e, base),
         EntityKind::Player(p) => {
-            if let Some(plan) = ea.living.plans.get(&index) {
+            if let Some(plan) = ea.living.plans.get(&PlayerKey::of(p)) {
                 draw_player(sink, ea, p, plan, e, base);
+            } else if p.slim.is_some() {
+                // A prop: its skin file if loaded, else the default skin of its arm width.
+                let slim = p.slim == Some(true);
+                let file = p
+                    .skin
+                    .as_ref()
+                    .map(|k| TexKey::Skin(k.clone()))
+                    .filter(|k| ea.living.tex(k).is_some());
+                let key = file.unwrap_or_else(|| asset(&[PROP_TEXTURES[usize::from(slim)]]));
+                let plan = Plan {
+                    skin: Some((key, slim)),
+                };
+                draw_player(sink, ea, p, &plan, e, base);
             }
         }
         _ => {}
@@ -1059,12 +1119,9 @@ fn draw_player(
     e: &Entity,
     base: Vec3,
 ) {
-    let [yaw, pitch] = e.rotation;
+    let yaw = e.rotation[0];
     let root = model_root(base, yaw, PLAYER_SCALE, LIFT);
-    let pose = Pose {
-        head: Vec3::new(pitch, 0.0, 0.0),
-        ..Pose::STANDING
-    };
+    let pose = p.pose;
     let slim = plan.skin.as_ref().is_some_and(|(_, s)| *s);
     if let Some(tex) = plan.skin.as_ref().and_then(|(k, _)| ea.living.tex(k)) {
         let legacy = tex.size.y < 64.0;

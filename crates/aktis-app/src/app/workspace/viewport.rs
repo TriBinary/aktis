@@ -262,6 +262,7 @@ impl AktisApp {
         }
 
         self.focus_pick_ui(ui, &response, image_rect, size);
+        self.prop_place_ui(ui, &response, image_rect, size);
 
         // Overlays.
         let painter = ui.painter_at(rect);
@@ -406,6 +407,65 @@ impl AktisApp {
             self.playhead,
         );
         self.focus_pick = false;
+    }
+    /// Props › Place (M17 task 4): while on, a click on the image stands the prop on top of
+    /// the block under it (keyed when its position track is on); Esc cancels, the sky
+    /// changes nothing.
+    fn prop_place_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        image_rect: egui::Rect,
+        size: (u32, u32),
+    ) {
+        let Some(name) = self.props_state.place.clone() else {
+            return;
+        };
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.props_state.place = None;
+            return;
+        }
+        if response.hover_pos().is_some_and(|p| image_rect.contains(p)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        overlay_text(
+            &ui.painter_at(response.rect),
+            response.rect.center_bottom() - egui::vec2(0.0, 12.0),
+            egui::Align2::CENTER_BOTTOM,
+            &format!("Click to place {name}"),
+            egui::Color32::WHITE,
+        );
+        let Some(pos) = response
+            .clicked()
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            .filter(|p| image_rect.contains(*p))
+        else {
+            return;
+        };
+        let Some(w) = &self.session.world else {
+            return;
+        };
+        let rel = (pos - image_rect.min) / image_rect.size();
+        let pixel = glam::Vec2::new(rel.x * size.0 as f32, rel.y * size.1 as f32);
+        let before = self.shown_scene();
+        let Some(at) = crate::focus::pick_place(&w.blocks.grid, &before.camera, size, pixel) else {
+            return;
+        };
+        let mut after = before.clone();
+        let Some(p) = after.props.iter_mut().find(|p| p.name == name) else {
+            self.props_state.place = None;
+            return;
+        };
+        p.position = at;
+        animate::route_edit(
+            &mut self.timeline,
+            &mut self.scene,
+            &before,
+            &after,
+            self.playhead,
+        );
+        self.props_state.place = None;
     }
     /// "Camera not keyed" with a Key camera button, while the fly camera has moved values
     /// the timeline animates.

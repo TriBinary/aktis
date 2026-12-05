@@ -65,7 +65,8 @@ come from the cache, or from Mojang when Home › Minecraft › Skins › Downlo
 **Mobs, armor stands and players (M17):** the loader reads the save's players with its
 entities and draws mobs, armor stands and players; World › Mobs, Armor stands and Players
 switch them (see "World look"). Players' skins are looked up like heads' (see "Player-head
-skins").
+skins"). Props (task 4, ADR 0037): Inspector › Props places, poses and animates players and
+armor stands, with skins from a file or downloaded by name (see "Props").
 
 ## Design
 
@@ -397,6 +398,32 @@ them to `MeshAssets::build_for_grid`; heads and players without one show a defau
 - **Network:** `ureq` with rustls, 5 s per request, at most 1 MiB, 8 at once. Only
   `textures.minecraft.net` URLs are fetched for skins; a response that isn't a 64×64 or
   64×32-shaped PNG is dropped. Failures are logged and the head keeps its default skin.
+
+### Props (M17 task 4, ADR 0037)
+
+Inspector › Props (`inspector/props.rs`) edits `scene.props` (scene.md → "Props").
+
+| Piece | Detail |
+|---|---|
+| Add | **Player** / **Armor stand** (disabled at 64 props): a prop named "Player", "Armor stand" (then "Player 2"…) on the block in the middle of the view (`focus::pick_place` on the centre pixel), else 4 blocks in front of the camera, facing the camera; it becomes the chosen prop |
+| List | One selectable row per prop; "No props." when empty |
+| Name | Committed when the field loses focus if `valid_prop_name` and not taken ("Name taken" / "Not a valid name" while typing); renames the prop's tracks (`Timeline::rename_prop`) |
+| Position, Yaw, parts | Position (three drag boxes, 0.05 blocks), **Place**, Yaw (degrees), Head, Body, Left arm, Right arm, Left leg, Right leg (x, y, z degrees); each with its ◆. Edits go through `animate::route_edit`, so they key where a track is on |
+| Place | Disabled without a world. While on, a crosshair and "Click to place `<name>`" show; a click on the viewport image stands the prop on top of the block under it (`focus::pick_place`, through `route_edit`, an undo step); the sky changes nothing; Esc or Place again cancels |
+| Player | **Skin**: the file name or "Default"; **Choose…** copies a PNG into the project's `skins/` (`skins::import_prop_skin`; an untitled project is saved first; numbered on a name clash) and sets Model from its arm pixels (`skin_is_slim`); **Default** clears it. **Download**: a player name and **Get** (on click only, also with Home › Minecraft › Skins › Download off): `skins::download_by_name` on its own thread (`SkinDownload`), the profile API then the texture host as for heads, copied into `skins/` as `<name>.png`, Model from the profile. **Model**: Classic / Slim |
+| Armor stand | Arms, Base plate, Small |
+| Delete | Removes the prop and its tracks (`Timeline::remove_prop`) |
+
+- **Skins in the texture array:** a load reads the skin files the props name
+  (`loader::prop_skins`, from the project folder) into `Skins::insert_prop_skin`. When
+  props name a skin the shown world lacks, `maybe_reload_prop_skins` reloads with the same
+  blocks (Apply's path), keeping the camera; not while loading, playing or rendering jobs.
+  `aktis render` loads the job's prop skins with its world.
+- **Engines:** `install_world` gives the preview and the path tracer `PackWorld::prop_source()`;
+  the shader-pack engine gets it when its build is picked up (`ShaderPacks::poll`,
+  `build_now`). `aktis render` does the same for its engines. `PackWorld::assets` is an
+  `Arc<MeshAssets>` shared with the sources.
+- Props have no gizmo; the dope sheet shows one group per prop (animation.md).
 
 ### Saved state
 
@@ -1168,6 +1195,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 |---|---|
 | Camera | Position, yaw and pitch readouts, Roll, **Projection** (M11 tasks 5–6: Perspective, Orthographic, Fisheye, Stereographic, 360° (equirectangular), Panoramic (slot), VR left, VR right, VR both (M11 task 7: omni-directional stereo, both = left eye on top); tooltip "Fisheye, panoramas and VR: path tracer only", the preview and shader packs show a perspective stand-in; not keyed, so it edits the base scene; choosing 360° or one VR eye sets the canvas to 2:1 and VR both to 1:1, `Canvas::with_ratio` from `Projection::canvas_ratio`, keeping the width, even sides in Video, and a note under it says "Canvas set to 2:1" (or 1:1), or warns "Canvas isn't 2:1" with **Fix** if the canvas was changed since; with a VR projection, **Eye gap**: eye separation in blocks, 0–1, ◆ keyable), FOV (vertical; stays when the canvas changes; up to 110° for perspective, 360° fisheye, 300° stereographic, 150° panoramic; none for 360°) or **Height** (orthographic view height in blocks, 0.1–1024, logarithmic, ◆ keyable) instead, **Isometric** (M11 task 5): NE, NW, SE, SW buttons turn the camera into an orthographic view from that corner (`iso::preset`: yaw 45/315/135/225°, pitch 35.26° = atan(1/√2), roll 0), keeping the first block on the view axis (or the focus point) in the middle and putting the camera 256 blocks back from it, Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
 | Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), Block light (Strength, ◆ keyable, path tracer only; M14 task 5), then Fog (density, height falloff, base height, layers, colour, forward scattering), then Water (waves, height, frequency, colour, clarity, murk, plane; M13). New projects start with the Physical sky (M12) and Noise waves (M13) |
+| Props | M17 task 4, see "Props" |
 | Materials | M14 task 1 (ADR 0028), a "Path tracer only." note, then **Overrides**: the scene's `[[materials]]` in order, each a selectable row with its target and **−** (Remove). **Add**: a search field ("Block, #tag or group") listing up to 8 matches: the loaded world's block ids, then block tags (`#…`), then groups (`group:…`), leaving out targets already in the list; a click adds that target, Enter adds the first match or the typed id. The chosen override's section: Emission (0–16), Smoothness, Metalness, IOR (1–3), Refractive (On/Off), Subsurface, each behind a checkbox that sets the field (unset = the pack's or vanilla look). Not keyed: edits go to the base scene and are undo steps. The app resolves the list with the world's block tags whenever it or the world changes (`sync_materials`; a running job's scene while it renders). New projects start with Glass refractive and Leaves and Plants at subsurface 0.4 |
 | Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise; lighting: Lights, Light cell, Sun, Tint cap and **Passes** On/Off (M15 task 3: render passes and light groups, saved as `[engine] passes` in `Lighting`); **Adaptive** On/Off and **Noise** (M15 task 7: adaptive sampling, a log slider 0.005–0.2, saved as `[engine] adaptive`/`noise` in `Lighting`); Image projects: **Snapshots**, every N spp, 0 = off, M15 task 5; **Dump every**, minutes, M15 task 6), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls); **Tonemapping** › Curve (M15 task 2): ACES, AgX, Hable, Reinhard, None (`scene.post.tonemapper`; hover "Path tracer and preview sky"; not keyed); **Light groups** (M15 task 4, only with Passes on): Sun, Sky, Block light, each a strength slider (0–8) and a Colour button, all ◆ keyable; changing any of these keeps the path tracer's samples (after a remix, automatic denoising runs again) |
@@ -1372,6 +1400,9 @@ project file, if any, joins the recents).
 
 ## Open questions
 
+- Props: a new skin reloads the world's assets (seconds on a big world) because skins live
+  in the shared texture array; a missing skin file falls back to the default skin with a
+  log line only. (Default: accept.)
 - Player-head skins looked up by UUID or name aren't cached between loads, so with
   Download on every load asks Mojang again (rate limits: about 200 lookups a minute).
   (Default: accept; cache lookups for a day if worlds with many named heads hit the limit.)

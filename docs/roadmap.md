@@ -2425,15 +2425,20 @@ Answers (maintainer, 2026-12-05, all defaults):
       `players/data/`, which fixed "To player" on 26.x saves.
 - [x] 2. **Armor stands** (render) *(Chunky: ArmorStand)*: pose, arms, base plate, worn armor
       and held items. *Verify:* fixture pose test.
-- [ ] 3. **Players and skins** (assets, render) *(Chunky: PlayerEntity, MojangApi)*: classic
+- [x] 3. **Players and skins** (assets, render) *(Chunky: PlayerEntity, MojangApi)*: classic
       and slim models, second layer, skin from file or download. *Verify:* skin UV layout
       test with a handmade skin. Round 1: save players drawn with their profile or default
       skin (wide and slim, 64 × 32 skins), Mobs / Armor stands / Players switches;
       `skin_is_slim` is ready, the file picker and download by name come with task 4's
-      props.
-- [ ] 4. **Pose editor and props** (app) *(Chunky: Poser dialog, EntitiesTab)*: place, move,
+      props. Round 2: prop skins from a file or downloaded by name, copied into the
+      project's `skins/`, Classic or Slim guessed from the arms; mesh test with a handmade
+      skin file.
+- [x] 4. **Pose editor and props** (app) *(Chunky: Poser dialog, EntitiesTab)*: place, move,
       pose and delete players and armor stands; head, arm and leg angles; animatable.
-      *Verify:* project round trip.
+      *Verify:* project round trip. Done (round 2, ADR 0037): Inspector › Props, `[[props]]`,
+      `props.<name>.<field>` tracks, Place by click; the path tracer's prop layer is a box
+      table of at most 64 props traced beside the grid (not a second grid). Project round
+      trip, prop mesh, prop layer, and GPU tests in all three engines.
 - [x] 5. **Common mobs** (assets, render) *(Chunky: Cow, Pig, Sheep, Chicken, Squid,
       Mooshroom entities)*. *Verify:* fixture per mob. Drawn in round 1 with the entity
       reading (decision 1): mesh fixtures for cow, sheep and glow squid plus babies, unit

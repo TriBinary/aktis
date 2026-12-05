@@ -7,6 +7,7 @@
 //! on (auto-key), else to the base. The fly camera never sets keys: its moves of animated
 //! camera values stay in the override until "Key camera" or a playhead move.
 
+use aktis_scene::PropField;
 use aktis_scene::timeline::{Interp, Key, Property, Timeline, Value};
 use aktis_scene::{Camera, Scene};
 use glam::Vec3;
@@ -121,17 +122,19 @@ pub fn next_key(timeline: &Timeline, property: Property, t: f64) -> Option<f64> 
 
 /// Time of the last key of any property more than half a frame before `t`.
 pub fn previous_any_key(timeline: &Timeline, t: f64) -> Option<f64> {
-    Property::ALL
+    timeline
+        .tracks
         .iter()
-        .filter_map(|&p| previous_key(timeline, p, t))
+        .filter_map(|tr| previous_key(timeline, tr.property, t))
         .max_by(f64::total_cmp)
 }
 
 /// Time of the first key of any property more than half a frame after `t`.
 pub fn next_any_key(timeline: &Timeline, t: f64) -> Option<f64> {
-    Property::ALL
+    timeline
+        .tracks
         .iter()
-        .filter_map(|&p| next_key(timeline, p, t))
+        .filter_map(|tr| next_key(timeline, tr.property, t))
         .min_by(f64::total_cmp)
 }
 
@@ -173,7 +176,7 @@ pub fn route_edit(
     t: f64,
 ) -> bool {
     let mut keyed = false;
-    for p in Property::ALL {
+    for p in Property::every(after) {
         let (Some(old), Some(new)) = (p.get(before), p.get(after)) else {
             continue;
         };
@@ -195,7 +198,7 @@ pub fn route_edit(
 /// keeping `base`'s property values. Call before [`route_edit`].
 pub fn route_unkeyed(base: &mut Scene, after: &Scene) {
     let mut merged = after.clone();
-    for p in Property::ALL {
+    for p in Property::every(after) {
         if let Some(v) = p.get(base) {
             p.set(&mut merged, v);
         }
@@ -505,6 +508,19 @@ pub fn label(property: Property) -> (&'static str, &'static str) {
         Property::PostSkyColor => ("Light groups", "Sky colour"),
         Property::PostBlockStrength => ("Light groups", "Block light"),
         Property::PostBlockColor => ("Light groups", "Block colour"),
+        Property::Prop(name, field) => (
+            name.as_str(),
+            match field {
+                PropField::Position => "Position",
+                PropField::Yaw => "Yaw",
+                PropField::Head => "Head",
+                PropField::Body => "Body",
+                PropField::LeftArm => "Left arm",
+                PropField::RightArm => "Right arm",
+                PropField::LeftLeg => "Left leg",
+                PropField::RightLeg => "Right leg",
+            },
+        ),
     }
 }
 
@@ -556,6 +572,8 @@ pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
         Property::PostSunColor | Property::PostSkyColor | Property::PostBlockColor => {
             (0.005, 0.0..=1.0)
         }
+        Property::Prop(_, PropField::Position) => (0.05, any),
+        Property::Prop(..) => (0.5, any),
     }
 }
 

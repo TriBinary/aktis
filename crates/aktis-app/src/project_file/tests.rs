@@ -20,6 +20,18 @@ fn full() -> ProjectFile {
         )
     });
     scene.block_light.strength = 1.5;
+    let mut steve = aktis_scene::Prop::new(
+        aktis_scene::PropKind::Player,
+        "Steve 2",
+        Vec3::new(3.5, 64.0, -2.5),
+    );
+    steve.right_arm = Vec3::new(-90.0, 0.0, 10.0);
+    steve.skin = "skins/steve.png".into();
+    steve.model = aktis_scene::SkinModel::Slim;
+    let mut stand = aktis_scene::Prop::new(aktis_scene::PropKind::ArmorStand, "Stand", Vec3::ZERO);
+    stand.small = true;
+    stand.base_plate = false;
+    scene.props = vec![steve, stand];
     let mut timeline = Timeline {
         fps: 24,
         duration: 8.0,
@@ -39,6 +51,16 @@ fn full() -> ProjectFile {
             interp: Interp::Smooth,
         });
     }
+    timeline
+        .track_mut(Property::Prop(
+            aktis_scene::PropName::new("Steve 2"),
+            aktis_scene::PropField::Head,
+        ))
+        .set_key(Key {
+            time: 1.0,
+            value: Value::Vec3(Vec3::new(-20.0, 30.0, 0.0)),
+            interp: Interp::Linear,
+        });
     timeline.track_mut(Property::SunAltitude).set_key(Key {
         time: 2.0,
         value: Value::Scalar(30.0),
@@ -164,6 +186,8 @@ fn every_section_round_trips() {
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{text}");
     assert!(text.contains("interp = \"smooth\" },"), "{text}");
     assert!(text.contains("format = 2"), "{text}");
+    assert!(text.contains("[[props]]\nname = \"Steve 2\""), "{text}");
+    assert!(text.contains("\"props.Steve 2.head\""), "{text}");
     assert!(text.contains("mode = \"video\""), "{text}");
     assert!(
         text.contains("[canvas]\nwidth = 2560\nheight = 1440"),
@@ -521,6 +545,8 @@ fn session_storage_round_trips_the_timeline() {
         serde_json::from_str::<Timeline>(&json).unwrap(),
         file.timeline
     );
+    let json = serde_json::to_string(&file.scene).unwrap();
+    assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), file.scene);
     let json = serde_json::to_string(&file.output).unwrap();
     assert_eq!(
         serde_json::from_str::<OutputSettings>(&json).unwrap(),

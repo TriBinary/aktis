@@ -111,7 +111,7 @@ mod tests {
         }));
         let player = entity(EntityKind::Player(PlayerData {
             id: None,
-            equipment: Default::default(),
+            ..Default::default()
         }));
         let all = [mob, player];
         let look = WorldLook::default();

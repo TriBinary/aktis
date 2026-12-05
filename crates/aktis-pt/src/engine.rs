@@ -365,6 +365,13 @@ pub struct PathTracer {
     materials: (MaterialMap, u64),
     /// The material uniform (binding 22) and the generation it holds.
     material_buffer: (wgpu::Buffer, u64),
+    /// Meshes the scene's props (M17 task 4).
+    prop_source: Option<aktis_render::mesh::PropSource>,
+    /// The prop table (binding 23: count, then two `vec4`s per prop) and quads (binding 24).
+    prop_table: wgpu::Buffer,
+    prop_quads: wgpu::Buffer,
+    /// The prop buffers may hold another world's props: empty them before the next frame.
+    props_stale: bool,
     /// Accumulations started so far (part of [`Stamp`]).
     accumulation: u64,
     shown: Shown,
@@ -582,6 +589,9 @@ fn storage_entry_rw(binding: u32, writable: bool) -> wgpu::BindGroupLayoutEntry 
     }
 }
 
+/// Bytes of the prop table uniform: a count (padded to 16 bytes), then two `vec4`s per prop.
+const PROP_TABLE_BYTES: u64 = 16 + 32 * crate::props::MAX_PROP_BOXES as u64;
+
 impl PathTracer {
     /// Creates the pipeline and an empty world (the sky is drawn until a world is uploaded).
     pub fn new(gpu: &GpuContext) -> Self {
@@ -725,6 +735,18 @@ impl PathTracer {
                     },
                     count: None,
                 },
+                // The prop layer (M17 task 4): boxes (uniform) and quads (storage).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 23,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                storage_entry(24),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -793,6 +815,19 @@ impl PathTracer {
             empty,
             far: None,
             empty_far: storage(device, "aktis pt far terrain (none)", &[0; 4]),
+            prop_source: None,
+            props_stale: false,
+            prop_table: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("aktis path tracer prop table"),
+                size: PROP_TABLE_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            prop_quads: storage(
+                device,
+                "aktis path tracer prop quads (none)",
+                bytemuck::bytes_of(&<crate::accel::Quad as bytemuck::Zeroable>::zeroed()),
+            ),
             target: None,
             generations: 0,
             samples: 0,
@@ -1071,6 +1106,7 @@ impl PathTracer {
             stats,
         });
         self.prepare_lights(gpu);
+        self.props_stale = true;
         self.restart();
         Ok(())
     }
@@ -1078,6 +1114,7 @@ impl PathTracer {
     /// Drops the uploaded world and its far terrain (only the sky is drawn afterwards).
     pub fn clear_world(&mut self) {
         self.world = None;
+        self.props_stale = true;
         self.far = None;
         self.restart();
     }
@@ -1693,6 +1730,43 @@ impl PathTracer {
     }
 
     /// Starts a new accumulation: the next pass overwrites the sums.
+    /// Re-meshes and uploads the props when they changed (restarting the accumulation).
+    fn prepare_props(&mut self, gpu: &GpuContext, props: &[aktis_scene::Prop]) {
+        if self.props_stale {
+            self.props_stale = false;
+            self.upload_prop_layer(gpu, &crate::props::PropLayer::default());
+            if let Some(s) = &mut self.prop_source {
+                s.invalidate();
+            }
+        }
+        if self.world.is_none() {
+            return;
+        }
+        let Some(meshes) = self.prop_source.as_mut().and_then(|s| s.update(props)) else {
+            return;
+        };
+        let layer = crate::props::PropLayer::build(&meshes);
+        self.upload_prop_layer(gpu, &layer);
+        self.restart();
+    }
+
+    /// Writes `layer` to the prop buffers.
+    fn upload_prop_layer(&mut self, gpu: &GpuContext, layer: &crate::props::PropLayer) {
+        let mut table = vec![0u8; PROP_TABLE_BYTES as usize];
+        let n = layer.boxes.len().min(crate::props::MAX_PROP_BOXES);
+        table[..4].copy_from_slice(&(n as u32).to_le_bytes());
+        let boxes: &[u8] = bytemuck::cast_slice(&layer.boxes[..n]);
+        table[16..16 + boxes.len()].copy_from_slice(boxes);
+        gpu.queue.write_buffer(&self.prop_table, 0, &table);
+        if !layer.quads.is_empty() {
+            self.prop_quads = storage(
+                &gpu.device,
+                "aktis path tracer prop quads",
+                bytemuck::cast_slice(&layer.quads),
+            );
+        }
+    }
+
     fn restart(&mut self) {
         self.samples = 0;
         self.converged = None;
@@ -2021,6 +2095,12 @@ impl RenderEngine for PathTracer {
         "Path Tracer"
     }
 
+    fn set_prop_source(&mut self, source: Option<aktis_render::mesh::PropSource>) {
+        self.prop_source = source;
+        self.props_stale = true;
+        self.restart();
+    }
+
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
         let image = (input.resolution.0.max(1), input.resolution.1.max(1));
         let tile = self
@@ -2041,6 +2121,7 @@ impl RenderEngine for PathTracer {
             self.prepare_moon(gpu, moon.phase);
         }
         self.prepare_lights(gpu);
+        self.prepare_props(gpu, &input.scene.props);
         if self.material_buffer.1 != self.materials.1 {
             let mut table = vec![GpuMaterial::NONE; MATERIAL_SLOTS];
             for (slot, m) in table.iter_mut().zip(self.materials.0.table()) {
@@ -2320,6 +2401,14 @@ impl RenderEngine for PathTracer {
                 wgpu::BindGroupEntry {
                     binding: 22,
                     resource: self.material_buffer.0.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 23,
+                    resource: self.prop_table.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 24,
+                    resource: self.prop_quads.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 9,

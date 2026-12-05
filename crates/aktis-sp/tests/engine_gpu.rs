@@ -261,3 +261,96 @@ fn frame_clock_drives_time_and_previous_matrices() {
     let (t, _, _, _) = frame(&mut engine, &scene, FrameClock::animation(3601 * 30, 30));
     assert!(near(t, 64), "wrapped: {t}");
 }
+
+/// Props (M17 task 4, ADR 0037): the engine meshes the scene's props with its prop source
+/// and draws them in the terrain passes; moving the prop away leaves the sky.
+#[test]
+fn props_are_drawn_in_the_terrain_passes() {
+    use aktis_render::mesh::{MeshAssets, PropSource, mesh_world};
+    use aktis_scene::{Prop, PropKind};
+    use aktis_sp::atlas::Atlas;
+    use aktis_sp::block_ids::BlockIdMap;
+    use aktis_world::{BlockGrid, Selection};
+    use glam::{IVec3, Vec3};
+    use std::sync::Arc;
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    const VSH: &str = "#version 120\nvarying vec2 texcoord;\nvarying vec4 glcolor;\n\
+         void main() { gl_Position = ftransform(); texcoord = (gl_TextureMatrix[0] * gl_MultiTexCoord0).xy; glcolor = gl_Color; }\n";
+    const FSH: &str = "#version 120\nuniform sampler2D texture;\nvarying vec2 texcoord;\nvarying vec4 glcolor;\n\
+         void main() {\n    /* DRAWBUFFERS:0 */\n    gl_FragData[0] = texture2D(texture, texcoord) * glcolor;\n}\n";
+    let files: BTreeMap<String, Vec<u8>> = [
+        ("gbuffers_terrain.vsh", VSH),
+        ("gbuffers_terrain.fsh", FSH),
+        (
+            "final.vsh",
+            "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n",
+        ),
+        (
+            "final.fsh",
+            "#version 120\nuniform sampler2D colortex0;\nvarying vec2 texcoord;\n\
+             void main() { gl_FragColor = texture2D(colortex0, texcoord); }\n",
+        ),
+    ]
+    .iter()
+    .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
+    .collect();
+    let pack = ShaderPack::from_files("props".into(), files, &Environment::default());
+
+    // An empty world; the prop's blue skin is in the texture array.
+    let grid = Arc::new(BlockGrid::new(Selection::new(
+        IVec3::splat(-16),
+        IVec3::splat(15),
+    )));
+    let mut skins = aktis_assets::Skins::new();
+    let mut blue = aktis_assets::RgbaImage::new(64, 64);
+    for y in 0..64 {
+        for x in 0..64 {
+            blue.set(x, y, [0, 0, 255, 255]);
+        }
+    }
+    skins.insert_prop_skin("skins/blue.png", blue);
+    let stack = aktis_assets::AssetStack::new();
+    let assets = Arc::new(MeshAssets::build_for_grid(&stack, &grid, &[], &skins, 64));
+    let mesh = mesh_world(&grid, &assets);
+    let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
+    let pack_mesh = aktis_sp::geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default());
+    let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
+    renderer.upload_world(&gpu, &pack_mesh, &atlas);
+    let mut engine = ShaderPackEngine::default();
+    engine.set_renderer(Some(renderer));
+    engine.set_world(Some(Arc::clone(&grid)), 32.0);
+    engine.set_prop_source(Some(PropSource::new(assets, mesh.origin)));
+
+    let mut scene = Scene::default();
+    let mut prop = Prop::new(PropKind::Player, "P", Vec3::new(0.5, 0.0, 3.0));
+    prop.skin = "skins/blue.png".into();
+    scene.props = vec![prop];
+    scene.camera.position = Vec3::new(0.5, 1.2, 0.0);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    let centre = |engine: &mut ShaderPackEngine, scene: &Scene| {
+        let input = FrameInput {
+            scene,
+            resolution: (32, 32),
+            clock: FrameClock::STILL,
+            shutter: &[],
+        };
+        engine.render(&gpu, &input).unwrap();
+        let out = engine.output().unwrap();
+        let px = aktis_render::readback::read_rgba8(&gpu, &out.texture).unwrap();
+        let i = (16 * 32 + 16) * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    let c = centre(&mut engine, &scene);
+    assert!(
+        c[2] > 60 && c[0] < 10 && c[1] < 10,
+        "centre {c:?} is the blue prop"
+    );
+    scene.props[0].position.x += 10.0;
+    let c = centre(&mut engine, &scene);
+    assert!(c[2] < 60 || c[0] > 10, "centre {c:?} no longer the prop");
+}

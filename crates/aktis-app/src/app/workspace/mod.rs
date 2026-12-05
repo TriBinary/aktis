@@ -14,6 +14,7 @@ mod viewport;
 
 pub(in crate::app) use image::ImageState;
 pub(in crate::app) use inspector::InspectorTab;
+pub(in crate::app) use inspector::props::PropsState;
 pub(in crate::app) use materials::MaterialsState;
 
 use super::*;

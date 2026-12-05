@@ -1,5 +1,5 @@
-//! The Inspector (M9 task 7, ADR 0022): the right panel's Camera, Light, Materials (M14),
-//! Render and Post tabs. In Video projects each animatable field has a ◆ in front of it: it adds or removes
+//! The Inspector (M9 task 7, ADR 0022): the right panel's Camera, Light, Props (M17),
+//! Materials (M14), Render and Post tabs. In Video projects each animatable field has a ◆ in front of it: it adds or removes
 //! the key at the playhead, turning the value's animation on first when it's off.
 
 use aktis_scene::{
@@ -13,6 +13,8 @@ use super::panels::fog_ui;
 use super::*;
 use crate::timeline_panel::{Icon, icon};
 
+pub(super) mod props;
+
 /// The Inspector's tabs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(in crate::app) enum InspectorTab {
@@ -21,6 +23,8 @@ pub(in crate::app) enum InspectorTab {
     Camera,
     /// Sun, sky and fog.
     Light,
+    /// Players and armor stands placed by hand (M17 task 4).
+    Props,
     /// Material overrides (M14).
     Materials,
     /// The engine's controls, Save PNG, the Viewport section.
@@ -30,9 +34,10 @@ pub(in crate::app) enum InspectorTab {
 }
 
 impl InspectorTab {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Camera,
         Self::Light,
+        Self::Props,
         Self::Materials,
         Self::Render,
         Self::Post,
@@ -42,6 +47,7 @@ impl InspectorTab {
         match self {
             Self::Camera => "Camera",
             Self::Light => "Light",
+            Self::Props => "Props",
             Self::Materials => "Materials",
             Self::Render => "Render",
             Self::Post => "Post",
@@ -193,6 +199,7 @@ impl AktisApp {
         let mut skybox_folder = false;
         let mut iso_pick = None;
         let mut panorama_canvas = false;
+        let mut prop_actions = Vec::new();
         let mut keys = Keys {
             video: self.mode == ProjectMode::Video,
             timeline: &self.timeline,
@@ -696,6 +703,11 @@ impl AktisApp {
                     light_groups_ui(ui, &mut edit.post.light_groups, &mut keys);
                 }
             }
+            InspectorTab::Props => {
+                let has_world = self.session.world.is_some();
+                prop_actions =
+                    props::props_ui(ui, &mut edit, &mut self.props_state, &mut keys, has_world);
+            }
             InspectorTab::Materials => {
                 let world = self.session.world.as_ref();
                 let mut blocks: Vec<&str> = world
@@ -757,6 +769,7 @@ impl AktisApp {
             self.playhead,
         );
         // After the edit is routed, so the chosen file isn't overwritten by the edit's.
+        self.apply_prop_actions(prop_actions);
         if lens_pick {
             self.choose_aperture_mask();
         }

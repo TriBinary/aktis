@@ -388,6 +388,7 @@ Player heads' skins. Nothing here touches the network: the app fills a `Skins` (
 | `default_skin(id)` | One of the 18 `DEFAULT_SKINS` (slim then wide: alex, ari, efe, kai, makena, noor, steve, sunny, zuri) by Java's `UUID.hashCode` floor-modulo 18; wide Steve without a UUID |
 | `Skins` | Skin images by texture hash, plus the textures looked up for a `SkinOwner` (UUID, or lowercase name) |
 | `decode_skin(png)` | A downloaded or cached skin: square or 2:1, at least 64 px wide |
+| `Skins::insert_prop_skin(key, image)` (M17 task 4) | A prop's skin file under its project-relative path; `prop_skins()` lists the keys, whose textures are always loaded with the world's assets |
 | `skin_is_slim(image)` (M17) | Guesses Classic or Slim for a skin file without metadata: slim when the right arm's unused column (x 54–55, y 20–31 of a 64 px skin, scaled) is see-through; 2:1 skins are never slim |
 
 ### Equipment (`equipment.rs`, M17)

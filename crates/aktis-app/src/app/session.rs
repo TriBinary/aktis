@@ -28,16 +28,20 @@ impl AktisApp {
         );
         let ctx = self.egui_ctx.clone();
         self.error = None;
+        let prop_skins =
+            crate::loader::prop_skins(self.project_root().as_deref(), &self.scene.props);
         // Replacing a running load drops (cancels) it.
         self.session.load = Some(PendingLoad {
             task: LoadTask::spawn(
                 request.clone(),
+                prop_skins.clone(),
                 reuse,
                 self.wanted_residency(),
                 Some(Budget::new(request.memory_budget_gb, self.engines_in_use())),
                 move || ctx.request_repaint(),
             ),
             request,
+            prop_skins,
             from_panel,
             recentre: false,
             camera,
@@ -85,6 +89,28 @@ impl AktisApp {
         if let Some(l) = &mut self.session.load {
             l.recentre = true;
         }
+    }
+    /// Props use skin files the loaded world's texture array lacks (a skin was picked or
+    /// downloaded, M17 task 4): reloads with the same blocks, keeping the camera. Not while
+    /// loading, playing back or rendering jobs.
+    pub(in crate::app) fn maybe_reload_prop_skins(&mut self) {
+        let Some(w) = &self.session.world else { return };
+        if self.session.load.is_some()
+            || self.queue_running
+            || self.job_active()
+            || self.playback.is_playing()
+        {
+            return;
+        }
+        let wanted = crate::loader::prop_skins(self.project_root().as_deref(), &self.scene.props);
+        // Skins no prop uses any more stay until the next load.
+        if wanted.iter().all(|s| w.prop_skins.contains(s)) {
+            return;
+        }
+        log::info!("reloading the world's assets for new prop skins");
+        let (request, from_panel, blocks) = (w.request.clone(), w.from_panel, w.blocks.clone());
+        let camera = Some(self.scene.camera.clone());
+        self.start_load(request, from_panel, camera, Some(blocks));
     }
     pub(in crate::app) fn poll_load(&mut self) {
         let Some(pending) = &mut self.session.load else {
@@ -149,11 +175,15 @@ impl AktisApp {
         let pack_world = Arc::new(PackWorld {
             grid: Arc::clone(&w.grid),
             entities: Arc::clone(&w.shown_entities),
-            assets: w.assets,
+            assets: Arc::new(w.assets),
             celestial: w.celestial,
             render_distance: (w.radius as f32 + 0.5) * 16.0,
             far: w.far.clone(),
         });
+        // Props are meshed by each engine from the kept assets (ADR 0037).
+        let props = pack_world.prop_source();
+        self.session.preview.set_prop_source(Some(props.clone()));
+        self.session.path_tracer.set_prop_source(Some(props));
         if let Some(camera) = &pending.camera {
             self.scene.camera = camera.clone();
         } else {
@@ -189,6 +219,7 @@ impl AktisApp {
             load_seconds: w.seconds,
             from_panel: pending.from_panel,
             request: pending.request.clone(),
+            prop_skins: pending.prop_skins.clone(),
         });
         self.session.world_version += 1;
         self.error = None;

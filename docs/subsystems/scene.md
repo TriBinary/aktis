@@ -66,7 +66,9 @@ ACES. Light groups (M15 task 4, ADR 0031): `[post.light_groups]` (`LightGroups`:
 colour clamped to 0–1, `weights()`, `is_identity()`; `MAX_GROUP_STRENGTH` 8 for the UI),
 used only with the path tracer's Passes on; tracks `post.light_groups.<group>.strength` and
 `.color` (vec3). `Scene::eq_except_post` compares everything but `post`, so engines can tell a change
-that only needs a redraw from one that needs new samples.
+that only needs a redraw from one that needs new samples. Props (M17 task 4, ADR 0037):
+`[[props]]` (`Prop`, module `prop`), see "Props"; every engine draws them through its prop
+layer (render-core.md → "Props").
 
 ## Design
 
@@ -80,6 +82,17 @@ that only needs a redraw from one that needs new samples.
   evaluates per-property keyframe tracks into a plain `Scene` per frame (ADR 0018,
   [animation.md](animation.md)). Keep new fields interpolatable (numbers/vectors/colours),
   or document how they should step; angles that wrap must be listed in `animation.md`.
+
+### Props (`prop`, M17 task 4)
+
+Players and armor stands placed by hand: `Scene::props`, at most `MAX_PROPS` (64) drawn.
+
+| Piece | Detail |
+|---|---|
+| `Prop` | `name`, `kind` (`player` \| `armor_stand`), `position` (feet, world blocks), `yaw` (degrees, the game's: 0 south, 90 west), part angles `head`, `body`, `left_arm`, `right_arm`, `left_leg`, `right_leg` (x, y, z degrees, the armor stand `Pose` convention), `skin` (project-relative PNG, empty = the default skin), `model` (`classic` \| `slim`), `arms`, `base_plate`, `small` (armor stands). The pose fields are flat on the prop (no nested table) |
+| `Prop::new(kind, name, position)` | The kind's default pose: zero for players, `PropPose::ARMOR_STAND` (the game's: left arm (−10, 0, −10), right arm (−15, 0, 10), left leg (−1, 0, −1), right leg (1, 0, 1)) for stands |
+| Names | Unique in the scene; `valid_prop_name`: 1–32 characters, no `.`, `"` or control characters, not only spaces. `unique_prop_name(props, base)` gives `base`, `"<base> 2"`, `"<base> 3"`… |
+| Tracks | `props.<name>.position` (vec3), `.yaw` (wraps, normalised to 0–360), `.head`, `.body`, `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 degrees): `Property::Prop(PropName, PropField)`. `PropName` is a process-wide interned handle, so `Property` stays `Copy`. `Property::every(scene)` lists the fixed properties plus every prop field; `Timeline::rename_prop` and `remove_prop` follow renames and deletes |
 
 ## File format
 
@@ -212,6 +225,28 @@ color = [1.0, 1.0, 1.0]
 strength = 1.0
 color = [1.0, 1.0, 1.0]
 ```
+
+```toml
+[[props]]                 # M17; players and armor stands placed by hand; at most 64 drawn
+name = "Steve"            # unique; names the tracks props.<name>.<field>
+kind = "player"           # player | armor_stand
+position = [3.5, 64.0, -2.5]  # feet, world blocks; animatable
+yaw = 180.0               # degrees, 0 south, 90 west; animatable (wraps)
+head = [-20.0, 30.0, 0.0] # x, y, z degrees; head, body, left_arm, right_arm, left_leg,
+body = [0.0, 0.0, 0.0]    # right_leg are all animatable
+left_arm = [0.0, 0.0, 0.0]
+right_arm = [-90.0, 0.0, 10.0]
+left_leg = [0.0, 0.0, 0.0]
+right_leg = [0.0, 0.0, 0.0]
+skin = "skins/steve.png"  # in the project folder; "" = the default skin
+model = "slim"            # classic | slim
+arms = true               # armor stands: arms shown
+base_plate = true         # armor stands: base plate shown
+small = false             # armor stands: half size
+```
+
+Missing prop fields take `Prop::default()`'s values; a file without `[[props]]` has none
+and writes none.
 
 Every override field is optional: unset fields keep the LabPBR map or the vanilla look. Per
 block the winner is: block id > tag > group, and among equals the later entry; only the
@@ -377,6 +412,7 @@ Castle.aktis/
   project.aktis.toml   # format 2, below
   thumbnail.png        # longest side 512 px; written on save
   lens/                # aperture images (M11), copied in by the Camera tab's Image › Choose…
+  skins/               # prop skins (M17), copied in by Props › Skin › Choose… or Download
   renders/             # Image only: NNNN.png + index.toml (the Renders strip)
   exports/             # Video only: default output destination (created when a job is added)
   queue.toml           # Video only: the render queue (written when it changes)
@@ -462,6 +498,8 @@ Two dumps merge (sums add) when hash, frame, size, tile and layers match and the
 don't overlap; adjacent ranges join.
 
 ## Open questions
+
+- Props wear no armour or items, and mobs can't be props yet. (Default: later milestone.)
 
 - None open for the scene data itself; animation questions are in
   [animation.md](animation.md#open-questions). (The project-file question from M1 is

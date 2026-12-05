@@ -263,6 +263,15 @@ struct Materials {
     m: array<vec4<f32>, 512>,
 }
 @group(0) @binding(22) var<uniform> materials: Materials;
+// The prop layer (M17 task 4, aktis_pt::props): count.x boxes, box i at boxes[2i] = (lo,
+// first quad as u32 bits), boxes[2i + 1] = (hi, end quad as u32 bits); the props' quads,
+// traced beside the grid (hits carry their quad as far hits do: quad = FAR_QUAD, fq).
+struct PropTable {
+    count: vec4<u32>,
+    boxes: array<vec4<f32>, 128>,
+}
+@group(0) @binding(23) var<uniform> prop_table: PropTable;
+@group(0) @binding(24) var<storage, read> prop_quads: array<Quad>;
 
 const BRICK: i32 = 8;
 const EMPTY_BRICK: u32 = 0xffffffffu;
@@ -910,13 +919,88 @@ fn trace_plane(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bo
     return h;
 }
 
-// Nearest hit of the quad grid, the far terrain (the far walk only up to the near hit) and
-// the water plane (only strictly nearer than those, so a detail or far water surface at the
-// same height wins).
+// Whether the ray enters the box lo..hi between t_min and t_max (slab test).
+fn hits_box(ro: vec3<f32>, d: vec3<f32>, lo: vec3<f32>, hi: vec3<f32>, t_min: f32,
+            t_max: f32) -> bool {
+    // No division by zero (WGSL leaves it undefined): a still axis gets a huge slope.
+    let moving = d != vec3<f32>(0.0);
+    let inv = select(vec3<f32>(BIG), 1.0 / select(vec3<f32>(1.0), d, moving), moving);
+    let a = (lo - ro) * inv;
+    let b = (hi - ro) * inv;
+    let n = min(a, b);
+    let f = max(a, b);
+    let near = max(max(n.x, n.y), max(n.z, t_min));
+    let far = min(min(f.x, f.y), min(f.z, t_max));
+    return near <= far;
+}
+
+// Nearest accepted prop hit with t_min ≤ t ≤ t_max (PropLayer::trace): boxes first, then
+// their quads, as `consider` tests grid quads.
+fn trace_props(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
+    var best = no_hit();
+    let n = min(prop_table.count.x, 64u);
+    for (var i = 0u; i < n; i++) {
+        let lo = prop_table.boxes[2u * i];
+        let hi = prop_table.boxes[2u * i + 1u];
+        let limit = select(t_max, best.t, best.found);
+        if !hits_box(origin, d, lo.xyz, hi.xyz, t_min, limit) {
+            continue;
+        }
+        for (var qi = bitcast<u32>(lo.w); qi < bitcast<u32>(hi.w); qi++) {
+            let q = prop_quads[qi];
+            let o = quad_origin(q);
+            let a = quad_a(q);
+            let b = quad_b(q);
+            let nrm = cross(a, b);
+            let denom = dot(d, nrm);
+            if denom == 0.0 {
+                continue;
+            }
+            let front = denom < 0.0;
+            if !both && !front {
+                continue;
+            }
+            let t = dot(o - origin, nrm) / denom;
+            if t < t_min || t > select(t_max, best.t, best.found) {
+                continue;
+            }
+            let p = origin + d * t - o;
+            let nn = dot(nrm, nrm);
+            let alpha = dot(cross(p, b), nrm) / nn;
+            let beta = dot(cross(a, p), nrm) / nn;
+            if alpha < -EDGE_SLACK || alpha > 1.0 + EDGE_SLACK || beta < -EDGE_SLACK
+                || beta > 1.0 + EDGE_SLACK {
+                continue;
+            }
+            if (q.layer & TRIANGLE_BIT) != 0u && alpha + beta > 1.0 + EDGE_SLACK {
+                continue;
+            }
+            let ab = vec2<f32>(alpha, beta);
+            let uv = quad_uv(q, ab);
+            var lod = 0.0;
+            if !uses_path_rays() {
+                lod = hit_lod(q, t, d);
+            }
+            if accept(q, uv, lod) {
+                best = Hit(true, FAR_QUAD, t, ab, uv, front, lod, q);
+            }
+        }
+    }
+    return best;
+}
+
+// Nearest hit of the quad grid, the props, the far terrain (the far walk only up to the near
+// hit) and the water plane (only strictly nearer than those, so a detail or far water
+// surface at the same height wins).
 fn trace_scene(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool) -> Hit {
-    let near = trace(origin, d, t_min, t_max, both);
-    var best = near;
-    let f = trace_far(origin, d, t_min, select(t_max, near.t, near.found), both);
+    var best = trace(origin, d, t_min, t_max, both);
+    if prop_table.count.x != 0u {
+        let p = trace_props(origin, d, t_min, select(t_max, best.t, best.found), both);
+        if p.found {
+            best = p;
+        }
+    }
+    let f = trace_far(origin, d, t_min, select(t_max, best.t, best.found), both);
     if f.found {
         best = f;
     }

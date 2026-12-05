@@ -431,11 +431,25 @@ fn dope_sheet(
         .id_salt("dope_sheet")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for group in GROUPS {
-                let props: Vec<Property> = Property::ALL
-                    .into_iter()
-                    .filter(|p| animate::label(*p).0 == group)
-                    .collect();
+            // The fixed groups, then one group per prop (M17 task 4).
+            let mut groups: Vec<(&'static str, Vec<Property>)> = GROUPS
+                .iter()
+                .map(|&g| {
+                    let props = Property::ALL
+                        .into_iter()
+                        .filter(|p| animate::label(*p).0 == g)
+                        .collect();
+                    (g, props)
+                })
+                .collect();
+            for p in &shown.props {
+                let name = aktis_scene::PropName::new(&p.name);
+                let props = aktis_scene::PropField::ALL
+                    .map(|f| Property::Prop(name, f))
+                    .to_vec();
+                groups.push((name.as_str(), props));
+            }
+            for (group, props) in groups {
                 let collapsed = state.collapsed.iter().any(|g| g == group);
                 let (row, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
                 let (left, right) = split(row);

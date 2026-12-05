@@ -2584,7 +2584,7 @@ fn armor_stands_follow_their_pose_with_armour_and_items() {
 #[test]
 fn players_show_their_skin_layout() {
     use aktis_assets::{SkinOwner, SkinTexture, Skins};
-    use aktis_world::{Equipment, PlayerData};
+    use aktis_world::PlayerData;
     let pack = living_pack("player");
     let player = |id: Option<u128>| {
         living(
@@ -2592,7 +2592,7 @@ fn players_show_their_skin_layout() {
             [0.0, 0.0],
             EntityKind::Player(PlayerData {
                 id,
-                equipment: Equipment::default(),
+                ..Default::default()
             }),
         )
     };
@@ -2812,4 +2812,74 @@ fn inline_painting_variants_draw_like_registry_ones() {
             .collect::<Vec<_>>()
     };
     assert_eq!(pos(&by_id), pos(&by_value));
+}
+
+/// Props (M17 task 4): meshed apart, posed, with a skin file, at their position.
+#[test]
+fn props_mesh_with_their_pose_and_skin_file() {
+    use aktis_assets::Skins;
+    use aktis_scene::{Prop, PropKind, SkinModel};
+    let pack = living_pack("props");
+    let stack = pack.stack();
+    let grid = BlockGrid::new(Selection::new(IVec3::splat(-16), IVec3::splat(31)));
+    // A slim skin file, coordinate-coloured too but with green 255 in the arm's column so
+    // it can be told from the default skin.
+    let mut file = aktis_assets::RgbaImage::new(64, 64);
+    for y in 0..64 {
+        for x in 0..64 {
+            file.set(x, y, [(x * 4) as u8, (y * 4) as u8, 255, 255]);
+        }
+    }
+    let mut skins = Skins::new();
+    skins.insert_prop_skin("skins/alex.png", file);
+    // No entities at all: prop textures are loaded anyway.
+    let assets = MeshAssets::build_for_grid(&stack, &grid, &[], &skins, 128);
+    let origin = grid.selection().min;
+
+    let mut player = Prop::new(PropKind::Player, "P", Vec3::new(4.5, 0.0, 4.5));
+    let stand = Prop::new(PropKind::ArmorStand, "S", Vec3::new(-3.5, 0.0, 0.5));
+    let meshes = mesh_props(&[player.clone(), stand.clone()], &assets, origin);
+    assert_eq!(meshes.props.len(), 2);
+    let quads = |m: &WorldMesh| world_quads(m);
+    let p = quads(&meshes.props[0]);
+    assert_eq!(p.len(), 12 * 6, "the default wide skin");
+    let (lo, hi) = bounds_of(p.iter().flat_map(|(q, _)| q.iter()));
+    let o = origin.as_vec3();
+    assert!((lo.y + o.y).abs() < 0.12 && lo.x + o.x > 4.0 && hi.x + o.x < 5.0);
+    assert!(!quads(&meshes.props[1]).is_empty(), "the stand");
+    assert_eq!(
+        meshes.merged().stats.quads,
+        meshes.props[0].stats.quads + meshes.props[1].stats.quads
+    );
+
+    // Raising the right arm (x −90°) moves its hand forward to the south.
+    let reach = |m: &PropMeshes| {
+        bounds_of(quads(&m.props[0]).iter().flat_map(|(q, _)| q.iter()))
+            .1
+            .z
+            + o.z
+    };
+    let before = reach(&meshes);
+    player.right_arm = Vec3::new(-90.0, 0.0, 0.0);
+    let raised = mesh_props(std::slice::from_ref(&player), &assets, origin);
+    assert!(
+        reach(&raised) > before + 0.3,
+        "{} → {}",
+        before,
+        reach(&raised)
+    );
+
+    // The skin file with slim arms.
+    player.skin = "skins/alex.png".into();
+    player.model = SkinModel::Slim;
+    let worn = mesh_props(&[player], &assets, origin);
+    let t = assets.textures();
+    let uses_file = quads(&worn.props[0]).iter().any(|(_, v)| {
+        let size = t.size() as usize;
+        let uv = (v[0].uv() + v[2].uv()) / 2.0;
+        let (x, y) = ((uv.x * size as f32) as usize, (uv.y * size as f32) as usize);
+        let i = ((usize::from(v[0].layer) * size + y) * size + x) * 4;
+        t.mip_data(0)[i + 2] == 255
+    });
+    assert!(uses_file);
 }

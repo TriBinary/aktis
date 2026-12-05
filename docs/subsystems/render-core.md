@@ -35,6 +35,9 @@ back to front and re-sorts the quads of nearby sections; see "Preview engine". O
 tasks 1–2): `tonemap` holds the five curves (`TONEMAP_WGSL` and its CPU mirror, `Look`) and
 `export` writes every still and frame format; `RenderEngine::apply_post` lets an engine
 redraw after a `[post]` change without new samples. See "Tonemappers" and "Export".
+Props (M17 task 4, ADR 0037): `mesh::PropSource` meshes the scene's props apart from the
+world, and `RenderEngine::set_prop_source` hands it to each engine; the preview draws them
+from buffers of their own. See "Props" below.
 
 ## Design
 
@@ -371,6 +374,26 @@ their gear and mushrooms need.
   variant textures and models, baby heads). By eye on the 26.3 Test save (path tracer):
   sheep, a grey sheep, chickens and pigs in place and the right way up.
 
+### Props (`mesh/props.rs`, M17 task 4, ADR 0037)
+
+Props (`aktis_scene::Prop`: players and armor stands placed by hand) are meshed apart from
+the world, one `WorldMesh` per prop, so a pose edit never touches the world mesh.
+
+| Piece | Detail |
+|---|---|
+| `prop_entity(&Prop)` | The entity a prop draws as (id `aktis:prop`): a player with the prop's pose, `skin` (its file key, or none for the default) and `slim`; an armor stand with the pose, `ShowArms`, `NoBasePlate` and `Small`. Feet at `position`, turned by `yaw` |
+| `mesh_props(props, assets, origin)` | `PropMeshes { origin, props }`: each prop through its own entity sink; `merged()` joins them for one upload |
+| `PropSource` | An `Arc<MeshAssets>` and the world's mesh origin. `update(&scene.props)` returns new meshes only when the props differ from the last call; `invalidate()` forces the next |
+| `RenderEngine::set_prop_source` | Default: ignored. The preview, the path tracer and the shader-pack engine keep it and call `update` at the top of each `render`, so every render path (viewport, export, jobs, headless, timeline frames) draws props |
+| Textures | `LivingAssets::load_prop_textures` always loads the armor stand, the wide Steve and slim Alex skins and every skin in `Skins::prop_skins()`, so adding a prop needs no asset rebuild. A prop without a load-time plan picks its skin when drawn: its file if loaded, else the default for its model |
+| Preview | A second `GpuWorld` (`props`), uploaded from `merged()` when the source returns meshes and drawn after the world in the opaque, cutout and translucent passes (translucent quads sorted like the world's). `upload_world` invalidates the source; `clear_world` drops the props |
+
+- Props wear no armour or items (open question).
+- **Checked:** `props_mesh_with_their_pose_and_skin_file` (default skin quads at the prop's
+  feet, the stand drawn, a raised arm reaching forward, the skin file's texels used), and
+  GPU tests that a prop shows in the preview and the path tracer (`aktis-pt/tests/pt_gpu.rs`)
+  and in a shader pack (`aktis-sp/tests/engine_gpu.rs`).
+
 ### Block entities (`mesh/block_entity.rs`, `mesh/text.rs`, M16)
 
 `mesh_block_entities(&grid, &assets, &mut mesh) → BlockEntityMeshStats { drawn, skipped,
@@ -687,6 +710,8 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   px (Chunky has −6); the mirroring of the warm cow's side horns isn't checked; no pig
   saddles, chicken tail planes or glow squid light. (Default: accept until compared with
   the game; smoke test.)
+- Props (M17 task 4) wear no armour or held items, and only players and armor stands can be
+  props. (Default: equipment and mobs as props in a later milestone.)
 - Framed maps, text displays and item components are checked on fixtures only (neither test
   save has them): the map's 1/128 lift and turn direction, the text display's 1 px shift and
   its back face haven't been compared with the game. Map markers and the frame's map

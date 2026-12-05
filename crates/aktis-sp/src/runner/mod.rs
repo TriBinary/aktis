@@ -289,6 +289,11 @@ pub struct ShaderPackRenderer {
     resources: Resources,
     targets: Option<Targets>,
     world: GpuWorld,
+    /// The prop layer (M17 task 4, ADR 0037): drawn after the world in every terrain and
+    /// shadow pass, with the world's mesh origin.
+    props: GpuWorld,
+    /// The uploaded atlas's layout (no texels), for the prop layer's vertices.
+    atlas_layout: Option<Atlas>,
     quad: wgpu::Buffer,
     quad_index: wgpu::Buffer,
     depth_copy: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
@@ -694,6 +699,8 @@ impl ShaderPackRenderer {
             resources: Resources::new(gpu, custom_textures),
             targets: None,
             world: GpuWorld::default(),
+            props: GpuWorld::default(),
+            atlas_layout: None,
             quad: buffer(
                 "full-screen quad",
                 bytemuck::cast_slice(&quad),
@@ -809,7 +816,44 @@ impl ShaderPackRenderer {
     /// [`Self::upload_world`].
     pub fn clear_world(&mut self) {
         self.world = GpuWorld::default();
+        self.props = GpuWorld::default();
         self.clear_far();
+    }
+
+    /// The uploaded atlas's layout (no texels), once a world was uploaded: builds the prop
+    /// layer's vertices ([`crate::geometry::SectionBuilder`]).
+    pub fn atlas_layout(&self) -> Option<&Atlas> {
+        self.atlas_layout.as_ref()
+    }
+
+    /// Replaces the prop layer (M17 task 4) with `sections`, positions relative to `origin`
+    /// (the world's mesh origin); no sections draw no props.
+    pub fn set_props(
+        &mut self,
+        gpu: &GpuContext,
+        origin: glam::IVec3,
+        sections: &[crate::geometry::PackSection],
+    ) {
+        use wgpu::util::DeviceExt;
+        let mut upload = Self::begin_world(gpu, origin);
+        for s in sections {
+            upload.push(gpu, s);
+        }
+        for pass in 0..3 {
+            upload.flush(gpu, pass);
+        }
+        let mut props = upload.world;
+        if upload.largest > 0 {
+            props.index = Some(
+                gpu.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("shader-pack prop indices"),
+                        contents: bytemuck::cast_slice(&quad_indices(upload.largest as u32)),
+                        usage: wgpu::BufferUsages::INDEX,
+                    }),
+            );
+        }
+        self.props = props;
     }
 
     /// Whether the pack's Distant Horizons programs built (it was compiled with
@@ -928,6 +972,8 @@ impl ShaderPackRenderer {
             );
         }
         self.world = world;
+        self.props = GpuWorld::default();
+        self.atlas_layout = Some(atlas.layout());
         self.resources.set_atlas(atlas.upload(gpu), atlas.size());
     }
 
@@ -1005,6 +1051,7 @@ impl ShaderPackRenderer {
             quad: &self.quad,
             quad_index: &self.quad_index,
             world: &self.world,
+            props: &self.props,
             far: &self.far,
         };
         // 2. prepare
@@ -1174,6 +1221,7 @@ impl ShaderPackRenderer {
             quad: &self.quad,
             quad_index: &self.quad_index,
             world: &self.world,
+            props: &self.props,
             far: &self.far,
         };
         if let Some(p) = &self.shadow_solid {
@@ -1864,6 +1912,7 @@ struct PassContext<'a> {
     quad: &'a wgpu::Buffer,
     quad_index: &'a wgpu::Buffer,
     world: &'a GpuWorld,
+    props: &'a GpuWorld,
     far: &'a GpuWorld,
 }
 
@@ -2038,7 +2087,8 @@ impl PassContext<'_> {
         rp.draw(0..vertices.len() as u32, 0..1);
     }
 
-    /// Draws one pass of the world (`pass` 0 solid, 1 cutout, 2 translucent).
+    /// Draws one pass of the world and then the props (`pass` 0 solid, 1 cutout, 2
+    /// translucent).
     fn world_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2046,18 +2096,12 @@ impl PassContext<'_> {
         pass: usize,
         flipped: &[bool; BUFFERS],
     ) {
-        let kind = DrawKind::Terrain {
-            mesh_origin: self.world.origin,
-        };
-        self.draw_world(
-            encoder,
-            p,
-            self.world,
-            pass,
-            flipped,
-            &self.targets.depth,
-            kind,
-        );
+        for world in [self.world, self.props] {
+            let kind = DrawKind::Terrain {
+                mesh_origin: world.origin,
+            };
+            self.draw_world(encoder, p, world, pass, flipped, &self.targets.depth, kind);
+        }
     }
 
     /// Draws far terrain with a Distant Horizons program into the far terrain's own depth
@@ -2125,10 +2169,23 @@ impl PassContext<'_> {
         }
     }
 
-    /// Draws one terrain pass into the shadow map with a shadow program.
+    /// Draws one terrain pass of the world and then the props into the shadow map with a
+    /// shadow program.
     fn shadow_world_pass(&self, encoder: &mut wgpu::CommandEncoder, p: &Program, pass: usize) {
+        for world in [self.world, self.props] {
+            self.shadow_draw(encoder, p, world, pass);
+        }
+    }
+
+    fn shadow_draw(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        world: &GpuWorld,
+        pass: usize,
+    ) {
         let Some(shadow) = self.shadow else { return };
-        let (Some(index), batches) = (&self.world.index, &self.world.passes[pass]) else {
+        let (Some(index), batches) = (&world.index, &world.passes[pass]) else {
             return;
         };
         if batches.is_empty() {
@@ -2137,7 +2194,7 @@ impl PassContext<'_> {
         self.upload_uniforms(
             p,
             DrawKind::Shadow {
-                mesh_origin: self.world.origin,
+                mesh_origin: world.origin,
             },
         );
         let bind = self.bind_group(p, &[false; BUFFERS], &[None; BUFFERS]);

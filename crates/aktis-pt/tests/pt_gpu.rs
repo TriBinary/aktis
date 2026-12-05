@@ -5137,3 +5137,93 @@ fn adaptive_sampling_reaches_the_error_with_fewer_samples() {
         stopped.len()
     );
 }
+
+/// Props (M17 task 4): a player prop with a blue skin file is traced beside the grid, the
+/// albedo view matches the preview, and moving the prop moves it in the image.
+#[test]
+fn props_are_traced_and_match_the_preview() {
+    use aktis_render::mesh::PropSource;
+    use aktis_scene::{Prop, PropKind};
+    use std::sync::Arc;
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.path().to_path_buf()))
+        .unwrap();
+    let base = IVec3::new(2_000, 64, -3_000);
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    let id = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    grid.set(base, id);
+    let mut skins = aktis_assets::Skins::new();
+    let mut blue = aktis_assets::RgbaImage::new(64, 64);
+    for y in 0..64 {
+        for x in 0..64 {
+            blue.set(x, y, [0, 0, 255, 255]);
+        }
+    }
+    skins.insert_prop_skin("skins/blue.png", blue);
+    let assets = Arc::new(MeshAssets::build_for_grid(&stack, &grid, &[], &skins, 64));
+    let mesh = mesh_world(&grid, &assets);
+
+    let mut scene = Scene::default();
+    let mut prop = Prop::new(
+        PropKind::Player,
+        "P",
+        base.as_vec3() + Vec3::new(3.5, 0.0, 0.5),
+    );
+    prop.skin = "skins/blue.png".into();
+    scene.props = vec![prop];
+    scene.camera.position = base.as_vec3() + Vec3::new(3.5, 1.2, -3.0);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    let size = (64, 64);
+
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    preview.set_prop_source(Some(PropSource::new(assets.clone(), mesh.origin)));
+    render(&gpu, &mut preview, &scene, size);
+    let a = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+
+    let mut pt = PathTracer::new(&gpu);
+    pt.settings.view = PtView::Albedo;
+    pt.upload_world(
+        &gpu,
+        &QuadGrid::build(&mesh),
+        mesh.origin,
+        assets.textures(),
+    )
+    .unwrap();
+    pt.set_prop_source(Some(PropSource::new(assets.clone(), mesh.origin)));
+    render(&gpu, &mut pt, &scene, size);
+    let b = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+        let save = |name: &str, px: &[u8]| {
+            image::RgbaImage::from_raw(64, 64, px.to_vec())
+                .unwrap()
+                .save(Path::new(&dir).join(name))
+                .unwrap();
+        };
+        save("pt_gpu_prop_preview.png", &a);
+        save("pt_gpu_prop_pt.png", &b);
+    }
+    let c = pixel(&b, 64, 32, 32);
+    assert!(
+        c[2] > 100 && c[0] < 10 && c[1] < 10,
+        "centre {c:?} is the blue prop"
+    );
+    let d = differing(&a, &b, 2);
+    assert!(d < 0.01, "{:.3} % of pixels differ", d * 100.0);
+
+    // Moving the prop away (no world change) leaves the sky.
+    scene.props[0].position.x += 10.0;
+    render(&gpu, &mut pt, &scene, size);
+    let b = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    let c = pixel(&b, 64, 32, 32);
+    assert!(c[2] < 100 || c[0] > 10, "centre {c:?} no longer the prop");
+}

@@ -238,6 +238,8 @@ struct WorldInfo {
     from_panel: bool,
     /// What was loaded (the packs panel compares and reuses it for Apply).
     request: LoadRequest,
+    /// The prop skins loaded with it (M17 task 4); a change reloads with the same blocks.
+    prop_skins: crate::loader::PropSkins,
     /// The world's blocks, kept so Apply skips reading chunks.
     blocks: Reuse,
     /// This load reused the previous load's blocks.
@@ -303,6 +305,8 @@ impl TextureInfo {
 struct PendingLoad {
     task: LoadTask,
     request: LoadRequest,
+    /// The prop skins it loads (M17 task 4).
+    prop_skins: crate::loader::PropSkins,
     from_panel: bool,
     /// Started by re-centring (M8 task 9): the centre follows the camera, not the user.
     recentre: bool,
@@ -465,6 +469,8 @@ pub struct AktisApp {
     inspector_tab: workspace::InspectorTab,
     /// Inspector › Materials: search and selection (not saved).
     materials_state: workspace::MaterialsState,
+    /// The Props tab's list choice, Place and skin download (M17 task 4).
+    props_state: workspace::PropsState,
     /// A Video project's page (not saved).
     video_page: VideoPage,
     /// The Image workspace's state (its render history is in the project folder).
@@ -631,6 +637,7 @@ impl AktisApp {
             canvas_lock: false,
             inspector_tab: workspace::InspectorTab::default(),
             materials_state: workspace::MaterialsState::default(),
+            props_state: workspace::PropsState::default(),
             video_page: VideoPage::default(),
             image: workspace::ImageState::default(),
             autosaver: crate::autosave::Autosaver::default(),
@@ -922,6 +929,8 @@ impl eframe::App for AktisApp {
         theme::begin_frame(ui.ctx());
         self.poll_load();
         self.maybe_recentre();
+        self.maybe_reload_prop_skins();
+        self.sync_prop_download();
         self.live_reload_tick(ui.ctx());
         self.sync_residency();
         self.sync_shader_pack();

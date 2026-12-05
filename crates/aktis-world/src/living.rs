@@ -76,7 +76,7 @@ pub(crate) fn mob(kind: MobKind, nbt: &Value) -> Mob {
 
 /// The angles of a body's six parts in degrees, as the game's `Pose` values: about the
 /// model's X, Y and Z axes (y down, front towards −Z), applied Z · Y · X.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Pose {
     /// Head.
     pub head: Vec3,
@@ -231,12 +231,19 @@ pub(crate) fn armor_stand(nbt: &Value) -> ArmorStand {
 }
 
 /// A player from the save.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlayerData {
     /// The player's UUID (`UUID`, or `UUIDMost` / `UUIDLeast`), which picks the skin.
     pub id: Option<u128>,
     /// Worn and held items (main hand: the selected hotbar slot).
     pub equipment: Equipment,
+    /// Part angles: standing, the head tilted by the saved pitch (props, M17 task 4: any).
+    pub pose: Pose,
+    /// A skin image key in the meshing assets' `Skins` that replaces the UUID's skin (props
+    /// with a skin file).
+    pub skin: Option<String>,
+    /// Slim arms, overriding what the skin says (props).
+    pub slim: Option<bool>,
 }
 
 /// A UUID as four ints (most significant first) or a most / least long pair.
@@ -280,9 +287,18 @@ pub(crate) fn player(nbt: &Value) -> PlayerData {
             }
         }
     }
+    let pitch = get(nbt, &["Rotation"])
+        .and_then(|v| floats(v, 2))
+        .map_or(0.0, |r| r[1]);
     PlayerData {
         id: uuid(nbt),
         equipment: eq,
+        pose: Pose {
+            head: Vec3::new(pitch, 0.0, 0.0),
+            ..Pose::STANDING
+        },
+        skin: None,
+        slim: None,
     }
 }
 

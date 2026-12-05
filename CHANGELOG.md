@@ -19,6 +19,11 @@ uses [Semantic Versioning](https://semver.org/).
 - World › Mobs, Armor stands and Players switch these on and off; Players starts off.
   Saved in the project's `[world]` table.
 - Paintings with variants from the save's datapacks, or written inline, now show.
+- Props: Inspector › Props places players and armor stands by hand. Place stands a prop on
+  the block you click; position, facing and head, body, arm and leg angles can be set and
+  animated (`props.<name>.<field>` tracks). Players take a skin from a PNG or downloaded by
+  player name (only when you click), copied into the project's `skins/` with Classic or
+  Slim guessed. Saved as `[[props]]` in the project and drawn by every engine. ADR 0037.
 
 - Sign text: signs and hanging signs show their text on both sides, in the resource pack's
   font, with colours, bold, italic, underline, strikethrough and glowing text (which lights

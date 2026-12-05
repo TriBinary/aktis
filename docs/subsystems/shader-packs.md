@@ -32,6 +32,8 @@ task 8, see "Distant Horizons"; [far-terrain.md](far-terrain.md), ADR 0019).
 Water (M13): packs get the flowing-water and flowing-lava textures on sloped and side faces
 through the shared mesh; Aktis's waves, water plane, clarity and murk are not passed to
 packs (they draw their own water in `gbuffers_water`).
+Props (M17 task 4, ADR 0037): drawn after the world in every terrain and shadow pass as
+entity quads (`mc_Entity` −1); see "Engine" → Props.
 
 ## Loading (M5 task 2, working)
 
@@ -555,6 +557,15 @@ view, and a still view counts as finished after `WARM_UP_FRAMES` (16). History b
 stay, as in the game. `output()`'s generation changes with the size or the renderer.
 `find_packs(dir)` lists a `shaderpacks/` folder: `.zip` files and folders with `shaders/`
 at the top or one folder down.
+
+**Props** (M17 task 4, ADR 0037): `set_prop_source` gives the engine a `PropSource`; each
+`render` meshes the scene's props when they changed and turns them into pack vertices with
+`SectionBuilder` (entity quads, `mc_Entity` −1, lit by the world's light at their block)
+against the uploaded atlas's layout (`Atlas::layout()`, kept by `finish_world` as
+`atlas_layout()`). `ShaderPackRenderer::set_props(gpu, origin, sections)` uploads them as a
+second `GpuWorld`; `world_pass` and `shadow_world_pass` draw it after the world with the
+same uniforms. A new renderer, world or source marks the props stale; `finish_world` and
+`clear_world` drop them. Checked by `props_are_drawn_in_the_terrain_passes`.
 
 Building happens off the UI thread in the app (`docs/subsystems/app.md` → "Shader packs"):
 `ShaderPackRenderer`, `ShaderPack` and the engine are `Send`, and wgpu creates pipelines and

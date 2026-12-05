@@ -12,6 +12,7 @@ use glam::Vec3;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::Scene;
+use crate::prop::{PropField, PropName};
 
 /// Frame rates a timeline can use.
 pub const FPS_CHOICES: [u32; 4] = [24, 25, 30, 60];
@@ -115,6 +116,9 @@ pub enum Property {
     PostBlockStrength,
     /// `post.light_groups.block.color` (M15 task 4, vec3, linear RGB): Block light group colour.
     PostBlockColor,
+    /// `props.<name>.<field>` (M17 task 4): a prop's position (vec3), yaw (degrees, wraps)
+    /// or part angles (vec3 of degrees). Not in [`Property::ALL`]; see [`Property::every`].
+    Prop(PropName, PropField),
 }
 
 /// Whether a property holds a number or a vector.
@@ -175,9 +179,25 @@ impl Property {
         Property::PostBlockColor,
     ];
 
+    /// [`Property::ALL`] plus every field of `scene`'s props.
+    pub fn every(scene: &Scene) -> Vec<Property> {
+        let mut out = Self::ALL.to_vec();
+        out.extend(Self::props_of(scene));
+        out
+    }
+
+    /// The fields of `scene`'s props, prop by prop.
+    pub fn props_of(scene: &Scene) -> impl Iterator<Item = Property> + '_ {
+        scene.props.iter().flat_map(|p| {
+            let n = PropName::new(&p.name);
+            PropField::ALL.map(|f| Property::Prop(n, f))
+        })
+    }
+
     /// The property path used in files, e.g. `"camera.position"`.
     pub fn path(self) -> &'static str {
         match self {
+            Property::Prop(n, f) => n.path(f),
             Property::CameraPosition => "camera.position",
             Property::CameraYaw => "camera.yaw",
             Property::CameraPitch => "camera.pitch",
@@ -227,7 +247,10 @@ impl Property {
 
     /// The property with this path, if any.
     pub fn from_path(path: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|p| p.path() == path)
+        Self::ALL
+            .into_iter()
+            .find(|p| p.path() == path)
+            .or_else(|| crate::prop::parse_path(path).map(|(n, f)| Property::Prop(n, f)))
     }
 
     /// Whether keys hold a number or a vector.
@@ -240,6 +263,7 @@ impl Property {
             | Property::PostSunColor
             | Property::PostSkyColor
             | Property::PostBlockColor => ValueKind::Vec3,
+            Property::Prop(_, f) if !f.is_scalar() => ValueKind::Vec3,
             _ => ValueKind::Scalar,
         }
     }
@@ -248,7 +272,11 @@ impl Property {
     pub fn wraps(self) -> bool {
         matches!(
             self,
-            Property::CameraYaw | Property::CameraRoll | Property::SunAzimuth | Property::SkyMapYaw
+            Property::CameraYaw
+                | Property::CameraRoll
+                | Property::SunAzimuth
+                | Property::SkyMapYaw
+                | Property::Prop(_, PropField::Yaw)
         )
     }
 
@@ -256,6 +284,13 @@ impl Property {
     pub fn get(self, scene: &Scene) -> Option<Value> {
         let s = Value::Scalar;
         Some(match self {
+            Property::Prop(n, f) => {
+                let p = scene.props.iter().find(|p| p.name == n.as_str())?;
+                match f.get(p) {
+                    Ok(x) => s(x),
+                    Err(v) => Value::Vec3(v),
+                }
+            }
             Property::CameraPosition => Value::Vec3(scene.camera.position),
             Property::CameraYaw => s(scene.camera.yaw),
             Property::CameraPitch => s(scene.camera.pitch),
@@ -306,6 +341,17 @@ impl Property {
     /// Writes `value` into `scene`. Ignores values of the wrong kind and `camera.look_at`.
     pub fn set(self, scene: &mut Scene, value: Value) {
         let field: &mut f32 = match (self, value) {
+            (Property::Prop(n, f), value) => {
+                let Some(p) = scene.props.iter_mut().find(|p| p.name == n.as_str()) else {
+                    return;
+                };
+                match (f.vec3_mut(p), value) {
+                    (Some(field), Value::Vec3(v)) => *field = v,
+                    (None, Value::Scalar(x)) => p.yaw = x,
+                    _ => {}
+                }
+                return;
+            }
             (Property::CameraPosition, Value::Vec3(v)) => {
                 scene.camera.position = v;
                 return;
@@ -600,6 +646,25 @@ impl Timeline {
         &mut self.tracks[i]
     }
 
+    /// Points the tracks of prop `old` at prop `new` (after a rename).
+    pub fn rename_prop(&mut self, old: &str, new: &str) {
+        let (old, new) = (PropName::new(old), PropName::new(new));
+        for t in &mut self.tracks {
+            if let Property::Prop(n, f) = t.property
+                && n == old
+            {
+                t.property = Property::Prop(new, f);
+            }
+        }
+    }
+
+    /// Drops the tracks of prop `name` (after it was deleted).
+    pub fn remove_prop(&mut self, name: &str) {
+        let name = PropName::new(name);
+        self.tracks
+            .retain(|t| !matches!(t.property, Property::Prop(n, _) if n == name));
+    }
+
     /// Time of frame `frame` (frame 0 is at time 0).
     pub fn frame_time(&self, frame: u32) -> f64 {
         f64::from(frame) / f64::from(self.fps.max(1))
@@ -752,7 +817,10 @@ fn wrap180(x: f64) -> f64 {
 
 fn normalise_angle(p: Property, y: f64) -> f64 {
     match p {
-        Property::CameraYaw | Property::SunAzimuth | Property::SkyMapYaw => y.rem_euclid(360.0),
+        Property::CameraYaw
+        | Property::SunAzimuth
+        | Property::SkyMapYaw
+        | Property::Prop(_, PropField::Yaw) => y.rem_euclid(360.0),
         Property::CameraRoll => wrap180(y),
         _ => y,
     }

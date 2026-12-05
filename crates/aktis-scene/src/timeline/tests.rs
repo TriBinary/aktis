@@ -660,3 +660,62 @@ fn toml_without_range_uses_whole_length() {
         .timeline;
     assert_eq!((tl.in_point, tl.out_point), (0.0, 4.0));
 }
+
+/// Prop tracks (M17 task 4): paths, evaluation, yaw wrapping, rename and delete.
+#[test]
+fn prop_tracks_animate_their_prop() {
+    use crate::prop::{Prop, PropKind};
+    let mut base = Scene::default();
+    base.props
+        .push(Prop::new(PropKind::ArmorStand, "Stand", Vec3::ZERO));
+    let n = PropName::new("Stand");
+    let pos = Property::Prop(n, PropField::Position);
+    let yaw = Property::Prop(n, PropField::Yaw);
+    let arm = Property::Prop(n, PropField::RightArm);
+    assert_eq!(pos.path(), "props.Stand.position");
+    assert_eq!(Property::from_path("props.Stand.yaw"), Some(yaw));
+    assert_eq!(
+        (pos.kind(), yaw.kind()),
+        (ValueKind::Vec3, ValueKind::Scalar)
+    );
+    assert!(yaw.wraps() && !arm.wraps());
+    assert_eq!(Property::every(&base).len(), Property::ALL.len() + 8);
+
+    let mut tl = timeline(vec![scalar_track(
+        yaw,
+        &[(0.0, 350.0, Interp::Linear), (1.0, 10.0, Interp::Linear)],
+    )]);
+    let t = tl.track_mut(pos);
+    t.set_key(Key {
+        time: 0.0,
+        value: Value::Vec3(Vec3::ZERO),
+        interp: Interp::Linear,
+    });
+    t.set_key(Key {
+        time: 1.0,
+        value: Value::Vec3(Vec3::new(2.0, 0.0, 0.0)),
+        interp: Interp::Linear,
+    });
+    let s = tl.scene_at(&base, 0.5);
+    assert!(near(s.props[0].position.x, 1.0));
+    assert!(near(s.props[0].yaw, 0.0), "the short way round");
+    assert_eq!(arm.get(&s), Some(Value::Vec3(base.props[0].right_arm)));
+
+    // A track whose prop is gone changes nothing.
+    let mut other = base.clone();
+    other.props[0].name = "Other".into();
+    assert_eq!(tl.scene_at(&other, 0.5), other);
+
+    let text = tl.to_toml_section();
+    assert!(
+        text.contains("property = \"props.Stand.position\""),
+        "{text}"
+    );
+    let back = toml::from_str::<File>(&text).unwrap().timeline;
+    assert_eq!(back, tl);
+
+    tl.rename_prop("Stand", "Other");
+    assert!(near(tl.scene_at(&other, 0.5).props[0].position.x, 1.0));
+    tl.remove_prop("Other");
+    assert!(tl.tracks.is_empty());
+}

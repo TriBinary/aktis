@@ -157,6 +157,133 @@ fn sort_translucent(gpu: &GpuContext, world: &mut GpuWorld, eye: glam::Vec3) {
     }
 }
 
+/// A mesh's vertex, instance and index buffers (the world's, or the props').
+fn gpu_mesh(device: &wgpu::Device, mesh: &WorldMesh) -> GpuWorld {
+    // Instances: one offset per section, shared by all passes.
+    let offsets: Vec<[f32; 3]> = mesh
+        .sections
+        .iter()
+        .map(|s| (s.key * 16 - mesh.origin).as_vec3().to_array())
+        .collect();
+    let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("aktis preview section offsets"),
+        contents: bytemuck::cast_slice(if offsets.is_empty() {
+            &[[0.0f32; 3]][..]
+        } else {
+            &offsets
+        }),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+
+    let cap = MAX_BATCH_BYTES.min(device.limits().max_buffer_size);
+    let pass_data = |i: usize| -> Vec<(u32, &MeshData)> {
+        mesh.sections
+            .iter()
+            .enumerate()
+            .map(|(n, s)| {
+                let data = match i {
+                    0 => &s.opaque,
+                    1 => &s.cutout,
+                    _ => &s.translucent,
+                };
+                (n as u32, data)
+            })
+            .filter(|(_, d)| !d.is_empty())
+            .collect()
+    };
+    let mut stats = PreviewStats::default();
+    let mut max_quads = 0u32;
+    let passes: [Vec<Batch>; 3] = std::array::from_fn(|i| {
+        let mut batches = Vec::new();
+        let mut verts: Vec<Vertex> = Vec::new();
+        let mut draws = Vec::new();
+        let flush =
+            |verts: &mut Vec<Vertex>, draws: &mut Vec<(u32, u32, u32)>, out: &mut Vec<Batch>| {
+                if draws.is_empty() {
+                    return;
+                }
+                out.push(Batch {
+                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("aktis preview vertices"),
+                        contents: bytemuck::cast_slice(verts),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+                    draws: std::mem::take(draws),
+                    indices: None,
+                });
+                verts.clear();
+            };
+        for (instance, data) in pass_data(i) {
+            let bytes = std::mem::size_of_val(data.vertices.as_slice()) as u64;
+            if !verts.is_empty() && std::mem::size_of_val(verts.as_slice()) as u64 + bytes > cap {
+                flush(&mut verts, &mut draws, &mut batches);
+            }
+            let quads = data.quad_count() as u32;
+            draws.push((verts.len() as u32, quads, instance));
+            verts.extend_from_slice(&data.vertices);
+            max_quads = max_quads.max(quads);
+            stats.quads += u64::from(quads);
+            stats.gpu_bytes += bytes;
+        }
+        flush(&mut verts, &mut draws, &mut batches);
+        stats.draws += batches.iter().map(|b| b.draws.len() as u64).sum::<u64>();
+        batches
+    });
+    // Translucent batches get their own index buffers, sorted per section (M14 task 8).
+    let mut passes = passes;
+    let mut translucency = Translucency::default();
+    for (b, batch) in passes[2].iter_mut().enumerate() {
+        let mut data: Vec<u32> = Vec::new();
+        for &(first, quads, instance) in &batch.draws {
+            let section = &mesh.sections[instance as usize];
+            let offset = (section.key * 16 - mesh.origin).as_vec3();
+            let quad_centres = section
+                .translucent
+                .vertices
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|q| offset + q.iter().map(Vertex::local_position).sum::<glam::Vec3>() / 4.0)
+                .collect();
+            translucency.order.push(translucency.sections.len() as u32);
+            translucency.sections.push(SortedSection {
+                batch: b,
+                first,
+                quads,
+                instance,
+                index_offset: data.len() as u32,
+                centre: offset + glam::Vec3::splat(8.0),
+                quad_centres,
+            });
+            data.extend(quad_indices(quads));
+        }
+        stats.gpu_bytes += std::mem::size_of_val(data.as_slice()) as u64;
+        batch.indices = Some(
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("aktis preview translucent indices"),
+                contents: bytemuck::cast_slice(&data),
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            }),
+        );
+    }
+    let index_data = quad_indices(max_quads.max(1));
+    let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("aktis preview quad indices"),
+        contents: bytemuck::cast_slice(&index_data),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    stats.gpu_bytes += std::mem::size_of_val(index_data.as_slice()) as u64
+        + std::mem::size_of_val(offsets.as_slice()) as u64;
+    GpuWorld {
+        origin: mesh.origin,
+        passes,
+        translucency,
+        instances,
+        indices,
+        stats,
+    }
+}
+
 /// Uploaded world geometry.
 struct GpuWorld {
     origin: glam::IVec3,
@@ -213,6 +340,10 @@ pub struct PreviewRenderer {
     frame_buffer: wgpu::Buffer,
     sampler: wgpu::Sampler,
     world: Option<GpuWorld>,
+    /// Meshes the scene's props (M17 task 4), if the world has one.
+    prop_source: Option<crate::mesh::PropSource>,
+    /// The props' geometry, drawn after the world's in each pass.
+    props: Option<GpuWorld>,
     texture_bytes: u64,
     target: Option<Target>,
     generations: u64,
@@ -530,6 +661,8 @@ impl PreviewRenderer {
             frame_buffer,
             sampler,
             world: None,
+            prop_source: None,
+            props: None,
             texture_bytes: 0,
             target: None,
             generations: 0,
@@ -561,7 +694,6 @@ impl PreviewRenderer {
         textures: &TextureArray,
     ) -> Result<(), RenderError> {
         let device = &gpu.device;
-        let limits = device.limits();
         let gpu_textures = textures::upload(gpu, textures)?;
         let texture_bytes = gpu_textures.bytes;
         self.blocks_view = gpu_textures.view.clone();
@@ -592,140 +724,18 @@ impl PreviewRenderer {
                 ]
             });
 
-        // Instances: one offset per section, shared by all passes.
-        let offsets: Vec<[f32; 3]> = mesh
-            .sections
-            .iter()
-            .map(|s| (s.key * 16 - mesh.origin).as_vec3().to_array())
-            .collect();
-        let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("aktis preview section offsets"),
-            contents: bytemuck::cast_slice(if offsets.is_empty() {
-                &[[0.0f32; 3]][..]
-            } else {
-                &offsets
-            }),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-
-        let cap = MAX_BATCH_BYTES.min(limits.max_buffer_size);
-        let pass_data = |i: usize| -> Vec<(u32, &MeshData)> {
-            mesh.sections
-                .iter()
-                .enumerate()
-                .map(|(n, s)| {
-                    let data = match i {
-                        0 => &s.opaque,
-                        1 => &s.cutout,
-                        _ => &s.translucent,
-                    };
-                    (n as u32, data)
-                })
-                .filter(|(_, d)| !d.is_empty())
-                .collect()
-        };
-        let mut stats = PreviewStats::default();
-        let mut max_quads = 0u32;
-        let passes: [Vec<Batch>; 3] = std::array::from_fn(|i| {
-            let mut batches = Vec::new();
-            let mut verts: Vec<Vertex> = Vec::new();
-            let mut draws = Vec::new();
-            let flush = |verts: &mut Vec<Vertex>,
-                         draws: &mut Vec<(u32, u32, u32)>,
-                         out: &mut Vec<Batch>| {
-                if draws.is_empty() {
-                    return;
-                }
-                out.push(Batch {
-                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("aktis preview vertices"),
-                        contents: bytemuck::cast_slice(verts),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                    draws: std::mem::take(draws),
-                    indices: None,
-                });
-                verts.clear();
-            };
-            for (instance, data) in pass_data(i) {
-                let bytes = std::mem::size_of_val(data.vertices.as_slice()) as u64;
-                if !verts.is_empty() && std::mem::size_of_val(verts.as_slice()) as u64 + bytes > cap
-                {
-                    flush(&mut verts, &mut draws, &mut batches);
-                }
-                let quads = data.quad_count() as u32;
-                draws.push((verts.len() as u32, quads, instance));
-                verts.extend_from_slice(&data.vertices);
-                max_quads = max_quads.max(quads);
-                stats.quads += u64::from(quads);
-                stats.gpu_bytes += bytes;
-            }
-            flush(&mut verts, &mut draws, &mut batches);
-            stats.draws += batches.iter().map(|b| b.draws.len() as u64).sum::<u64>();
-            batches
-        });
-        // Translucent batches get their own index buffers, sorted per section (M14 task 8).
-        let mut passes = passes;
-        let mut translucency = Translucency::default();
-        for (b, batch) in passes[2].iter_mut().enumerate() {
-            let mut data: Vec<u32> = Vec::new();
-            for &(first, quads, instance) in &batch.draws {
-                let section = &mesh.sections[instance as usize];
-                let offset = (section.key * 16 - mesh.origin).as_vec3();
-                let quad_centres = section
-                    .translucent
-                    .vertices
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|q| {
-                        offset + q.iter().map(Vertex::local_position).sum::<glam::Vec3>() / 4.0
-                    })
-                    .collect();
-                translucency.order.push(translucency.sections.len() as u32);
-                translucency.sections.push(SortedSection {
-                    batch: b,
-                    first,
-                    quads,
-                    instance,
-                    index_offset: data.len() as u32,
-                    centre: offset + glam::Vec3::splat(8.0),
-                    quad_centres,
-                });
-                data.extend(quad_indices(quads));
-            }
-            stats.gpu_bytes += std::mem::size_of_val(data.as_slice()) as u64;
-            batch.indices = Some(
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("aktis preview translucent indices"),
-                    contents: bytemuck::cast_slice(&data),
-                    usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-                }),
-            );
-        }
-        let index_data = quad_indices(max_quads.max(1));
-        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("aktis preview quad indices"),
-            contents: bytemuck::cast_slice(&index_data),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        stats.gpu_bytes += texture_bytes
-            + std::mem::size_of_val(index_data.as_slice()) as u64
-            + std::mem::size_of_val(offsets.as_slice()) as u64;
+        let mut world = gpu_mesh(device, mesh);
+        world.stats.gpu_bytes += texture_bytes;
         log::info!(
             "preview upload: {} quads in {} draws, {:.1} MiB on the GPU",
-            stats.quads,
-            stats.draws,
-            stats.gpu_bytes as f64 / 1048576.0
+            world.stats.quads,
+            world.stats.draws,
+            world.stats.gpu_bytes as f64 / 1048576.0
         );
-        self.world = Some(GpuWorld {
-            origin: mesh.origin,
-            passes,
-            translucency,
-            instances,
-            indices,
-            stats,
-        });
+        self.world = Some(world);
+        if let Some(src) = &mut self.prop_source {
+            src.invalidate();
+        }
         Ok(())
     }
 
@@ -861,6 +871,10 @@ impl PreviewRenderer {
     /// Drops the uploaded world and its far terrain (only the sky is drawn afterwards).
     pub fn clear_world(&mut self) {
         self.world = None;
+        self.props = None;
+        if let Some(src) = &mut self.prop_source {
+            src.invalidate();
+        }
         self.far = None;
         self.far_square = [0.0; 4];
         self.detail_box = NO_BOX;
@@ -936,14 +950,29 @@ impl RenderEngine for PreviewRenderer {
         "Preview"
     }
 
+    fn set_prop_source(&mut self, source: Option<crate::mesh::PropSource>) {
+        self.prop_source = source;
+        self.props = None;
+    }
+
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
         self.ensure_target(gpu, input.resolution);
         let target = self.target.as_ref().expect("target just created");
 
         let origin = self.world.as_ref().map_or(glam::IVec3::ZERO, |w| w.origin);
         let rig = CameraRig::new(&input.scene.camera, origin, target.size);
+        if let Some(src) = &mut self.prop_source
+            && self.world.is_some()
+            && let Some(meshes) = src.update(&input.scene.props)
+        {
+            let merged = meshes.merged();
+            self.props = (!merged.sections.is_empty()).then(|| gpu_mesh(&gpu.device, &merged));
+        }
         if let Some(world) = &mut self.world {
             sort_translucent(gpu, world, rig.eye);
+        }
+        if let Some(props) = &mut self.props {
+            sort_translucent(gpu, props, rig.eye);
         }
         let sun = input.scene.sun.direction();
         let fog = FogModel::new(&input.scene.fog, origin.y);
@@ -1082,7 +1111,7 @@ impl RenderEngine for PreviewRenderer {
                 pass.set_vertex_buffer(1, far.instances.slice(..));
             };
             // Detail opaque and cutout, far terrain, far water, detail translucent.
-            if let Some(world) = &self.world {
+            for world in self.world.iter().chain(&self.props) {
                 use_world(&mut pass, world);
                 draw(&mut pass, &self.pipelines[0], &world.passes[0]);
                 draw(&mut pass, &self.pipelines[1], &world.passes[1]);
@@ -1096,8 +1125,9 @@ impl RenderEngine for PreviewRenderer {
                 pass.set_pipeline(&self.plane_pipeline);
                 pass.draw(0..3, 0..1);
             }
-            // Back to front, each section with its own sorted indices (M14 task 8).
-            if let Some(world) = &self.world {
+            // Back to front, each section with its own sorted indices (M14 task 8); the
+            // props' after the world's.
+            for world in self.world.iter().chain(&self.props) {
                 pass.set_vertex_buffer(1, world.instances.slice(..));
                 pass.set_pipeline(&self.pipelines[2]);
                 let mut bound = usize::MAX;

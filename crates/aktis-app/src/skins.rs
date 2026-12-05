@@ -298,6 +298,96 @@ fn parallel<T: Sync + Clone + Send, R: Send>(
         .collect()
 }
 
+/// Project subfolder that holds prop skins (M17 task 4).
+pub const PROP_SKIN_FOLDER: &str = "skins";
+
+/// Copies a skin PNG (`bytes`, named after `stem`) into `root/skins/` and returns the path
+/// to store in the prop (`skins/<stem>.png`) and whether its arms are slim (guessed from
+/// the arm pixels). A different file there under that name gets a number (`stem-2.png`…);
+/// the same bytes reuse it.
+pub fn import_prop_skin(root: &Path, stem: &str, bytes: &[u8]) -> Result<(String, bool), String> {
+    let image = decode_skin(bytes).map_err(|e| e.to_string())?;
+    let slim = aktis_assets::skin_is_slim(&image);
+    let dir = root.join(PROP_SKIN_FOLDER);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let stem: String = stem
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .collect();
+    let stem = if stem.is_empty() {
+        "skin".to_owned()
+    } else {
+        stem
+    };
+    for n in 1.. {
+        let name = if n == 1 {
+            format!("{stem}.png")
+        } else {
+            format!("{stem}-{n}.png")
+        };
+        let target = dir.join(&name);
+        match std::fs::read(&target) {
+            Ok(existing) if existing == bytes => {
+                return Ok((format!("{PROP_SKIN_FOLDER}/{name}"), slim));
+            }
+            Ok(_) => continue,
+            Err(_) => {
+                std::fs::write(&target, bytes)
+                    .map_err(|e| format!("can't write {}: {e}", target.display()))?;
+                return Ok((format!("{PROP_SKIN_FOLDER}/{name}"), slim));
+            }
+        }
+    }
+    unreachable!("the loop returns")
+}
+
+/// The skin PNG of the player called `name` from Mojang's APIs, and whether its model is
+/// slim (as the profile says).
+pub fn download_by_name(name: &str, fetch: &dyn Fetch) -> Result<(Vec<u8>, bool), String> {
+    if !valid_name(name) {
+        return Err(format!("\"{name}\" isn't a player name"));
+    }
+    let texture = look_up(&OwnerQuery::Name(name.to_owned()), fetch)
+        .ok_or_else(|| format!("no skin found for {name}"))?;
+    let bytes = fetch.get(&texture.url)?;
+    decode_skin(&bytes).map_err(|e| e.to_string())?;
+    Ok((bytes, texture.slim))
+}
+
+/// A skin download by player name running on its own thread (the Props tab's Download).
+pub struct SkinDownload {
+    /// The player name asked for.
+    pub name: String,
+    rx: std::sync::mpsc::Receiver<Result<(Vec<u8>, bool), String>>,
+}
+
+impl SkinDownload {
+    /// Starts downloading `name`'s skin; `wake` is called when it is done.
+    pub fn spawn(name: &str, wake: impl Fn() + Send + 'static) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owned = name.to_owned();
+        std::thread::spawn(move || {
+            let _ = tx.send(download_by_name(&owned, &Http::new()));
+            wake();
+        });
+        Self {
+            name: name.to_owned(),
+            rx,
+        }
+    }
+
+    /// The result once the download is done.
+    pub fn poll(&self) -> Option<Result<(Vec<u8>, bool), String>> {
+        match self.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Err("the download stopped".to_owned()))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -466,7 +556,7 @@ mod tests {
             rotation: [0.0; 2],
             kind: EntityKind::Player(aktis_world::PlayerData {
                 id: Some(id),
-                equipment: Default::default(),
+                ..Default::default()
             }),
         };
         let fake = Fake {
@@ -493,5 +583,57 @@ mod tests {
         );
         assert!(skins.image("dd44").is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Prop skins (M17 task 4): imported into `skins/` (numbered on a clash, reused when
+    /// the same), and downloaded by name only through the profile API and the texture host.
+    #[test]
+    fn prop_skins_import_and_download_by_name() {
+        let root = std::env::temp_dir().join(format!("aktis-prop-skins-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let a = png();
+        assert_eq!(
+            import_prop_skin(&root, "My skin!", &a).unwrap(),
+            ("skins/Myskin.png".to_owned(), true),
+            "a blank skin has clear arm pixels: slim"
+        );
+        assert_eq!(
+            import_prop_skin(&root, "Myskin", &a).unwrap().0,
+            "skins/Myskin.png"
+        );
+        let mut b = Vec::new();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png)
+            .unwrap();
+        assert_eq!(
+            import_prop_skin(&root, "Myskin", &b).unwrap(),
+            ("skins/Myskin-2.png".to_owned(), false)
+        );
+        assert!(import_prop_skin(&root, "bad", b"not a png").is_err());
+        let _ = std::fs::remove_dir_all(&root);
+
+        let id = "069a79f444e94726a5befca90e38aaf5";
+        let fake = Fake {
+            answers: vec![
+                (
+                    "https://api.mojang.com/users/profiles/minecraft/Notch".into(),
+                    format!(r#"{{"id":"{id}"}}"#).into_bytes(),
+                ),
+                (
+                    format!("https://sessionserver.mojang.com/session/minecraft/profile/{id}"),
+                    format!(
+                        r#"{{"properties":[{{"name":"textures","value":"{}"}}]}}"#,
+                        textures("ee55")
+                    )
+                    .into_bytes(),
+                ),
+                ("https://textures.minecraft.net/texture/ee55".into(), png()),
+            ],
+            asked: Mutex::new(Vec::new()),
+        };
+        let (bytes, _) = download_by_name("Notch", &fake).unwrap();
+        assert_eq!(bytes, png());
+        assert!(download_by_name("no such/name", &fake).is_err());
+        assert!(download_by_name("Nobody", &fake).is_err());
     }
 }

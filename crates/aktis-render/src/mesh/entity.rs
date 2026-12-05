@@ -94,7 +94,8 @@ impl EntityAssets {
     pub(crate) fn load(builder: &mut EntryBuilder<'_>, entities: &[Entity], skins: &Skins) -> Self {
         let mut a = Self::default();
         a.prepare_texts(builder, entities);
-        for (index, e) in entities.iter().enumerate() {
+        LivingAssets::load_prop_textures(&mut a, builder, skins);
+        for e in entities {
             match &e.kind {
                 EntityKind::Painting(p) => {
                     match &p.variant {
@@ -143,7 +144,7 @@ impl EntityAssets {
                 }
                 EntityKind::TextDisplay(_) => {}
                 EntityKind::Mob(_) | EntityKind::ArmorStand(_) | EntityKind::Player(_) => {
-                    LivingAssets::load(&mut a, builder, skins, index, e);
+                    LivingAssets::load(&mut a, builder, skins, e);
                 }
             }
         }
@@ -455,7 +456,7 @@ pub fn mesh_entities(
                 }
             }
             EntityKind::Mob(_) | EntityKind::ArmorStand(_) | EntityKind::Player(_) => {
-                super::living::draw(&mut sink, ea, index, e, base);
+                super::living::draw(&mut sink, ea, e, base);
             }
         }
         if sink.quads > before {
