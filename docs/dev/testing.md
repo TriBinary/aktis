@@ -599,5 +599,6 @@ cargo run --release
 | 107 | Skin › Choose… a slim skin PNG; Download a player's skin by name (Skins › Download off); Save, reopen | The skins show after a short reload, Model set from each skin; files appear in the project's `skins/`; everything comes back after reopening |
 | 108 | Item frames holding a chest, a shulker box, a banner with patterns, a skull, a player head, a decorated pot with sherds, a shield with a pattern, a trident and a copper golem statue; an armor stand wearing a head and holding a shield | Each item looks like its block (or entity), upright and facing out of the frame; the stand's head and shield show; same in the Path Tracer and a shader pack |
 | 109 | Copper golem statues in all four poses, unwaxed and oxidized, facing four ways | Each pose is drawn in its copper stage, standing on its block and facing its way |
+| 110 | A world with cows, mooshrooms, pigs, sheep (dyed and sheared), chickens, squid, babies, armor stands with armour and items, and a player; World › Players on; toggle Mobs, Armor stands and Players | Each mob in its variant, the right way up and facing its way; stands in their pose with their gear; the player in their skin; each switch hides and shows its group |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

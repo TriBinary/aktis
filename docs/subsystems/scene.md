@@ -499,7 +499,8 @@ don't overlap; adjacent ranges join.
 
 ## Open questions
 
-- Props wear no armour or items, and mobs can't be props yet. (Default: later milestone.)
+- Props wear no armour or items, and mobs can't be props yet. (Decided M17: roadmap M20
+  task 6.)
 
 - None open for the scene data itself; animation questions are in
   [animation.md](animation.md#open-questions). (The project-file question from M1 is

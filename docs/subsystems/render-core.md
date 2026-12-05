@@ -778,15 +778,16 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   draws the old baby layout with the adult texture; small armor stands are scaled 0.5
   everywhere (the game's small model differs slightly); the pig's front legs sit at z −5
   px (Chunky has −6); the mirroring of the warm cow's side horns isn't checked; no pig
-  saddles, chicken tail planes or glow squid light. (Default: accept until compared with
-  the game; smoke test.)
+  saddles, chicken tail planes or glow squid light. (Accepted at M17's review and smoke
+  test.)
 - Special items (M17 task 6) are checked on fixtures only: no test save has framed or held
   chests, banners, heads, shields, tridents or statues. The statue block's facing, the
   shield and trident placement in hands, and the item poses the game uses while an item is
   in use (shield blocking, trident throwing) aren't compared with the game; Aktis never
-  draws the in-use poses. (Default: smoke test; compare once a save has them.)
+  draws the in-use poses. (Accepted at M17's review and smoke test; smoke-test rows
+  108–109 cover them.)
 - Props (M17 task 4) wear no armour or held items, and only players and armor stands can be
-  props. (Default: equipment and mobs as props in a later milestone.)
+  props. (Decided M17: roadmap M20 task 6.)
 - Framed maps, text displays and item components are checked on fixtures only (neither test
   save has them): the map's 1/128 lift and turn direction, the text display's 1 px shift and
   its back face haven't been compared with the game. Map markers and the frame's map

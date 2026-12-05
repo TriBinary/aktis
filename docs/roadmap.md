@@ -22,13 +22,13 @@ finishes.
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Done |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Done |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Done |
-| M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | In progress |
+| M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Done |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Planned |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Planned |
-| M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
+| M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M16, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M17, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -37,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M17–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M18–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -2347,29 +2347,7 @@ they are:
 Out of scope for M16: animated block entities (decision 11: lids, banners, books and bells
 stay still), map markers, and the end gateway's beam (task 7 answers).
 
-## Planned milestones (M17–M23)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M14 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M17: Entities & players (in progress)
+## M17: Entities & players (done)
 
 Goal: people and creatures in the scene, from the save or placed by hand.
 
@@ -2454,8 +2432,49 @@ Answers (maintainer, 2026-12-05, all defaults):
       pattern), trident and statue items drawn in frames, displays, hands and on heads; statue
       blocks in four poses and stages from the game's Bedrock geometry samples. Mesh test: a
       chest, skull and statue item match their blocks corner for corner; scratch renders with
-      the 26.3 jar. No test save has these items; smoke-test rows 108–109. All M17 tasks
-      are done; the milestone waits for the maintainer's review and smoke test.
+      the 26.3 jar. No test save has these items; smoke-test rows 108–109.
+
+M17 closed on 2026-12-05 (maintainer): reviewed and smoke-tested on macOS. Smoke-test row
+110 (entities from the save) was written at closing, for the Windows run with rows
+105–109. Leftovers: the Windows (DX12/Vulkan) smoke test (rows 105–110, M23); armour and
+held items on props, mobs as props and a move gizmo for props (decisions 8–9, M20 task 6);
+shader packs' own `gbuffers_entities` program for save entities and props (decision 15,
+M19 task 5). Accepted limits stay documented where they are:
+- `render-core.md`: mobs use the old baby layout with the adult texture, small armor
+  stands are the big one at half size, no saddles, chicken tail planes or glow squid
+  light; special items' in-use poses (shield blocking, trident throwing) aren't drawn; the
+  statue block's facing and shields and tridents in hands haven't been compared with the
+  game in a save.
+- `path-tracer.md`: props get no material overrides, aren't lights, and at most 64 are
+  traced.
+- `world.md`: mobs read only what their rest pose shows; mobs other than the seven of
+  decision 1 are skipped (more on request).
+- `app.md`: a new prop skin reloads the world's assets.
+
+Out of scope for M17: animated mobs and walking poses (decision 7: rest pose), armour trims
+and enchantment glint (decision 12), and editing entities from the save (decision 6).
+
+## Planned milestones (M18–M23)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M14 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
 
 ### M18: Selection & imports (planned)
 
@@ -2505,7 +2524,8 @@ Decisions:
 - [ ] 4. **`dh_shadow`** (sp): far terrain in the shadow pass. *Verify:* far terrain casts shadows.
 - [ ] 5. **Cloud, weather and entity programs** (sp): `gbuffers_clouds`, `_weather`,
       `_entities`, `_block` for block entities (M16 decision 12: drawn as terrain until
-      then) and entities (M17). *Verify:* fixture pack.
+      then) and entities and props (M17 decision 15: drawn as terrain with `mc_Entity` −1
+      until then). *Verify:* fixture pack.
 - [ ] 6. **Moon phase sprite** (sp) *(M12 leftover; shader-packs.md "Sky")*: the
       `gbuffers_skytextured` moon quad shows `Scene::moon_phase`'s texture instead of always
       the full moon. *Verify:* handmade-pack GPU test: a new moon draws nothing, a quarter
@@ -2533,6 +2553,10 @@ Decisions:
 - [ ] 5. **Temporal denoising** (pt, app) *(M15 task 10, M7)*: a reprojection pass with
       motion vectors (OIDN has no temporal mode). *Verify:* lower frame-to-frame flicker on a
       test sequence.
+- [ ] 6. **Props II** (scene, render, app) *(M17 leftover, decisions 8–9; render-core.md,
+      scene.md)*: armour and held items on props (the save entities' equipment drawing),
+      the seven save mobs as props, and a gizmo to drag a prop in the viewport. *Verify:*
+      project round trip with equipment and a mob prop; a dragged prop's position.
 
 ### M21: Projects II (planned)
 
@@ -2600,7 +2624,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M16 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M17 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 
