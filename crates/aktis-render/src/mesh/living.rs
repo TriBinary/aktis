@@ -799,13 +799,13 @@ impl LivingAssets {
                     }
                 }
                 None if slot == ArmorSlot::Head => {
-                    ea.load_item(builder, item, DisplayContext::Head);
+                    ea.load_item(builder, skins, item, DisplayContext::Head);
                 }
                 None => {}
             }
         }
         for (item, ctx) in held(eq) {
-            ea.load_item(builder, item, ctx);
+            ea.load_item(builder, skins, item, ctx);
         }
     }
 

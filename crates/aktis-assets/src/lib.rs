@@ -33,7 +33,10 @@ mod source;
 mod tags;
 mod texture;
 
-pub use banner::{BANNER_BASE, BASE_PATTERN, banner_base, banner_pattern_texture, compose_banner};
+pub use banner::{
+    BANNER_BASE, BASE_PATTERN, banner_base, banner_pattern_texture, compose_banner,
+    shield_pattern_texture,
+};
 pub use biome::{BiomeColors, BiomeInfo, BiomeTints, Colormap, DEFAULT_WATER, GrassModifier, Rgb};
 pub use blockstate::{
     BlockStateDef, Condition, ModelRef, MultipartCase, PropTest, Properties, Selected,
@@ -47,7 +50,7 @@ pub use font::{Font, Glyph, GlyphBitmap};
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use item::{
     DisplayContext, DisplayTransforms, ItemDefinition, ItemModel, ItemModelRef, ItemSelection,
-    ItemTint, ItemTransform, TintSource,
+    ItemTint, ItemTransform, SpecialModel, SpecialRef, TintSource,
 };
 pub use location::{ResourceLocation, ResourceLocationError};
 pub use model::{

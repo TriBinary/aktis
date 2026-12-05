@@ -1,6 +1,6 @@
 # 0035: Block entities are meshed into the shared world mesh from Aktis's own geometry tables
 
-- **Status:** Accepted (M16 tasks 2–3; per-state models since task 5; pots, bells, books and conduits in task 6; beacon beams, end portals and gateways, and flames in task 7; extended to mobs, armor stands and players in M17)
+- **Status:** Accepted (M16 tasks 2–3; per-state models since task 5; pots, bells, books and conduits in task 6; beacon beams, end portals and gateways, and flames in task 7; extended to mobs, armor stands and players in M17, and to special items and copper golem statues in M17 task 6)
 - **Date:** 2026-12-04
 - **Extends:** [ADR 0015](0015-shader-pack-geometry.md)
 
@@ -36,6 +36,18 @@ from the user's jar, packs and skin cache packed into the shared texture array. 
 block entities their quads carry `QuadKind::Entity`, so shader packs see `mc_Entity` −1
 until M19 (M17 decision 15). Placed props will use a separate prop layer instead (M17
 decision 4, its own ADR with task 4).
+
+## Amendment (M17 task 6): special items and statues
+
+Items whose definition names a `special` renderer reuse the same tables (chest, shulker
+box, conduit, banner, head, pot), so an item matches its block; shields and tridents get
+tables of their own. Each renderer's geometry is built where the vanilla definition's
+`transformation` puts it, and the item applies `definition transform · vanilla⁻¹`, so packs
+that change the transformation still move it. Copper golem statue blocks and items use one
+table per pose, taken from the game's published Bedrock geometry samples (numbers only,
+converted to the Java model space by `y → 24 − y`), not from Java code. Banners, patterned
+shields and heads shown as items are pictures packed with the entity images, like their
+blocks'.
 
 ## Consequences
 

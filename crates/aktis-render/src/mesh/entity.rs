@@ -16,13 +16,15 @@ use aktis_assets::{
     referenced_textures,
 };
 use aktis_world::{
-    Billboard, BlockState, Display, Entity, EntityKind, ItemStack, PaintingRef, TextDisplay,
+    Billboard, BlockState, Display, Entity, EntityKind, ItemBlockData, ItemStack, PaintingRef,
+    TextDisplay,
 };
 use glam::{IVec3, Mat3, Mat4, Vec2, Vec3};
 
 use super::assets::{Entry, EntryBuilder};
 use super::living::LivingAssets;
 use super::map::map_image;
+use super::special_item::{self, PictureKey};
 use super::text::{draw_text_display, supersampling_of};
 use super::tint::GRASS;
 use super::{MeshAssets, MeshData, SectionMesh, Vertex, WorldMesh};
@@ -41,15 +43,33 @@ const TEXT_SCALE: f32 = 0.025;
 /// Largest text display tile (texels): one 128 px layer less the packing gutters.
 const TEXT_TILE: u32 = 124;
 
-/// The models of one item in one display context, with each model's resolved tints.
+/// The models of one item in one display context.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ItemGeometry {
-    parts: Vec<(Arc<BakedItemModel>, Vec<[u8; 3]>)>,
+    parts: Vec<ItemPart>,
+}
+
+/// One model of an item: its quads and display transforms, its layers' tints, the
+/// transform of its definition's nodes, and the picture its untextured quads show
+/// (special renderers' banners, shields and heads).
+#[derive(Debug, Clone)]
+struct ItemPart {
+    model: Arc<BakedItemModel>,
+    tints: Vec<[u8; 3]>,
+    local: Mat4,
+    picture: Option<Picture>,
+}
+
+/// A part's picture: an index into the entity images, then where it landed.
+#[derive(Debug, Clone, Copy)]
+enum Picture {
+    Pending(usize),
+    Packed(PackedImage),
 }
 
 /// Which item models to draw: the effective item id (`item_model` or the item's own),
-/// its components and the display context.
-type ItemKey = (String, ItemComponents, DisplayContext);
+/// its components, what its special renderer reads, and the display context.
+type ItemKey = (String, ItemComponents, ItemBlockData, DisplayContext);
 
 /// A text display's picture: tiles as `T` (an image index before packing, then where it
 /// landed in the texture array).
@@ -74,6 +94,8 @@ pub(crate) struct EntityAssets {
     blocks: HashMap<BlockState, Entry>,
     /// By [`ItemKey`]; `None` = no definition (logged once).
     items: HashMap<ItemKey, Option<ItemGeometry>>,
+    /// Special items' pictures and their image index (`None`: couldn't be drawn).
+    pictures: HashMap<PictureKey, Option<usize>>,
     /// Generated pictures to pack into the texture array (maps, text tiles), taken by
     /// [`MeshAssets`] before [`Self::finish`].
     pub(crate) images: Vec<RgbaImage>,
@@ -128,7 +150,7 @@ impl EntityAssets {
                                     a.pending_maps.push((map.id, a.images.len() - 1));
                                 }
                             }
-                            None => a.load_item(builder, item, DisplayContext::Fixed),
+                            None => a.load_item(builder, skins, item, DisplayContext::Fixed),
                         }
                     }
                 }
@@ -139,7 +161,7 @@ impl EntityAssets {
                 }
                 EntityKind::ItemDisplay(d) => {
                     if let Some(item) = &d.item {
-                        a.load_item(builder, item, display_context(&d.mode));
+                        a.load_item(builder, skins, item, display_context(&d.mode));
                     }
                 }
                 EntityKind::TextDisplay(_) => {}
@@ -253,6 +275,11 @@ impl EntityAssets {
                 ))
             })
             .collect();
+        for part in self.items.values_mut().flatten().flat_map(|g| &mut g.parts) {
+            if let Some(Picture::Pending(i)) = part.picture {
+                part.picture = rect(i).map(Picture::Packed);
+            }
+        }
         self.living.finish(rects);
         self.images.clear();
     }
@@ -260,6 +287,7 @@ impl EntityAssets {
     pub(crate) fn load_item(
         &mut self,
         builder: &mut EntryBuilder<'_>,
+        skins: &Skins,
         item: &ItemStack,
         ctx: DisplayContext,
     ) {
@@ -268,34 +296,73 @@ impl EntityAssets {
             return;
         }
         let id = key.0.as_str();
-        let components = &key.1;
-        let geometry = ResourceLocation::parse(id)
+        let (components, data) = (&key.1, &key.2);
+        let def = ResourceLocation::parse(id)
             .map_err(|e| e.to_string())
             .and_then(|loc| ItemDefinition::load(builder.stack, &loc).map_err(|e| e.to_string()))
             .map_err(|e| log::warn!("item {id}: {e}; it will be invisible"))
-            .ok()
-            .map(|def| {
-                let sel = def.select_with(ctx, components);
-                if !sel.unsupported.is_empty() {
-                    log::info!(
-                        "item {id}: special renderers not drawn: {:?}",
-                        sel.unsupported
-                    );
+            .ok();
+        let Some(def) = def else {
+            self.items.insert(key, None);
+            return;
+        };
+        let sel = def.select_with(ctx, components);
+        if !sel.unsupported.is_empty() {
+            log::info!(
+                "item {id}: unknown model types not drawn: {:?}",
+                sel.unsupported
+            );
+        }
+        let mut parts: Vec<ItemPart> = sel
+            .models
+            .iter()
+            .filter_map(|m| match builder.baker.bake_item(&m.model) {
+                Ok(baked) => Some(ItemPart {
+                    model: baked,
+                    tints: m.tints.iter().map(tint_rgb).collect(),
+                    local: m.transform,
+                    picture: None,
+                }),
+                Err(e) => {
+                    log::warn!("item {id}: model {}: {e}", m.model);
+                    None
                 }
-                let parts = sel
-                    .models
-                    .iter()
-                    .filter_map(|m| match builder.baker.bake_item(&m.model) {
-                        Ok(baked) => Some((baked, m.tints.iter().map(tint_rgb).collect())),
-                        Err(e) => {
-                            log::warn!("item {id}: model {}: {e}", m.model);
-                            None
-                        }
-                    })
-                    .collect();
-                ItemGeometry { parts }
-            });
-        self.items.insert(key, geometry);
+            })
+            .collect();
+        for s in &sel.specials {
+            let display = match &s.special.base {
+                Some(base) => match builder.baker.bake_item(base) {
+                    Ok(b) => b.display.clone(),
+                    Err(e) => {
+                        log::warn!("item {id}: base model {base}: {e}");
+                        Default::default()
+                    }
+                },
+                None => Default::default(),
+            };
+            let (stack, images, pictures) = (builder.stack, &mut self.images, &mut self.pictures);
+            let mut picture = |k: &PictureKey| {
+                let index = *pictures.entry(k.clone()).or_insert_with(|| {
+                    let img = special_item::draw_picture(stack, skins, k)?;
+                    images.push(img);
+                    Some(images.len() - 1)
+                });
+                index.map(|i| (i, images[i].width, images[i].height))
+            };
+            match special_item::build(stack, &s.special, data, skins, &mut picture) {
+                Ok(g) => parts.push(ItemPart {
+                    model: Arc::new(BakedItemModel {
+                        model: g.model,
+                        display,
+                    }),
+                    tints: Vec::new(),
+                    local: s.transform * g.vanilla.inverse(),
+                    picture: g.picture.map(Picture::Pending),
+                }),
+                Err(e) => log::info!("item {id}: {e}"),
+            }
+        }
+        self.items.insert(key, Some(ItemGeometry { parts }));
     }
 
     /// Every texture the loaded entity geometry uses.
@@ -308,7 +375,7 @@ impl EntityAssets {
                     self.items
                         .values()
                         .flatten()
-                        .flat_map(|g| g.parts.iter().map(|(m, _)| &m.model)),
+                        .flat_map(|g| g.parts.iter().map(|p| &p.model.model)),
                 ),
         );
         set.extend(self.paintings.values().flatten().map(|v| v.texture.clone()));
@@ -333,7 +400,7 @@ fn item_key(item: &ItemStack, ctx: DisplayContext) -> ItemKey {
         .item_model
         .clone()
         .unwrap_or_else(|| item.id.clone());
-    (id, item.components.clone(), ctx)
+    (id, item.components.clone(), item.block_data.clone(), ctx)
 }
 
 fn is_map(item: &str) -> bool {
@@ -692,18 +759,42 @@ impl<'a> Sink<'a> {
 
     /// An item's models with the display transform of `ctx`, then `m`.
     pub(crate) fn item(&mut self, m: Mat4, g: &ItemGeometry, ctx: DisplayContext) {
-        for (model, tints) in &g.parts {
-            let mm = m * model.display.get(ctx).matrix();
-            self.model(
-                &model.model,
-                mm,
-                |i| {
-                    i.and_then(|i| usize::try_from(i).ok())
-                        .and_then(|i| tints.get(i).copied())
-                        .unwrap_or([255; 3])
-                },
-                0,
-            );
+        for part in &g.parts {
+            let mm = m * part.model.display.get(ctx).matrix() * part.local;
+            match part.picture {
+                None => self.model(
+                    &part.model.model,
+                    mm,
+                    |i| {
+                        i.and_then(|i| usize::try_from(i).ok())
+                            .and_then(|i| part.tints.get(i).copied())
+                            .unwrap_or([255; 3])
+                    },
+                    0,
+                ),
+                Some(Picture::Packed(rect)) => self.picture_model(&part.model.model, mm, &rect),
+                Some(Picture::Pending(_)) => {}
+            }
+        }
+    }
+
+    /// `model`'s quads placed by `m`, their uvs (0…1) spanning the packed picture `rect`.
+    fn picture_model(&mut self, model: &BakedModel, m: Mat4, rect: &PackedImage) {
+        let flip = m.determinant() < 0.0;
+        let alpha = self.assets.textures().alpha(rect.layer);
+        for q in &model.quads {
+            let mut p = q.positions.map(|v| m.transform_point3(v));
+            let mut uv = q.uvs.map(|t| {
+                Vec2::new(
+                    rect.uv[0] + t.x * (rect.uv[2] - rect.uv[0]),
+                    rect.uv[1] + t.y * (rect.uv[3] - rect.uv[1]),
+                )
+            });
+            if flip {
+                p.swap(1, 3);
+                uv.swap(1, 3);
+            }
+            self.quad(p, uv, rect.layer, alpha, [255; 3], q.shade.is_some(), 0);
         }
     }
 

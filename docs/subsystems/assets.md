@@ -18,11 +18,12 @@ texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its l
 biome colours (`BiomeColors`, M10 task 2), the moon's phase textures (`MoonPhases`, M12 task
 10), the cloud map (`CloudMap`, M12 task 8) and block tags (`BlockTags`, M14 task 1, for
 material overrides). M16: bitmap fonts (`Font`), the 16 dye colours (`DyeColor`), banner
-patterns (`banner_pattern_texture`, `compose_banner`) and generated images packed into the
+patterns (`banner_pattern_texture`, `compose_banner`; M17: `shield_pattern_texture`, the
+same under `textures/entity/shield/`) and generated images packed into the
 texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skins`,
 `decode_textures`, `default_skin`); see "Fonts", "Dyes and banner patterns", "Skins" and
 "Textures". M17: equipment assets (`EquipmentAsset`, `armor_asset`), `skin_is_slim` and
-`PaintingVariant::from_parts`; see "Equipment" and "Skins". Pack overlays and the special item renderers are `Planned`.
+`PaintingVariant::from_parts`; see "Equipment" and "Skins". M17 task 6: `special` item nodes kept as `SpecialModel` with their fields and `base`, node `transformation`s, and `shield_pattern_texture`; see "Item models". Pack overlays are `Planned`.
 
 ## Design
 
@@ -36,7 +37,7 @@ texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skin
 | Blockstates | Working | See "Blockstates" below. |
 | Block models | Working | See "Block models" below. |
 | Painting variants | Working | `PaintingVariant::load(stack, id)` reads `data/<ns>/painting_variant/<id>.json` (in the client jar): `width`, `height` (1–16 blocks), `asset_id` → texture `<ns>:painting/<path>`; `back_texture()` = `minecraft:painting/back`. `PaintingVariant::from_parts(asset_id, width, height)` builds one from an inline save compound (M17); `aktis-world` reads the save's datapack variants with an `AssetStack` of its packs. |
-| Item models | Working | Definitions, tints, display transforms, extruded sprites, item components (M16). See "Item models" below. Special renderers `Planned`. |
+| Item models | Working | Definitions, tints, display transforms, extruded sprites, item components (M16), `special` nodes and node `transformation`s (M17). See "Item models" below. The special renderers' geometry is built in `aktis-render` (render-core.md → "Special item renderers"). |
 | Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
 | LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |
 | Biome colours | Working (M10) | Biome files of the jar and datapacks, colormaps, modifiers. See "Biome colours" below. |
@@ -200,7 +201,9 @@ Since 1.21.4 every item has a definition, `assets/<ns>/items/<id>.json`, whose `
 tree of nodes; leaves name ordinary model files (`item/diamond`, or `block/stone` for block
 items). `ItemDefinition::load(stack, item)` parses it into `ItemModel`;
 `def.select_with(context, &components)` returns an `ItemSelection`: the `ItemModelRef`s
-(model + resolved tints) to draw, plus the special/unknown types met (`unsupported`);
+(model + resolved tints + node transform) to draw, the special renderers met (`specials`:
+`SpecialRef { special: SpecialModel { kind, fields, base }, transform }`) and the unknown
+types met (`unsupported`);
 `def.select(context)` is the same for a plain item (`ItemComponents::default()`).
 `ModelBaker::bake_item(model)` bakes one model (cached) into a `BakedItemModel` (quads in
 block units, unrotated, plus `DisplayTransforms`).
@@ -228,7 +231,8 @@ M16 task 8):
 | `select` on anything else | `fallback`; none → nothing |
 | `range_dispatch` on `custom_model_data` | Value = float `index` × `scale` (missing: 0); the entry with the highest threshold ≤ the value, else `fallback` |
 | `range_dispatch` (any other property) | As above with value 0 |
-| `special` | Nothing; its `model.type` goes to `unsupported` |
+| `special` | A `SpecialRef`: `model.type` (bare), the other string fields of `model` (`texture`, `color`, `kind`, `pose`…), `base` (whose display transforms it uses) and the transform above it |
+| any node with `transformation` | The node, its transform multiplied into everything below it (`ItemModel::Transformed`) |
 | `bundle/selected_item`, `empty` | Nothing |
 | unknown type | Nothing; listed in `unsupported` |
 
@@ -265,10 +269,16 @@ the caller places the origin (e.g. a frame's centre).
 | Tint, shading | Tint index N for layer N; shaded by direction; no cullfaces. |
 | Unreadable layer | Treated as fully opaque (a square with 4 sides), the missing texture is kept (logged). |
 
+**Transformations** (M17 task 6): any node may carry `transformation`, as 16 numbers (a
+row-major matrix) or `{translation, left_rotation, scale, right_rotation}` (`T · L · S · R`,
+rotations as `[x, y, z, w]` quaternions or `{axis, angle}` in radians). It moves the
+node's geometry in block units, after the display transform's centring. In the 26.3 jar the
+bed foot (one block south of the head) and the special renderers use it.
+
 26.3 jar, every item in an item frame (`fixed`): 1 658 definitions, 1 613 models (761
-generated), 37 212 quads (largest: cobweb, 204), baked in 33 ms; 62 items draw nothing, all
-special renderers (shulker boxes, banners, chests, copper golem statues, heads, shield,
-conduit, decorated pot). Survey of node types: 1 510 plain `model` roots; `select` on
+generated), 37 212 quads (largest: cobweb, 204), baked in 33 ms; 63 definitions reach a
+`special` node: shulker boxes, banners, chests, copper golem statues, heads, shield,
+trident (hands only), conduit, decorated pot (before M17 task 6, 62 of them drew nothing). Survey of node types: 1 510 plain `model` roots; `select` on
 `trim_material`, `display_context`, `block_state`, `local_time`…; `condition` on
 `bundle/has_selected_item`, `using_item`…; tints dye 98, constant 11, grass 6, potion 4,
 firework 1.

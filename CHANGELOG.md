@@ -24,6 +24,12 @@ uses [Semantic Versioning](https://semver.org/).
   animated (`props.<name>.<field>` tracks). Players take a skin from a PNG or downloaded by
   player name (only when you click), copied into the project's `skins/` with Classic or
   Slim guessed. Saved as `[[props]]` in the project and drawn by every engine. ADR 0037.
+- Special items: chests, shulker boxes, banners (with their patterns), skulls and heads
+  (player heads with their skin), decorated pots (with their sherds), conduits, shields
+  (plain or with their banner pattern), tridents and copper golem statues now show in item
+  frames, item displays, mob and armor stand hands and on heads, matching their blocks.
+- Copper golem statues: the statue blocks show the golem in their pose (standing, sitting,
+  running or star) and copper stage, facing their way.
 
 - Sign text: signs and hanging signs show their text on both sides, in the resource pack's
   font, with colours, bold, italic, underline, strikethrough and glowing text (which lights
@@ -226,6 +232,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Bed items (in frames, displays and hands) drew their foot over their head; the foot is
+  now one block behind, as the 26.x item definitions place it.
 - Camera › To player found no player in 26.x saves, which keep player files in
   `players/data/`.
 - The New Project dialog no longer changes size when switching between Image and Video.

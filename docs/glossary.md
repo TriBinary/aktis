@@ -13,6 +13,8 @@
 | **Variant / multipart** | The two blockstate forms: pick one model by matching properties, or add one model per matching condition. |
 | **Block model** | JSON describing cuboid elements and texture faces (`assets/<ns>/models`). |
 | **Item definition** | `assets/<ns>/items/<id>.json` (1.21.4+): a tree of nodes (model, composite, condition, select, range dispatch, special) choosing an item's model(s) (`aktis_assets::ItemDefinition`). |
+| **Special item renderer** | A renderer the game codes for an item instead of a model file (an item definition's `special` node: chests, banners, heads, shields, tridents, pots, conduits, copper golem statues). Aktis builds their geometry from its block-entity models (`aktis-render`, `mesh/special_item.rs`). |
+| **Copper golem statue** | The block a copper golem turns into when it fully oxidizes: the golem's body in one of four poses (`copper_golem_pose`: standing, sitting, running, star), in its copper stage. |
 | **Display transform** | A model's per-context `display` rotation/translation/scale (item frame = `fixed`, item display modes, hand, ground…) (`aktis_assets::ItemTransform`). |
 | **Generated item model** | A model whose parent chain ends in `builtin/generated`: its `layerN` sprites are extruded into a 1/16-thick model. |
 | **Display entity** | A block display or item display: an entity that shows a block state or an item with a free transformation (scale, rotation, translation); drawn by `aktis_render::mesh::mesh_entities`. |

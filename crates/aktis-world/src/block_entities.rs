@@ -92,7 +92,7 @@ pub struct Skull {
 }
 
 /// A player profile as stored on a head.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct Profile {
     /// Player name.
     pub name: Option<String>,
@@ -193,8 +193,17 @@ fn lines(messages: Option<&Value>) -> [Vec<TextSpan>; 4] {
 }
 
 fn banner(nbt: &Value) -> Banner {
+    Banner {
+        patterns: get(nbt, &["patterns", "Patterns"])
+            .map(banner_layers)
+            .unwrap_or_default(),
+    }
+}
+
+/// A list of banner layers (`patterns` of a banner, an item's `banner_patterns`).
+pub(crate) fn banner_layers(list: &Value) -> Vec<BannerLayer> {
     let mut patterns = Vec::new();
-    if let Some(Value::List(list)) = get(nbt, &["patterns", "Patterns"]) {
+    if let Value::List(list) = list {
         for layer in list {
             let pattern = match get(layer, &["pattern", "Pattern"]) {
                 Some(Value::String(s)) => s.clone(),
@@ -214,10 +223,11 @@ fn banner(nbt: &Value) -> Banner {
             patterns.push(BannerLayer { pattern, color });
         }
     }
-    Banner { patterns }
+    patterns
 }
 
-fn profile(v: &Value) -> Option<Profile> {
+/// A player profile: a compound, or a name alone.
+pub(crate) fn profile(v: &Value) -> Option<Profile> {
     match v {
         // A name only (the game fills in the rest when it can).
         Value::String(name) if !name.is_empty() => Some(Profile {
@@ -268,15 +278,29 @@ fn texture_property(v: &Value) -> Option<String> {
 }
 
 fn decorated_pot(nbt: &Value) -> DecoratedPot {
-    let mut sherds: [String; 4] = std::array::from_fn(|_| "minecraft:brick".to_owned());
-    if let Some(Value::List(list)) = get(nbt, &["sherds"]) {
+    DecoratedPot {
+        sherds: get(nbt, &["sherds"])
+            .map(pot_sherds)
+            .unwrap_or_else(plain_sherds),
+    }
+}
+
+fn plain_sherds() -> [String; 4] {
+    std::array::from_fn(|_| "minecraft:brick".to_owned())
+}
+
+/// A pot's four sides from a list of item ids (back, left, right, front; missing sides
+/// are bricks).
+pub(crate) fn pot_sherds(list: &Value) -> [String; 4] {
+    let mut sherds = plain_sherds();
+    if let Value::List(list) = list {
         for (slot, item) in sherds.iter_mut().zip(list) {
             if let Value::String(s) = item {
                 *slot = s.clone();
             }
         }
     }
-    DecoratedPot { sherds }
+    sherds
 }
 
 fn get<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {

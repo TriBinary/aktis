@@ -1083,8 +1083,9 @@ fn frame_variants_rotation_and_skipped_items() {
             mk(map),
         ],
     );
-    // glow frame 1, invisible frame's item 6, chest: frame only 1, map: frame 1 + item 6.
-    assert_eq!((stats.drawn, stats.skipped, stats.quads), (4, 1, 15));
+    // glow frame 1, invisible frame's item 6, chest: frame 1 + the special chest's three
+    // boxes 18 (M17), map: frame 1 + item 6.
+    assert_eq!((stats.drawn, stats.skipped, stats.quads), (4, 1, 33));
     let grass = assets
         .textures()
         .layer(&"minecraft:block/grass".parse_loc());
@@ -2882,4 +2883,167 @@ fn props_mesh_with_their_pose_and_skin_file() {
         t.mip_data(0)[i + 2] == 255
     });
     assert!(uses_file);
+}
+
+/// A pack with special item definitions (M17 task 6): a chest, a skeleton skull and an
+/// exposed copper golem statue, each with the vanilla definition's `transformation` and a
+/// base model without display transforms, so a `fixed` item display shows the special
+/// geometry as `P + Ry(180°) · (g − ½)`.
+fn special_item_pack(tag: &str) -> Pack {
+    let pack = head_pack(tag);
+    for tex in [
+        "entity/chest/normal",
+        "entity/copper_golem/copper_golem_exposed",
+    ] {
+        solid_png(&pack, tex, 64, [150, 100, 40, 255]);
+    }
+    for block in ["chest", "exposed_copper_golem_statue"] {
+        pack.write(
+            &format!("assets/minecraft/blockstates/{block}.json"),
+            r#"{"variants": {"": {"model": "block/empty"}}}"#,
+        );
+    }
+    pack.write("assets/minecraft/models/item/plain.json", "{}");
+    pack.write(
+        "assets/minecraft/items/chest.json",
+        r#"{"model": {"type": "minecraft:special", "base": "minecraft:item/plain",
+            "model": {"type": "minecraft:chest", "texture": "minecraft:normal"}}}"#,
+    );
+    pack.write(
+        "assets/minecraft/items/skeleton_skull.json",
+        r#"{"model": {"type": "minecraft:special", "base": "minecraft:item/plain",
+            "model": {"type": "minecraft:head", "kind": "skeleton"},
+            "transformation": {"left_rotation": [1, 0, 0, 0], "translation": [0.5, 0, 0.5]}}}"#,
+    );
+    let statue = |pose: &str| {
+        format!(
+            r#"{{"type": "minecraft:special", "base": "minecraft:item/plain",
+                "model": {{"type": "minecraft:copper_golem_statue", "pose": "{pose}",
+                "texture": "minecraft:textures/entity/copper_golem/copper_golem_exposed.png"}}}}"#
+        )
+    };
+    pack.write(
+        "assets/minecraft/items/exposed_copper_golem_statue.json",
+        &format!(
+            r#"{{"model": {{"type": "minecraft:select", "property": "minecraft:block_state",
+                "block_state_property": "copper_golem_pose",
+                "cases": [{{"when": "star", "model": {}}}], "fallback": {},
+                "transformation": {{"scale": [1, -1, -1], "translation": [0.5, 1.5, 0.5]}}}}}}"#,
+            statue("star"),
+            statue("standing")
+        ),
+    );
+    pack
+}
+
+/// Every corner of `quads` mapped by `f`, rounded to 1/1000 and sorted.
+fn corner_set(quads: &[[Vec3; 4]], f: impl Fn(Vec3) -> Vec3) -> Vec<[i64; 3]> {
+    let mut v: Vec<[i64; 3]> = quads
+        .iter()
+        .flatten()
+        .map(|&p| f(p).to_array().map(|c| (c * 1000.0).round() as i64))
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+#[test]
+fn special_items_match_their_blocks() {
+    let pack = special_item_pack("special_items");
+    let shown = |id: &str, x: f64| {
+        entity(
+            DVec3::new(x, 0.5, 0.5),
+            EntityKind::ItemDisplay(ItemDisplay {
+                item: Some(ItemStack::new(format!("minecraft:{id}"))),
+                mode: "fixed".into(),
+                display: display(Mat4::IDENTITY),
+            }),
+        )
+    };
+    let (m, stats, assets) = mesh_entities_in(
+        &pack,
+        &[],
+        &[
+            shown("chest", 0.5),
+            shown("skeleton_skull", 4.5),
+            shown("exposed_copper_golem_statue", 8.5),
+        ],
+    );
+    assert_eq!((stats.drawn, stats.skipped), (3, 0));
+    let origin = m.origin.as_vec3();
+    let items: Vec<[Vec3; 4]> = world_quads(&m)
+        .into_iter()
+        .map(|(p, _)| p.map(|q| q + origin))
+        .collect();
+    // An item displayed at `x` back in its model's space.
+    let item_at = |x: f32| {
+        let quads: Vec<[Vec3; 4]> = items
+            .iter()
+            .filter(|q| (q[0].x - x).abs() < 1.5)
+            .copied()
+            .collect();
+        let back = move |p: Vec3| {
+            let d = p - Vec3::new(x, 0.5, 0.5);
+            Vec3::new(0.5 - d.x, 0.5 + d.y, 0.5 - d.z)
+        };
+        (quads, back)
+    };
+    let block_quads = |m: &WorldMesh| -> Vec<[Vec3; 4]> {
+        let o = m.origin.as_vec3();
+        world_quads(m)
+            .into_iter()
+            .map(|(p, _)| p.map(|q| q + o))
+            .collect()
+    };
+
+    // The chest item is the chest block facing south.
+    let (chest_block, _, _) = mesh(&pack, &[(IVec3::ZERO, b("chest").with("facing", "south"))]);
+    let (quads, back) = item_at(0.5);
+    assert_eq!(quads.len(), 18);
+    assert_eq!(
+        corner_set(&quads, back),
+        corner_set(&block_quads(&chest_block), |p| p)
+    );
+
+    // The skull item is the skull block turned south (rotation 8), in the same texture.
+    let (head_block, _, head_assets) = mesh_block_entities_in(
+        &pack,
+        &[(IVec3::ZERO, b("skeleton_skull").with("rotation", "8"))],
+        vec![skull_entity(IVec3::ZERO, None)],
+    );
+    let (quads, back) = item_at(4.5);
+    assert_eq!(quads.len(), 6);
+    assert_eq!(
+        corner_set(&quads, back),
+        corner_set(&block_quads(&head_block), |p| p)
+    );
+    let red = |c: [u8; 4]| c == [200, 0, 0, 255];
+    let (face, _) = head_face(&m, &assets, 4.0, red).expect("the skull item's face");
+    assert!(
+        close(normal(&face), Vec3::NEG_Z),
+        "turned to the viewer by Ry(180°)"
+    );
+    assert!(head_face(&head_block, &head_assets, 0.0, red).is_some());
+
+    // The statue item stands on its head as the definition leaves it (the item models'
+    // display transforms turn it over): the statue block facing south, turned 180° about Z.
+    let (statue_block, _, _) = mesh(
+        &pack,
+        &[(
+            IVec3::ZERO,
+            b("exposed_copper_golem_statue")
+                .with("facing", "south")
+                .with("copper_golem_pose", "standing"),
+        )],
+    );
+    let (quads, back) = item_at(8.5);
+    assert_eq!(quads.len(), 9 * 6);
+    let upright = |p: Vec3| {
+        let g = back(p);
+        Vec3::new(1.0 - g.x, 1.5 - g.y, g.z)
+    };
+    assert_eq!(
+        corner_set(&quads, upright),
+        corner_set(&block_quads(&statue_block), |p| p)
+    );
 }

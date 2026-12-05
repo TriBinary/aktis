@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, framed maps' pictures, text displays, item components, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames; since M17, mobs, armor stands with their armour and items, and players with their skins), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, framed maps' pictures, text displays, item components, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames; since M17, mobs, armor stands with their armour and items, players with their skins, special item renderers and copper golem statues), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
 since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
@@ -37,7 +37,10 @@ tasks 1–2): `tonemap` holds the five curves (`TONEMAP_WGSL` and its CPU mirror
 redraw after a `[post]` change without new samples. See "Tonemappers" and "Export".
 Props (M17 task 4, ADR 0037): `mesh::PropSource` meshes the scene's props apart from the
 world, and `RenderEngine::set_prop_source` hands it to each engine; the preview draws them
-from buffers of their own. See "Props" below.
+from buffers of their own. See "Props" below. Special items and copper golem statues (M17
+task 6): items whose definition names a `special` renderer are built from the block-entity
+geometry (`mesh/special_item.rs`), and statue blocks and items share the golem's model
+(`mesh/copper_golem.rs`). See "Special item renderers" and "Copper golem statues" below.
 
 ## Design
 
@@ -322,8 +325,13 @@ after the block entities' images (ADR 0034).
 - **Billboards** (`vertical`, `horizontal`, `center`) are drawn with their fixed rotation and
   counted (`EntityMeshStats::billboards`); the mesh is built without a camera.
 - **Skipped** (counted, logged): unknown painting variants, items without a definition or
-  with only special renderers (`ItemSelection::unsupported`), blocks without models, empty
-  invisible frames, text displays without visible text (or with no default font).
+  whose only models are unknown types or special renderers Aktis can't build, blocks without
+  models, empty invisible frames, text displays without visible text (or with no default
+  font).
+- **Node transforms** (M17 task 6): each model and special renderer of an item carries the
+  product of its definition nodes' `transformation`s (`ItemModelRef::transform`), applied
+  after the display transform: display · `transformation` · model. The 26.x beds use it to
+  put the foot model one block behind the head.
 - Checked: mesh tests for every entity type (positions, orientation, UVs, tints, light,
   mirroring, new sections) and a GPU test where a block display turned 90° renders pixel for
   pixel like the same block placed with blockstate `y: 90`. By eye on the 26.3 test save:
@@ -361,8 +369,9 @@ their gear and mushrooms need.
 | Head items | Items without an equipment asset in the head slot: head · `T(0, −4, 0) · Ry(π) · S(10, −10, −10)` with the item's `head` display transform |
 | Held items | Arm · `Rx(−90°) · Ry(180°) · T(±1, 2, −10) · S(16)` with `thirdperson_righthand` / `_lefthand`; `LeftHanded` swaps the hands |
 
-- **Skipped:** an entity with no texture found draws nothing and counts as skipped; items
-  without a model (skulls and other special renderers, task 6) are left out of its gear.
+- **Skipped:** an entity with no texture found draws nothing and counts as skipped. Since
+  task 6, worn heads and held shields, tridents, banners and the like are drawn through the
+  special item renderers below.
 - **Reference:** Chunky's `ArmorStand`, `PlayerEntity`, `CowEntity`, `MooshroomEntity`,
   `PigEntity`, `ChickenEntity`, `SheepEntity` and `SquidEntity` were read for the 26.x part
   sizes and offsets only (GPL-3.0; no code taken). Tables were re-derived in the game's
@@ -373,6 +382,66 @@ their gear and mushrooms need.
   with armour and items, a player's skin texels on the right faces, wide and slim, mob
   variant textures and models, baby heads). By eye on the 26.3 Test save (path tracer):
   sheep, a grey sheep, chickens and pigs in place and the right way up.
+
+### Special item renderers (`mesh/special_item.rs`, M17 task 6)
+
+Items whose definition reaches a `special` node (`ItemSelection::specials`) are drawn in
+frames, displays, hands and on heads with geometry Aktis builds for each renderer, reusing
+M16's block-entity models (ADR 0035) so an item looks like its block. Each renderer's
+geometry is built where the **vanilla** definition's `transformation` puts it in the item
+model's space; the item part gets `local = definition transform · vanilla⁻¹` (the identity
+for the game's own definitions, so a pack's own `transformation` still applies) and the
+`base` model's display transforms. Drawn as display · `local` · geometry.
+
+| `model.type` | Geometry (item space, vanilla transform applied) | Texture | Vanilla `transformation` |
+|---|---|---|---|
+| `chest` | The single chest block facing south | `entity/chest/<texture>` | none |
+| `shulker_box` | The shulker box block, lid up | `entity/shulker/<texture>` | `T(½, 1.4995, ½) · Rx(180°) · S(0.9995)` |
+| `conduit` | The conduit shell | `conduit/base` | `T(½, ½, ½)` |
+| `decorated_pot` | The pot, front south, sides from `pot_decorations` | pot base and sides | none |
+| `banner` | The standing banner, cloth to the south | `color` and `banner_patterns` composed (a picture) | `T(½, 0, ½) · S(⅔, −⅔, −⅔)` |
+| `head`, `player_head` | The floor head, face south | `kind`'s mob texture, or `texture`; player heads: the `profile`'s skin, else the default (as head blocks) | `T(½, 0, ½) · Rx(180°)` |
+| `shield` | The game's shield: plate 12×22×1 from (−6, −11, −2), texture (0, 0); handle 2×6×6 from (−1, −3, −1), texture (26, 0); y-down px, flipped | `shield_base_nopattern`; with `base_color` or `banner_patterns`, `shield_base` under the base colour (white if none) and the layers' `entity/shield/<pattern>` masks (a picture) | `S(1, −1, −1)` |
+| `trident` | The game's trident: pole 1×25×1 from (−0.5, 2, −0.5), texture (0, 6); base 3×2×1 from (−1.5, 0, −0.5), texture (4, 0); prongs 1×4×1 from (−2.5, −3, −0.5) and (1.5, −3, −0.5) (mirrored), texture (4, 3), and (−0.5, −4, −0.5), texture (0, 0); 32×32 texture, flipped | `entity/trident/trident` | `S(1, −1, −1)` |
+| `copper_golem_statue` | The statue in `pose` (below), upside down (the template model's display transforms turn it over) | `texture` (a `textures/…png` path) | `T(½, 1.5, ½) · S(1, −1, −1)` |
+
+- Shields and tridents are centred on the item origin, as the game's renderers draw them:
+  their display transforms (which move a model by −½ first) are made for that.
+- Pictures (banners, patterned shields, heads) are drawn on the CPU when the assets load,
+  one per design, and packed with the entity images; their quads carry no texture and
+  `uv` 0…1 over the picture.
+- The definitions' runtime properties stay neutral (assets.md → "Item models"): shields and
+  tridents are never in use (no blocking pose, no throwing pose), the chest's `local_time`
+  never picks Christmas, and statue items always stand (their `block_state` select falls
+  back).
+- An unknown renderer type draws nothing and is logged.
+- Checked: unit tests per renderer (the chest item equals the chest block facing south,
+  heads and banners as pictures placed like their blocks, plain and patterned shields,
+  tridents, the statue under its vanilla transform) and a mesh test where a chest, a
+  skeleton skull and a statue item shown by `fixed` item displays match their blocks corner
+  for corner. Also drawn with the 26.3 jar in frames and `gui` item displays (scratch
+  preview renders): every item upright and facing out, the pot's front sherd to the front,
+  the bed's foot behind its head.
+
+### Copper golem statues (`mesh/copper_golem.rs`, M17 task 6)
+
+The copper golem's body in the statue's four poses (`standing`, `sitting`, `running`,
+`star`), for the `[waxed_][exposed_|weathered_|oxidized_]copper_golem_statue` blocks (a
+`special_model` per state, meshed with the blocks like chests) and their items.
+
+| Piece | Detail |
+|---|---|
+| Geometry | The game's published Bedrock geometry samples per pose (`copper_golem*.geo.json`: y up, feet at 0, absolute cube origins, bones and cubes with pivots and turns). Turned into Java model space as `y → 24 − y` for points and pivots; sizes, texture corners, inflation and turns (degrees, Z · Y · X) unchanged |
+| Texture | `entity/copper_golem/copper_golem[_exposed\|_weathered\|_oxidized]` (64×64); waxed blocks use their stage's. The eyes are in this texture; the eye textures glow only in Bedrock's Vibrant Visuals and are not drawn, and statues give no light |
+| Block | Feet on the block's floor at its centre, the face towards `facing` (south 0°, east 90°, north 180°, west 270° about Y): `T(½, 0, ½) · Ry · T(0, 1.5, 0) · Rx(180°)` · model px / 16. That the face points the way of `facing` hasn't been checked in the game |
+| Item | `T(½, 0, ½) · Ry(180°)` · model px / 16 (upside down, face south), the shape the game's renderer and the definition's `transformation` give |
+
+- Reference: the Bedrock samples (Mojang's published add-on samples, read for numbers;
+  nothing shipped) and Chunky's `CopperGolemStatueEntity` (behaviour only, GPL; no code
+  taken) to cross-check the poses.
+- Checked: unit tests (blocks by id, the standing statue on the floor facing its way, the
+  sitting legs flat and forward, every pose built) and a mesh test where the statue item,
+  turned over as its display does, matches the statue block corner for corner.
 
 ### Props (`mesh/props.rs`, M17 task 4, ADR 0037)
 
@@ -568,6 +637,7 @@ Lids are closed, bells still, conduits inactive (decision 11).
 - Where the lid overlaps the lower box, the lower box is pulled in by 0.005 px so their
   shared sides don't flicker.
 - Christmas chests (the game's December 24–26 textures) aren't used.
+- Copper golem statues also come through `special_model` (see "Copper golem statues").
 
 The game builds the task 6 models as y-down model parts (`Cuboid::model`, posed by
 `part_pose`: offset, then turned X, Y, Z) and draws them in block space without flipping:
@@ -710,6 +780,11 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   px (Chunky has −6); the mirroring of the warm cow's side horns isn't checked; no pig
   saddles, chicken tail planes or glow squid light. (Default: accept until compared with
   the game; smoke test.)
+- Special items (M17 task 6) are checked on fixtures only: no test save has framed or held
+  chests, banners, heads, shields, tridents or statues. The statue block's facing, the
+  shield and trident placement in hands, and the item poses the game uses while an item is
+  in use (shield blocking, trident throwing) aren't compared with the game; Aktis never
+  draws the in-use poses. (Default: smoke test; compare once a save has them.)
 - Props (M17 task 4) wear no armour or held items, and only players and armor stands can be
   props. (Default: equipment and mobs as props in a later milestone.)
 - Framed maps, text displays and item components are checked on fixtures only (neither test

@@ -178,7 +178,7 @@ pub(crate) struct PreparedBlockEntities {
 
 /// Where a head's texture comes from (heads with the same source share one picture).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum HeadSource {
+pub(crate) enum HeadSource {
     /// A texture from the jar or the packs.
     Asset(String),
     /// A skin the app has, by texture hash.
@@ -187,7 +187,7 @@ enum HeadSource {
 
 /// The texture of a player head: the profile's pack texture, its own skin, the skin looked
 /// up for its UUID or name, else the default skin for its UUID (wide Steve without one).
-fn player_head_sources(profile: Option<&Profile>, skins: &Skins) -> Vec<HeadSource> {
+pub(crate) fn player_head_sources(profile: Option<&Profile>, skins: &Skins) -> Vec<HeadSource> {
     let mut out = Vec::new();
     if let Some(p) = profile {
         if let Some(t) = &p.texture {
@@ -354,8 +354,7 @@ impl PreparedBlockEntities {
             });
             if let Some(i) = found {
                 let img = &self.images[i];
-                let w = kind.texture_width();
-                let size = Vec2::new(w, w * img.height as f32 / img.width.max(1) as f32);
+                let size = head_texture_size(kind, img.width, img.height);
                 self.heads.push((e.pos, i, size));
             }
         }
@@ -761,7 +760,7 @@ fn sign_text(
 /// The banner's boxes (block units). Proportions from the game's model: a 20×40×1 cloth, a
 /// 2×42×2 pole and a 20×2×2 bar in model pixels, drawn at 2/3 scale (1/24 block per model
 /// pixel), in the 64×64 banner texture.
-fn banner_boxes(wall: bool) -> Vec<Cuboid> {
+pub(crate) fn banner_boxes(wall: bool) -> Vec<Cuboid> {
     let m = 1.0 / 24.0;
     let cloth = |y0: f32, y1: f32, z0: f32| {
         Cuboid::new(
@@ -831,9 +830,20 @@ fn cuboid(
 }
 
 /// The base texture of decorated pots (neck, lip, top and bottom).
-const POT_BASE: &str = "minecraft:entity/decorated_pot/decorated_pot_base";
+pub(crate) const POT_BASE: &str = "minecraft:entity/decorated_pot/decorated_pot_base";
 /// The texture of a plain side (made of a brick).
 const POT_SIDE: &str = "minecraft:entity/decorated_pot/decorated_pot_side";
+
+/// The texture of a pot side made of `sherd`: its pattern if the packs have it, else the
+/// plain side.
+pub(crate) fn pot_side_texture(stack: &AssetStack, sherd: &str) -> String {
+    pot_pattern(sherd)
+        .filter(|id| {
+            ResourceLocation::parse(id)
+                .is_ok_and(|loc| stack.contains(&loc.asset_path("textures", "png")))
+        })
+        .unwrap_or_else(|| POT_SIDE.to_owned())
+}
 
 fn is_pot(name: &str) -> bool {
     name.strip_prefix("minecraft:").unwrap_or(name) == "decorated_pot"
@@ -855,7 +865,7 @@ type PotFace = (usize, f32, [Vec3; 4], [Vec2; 4]);
 /// textured alone: back, left, right, front), its top and bottom, and the 6×1×6 neck and
 /// 8×3×8 lip over it (the base texture), turned `deg` clockwise seen from above (the front to the south at
 /// 0). Still: no wobble.
-fn pot_faces(deg: f32) -> Vec<PotFace> {
+pub(crate) fn pot_faces(deg: f32) -> Vec<PotFace> {
     let bx = |from: [f32; 3], size: [f32; 3], grow: f32, tex: (f32, f32)| {
         Cuboid::model(Vec3::from(from), Vec3::from(size), grow, tex)
     };
@@ -990,7 +1000,7 @@ impl HeadKind {
     }
 
     /// The mob's texture; `None` for player heads (their skin).
-    fn texture(self) -> Option<&'static str> {
+    pub(crate) fn texture(self) -> Option<&'static str> {
         Some(match self {
             Self::Skeleton => "minecraft:entity/skeleton/skeleton",
             Self::WitherSkeleton => "minecraft:entity/skeleton/wither_skeleton",
@@ -1168,6 +1178,28 @@ fn head_parts(kind: HeadKind) -> Vec<HeadPart> {
             },
         ],
     }
+}
+
+/// A head's texture size in model texels for a `w` × `h` image: the kind's width, the
+/// height in proportion.
+pub(crate) fn head_texture_size(kind: HeadKind, w: u32, h: u32) -> Vec2 {
+    let tw = kind.texture_width();
+    Vec2::new(tw, tw * h as f32 / w.max(1) as f32)
+}
+
+/// A floor head's faces in block units, the face towards +Z (south), with their texels:
+/// how head items are drawn.
+pub(crate) fn head_faces(kind: HeadKind) -> Vec<([Vec3; 4], [Vec2; 4])> {
+    let mut out = Vec::new();
+    for part in head_parts(kind) {
+        for bx in &part.boxes {
+            for (corners, texels) in bx.faces() {
+                let corners = corners.map(|c| part.place(c) / 16.0 + Vec3::new(0.5, 0.0, 0.5));
+                out.push((corners, texels));
+            }
+        }
+    }
+    out
 }
 
 /// The head model at its block: on the floor turned by `rotation` (0 faces north), on a

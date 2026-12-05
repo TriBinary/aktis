@@ -9,8 +9,9 @@ inside a selection.
 
 **Working** for M1 (26.3 saves, blocks), M4 (data-driven entities), M5 (saved light),
 M10 (biomes, the saved player, live reload), M16 task 1 (block entities), M16 task 8
-(item components, framed maps' pictures, text displays) and M17 tasks 1–3 (mobs, armor
-stands, players, datapack painting variants).
+(item components, framed maps' pictures, text displays), M17 tasks 1–3 (mobs, armor
+stands, players, datapack painting variants) and M17 task 6 (what special items carry:
+`ItemBlockData`).
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
@@ -201,7 +202,7 @@ read_map(&root, id) → Option<MapPicture>
 | Kept | `minecraft:painting`, `item_frame`, `glow_item_frame`, `block_display`, `item_display`, `text_display`, `cow`, `mooshroom`, `pig`, `sheep`, `chicken`, `squid`, `glow_squid`, `armor_stand` whose `Pos` (floored) is inside the selection; riders (`Passengers`) included. Other types count as `skipped` |
 | Common | `Entity { id, pos: DVec3 (Pos), rotation: [yaw, pitch] (Rotation, default 0), kind }` |
 | Painting | `variant`: `PaintingRef::Id` (string id; also `Variant`/`Motive`) or `PaintingRef::Inline` (an inline `{asset_id, width, height}` compound, M17; also an id the save's datapacks define, see below), `facing` (byte 0 south, 1 west, 2 north, 3 east; key `facing` or `Facing`), `block_pos` (int array, or `TileX/Y/Z`, else floor of Pos) |
-| Item frame | `glow`, `Facing` (byte 0 down, 1 up, 2 north, 3 south, 4 west, 5 east), `block_pos`, `Item` (`ItemStack { id, count, components, map }`, see "Item components" below), `ItemRotation` 0–7, `Invisible` |
+| Item frame | `glow`, `Facing` (byte 0 down, 1 up, 2 north, 3 south, 4 west, 5 east), `block_pos`, `Item` (`ItemStack { id, count, components, map, block_data }`, see "Item components" below), `ItemRotation` 0–7, `Invisible` |
 | Block display | `block_state` as `{Name, Properties}` or `{id, properties}` → `BlockState`; `Display` |
 | Item display | `item`, `item_display` mode string (default `none`); `Display` |
 | Text display (M16) | `text` (a text component, as for signs), `line_width` (default 200), `background` (ARGB int, default `0x40000000`), `default_background`, `text_opacity` (byte, default 255), `shadow`, `see_through` (kept, not drawn differently), `alignment` (`center` / `left` / `right`), `brightness: {block, sky}` (only `block` kept); `Display` |
@@ -223,6 +224,16 @@ read_map(&root, id) → Option<MapPicture>
 | `item_model` | `item_model` | — |
 | `potion_color` | `potion_contents.custom_color` | `CustomPotionColor` |
 | `present` | every component name, namespaced (for `has_component`; `!name` removals left out) | the names of the rows above that are set |
+
+**Special item data** (M17 task 6, `ItemStack::block_data: ItemBlockData`): what the
+special item renderers draw, read like a block entity's NBT:
+
+| Field | 1.20.5+ component | Older `tag` |
+|---|---|---|
+| `banner_patterns` (`Vec<BannerLayer>`) | `banner_patterns` | `BlockEntityTag.Patterns` |
+| `base_color` (a shield's) | `base_color` (dye name) | `BlockEntityTag.Base` (dye id) |
+| `profile` | `profile` (compound or name) | `SkullOwner` |
+| `pot_sherds` (back, left, right, front) | `pot_decorations` | `BlockEntityTag.sherds` |
 
 **Map pictures** (`maps.rs`): `load_entities` reads the map file of every framed
 `filled_map` with a `map_id`, once per id, and shares it between frames

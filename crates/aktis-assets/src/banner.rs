@@ -24,6 +24,23 @@ pub fn banner_pattern_texture(
     stack: &AssetStack,
     id: &str,
 ) -> Result<ResourceLocation, AssetError> {
+    pattern_texture(stack, id, "banner")
+}
+
+/// The shield texture of pattern `id` (as [`banner_pattern_texture`], under
+/// `textures/entity/shield/`).
+pub fn shield_pattern_texture(
+    stack: &AssetStack,
+    id: &str,
+) -> Result<ResourceLocation, AssetError> {
+    pattern_texture(stack, id, "shield")
+}
+
+fn pattern_texture(
+    stack: &AssetStack,
+    id: &str,
+    folder: &str,
+) -> Result<ResourceLocation, AssetError> {
     let loc = ResourceLocation::parse(id).map_err(|e| AssetError::InvalidAsset {
         name: id.to_owned(),
         reason: e.to_string(),
@@ -53,7 +70,7 @@ pub fn banner_pattern_texture(
         Err(e) => return Err(e),
     };
     let texture = ResourceLocation::parse(&format!(
-        "{}:entity/banner/{}",
+        "{}:entity/{folder}/{}",
         asset.namespace(),
         asset.path()
     ))

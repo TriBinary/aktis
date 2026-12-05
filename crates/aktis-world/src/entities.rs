@@ -16,10 +16,11 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
-use aktis_assets::{CustomModelData, Direction, ItemComponents};
+use aktis_assets::{CustomModelData, Direction, DyeColor, ItemComponents};
 use fastnbt::Value;
 use glam::{DVec3, IVec3, Mat4, Quat, Vec3, Vec4};
 
+use crate::block_entities::{BannerLayer, Profile, banner_layers, pot_sherds, profile};
 use crate::living::{ArmorStand, Mob, PlayerData, armor_stand, mob, mob_kind};
 use crate::maps::MapPicture;
 use crate::text::{TextSpan, read_component};
@@ -109,6 +110,25 @@ pub struct ItemStack {
     /// A filled map's picture (`map_id`'s file), read for framed maps by
     /// [`crate::World::load_entities`]; shared by every stack showing that map.
     pub map: Option<Arc<MapPicture>>,
+    /// What the game's special item renderers read (banner layers, profile, sherds).
+    pub block_data: ItemBlockData,
+}
+
+/// The parts of an item that its special renderer draws (M17 task 6): a banner's or
+/// shield's layers and a shield's base colour, a player head's profile, a decorated pot's
+/// sherds. Read from the components (`banner_patterns`, `base_color`, `profile`,
+/// `pot_decorations`) or the older `tag` (`BlockEntityTag.Patterns` and `Base`,
+/// `SkullOwner`, `BlockEntityTag.sherds`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ItemBlockData {
+    /// Banner pattern layers from the bottom up.
+    pub banner_patterns: Vec<BannerLayer>,
+    /// A shield's base colour (a banner's is in its item id).
+    pub base_color: Option<DyeColor>,
+    /// A player head's profile.
+    pub profile: Option<Profile>,
+    /// A decorated pot's sides (back, left, right, front); `None` for a plain pot.
+    pub pot_sherds: Option<[String; 4]>,
 }
 
 impl ItemStack {
@@ -119,6 +139,7 @@ impl ItemStack {
             count: 1,
             components: ItemComponents::default(),
             map: None,
+            block_data: ItemBlockData::default(),
         }
     }
 
@@ -512,17 +533,50 @@ pub(crate) fn item_stack(v: &Value) -> Option<ItemStack> {
         return None;
     }
     let count = int(v, &["count", "Count"]).unwrap_or(1) as i32;
-    let components = match (get(v, &["components"]), get(v, &["tag"])) {
-        (Some(c), _) => components(c),
-        (None, Some(tag)) => old_components(tag),
-        (None, None) => ItemComponents::default(),
+    let (components, block_data) = match (get(v, &["components"]), get(v, &["tag"])) {
+        (Some(c), _) => (components(c), block_data(c)),
+        (None, Some(tag)) => (old_components(tag), old_block_data(tag)),
+        (None, None) => Default::default(),
     };
     Some(ItemStack {
         id,
         count,
         components,
         map: None,
+        block_data,
     })
+}
+
+/// The special renderers' data from 1.20.5+ `components`.
+fn block_data(c: &Value) -> ItemBlockData {
+    let get = |name: &str| get(c, &[&format!("minecraft:{name}"), name]);
+    ItemBlockData {
+        banner_patterns: get("banner_patterns")
+            .map(banner_layers)
+            .unwrap_or_default(),
+        base_color: match get("base_color") {
+            Some(Value::String(s)) => DyeColor::from_name(s),
+            _ => None,
+        },
+        profile: get("profile").and_then(profile),
+        pot_sherds: get("pot_decorations").map(pot_sherds),
+    }
+}
+
+/// The special renderers' data from a pre-1.20.5 `tag`.
+fn old_block_data(tag: &Value) -> ItemBlockData {
+    let be = get(tag, &["BlockEntityTag"]);
+    ItemBlockData {
+        banner_patterns: be
+            .and_then(|b| get(b, &["Patterns"]))
+            .map(banner_layers)
+            .unwrap_or_default(),
+        base_color: be
+            .and_then(|b| int(b, &["Base"]))
+            .and_then(DyeColor::from_id),
+        profile: get(tag, &["SkullOwner"]).and_then(profile),
+        pot_sherds: be.and_then(|b| get(b, &["sherds"])).map(pot_sherds),
+    }
 }
 
 /// An RGB colour from an (A)RGB integer.
@@ -893,6 +947,84 @@ pub(crate) mod tests {
         );
         assert_eq!(c.custom_model_data.floats, [3.0]);
         assert!(c.has("map_id") && c.has("custom_model_data") && !c.has("dyed_color"));
+    }
+
+    #[test]
+    fn special_item_data_in_new_and_old_forms() {
+        let layer = |p: &str, c: Value| compound(vec![("pattern", s(p)), ("color", c)]);
+        let shield = compound(vec![
+            ("id", s("minecraft:shield")),
+            (
+                "components",
+                compound(vec![
+                    ("minecraft:base_color", s("red")),
+                    (
+                        "minecraft:banner_patterns",
+                        Value::List(vec![layer("minecraft:cross", s("white"))]),
+                    ),
+                ]),
+            ),
+        ]);
+        let d = item_stack(&shield).unwrap().block_data;
+        assert_eq!(d.base_color, Some(DyeColor::Red));
+        assert_eq!(d.banner_patterns[0].pattern, "minecraft:cross");
+        assert_eq!(d.banner_patterns[0].color, DyeColor::White);
+
+        let head = compound(vec![
+            ("id", s("minecraft:player_head")),
+            (
+                "components",
+                compound(vec![
+                    ("minecraft:profile", s("Alex")),
+                    (
+                        "minecraft:pot_decorations",
+                        Value::List(vec![
+                            s("minecraft:brick"),
+                            s("minecraft:skull_pottery_sherd"),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]);
+        let d = item_stack(&head).unwrap().block_data;
+        assert_eq!(d.profile.unwrap().name.as_deref(), Some("Alex"));
+        let sherds = d.pot_sherds.unwrap();
+        assert_eq!(sherds[1], "minecraft:skull_pottery_sherd");
+        assert_eq!(sherds[3], "minecraft:brick");
+
+        // Before 1.20.5: `BlockEntityTag` and `SkullOwner`.
+        let old = compound(vec![
+            ("id", s("minecraft:shield")),
+            (
+                "tag",
+                compound(vec![
+                    (
+                        "BlockEntityTag",
+                        compound(vec![
+                            ("Base", Value::Int(11)),
+                            (
+                                "Patterns",
+                                Value::List(vec![compound(vec![
+                                    ("Pattern", s("cr")),
+                                    ("Color", Value::Int(0)),
+                                ])]),
+                            ),
+                        ]),
+                    ),
+                    ("SkullOwner", s("Steve")),
+                ]),
+            ),
+        ]);
+        let d = item_stack(&old).unwrap().block_data;
+        assert_eq!(d.base_color, Some(DyeColor::Blue));
+        assert_eq!(d.banner_patterns.len(), 1);
+        assert_eq!(d.profile.unwrap().name.as_deref(), Some("Steve"));
+        assert_eq!(
+            item_stack(&compound(vec![("id", s("minecraft:stone"))]))
+                .unwrap()
+                .block_data,
+            ItemBlockData::default()
+        );
     }
 
     #[test]

@@ -468,6 +468,14 @@ M17 round 2 (task 4: pose editor and props, ADR 0037) added:
 | aktis-sp | GPU (`engine_gpu.rs`): `props_are_drawn_in_the_terrain_passes` (a handmade terrain pack draws the blue prop through the engine's prop source; moving it away leaves the sky) |
 | aktis-app | `skins.rs`: `prop_skins_import_and_download_by_name` (copied into `skins/`, numbered on a clash, reused when the same, slim guessed, bad PNGs refused; download through the profile API and texture host only, bad names and unknown players refused); `focus.rs`: `place_stands_on_top_of_the_clicked_block`; project files: two props (one with a skin, one small stand without base plate) and a prop track round-trip, `[[props]]` and the `"props.<name>.head"` track key in the text, the scene through serde |
 
+M17 round 3 (task 6: special item renderers and copper golem statues) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-assets | `item.rs`: `transformations_apply_to_their_subtrees` (the bed foot one block south, a condition's flip reaching the special under it, an axis-angle rotation, a row-major matrix); `neutral_branches` now checks the special node's kind, fields and base; `invalid_definitions` refuses a malformed `transformation` |
+| aktis-world | `entities.rs`: `special_item_data_in_new_and_old_forms` (`base_color`, `banner_patterns`, `profile`, `pot_decorations`; `BlockEntityTag` and `SkullOwner` before 1.20.5) |
+| aktis-render | `mesh/copper_golem.rs`: `statue_blocks_by_id`, `standing_statue_stands_on_the_floor_facing_its_way`, `sitting_legs_reach_forward_on_the_floor`, `every_pose_builds`; `mesh/special_item.rs`: `chest_item_matches_the_chest_block_facing_south`, `heads_and_banners_are_pictures_placed_as_the_blocks`, `shields_and_tridents_are_centred_on_the_item_origin` (plain and patterned shields), `vanilla_transforms_undo_to_the_renderers_space` (the statue item, unknown renderers refused); `mesh/tests.rs`: `special_items_match_their_blocks` (handmade pack: a chest, a skeleton skull and an exposed copper golem statue item shown by `fixed` item displays match the chest block facing south, the skull block at rotation 8 and the statue block turned over, corner for corner; the skull's face texels) and `frame_variants_rotation_and_skipped_items` (a framed chest now draws its 18 quads) |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -589,5 +597,7 @@ cargo run --release
 | 105 | Inspector › Props: Add Player and Armor stand; Place each on a block; set yaw, arms and legs; rename one; Delete one; Undo | Props stand where clicked in every engine (Preview, Path Tracer, a shader pack); poses follow the fields; the rename keeps the prop; Undo brings back the deleted prop |
 | 106 | A Video project: key a prop's position and right arm at two times; play; rename it | The prop walks and waves in playback and in a rendered frame; its tracks follow the rename |
 | 107 | Skin › Choose… a slim skin PNG; Download a player's skin by name (Skins › Download off); Save, reopen | The skins show after a short reload, Model set from each skin; files appear in the project's `skins/`; everything comes back after reopening |
+| 108 | Item frames holding a chest, a shulker box, a banner with patterns, a skull, a player head, a decorated pot with sherds, a shield with a pattern, a trident and a copper golem statue; an armor stand wearing a head and holding a shield | Each item looks like its block (or entity), upright and facing out of the frame; the stand's head and shield show; same in the Path Tracer and a shader pack |
+| 109 | Copper golem statues in all four poses, unwaxed and oxidized, facing four ways | Each pose is drawn in its copper stage, standing on its block and facing its way |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

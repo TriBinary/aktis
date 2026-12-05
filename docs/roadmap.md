@@ -2443,12 +2443,19 @@ Answers (maintainer, 2026-12-05, all defaults):
       Mooshroom entities)*. *Verify:* fixture per mob. Drawn in round 1 with the entity
       reading (decision 1): mesh fixtures for cow, sheep and glow squid plus babies, unit
       tests for every model table and texture path; by eye on the Test save.
-- [ ] 6. **Special item renderers and copper golem statues** (assets, render) *(M16
+- [x] 6. **Special item renderers and copper golem statues** (assets, render) *(M16
       leftover, decision 10; assets.md "Item models")*: items whose definition is `special`
       (chests, shulker boxes, banners, heads, shields, tridents, decorated pots, conduits)
       drawn in frames, displays and hands with M16's block-entity geometry; copper golem
       statues with the golem's entity model. *Verify:* a framed chest and a head item match
-      the placed blocks; fixture statue.
+      the placed blocks; fixture statue. Done (round 3): `special` nodes keep their fields and
+      `base`, any node's `transformation` applies (which also fixed the 26.x bed items' foot);
+      chest, shulker box, conduit, banner, head, player head, pot, shield (plain or with its
+      pattern), trident and statue items drawn in frames, displays, hands and on heads; statue
+      blocks in four poses and stages from the game's Bedrock geometry samples. Mesh test: a
+      chest, skull and statue item match their blocks corner for corner; scratch renders with
+      the 26.3 jar. No test save has these items; smoke-test rows 108–109. All M17 tasks
+      are done; the milestone waits for the maintainer's review and smoke test.
 
 ### M18: Selection & imports (planned)
 

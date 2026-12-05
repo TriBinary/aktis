@@ -39,8 +39,8 @@ pub use block_entities::{
     Banner, BannerLayer, BlockEntity, BlockEntityKind, DecoratedPot, Profile, Sign, SignText, Skull,
 };
 pub use entities::{
-    Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemDisplay, ItemFrame,
-    ItemStack, Painting, PaintingRef, TextAlign, TextDisplay,
+    Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemBlockData, ItemDisplay,
+    ItemFrame, ItemStack, Painting, PaintingRef, TextAlign, TextDisplay,
 };
 pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
 pub use level::LevelInfo;

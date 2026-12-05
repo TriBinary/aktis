@@ -10,6 +10,7 @@ pub(crate) mod assets;
 mod beacon;
 mod biome;
 mod block_entity;
+mod copper_golem;
 mod cuboid;
 mod entity;
 mod flame;
@@ -20,6 +21,7 @@ mod map;
 mod portal;
 mod props;
 mod special;
+mod special_item;
 mod text;
 mod tint;
 

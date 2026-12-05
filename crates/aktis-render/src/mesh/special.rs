@@ -19,15 +19,15 @@ use glam::{Affine3A, Quat, Vec2, Vec3};
 use super::cuboid::{Cuboid, model_point, part_pose};
 
 /// The texture size of chests and shulker boxes, in model texels.
-const TEXTURE_SIZE: Vec2 = Vec2::splat(64.0);
+pub(crate) const TEXTURE_SIZE: Vec2 = Vec2::splat(64.0);
 
 /// How far the lower box is pulled in where two boxes share a side (block px), so their
 /// coplanar faces don't fight: the chest's lid overlaps its bottom by 1 px, the shulker's
 /// lid its base by 4 px.
 const INSET: f32 = 0.005;
 
-/// Aktis's own model of a block state (chests, shulker boxes, bells, books, conduits, and
-/// the flames of [`super::flame`]); `None` for other blocks.
+/// Aktis's own model of a block state (chests, shulker boxes, bells, books, conduits,
+/// copper golem statues, and the flames of [`super::flame`]); `None` for other blocks.
 pub(crate) fn special_model(name: &str, props: &BTreeMap<String, String>) -> Option<BakedModel> {
     let id = name.strip_prefix("minecraft:").unwrap_or(name);
     if let Some(texture) = chest_texture(id) {
@@ -58,6 +58,12 @@ pub(crate) fn special_model(name: &str, props: &BTreeMap<String, String>) -> Opt
         return Some(shulker_box(facing, &location(&file)));
     }
     let facing = || props.get("facing").map_or("north", String::as_str);
+    if let Some(texture) = super::copper_golem::statue_texture(id) {
+        let pose = props
+            .get("copper_golem_pose")
+            .map_or("standing", String::as_str);
+        return Some(super::copper_golem::statue_block(pose, facing(), &texture));
+    }
     match id {
         "bell" => Some(bell()),
         "lectern" if props.get("has_book").is_some_and(|b| b == "true") => {
@@ -69,7 +75,7 @@ pub(crate) fn special_model(name: &str, props: &BTreeMap<String, String>) -> Opt
     }
 }
 
-fn location(s: &str) -> ResourceLocation {
+pub(crate) fn location(s: &str) -> ResourceLocation {
     ResourceLocation::parse(s).expect("valid texture location")
 }
 
@@ -98,7 +104,7 @@ fn shulker_color(id: &str) -> Option<Option<&str>> {
 
 /// Which part of a chest a block is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChestHalf {
+pub(crate) enum ChestHalf {
     Single,
     /// The half whose partner is clockwise of its facing (seen from above).
     Left,
@@ -109,7 +115,7 @@ enum ChestHalf {
 /// The chest model, from the game's (y up, block px, the lock on the +Z side; boxes as
 /// `from`, `to`, texture corner and texel size), turned to `facing`. Double chests are
 /// 15 px wide halves meeting at the partner's side, each with half the lock.
-fn chest(half: ChestHalf, facing: &str, texture: &ResourceLocation) -> BakedModel {
+pub(crate) fn chest(half: ChestHalf, facing: &str, texture: &ResourceLocation) -> BakedModel {
     let (x0, x1, lock) = match half {
         ChestHalf::Single => (1.0, 15.0, (7.0, 9.0)),
         ChestHalf::Left => (0.0, 15.0, (0.0, 1.0)),
@@ -164,7 +170,7 @@ fn chest(half: ChestHalf, facing: &str, texture: &ResourceLocation) -> BakedMode
 
 /// The closed shulker box, from the game's model: a 16×8×16 base and a 16×12×16 lid over
 /// it, the lid's top towards `facing`.
-fn shulker_box(facing: &str, texture: &ResourceLocation) -> BakedModel {
+pub(crate) fn shulker_box(facing: &str, texture: &ResourceLocation) -> BakedModel {
     // In cuboid space around the block's centre, the lid up (+Y).
     let boxes = [
         Cuboid::new(
@@ -209,13 +215,13 @@ fn shulker_box(facing: &str, texture: &ResourceLocation) -> BakedModel {
 }
 
 /// A game model part: its boxes and its pose (model px).
-struct ModelPart {
-    boxes: Vec<Cuboid>,
-    pose: Affine3A,
+pub(crate) struct ModelPart {
+    pub(crate) boxes: Vec<Cuboid>,
+    pub(crate) pose: Affine3A,
 }
 
 impl ModelPart {
-    fn new(offset: Vec3, rot: Vec3, boxes: Vec<Cuboid>) -> Self {
+    pub(crate) fn new(offset: Vec3, rot: Vec3, boxes: Vec<Cuboid>) -> Self {
         Self {
             boxes,
             pose: part_pose(offset, rot),
@@ -225,7 +231,7 @@ impl ModelPart {
 
 /// Bakes `parts` of a game model drawn in block space by `block` (block units from model px,
 /// before the game's `1/16` scale) with `texture`, `tex_size` texels big.
-fn model(
+pub(crate) fn model(
     parts: &[ModelPart],
     block: Affine3A,
     texture: &ResourceLocation,
@@ -368,7 +374,7 @@ fn enchanting_book() -> BakedModel {
 }
 
 /// The inactive conduit: the 6×6×6 shell at the block's centre.
-fn conduit() -> BakedModel {
+pub(crate) fn conduit() -> BakedModel {
     let parts = [ModelPart::new(
         Vec3::ZERO,
         Vec3::ZERO,
@@ -389,7 +395,7 @@ fn conduit() -> BakedModel {
 
 /// Bakes every face of `bx`, placed into block units by `place`, its texels in a texture
 /// `tex_size` texels big.
-fn add_faces(
+pub(crate) fn add_faces(
     quads: &mut Vec<BakedQuad>,
     bx: &Cuboid,
     place: impl Fn(Vec3) -> Vec3,
@@ -397,21 +403,34 @@ fn add_faces(
     tex_size: Vec2,
 ) {
     for (corners, texels) in bx.faces() {
-        let positions = corners.map(&place);
-        let normal = (positions[1] - positions[0])
-            .cross(positions[2] - positions[0])
-            .normalize_or_zero();
-        quads.push(BakedQuad {
-            positions,
-            uvs: texels.map(|t: Vec2| t / tex_size),
-            texture: Some(texture.clone()),
-            force_translucent: false,
-            tint_index: None,
-            cull_face: None,
-            normal,
-            shade: Some(Direction::nearest(normal)),
-            light_emission: 0,
-        });
+        quads.push(quad(
+            corners.map(&place),
+            texels.map(|t: Vec2| t / tex_size),
+            Some(texture.clone()),
+        ));
+    }
+}
+
+/// A shaded, untinted quad at `positions` (block units, counter-clockwise from outside)
+/// with `uvs` in `texture` (`None`: a picture the caller places).
+pub(crate) fn quad(
+    positions: [Vec3; 4],
+    uvs: [Vec2; 4],
+    texture: Option<ResourceLocation>,
+) -> BakedQuad {
+    let normal = (positions[1] - positions[0])
+        .cross(positions[2] - positions[0])
+        .normalize_or_zero();
+    BakedQuad {
+        positions,
+        uvs,
+        texture,
+        force_translucent: false,
+        tint_index: None,
+        cull_face: None,
+        normal,
+        shade: Some(Direction::nearest(normal)),
+        light_emission: 0,
     }
 }
 
