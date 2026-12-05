@@ -740,6 +740,7 @@ impl AktisApp {
                 min_y: sel.min_y,
                 max_y: sel.max_y,
                 memory_budget_gb: args.memory_budget_gb.unwrap_or(sel.memory_budget_gb),
+                chunks: None,
                 look: app.project.settings.look.normalized(),
             };
             app.start_load(request, false, None, None);

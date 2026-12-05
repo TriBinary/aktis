@@ -51,10 +51,12 @@ impl AktisApp {
     /// half the detail radius (at least 2 chunks) from the detail area's centre, loads a new
     /// detail area (and far terrain) around it in the background, keeping the camera; the
     /// old world stays on screen until the new one is in. Not while loading, playing back
-    /// or rendering jobs, and not when the user chose the centre.
+    /// or rendering jobs, and not when the user chose the centre or a chunk set.
     pub(in crate::app) fn maybe_recentre(&mut self) {
         let Some(w) = &self.session.world else { return };
-        let auto_centre = w.request.center.is_none() || w.auto_centre;
+        // A chunk set is placed by hand: never re-centred (M18 task 2).
+        let auto_centre =
+            w.request.chunks.is_none() && (w.request.center.is_none() || w.auto_centre);
         if !auto_centre
             || self.session.load.is_some()
             || self.queue_running

@@ -13,7 +13,7 @@ use glam::IVec3;
 use rayon::prelude::*;
 use serde::Deserialize;
 
-use crate::{BlockGrid, BlockId, BlockState, Section, Selection, WorldError};
+use crate::{BlockGrid, BlockId, BlockState, ChunkSet, Section, Selection, WorldError};
 
 /// What happened to the chunks of a selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,12 +31,14 @@ pub struct LoadStats {
     pub unlit: usize,
 }
 
+/// Reads the chunks of `selection` (only those in `only`, if given) into a grid.
 pub(crate) fn load(
     region_dir: &Path,
     selection: &Selection,
+    only: Option<&ChunkSet>,
     progress: impl FnMut(usize, usize),
 ) -> Result<(BlockGrid, LoadStats), WorldError> {
-    load_batched(region_dir, selection, BATCH, progress)
+    load_batched(region_dir, selection, only, BATCH, progress)
 }
 
 /// [`load`] with at most `batch` chunks parsed before they are merged (tests use small
@@ -44,12 +46,16 @@ pub(crate) fn load(
 fn load_batched(
     region_dir: &Path,
     selection: &Selection,
+    only: Option<&ChunkSet>,
     batch: usize,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<(BlockGrid, LoadStats), WorldError> {
     // Group chunks by region file so each file is opened once.
     let mut by_region: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
-    for (cx, cz) in selection.chunks() {
+    let chunks = selection
+        .chunks()
+        .filter(|&c| only.is_none_or(|set| set.contains(c)));
+    for (cx, cz) in chunks {
         by_region
             .entry((cx.div_euclid(32), cz.div_euclid(32)))
             .or_default()
@@ -936,13 +942,13 @@ pub(crate) mod tests {
             for batch in [1, 3, 7, BATCH] {
                 let mut calls = Vec::new();
                 let (grid, stats) =
-                    load_batched(dir, sel, batch, |d, t| calls.push((d, t))).unwrap();
+                    load_batched(dir, sel, None, batch, |d, t| calls.push((d, t))).unwrap();
                 assert_eq!(stats, seq_stats, "batch {batch}");
                 assert!(grid == seq_grid, "batch {batch}: grids differ");
                 assert_eq!(calls, seq_calls, "batch {batch}: progress");
             }
         }
-        let (_, wide_stats) = load(&cases[1].0, &cases[1].1, |_, _| {}).unwrap();
+        let (_, wide_stats) = load(&cases[1].0, &cases[1].1, None, |_, _| {}).unwrap();
         // 36 chunks: 1 missing (2,2), 1 corrupt (1,1) + 1 with a bad section (0,-2) failed,
         // 2 not full ((-3,-2) and (-2,-3)).
         assert_eq!(
@@ -955,6 +961,41 @@ pub(crate) mod tests {
             (31, 1, 2, 2)
         );
         let _ = std::fs::remove_dir_all(fixture);
+        let _ = std::fs::remove_dir_all(wide);
+    }
+
+    #[test]
+    fn a_chunk_set_reads_only_its_chunks() {
+        let wide = make_wide_world("set");
+        let dir = wide.join("dimensions/minecraft/overworld/region");
+        let sel = Selection::new(IVec3::new(-48, -16, -48), IVec3::new(47, 40, 47));
+        let (full, _) = load(&dir, &sel, None, |_, _| {}).unwrap();
+        // An L across the region edge at x = 0, plus the missing chunk (2, 2).
+        let set = ChunkSet::from_runs([[-1, -2, 1], [0, -2, -2], [2, 2, 2]]);
+        let mut calls = Vec::new();
+        let (grid, stats) = load(&dir, &sel, Some(&set), |d, t| calls.push((d, t))).unwrap();
+        assert_eq!(
+            calls.last(),
+            Some(&(6, 6)),
+            "only the set's chunks are read"
+        );
+        assert_eq!((stats.loaded, stats.missing), (5, 1));
+        for (cx, cz) in sel.chunks() {
+            let pos = IVec3::new(cx * 16 + 3, 2, cz * 16 + 5);
+            if set.contains((cx, cz)) {
+                assert_eq!(
+                    grid.states().get(grid.get(pos)),
+                    full.states().get(full.get(pos)),
+                    "chunk {cx},{cz}"
+                );
+            } else {
+                assert_eq!(
+                    grid.get(pos),
+                    crate::AIR,
+                    "chunk {cx},{cz} is outside the set"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(wide);
     }
 
@@ -978,7 +1019,7 @@ pub(crate) mod tests {
         let (seq_grid, seq_stats) = sequential::load(&dir, &sel, |_, _| {}).unwrap();
         let seq = t.elapsed();
         let t = std::time::Instant::now();
-        let (grid, stats) = load(&dir, &sel, |_, _| {}).unwrap();
+        let (grid, stats) = load(&dir, &sel, None, |_, _| {}).unwrap();
         let par = t.elapsed();
         eprintln!(
             "radius {radius}: {} chunks, sequential {seq:?}, parallel {par:?} ({} threads)",

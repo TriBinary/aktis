@@ -10,8 +10,8 @@ inside a selection.
 **Working** for M1 (26.3 saves, blocks), M4 (data-driven entities), M5 (saved light),
 M10 (biomes, the saved player, live reload), M16 task 1 (block entities), M16 task 8
 (item components, framed maps' pictures, text displays), M17 tasks 1–3 (mobs, armor
-stands, players, datapack painting variants) and M17 task 6 (what special items carry:
-`ItemBlockData`).
+stands, players, datapack painting variants), M17 task 6 (what special items carry:
+`ItemBlockData`), M18 task 1 (map tiles) and M18 task 2 (chunk sets).
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
@@ -51,6 +51,7 @@ the region files (see "Map tiles").
 | Picking (`pick`) | Working | `BlockGrid::pick(origin, dir, max_t, solid)` → `BlockHit { block, t, normal }`: clips the ray to the selection box and steps cell by cell (Amanatides–Woo DDA) to the first block whose id is `true` in `solid`. `BlockStates::pickable()` builds that table: everything but air, cave air, void air, barrier, light and structure void (`is_unseen`). Whole blocks only: a slab or flower counts as its full cube. Used by click to focus (M11). |
 | Far terrain (`lod`) | Working (M8 task 4) | Columns from `Heightmaps` + the two blocks they point at; see "Far terrain" below. |
 | Map tiles (`map`) | Working (M18 task 1) | One region file as far-terrain columns for the chunk map; see "Map tiles" below. |
+| Chunk sets (`chunks`) | Working (M18 task 2) | `ChunkSet`: free-shape selections, loaded through their bounding box; see "Chunk sets" below. |
 | Version range | Working (26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. Older chunk formats `Planned`. |
 
 ### Loading
@@ -128,6 +129,23 @@ Times (release, M5 Max, every region of the save, 2026-12-05; `lod_real.rs` →
 `map_tiles_time`): `Test` 16 regions (6 820 chunks) 44 ms per region at level 0, 18 ms at
 levels 2 and 4; `Test2` 9 regions (1 804 chunks) 25 and 10 ms. Level 0 includes the first
 reads from disk.
+
+### Chunk sets (`chunks.rs`, M18 task 2, ADR 0038)
+
+`ChunkSet` is an ordered set of chunks `(x, z)`, kept row by row (z, then x).
+
+| API | Does |
+|---|---|
+| `square(center, r)`, `from_runs`, `FromIterator` | Build a set; runs are `[z, x0, x1]` with ends in either order |
+| `runs()` | The set as row runs, north to south, west to east, touching chunks merged; serde reads and writes this list |
+| `insert`, `remove`, `contains`, `contains_block`, `len`, `iter` | Set operations on chunk `(x, z)` |
+| `bounds()`, `center()`, `selection(min_y, max_y)` | The bounding box in chunks, its middle chunk (rounded down), and its whole chunks as a `Selection` |
+
+`World::load_only(dim, &selection, &set, progress)` is `World::load` that reads only the
+chunks of `selection` in `set`; the rest stay air and, since sections are stored sparsely,
+take no memory. Progress counts only the set's chunks. `World::load_far_around` reads far
+terrain leaving the set's chunks out (see far-terrain.md → "Areas"), and
+`World::saved_chunks(dim, &set)` counts the set's chunks the save has, from region headers.
 
 ### File format (26.3, data version 5023)
 

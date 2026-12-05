@@ -82,7 +82,11 @@ impl AktisApp {
         }
         live.next_poll = now + POLL;
         ctx.request_repaint_after(POLL);
-        let changed = live.watcher.poll();
+        let mut changed = live.watcher.poll();
+        // A chunk set (M18 task 2) reads only its own chunks again.
+        if let Some(set) = &w.request.chunks {
+            changed.retain(|&c| set.contains(c));
+        }
         if changed.is_empty() {
             return;
         }

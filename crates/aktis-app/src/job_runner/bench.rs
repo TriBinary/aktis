@@ -174,6 +174,7 @@ fn m7_frame_times() {
         max_y: 319,
         memory_budget_gb: 0,
         look: Default::default(),
+        chunks: None,
     };
     let all = crate::loader::Residency {
         preview: true,

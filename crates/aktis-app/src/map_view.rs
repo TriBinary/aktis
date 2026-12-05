@@ -7,6 +7,11 @@
 //! pans with a drag and zooms with the scroll wheel around the pointer, from
 //! [`MIN_ZOOM`] to [`MAX_ZOOM`] blocks per point. Icons: spawn, the save's players and the
 //! camera with its heading; the area to load (detail and far squares) is outlined.
+//!
+//! Selecting (M18 task 2): with the Radius tool a click sets the Project panel's centre;
+//! with a chunk set (the Chunks tool) a drag adds chunks, a right or Shift drag removes
+//! them, and a middle drag pans. The set is outlined chunk by chunk with the far square
+//! around its bounding box's centre.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -16,8 +21,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use aktis_assets::{AssetStack, BiomeColors};
 use aktis_render::map::{MapLayer, map_palette, paint_tile};
 use aktis_world::map::MapRegion;
-use aktis_world::{BiomeId, Biomes, BlockStates, Dimension, World};
+use aktis_world::{BiomeId, Biomes, BlockStates, ChunkSet, Dimension, World};
 
+use crate::project::SelectionSettings;
 use crate::theme;
 
 /// Fewest blocks per point (most zoomed in: 8 points a block).
@@ -40,15 +46,54 @@ pub struct MapSource {
     pub packs: Vec<PathBuf>,
 }
 
-/// The load area outlined on the map.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct AreaOutline {
-    /// Centre block (x, z); `None` = spawn.
-    pub center: Option<(i32, i32)>,
-    /// Detail radius in chunks.
-    pub radius: i32,
-    /// Far radius in chunks (0 = none).
-    pub far_radius: i32,
+/// Chunks `(x, z)` on the line from chunk `a` to chunk `b`, both included, with no
+/// diagonal gaps (a fast drag paints every chunk it crosses).
+pub fn chunk_line(a: (i32, i32), b: (i32, i32)) -> Vec<(i32, i32)> {
+    let (dx, dz) = (b.0 - a.0, b.1 - a.1);
+    let steps = dx.abs() + dz.abs();
+    if steps == 0 {
+        return vec![a];
+    }
+    // Walk one axis step at a time towards b, choosing the axis that stays nearest the line.
+    let mut out = Vec::with_capacity(steps as usize + 1);
+    let (mut x, mut z) = a;
+    out.push((x, z));
+    let (sx, sz) = (dx.signum(), dz.signum());
+    let (ax, az) = (i64::from(dx.abs()), i64::from(dz.abs()));
+    let (mut ix, mut iz) = (0i64, 0i64);
+    while ix < ax || iz < az {
+        // Compare (ix + 0.5) / ax with (iz + 0.5) / az.
+        if iz >= az || (ix < ax && (2 * ix + 1) * az < (2 * iz + 1) * ax) {
+            x += sx;
+            ix += 1;
+        } else {
+            z += sz;
+            iz += 1;
+        }
+        out.push((x, z));
+    }
+    out
+}
+
+/// Adds (`add`) or removes the chunks from `a` to `b` in `set`; the last chunk is never
+/// removed (an empty set would stop being one). True if the set changed.
+pub fn paint(set: &mut ChunkSet, a: (i32, i32), b: (i32, i32), add: bool) -> bool {
+    let mut changed = false;
+    for c in chunk_line(a, b) {
+        changed |= if add {
+            set.insert(c)
+        } else {
+            set.len() > 1 && set.remove(c)
+        };
+    }
+    changed
+}
+
+/// A drag that paints chunks: whether it adds, and the chunk it was last over.
+#[derive(Debug, Clone, Copy)]
+struct Stroke {
+    add: bool,
+    last: (i32, i32),
 }
 
 /// A tile to read: region x, z, level and layer.
@@ -283,6 +328,8 @@ pub struct MapView {
     /// What the map shows.
     pub layer: MapLayer,
     frame: u64,
+    /// The chunk-painting drag in progress.
+    stroke: Option<Stroke>,
 }
 
 impl Default for MapView {
@@ -298,6 +345,7 @@ impl Default for MapView {
             zoom: 1.0,
             layer: MapLayer::Surface,
             frame: 0,
+            stroke: None,
         }
     }
 }
@@ -395,13 +443,19 @@ impl MapView {
         dropped
     }
 
-    /// Draws the map over the whole of `ui`'s space. `camera` is the shown camera's position
-    /// and forward direction.
+    /// The save's spawn (block x, z), once read.
+    pub fn spawn(&self) -> Option<(i32, i32)> {
+        self.spawn
+    }
+
+    /// Draws the map over the whole of `ui`'s space and edits `sel` (the Project panel's
+    /// selection) with the map tools. `camera` is the shown camera's position and forward
+    /// direction.
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
         source: Option<MapSource>,
-        area: AreaOutline,
+        sel: &mut SelectionSettings,
         camera: (glam::Vec3, glam::Vec3),
     ) {
         let ctx = ui.ctx().clone();
@@ -432,18 +486,21 @@ impl MapView {
             );
             return;
         }
-        let area_center = area.center.or(self.spawn);
+        let start = area_chunk(sel, self.spawn);
         if self.center.is_none()
-            && let Some((x, z)) = area_center
+            && let Some((cx, cz)) = start
         {
-            self.center = Some((f64::from(x) + 0.5, f64::from(z) + 0.5));
+            self.center = Some((f64::from(cx * 16 + 8), f64::from(cz * 16 + 8)));
         }
         let Some(mut center) = self.center else {
             return;
         };
 
-        // Pan and zoom.
-        if response.dragged_by(egui::PointerButton::Primary) {
+        // Pan (a primary drag with the Radius tool, a middle drag always) and zoom.
+        let painting = sel.chunks.is_some();
+        let pan = response.dragged_by(egui::PointerButton::Middle)
+            || (!painting && response.dragged_by(egui::PointerButton::Primary));
+        if pan {
             let d = response.drag_delta();
             center.0 -= f64::from(d.x * self.zoom);
             center.1 -= f64::from(d.y * self.zoom);
@@ -533,28 +590,91 @@ impl MapView {
             worker.want(wanted, dropped);
         }
 
-        // The area to load: detail square, far square.
-        if let Some((cx, cz)) = area_center {
-            let (ccx, ccz) = (cx.div_euclid(16), cz.div_euclid(16));
-            let square = |r: i32| {
-                let (x0, z0) = (f64::from((ccx - r) * 16), f64::from((ccz - r) * 16));
-                let (x1, z1) = (f64::from((ccx + r + 1) * 16), f64::from((ccz + r + 1) * 16));
-                egui::Rect::from_min_max(to_screen(x0, z0), to_screen(x1, z1))
-            };
-            if area.far_radius > area.radius {
+        // Tools: the Radius tool's click sets the centre; a chunk set is painted.
+        let chunk_under = |p: egui::Pos2| {
+            let (x, z) = to_world(p, rect, center, zoom);
+            ((x / 16.0).floor() as i32, (z / 16.0).floor() as i32)
+        };
+        if let Some(set) = &mut sel.chunks {
+            let (primary, secondary, shift) = ui.input(|i| {
+                (
+                    i.pointer.primary_down(),
+                    i.pointer.secondary_down(),
+                    i.modifiers.shift,
+                )
+            });
+            let down = (primary || secondary)
+                && (response.is_pointer_button_down_on() || self.stroke.is_some());
+            match (
+                down,
+                response.interact_pointer_pos().or(response.hover_pos()),
+            ) {
+                (true, Some(p)) => {
+                    let c = chunk_under(p);
+                    let stroke = self.stroke.get_or_insert(Stroke {
+                        add: primary && !shift,
+                        last: c,
+                    });
+                    paint(set, stroke.last, c, stroke.add);
+                    stroke.last = c;
+                }
+                _ => self.stroke = None,
+            }
+        } else {
+            self.stroke = None;
+            if response.clicked()
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                let (x, z) = to_world(p, rect, center, zoom);
+                sel.center = Some((x.floor() as i32, z.floor() as i32));
+            }
+        }
+
+        // The area to load: detail square or chunk set, far square.
+        let chunk_rect = |x0: i32, z0: i32, x1: i32, z1: i32| {
+            egui::Rect::from_min_max(
+                to_screen(f64::from(x0 * 16), f64::from(z0 * 16)),
+                to_screen(f64::from((x1 + 1) * 16), f64::from((z1 + 1) * 16)),
+            )
+        };
+        if let Some((ccx, ccz)) = area_chunk(sel, self.spawn) {
+            let square = |r: i32| chunk_rect(ccx - r, ccz - r, ccx + r, ccz + r);
+            let far = sel.far_radius;
+            if far > 0 && (sel.chunks.is_some() || far > sel.radius) {
                 painter.rect_stroke(
-                    square(area.far_radius),
+                    square(far),
                     0.0,
                     egui::Stroke::new(1.0, theme::DIM),
                     egui::StrokeKind::Middle,
                 );
             }
-            painter.rect_stroke(
-                square(area.radius),
-                0.0,
-                egui::Stroke::new(1.5, theme::INK),
-                egui::StrokeKind::Middle,
-            );
+            match &sel.chunks {
+                Some(set) => {
+                    let fill = theme::INK.gamma_multiply(0.22);
+                    for [z, x0, x1] in set.runs() {
+                        let r = chunk_rect(x0, z, x1, z);
+                        if r.intersects(rect) {
+                            painter.rect_filled(r, 0.0, fill);
+                        }
+                    }
+                    if let Some(((x0, z0), (x1, z1))) = set.bounds() {
+                        painter.rect_stroke(
+                            chunk_rect(x0, z0, x1, z1),
+                            0.0,
+                            egui::Stroke::new(1.0, theme::INK),
+                            egui::StrokeKind::Middle,
+                        );
+                    }
+                }
+                None => {
+                    painter.rect_stroke(
+                        square(sel.radius),
+                        0.0,
+                        egui::Stroke::new(1.5, theme::INK),
+                        egui::StrokeKind::Middle,
+                    );
+                }
+            }
         }
 
         // Icons: spawn, players, camera.
@@ -640,6 +760,16 @@ impl MapView {
     }
 }
 
+/// The detail area's centre chunk: the chunk set's bounding-box centre, else the chunk of
+/// the centre or of `spawn`.
+fn area_chunk(sel: &SelectionSettings, spawn: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    if let Some(c) = sel.chunks.as_ref().and_then(ChunkSet::center) {
+        return Some(c);
+    }
+    let (x, z) = sel.center.or(spawn)?;
+    Some((x.div_euclid(16), z.div_euclid(16)))
+}
+
 /// Block x, z under screen point `p`.
 fn to_world(p: egui::Pos2, rect: egui::Rect, center: (f64, f64), zoom: f32) -> (f64, f64) {
     let d = p - rect.center();
@@ -666,6 +796,46 @@ pub fn biome_label(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_lines_have_no_gaps() {
+        assert_eq!(chunk_line((2, 3), (2, 3)), [(2, 3)]);
+        assert_eq!(chunk_line((0, 0), (3, 0)), [(0, 0), (1, 0), (2, 0), (3, 0)]);
+        let diag = chunk_line((0, 0), (-2, 2));
+        assert_eq!(diag.len(), 5);
+        assert_eq!((diag[0], diag[4]), ((0, 0), (-2, 2)));
+        for w in diag.windows(2) {
+            let d = (w[1].0 - w[0].0).abs() + (w[1].1 - w[0].1).abs();
+            assert_eq!(d, 1, "each step is to a side neighbour: {diag:?}");
+        }
+        // A long shallow line stays near the true line.
+        let line = chunk_line((0, 0), (10, 2));
+        assert_eq!(line.len(), 13);
+        for &(x, z) in &line {
+            assert!((f64::from(z) - f64::from(x) * 0.2).abs() <= 1.0, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn painting_adds_and_removes_but_keeps_one_chunk() {
+        let mut set = ChunkSet::square((0, 0), 0);
+        assert!(paint(&mut set, (0, 0), (3, 0), true));
+        assert_eq!(set.len(), 4);
+        assert!(!paint(&mut set, (1, 0), (2, 0), true), "already there");
+        assert!(paint(&mut set, (-5, 0), (5, 0), false));
+        assert_eq!(set.len(), 1, "the last chunk stays");
+    }
+
+    #[test]
+    fn the_area_centres_on_the_set_then_the_centre_then_spawn() {
+        let mut sel = SelectionSettings::default();
+        assert_eq!(area_chunk(&sel, None), None);
+        assert_eq!(area_chunk(&sel, Some((-1, 40))), Some((-1, 2)));
+        sel.center = Some((100, -100));
+        assert_eq!(area_chunk(&sel, Some((-1, 40))), Some((6, -7)));
+        sel.chunks = Some(ChunkSet::from_runs([[0, 10, 14]]));
+        assert_eq!(area_chunk(&sel, Some((-1, 40))), Some((12, 0)));
+    }
 
     #[test]
     fn zoom_picks_the_level() {

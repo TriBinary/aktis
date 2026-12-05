@@ -14,6 +14,13 @@ uses [Semantic Versioning](https://semver.org/).
   point; spawn, the save's players and the camera are marked, the area to load is
   outlined, and the block position and biome under the pointer show at the bottom left.
 
+- Selecting on the map: Radius | Chunks on the map. With Radius a click sets the Project
+  panel's centre; Chunks starts from the radius square, and a drag adds chunks, a right or
+  Shift drag removes them, and a middle drag pans. Only the chosen chunks load; far
+  terrain surrounds them, and the panel shows the chunk count with a Clear button and
+  the memory estimate (a chunk set is never shrunk, it warns instead). Saved in project
+  files as `[world] chunks` row runs.
+
 - Mobs: cows, mooshrooms (with their mushrooms), pigs, sheep (in their wool colour, or
   sheared), chickens, squid and glow squid from the save are drawn in their rest pose in
   every engine, with the 26.x cold and warm variants and babies.

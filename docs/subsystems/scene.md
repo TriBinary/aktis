@@ -282,6 +282,10 @@ jar = "/Users/me/Library/Application Support/PrismLauncher/libraries/com/mojang/
 save = "/Users/me/Library/Application Support/PrismLauncher/instances/26.3/minecraft/saves/Test"
 center = [0, 0]                  # block x, z; omitted = spawn
 radius = 8                       # chunks: the detail radius
+chunks = [                       # optional chunk set (M18, ADR 0038): row runs [z, x0, x1];
+    [-3, 4, 9],                  #   present = these chunks replace center and radius,
+    [-2, 4, 6],                  #   far terrain is a square around their box's centre
+]
 far_radius = 64                  # chunks of far terrain beyond radius, 0 = off
 memory_budget_gb = 0             # GB; 0 = Auto, 50 % of RAM; lowers radius to fit
 y_range = [-64, 319]
@@ -383,6 +387,14 @@ estimate is over it loads a smaller radius. `far_radius` (task 6: 0–512 chunks
 missing = 0 so files from before M8 render as they did; always written, new projects take
 the Project panel's, 64 by default). `radius` keeps its meaning as the detail radius. The
 format number stays 1: both fields are optional.
+
+M18 task 2 ([ADR 0038](../decisions/0038-chunk-sets.md)): `chunks`, a free-shape
+selection as row runs `[z, x0, x1]` (chunks `x0..=x1` of row `z`; ends in either order,
+runs may overlap). Written only when set, one run per line, rows north to south. When
+present the set is the detail area: `center` and `radius` stay in the file but aren't used,
+the far terrain is a square of `far_radius` around the set's bounding-box centre without
+the set's chunks, and the memory budget only warns. An empty list is no set. The format
+number is unchanged; older versions ignore the key and load the square.
 
 M10: `biome_blend` (0–7 blocks, clamped; missing = 2), `unknown_blocks` (`"mark"` or
 `"hide"`; missing = mark) and `watch` (live reload; missing = false), all always written.

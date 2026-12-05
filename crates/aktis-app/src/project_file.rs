@@ -18,6 +18,7 @@ use crate::project::{SelectionSettings, WORLD_MAX_Y, WORLD_MIN_Y};
 use crate::pt_panel::{BOUNCE_RANGE, SPP_RANGE};
 use crate::world_look::{UnknownBlocksChoice, WorldLook};
 use aktis_assets::{DEFAULT_MAX_TEXTURE_SIZE, clamp_texture_size_cap};
+use aktis_world::ChunkSet;
 
 /// Current format version (`[project] format`).
 pub const FORMAT: u32 = 2;
@@ -212,6 +213,10 @@ pub struct WorldSection {
     pub center: Option<[i32; 2]>,
     /// Chunk radius (the detail radius).
     pub radius: i32,
+    /// A free-shape selection as row runs `[z, x0, x1]` (M18 task 2, ADR 0038); present =
+    /// it replaces `center` and `radius`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunks: Option<ChunkSet>,
     /// Far-terrain radius in chunks; missing = 0 (files from before M8 render as they did),
     /// new projects write the panel's (64 by default).
     #[serde(default)]
@@ -246,6 +251,7 @@ impl Default for WorldSection {
             save: None,
             center: None,
             radius: sel.radius,
+            chunks: None,
             far_radius: sel.far_radius,
             memory_budget_gb: sel.memory_budget_gb,
             y_range: [sel.min_y, sel.max_y],
@@ -292,6 +298,7 @@ impl WorldSection {
             min_y: self.y_range[0],
             max_y: self.y_range[1],
             memory_budget_gb: self.memory_budget_gb,
+            chunks: self.chunks.clone(),
         }
         .normalized()
     }
@@ -301,6 +308,7 @@ impl WorldSection {
         let sel = sel.normalized();
         self.center = sel.center.map(|(x, z)| [x, z]);
         self.radius = sel.radius;
+        self.chunks = sel.chunks;
         self.far_radius = sel.far_radius;
         self.memory_budget_gb = sel.memory_budget_gb;
         self.y_range = [sel.min_y, sel.max_y];
@@ -570,6 +578,7 @@ impl ProjectFile {
             engine: &self.engine,
             scene: &self.scene,
         })?;
+        let head = compact_chunks(&head, self.world.chunks.as_ref());
         let body = match self.mode {
             ProjectMode::Video => {
                 let tail = toml::to_string_pretty(&VideoTail {
@@ -638,9 +647,34 @@ impl ProjectFile {
             min_y: sel.min_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
             max_y: sel.max_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
             memory_budget_gb: sel.memory_budget_gb,
+            chunks: sel.chunks.map(std::sync::Arc::new),
             look: self.world.look(),
         })
     }
+}
+
+/// `[world] chunks` with one run per line (`[z, x0, x1],`), not the pretty printer's one
+/// number per line.
+fn compact_chunks(text: &str, chunks: Option<&ChunkSet>) -> String {
+    let Some(set) = chunks else {
+        return text.to_owned();
+    };
+    let Some(start) = text.find("\nchunks = [\n") else {
+        return text.to_owned();
+    };
+    let Some(len) = text[start + 1..].find("\n]\n") else {
+        return text.to_owned();
+    };
+    let end = start + 1 + len + 3;
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..=start]);
+    out.push_str("chunks = [\n");
+    for [z, x0, x1] in set.runs() {
+        out.push_str(&format!("    [{z}, {x0}, {x1}],\n"));
+    }
+    out.push_str("]\n");
+    out.push_str(&text[end..]);
+    out
 }
 
 /// The file name shown in the title bar: `flyover.aktis.toml`, or "Untitled".

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use aktis_assets::install::{self, GameInstance, LauncherKind, SaveEntry};
-use aktis_world::World;
+use aktis_world::{ChunkSet, World};
 use glam::IVec3;
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,11 @@ pub struct SelectionSettings {
     pub max_y: i32,
     /// Memory budget in GB that may lower the radius (0 = Auto, ADR 0020).
     pub memory_budget_gb: u32,
+    /// A free-shape selection (M18 task 2, ADR 0038): when set, these chunks are the detail
+    /// area instead of `center` and `radius`, and the far terrain is a square around their
+    /// bounding box's centre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunks: Option<ChunkSet>,
 }
 
 impl Default for SelectionSettings {
@@ -59,6 +64,7 @@ impl Default for SelectionSettings {
             min_y: WORLD_MIN_Y,
             max_y: WORLD_MAX_Y,
             memory_budget_gb: 0,
+            chunks: None,
         }
     }
 }
@@ -77,13 +83,27 @@ impl SelectionSettings {
             min_y: a.min(b),
             max_y: a.max(b),
             memory_budget_gb: self.memory_budget_gb.min(MAX_BUDGET_GB),
+            chunks: self.chunks.clone().filter(|c| !c.is_empty()),
         }
     }
 
-    /// Chunks covered: `(2r + 1)²`.
+    /// Chunks covered: the chunk set's, else `(2r + 1)²`.
     pub fn chunk_count(&self) -> i64 {
+        if let Some(set) = &self.chunks {
+            return set.len() as i64;
+        }
         let side = 2 * i64::from(self.radius.max(0)) + 1;
         side * side
+    }
+
+    /// The centre chunk: the chunk set's bounding-box centre, else the chunk of `center`
+    /// (`spawn` when `None`).
+    pub fn center_chunk(&self, spawn: (i32, i32)) -> (i32, i32) {
+        if let Some(c) = self.chunks.as_ref().and_then(ChunkSet::center) {
+            return c;
+        }
+        let (x, z) = self.center.unwrap_or(spawn);
+        (x.div_euclid(16), z.div_euclid(16))
     }
 }
 
@@ -170,6 +190,7 @@ impl ProjectSettings {
             min_y: sel.min_y,
             max_y: sel.max_y,
             memory_budget_gb: sel.memory_budget_gb,
+            chunks: sel.chunks.map(std::sync::Arc::new),
             look: self.look.normalized(),
         })
     }
@@ -210,6 +231,8 @@ pub struct ProjectPanel {
     /// Saved chunks per ring out to the largest far radius, for the memory estimate, keyed
     /// by save folder and centre chunk (region headers are read once per key).
     saved_chunks: Option<(SavedChunksKey, Result<Vec<u64>, String>)>,
+    /// Saved chunks of the chunk set (M18 task 2), keyed by save folder and set.
+    set_saved: Option<((PathBuf, ChunkSet), Result<u64, String>)>,
     /// Whether the game holds the chosen save open (`session.lock`), and when that was
     /// checked (again every few seconds).
     lock_check: Option<(PathBuf, std::time::Instant, bool)>,
@@ -226,6 +249,7 @@ impl ProjectPanel {
             message: None,
             packs: PacksCache::default(),
             saved_chunks: None,
+            set_saved: None,
             lock_check: None,
         };
         panel.rescan();
@@ -275,11 +299,11 @@ impl ProjectPanel {
         });
     }
 
-    /// Saved chunks per ring 0..=512 around the chunk holding `center` (block x, z) of the
-    /// chosen world, from region headers; cached until the world or centre chunk changes.
+    /// Saved chunks per ring 0..=512 around chunk `center` of the chosen world, from region
+    /// headers; cached until the world or centre chunk changes.
     fn saved_chunks(&mut self, center: (i32, i32)) -> Option<&Result<Vec<u64>, String>> {
         let path = self.settings.world.clone()?;
-        let key = (path, (center.0.div_euclid(16), center.1.div_euclid(16)));
+        let key = (path, center);
         if self.saved_chunks.as_ref().is_none_or(|(k, _)| *k != key) {
             let counted = World::open(&key.0)
                 .and_then(|w| {
@@ -289,6 +313,23 @@ impl ProjectPanel {
             self.saved_chunks = Some((key, counted));
         }
         self.saved_chunks.as_ref().map(|(_, c)| c)
+    }
+
+    /// How many chunks of `set` the chosen world has saved; cached until the world or the
+    /// set changes.
+    fn set_saved(&mut self, set: &ChunkSet) -> Option<Result<u64, String>> {
+        let path = self.settings.world.clone()?;
+        if self
+            .set_saved
+            .as_ref()
+            .is_none_or(|((p, s), _)| *p != path || s != set)
+        {
+            let counted = World::open(&path)
+                .and_then(|w| w.saved_chunks(aktis_world::Dimension::Overworld, set))
+                .map_err(|e| e.to_string());
+            self.set_saved = Some(((path, set.clone()), counted));
+        }
+        self.set_saved.as_ref().map(|(_, c)| c.clone())
     }
 
     /// Whether `dir` is one of the scanned instances' game folders.
@@ -597,42 +638,57 @@ impl ProjectPanel {
         theme::rule(ui);
         theme::section(ui, "Area");
         let sel = &mut self.settings.selection;
-        let mut custom = sel.center.is_some();
-        theme::row(ui, "Centre", |ui| {
-            if theme::segmented(ui, &mut custom, &[(false, "Spawn"), (true, "Custom")]) {
-                sel.center = if custom {
-                    let s = spawn.unwrap_or_default();
-                    Some((s.x, s.z))
-                } else {
-                    None
-                };
-            }
-        });
-        match &mut sel.center {
-            Some((x, z)) => {
-                theme::row(ui, "X  Z", |ui| {
-                    ui.add(egui::DragValue::new(x).speed(4));
-                    ui.add(egui::DragValue::new(z).speed(4));
-                });
-                theme::row(ui, "", |ui| {
-                    if ui.small_button("From camera").clicked() {
-                        sel.center = Some((camera.x.floor() as i32, camera.z.floor() as i32));
-                    }
-                });
-            }
-            None => {
-                if let Some(s) = spawn {
-                    theme::row(ui, "", |ui| ui.weak(format!("{}, {}", s.x, s.z)));
-                }
+        if let Some(set) = &sel.chunks {
+            // A chunk set from the map (M18 task 2) replaces Centre and Radius.
+            let n = set.len();
+            let mut clear = false;
+            theme::row(ui, "Chunks", |ui| {
+                ui.label(format!("{n}"));
+                clear = ui.small_button("Clear").clicked();
+            });
+            if clear {
+                sel.chunks = None;
             }
         }
-        theme::row(ui, "Radius", |ui| {
-            ui.add(
-                egui::DragValue::new(&mut sel.radius)
-                    .range(0..=MAX_RADIUS)
-                    .suffix(" chunks"),
-            )
-            .on_hover_text("Full detail")
+        let has_set = sel.chunks.is_some();
+        ui.add_enabled_ui(!has_set, |ui| {
+            let mut custom = sel.center.is_some();
+            theme::row(ui, "Centre", |ui| {
+                if theme::segmented(ui, &mut custom, &[(false, "Spawn"), (true, "Custom")]) {
+                    sel.center = if custom {
+                        let s = spawn.unwrap_or_default();
+                        Some((s.x, s.z))
+                    } else {
+                        None
+                    };
+                }
+            });
+            match &mut sel.center {
+                Some((x, z)) => {
+                    theme::row(ui, "X  Z", |ui| {
+                        ui.add(egui::DragValue::new(x).speed(4));
+                        ui.add(egui::DragValue::new(z).speed(4));
+                    });
+                    theme::row(ui, "", |ui| {
+                        if ui.small_button("From camera").clicked() {
+                            sel.center = Some((camera.x.floor() as i32, camera.z.floor() as i32));
+                        }
+                    });
+                }
+                None => {
+                    if let Some(s) = spawn {
+                        theme::row(ui, "", |ui| ui.weak(format!("{}, {}", s.x, s.z)));
+                    }
+                }
+            }
+            theme::row(ui, "Radius", |ui| {
+                ui.add(
+                    egui::DragValue::new(&mut sel.radius)
+                        .range(0..=MAX_RADIUS)
+                        .suffix(" chunks"),
+                )
+                .on_hover_text("Full detail")
+            });
         });
         theme::row(ui, "Far", |ui| {
             ui.add(
@@ -649,17 +705,24 @@ impl ProjectPanel {
         });
         budget_ui(ui, &mut sel.memory_budget_gb);
         let sel = sel.normalized();
-        let center = sel
-            .center
-            .unwrap_or_else(|| spawn.map_or((0, 0), |s| (s.x, s.z)));
+        let center = sel.center_chunk(spawn.map_or((0, 0), |s| (s.x, s.z)));
         let budget = Budget::new(sel.memory_budget_gb, engines.iter().copied());
-        match self.saved_chunks(center) {
-            Some(Ok(rings)) => estimate_ui(ui, &sel, rings, budget),
-            Some(Err(e)) => {
+        let set_saved = sel.chunks.as_ref().and_then(|set| self.set_saved(set));
+        match (self.saved_chunks(center), set_saved) {
+            (Some(Ok(rings)), Some(Ok(saved))) => {
+                let set = sel.chunks.as_ref().expect("counted");
+                set_estimate_ui(ui, set, saved, center, sel.far_radius, rings, budget);
+            }
+            (_, Some(Err(e))) => {
                 ui.weak(format!("{} chunks", sel.chunk_count()));
                 theme::warn(ui, format!("Can't count chunks: {e}"));
             }
-            None => {
+            (Some(Ok(rings)), None) => estimate_ui(ui, &sel, rings, budget),
+            (Some(Err(e)), _) => {
+                ui.weak(format!("{} chunks", sel.chunk_count()));
+                theme::warn(ui, format!("Can't count chunks: {e}"));
+            }
+            _ => {
                 ui.weak(format!("{} chunks", sel.chunk_count()));
             }
         }
@@ -746,6 +809,39 @@ fn estimate_ui(ui: &mut egui::Ui, sel: &SelectionSettings, rings: &[u64], budget
                 "Over budget: loads radius {fits} ({chunks} chunks, ≈ {})",
                 budget::gb_label(budget.total(rings, fits, sel.far_radius))
             ),
+        );
+    }
+}
+
+/// Chunk count and memory estimate of a chunk set (`saved` of its chunks saved, `rings`
+/// around its centre chunk `center`); a set is never shrunk, so over the budget only warns.
+fn set_estimate_ui(
+    ui: &mut egui::Ui,
+    set: &ChunkSet,
+    saved: u64,
+    center: (i32, i32),
+    far_radius: i32,
+    rings: &[u64],
+    budget: Budget,
+) {
+    let far = budget.far_around(rings, set, center, far_radius);
+    let total = budget.estimate(saved) + far;
+    theme::row(ui, "", |ui| {
+        ui.weak(format!(
+            "{} chunks · ≈ {}",
+            set.len(),
+            budget::gb_label(total)
+        ))
+        .on_hover_text(format!(
+            "{saved} saved chunks · peak (far terrain {}) of {} budget",
+            budget::gb_label(far),
+            budget::gb_label(budget.bytes)
+        ))
+    });
+    if total > budget.bytes {
+        theme::warn(
+            ui,
+            format!("Over the {} budget", budget::gb_label(budget.bytes)),
         );
     }
 }
@@ -842,6 +938,7 @@ mod tests {
             message: None,
             packs: PacksCache::default(),
             saved_chunks: None,
+            set_saved: None,
             lock_check: None,
         };
         let game = PathBuf::from("/games/26.3/minecraft");
@@ -857,6 +954,7 @@ mod tests {
                 min_y: 100,
                 max_y: 0,
                 memory_budget_gb: 99_999,
+                chunks: None,
             },
             64,
             WorldLook {
@@ -879,6 +977,7 @@ mod tests {
                 min_y: 0,
                 max_y: 100,
                 memory_budget_gb: MAX_BUDGET_GB,
+                chunks: None,
             },
             "normalised"
         );
@@ -916,6 +1015,7 @@ mod tests {
             min_y: 400,
             max_y: -100,
             memory_budget_gb: 16,
+            chunks: None,
         }
         .normalized();
         assert_eq!(s.memory_budget_gb, 16);
@@ -923,6 +1023,22 @@ mod tests {
         assert_eq!(s.radius, MAX_RADIUS);
         assert_eq!((s.min_y, s.max_y), (WORLD_MIN_Y, WORLD_MAX_Y));
         assert_eq!(SelectionSettings::default().chunk_count(), 17 * 17);
+        // A chunk set counts its chunks and centres on its box; an empty one is no set.
+        let set = SelectionSettings {
+            chunks: Some(ChunkSet::from_runs([[2, -4, 0], [5, 0, 0]])),
+            ..SelectionSettings::default()
+        };
+        assert_eq!(set.chunk_count(), 6);
+        assert_eq!(set.center_chunk((0, 0)), (-2, 3));
+        assert_eq!(
+            SelectionSettings::default().center_chunk((-17, 40)),
+            (-2, 2)
+        );
+        let empty = SelectionSettings {
+            chunks: Some(ChunkSet::new()),
+            ..SelectionSettings::default()
+        };
+        assert_eq!(empty.normalized().chunks, None);
     }
 
     #[test]

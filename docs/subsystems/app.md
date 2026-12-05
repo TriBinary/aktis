@@ -225,7 +225,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
 | `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
 | `lens.rs` | Aperture images (M11): `import` into `lens/`, `load` (greyscale = luma × alpha, padded to a square, resampled to 256²), `resolve` against the project folder. `sync_aperture_mask` (Inspector) hands the shown camera's image to the path tracer each frame it changes; an unreadable image is a project note and the lens is round |
-| `map_view.rs` | The chunk map (M18 task 1): `MapView` (tiles as textures, pan, zoom, icons, area outline, hover line), its worker thread (reads and paints tiles), `level_for`, `biome_label`; see "Chunk map" |
+| `map_view.rs` | The chunk map (M18 tasks 1–2): `MapView` (tiles as textures, pan, zoom, icons, area outline, hover line, the Radius click and chunk painting), its worker thread (reads and paints tiles), `level_for`, `biome_label`, `chunk_line`, `paint`; see "Chunk map" |
 | `focus.rs` | Click to focus (M11): `pick_focus` = the focus distance of the block under a pixel (`BlockGrid::pick` along the pinhole ray, distance along the view direction) |
 
 ### Command line
@@ -289,11 +289,12 @@ arguments or a missing project (`Failure::Args`).
 | Unknown | Mark (default) / Hide: blocks without a model show as a magenta-black cube or nothing (hover: "Blocks without a model") |
 | Live reload | Off by default: reads chunks again when the game saves them (see "Live reload") |
 | Apply | See "Resource packs" below: now also enabled when Biome blend or Unknown differ from the loaded world |
+| Chunks | Only with a chunk set from the map (M18 task 2): the number of chunks and Clear (back to Centre and Radius). Centre and Radius are greyed out while a set is chosen |
 | Centre | Spawn (default) or Custom block X/Z; "From camera" copies the camera's column |
 | Radius | 0–128 chunks (default 8): every block is loaded within it (the former Radius) |
 | Far | 0–512 chunks (default 64, 0 = none; M8 task 6): beyond the detail radius the terrain loads as coloured columns that get coarser with distance ([far-terrain.md](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working)); drawn by the preview, the path tracer and shader packs with Distant Horizons programs. Saved with the app and in project files (`far_radius`) |
 | Memory | Auto (half of the RAM, shown in GB) or Custom whole GB (M8 task 3, ADR 0020); saved with the app and in project files (`memory_budget_gb`) |
-| Estimate | "289 chunks · ≈ 2.1 GB": chunks in the square and the estimated peak for the engines in use, far terrain included; the tooltip adds the chunks the save has (region headers out to radius 512, cached per world and centre chunk) and the budget. Over budget, a warning names the radius Load will use ("Over budget: loads radius 21 (1849 chunks, ≈ 3.8 GB)") |
+| Estimate | "289 chunks · ≈ 2.1 GB": chunks in the square and the estimated peak for the engines in use, far terrain included; the tooltip adds the chunks the save has (region headers out to radius 512, cached per world and centre chunk) and the budget. Over budget, a warning names the radius Load will use ("Over budget: loads radius 21 (1849 chunks, ≈ 3.8 GB)"). With a chunk set: the set's chunks and the peak of its saved chunks (`World::saved_chunks`, cached per world and set) plus the far square around it less the set (`Budget::far_around`); over budget it warns "Over the 4.0 GB budget" and loads the whole set |
 | Height | Lowest and highest row (default −64 to 319, the full 1.18+ height) |
 | Load / Cancel | Starts a background load with the instance's enabled packs; Cancel stops it at the next stage (a chunk read finishes first) |
 
@@ -1139,7 +1140,8 @@ PNG… is enabled after the warm-up and suggests `<world> <pack>.png` (`.zip` dr
 
 **Viewport | Map** in the top-right corner of the viewport area (Animate, and Image's live
 view) switches the middle of the workspace to a top-down map of the Project panel's save;
-**Surface | Biomes** beside it picks the layer. While a job holds the engines the viewport
+**Radius | Chunks** beside it picks the selecting tool (M18 task 2), and **Surface |
+Biomes** picks the layer. While a job holds the engines the viewport
 shows and the switch is hidden. Not saved: the app starts on Viewport.
 
 | Piece | Does |
@@ -1147,10 +1149,20 @@ shows and the switch is hidden. Not saved: the app starts on Viewport.
 | Source | The Project panel's instance (client jar and enabled packs) and save, as Load would use them; "Choose an instance and a save" without them. A new save starts over; new packs repaint the tiles. The overworld only (the app loads only the overworld) |
 | Worker | A thread per source: opens the save (region list, spawn, every saved player via `load_players`), the asset stack and biome colours, then reads wanted tiles (`World::load_map_region`) nearest the middle first and paints them (`aktis_render::map`). One block-state and biome table for the whole map; the palette is rebuilt when it grows. Tiles sent are not read again until the UI drops them |
 | Tiles | One region at the far-terrain level for the zoom: `level_for(blocks per pixel)` = 0 below 2, else ⌊log₂⌋ up to 4, so a tile is never coarser than the screen. Textures magnify with nearest and minify linearly. While a tile is read, another level of it (if held) is drawn. Least recently drawn tiles are dropped past 384 MiB (RGBA plus biome ids, `TILE_BUDGET`). Layers are separate tiles |
-| Pan, zoom | Drag pans; the scroll wheel zooms around the pointer, 1/8 to 16 blocks per point. The map opens on the area's centre (Custom centre or spawn) at 1 block per point and keeps its view while the save stays |
-| Marks | The detail square (ink) and far square (dim) of the Area settings, in whole chunks; spawn (a warning-colour diamond), saved players (ink dots), the camera (an error-colour arrow along its heading). Bottom left: the block x, z under the pointer and its biome ("Dark forest", other namespaces in brackets) |
+| Pan, zoom | With Radius a drag pans; a middle drag pans with either tool. The scroll wheel zooms around the pointer, 1/8 to 16 blocks per point. The map opens on the area's centre (the chunk set's box centre, Custom centre or spawn) at 1 block per point and keeps its view while the save stays |
+| Radius | A click sets the Project panel's Centre to the block clicked (Custom) |
+| Chunks | Choosing it turns the radius square into a chunk set (`SelectionSettings::chunks`, ADR 0038). A drag (or click) adds the chunks under the pointer, a right or Shift drag removes them; fast drags fill the chunks between frames (`chunk_line`); the last chunk can't be removed. Choosing Radius again, or Clear in the Project panel, drops the set |
+| Marks | The detail square (ink) or the chunk set (chunks filled faint ink, its bounding box outlined in ink), and the far square (dim) of the Area settings, in whole chunks; spawn (a warning-colour diamond), saved players (ink dots), the camera (an error-colour arrow along its heading). Bottom left: the block x, z under the pointer and its biome ("Dark forest", other namespaces in brackets) |
 
-Selecting on the map (radius tool and chunk painting) is M18 task 2.
+**Loading a chunk set:** the request carries the set (`LoadRequest::chunks`, part of
+`same_blocks`). The loader centres on the set's bounding box, loads its box with
+`World::load_only`, reads far terrain around it without the set's chunks
+(`World::load_far_around`, far-terrain.md → "Areas"), keeps only entities and players
+standing in the set, and uses the set's reach (`loader::set_radius`) as the loaded radius,
+which sets the shader packs' render distance. The memory budget never shrinks a set:
+`loader::fit_set` estimates it, and over the budget `Fitted::message` says "Needs ≈ …,
+over the … memory budget." Re-centring is off, live reload reads only the set's chunks
+again, and the Loaded box shows "Chunks" in place of "Radius".
 
 ### To player (M10 task 6)
 
@@ -1425,6 +1437,9 @@ project file, if any, joins the recents).
   Download on every load asks Mojang again (rate limits: about 200 lookups a minute).
   (Default: accept; cache lookups for a day if worlds with many named heads hit the limit.)
 
+- M18 task 2: painting a chunk set isn't an undo step (the Project panel's Area settings
+  aren't in the history), and choosing Radius drops the set. (Default: accept; add undo
+  for the Area settings if sets get lost by accident.)
 - ADR 0023: a light Graphite theme, if users ask for one. (Default: dark only.)
 - A world load that moves the camera (Load, Open with another world) is an undo step, so
   Undo can put the camera back in the old world's coordinates. (Default: keep it; revisit

@@ -153,6 +153,19 @@ impl AktisApp {
                 );
                 if self.view_area == ViewArea::Map {
                     ui.add_space(8.0);
+                    // Radius | Chunks: a chunk set starts as the radius square and ends with
+                    // Radius (or Clear in the Project panel), M18 task 2.
+                    let sel = &mut self.project.settings.selection;
+                    let mut chunks = sel.chunks.is_some();
+                    let changed =
+                        theme::segmented(ui, &mut chunks, &[(false, "Radius"), (true, "Chunks")]);
+                    if changed {
+                        let spawn = self.map.spawn().unwrap_or_default();
+                        sel.chunks = chunks.then(|| {
+                            aktis_world::ChunkSet::square(sel.center_chunk(spawn), sel.radius)
+                        });
+                    }
+                    ui.add_space(8.0);
                     theme::segmented(
                         ui,
                         &mut self.map.layer,
@@ -175,15 +188,10 @@ impl AktisApp {
             jar: r.jar.clone(),
             packs: r.packs.clone(),
         });
-        let sel = settings.selection.normalized();
-        let area = crate::map_view::AreaOutline {
-            center: sel.center,
-            radius: sel.radius,
-            far_radius: sel.far_radius,
-        };
         let camera = self.shown_scene().camera;
         let camera = (camera.position, camera.forward());
-        self.map.ui(ui, source, area, camera);
+        self.map
+            .ui(ui, source, &mut self.project.settings.selection, camera);
     }
 
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) {

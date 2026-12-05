@@ -83,13 +83,16 @@ impl AktisApp {
                 };
                 info(ui, "Name", w.name.clone());
                 let c = w.blocks.center;
-                if w.request.center.is_none() || w.auto_centre {
+                if w.request.chunks.is_none() && (w.request.center.is_none() || w.auto_centre) {
                     info(ui, "Centre", format!("{}, {} (follows)", c.x, c.z))
                         .on_hover_text("Reloads around the camera when it moves far");
                 } else {
                     info(ui, "Centre", format!("{}, {}", c.x, c.z));
                 }
-                let radius = info(ui, "Radius", format!("{} chunks", w.radius));
+                let radius = match &w.request.chunks {
+                    Some(set) => info(ui, "Chunks", format!("{}", set.len())),
+                    None => info(ui, "Radius", format!("{} chunks", w.radius)),
+                };
                 if let Some(f) = &w.fitted {
                     radius.on_hover_text(format!(
                         "{} chunks · peak {} of {}",

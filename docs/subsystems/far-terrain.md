@@ -34,7 +34,7 @@ holds). Tasks: [roadmap.md → M8](../roadmap.md#m8-big-worlds-done).
 | 10 | Final numbers, smoke-test rows | "M8 results", [testing.md](../dev/testing.md) |
 
 Packs without `dh_terrain` show no far terrain (as agreed for task 8). Not yet checked on
-Windows.
+Windows. Since M18 task 2 the detail area can be a chunk set ("Around a chunk set" below).
 
 ## Design
 
@@ -74,6 +74,15 @@ column stays roughly the same.
 | L2 | 4 | 16 | … `D` + 112 |
 | L3 | 8 | 4 | … `D` + 240 |
 | L4 | 16 | 1 | … far radius |
+
+**Around a chunk set** (M18 task 2, [ADR 0038](../decisions/0038-chunk-sets.md)): the far
+square is centred on the set's bounding-box centre chunk with no detail radius (`D` = −1,
+so levels count from the centre: L0 out to 15 chunks), and the set's chunks are left out
+(`World::load_far_around`). Chunks inside the bounding box but not in the set are far
+terrain. `FarTerrain` keeps the set: `in_detail(cx, cz)` is true within `D` or in the set,
+and the preview's far mesh uses it where far water meets the detail area. Next to a set
+wider than about 32 chunks, far terrain starts one level coarser than next to a square of
+that size. Re-centring is off for a set.
 
 The preview and the path tracer never draw far terrain inside the detail area, so the two
 never overlap; at the edge, far columns start exactly where the detail area's blocks end.

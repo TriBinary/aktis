@@ -31,7 +31,7 @@ use aktis_render::mesh::{
 };
 use aktis_sp::sky::CelestialTextures;
 use aktis_world::lod::{FarArea, FarTerrain};
-use aktis_world::{BlockGrid, Dimension, Entity, Selection, World};
+use aktis_world::{BlockGrid, ChunkSet, Dimension, Entity, Selection, World};
 use anyhow::Context;
 use glam::IVec3;
 
@@ -79,6 +79,9 @@ pub struct LoadRequest {
     pub max_y: i32,
     /// Memory budget in GB, 0 = Auto (ADR 0020): the radius shrinks to fit it.
     pub memory_budget_gb: u32,
+    /// A free-shape selection (M18 task 2): these chunks instead of `center` and `radius`;
+    /// far terrain is a square around their bounding box's centre. Never empty.
+    pub chunks: Option<Arc<ChunkSet>>,
     /// Biome blend and unknown blocks (M10); a change reuses the blocks (Apply).
     pub look: crate::world_look::WorldLook,
 }
@@ -95,6 +98,7 @@ impl LoadRequest {
             self.min_y,
             self.max_y,
             self.memory_budget_gb,
+            &self.chunks,
         ) == (
             &other.world,
             other.radius,
@@ -103,6 +107,7 @@ impl LoadRequest {
             other.min_y,
             other.max_y,
             other.memory_budget_gb,
+            &other.chunks,
         )
     }
 }
@@ -661,12 +666,19 @@ fn read_blocks(
         .with_context(|| format!("opening world {}", req.world.display()))?;
     let info = world.info();
     let spawn = info.spawn.unwrap_or(IVec3::new(0, 64, 0));
-    let center = match req.center {
-        Some((x, z)) => IVec3::new(x, spawn.y, z),
-        None => spawn,
+    let set = req.chunks.as_deref().filter(|s| !s.is_empty());
+    // A chunk set (M18 task 2) is centred on its bounding box; its "radius" reaches the box's
+    // edge (render distance, the Loaded box).
+    let center = match (set.and_then(ChunkSet::center), req.center) {
+        (Some((cx, cz)), _) => IVec3::new(cx * 16 + 8, spawn.y, cz * 16 + 8),
+        (None, Some((x, z))) => IVec3::new(x, spawn.y, z),
+        (None, None) => spawn,
     };
     let fitted = budget
-        .map(|b| fit(&world, center, req.radius, req.far_radius, b))
+        .map(|b| match set {
+            Some(set) => fit_set(&world, set, req.far_radius, b),
+            None => fit(&world, center, req.radius, req.far_radius, b),
+        })
         .transpose()?;
     if let Some(f) = &fitted {
         log::info!(
@@ -681,17 +693,31 @@ fn read_blocks(
             log::warn!("{m}");
         }
     }
-    let radius = fitted.as_ref().map_or(req.radius, |f| f.radius);
-    let selection = Selection::around(center, radius, req.min_y, req.max_y);
+    let (radius, selection) = match set {
+        Some(set) => (
+            set_radius(set),
+            set.selection(req.min_y, req.max_y).expect("not empty"),
+        ),
+        None => {
+            let radius = fitted.as_ref().map_or(req.radius, |f| f.radius);
+            (
+                radius,
+                Selection::around(center, radius, req.min_y, req.max_y),
+            )
+        }
+    };
     let mut last = Instant::now();
-    let (grid, stats) = world
-        .load(Dimension::Overworld, &selection, |done, total| {
-            if done == total || last.elapsed().as_millis() > 50 {
-                last = Instant::now();
-                stage(LoadStage::Chunks(done, total));
-            }
-        })
-        .context("reading chunks")?;
+    let progress = |done, total| {
+        if done == total || last.elapsed().as_millis() > 50 {
+            last = Instant::now();
+            stage(LoadStage::Chunks(done, total));
+        }
+    };
+    let (grid, stats) = match set {
+        Some(set) => world.load_only(Dimension::Overworld, &selection, set, progress),
+        None => world.load(Dimension::Overworld, &selection, progress),
+    }
+    .context("reading chunks")?;
     log::info!(
         "loaded {} chunks ({} missing, {} not generated, {} failed)",
         stats.loaded,
@@ -700,30 +726,31 @@ fn read_blocks(
         stats.failed
     );
     let mut grid = grid;
-    let far = if req.far_radius > radius {
+    let far = if req.far_radius > radius || (set.is_some() && req.far_radius > 0) {
+        // Around a chunk set the far square has no detail radius: it leaves out the set's
+        // chunks instead.
         let area = FarArea {
             center: (center.x.div_euclid(16), center.z.div_euclid(16)),
-            detail_radius: radius,
+            detail_radius: if set.is_some() { -1 } else { radius },
             far_radius: req.far_radius,
         };
         let t = Instant::now();
         let mut last = Instant::now();
         // Far blocks and biomes join the detail grid's tables, so one palette covers both.
         let (states, biomes) = grid.tables_mut();
-        let (far, _) = world
-            .load_far(
-                Dimension::Overworld,
-                &area,
-                states,
-                biomes,
-                |done, total| {
-                    if done == total || last.elapsed().as_millis() > 50 {
-                        last = Instant::now();
-                        stage(LoadStage::FarTerrain(done, total));
-                    }
-                },
-            )
-            .context("reading far terrain")?;
+        let progress = |done, total| {
+            if done == total || last.elapsed().as_millis() > 50 {
+                last = Instant::now();
+                stage(LoadStage::FarTerrain(done, total));
+            }
+        };
+        let (far, _) = match set {
+            Some(set) => {
+                world.load_far_around(Dimension::Overworld, &area, set, states, biomes, progress)
+            }
+            None => world.load_far(Dimension::Overworld, &area, states, biomes, progress),
+        }
+        .context("reading far terrain")?;
         log::info!(
             "far terrain to radius {}: {} columns, {:.1} MiB in {:.0} ms",
             req.far_radius,
@@ -736,7 +763,7 @@ fn read_blocks(
         None
     };
     // Entities are optional: a broken entity folder only loses entities.
-    let entities = match world.load_entities(Dimension::Overworld, &selection) {
+    let mut entities = match world.load_entities(Dimension::Overworld, &selection) {
         Ok((entities, stats)) => {
             log::info!(
                 "loaded {} entities ({} other types skipped, {} invalid, {} failed chunks)",
@@ -753,10 +780,12 @@ fn read_blocks(
         }
     };
     // Players (M17) come from level.dat and the player files, not the entity regions.
-    let mut entities = entities;
     let players = world.load_players(Dimension::Overworld, &selection);
     log::info!("loaded {} players in the selection", players.len());
     entities.extend(players);
+    if let Some(set) = set {
+        entities.retain(|e| in_set(set, e.pos));
+    }
     Ok(Reuse {
         name: info.name.clone(),
         center,
@@ -765,6 +794,48 @@ fn read_blocks(
         radius,
         fitted,
         far,
+    })
+}
+
+/// Whether position `pos` lies in a chunk of `set`.
+fn in_set(set: &ChunkSet, pos: glam::DVec3) -> bool {
+    set.contains_block(pos.x.floor() as i32, pos.z.floor() as i32)
+}
+
+/// How far a chunk set reaches from its centre chunk, in chunks (Chebyshev, to the
+/// bounding box's farthest edge).
+pub fn set_radius(set: &ChunkSet) -> i32 {
+    match (set.center(), set.bounds()) {
+        (Some((cx, cz)), Some(((x0, z0), (x1, z1)))) => {
+            (cx - x0).max(x1 - cx).max(cz - z0).max(z1 - cz)
+        }
+        _ => 0,
+    }
+}
+
+/// The memory estimate of a chunk set (M18 task 2): all its saved chunks (a set is never
+/// shrunk to fit; [`Fitted::over`] says when it doesn't) and the far terrain around it.
+pub fn fit_set(
+    world: &World,
+    set: &ChunkSet,
+    far_radius: i32,
+    budget: Budget,
+) -> anyhow::Result<Fitted> {
+    let center = set.center().unwrap_or_default();
+    let saved = world
+        .saved_chunks(Dimension::Overworld, set)
+        .context("counting the save's chunks")?;
+    let rings = world
+        .chunk_rings(Dimension::Overworld, center, far_radius.max(0))
+        .context("counting the save's chunks")?;
+    let far = budget.far_around(&rings, set, center, far_radius);
+    Ok(Fitted {
+        requested: 0,
+        radius: 0,
+        chunks: saved,
+        estimate: budget.estimate(saved) + far,
+        far_estimate: far,
+        budget: budget.bytes,
     })
 }
 
@@ -900,6 +971,7 @@ pub(crate) mod tests {
             max_y: 23,
             memory_budget_gb: 0,
             look: Default::default(),
+            chunks: None,
         }
     }
 
@@ -955,6 +1027,17 @@ pub(crate) mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn a_set_reaches_its_box_edge() {
+        assert_eq!(set_radius(&ChunkSet::square((5, -3), 4)), 4);
+        // Box x 0..=5, z 0..=1: centre (2, 0), farthest edge 3 away.
+        assert_eq!(set_radius(&ChunkSet::from_runs([[0, 0, 5], [1, 0, 0]])), 3);
+        assert_eq!(set_radius(&ChunkSet::new()), 0);
+        let set = ChunkSet::square((0, 0), 0);
+        assert!(in_set(&set, glam::DVec3::new(15.9, 70.0, 0.0)));
+        assert!(!in_set(&set, glam::DVec3::new(-0.1, 70.0, 0.0)));
     }
 
     #[test]
@@ -1168,6 +1251,7 @@ pub(crate) mod tests {
             max_y: 319,
             memory_budget_gb: 0,
             look: Default::default(),
+            chunks: None,
         };
         let full = run(req.clone(), None).unwrap();
         let blocks = Reuse {
@@ -1294,6 +1378,7 @@ pub(crate) mod tests {
             max_y: 319,
             memory_budget_gb: 0,
             look: Default::default(),
+            chunks: None,
         };
         let preview_only = Residency {
             preview: true,

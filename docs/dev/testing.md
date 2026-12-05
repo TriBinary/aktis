@@ -484,6 +484,13 @@ M18 task 1 (chunk map) added:
 | aktis-render | `map.rs`: `tiles_paint_height_shading_water_and_gaps` (higher, level and lower than the north column, deep and shallow water over sand, transparent gaps, the Biomes layer), `biome_colours_are_stable_and_grouped` |
 | aktis-app | `map_view.rs`: `zoom_picks_the_level`, `screen_and_world_agree`, `biome_labels_read_plainly`. Panning, zooming, icons and the hover line are checked by hand (smoke-test row 111) |
 
+M18 task 2 (selecting on the map) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-world | `chunks.rs`: `runs_round_trip_and_merge`, `square_bounds_and_selection`. `load.rs`: `a_chunk_set_reads_only_its_chunks` (an L across a region edge plus a missing chunk on the wide fixture: progress counts only the set, its chunks match a full load, the rest stay air). `lod.rs`: `a_detail_chunk_set_is_left_out` (the set isn't read, `in_detail` counts it, `with_detail_set` on a whole read gives the same). `rings.rs`: the ring test also counts a set's saved chunks |
+| aktis-app | `project_file/tests.rs`: `chunk_sets_round_trip_as_row_runs` (one run per line, messy runs read the same, an empty list is no set, no key without a set); `request_names_what_is_missing` carries the set into the request and `same_blocks`. `project.rs`: `selection_normalizes` (set count and centre, an empty set dropped). `budget.rs`: `fitted_says_when_it_lowered` (over-budget message), `far_terrain_around_a_set_leaves_its_chunks_out`. `loader.rs`: `a_set_reaches_its_box_edge`. `map_view.rs`: `chunk_lines_have_no_gaps`, `painting_adds_and_removes_but_keeps_one_chunk`, `the_area_centres_on_the_set_then_the_centre_then_spawn`. The tools themselves are checked by hand (smoke-test row 112) |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -609,5 +616,6 @@ cargo run --release
 | 109 | Copper golem statues in all four poses, unwaxed and oxidized, facing four ways | Each pose is drawn in its copper stage, standing on its block and facing its way |
 | 110 | A world with cows, mooshrooms, pigs, sheep (dyed and sheared), chickens, squid, babies, armor stands with armour and items, and a player; World › Players on; toggle Mobs, Armor stands and Players | Each mob in its variant, the right way up and facing its way; stands in their pose with their gear; the player in their skin; each switch hides and shows its group |
 | 111 | Viewport \| Map with a save chosen; drag, scroll in and out, Surface \| Biomes; change Centre and Radius | Regions appear nearest first and sharpen when zooming in; land, water and shading look like the world; spawn, players and the camera arrow sit where they are; the detail and far squares follow the Area settings; the bottom line shows the block and biome under the pointer |
+| 112 | On the map: Radius, click somewhere; Chunks, drag to paint a shape, right-drag to cut a hole, middle-drag to pan; Load; save the project and reopen it | The click moves the detail square and sets a Custom centre; Chunks starts from the square, the painted chunks fill and the far square follows the box centre; the panel shows Chunks with the count and the estimate; only the painted chunks load in full detail with far terrain around them (also in the holes); the world doesn't re-centre when flying out; the reopened project has the same set (`[world] chunks`) |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

@@ -2537,9 +2537,16 @@ Answers (maintainer, 2026-12-05, all defaults):
       and tiles, 10–45 ms per region on the test saves. Not yet checked by eye in the app
       (smoke-test row 111). Chunky's map classes weren't read; the shading follows the
       game's own maps.
-- [ ] 2. **Selecting on the map** (app, world) *(Chunky: SelectChunksInRadiusDialog)*: radius
+- [x] 2. **Selecting on the map** (app, world) *(Chunky: SelectChunksInRadiusDialog)*: radius
       tool and free chunk painting; the project stores the chunk set. *Verify:* project round
-      trip; the loader reads only selected chunks.
+      trip; the loader reads only selected chunks. Done: `aktis_world::ChunkSet`,
+      `World::load_only` / `load_far_around` / `saved_chunks`, `[world] chunks` row runs
+      (ADR 0038), Radius | Chunks on the map, the panel's Chunks row and set estimate.
+      Follow-up answers (maintainer, 2026-12-05, defaults): a set is never shrunk to the
+      budget, only warned about; far levels count from the set's centre; Chunks starts from
+      the radius square, Clear or Radius drops it; entities, players and live reload follow
+      the set. Tests: round trip, set-only loading, far terrain without the set. Not yet
+      checked by eye in the app (smoke-test row 112). Chunky's dialog wasn't read.
 - [ ] 3. **Clip box** (scene, pt, render, sp) *(Chunky: yClipMin / yClipMax)*: a box (or just
       Y limits) applied at render time without reloading, for cutaways; animatable.
       *Verify:* blocks outside the box don't render or cast shadows.

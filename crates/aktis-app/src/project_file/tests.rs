@@ -85,6 +85,7 @@ fn full() -> ProjectFile {
             armor_stands: true,
             players: true,
             watch: true,
+            chunks: None,
         },
         packs: PacksSection {
             enabled: vec![
@@ -470,6 +471,29 @@ fn out_of_range_values_are_clamped() {
 }
 
 #[test]
+fn chunk_sets_round_trip_as_row_runs() {
+    let mut f = ProjectFile::default();
+    let set = ChunkSet::from_runs([[-3, 4, 9], [-2, 4, 4], [-2, 6, 7]]);
+    f.world.chunks = Some(set.clone());
+    let text = f.to_toml().unwrap();
+    assert!(
+        text.contains("radius = 8\nchunks = [\n    [-3, 4, 9],\n    [-2, 4, 4],\n    [-2, 6, 7],\n]\nfar_radius"),
+        "{text}"
+    );
+    let back = ProjectFile::from_toml(&text).unwrap();
+    assert_eq!(back, f, "{text}");
+    assert_eq!(back.world.selection().chunks, Some(set));
+    // Runs in any order and shape read as the same chunks; an empty list is no set.
+    let messy =
+        ProjectFile::from_toml("[world]\nchunks = [[-2, 7, 6], [-3, 9, 4], [-2, 4, 4]]\n").unwrap();
+    assert_eq!(messy.world.chunks, f.world.chunks);
+    let empty = ProjectFile::from_toml("[world]\nchunks = []\n").unwrap();
+    assert_eq!(empty.world.selection().chunks, None);
+    // Without `chunks` the key is left out.
+    assert!(!ProjectFile::default().to_toml().unwrap().contains("chunks"));
+}
+
+#[test]
 fn request_names_what_is_missing() {
     let dir = std::env::temp_dir().join(format!("aktis-projectfile-{}", std::process::id()));
     let save = dir.join("saves/Test");
@@ -499,10 +523,22 @@ fn request_names_what_is_missing() {
     assert_eq!((request.center, request.radius), (Some((120, -48)), 12));
     assert_eq!(request.memory_budget_gb, 24);
     assert_eq!(request.far_radius, 96);
+    assert_eq!(request.chunks, None);
     assert_eq!(
         (request.min_y, request.max_y, request.max_texture_size),
         (0, 200, 64)
     );
+
+    f.world.chunks = Some(ChunkSet::square((3, 4), 0));
+    let request = f.request().unwrap();
+    assert_eq!(
+        request.chunks.as_deref(),
+        Some(&ChunkSet::square((3, 4), 0))
+    );
+    assert!(!request.same_blocks(&LoadRequest {
+        chunks: None,
+        ..request.clone()
+    }));
 
     f.world.jar = None;
     f.world.save = Some(dir.join("gone"));

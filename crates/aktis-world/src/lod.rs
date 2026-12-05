@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use serde::Deserialize;
 
 use crate::load::{PaletteEntry, for_each_index};
-use crate::{AIR, BiomeId, Biomes, BlockId, BlockState, BlockStates, PLAINS, WorldError};
+use crate::{AIR, BiomeId, Biomes, BlockId, BlockState, BlockStates, ChunkSet, PLAINS, WorldError};
 
 /// Coarsest level: one column per chunk.
 pub const MAX_LEVEL: u8 = 4;
@@ -72,8 +72,8 @@ impl FarArea {
         square(self.far_radius).saturating_sub(square(self.detail_radius.min(self.far_radius)))
     }
 
-    /// Far chunks grouped by region file, regions in order.
-    fn chunks_by_region(&self) -> BTreeMap<(i32, i32), Vec<ChunkAt>> {
+    /// Far chunks grouped by region file, regions in order, leaving out `skip`'s chunks.
+    fn chunks_by_region(&self, skip: Option<&ChunkSet>) -> BTreeMap<(i32, i32), Vec<ChunkAt>> {
         let mut out: BTreeMap<(i32, i32), Vec<ChunkAt>> = BTreeMap::new();
         let (cx, cz) = self.center;
         let r = self.far_radius;
@@ -82,7 +82,9 @@ impl FarArea {
         }
         for z in cz - r..=cz + r {
             for x in cx - r..=cx + r {
-                if let Some(level) = self.level(x, z) {
+                if let Some(level) = self.level(x, z)
+                    && skip.is_none_or(|s| !s.contains((x, z)))
+                {
                     out.entry((x.div_euclid(32), z.div_euclid(32)))
                         .or_default()
                         .push((x, z, level));
@@ -149,6 +151,8 @@ pub struct FarChunk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FarTerrain {
     area: FarArea,
+    /// The detail chunk set left out of the area (M18 task 2), if the detail area is one.
+    detail: Option<ChunkSet>,
     chunks: Vec<FarChunk>,
     columns: Vec<Column>,
 }
@@ -163,6 +167,7 @@ impl FarTerrain {
     ) -> Self {
         let mut out = Self {
             area,
+            detail: None,
             chunks: Vec::new(),
             columns: Vec::new(),
         };
@@ -210,6 +215,39 @@ impl FarTerrain {
     /// The area it covers.
     pub fn area(&self) -> &FarArea {
         &self.area
+    }
+
+    /// Leaves `detail`'s chunks out of the area (a detail chunk set, M18 task 2): its chunks
+    /// that were read are dropped and [`Self::in_detail`] counts them.
+    pub fn with_detail_set(mut self, detail: ChunkSet) -> Self {
+        let mut columns = Vec::with_capacity(self.columns.len());
+        let mut chunks = Vec::with_capacity(self.chunks.len());
+        for c in &self.chunks {
+            if detail.contains((c.cx, c.cz)) {
+                continue;
+            }
+            let start = columns.len() as u32;
+            columns.extend_from_slice(self.columns(c));
+            chunks.push(FarChunk { start, ..*c });
+        }
+        self.chunks = chunks;
+        self.columns = columns;
+        self.detail = Some(detail);
+        self
+    }
+
+    /// The detail chunk set left out of the area, if any.
+    pub fn detail_set(&self) -> Option<&ChunkSet> {
+        self.detail.as_ref()
+    }
+
+    /// Whether chunk `(cx, cz)` belongs to the detail area: within the area's detail radius
+    /// or in its detail chunk set.
+    pub fn in_detail(&self, cx: i32, cz: i32) -> bool {
+        let d = (cx - self.area.center.0)
+            .abs()
+            .max((cz - self.area.center.1).abs());
+        d <= self.area.detail_radius || self.detail.as_ref().is_some_and(|s| s.contains((cx, cz)))
     }
 
     /// Far chunks, sorted by `(cx, cz)`.
@@ -386,14 +424,16 @@ pub(crate) enum FarRead {
 /// Regions handed to the thread pool at once (progress is reported after each group).
 const REGION_GROUP: usize = 64;
 
+/// Reads the far terrain of `area`, leaving out `skip`'s chunks (a detail chunk set).
 pub(crate) fn load(
     region_dir: &Path,
     area: &FarArea,
+    skip: Option<&ChunkSet>,
     states: &mut BlockStates,
     biomes: &mut Biomes,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<(FarTerrain, FarStats), WorldError> {
-    let regions: Vec<_> = area.chunks_by_region().into_iter().collect();
+    let regions: Vec<_> = area.chunks_by_region(skip).into_iter().collect();
     let total: usize = regions.iter().map(|(_, c)| c.len()).sum();
     let mut done = 0;
     let mut stats = FarStats::default();
@@ -443,6 +483,7 @@ pub(crate) fn load(
     Ok((
         FarTerrain {
             area: *area,
+            detail: skip.cloned(),
             chunks,
             columns,
         },
@@ -973,7 +1014,7 @@ pub(crate) mod tests {
             ..area
         };
         assert_eq!(none.chunk_count(), 0);
-        assert!(none.chunks_by_region().is_empty());
+        assert!(none.chunks_by_region(None).is_empty());
     }
 
     /// Packs 256 heightmap values like the game: `bits` per value, no spanning.
@@ -1145,7 +1186,7 @@ pub(crate) mod tests {
         let mut states = BlockStates::default();
         let mut biomes = Biomes::default();
         let mut calls = Vec::new();
-        let (far, stats) = load(&dir, &area, &mut states, &mut biomes, |d, t| {
+        let (far, stats) = load(&dir, &area, None, &mut states, &mut biomes, |d, t| {
             calls.push((d, t))
         })
         .unwrap();
@@ -1192,6 +1233,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_detail_chunk_set_is_left_out() {
+        let dir = handmade_region("set");
+        // No detail radius: the set (0, 0) is the detail area; (1, 0) is far.
+        let area = FarArea {
+            center: (0, 0),
+            detail_radius: -1,
+            far_radius: 4,
+        };
+        let set = ChunkSet::from_runs([[0, 0, 0], [3, -1, 1]]);
+        let mut states = BlockStates::default();
+        let mut calls = Vec::new();
+        let (far, stats) = load(
+            &dir,
+            &area,
+            Some(&set),
+            &mut states,
+            &mut Biomes::default(),
+            |d, t| calls.push((d, t)),
+        )
+        .unwrap();
+        assert_eq!(calls.last(), Some(&(77, 77)), "81 chunks less the set's 4");
+        assert_eq!((stats.loaded, far.chunks().len()), (1, 1));
+        assert!(far.get(0, 0).is_none() && far.get(1, 0).is_some());
+        assert!(far.in_detail(0, 0) && far.in_detail(-1, 3));
+        assert!(!far.in_detail(1, 0) && !far.in_detail(0, 1));
+        assert_eq!(far.detail_set(), Some(&set));
+        // The same from a far terrain read whole.
+        let (whole, _) = load(
+            &dir,
+            &area,
+            None,
+            &mut states,
+            &mut Biomes::default(),
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(!whole.in_detail(0, 0), "radius −1: no detail area");
+        let cut = whole.with_detail_set(set);
+        assert_eq!(cut, far);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn coarser_levels_keep_the_highest_column() {
         let dir = handmade_region("levels");
         // Chunk (0, 0) is 19 chunks from the centre (offset 16 → L0), chunk (1, 0) 20
@@ -1202,7 +1286,15 @@ pub(crate) mod tests {
             far_radius: 21,
         };
         let mut states = BlockStates::default();
-        let (far, _) = load(&dir, &area, &mut states, &mut Biomes::default(), |_, _| {}).unwrap();
+        let (far, _) = load(
+            &dir,
+            &area,
+            None,
+            &mut states,
+            &mut Biomes::default(),
+            |_, _| {},
+        )
+        .unwrap();
         let (b, cols) = far.get(1, 0).unwrap();
         assert_eq!((b.level, cols.len()), (1, 64));
         let at = |bx: usize, bz: usize| cols[bz * 8 + bx];
@@ -1333,12 +1425,28 @@ pub(crate) mod tests {
         };
         let first = {
             let mut st = BlockStates::default();
-            load(&dir, &area, &mut st, &mut Biomes::default(), |_, _| {}).unwrap();
+            load(
+                &dir,
+                &area,
+                None,
+                &mut st,
+                &mut Biomes::default(),
+                |_, _| {},
+            )
+            .unwrap();
             st
         };
         for _ in 0..5 {
             let mut st = BlockStates::default();
-            load(&dir, &area, &mut st, &mut Biomes::default(), |_, _| {}).unwrap();
+            load(
+                &dir,
+                &area,
+                None,
+                &mut st,
+                &mut Biomes::default(),
+                |_, _| {},
+            )
+            .unwrap();
             assert_eq!(st, first);
         }
         std::fs::remove_dir_all(&dir).unwrap();

@@ -159,12 +159,7 @@ pub fn mesh_far(far: &FarTerrain, palette: &LodPalette) -> FarMesh {
     };
     // Whether a world column lies in the detail area (its water continues far water).
     let area = *far.area();
-    let in_detail = move |bx: i32, bz: i32| {
-        let d = (bx.div_euclid(16) - area.center.0)
-            .abs()
-            .max((bz.div_euclid(16) - area.center.1).abs());
-        d <= area.detail_radius
-    };
+    let in_detail = |bx: i32, bz: i32| far.in_detail(bx.div_euclid(16), bz.div_euclid(16));
     // The opaque surface's height (y of its face, a block top), and the visible top (the
     // water's surface on water columns); `None` for empty columns or no far terrain.
     let heights_at = |bx: i32, bz: i32| -> Option<(i32, i32)> {

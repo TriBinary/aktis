@@ -12,11 +12,13 @@
 //! - Read the entities of that box: data-driven ones (paintings, item frames, displays) and,
 //!   since M17, armor stands, the common mobs and the save's players.
 //! - Read whole regions as top-down columns for the chunk map ([`map::MapRegion`], M18).
+//! - Load free-shape selections ([`ChunkSet`], [`World::load_only`], M18).
 //! - Read the block entities that need their NBT to be drawn (signs, banners, heads, pots),
 //!   with their styled text ([`TextSpan`]).
 
 mod biome;
 mod block_entities;
+mod chunks;
 mod datapacks;
 mod entities;
 mod grid;
@@ -40,6 +42,7 @@ pub use biome::{BiomeId, BiomeMap, BiomeSection, Biomes, PLAINS};
 pub use block_entities::{
     Banner, BannerLayer, BlockEntity, BlockEntityKind, DecoratedPot, Profile, Sign, SignText, Skull,
 };
+pub use chunks::ChunkSet;
 pub use entities::{
     Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemBlockData, ItemDisplay,
     ItemFrame, ItemStack, Painting, PaintingRef, TextAlign, TextDisplay,
@@ -381,7 +384,33 @@ impl World {
         let dir = self
             .region_dir(dim)
             .ok_or(WorldError::NoDimension(dim.id()))?;
-        lod::load(&dir, area, states, biomes, progress)
+        lod::load(&dir, area, None, states, biomes, progress)
+    }
+
+    /// [`Self::load_far`] around a detail chunk set (M18 task 2): `detail`'s chunks are left
+    /// out of `area` and recorded in the far terrain ([`lod::FarTerrain::in_detail`]).
+    pub fn load_far_around(
+        &self,
+        dim: Dimension,
+        area: &lod::FarArea,
+        detail: &ChunkSet,
+        states: &mut BlockStates,
+        biomes: &mut Biomes,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<(lod::FarTerrain, lod::FarStats), WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        lod::load(&dir, area, Some(detail), states, biomes, progress)
+    }
+
+    /// How many of `set`'s chunks the save has, from region headers like
+    /// [`Self::chunk_rings`] (chunks that aren't fully generated count too).
+    pub fn saved_chunks(&self, dim: Dimension, set: &ChunkSet) -> Result<u64, WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        rings::saved_in(&dir, set)
     }
 
     /// Reads region `region` of `dim` as one map tile at far-terrain `level` (0–4; M18 task
@@ -424,7 +453,23 @@ impl World {
         let dir = self
             .region_dir(dim)
             .ok_or(WorldError::NoDimension(dim.id()))?;
-        load::load(&dir, selection, progress)
+        load::load(&dir, selection, None, progress)
+    }
+
+    /// [`Self::load`] reading only the chunks of `selection` that are in `only` (a free-shape
+    /// selection, M18 task 2; pass its bounding box, [`ChunkSet::selection`]). The other
+    /// chunks stay air and take no memory.
+    pub fn load_only(
+        &self,
+        dim: Dimension,
+        selection: &Selection,
+        only: &ChunkSet,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<(BlockGrid, LoadStats), WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        load::load(&dir, selection, Some(only), progress)
     }
 }
 

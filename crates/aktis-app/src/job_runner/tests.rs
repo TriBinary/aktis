@@ -292,6 +292,7 @@ fn real_world_ten_frame_job() {
         max_y: 319,
         memory_budget_gb: 0,
         look: Default::default(),
+        chunks: None,
     };
     let all = crate::loader::Residency {
         preview: true,

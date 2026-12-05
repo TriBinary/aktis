@@ -65,6 +65,7 @@ impl AktisApp {
                 min_y: r.min_y,
                 max_y: r.max_y,
                 memory_budget_gb: r.memory_budget_gb,
+                chunks: r.chunks.as_deref().cloned(),
             });
             world.max_texture_size = r.max_texture_size;
             world.set_look(r.look);
