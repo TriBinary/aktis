@@ -281,7 +281,7 @@ arguments or a missing project (`Failure::Args`).
 | Control | Does |
 |---|---|
 | Instance | Instances from `install::discover()` plus added folders; versions without a client jar are greyed out ("No client jar") |
-| Add folder | Native folder dialog (`rfd`); accepts a vanilla root, a Prism data folder or one Prism instance; remembered |
+| Add folder | Native folder dialog (`rfd`); accepts a launcher's data folder, its instances folder or one instance (vanilla, Prism, MultiMC forks, CurseForge, Modrinth App); hover text "A launcher folder or one instance"; remembered |
 | Rescan | Re-reads install folders and saves |
 | Structure | Only with a structure file open (M18 task 4, ADR 0040; File › Open Structure… or a drop): its file name and Clear (back to the save); once loaded "Sponge v2 · 31 × 18 × 24" (format and size), or "File not found". Choosing a save clears it. The chosen instance's jar loads it |
 | Save | Saves of the chosen instance; shows the in-game name and version from `level.dat`. "Open in Minecraft" (warning colour) when the game holds the save's `session.lock` (checked at most every 5 s, `aktis_world::session_locked`); the world is still read, never written |

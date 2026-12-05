@@ -12,7 +12,7 @@ impl AktisApp {
         ui.horizontal(|ui| {
             if ui
                 .button("Add folder")
-                .on_hover_text(".minecraft, a Prism data folder or one Prism instance")
+                .on_hover_text("A launcher folder or one instance")
                 .clicked()
                 && let Some(dir) = rfd::FileDialog::new()
                     .set_title("Add a Minecraft folder")

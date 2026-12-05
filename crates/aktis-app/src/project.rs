@@ -5,7 +5,7 @@ use crate::theme;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use aktis_assets::install::{self, GameInstance, LauncherKind, SaveEntry};
+use aktis_assets::install::{self, GameInstance, SaveEntry};
 use aktis_world::structure::{StructureInfo, StructureOptions};
 use aktis_world::{ChunkSet, World};
 use glam::IVec3;
@@ -434,7 +434,7 @@ impl ProjectPanel {
         self.packs.clear();
     }
 
-    /// Adds an install folder (a vanilla root, a Prism data folder or one Prism instance)
+    /// Adds an install folder (a launcher's data folder, its instances folder or one instance)
     /// and rescans; a folder without instances leaves a [`Self::message`].
     pub fn add_folder(&mut self, dir: PathBuf) {
         match install::scan_dir(&dir) {
@@ -520,7 +520,7 @@ impl ProjectPanel {
         theme::row(ui, "", |ui| {
             if ui
                 .small_button("Add folder")
-                .on_hover_text(".minecraft, a Prism data folder or one Prism instance")
+                .on_hover_text("A launcher folder or one instance")
                 .clicked()
                 && let Some(dir) = rfd::FileDialog::new()
                     .set_title("Choose a Minecraft or Prism Launcher folder")
@@ -974,10 +974,7 @@ fn look_ui(ui: &mut egui::Ui, look: &mut WorldLook) {
 
 /// "26.3 (Minecraft)" or "Fabric · 1.21.4 (Prism)".
 pub fn instance_label(i: &GameInstance) -> String {
-    let launcher = match i.launcher {
-        LauncherKind::Vanilla => "Minecraft",
-        LauncherKind::Prism => "Prism",
-    };
+    let launcher = i.launcher.label();
     if i.name == i.version {
         format!("{} ({launcher})", i.name)
     } else {
@@ -995,6 +992,7 @@ fn folder_name(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aktis_assets::install::LauncherKind;
 
     #[test]
     fn set_choices_takes_a_project_and_keeps_outside_packs_available() {

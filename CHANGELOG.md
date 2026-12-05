@@ -29,6 +29,12 @@ uses [Semantic Versioning](https://semver.org/).
   project. Saved as `[world] structure`; live reload reloads the file when it changes.
   ADR 0040.
 
+- More launchers: instances of MultiMC and PolyMC, the CurseForge app and the Modrinth App
+  are listed next to vanilla and Prism ones, labelled with their launcher ("My Pack ·
+  1.21.4 (CurseForge)"). PolyMC, CurseForge and Modrinth folders are found on start; Add
+  folder takes any launcher's data folder, its instances folder or one instance. Old
+  MultiMC jars under `versions/` are found too.
+
 - Clip box: Inspector › Light › Clip cuts the world down to a box of whole blocks, in
   every engine and without reloading. Blocks outside it, far terrain, entities and props
   included, don't show, cast shadows or give light; cut faces stay open. On fills the
@@ -276,6 +282,9 @@ uses [Semantic Versioning](https://semver.org/).
 - CI's docs build (`cargo doc` with `-D warnings`) failed on two doc comments in `aktis-app`
   whose `<stem>` / `<name>` placeholders rustdoc read as unclosed HTML tags. They are now
   in code spans.
+- Add folder on a single Prism instance looked for the client jar two folders up, which
+  missed it when the instances folder had been moved (`InstanceDir`). It now finds the
+  instance's real data folder.
 
 ### Changed
 

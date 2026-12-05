@@ -2574,8 +2574,20 @@ Answers (maintainer, 2026-12-05, all defaults):
       the scene, timeline and canvas, not the world; choosing a save isn't one either). The
       light-level table moved to `aktis-world`. Tests: every format, light, the loader and
       the project file. Not yet checked by eye in the app (smoke-test row 114).
-- [ ] 5. **More launchers** *([assets.md](subsystems/assets.md#open-questions))*: MultiMC
-      forks, CurseForge, Modrinth App. *Verify:* layout fixtures.
+- [x] 5. **More launchers** *([assets.md](subsystems/assets.md#open-questions))*: MultiMC
+      forks, CurseForge, Modrinth App. *Verify:* layout fixtures. Done: `LauncherKind`
+      `MultiMc`, `CurseForge`, `Modrinth` (with `label()`), `install::scan_curseforge` and
+      `scan_modrinth`, MultiMC-style folders told apart by `prismlauncher.cfg` /
+      `polymc.cfg` / `multimc.cfg`, `scan_dir` taking data, instances or instance folders
+      of every launcher. Follow-up answers (maintainer, 2026-12-05, defaults): no new
+      dependency, so a Modrinth profile's version comes from `profile.json`, else the data
+      version in its `options.txt` matched to the downloaded jars, else the only download;
+      PolyMC, CurseForge (macOS, Windows) and Modrinth folders are scanned on start, MultiMC
+      and portable Prism only by Add folder; modded instances are listed under their
+      Minecraft version and greyed out without a jar; a single instance finds its data
+      folder through the launcher's `InstanceDir` (this fixes the old Prism assumption);
+      old MultiMC jars under `versions/`. Tests: handmade layouts of every launcher. Not
+      yet checked against real installs (smoke-test row 115).
 - [ ] 6. **Modded assets** (assets) *(assets.md)*: mod jars as extra asset sources. *Verify:*
       handmade mod jar fixture.
 - [ ] 7. **Older worlds** (world) *(Chunky: legacy blocks)*: 1.13–1.17 chunk formats (with

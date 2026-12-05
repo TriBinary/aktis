@@ -49,7 +49,8 @@ texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skin
 ### Install discovery
 
 `install::discover()` scans the default launcher folders that exist; `install::scan_dir(path)`
-scans a folder the user picked (vanilla root, Prism data folder, or one Prism instance folder).
+scans a folder the user picked: a launcher's data folder, its instances folder (`instances/`,
+`Instances/`, `profiles/`) or one instance.
 Each result is a `GameInstance { name, launcher, version, game_dir, client_jar }`, with
 `saves()` (sub-folders of `saves/` holding `level.dat`) and `resource_packs()` (`.zip` files
 and folders with `pack.mcmeta`).
@@ -57,14 +58,40 @@ and folders with `pack.mcmeta`).
 | Launcher | Default folder (macOS · Windows · Linux) | One instance per… | Game folder | Client jar |
 |---|---|---|---|---|
 | Vanilla | `~/Library/Application Support/minecraft` · `%APPDATA%\.minecraft` · `~/.minecraft` | version with `versions/<v>/<v>.jar` | the root | `versions/<v>/<v>.jar` |
-| Prism Launcher | `~/Library/Application Support/PrismLauncher` · `%APPDATA%\PrismLauncher` · `~/.local/share/PrismLauncher` | `instances/<i>/` with `instance.cfg` | `<i>/.minecraft` or `<i>/minecraft` | `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar` |
+| Prism Launcher | `<data>/PrismLauncher` | `instances/<i>/` with `instance.cfg` | `<i>/.minecraft` or `<i>/minecraft` | `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar` |
+| MultiMC, PolyMC (M18) | `<data>/PolyMC`; MultiMC only by Add folder | as Prism | as Prism | as Prism; old MultiMC `versions/<v>/<v>.jar` |
+| CurseForge (M18) | `~/Documents/curseforge/minecraft` · `%USERPROFILE%\curseforge\minecraft` · none | `Instances/<i>/` with `minecraftinstance.json` | `<i>` itself | `Install/versions/<v>/<v>.jar` |
+| Modrinth App (M18) | `<data>/com.modrinth.theseus` and `<data>/ModrinthApp` | `profiles/<i>/` whose version is known | `<i>` itself | `meta/versions/<v>/<v>.jar` |
+
+`<data>` is the OS's data folder: `~/Library/Application Support` · `%APPDATA%` ·
+`~/.local/share`. Portable Prism and MultiMC folders are added by hand. Modded instances are
+listed under their Minecraft version; the UI label names the launcher, e.g.
+"My Pack · 1.21.4 (CurseForge)".
 
 Prism details: the instances folder comes from `InstanceDir=` in `prismlauncher.cfg`
 (default `instances`); the name from `name=` in `instance.cfg` (fallback: folder name); the
 version from the `net.minecraft` component in `mmc-pack.json` (`version`, then
 `cachedVersion`). Instances without that component (or with a broken `mmc-pack.json`) are
 skipped with a log message. A Prism client jar only exists after the instance was launched
-once, so `GameInstance::has_client_jar()` must be checked before loading.
+once, so `GameInstance::has_client_jar()` must be checked before loading (the app lists
+such instances greyed out, "No client jar").
+
+MultiMC-style data folders are told apart by their config file: `prismlauncher.cfg`
+(Prism), `polymc.cfg` or `multimc.cfg` (MultiMC); `InstanceDir=` is read from whichever
+exists. A single instance picked with `scan_dir` finds its data folder as the nearest of up
+to 4 folders above it whose config's instances folder holds it (canonical paths compared);
+failing that, the nearest with `libraries/com/mojang/minecraft`; then its grandparent.
+
+CurseForge details: name and version from `minecraftinstance.json` (`name`, fallback folder
+name; `gameVersion`). Instances without a version are skipped, a broken manifest with a log
+line. A single instance's root is two levels up.
+
+Modrinth details: newer app versions keep a profile's Minecraft version in their database,
+which isn't read. The version comes from, in order: `profile.json` in the profile
+(`metadata.game_version` or `game_version`, older versions); the data version in the
+profile's `options.txt` (`version:NNNN`) matched to the `world_version` in each downloaded
+jar's `version.json`; the only downloaded version. Otherwise the profile is skipped with a
+log line. The name is the profile's folder name.
 
 ### Asset stack
 
@@ -467,10 +494,12 @@ includes the maps.
 
 - Which Minecraft versions to support first? **Decided for M1:** 26.3 only; older versions
   later.
-- Other launchers (MultiMC forks with portable layouts, CurseForge, Modrinth App)? Currently
-  only reachable via `scan_dir` if they use one of the two layouts above.
-- `scan_dir` on a single Prism instance assumes the default `InstanceDir` (data folder =
-  grandparent of the instance) to find the client jar.
+- Other launchers. **Decided for M18 task 5:** MultiMC forks, CurseForge and the Modrinth
+  App; `scan_dir` on a single instance now finds a moved `InstanceDir` too.
+- A Modrinth profile that was never played, with several versions downloaded, is skipped:
+  read the app's database (a SQLite dependency) if that turns out to be common?
+- CurseForge's instance folder can be moved in its settings; only the default place is
+  scanned on start, others need Add folder.
 - One large texture sets the size of every layer (26.3: one 64 px texture makes the array 16×
   bigger than at 16 px). **Decided for M3** (ADR 0009): one array with a size cap. Packs
   mixing sizes still waste memory on small textures; size classes if that becomes a problem.
