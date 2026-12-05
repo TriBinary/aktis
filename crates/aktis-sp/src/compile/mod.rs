@@ -13,8 +13,8 @@ mod lex;
 mod patch;
 
 pub use patch::{
-    DH_MATERIAL_INPUT, ProgramLayout, SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot,
-    VertexInput, packed_input,
+    CLIP_MAX, CLIP_MIN, ClipInject, DH_MATERIAL_INPUT, ProgramLayout, SHADOW_FILTER_CONSTANT,
+    TextureSlot, UniformSlot, VertexInput, packed_input,
 };
 
 use shaderc::{
@@ -155,6 +155,8 @@ pub struct ProgramOptions {
     /// Discard fragments whose first output has an alpha below this (Iris's alpha test:
     /// 0.1 for cutout terrain, or the pack's `alphaTest.<program>`).
     pub alpha_test: Option<f32>,
+    /// Add the clip-box test (M18 task 3): terrain, water, entity and shadow programs.
+    pub clip: bool,
 }
 
 /// Compiles programs of a pack. Holds the glslang compiler; make one and reuse it.
@@ -297,6 +299,26 @@ impl ProgramCompiler {
                 })?;
             prepared.push((stage, path, text, info));
         }
+        // The clip-box test, if asked for and its varying fits (wgpu guarantees 16
+        // inter-stage locations, 15 for user varyings with the position).
+        let mut clip = None;
+        if options.clip && program.is_graphics() {
+            let mut infos: Vec<patch::StageInfo> =
+                prepared.iter().map(|(_, _, _, i)| i.clone()).collect();
+            let (vs, fs) = infos.split_at_mut(1);
+            let inject = patch::ClipInject::add_to(&mut vs[0], &mut fs[0]);
+            let staged: Vec<(Stage, &patch::StageInfo)> =
+                stages.iter().copied().zip(infos.iter()).collect();
+            match patch::build_layout(&staged) {
+                Ok(l) if patch::ClipInject::varying_location(&l).is_some_and(|loc| loc < 15) => {
+                    for ((_, _, _, info), new) in prepared.iter_mut().zip(infos) {
+                        *info = new;
+                    }
+                    clip = Some(inject);
+                }
+                _ => log::warn!("{name}: no room for the clip box's varying; it won't clip"),
+            }
+        }
         let infos: Vec<(Stage, &patch::StageInfo)> =
             prepared.iter().map(|(s, _, _, i)| (*s, i)).collect();
         let mut layout = patch::build_layout(&infos).map_err(|message| CompileError::Layout {
@@ -307,13 +329,19 @@ impl ProgramCompiler {
         // Emit, compile, translate.
         let mut compiled = Vec::new();
         for (stage, path, text, info) in &prepared {
-            let glsl = patch::emit(text, *stage, info, &layout, options.alpha_test).map_err(
-                |message| CompileError::Patch {
-                    program: name.clone(),
-                    path: path.clone(),
-                    message,
-                },
-            )?;
+            let glsl = patch::emit(
+                text,
+                *stage,
+                info,
+                &layout,
+                options.alpha_test,
+                clip.as_ref(),
+            )
+            .map_err(|message| CompileError::Patch {
+                program: name.clone(),
+                path: path.clone(),
+                message,
+            })?;
             let opts = self.options(pack)?;
             let spv = self
                 .compiler

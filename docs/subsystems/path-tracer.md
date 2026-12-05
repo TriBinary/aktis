@@ -41,6 +41,7 @@ see "Render passes and light groups"), **render dumps** with a seed offset (task
 0032, see "Render dumps"), **adaptive sampling** (task 7, see "Adaptive sampling") and
 **tiled rendering** (task 9, ADR 0033, see "Tiled rendering").
 M17 task 4 (ADR 0037): **props** are traced from a prop layer beside the grid (see "Props").
+M18 task 3 (ADR 0039): the **clip box** (see "Clip box").
 
 ## Design
 
@@ -110,6 +111,17 @@ pt.has_passes()               the accumulation has pass layers (settings.passes,
 | Offset | Secondary rays start 10⁻³ blocks off the surface along the geometric normal |
 | Features | At the first surface the path scatters at: albedo and shading normal (see "Denoiser features"); no random numbers used, so the image is unchanged |
 | Output | NaNs dropped, radiance clamped to 10⁶ (the sun disk is ~4·10⁴ and must pass); added to the accumulation; mean × `2^camera.exposure` → the scene's tonemapper (`[post]`, `frame.config2.w`; ACES by default, see [render-core.md → Tonemappers](render-core.md#tonemappers-tonemap-m15-task-2)) → sRGB → output (ADRs 0008, 0030; CPU mirror `aktis_pt::color::display_look`). The features are added to the feature buffer in the same pass |
+
+### Clip box (M18 task 3, ADR 0039, Working)
+
+| Piece | Detail |
+|---|---|
+| Uniform | `Frame::clip_min`, `clip_max` (vec4, mesh-relative faces `lo .. hi + 1`, w = 1 when on), from `aktis_render::preview::clip_uniform(&scene.clip, origin)` |
+| Test | `clipped(quad, p)`: `p` moved 1/256 block against the quad's normal (`normalize(cross(a, b))`), clipped when outside `[min, max)` on any axis |
+| Where | In the traversal: `consider` (grid quads) before a hit is accepted, `far_cell` (far terrain at the cell's hit point), `trace_props`. A rejected hit lets the ray go on, so camera, bounce and shadow rays all pass through cut blocks: they don't show or cast shadows |
+| Lights | `light_sample` returns 0 for a light block outside the box, so it doesn't light the scene |
+| Not clipped | The water plane, clouds, the sky |
+| Tests | `a_clipped_block_casts_no_shadow` (GPU) |
 
 ### Props (`props`, M17 task 4, ADR 0037, Working)
 

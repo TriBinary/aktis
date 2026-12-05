@@ -43,6 +43,10 @@ struct Frame {
     waves: vec4<f32>,
     wave_frac: vec4<f32>,
     wave_cell: vec4<i32>,
+    // Clip box (M18 task 3): the kept space, mesh-relative block faces min (xyz) and max
+    // (xyz); clip_min.w = 1 when on.
+    clip_min: vec4<f32>,
+    clip_max: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -94,6 +98,17 @@ fn face_shade(dir: u32) -> f32 {
         case 2u, 3u: { return 0.8; }
         default: { return 0.6; }
     }
+}
+
+// Whether the clip box hides the surface at mesh-relative `p` facing `n`: the point is
+// moved a little into its block (against the face's normal) so faces on the box's sides
+// belong to the block behind them.
+fn clipped(p: vec3<f32>, n: vec3<f32>) -> bool {
+    if frame.clip_min.w < 0.5 {
+        return false;
+    }
+    let q = p - n * (1.0 / 256.0);
+    return any(q < frame.clip_min.xyz) || any(q >= frame.clip_max.xyz);
 }
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
@@ -248,12 +263,18 @@ fn sample_block(in: VertexOut) -> vec4<f32> {
 
 @fragment
 fn fs_opaque(in: VertexOut) -> @location(0) vec4<f32> {
+    if clipped(in.world, direction_normal(in.info & 7u)) {
+        discard;
+    }
     let c = sample_block(in);
     return vec4<f32>(apply_fog(c.rgb * in.shade, in.world), 1.0);
 }
 
 @fragment
 fn fs_cutout(in: VertexOut) -> @location(0) vec4<f32> {
+    if clipped(in.world, direction_normal(in.info & 7u)) {
+        discard;
+    }
     let c = sample_block(in);
     if c.a < 0.5 {
         discard;
@@ -269,6 +290,9 @@ fn fs_translucent(in: VertexOut, @builtin(front_facing) front: bool) -> @locatio
     let water = (in.info & INFO_WATER) != 0u;
     let dir = in.info & 7u;
     if !front && !(water && dir == 1u) {
+        discard;
+    }
+    if clipped(in.world, direction_normal(dir)) {
         discard;
     }
     let c = sample_block(in);
@@ -371,6 +395,7 @@ struct FarOut {
     // Linear colour × lighting, alpha = opacity.
     @location(0) color: vec4<f32>,
     @location(1) world: vec3<f32>,
+    @location(2) @interpolate(flat) dir: u32,
 }
 
 @vertex
@@ -389,10 +414,14 @@ fn vs_far(in: FarIn) -> FarOut {
     out.clip = frame.view_proj * vec4<f32>(world, 1.0);
     out.color = vec4<f32>(srgb_to_linear(in.color.rgb) * light, in.color.a);
     out.world = world;
+    out.dir = dir;
     return out;
 }
 
 @fragment
 fn fs_far(in: FarOut) -> @location(0) vec4<f32> {
+    if clipped(in.world, direction_normal(in.dir)) {
+        discard;
+    }
     return vec4<f32>(apply_fog(in.color.rgb, in.world), in.color.a);
 }

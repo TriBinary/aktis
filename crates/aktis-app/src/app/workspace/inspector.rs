@@ -658,6 +658,14 @@ impl AktisApp {
                     });
                 });
                 theme::rule(ui);
+                theme::section(ui, "Clip");
+                let loaded = self
+                    .session
+                    .world
+                    .as_ref()
+                    .map(|w| *w.blocks.grid.selection());
+                clip_ui(ui, &mut edit.clip, loaded, &mut keys);
+                theme::rule(ui);
                 theme::section(ui, "Fog");
                 let key_width = if keys.video { KEY_SIZE } else { 0.0 };
                 fog_ui(
@@ -983,6 +991,66 @@ fn water_ui(ui: &mut egui::Ui, water: &mut aktis_scene::Water, keys: &mut Keys<'
             });
         });
     }
+}
+
+/// The cutaway box (M18 task 3): on, its two corners and Fit (the loaded area).
+fn clip_ui(
+    ui: &mut egui::Ui,
+    clip: &mut aktis_scene::Clip,
+    loaded: Option<aktis_world::Selection>,
+    keys: &mut Keys<'_>,
+) {
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "On", |ui| {
+            let r = ui.checkbox(&mut clip.enabled, "");
+            if r.changed()
+                && clip.enabled
+                && clip.min == clip.max
+                && let Some(s) = loaded
+            {
+                fit_clip(clip, s);
+            }
+            r
+        });
+    });
+    if !clip.enabled {
+        return;
+    }
+    for (property, name) in [(Property::ClipMin, "Min"), (Property::ClipMax, "Max")] {
+        let corner = if property == Property::ClipMin {
+            &mut clip.min
+        } else {
+            &mut clip.max
+        };
+        ui.horizontal(|ui| {
+            keys.button(ui, property);
+            theme::row(ui, name, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for v in [&mut corner.x, &mut corner.y, &mut corner.z] {
+                    ui.add(egui::DragValue::new(v).speed(0.25).fixed_decimals(0));
+                }
+            });
+        });
+    }
+    if let Some(s) = loaded {
+        keys.spacer(ui, |ui| {
+            theme::row(ui, "", |ui| {
+                if ui
+                    .small_button("Fit")
+                    .on_hover_text("The loaded area")
+                    .clicked()
+                {
+                    fit_clip(clip, s);
+                }
+            });
+        });
+    }
+}
+
+/// Sets the clip box to the loaded area.
+fn fit_clip(clip: &mut aktis_scene::Clip, s: aktis_world::Selection) {
+    clip.min = s.min.as_vec3();
+    clip.max = s.max.as_vec3();
 }
 
 /// Names of the moon phases, 0–7 (Minecraft's numbering, as `aktis_scene::Night::phase`).

@@ -152,6 +152,10 @@ struct Frame {
     // accumulation); the camera and the pixels' seeds use the whole image, so a tile traces
     // the untiled render's samples. Untiled: (0, 0, size.xy).
     tile: vec4<u32>,
+    // Clip box (M18 task 3, aktis_render::preview::clip_uniform): the kept space's
+    // mesh-relative min (xyz; w = 1 when on) and max block faces.
+    clip_min: vec4<f32>,
+    clip_max: vec4<f32>,
 }
 
 // The whole image's size in pixels (the camera's image; see `Frame::tile`).
@@ -434,6 +438,17 @@ fn quad_refractive(qi: u32) -> bool {
 
 // Alpha test: opaque quads always count; cutout quads where alpha ≥ 0.5; translucent quads
 // where they aren't fully clear.
+// Whether the clip box removes the surface of quad `q` at mesh-relative point `p` (moved a
+// little against the face's normal so a face on the box's side belongs to the block behind
+// it). Every ray skips removed surfaces: camera, bounce and shadow rays alike.
+fn clipped(q: Quad, p: vec3<f32>) -> bool {
+    if frame.clip_min.w < 0.5 {
+        return false;
+    }
+    let inward = p - normalize(cross(quad_a(q), quad_b(q))) * (1.0 / 256.0);
+    return any(inward < frame.clip_min.xyz) || any(inward >= frame.clip_max.xyz);
+}
+
 fn accept(q: Quad, uv: vec2<f32>, lod: f32) -> bool {
     let kind = (q.layer >> 16u) & 3u;
     if kind == PASS_OPAQUE {
@@ -493,6 +508,9 @@ fn consider(qi: u32, ro: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: 
     var lod = 0.0;
     if !uses_path_rays() {
         lod = hit_lod(q, t, d);
+    }
+    if clipped(q, ro + d * t) {
+        return;
     }
     // Refractive glass (M14 task 2): clear texels are the glass's surface too.
     if accept(q, uv, lod) || quad_refractive(qi) {
@@ -767,6 +785,9 @@ fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f3
     }
     let tex = select(texel, frame.far_misc.z, water);
     let q = far_quad(dir, x, z, y, tex, water, far[i + 2u]);
+    if clipped(q, p + vec3<f32>(corner.x, 0.0, corner.y) + d * t) {
+        return;
+    }
     // Barycentric position on the face (as `consider`).
     let n = cross(quad_a(q), quad_b(q));
     let rel = p + vec3<f32>(corner.x, 0.0, corner.y) + d * t - quad_origin(q);
@@ -973,6 +994,9 @@ fn trace_props(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bo
                 continue;
             }
             if (q.layer & TRIANGLE_BIT) != 0u && alpha + beta > 1.0 + EDGE_SLACK {
+                continue;
+            }
+            if clipped(q, origin + d * t) {
                 continue;
             }
             let ab = vec2<f32>(alpha, beta);
@@ -2708,6 +2732,10 @@ fn light_sample(qi: u32, pmf: f32, s: Shading, last: bool, medium: Medium) -> ve
         ab = vec2<f32>(1.0) - ab;
     }
     let point = quad_origin(q) + quad_a(q) * ab.x + quad_b(q) * ab.y;
+    // A light the clip box removes doesn't shine.
+    if clipped(q, point) {
+        return vec3<f32>(0.0);
+    }
     let to_light = point - s.p;
     let dist = length(to_light);
     if dist <= 1e-4 {

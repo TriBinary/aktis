@@ -45,3 +45,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0036](0036-player-head-skin-downloads.md) | Player-head skins are downloaded only when the user turns it on, only from Mojang's hosts, by the app; cached by texture hash and used offline | Accepted |
 | [0037](0037-prop-layer-per-engine.md) | Props are a small layer of their own in every engine (preview buffers, a path-traced box table, an extra shader-pack draw), meshed by each engine from the kept assets | Accepted |
 | [0038](0038-chunk-sets.md) | Free-shape selections are a `ChunkSet` written as `[world] chunks` row runs; loaded through its bounding box, far terrain around its centre leaves it out, never shrunk to the budget | Accepted |
+| [0039](0039-clip-box.md) | The clip box is a `[clip]` scene setting tested per fragment and per ray in every engine (an injected discard in shader packs); cut faces stay open | Accepted |

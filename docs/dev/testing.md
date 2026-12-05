@@ -491,6 +491,15 @@ M18 task 2 (selecting on the map) added:
 | aktis-world | `chunks.rs`: `runs_round_trip_and_merge`, `square_bounds_and_selection`. `load.rs`: `a_chunk_set_reads_only_its_chunks` (an L across a region edge plus a missing chunk on the wide fixture: progress counts only the set, its chunks match a full load, the rest stay air). `lod.rs`: `a_detail_chunk_set_is_left_out` (the set isn't read, `in_detail` counts it, `with_detail_set` on a whole read gives the same). `rings.rs`: the ring test also counts a set's saved chunks |
 | aktis-app | `project_file/tests.rs`: `chunk_sets_round_trip_as_row_runs` (one run per line, messy runs read the same, an empty list is no set, no key without a set); `request_names_what_is_missing` carries the set into the request and `same_blocks`. `project.rs`: `selection_normalizes` (set count and centre, an empty set dropped). `budget.rs`: `fitted_says_when_it_lowered` (over-budget message), `far_terrain_around_a_set_leaves_its_chunks_out`. `loader.rs`: `a_set_reaches_its_box_edge`. `map_view.rs`: `chunk_lines_have_no_gaps`, `painting_adds_and_removes_but_keeps_one_chunk`, `the_area_centres_on_the_set_then_the_centre_then_spawn`. The tools themselves are checked by hand (smoke-test row 112) |
 
+M18 task 3 (clip box) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-scene | `lib.rs`: `the_clip_box_keeps_whole_blocks_and_round_trips` (corners rounded and ordered, off is `None`, `keeps` on the edges, TOML round trip, a file without `[clip]` is off). The timeline tests cover `clip.min` and `clip.max` through `Property::ALL` |
+| aktis-render | `tests/preview_gpu.rs`: `the_clip_box_hides_blocks_outside_it` (a box of the block keeps it, a box one block south shows the sky, off ignores the box) |
+| aktis-pt | `tests/pt_gpu.rs`: `a_clipped_block_casts_no_shadow` (a block on a floor casts a shadow; with only the floor layer kept the shadow is gone and the block's top no longer shows) |
+| aktis-sp | `tests/compile_rules.rs`: `the_clip_box_test_is_injected` (legacy program: the varying from `gl_Vertex`/`gl_Normal` at the same location in both stages, the discard before the pack's `main`, both uniforms in the layout; nothing without the option; a core program uses its `vaPosition`/`vaNormal`) |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -617,5 +626,6 @@ cargo run --release
 | 110 | A world with cows, mooshrooms, pigs, sheep (dyed and sheared), chickens, squid, babies, armor stands with armour and items, and a player; World › Players on; toggle Mobs, Armor stands and Players | Each mob in its variant, the right way up and facing its way; stands in their pose with their gear; the player in their skin; each switch hides and shows its group |
 | 111 | Viewport \| Map with a save chosen; drag, scroll in and out, Surface \| Biomes; change Centre and Radius | Regions appear nearest first and sharpen when zooming in; land, water and shading look like the world; spawn, players and the camera arrow sit where they are; the detail and far squares follow the Area settings; the bottom line shows the block and biome under the pointer |
 | 112 | On the map: Radius, click somewhere; Chunks, drag to paint a shape, right-drag to cut a hole, middle-drag to pan; Load; save the project and reopen it | The click moves the detail square and sets a Custom centre; Chunks starts from the square, the painted chunks fill and the far square follows the box centre; the panel shows Chunks with the count and the estimate; only the painted chunks load in full detail with far terrain around them (also in the holes); the world doesn't re-centre when flying out; the reopened project has the same set (`[world] chunks`) |
+| 113 | Inspector › Light › Clip: turn On (fills the loaded area), lower Max Y, drag Min X; switch to the path tracer and a shader pack (BSL); in a Video project key Min and Max at two times and play | Blocks above Max Y and west of Min X vanish at once in every engine, far terrain included; cut faces show into the ground; no shadows from cut blocks; in BSL terrain, water and shadows follow the box; the keyed box moves smoothly; Fit puts it back to the loaded area |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

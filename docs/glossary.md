@@ -52,6 +52,7 @@
 | **Palette** | Per-section list of the block states used; blocks store indices into it. |
 | **Data version** | Number identifying the save format (26.3 = 5023), in `level.dat` and every chunk. |
 | **Chunk status** | Generation stage of a chunk; only `minecraft:full` chunks are complete. |
+| **Clip box** | A cutaway box (`[clip]`, `aktis_scene::Clip`, M18, ADR 0039): blocks outside it are hidden in every engine, without reloading, and cast no shadow; corners in whole blocks, animatable. |
 | **Chunk set** | A free-shape selection: any set of chunks painted on the map, loaded in place of the centre and radius square; `[world] chunks` row runs (`aktis_world::ChunkSet`, M18, ADR 0038). |
 | **Waterlogged** | A block that also holds water (`waterlogged=true`, or always for seagrass/kelp); the preview draws water around it. |
 | **Pass (opaque / cutout / translucent)** | Group of quads drawn the same way: no transparency, alpha-tested, or blended. |

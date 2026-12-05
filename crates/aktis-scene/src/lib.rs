@@ -14,7 +14,7 @@ pub use material::{BlockLight, MaterialGroup, MaterialOverride, MaterialTarget};
 pub use post::{LightGroup, LightGroups, MAX_GROUP_STRENGTH, Post, Tonemapper};
 pub use prop::{Prop, PropField, PropKind, PropName, PropPose, SkinModel};
 
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Focus distance of a new camera, in blocks.
@@ -52,6 +52,8 @@ pub struct Scene {
     pub water: Water,
     /// Glowing blocks' strength (M14 task 5, `[block_light]`).
     pub block_light: BlockLight,
+    /// Cutaway box (M18 task 3, `[clip]`): only blocks inside it are drawn.
+    pub clip: Clip,
     /// Material overrides (M14, `[[materials]]`), in order: among overrides of the same kind
     /// that match a block, the later one wins. At most [`material::MAX_MATERIALS`] are used.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +65,46 @@ pub struct Scene {
     /// Tonemapping and other settings for the finished image (M15, `[post]`); changing them
     /// needs no new samples.
     pub post: Post,
+}
+
+/// A cutaway box (M18 task 3, ADR 0039): when on, every engine draws only the blocks inside
+/// it (detail blocks, far terrain, entities and props); faces cut open stay open. Applied at
+/// render time, without reloading. The corners are animatable (`clip.min`, `clip.max`) and
+/// are rounded to whole blocks where used; either corner may be the larger.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clip {
+    /// Whether the box clips. Not animatable.
+    pub enabled: bool,
+    /// One corner block (x, y, z), inclusive.
+    pub min: Vec3,
+    /// The opposite corner block, inclusive.
+    pub max: Vec3,
+}
+
+impl Clip {
+    /// The kept blocks as an inclusive whole-block box `(lo, hi)`, corners rounded and
+    /// ordered; `None` when off.
+    pub fn blocks(&self) -> Option<(IVec3, IVec3)> {
+        if !self.enabled {
+            return None;
+        }
+        let (a, b) = (self.min.round().as_ivec3(), self.max.round().as_ivec3());
+        Some((a.min(b), a.max(b)))
+    }
+
+    /// The kept space as a box of block faces `(lo, hi + 1)` in world coordinates; `None`
+    /// when off.
+    pub fn space(&self) -> Option<(Vec3, Vec3)> {
+        self.blocks()
+            .map(|(lo, hi)| (lo.as_vec3(), (hi + IVec3::ONE).as_vec3()))
+    }
+
+    /// Whether block `pos` is drawn (always when off).
+    pub fn keeps(&self, pos: IVec3) -> bool {
+        self.blocks()
+            .is_none_or(|(lo, hi)| pos.cmpge(lo).all() && pos.cmple(hi).all())
+    }
 }
 
 /// Camera placement and lens.
@@ -1345,6 +1387,37 @@ mod tests {
         let scene = Scene::from_toml("[sun]\naltitude = 10.0\n").unwrap();
         assert_eq!(scene.sun.altitude, 10.0);
         assert_eq!(scene.camera, Camera::default());
+    }
+
+    #[test]
+    fn the_clip_box_keeps_whole_blocks_and_round_trips() {
+        let old = Scene::from_toml("[sun]\naltitude = 40.0\n").unwrap();
+        assert_eq!(old.clip, Clip::default());
+        assert!(!old.clip.enabled && old.clip.blocks().is_none());
+        assert!(old.clip.keeps(IVec3::splat(1000)), "off keeps everything");
+        // Corners in either order, rounded to whole blocks.
+        let clip = Clip {
+            enabled: true,
+            min: Vec3::new(10.4, 80.0, -2.6),
+            max: Vec3::new(-5.0, 60.5, 3.0),
+        };
+        assert_eq!(
+            clip.blocks(),
+            Some((IVec3::new(-5, 61, -3), IVec3::new(10, 80, 3)))
+        );
+        assert_eq!(
+            clip.space(),
+            Some((Vec3::new(-5.0, 61.0, -3.0), Vec3::new(11.0, 81.0, 4.0)))
+        );
+        assert!(clip.keeps(IVec3::new(-5, 61, 3)) && clip.keeps(IVec3::new(10, 80, -3)));
+        assert!(!clip.keeps(IVec3::new(11, 70, 0)) && !clip.keeps(IVec3::new(0, 60, 0)));
+        let scene = Scene {
+            clip,
+            ..Scene::default()
+        };
+        let text = scene.to_toml().unwrap();
+        assert!(text.contains("[clip]\nenabled = true"), "{text}");
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
     }
 
     #[test]

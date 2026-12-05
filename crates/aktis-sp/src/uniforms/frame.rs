@@ -297,6 +297,17 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     u.set("previousCameraPosition", Value::Vec3(prev));
     u.set("cameraPositionInt", Value::IVec3(pos.floor().as_ivec3()));
     u.set("cameraPositionFract", Value::Vec3(pos - pos.floor()));
+    // The clip box (M18 task 3), camera-relative like the patcher's clip position (in f64
+    // so far-out worlds stay exact); zero when off.
+    let (clip_min, clip_max) = match input.scene.clip.space() {
+        Some((lo, hi)) => {
+            let rel = |v: Vec3| (v.as_dvec3() - pos.as_dvec3()).as_vec3();
+            (rel(lo).extend(1.0), rel(hi).extend(0.0))
+        }
+        None => (glam::Vec4::ZERO, glam::Vec4::ZERO),
+    };
+    u.set(crate::compile::CLIP_MIN, Value::Vec4(clip_min));
+    u.set(crate::compile::CLIP_MAX, Value::Vec4(clip_max));
     u.set(
         "previousCameraPositionInt",
         Value::IVec3(prev.floor().as_ivec3()),

@@ -947,3 +947,56 @@ fn translucent_faces_blend_back_to_front_from_either_side() {
         );
     }
 }
+
+/// The clip box (M18 task 3): a block inside it draws, a block outside it doesn't.
+#[test]
+fn the_clip_box_hides_blocks_outside_it() {
+    let Some(gpu) = gpu() else { return };
+    let pack = Pack::new();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+    let base = IVec3::new(-3_000, 70, 4_000);
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    grid.set(base, stone);
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, -2.5);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.fov_y = 70.0;
+    let mut centre = |scene: &Scene| {
+        preview
+            .render(&gpu, &FrameInput::still(scene, (64, 64)))
+            .unwrap();
+        let rgba = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+        pixel(&rgba, 64, 32, 32)
+    };
+    // A box of exactly the block keeps it.
+    scene.clip = aktis_scene::Clip {
+        enabled: true,
+        min: base.as_vec3(),
+        max: base.as_vec3(),
+    };
+    let kept = centre(&scene);
+    assert!(near(kept, [184, 0, 0], 12), "kept {kept:?}");
+    // One block further south: the cube is cut away and the sky shows.
+    scene.clip.min.z += 1.0;
+    scene.clip.max.z += 1.0;
+    let cut = centre(&scene);
+    assert!(near(cut, [135, 184, 255], 3), "cut {cut:?}");
+    // Off: the box is ignored.
+    scene.clip.enabled = false;
+    assert_eq!(centre(&scene), kept);
+}

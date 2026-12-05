@@ -104,6 +104,10 @@ pub enum Property {
     WaterPlaneHeight,
     /// `block_light.strength` (M14 task 5): multiplier on every block's glow.
     BlockLightStrength,
+    /// `clip.min` (M18 task 3, vec3): one corner of the cutaway box.
+    ClipMin,
+    /// `clip.max` (M18 task 3, vec3): the opposite corner.
+    ClipMax,
     /// `post.light_groups.sun.strength` (M15 task 4): Sun light group strength.
     PostSunStrength,
     /// `post.light_groups.sun.color` (M15 task 4, vec3, linear RGB): Sun light group colour.
@@ -131,8 +135,9 @@ pub enum ValueKind {
 }
 
 impl Property {
-    /// Every property, in UI order (Camera, Sun, Sky, Fog, Water, Block light, Light groups).
-    pub const ALL: [Property; 44] = [
+    /// Every property, in UI order (Camera, Sun, Sky, Fog, Water, Block light, Clip, Light
+    /// groups).
+    pub const ALL: [Property; 46] = [
         Property::CameraPosition,
         Property::CameraYaw,
         Property::CameraPitch,
@@ -171,6 +176,8 @@ impl Property {
         Property::WaterMurk,
         Property::WaterPlaneHeight,
         Property::BlockLightStrength,
+        Property::ClipMin,
+        Property::ClipMax,
         Property::PostSunStrength,
         Property::PostSunColor,
         Property::PostSkyStrength,
@@ -236,6 +243,8 @@ impl Property {
             Property::WaterMurk => "water.murk",
             Property::WaterPlaneHeight => "water.plane.height",
             Property::BlockLightStrength => "block_light.strength",
+            Property::ClipMin => "clip.min",
+            Property::ClipMax => "clip.max",
             Property::PostSunStrength => "post.light_groups.sun.strength",
             Property::PostSunColor => "post.light_groups.sun.color",
             Property::PostSkyStrength => "post.light_groups.sky.strength",
@@ -260,6 +269,8 @@ impl Property {
             | Property::CameraLookAt
             | Property::FogColor
             | Property::WaterColor
+            | Property::ClipMin
+            | Property::ClipMax
             | Property::PostSunColor
             | Property::PostSkyColor
             | Property::PostBlockColor => ValueKind::Vec3,
@@ -329,6 +340,8 @@ impl Property {
             Property::WaterMurk => s(scene.water.murk),
             Property::WaterPlaneHeight => s(scene.water.plane.height),
             Property::BlockLightStrength => s(scene.block_light.strength),
+            Property::ClipMin => Value::Vec3(scene.clip.min),
+            Property::ClipMax => Value::Vec3(scene.clip.max),
             Property::PostSunStrength => s(scene.post.light_groups.sun.strength),
             Property::PostSunColor => Value::Vec3(scene.post.light_groups.sun.color),
             Property::PostSkyStrength => s(scene.post.light_groups.sky.strength),
@@ -362,6 +375,14 @@ impl Property {
             }
             (Property::WaterColor, Value::Vec3(v)) => {
                 scene.water.color = v;
+                return;
+            }
+            (Property::ClipMin, Value::Vec3(v)) => {
+                scene.clip.min = v;
+                return;
+            }
+            (Property::ClipMax, Value::Vec3(v)) => {
+                scene.clip.max = v;
                 return;
             }
             (Property::PostSunColor, Value::Vec3(v)) => {
@@ -418,6 +439,8 @@ impl Property {
                 Property::CameraPosition
                 | Property::FogColor
                 | Property::WaterColor
+                | Property::ClipMin
+                | Property::ClipMax
                 | Property::PostSunColor
                 | Property::PostSkyColor
                 | Property::PostBlockColor,

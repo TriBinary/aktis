@@ -201,6 +201,9 @@ struct FrameUniform {
     passes: [u32; 4],
     mix: [[f32; 4]; 3],
     tile: [u32; 4],
+    /// Clip box ([`aktis_render::preview::clip_uniform`]).
+    clip_min: [f32; 4],
+    clip_max: [f32; 4],
 }
 
 /// The water plane's texel for the albedo view without far terrain (sRGB rgba8: a mid grey
@@ -2150,6 +2153,7 @@ impl RenderEngine for PathTracer {
         let sky = SKY_SRGB.map(|c| srgb_to_linear(c) * scene.sky.intensity.max(0.0));
         let g = world.grid_min.as_vec3();
         let fog = FogModel::new(&scene.fog, world.origin.y);
+        let clip = aktis_render::preview::clip_uniform(&scene.clip, world.origin);
         let cloud_layer = self.clouds.as_ref().and_then(|map| {
             aktis_render::sky::clouds::CloudLayer::new(&scene.clouds, map.size, world.origin)
         });
@@ -2175,6 +2179,8 @@ impl RenderEngine for PathTracer {
             passes: [target.layers, u32::from(mixing), self.seed_offset, 0],
             mix: mix_uniform(self.look),
             tile: [tile.x, tile.y, image.0, image.1],
+            clip_min: clip.0,
+            clip_max: clip.1,
             light_layout: world.light_layout,
             light_grid: world.light_grid,
             light_dims: world.light_dims,

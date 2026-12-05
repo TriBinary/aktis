@@ -21,6 +21,13 @@ uses [Semantic Versioning](https://semver.org/).
   the memory estimate (a chunk set is never shrunk, it warns instead). Saved in project
   files as `[world] chunks` row runs.
 
+- Clip box: Inspector › Light › Clip cuts the world down to a box of whole blocks, in
+  every engine and without reloading. Blocks outside it, far terrain, entities and props
+  included, don't show, cast shadows or give light; cut faces stay open. On fills the
+  loaded area, Fit resets to it, and Min and Max can be keyed (`clip.min`, `clip.max`).
+  Saved as `[clip]` in the scene. Shader packs get the cut in their terrain, water and
+  shadow programs. ADR 0039.
+
 - Mobs: cows, mooshrooms (with their mushrooms), pigs, sheep (in their wool colour, or
   sheared), chickens, squid and glow squid from the save are drawn in their rest pose in
   every engine, with the 26.x cold and warm variants and babies.

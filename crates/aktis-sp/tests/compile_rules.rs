@@ -889,3 +889,92 @@ void main() {
     assert!(vs.contains("gl_VertexIndex % 2"), "{vs}");
     assert!(vs.contains("gl_InstanceIndex"), "{vs}");
 }
+
+fn compile_clipped(files: &[(&str, &str)], program: &str) -> CompiledProgram {
+    let pack = pack(files);
+    let set = pack.programs("minecraft:overworld");
+    let source = set.programs.get(program).expect("program");
+    let options = aktis_sp::ProgramOptions {
+        clip: true,
+        ..Default::default()
+    };
+    ProgramCompiler::new()
+        .unwrap()
+        .compile_with(&pack, source, &options)
+        .unwrap()
+}
+
+#[test]
+fn the_clip_box_test_is_injected() {
+    // A legacy program: the test reads the legacy position and normal inputs.
+    let files = [
+        ("world0/gbuffers_terrain.vsh", LEGACY_VSH),
+        ("world0/gbuffers_terrain.fsh", LEGACY_FSH),
+    ];
+    let p = compile_clipped(&files, "gbuffers_terrain");
+    let (vs, fs) = (glsl(&p, Stage::Vertex), glsl(&p, Stage::Fragment));
+    assert!(
+        vs.contains(
+            "aktis_ClipPos = aktis_Vertex.xyz + chunkOffset - aktis_Normal * (1.0 / 256.0);"
+        ),
+        "{vs}"
+    );
+    let at = location_of(vs, "aktis_ClipPos").expect("vertex output");
+    assert_eq!(location_of(fs, "aktis_ClipPos"), Some(at), "{fs}");
+    // The fragment test comes before the pack's main.
+    let test = fs
+        .find("discard;\n    aktis_main();")
+        .expect("test before main");
+    assert!(fs[..test].contains("any(greaterThanEqual(aktis_ClipPos, aktis_ClipMax.xyz))"));
+    let names: Vec<&str> = p.layout.uniforms.iter().map(|u| u.name.as_str()).collect();
+    assert!(
+        names.contains(&"aktis_ClipMin") && names.contains(&"aktis_ClipMax"),
+        "{names:?}"
+    );
+    let inputs: Vec<(&str, u32)> = p
+        .layout
+        .vertex_inputs
+        .iter()
+        .map(|v| (v.name.as_str(), v.location))
+        .collect();
+    assert!(inputs.contains(&("gl_Vertex", 0)) && inputs.contains(&("gl_Normal", 4)));
+
+    // Without the option nothing is added.
+    let plain = compile(&files, "gbuffers_terrain").unwrap();
+    assert!(!glsl(&plain, Stage::Vertex).contains("aktis_ClipPos"));
+    assert!(
+        !plain
+            .layout
+            .uniforms
+            .iter()
+            .any(|u| u.name == "aktis_ClipMin")
+    );
+
+    // A core-style program that declares its own position and normal: the test reads them.
+    let vsh = "\
+#version 330 core
+in vec3 vaPosition;
+in vec3 vaNormal;
+uniform mat4 modelViewMatrix;
+uniform mat4 projectionMatrix;
+uniform vec3 chunkOffset;
+out vec3 n;
+void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(vaPosition + chunkOffset, 1.0);
+    n = vaNormal;
+}
+";
+    let fsh = "#version 330 core\nin vec3 n;\nlayout(location = 0) out vec4 c;\nvoid main() { c = vec4(n, 1.0); }\n";
+    let p = compile_clipped(
+        &[
+            ("world0/gbuffers_water.vsh", vsh),
+            ("world0/gbuffers_water.fsh", fsh),
+        ],
+        "gbuffers_water",
+    );
+    let vs = glsl(&p, Stage::Vertex);
+    assert!(
+        vs.contains("aktis_ClipPos = vaPosition.xyz + chunkOffset - vaNormal * (1.0 / 256.0);"),
+        "{vs}"
+    );
+}

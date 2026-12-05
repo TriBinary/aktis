@@ -399,11 +399,30 @@ struct FrameUniform {
     waves: [f32; 4],
     wave_frac: [f32; 4],
     wave_cell: [i32; 4],
+    /// Clip box: the kept space's mesh-relative min (xyz, w = 1 when on) and max.
+    clip_min: [f32; 4],
+    clip_max: [f32; 4],
 }
 
 /// The preview's shader: the shared wave functions and `preview.wgsl`.
 fn preview_source() -> String {
     format!("{WAVES_WGSL}\n{}", include_str!("../shaders/preview.wgsl"))
+}
+
+/// The clip box as two `vec4`s for the engines' shaders (M18 task 3): the kept space's
+/// min and max block faces relative to the mesh `origin`, `min.w` = 1 when on (all zero
+/// when off).
+pub fn clip_uniform(clip: &aktis_scene::Clip, origin: glam::IVec3) -> ([f32; 4], [f32; 4]) {
+    match clip.space() {
+        Some((lo, hi)) => {
+            let o = origin.as_vec3();
+            (
+                (lo - o).extend(1.0).to_array(),
+                (hi - o).extend(0.0).to_array(),
+            )
+        }
+        None => ([0.0; 4], [0.0; 4]),
+    }
 }
 
 /// A box no point is inside (no detail area).
@@ -985,6 +1004,7 @@ impl RenderEngine for PreviewRenderer {
             (true, true) => 2,
         };
         let waves = Waves::new(water, origin, input.clock.time).uniform();
+        let clip = clip_uniform(&input.scene.clip, origin);
         let frame = FrameUniform {
             view_proj: rig.view_proj().to_cols_array_2d(),
             sun: [sun.x, sun.y, sun.z, input.scene.sun.intensity.max(0.0)],
@@ -1030,6 +1050,8 @@ impl RenderEngine for PreviewRenderer {
             waves: waves.0,
             wave_frac: waves.1,
             wave_cell: waves.2,
+            clip_min: clip.0,
+            clip_max: clip.1,
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));

@@ -233,7 +233,64 @@ const BUILTINS: &[(&str, &str, Builtin)] = &[
         "aktis_FogFragCoord",
         Builtin::Varying("float"),
     ),
+    // The clip box (M18 task 3, [`ClipInject`]): its camera-relative kept space (min.w = 1
+    // when on) and the surface's camera-relative position moved into its block.
+    (CLIP_MIN, CLIP_MIN, Builtin::Uniform("vec4")),
+    (CLIP_MAX, CLIP_MAX, Builtin::Uniform("vec4")),
+    (CLIP_POS, CLIP_POS, Builtin::Varying("vec3")),
 ];
+
+/// Uniform: the clip box's kept space, camera-relative lowest block faces (xyz), w = 1
+/// when the box is on (M18 task 3). The engine fills it every frame.
+pub const CLIP_MIN: &str = "aktis_ClipMin";
+/// Uniform: the clip box's kept space, camera-relative highest block faces (xyz).
+pub const CLIP_MAX: &str = "aktis_ClipMax";
+/// Varying: the vertex's camera-relative position moved 1/256 block against its normal.
+const CLIP_POS: &str = "aktis_ClipPos";
+
+/// The clip-box test added to a program (M18 task 3, ADR 0039): the vertex stage writes
+/// `aktis_ClipPos` from the raw position and normal inputs, the fragment stage discards outside
+/// [`CLIP_MIN`]..[`CLIP_MAX`] before running the pack's `main`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipInject {
+    /// The vertex position relative to the mesh origin, as a `vec3` expression.
+    pub position: String,
+    /// The vertex normal, as a `vec3` expression.
+    pub normal: String,
+}
+
+impl ClipInject {
+    /// Marks what the test needs as used in `vertex` and `fragment` (so the layout gives
+    /// them inputs, uniforms and a varying) and says which inputs it reads: the pack's own
+    /// `vaPosition` / `vaNormal` when it declares them, else the legacy inputs.
+    pub fn add_to(vertex: &mut StageInfo, fragment: &mut StageInfo) -> Self {
+        let declared = |n: &str| vertex.inputs.iter().any(|i| i.name == n);
+        let position = if declared("vaPosition") {
+            "vaPosition.xyz".to_string()
+        } else {
+            vertex.builtins.insert("gl_Vertex".into());
+            "aktis_Vertex.xyz".to_string()
+        };
+        let normal = if declared("vaNormal") {
+            "vaNormal".to_string()
+        } else {
+            vertex.builtins.insert("gl_Normal".into());
+            "aktis_Normal".to_string()
+        };
+        for name in ["chunkOffset", CLIP_POS] {
+            vertex.builtins.insert(name.into());
+        }
+        for name in [CLIP_MIN, CLIP_MAX, CLIP_POS] {
+            fragment.builtins.insert(name.into());
+        }
+        Self { position, normal }
+    }
+
+    /// The location its varying got in `layout`, if any.
+    pub fn varying_location(layout: &ProgramLayout) -> Option<u32> {
+        layout.varying_location(CLIP_POS)
+    }
+}
 
 /// `gl_Fog` members: (member, type).
 const FOG_MEMBERS: &[(&str, &str)] = &[
@@ -1262,6 +1319,7 @@ pub fn emit(
     info: &StageInfo,
     layout: &ProgramLayout,
     alpha_test: Option<f32>,
+    clip: Option<&ClipInject>,
 ) -> Result<String, String> {
     let vertex = stage == Stage::Vertex;
     let fragment = stage == Stage::Fragment;
@@ -1484,10 +1542,18 @@ pub fn emit(
         // GL clip space → wgpu's, keeping GL's image layout (ADR 0014): flip y (images are
         // stored bottom-up as in GL, so gl_FragCoord and texture coordinates match GL) and
         // map z from −w..w to 0..w (depth values match GL's default depth range).
-        out.push_str(
-            "\nvoid main() {\n    aktis_main();\n    gl_Position.y = -gl_Position.y;\n    \
-             gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n}\n",
-        );
+        let clip_pos = clip
+            .map(|c| {
+                format!(
+                    "    {CLIP_POS} = {} + chunkOffset - {} * (1.0 / 256.0);\n",
+                    c.position, c.normal
+                )
+            })
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "\nvoid main() {{\n    aktis_main();\n    gl_Position.y = -gl_Position.y;\n    \
+             gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n{clip_pos}}}\n",
+        ));
     }
     if fragment {
         // Iris's alpha test (cutout terrain, `alphaTest.<program>`): discard when the first
@@ -1506,7 +1572,17 @@ pub fn emit(
             }
             _ => String::new(),
         };
-        out.push_str(&format!("\nvoid main() {{\n    aktis_main();\n{test}}}\n"));
+        let clip_test = if clip.is_some() {
+            format!(
+                "    if ({CLIP_MIN}.w > 0.5 && (any(lessThan({CLIP_POS}, {CLIP_MIN}.xyz)) || \
+                 any(greaterThanEqual({CLIP_POS}, {CLIP_MAX}.xyz)))) discard;\n"
+            )
+        } else {
+            String::new()
+        };
+        out.push_str(&format!(
+            "\nvoid main() {{\n{clip_test}    aktis_main();\n{test}}}\n"
+        ));
     }
     Ok(out)
 }

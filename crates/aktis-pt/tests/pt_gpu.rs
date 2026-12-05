@@ -5227,3 +5227,67 @@ fn props_are_traced_and_match_the_preview() {
     let c = pixel(&b, 64, 32, 32);
     assert!(c[2] < 100 || c[0] > 10, "centre {c:?} no longer the prop");
 }
+
+/// The clip box (M18 task 3): a block cut away neither shows nor casts its shadow.
+#[test]
+fn a_clipped_block_casts_no_shadow() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(500, 64, -1_200);
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(0, 1, 0)]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    scene.sun.azimuth = 90.0;
+    scene.sun.altitude = 45.0;
+    scene.sun.intensity = 1.0;
+    scene.sky.intensity = 0.2;
+    let size = (96, 96);
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 14.0, 0.5),
+        true,
+        40.0,
+    );
+    let rig = aktis_render::camera::CameraRig::new(&scene.camera, mesh.origin, size);
+    let sample = |pt: &mut PathTracer, scene: &Scene| {
+        pt.reset();
+        passes(&gpu, pt, scene, size, 48);
+        let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+        let at = |local: Vec3| {
+            let p = rig
+                .project(base.as_vec3() + local - mesh.origin.as_vec3())
+                .unwrap();
+            pixel(&rgba, size.0, p.x as u32, p.y as u32)
+        };
+        // West of the block (its shadow), on its top cell, and open floor.
+        (
+            at(Vec3::new(-0.5, 1.0, 0.5)),
+            at(Vec3::new(0.5, 2.0, 0.5)),
+            at(Vec3::new(-0.5, 1.0, 3.5)),
+        )
+    };
+    let (shadow, _, open) = sample(&mut pt, &scene);
+    assert!(
+        u32::from(shadow[0]) * 2 < u32::from(open[0]),
+        "{shadow:?} {open:?}"
+    );
+
+    // Keep only the floor layer: the block is gone, so is its shadow.
+    scene.clip = aktis_scene::Clip {
+        enabled: true,
+        min: (base + IVec3::new(-8, 0, -8)).as_vec3(),
+        max: (base + IVec3::new(7, 0, 7)).as_vec3(),
+    };
+    let (shadow, top, open) = sample(&mut pt, &scene);
+    eprintln!("clipped: shadow {shadow:?}, top {top:?}, open {open:?}");
+    assert!(
+        (i32::from(shadow[0]) - i32::from(open[0])).abs() <= 12,
+        "no shadow {shadow:?} vs open {open:?}"
+    );
+    // The block's sunlit top is gone. Cut faces stay open: the floor's top face under it
+    // was culled when meshing, so the camera looks into a dark hole.
+    assert!(
+        u32::from(top[0]) * 4 < u32::from(open[0]),
+        "where the block was {top:?} vs open {open:?}"
+    );
+}

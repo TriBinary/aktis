@@ -475,6 +475,7 @@ impl ShaderPackRenderer {
                 source,
                 ProgramOptions {
                     alpha_test: source.and_then(|p| alpha(&p.name, default)),
+                    clip: true,
                 },
             );
         }
@@ -491,6 +492,7 @@ impl ShaderPackRenderer {
                 source,
                 ProgramOptions {
                     alpha_test: source.and_then(|p| alpha(&p.name, None)),
+                    clip: false,
                 },
             );
         }
@@ -502,6 +504,7 @@ impl ShaderPackRenderer {
             solid,
             ProgramOptions {
                 alpha_test: solid.and_then(|p| alpha(&p.name, None)),
+                clip: true,
             },
         );
         compile(
@@ -509,6 +512,7 @@ impl ShaderPackRenderer {
             cutout,
             ProgramOptions {
                 alpha_test: cutout.and_then(|p| alpha(&p.name, Some(0.1))),
+                clip: true,
             },
         );
         compile(
@@ -516,6 +520,7 @@ impl ShaderPackRenderer {
             water,
             ProgramOptions {
                 alpha_test: water.and_then(|p| alpha(&p.name, None)),
+                clip: true,
             },
         );
         // Distant Horizons programs, when far terrain is drawn (`DISTANT_HORIZONS`, M8 task 8).
@@ -527,6 +532,7 @@ impl ShaderPackRenderer {
                     source,
                     ProgramOptions {
                         alpha_test: source.and_then(|p| alpha(&p.name, None)),
+                        clip: true,
                     },
                 );
             }

@@ -2547,9 +2547,18 @@ Answers (maintainer, 2026-12-05, all defaults):
       the radius square, Clear or Radius drops it; entities, players and live reload follow
       the set. Tests: round trip, set-only loading, far terrain without the set. Not yet
       checked by eye in the app (smoke-test row 112). Chunky's dialog wasn't read.
-- [ ] 3. **Clip box** (scene, pt, render, sp) *(Chunky: yClipMin / yClipMax)*: a box (or just
+- [x] 3. **Clip box** (scene, pt, render, sp) *(Chunky: yClipMin / yClipMax)*: a box (or just
       Y limits) applied at render time without reloading, for cutaways; animatable.
-      *Verify:* blocks outside the box don't render or cast shadows.
+      *Verify:* blocks outside the box don't render or cast shadows. Done:
+      `aktis_scene::Clip` (`[clip]`, tracks `clip.min`/`clip.max`), a per-fragment discard
+      in the preview, rejected hits in the path tracer's traversal (camera and shadow rays;
+      cut lights don't light), an injected discard in shader-pack terrain, water, `dh_*`
+      and shadow programs (patcher rule 16), Inspector › Light › Clip with Fit (ADR 0039).
+      Defaults taken without asking: corners are `Vec3` rounded where used; the water
+      plane, clouds and sky aren't clipped; packs with no free varying location skip the
+      cut with a warning. Tests: scene round trip, the injected GLSL, preview and path
+      tracer GPU tests. Not yet checked by eye in the app (smoke-test row 113). Chunky's
+      code wasn't read.
 - [ ] 4. **Structure files** (world, app): open `.nbt`, `.schem`, `.litematic` as a world of
       their own on an empty ground. *Verify:* handmade structure fixtures.
 - [ ] 5. **More launchers** *([assets.md](subsystems/assets.md#open-questions))*: MultiMC

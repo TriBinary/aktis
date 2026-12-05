@@ -19,6 +19,9 @@ state from the meshing assets, see
 [far-terrain.md → Far-terrain colours](far-terrain.md#far-terrain-colours-aktis_renderlod-task-5-working).
 Map pictures (M18 task 1): `map::paint_tile` paints a map tile on the CPU, `map::map_palette`
 builds its colours, see "Map pictures" below.
+Clip box (M18 task 3, ADR 0039): the preview discards fragments outside `scene.clip`;
+`preview::clip_uniform` gives the preview and the path tracer the box relative to the mesh
+origin. See "Preview engine" → Clip box.
 Far terrain in the preview (M8 task 6): `lod::mesh_far` meshes the columns per region tile
 (12-byte `FarVertex`), `PreviewRenderer::upload_far` / `clear_far` and two more pipelines
 draw them; see [far-terrain.md → Preview far terrain](far-terrain.md#preview-far-terrain-aktis_renderlodmesh_far-task-6-working).
@@ -705,6 +708,7 @@ grows.
 | Fog | With `fog.density` > 0 or fog layers (M12 task 9; `fog.w` = layer count, `fog_layers` in the frame uniform) each fragment fades to `fog.color × sky colour` by the fog's transmittance between the eye and the fragment (`mix(fog, c, e^−τ)`, same optical depth as `aktis_render::fog`); the cleared sky behind isn't fogged. Frame uniform: `eye`, `fog`, `fog_color` (binding 0 visible to the fragment stage) |
 | Sky | Preetham: clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity`, as before M12. Other models: the sky background pass (see "Skies") draws first in the same pass. `sky.transparent` (M12 task 5): clears to (0, 0, 0, 0) and draws no background; fog fades fragments only, so the sky stays at alpha 0 |
 | Water (M13) | See "Water in the preview" |
+| Clip box (M18 task 3, ADR 0039) | `clip_min`, `clip_max` in the frame uniform (`clip_uniform`: mesh-relative faces `lo .. hi + 1`, w = 1 when on). `fs_opaque`, `fs_cutout`, `fs_translucent` and `fs_far` discard a fragment whose position, moved 1/256 block against its face normal (from the direction bits; far terrain passes them as a flat `dir` varying), is outside `[min, max)`. Props use the same shaders. The water plane isn't clipped. Test: `the_clip_box_hides_blocks_outside_it` (GPU) |
 | Path overlay | `set_overlay(Option<PathOverlay>)` (world-space points, key points, highlighted key): drawn last in the same pass by `shaders/path_overlay.wgsl` — a `LineStrip` (1 px) and instanced 7-px screen-space squares, depth-tested (`GreaterEqual`) without depth writes, colours linear (line and keys orange-yellow, highlight blue). Uploaded relative to the mesh origin when it or the origin changes. The app sets it only for the screen |
 
 ### Water in the preview (`water`, M13)

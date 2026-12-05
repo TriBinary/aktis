@@ -68,7 +68,10 @@ used only with the path tracer's Passes on; tracks `post.light_groups.<group>.st
 `.color` (vec3). `Scene::eq_except_post` compares everything but `post`, so engines can tell a change
 that only needs a redraw from one that needs new samples. Props (M17 task 4, ADR 0037):
 `[[props]]` (`Prop`, module `prop`), see "Props"; every engine draws them through its prop
-layer (render-core.md → "Props").
+layer (render-core.md → "Props"). Clip box (M18 task 3, ADR 0039): `[clip]` (`Clip`:
+`enabled`, `min`, `max` as `Vec3`; `blocks()` rounds and orders the corners and is `None`
+when off, `space()` gives the kept faces `lo .. hi + 1`, `keeps(pos)`), tracks `clip.min`
+and `clip.max` (vec3); files without it have no clip box.
 
 ## Design
 
@@ -193,6 +196,13 @@ murk = 0.0                # scattering per block inside water (g = 0.7); path tr
 enabled = false           # not animatable
 height = 62               # y of the top water block (62 = sea level); animatable
 outside_only = true       # hidden over the loaded area and the far terrain; not animatable
+```
+
+```toml
+[clip]                    # M18 cutaway box; every engine; files without it: off
+enabled = false           # not animatable
+min = [-20.0, 40.0, -20.0]  # a corner block; rounded to whole blocks where used; animatable
+max = [20.0, 120.0, 20.0]   # the opposite corner block (kept, inclusive); animatable
 ```
 
 ```toml
@@ -510,6 +520,9 @@ Two dumps merge (sums add) when hash, frame, size, tile and layers match and the
 don't overlap; adjacent ranges join.
 
 ## Open questions
+
+- Clip box caps: cut faces stay open (M18 answer 9). Closing them would need a remesh or a
+  second pass; not planned.
 
 - Props wear no armour or items, and mobs can't be props yet. (Decided M17: roadmap M20
   task 6.)
