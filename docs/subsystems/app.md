@@ -62,6 +62,11 @@ Tiled frames; ADR 0033).
 come from the cache, or from Mojang when Home › Minecraft › Skins › Download is on (see
 "Player-head skins"; ADR 0036).
 
+**Mobs, armor stands and players (M17):** the loader reads the save's players with its
+entities and draws mobs, armor stands and players; World › Mobs, Armor stands and Players
+switch them (see "World look"). Players' skins are looked up like heads' (see "Player-head
+skins").
+
 ## Design
 
 - **eframe 0.37 + wgpu.** Implement `eframe::App::ui`. Engines render into wgpu textures shown
@@ -214,7 +219,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
-| `skins.rs` | Player-head skins (M16 task 4): which skins a world's heads need, the skin cache, lookups and downloads (`gather`, `Http`), the Download switch (see "Player-head skins") |
+| `skins.rs` | Player-head skins (M16 task 4) and drawn players' skins (M17): which skins a world's heads and players need, the skin cache, lookups and downloads (`gather`, `Http`), the Download switch (see "Player-head skins") |
 | `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (the loaded world kept on the CPU: blocks, entities, assets, sun and moon; every engine's geometry is meshed from it), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
 | `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
@@ -338,13 +343,21 @@ grid after meshing ("Preparing the path tracer…"); both engines are uploaded o
 
 ### World look (M10)
 
-`world_look.rs`: `WorldLook { biome_blend, unknown_blocks }` travels in the load request
+`world_look.rs`: `WorldLook { biome_blend, unknown_blocks, mobs, armor_stands, players }`
+travels in the load request
 (`LoadRequest::look`), so Apply rebuilds with it from the reused blocks
 (`same_blocks` ignores it). The load builds `BiomeColors` from the stack and the save's
 datapacks, hands `BiomeTinting::new(.., biome_blend)` to `MeshAssets::set_biomes`, and sets
 `set_unknown_blocks`. The shader-pack engine gets the same tinting with its world
 (`ShaderPackEngine::set_biomes`, for the biome uniforms). Saved in project files as
 `[world] biome_blend` and `unknown_blocks` (see scene.md → "Project file").
+
+**Entities (M17):** the World section's Mobs, Armor stands and Players checkboxes (Players
+off by default) pick which save entities are drawn; paintings, frames and displays always
+are. `read_blocks` appends `World::load_players` to `load_entities`' list and keeps all of
+them in `Reuse`; the load meshes `WorldLook::shown(&entities)` and keeps that list as
+`LoadedWorld::shown_entities` for the engines' `PackWorld`, so a switch is applied by Apply
+without reading chunks again. Saved as `[world] mobs`, `armor_stands`, `players`.
 
 ### Live reload (M10 task 7)
 
@@ -361,9 +374,10 @@ their sections is planned, roadmap M22 task 5).
 
 ### Player-head skins (M16 task 4, ADR 0036)
 
-`skins.rs`. In the load's Assets stage, `gather(grid, downloads(), cache_dir(), &Http)`
-finds the skins of the grid's player heads and hands them to `MeshAssets::build_for_grid`;
-heads without one show a default skin (render-core.md → "Heads").
+`skins.rs`. In the load's Assets stage, `gather(grid, entities, downloads(), cache_dir(),
+&Http)` finds the skins of the grid's player heads and of the shown players (M17) and hands
+them to `MeshAssets::build_for_grid`; heads and players without one show a default skin
+(render-core.md → "Heads", "Mobs, armor stands and players").
 
 | Head's profile | Skin |
 |---|---|
@@ -371,6 +385,7 @@ heads without one show a default skin (render-core.md → "Heads").
 | `textures` property (player heads, custom heads) | `https://textures.minecraft.net/texture/<hash>` |
 | UUID only | Download on: `sessionserver.mojang.com/session/minecraft/profile/<uuid>`, then its skin |
 | Name only | Download on: `api.mojang.com/users/profiles/minecraft/<name>` (names of 1–16 letters, digits, `_`), then as a UUID |
+| A drawn player (M17) | Download on: by the player's UUID, as above. Download off: the default skin (lookups aren't cached) |
 
 - **Switch:** Home › Minecraft › Skins › Download, off by default, saved as
   `library.download_skins` and shared by every project; it takes effect on the next load.
@@ -1096,7 +1111,8 @@ PNG… is enabled after the warm-up and suggests `<world> <pack>.png` (`.zip` dr
 
 The Camera tab's "To player" button puts the camera at the saved player's eyes (feet +
 1.62) with their yaw and pitch (`aktis_world::World::player`: `level.dat` `Data.Player`,
-else the newest `playerdata/*.dat`). The player is read once per loaded world and again on
+else the newest `players/data/*.dat` or `playerdata/*.dat`; 26.x saves use the first, which
+was missed before M17). The player is read once per loaded world and again on
 click, since the game may have saved since. Disabled with a tooltip when the save has no
 player ("No saved player") or the player is in another dimension (only the overworld
 loads). Like any camera edit it goes through the timeline (keys in Video projects). A player

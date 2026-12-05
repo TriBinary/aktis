@@ -203,7 +203,7 @@ fn m7_frame_times() {
     drop((mesh, quad_grid));
     let pack_world = Arc::new(PackWorld {
         grid: Arc::clone(&w.grid),
-        entities: Arc::clone(&w.entities),
+        entities: Arc::clone(&w.shown_entities),
         assets: w.assets,
         celestial: w.celestial,
         render_distance: (radius as f32 + 0.5) * 16.0,

@@ -28,7 +28,10 @@ fn meshes_real_world() {
     let world = World::open(&save).unwrap();
     let sel = Selection::around(world.info().spawn.unwrap_or_default(), radius, -64, 319);
     let (grid, stats) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
-    let (entities, entity_stats) = world.load_entities(Dimension::Overworld, &sel).unwrap();
+    let (mut entities, entity_stats) = world.load_entities(Dimension::Overworld, &sel).unwrap();
+    let players = world.load_players(Dimension::Overworld, &sel);
+    eprintln!("players in the selection: {}", players.len());
+    entities.extend(players);
     let t_load = t.elapsed();
 
     let t = Instant::now();

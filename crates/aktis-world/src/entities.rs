@@ -1,9 +1,10 @@
 //! Reading entities from the entity region files (`entities/r.X.Z.mca`, 1.17+).
 //!
-//! Only the entity types whose look is data-driven are kept (M4): paintings, item frames,
-//! glow item frames, block displays, item displays and (M16 task 8) text displays. Item
-//! stacks carry the components that change their look ([`ItemComponents`]). Others (mobs, armor stands, …) are
-//! counted and skipped; their geometry lives in game code (CLAUDE.md rule 5, M4 decision).
+//! Kept: the entity types whose look is data-driven (M4): paintings, item frames, glow item
+//! frames, block displays, item displays and (M16 task 8) text displays; since M17 also
+//! armor stands and the common mobs (see [`crate::living`]), whose geometry is Aktis's own
+//! (ADR 0035). Item stacks carry the components that change their look
+//! ([`ItemComponents`]). Other types are counted and skipped.
 //!
 //! Each chunk's NBT is `{DataVersion, Position: [I; x, z], Entities: [...]}`; entities are
 //! parsed from generic NBT values so key spellings from before and after the 1.21.5 / 26.x
@@ -19,6 +20,7 @@ use aktis_assets::{CustomModelData, Direction, ItemComponents};
 use fastnbt::Value;
 use glam::{DVec3, IVec3, Mat4, Quat, Vec3, Vec4};
 
+use crate::living::{ArmorStand, Mob, PlayerData, armor_stand, mob, mob_kind};
 use crate::maps::MapPicture;
 use crate::text::{TextSpan, read_component};
 use crate::{BlockState, Selection, WorldError};
@@ -49,17 +51,33 @@ pub enum EntityKind {
     ItemDisplay(ItemDisplay),
     /// `minecraft:text_display`.
     TextDisplay(TextDisplay),
+    /// One of the mobs Aktis draws (M17).
+    Mob(Mob),
+    /// `minecraft:armor_stand` (M17).
+    ArmorStand(ArmorStand),
+    /// A player from the save's player files (M17, [`crate::World::load_players`]).
+    Player(PlayerData),
 }
 
 /// A painting.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Painting {
-    /// Painting variant id (`variant`), e.g. `minecraft:kebab`; `None` if missing or inline.
-    pub variant: Option<String>,
+    /// The variant (`variant`); `None` if missing or unreadable.
+    pub variant: Option<PaintingRef>,
     /// Direction the painting faces (out of the wall).
     pub facing: Direction,
     /// The block the painting hangs in (its anchor).
     pub block_pos: IVec3,
+}
+
+/// Which painting variant a painting shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaintingRef {
+    /// A registry id, e.g. `minecraft:kebab`, looked up in the jar's data.
+    Id(String),
+    /// A variant given in full: written inline in the save, or a datapack's variant that
+    /// [`crate::World::load_entities`] resolved (M17).
+    Inline(aktis_assets::PaintingVariant),
 }
 
 /// An item frame.
@@ -200,7 +218,7 @@ pub struct EntityStats {
     pub failed_chunks: usize,
     /// Entities kept (supported types inside the selection).
     pub kept: usize,
-    /// Entities of other types (mobs, armor stands, …), skipped.
+    /// Entities of other types (other mobs, minecarts, dropped items, …), skipped.
     pub skipped: usize,
     /// Supported entities whose data couldn't be read (logged), skipped.
     pub invalid: usize,
@@ -305,15 +323,18 @@ fn collect(nbt: &Value, selection: &Selection, out: &mut Vec<Entity>, stats: &mu
 }
 
 fn is_supported(id: &str) -> bool {
-    matches!(
-        id.strip_prefix("minecraft:").unwrap_or(id),
-        "painting"
-            | "item_frame"
-            | "glow_item_frame"
-            | "block_display"
-            | "item_display"
-            | "text_display"
-    )
+    let short = id.strip_prefix("minecraft:").unwrap_or(id);
+    mob_kind(short).is_some()
+        || matches!(
+            short,
+            "painting"
+                | "item_frame"
+                | "glow_item_frame"
+                | "block_display"
+                | "item_display"
+                | "text_display"
+                | "armor_stand"
+        )
 }
 
 /// Parses one supported entity; `None` if required data is missing.
@@ -327,7 +348,7 @@ pub(crate) fn parse_entity(id: &str, nbt: &Value) -> Option<Entity> {
     let short = id.strip_prefix("minecraft:").unwrap_or(id);
     let kind = match short {
         "painting" => EntityKind::Painting(Painting {
-            variant: string(nbt, &["variant", "Variant", "Motive"]),
+            variant: painting_ref(nbt),
             facing: horizontal_facing(int(nbt, &["facing", "Facing"])?)?,
             block_pos: block_pos(nbt).unwrap_or_else(|| pos.floor().as_ivec3()),
         }),
@@ -366,7 +387,8 @@ pub(crate) fn parse_entity(id: &str, nbt: &Value) -> Option<Entity> {
                 .map(|b| b.clamp(0, 15) as u8),
             display: display(nbt),
         }),
-        _ => return None,
+        "armor_stand" => EntityKind::ArmorStand(armor_stand(nbt)),
+        other => EntityKind::Mob(mob(mob_kind(other)?, nbt)),
     };
     Some(Entity {
         id: format!("minecraft:{short}"),
@@ -376,13 +398,33 @@ pub(crate) fn parse_entity(id: &str, nbt: &Value) -> Option<Entity> {
     })
 }
 
+/// A painting's `variant` (also `Variant`, `Motive`): an id, or an inline variant
+/// (`{asset_id, width, height}`, 1.21.5+).
+fn painting_ref(nbt: &Value) -> Option<PaintingRef> {
+    match get(nbt, &["variant", "Variant", "Motive"])? {
+        Value::String(id) => Some(PaintingRef::Id(id.clone())),
+        v @ Value::Compound(_) => {
+            let asset = string(v, &["asset_id"])?;
+            let size = |k: &str| int(v, &[k]).unwrap_or(0);
+            match aktis_assets::PaintingVariant::from_parts(&asset, size("width"), size("height")) {
+                Ok(variant) => Some(PaintingRef::Inline(variant)),
+                Err(e) => {
+                    log::warn!("inline painting variant {asset}: {e}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
 /// The first of `keys` present in compound `v`.
-fn get<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+pub(crate) fn get<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     let Value::Compound(map) = v else { return None };
     keys.iter().find_map(|k| map.get(*k))
 }
 
-fn string(v: &Value, keys: &[&str]) -> Option<String> {
+pub(crate) fn string(v: &Value, keys: &[&str]) -> Option<String> {
     match get(v, keys)? {
         Value::String(s) => Some(s.clone()),
         _ => None,
@@ -390,11 +432,11 @@ fn string(v: &Value, keys: &[&str]) -> Option<String> {
 }
 
 /// An integer of any NBT width.
-fn int(v: &Value, keys: &[&str]) -> Option<i64> {
+pub(crate) fn int(v: &Value, keys: &[&str]) -> Option<i64> {
     as_int(get(v, keys)?)
 }
 
-fn as_int(v: &Value) -> Option<i64> {
+pub(crate) fn as_int(v: &Value) -> Option<i64> {
     match v {
         Value::Byte(x) => Some(i64::from(*x)),
         Value::Short(x) => Some(i64::from(*x)),
@@ -404,7 +446,7 @@ fn as_int(v: &Value) -> Option<i64> {
     }
 }
 
-fn as_float(v: &Value) -> Option<f64> {
+pub(crate) fn as_float(v: &Value) -> Option<f64> {
     match v {
         Value::Float(x) => Some(f64::from(*x)),
         Value::Double(x) => Some(*x),
@@ -413,14 +455,14 @@ fn as_float(v: &Value) -> Option<f64> {
 }
 
 /// A list of exactly `n` numbers.
-fn doubles(v: &Value, n: usize) -> Option<Vec<f64>> {
+pub(crate) fn doubles(v: &Value, n: usize) -> Option<Vec<f64>> {
     let Value::List(items) = v else { return None };
     (items.len() == n)
         .then(|| items.iter().map(as_float).collect::<Option<Vec<_>>>())
         .flatten()
 }
 
-fn floats(v: &Value, n: usize) -> Option<Vec<f32>> {
+pub(crate) fn floats(v: &Value, n: usize) -> Option<Vec<f32>> {
     doubles(v, n).map(|d| d.into_iter().map(|x| x as f32).collect())
 }
 
@@ -464,7 +506,7 @@ fn facing_3d(b: i64) -> Option<Direction> {
 
 /// `{id, count, components}` (1.20.5+) or `{id, Count, tag}`; `None` for air or an empty
 /// compound.
-fn item_stack(v: &Value) -> Option<ItemStack> {
+pub(crate) fn item_stack(v: &Value) -> Option<ItemStack> {
     let id = string(v, &["id"])?;
     if id == "minecraft:air" || id.is_empty() {
         return None;
@@ -528,6 +570,7 @@ fn components(v: &Value) -> ItemComponents {
                 }
             }
             "potion_contents" => out.potion_color = get(value, &["custom_color"]).and_then(rgb_int),
+            "equippable" => out.equipment_asset = string(value, &["asset_id"]),
             _ => {}
         }
         out.present.insert(name);
@@ -704,7 +747,7 @@ pub(crate) mod tests {
         assert_eq!(
             e.kind,
             EntityKind::Painting(Painting {
-                variant: Some("minecraft:kebab".into()),
+                variant: Some(PaintingRef::Id("minecraft:kebab".into())),
                 facing: Direction::North,
                 block_pos: IVec3::new(10, 65, -3),
             })
@@ -722,13 +765,40 @@ pub(crate) mod tests {
             panic!("not a painting");
         };
         assert_eq!(
-            (p.facing, p.block_pos, p.variant.as_deref()),
+            (p.facing, p.block_pos, p.variant),
             (
                 Direction::East,
                 IVec3::new(4, 5, 6),
-                Some("minecraft:wasteland")
+                Some(PaintingRef::Id("minecraft:wasteland".into()))
             )
         );
+        // 1.21.5+ inline variants; a bad one reads as none.
+        let inline = |w: i32| {
+            compound(vec![
+                ("Pos", pos(0.5, 0.5, 0.5)),
+                ("facing", Value::Byte(0)),
+                (
+                    "variant",
+                    compound(vec![
+                        ("asset_id", s("pack:tall")),
+                        ("width", Value::Int(w)),
+                        ("height", Value::Int(3)),
+                    ]),
+                ),
+            ])
+        };
+        let EntityKind::Painting(p) = parse_entity("painting", &inline(2)).unwrap().kind else {
+            panic!("not a painting");
+        };
+        let Some(PaintingRef::Inline(v)) = p.variant else {
+            panic!("not inline")
+        };
+        assert_eq!((v.width, v.height), (2, 3));
+        assert_eq!(v.texture.to_string(), "pack:painting/tall");
+        let EntityKind::Painting(p) = parse_entity("painting", &inline(0)).unwrap().kind else {
+            panic!("not a painting");
+        };
+        assert_eq!(p.variant, None);
         // Without a facing it can't be placed.
         let broken = compound(vec![("Pos", pos(0.0, 0.0, 0.0))]);
         assert!(parse_entity("minecraft:painting", &broken).is_none());

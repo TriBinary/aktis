@@ -59,6 +59,9 @@ fn full() -> ProjectFile {
             max_texture_size: 64,
             biome_blend: 5,
             unknown_blocks: crate::world_look::UnknownBlocksChoice::Hide,
+            mobs: false,
+            armor_stands: true,
+            players: true,
             watch: true,
         },
         packs: PacksSection {
@@ -416,6 +419,11 @@ fn out_of_range_values_are_clamped() {
         (f.world.unknown_blocks, f.world.watch),
         (crate::world_look::UnknownBlocksChoice::Mark, false),
         "missing = files from before M10"
+    );
+    assert_eq!(
+        (f.world.mobs, f.world.armor_stands, f.world.players),
+        (true, true, false),
+        "missing = files from before M17"
     );
     assert_eq!(
         (f.engine.spp, f.engine.bounces),

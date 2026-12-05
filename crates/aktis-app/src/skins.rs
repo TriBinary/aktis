@@ -9,6 +9,8 @@
 //!   (by name: the profile API first), only with downloads on.
 //! - Skins are cached as `<cache>/Aktis/skins/<texture hash>.png` and kept: a texture's URL
 //!   changes whenever its picture does. Cached skins are used with downloads off too.
+//! - Players drawn from the save (M17) are looked up by UUID the same way, only with
+//!   downloads on; without them they wear the default skin.
 //! - Failures are logged and leave the head on its default skin; nothing is retried within a
 //!   load.
 
@@ -18,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use aktis_assets::{SkinOwner, SkinTexture, Skins, decode_skin, decode_textures};
-use aktis_world::{BlockEntityKind, BlockGrid, Profile};
+use aktis_world::{BlockEntityKind, BlockGrid, Entity, EntityKind, Profile};
 
 /// Downloads at once.
 const WORKERS: usize = 8;
@@ -80,9 +82,15 @@ impl Fetch for Http {
     }
 }
 
-/// The skins `grid`'s player heads need: from `cache`, and with `download` from `fetch`
-/// (new skins are written to `cache`).
-pub fn gather(grid: &BlockGrid, download: bool, cache: Option<&Path>, fetch: &dyn Fetch) -> Skins {
+/// The skins `grid`'s player heads and the players among `entities` need: from `cache`, and
+/// with `download` from `fetch` (new skins are written to `cache`).
+pub fn gather(
+    grid: &BlockGrid,
+    entities: &[Entity],
+    download: bool,
+    cache: Option<&Path>,
+    fetch: &dyn Fetch,
+) -> Skins {
     let mut skins = Skins::new();
     let profiles: Vec<&Profile> = grid
         .block_entities()
@@ -94,11 +102,18 @@ pub fn gather(grid: &BlockGrid, download: bool, cache: Option<&Path>, fetch: &dy
         })
         .filter(|p| p.texture.is_none())
         .collect();
-    if profiles.is_empty() {
+    let players: BTreeSet<u128> = entities
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Player(p) => p.id,
+            _ => None,
+        })
+        .collect();
+    if profiles.is_empty() && players.is_empty() {
         return skins;
     }
     let mut wanted: BTreeMap<String, String> = BTreeMap::new();
-    let mut owners: BTreeSet<OwnerQuery> = BTreeSet::new();
+    let mut owners: BTreeSet<OwnerQuery> = players.iter().map(|&id| OwnerQuery::Id(id)).collect();
     for p in &profiles {
         if let Some(t) = p.textures.as_deref().and_then(decode_textures) {
             wanted.insert(t.hash, t.url);
@@ -135,8 +150,9 @@ pub fn gather(grid: &BlockGrid, download: bool, cache: Option<&Path>, fetch: &dy
         }
     }
     log::info!(
-        "player-head skins: {} heads, {cached} cached, {fetched} downloaded, {failed} missing{}",
+        "skins: {} heads, {} players, {cached} cached, {fetched} downloaded, {failed} missing{}",
         profiles.len(),
+        players.len(),
         if download { "" } else { " (downloads off)" }
     );
     skins
@@ -382,11 +398,11 @@ mod tests {
             asked: Mutex::new(Vec::new()),
         };
         // Off and nothing cached: no requests, no skins.
-        let skins = gather(&g, false, Some(&dir), &fake);
+        let skins = gather(&g, &[], false, Some(&dir), &fake);
         assert!(skins.is_empty());
         assert!(fake.asked.lock().unwrap().is_empty());
         // On: both skins, the name looked up, both cached.
-        let skins = gather(&g, true, Some(&dir), &fake);
+        let skins = gather(&g, &[], true, Some(&dir), &fake);
         assert_eq!(skins.len(), 2);
         assert!(skins.image("aa11").is_some());
         assert_eq!(
@@ -399,7 +415,7 @@ mod tests {
         assert_eq!(fake.asked.lock().unwrap().len(), 4);
         // Off again: the cached custom head still shows; the name lookup isn't cached.
         fake.asked.lock().unwrap().clear();
-        let skins = gather(&g, false, Some(&dir), &fake);
+        let skins = gather(&g, &[], false, Some(&dir), &fake);
         assert_eq!(skins.len(), 1);
         assert!(skins.image("aa11").is_some());
         assert!(fake.asked.lock().unwrap().is_empty());
@@ -427,7 +443,7 @@ mod tests {
             )],
             asked: Mutex::new(Vec::new()),
         };
-        let skins = gather(&g, true, Some(&dir), &fake);
+        let skins = gather(&g, &[], true, Some(&dir), &fake);
         assert!(skins.is_empty());
         assert!(!dir.join("cc33.png").exists());
         let asked = fake.asked.lock().unwrap();
@@ -435,6 +451,47 @@ mod tests {
             &"https://sessionserver.mojang.com/session/minecraft/profile/00000000000000000000000000000007"
                 .to_owned()
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn players_are_looked_up_by_uuid_only_with_downloads() {
+        let dir = std::env::temp_dir().join(format!("aktis-skins-pl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let g = grid(Vec::new());
+        let id = 0x069a79f444e94726a5befca90e38aaf5_u128;
+        let player = Entity {
+            id: "minecraft:player".into(),
+            pos: glam::DVec3::ZERO,
+            rotation: [0.0; 2],
+            kind: EntityKind::Player(aktis_world::PlayerData {
+                id: Some(id),
+                equipment: Default::default(),
+            }),
+        };
+        let fake = Fake {
+            answers: vec![
+                (
+                    format!("https://sessionserver.mojang.com/session/minecraft/profile/{id:032x}"),
+                    format!(
+                        r#"{{"properties":[{{"name":"textures","value":"{}"}}]}}"#,
+                        textures("dd44")
+                    )
+                    .into_bytes(),
+                ),
+                ("https://textures.minecraft.net/texture/dd44".into(), png()),
+            ],
+            asked: Mutex::new(Vec::new()),
+        };
+        let players = std::slice::from_ref(&player);
+        assert!(gather(&g, players, false, Some(&dir), &fake).is_empty());
+        assert!(fake.asked.lock().unwrap().is_empty());
+        let skins = gather(&g, players, true, Some(&dir), &fake);
+        assert_eq!(
+            skins.owner(&SkinOwner::Id(id)).map(|t| t.hash.as_str()),
+            Some("dd44")
+        );
+        assert!(skins.image("dd44").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

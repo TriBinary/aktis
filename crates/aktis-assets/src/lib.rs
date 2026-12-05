@@ -19,6 +19,7 @@ mod blockstate;
 mod celestial;
 mod components;
 mod dye;
+mod equipment;
 mod font;
 pub mod install;
 mod item;
@@ -41,6 +42,7 @@ pub use blockstate::{
 pub use celestial::{CLOUDS_TEXTURE, CloudMap, MOON_PHASE_FILES, MoonPhases};
 pub use components::{CustomModelData, ItemComponents};
 pub use dye::DyeColor;
+pub use equipment::{ArmorSlot, EquipmentAsset, EquipmentLayer, armor_asset};
 pub use font::{Font, Glyph, GlyphBitmap};
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use item::{
@@ -60,7 +62,7 @@ pub use pbr::{
 };
 pub use skin::{
     DEFAULT_SKINS, SKIN_HOST, SkinOwner, SkinTexture, Skins, decode_skin, decode_textures,
-    default_skin,
+    default_skin, skin_is_slim,
 };
 pub use source::{AssetSource, AssetStack, PackMeta, PackWarning, PackWarningKind};
 pub use tags::BlockTags;

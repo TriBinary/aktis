@@ -35,6 +35,9 @@ pub struct ItemComponents {
     pub item_model: Option<String>,
     /// `potion_contents`' `custom_color`, for the `potion` tint.
     pub potion_color: Option<[u8; 3]>,
+    /// `equippable`'s `asset_id`: the equipment asset worn armour is drawn with (M17),
+    /// e.g. `minecraft:iron`.
+    pub equipment_asset: Option<String>,
     /// Every component present, namespaced (`minecraft:dyed_color`), for `has_component`.
     pub present: BTreeSet<String>,
 }
@@ -68,6 +71,7 @@ impl Hash for ItemComponents {
         self.map_color.hash(state);
         self.item_model.hash(state);
         self.potion_color.hash(state);
+        self.equipment_asset.hash(state);
         self.present.hash(state);
     }
 }

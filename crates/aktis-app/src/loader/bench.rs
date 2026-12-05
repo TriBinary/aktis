@@ -226,6 +226,9 @@ fn m8_big_world() {
         .load_entities(Dimension::Overworld, &selection)
         .map(|(e, _)| e)
         .unwrap_or_default();
+    let mut entities = entities;
+    entities.extend(world.load_players(Dimension::Overworld, &selection));
+    let entities = crate::world_look::WorldLook::default().shown(&entities);
     let chunks = stats.loaded;
     eprintln!(
         "radius {radius} around {centre}: {chunks} chunks loaded ({} missing, {} not full), \

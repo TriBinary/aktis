@@ -780,7 +780,7 @@ fn texture_size_ui(ui: &mut egui::Ui, size: &mut u32, layers: Option<u32>) -> u3
     *size
 }
 
-/// The World section's look controls: biome blend radius and unknown blocks.
+/// The World section's look controls: biome blend radius, unknown blocks and entities.
 fn look_ui(ui: &mut egui::Ui, look: &mut WorldLook) {
     theme::row(ui, "Biome blend", |ui| {
         ui.add(
@@ -801,6 +801,11 @@ fn look_ui(ui: &mut egui::Ui, look: &mut WorldLook) {
     })
     .response
     .on_hover_text("Blocks without a model");
+    theme::row(ui, "Mobs", |ui| ui.checkbox(&mut look.mobs, ""));
+    theme::row(ui, "Armor stands", |ui| {
+        ui.checkbox(&mut look.armor_stands, "")
+    });
+    theme::row(ui, "Players", |ui| ui.checkbox(&mut look.players, ""));
 }
 
 /// "26.3 (Minecraft)" or "Fabric · 1.21.4 (Prism)".
@@ -857,6 +862,7 @@ mod tests {
             WorldLook {
                 biome_blend: 30,
                 unknown_blocks: UnknownBlocksChoice::Hide,
+                ..WorldLook::default()
             },
             true,
             vec![outside.clone(), inside.clone()],

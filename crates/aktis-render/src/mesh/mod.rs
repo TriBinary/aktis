@@ -15,6 +15,7 @@ mod entity;
 mod flame;
 pub(crate) mod fluid;
 mod light;
+mod living;
 mod map;
 mod portal;
 mod special;

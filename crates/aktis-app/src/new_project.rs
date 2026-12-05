@@ -492,6 +492,7 @@ mod tests {
             WorldLook {
                 biome_blend: 5,
                 unknown_blocks: UnknownBlocksChoice::Hide,
+                ..WorldLook::default()
             },
             &[PathBuf::from("/p.zip")],
         );

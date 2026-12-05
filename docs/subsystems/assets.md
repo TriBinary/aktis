@@ -21,7 +21,8 @@ material overrides). M16: bitmap fonts (`Font`), the 16 dye colours (`DyeColor`)
 patterns (`banner_pattern_texture`, `compose_banner`) and generated images packed into the
 texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skins`,
 `decode_textures`, `default_skin`); see "Fonts", "Dyes and banner patterns", "Skins" and
-"Textures". Pack overlays and the special item renderers are `Planned`.
+"Textures". M17: equipment assets (`EquipmentAsset`, `armor_asset`), `skin_is_slim` and
+`PaintingVariant::from_parts`; see "Equipment" and "Skins". Pack overlays and the special item renderers are `Planned`.
 
 ## Design
 
@@ -34,7 +35,7 @@ texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skin
 | Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
 | Blockstates | Working | See "Blockstates" below. |
 | Block models | Working | See "Block models" below. |
-| Painting variants | Working | `PaintingVariant::load(stack, id)` reads `data/<ns>/painting_variant/<id>.json` (in the client jar): `width`, `height` (1–16 blocks), `asset_id` → texture `<ns>:painting/<path>`; `back_texture()` = `minecraft:painting/back`. Datapack variants in the save aren't read. |
+| Painting variants | Working | `PaintingVariant::load(stack, id)` reads `data/<ns>/painting_variant/<id>.json` (in the client jar): `width`, `height` (1–16 blocks), `asset_id` → texture `<ns>:painting/<path>`; `back_texture()` = `minecraft:painting/back`. `PaintingVariant::from_parts(asset_id, width, height)` builds one from an inline save compound (M17); `aktis-world` reads the save's datapack variants with an `AssetStack` of its packs. |
 | Item models | Working | Definitions, tints, display transforms, extruded sprites, item components (M16). See "Item models" below. Special renderers `Planned`. |
 | Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
 | LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |
@@ -207,7 +208,8 @@ block units, unrotated, plus `DisplayTransforms`).
 **Components** (`ItemComponents`, `components.rs`, M16 task 8): the parts of an item stack
 that change its look, filled by `aktis-world` from a save: `dyed_color`,
 `custom_model_data` (`CustomModelData { floats, flags, strings, colors }`), `map_id`,
-`map_color`, `item_model`, `potion_color` and the set of present component names
+`map_color`, `item_model`, `potion_color`, `equipment_asset` (`equippable.asset_id`, M17)
+and the set of present component names
 (`has(name)` takes bare or namespaced names). It is `Eq + Hash` (floats by bits) so callers
 can key caches by it. Game state (time, the holder, the weather…) isn't known.
 
@@ -386,6 +388,20 @@ Player heads' skins. Nothing here touches the network: the app fills a `Skins` (
 | `default_skin(id)` | One of the 18 `DEFAULT_SKINS` (slim then wide: alex, ari, efe, kai, makena, noor, steve, sunny, zuri) by Java's `UUID.hashCode` floor-modulo 18; wide Steve without a UUID |
 | `Skins` | Skin images by texture hash, plus the textures looked up for a `SkinOwner` (UUID, or lowercase name) |
 | `decode_skin(png)` | A downloaded or cached skin: square or 2:1, at least 64 px wide |
+| `skin_is_slim(image)` (M17) | Guesses Classic or Slim for a skin file without metadata: slim when the right arm's unused column (x 54–55, y 20–31 of a 64 px skin, scaled) is see-through; 2:1 skins are never slim |
+
+### Equipment (`equipment.rs`, M17)
+
+How worn armour is drawn on armor stands and players.
+
+| Item | What it does |
+|---|---|
+| `EquipmentAsset::load(stack, id)` | `assets/<ns>/equipment/<path>.json` (1.21.2+): `layers.<type>` lists `{texture, dyeable: {color_when_undyed}}`; a layer's texture is `<ns>:entity/equipment/<type>/<path>`. A jar without the file falls back, for `minecraft:` materials, to `models/armor/<material>_layer_1` (`humanoid`) and `_layer_2` (`humanoid_leggings`), leather with its `_overlay` and undyed colour `#A06540` |
+| `layers(kind)` | The layers of a layer type, bottom first; `EquipmentLayer::tint(dye)` = the item's `dyed_color`, else `color_when_undyed`, white for undyeable layers |
+| `ArmorSlot` | Head, chest, feet → `humanoid`; legs → `humanoid_leggings` |
+| `armor_asset(item, equippable)` | The item's `equippable` asset, else the vanilla material its id names (`golden_` → `gold`, `turtle_helmet` → `turtle_scute`); `None` for other items (other head items, such as a carved pumpkin, are drawn with their `head` item model, see render-core.md) |
+
+Trims and the enchantment glint aren't drawn (maintainer, M17).
 
 ### Moon phases (`celestial.rs`, M12 task 10)
 

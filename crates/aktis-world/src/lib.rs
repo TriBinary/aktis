@@ -9,16 +9,19 @@
 //! - Read the player's saved position and look ([`Player`]).
 //! - Notice the game saving chunks ([`RegionWatcher`]) or holding the world open
 //!   ([`session_locked`]), and read changed chunks again ([`World::reload_chunks`]).
-//! - Read the data-driven entities (paintings, item frames, displays) of that box.
+//! - Read the entities of that box: data-driven ones (paintings, item frames, displays) and,
+//!   since M17, armor stands, the common mobs and the save's players.
 //! - Read the block entities that need their NBT to be drawn (signs, banners, heads, pots),
 //!   with their styled text ([`TextSpan`]).
 
 mod biome;
 mod block_entities;
+mod datapacks;
 mod entities;
 mod grid;
 mod level;
 mod light;
+mod living;
 mod load;
 pub mod lod;
 mod maps;
@@ -37,11 +40,12 @@ pub use block_entities::{
 };
 pub use entities::{
     Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemDisplay, ItemFrame,
-    ItemStack, Painting, TextAlign, TextDisplay,
+    ItemStack, Painting, PaintingRef, TextAlign, TextDisplay,
 };
 pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
 pub use level::LevelInfo;
 pub use light::{ChunkLight, Light, LightData, Nibbles, SectionLight};
+pub use living::{ArmorStand, Equipment, Mob, MobKind, PlayerData, Pose};
 pub use load::LoadStats;
 pub use maps::{MAP_SIZE, MapPicture, read_map};
 pub use pick::{BlockHit, is_unseen};
@@ -235,7 +239,8 @@ impl World {
     }
 
     /// The player's saved position and look: `level.dat` `Data.Player`, else the newest
-    /// `playerdata/*.dat`. Read on each call (the game may have saved since [`Self::open`]).
+    /// player file (`players/data/*.dat` in 26.x, `playerdata/*.dat` before). Read on each
+    /// call (the game may have saved since [`Self::open`]).
     pub fn player(&self) -> Result<Option<Player>, WorldError> {
         player::read(&self.root)
     }
@@ -285,9 +290,11 @@ impl World {
     }
 
     /// Reads the supported entities (paintings, item frames, glow item frames, block, item and
-    /// text displays) whose position is inside `selection`, and the pictures of framed maps
-    /// ([`ItemStack::map`], from the save's map files). A dimension without an entity folder
-    /// has no entities; unreadable chunks and entities are counted in [`EntityStats`].
+    /// text displays; since M17 armor stands and the mobs of [`MobKind`]) whose position is
+    /// inside `selection`, and the pictures of framed maps ([`ItemStack::map`], from the
+    /// save's map files). Painting variants the save's enabled datapacks define are resolved
+    /// into [`PaintingRef::Inline`]. A dimension without an entity folder has no entities;
+    /// unreadable chunks and entities are counted in [`EntityStats`].
     pub fn load_entities(
         &self,
         dim: Dimension,
@@ -297,10 +304,48 @@ impl World {
             Some(dir) => {
                 let (mut entities, mut stats) = entities::load(&dir, selection)?;
                 stats.maps = maps::attach(&self.root, &mut entities);
+                self.resolve_paintings(&mut entities);
                 Ok((entities, stats))
             }
             None => Ok((Vec::new(), EntityStats::default())),
         }
+    }
+
+    /// Replaces painting variant ids that the save's datapacks define with the variant.
+    fn resolve_paintings(&self, entities: &mut [Entity]) {
+        let has_ids = entities.iter().any(|e| {
+            matches!(&e.kind, EntityKind::Painting(p) if matches!(p.variant, Some(PaintingRef::Id(_))))
+        });
+        if !has_ids {
+            return;
+        }
+        let level = player::decode::<fastnbt::Value>(&self.root.join("level.dat")).ok();
+        let packs = datapacks::enabled(&self.root, level.as_ref());
+        if packs.is_empty() {
+            return;
+        }
+        let variants = datapacks::painting_variants(&packs);
+        for e in entities {
+            if let EntityKind::Painting(p) = &mut e.kind
+                && let Some(PaintingRef::Id(id)) = &p.variant
+            {
+                let key = if id.contains(':') {
+                    id.clone()
+                } else {
+                    format!("minecraft:{id}")
+                };
+                if let Some(v) = variants.get(&key) {
+                    p.variant = Some(PaintingRef::Inline(v.clone()));
+                }
+            }
+        }
+    }
+
+    /// The save's players in `dim` standing inside `selection` (M17): `level.dat`'s
+    /// `Data.Player` and every player file, once per UUID, as [`EntityKind::Player`]
+    /// entities. Unreadable files are logged and skipped.
+    pub fn load_players(&self, dim: Dimension, selection: &Selection) -> Vec<Entity> {
+        player::load_players(&self.root, dim, selection)
     }
 
     /// Chunks saved around the chunk `center` (chunk x, z), by Chebyshev distance: element

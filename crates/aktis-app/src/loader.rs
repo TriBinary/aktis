@@ -162,7 +162,8 @@ pub struct Reuse {
     pub center: IVec3,
     /// The selection's blocks.
     pub grid: Arc<BlockGrid>,
-    /// The selection's drawable entities (paintings, item frames, displays).
+    /// The selection's drawable entities (paintings, frames, displays, mobs, armor stands
+    /// and players), before the look's switches.
     pub entities: Arc<Vec<Entity>>,
     /// Chunk radius actually loaded (the request's, or lower to fit the memory budget).
     pub radius: i32,
@@ -180,8 +181,10 @@ pub struct LoadedWorld {
     pub center: IVec3,
     /// The selection's blocks (keep them to rebuild with other packs).
     pub grid: Arc<BlockGrid>,
-    /// The selection's drawable entities (kept with the blocks).
+    /// The selection's drawable entities (kept with the blocks), before the look's switches.
     pub entities: Arc<Vec<Entity>>,
+    /// The entities the look shows: the ones meshed.
+    pub shown_entities: Arc<Vec<Entity>>,
     /// Chunk radius actually loaded (≤ the request's, see `fitted`).
     pub radius: i32,
     /// What the memory budget did, if the load checked it.
@@ -352,6 +355,8 @@ fn load(
     let chunks_ms = start.elapsed().as_secs_f64() * 1e3;
     let grid = blocks.grid;
     let entities = blocks.entities;
+    // The look's Mobs / Armor stands / Players switches (M17).
+    let shown_entities = Arc::new(req.look.shown(&entities));
     let (radius, fitted, far) = (blocks.radius, blocks.fitted, blocks.far);
 
     check()?;
@@ -363,12 +368,13 @@ fn load(
     // Player-head skins (M16 task 4): cached, or downloaded when the user allows it.
     let skins = crate::skins::gather(
         &grid,
+        &shown_entities,
         crate::skins::downloads(),
         crate::skins::cache_dir().as_deref(),
         &crate::skins::Http::new(),
     );
     let mut assets =
-        MeshAssets::build_for_grid(&stack, &grid, &entities, &skins, req.max_texture_size);
+        MeshAssets::build_for_grid(&stack, &grid, &shown_entities, &skins, req.max_texture_size);
     assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
     // Biome colours from the jar and the save's datapacks (M10).
     let datapacks = BiomeColors::datapacks(&req.world);
@@ -397,7 +403,7 @@ fn load(
         check()?;
         stage(LoadStage::Meshing);
         let t = Instant::now();
-        let mesh = build_mesh(&grid, &entities, &assets);
+        let mesh = build_mesh(&grid, &shown_entities, &assets);
         mesh_ms = t.elapsed().as_secs_f64() * 1e3;
         let quad_grid = if wanted.path_tracer {
             check()?;
@@ -432,6 +438,7 @@ fn load(
         center: blocks.center,
         grid,
         entities,
+        shown_entities,
         radius,
         fitted,
         far,
@@ -706,6 +713,11 @@ fn read_blocks(
             Vec::new()
         }
     };
+    // Players (M17) come from level.dat and the player files, not the entity regions.
+    let mut entities = entities;
+    let players = world.load_players(Dimension::Overworld, &selection);
+    log::info!("loaded {} players in the selection", players.len());
+    entities.extend(players);
     Ok(Reuse {
         name: info.name.clone(),
         center,
@@ -1025,6 +1037,9 @@ pub(crate) mod tests {
         b.look = crate::world_look::WorldLook {
             biome_blend: 0,
             unknown_blocks: crate::world_look::UnknownBlocksChoice::Hide,
+            mobs: false,
+            players: true,
+            ..Default::default()
         };
         assert!(a.same_blocks(&b), "the look is applied to reused blocks");
         b.radius = 1;

@@ -555,7 +555,7 @@ impl Stage {
         }
         let pack_world = Arc::new(crate::shader_pack::PackWorld {
             grid: Arc::clone(&w.grid),
-            entities: Arc::clone(&w.entities),
+            entities: Arc::clone(&w.shown_entities),
             assets: w.assets,
             celestial: w.celestial,
             render_distance: (w.radius as f32 + 0.5) * 16.0,

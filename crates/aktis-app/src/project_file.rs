@@ -227,6 +227,12 @@ pub struct WorldSection {
     pub biome_blend: u8,
     /// What blocks without a blockstate file show: `mark` or `hide` (M10); missing = mark.
     pub unknown_blocks: UnknownBlocksChoice,
+    /// Draw the save's mobs (M17); missing = on.
+    pub mobs: bool,
+    /// Draw the save's armor stands (M17); missing = on.
+    pub armor_stands: bool,
+    /// Draw the save's players (M17); missing = off.
+    pub players: bool,
     /// Reload chunks the game saves while the world is shown (M10); missing = off.
     pub watch: bool,
 }
@@ -246,26 +252,35 @@ impl Default for WorldSection {
             max_texture_size: DEFAULT_MAX_TEXTURE_SIZE,
             biome_blend: WorldLook::default().biome_blend,
             unknown_blocks: UnknownBlocksChoice::Mark,
+            mobs: true,
+            armor_stands: true,
+            players: false,
             watch: false,
         }
     }
 }
 
 impl WorldSection {
-    /// Biome blend and unknown blocks, clamped.
+    /// The look settings (biome blend clamped).
     pub fn look(&self) -> WorldLook {
         WorldLook {
             biome_blend: self.biome_blend,
             unknown_blocks: self.unknown_blocks,
+            mobs: self.mobs,
+            armor_stands: self.armor_stands,
+            players: self.players,
         }
         .normalized()
     }
 
-    /// Sets biome blend and unknown blocks.
+    /// Sets the look settings.
     pub fn set_look(&mut self, look: WorldLook) {
         let look = look.normalized();
         self.biome_blend = look.biome_blend;
         self.unknown_blocks = look.unknown_blocks;
+        self.mobs = look.mobs;
+        self.armor_stands = look.armor_stands;
+        self.players = look.players;
     }
 
     /// The selection, clamped.

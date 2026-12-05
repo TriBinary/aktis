@@ -8,6 +8,18 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Mobs: cows, mooshrooms (with their mushrooms), pigs, sheep (in their wool colour, or
+  sheared), chickens, squid and glow squid from the save are drawn in their rest pose in
+  every engine, with the 26.x cold and warm variants and babies.
+- Armor stands from the save are drawn in their pose, with arms and base plate as saved,
+  their armour (leather in its dye) and the items in their hands and on their head.
+- Players from the save are drawn with their skin (wide or slim), armour and held items.
+  Their skin is looked up when Skins › Download is on; otherwise they wear the default
+  skin.
+- World › Mobs, Armor stands and Players switch these on and off; Players starts off.
+  Saved in the project's `[world]` table.
+- Paintings with variants from the save's datapacks, or written inline, now show.
+
 - Sign text: signs and hanging signs show their text on both sides, in the resource pack's
   font, with colours, bold, italic, underline, strikethrough and glowing text (which lights
   the scene in the path tracer). ADR 0034.
@@ -209,6 +221,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Camera › To player found no player in 26.x saves, which keep player files in
+  `players/data/`.
 - The New Project dialog no longer changes size when switching between Image and Video.
 - Unchosen segments in segmented controls (Grid / List, mode filter, engine …) gave no
   hover feedback; they now brighten.

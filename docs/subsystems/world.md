@@ -8,8 +8,9 @@ inside a selection.
 ## Status
 
 **Working** for M1 (26.3 saves, blocks), M4 (data-driven entities), M5 (saved light),
-M10 (biomes, the saved player, live reload), M16 task 1 (block entities) and M16 task 8
-(item components, framed maps' pictures, text displays).
+M10 (biomes, the saved player, live reload), M16 task 1 (block entities), M16 task 8
+(item components, framed maps' pictures, text displays) and M17 tasks 1–3 (mobs, armor
+stands, players, datapack painting variants).
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
@@ -18,7 +19,8 @@ M10 task 1, see "Biomes"). `World::player` reads the saved player (M10 task 6);
 `RegionWatcher`, `World::reload_chunks` and `session_locked` support live reload and the
 open-world note (M10 task 7, see "Live reload"). Block entities (signs, banners, heads,
 decorated pots) are read into the grid (`BlockGrid::block_entities`, M16 task 1, see "Block
-entities"); other entities (mobs, armor stands) are `Planned`. `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1).
+entities"). Mobs, armor stands and players (M17) are read as entities; `World::load_players`
+reads every player of the save (see "Entities"). `BlockGrid::heap_bytes()` (approximate heap bytes of blocks and light, M8 task 1).
 Parallel chunk reading (M8 task 2b, see "Loading"); `BlockGrid`, `BlockStates` and
 `LightData` compare with `==`. `World::chunk_rings` counts saved chunks per ring from region
 headers (M8 task 3, see "Loading"). Far terrain: `World::load_far` reads one column per
@@ -38,10 +40,10 @@ visible block along a ray (see "Selection" below).
 | Block grid | Working | See "Block grid" below. |
 | Light | Working (M5) | Saved `BlockLight` / `SkyLight`; see "Light" below. |
 | Biomes | Working (M10) | 4×4×4 cells per section into a `BiomeMap`; see "Biomes" below. Colours are `aktis-assets`' and `aktis-render`'s job. |
-| Player | Working (M10) | `World::player()`: `level.dat` `Data.Player`, else the newest `playerdata/*.dat` → `Player { position, yaw, pitch, dimension }`. |
+| Player | Working (M10, M17) | `World::player()`: `level.dat` `Data.Player`, else the newest player file (`players/data/*.dat` on 26.x saves, `playerdata/*.dat` before) → `Player { position, yaw, pitch, dimension }`. Before M17 only `playerdata/` was searched, so "To player" found nothing on 26.x saves without `Data.Player`. |
 | Live reload | Working (M10) | `RegionWatcher`, `World::reload_chunks`, `session_locked`; see "Live reload" below. |
 | Block entities | Working (M16) | Signs, banners, heads, decorated pots with the NBT their look needs; see "Block entities" below. |
-| Entities | Working (M4, M16) | See "Entities" below: paintings, item frames, glow item frames, block, item and text displays, item components and framed maps' pictures. Mobs, armor stands and players: `Planned` (their geometry is in game code). |
+| Entities | Working (M4, M16, M17) | See "Entities" below: paintings (also inline and datapack variants), item frames, glow item frames, block, item and text displays, item components and framed maps' pictures; cows, mooshrooms, pigs, sheep, chickens, squid and glow squid, armor stands, and players. |
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
 | Picking (`pick`) | Working | `BlockGrid::pick(origin, dir, max_t, solid)` → `BlockHit { block, t, normal }`: clips the ray to the selection box and steps cell by cell (Amanatides–Woo DDA) to the first block whose id is `true` in `solid`. `BlockStates::pickable()` builds that table: everything but air, cave air, void air, barrier, light and structure void (`is_unseen`). Whole blocks only: a slab or flower counts as its full cube. Used by click to focus (M11). |
 | Far terrain (`lod`) | Working (M8 task 4) | Columns from `Heightmaps` + the two blocks they point at; see "Far terrain" below. |
@@ -115,7 +117,7 @@ Distant Horizons programs, M8 task 8).
 | Palette entry | `"minecraft:stone"` (all-string list), `{"": "minecraft:stone"}` (string inside a mixed list), `{id, properties}` (26.x), or `{Name, Properties}` (before 26.x) |
 | `data` | Long array of palette indices, `max(4, ⌈log2(len)⌉)` bits each, no spanning across longs, index = `y·256 + z·16 + x`. Absent when the palette has one entry. |
 | `biomes` | `{palette: ["minecraft:plains", …], data?}`: 64 cells of 4×4×4 blocks, `⌈log2(len)⌉` bits each (no minimum), no spanning, index = `y·16 + z·4 + x`. Absent `data` = one biome. |
-| `Data.Player` / `playerdata/<uuid>.dat` | `Pos: [d; x, y, z]` (feet), `Rotation: [f; yaw, pitch]`, `Dimension: "minecraft:overworld"` (before 1.16 an int: −1, 0, 1). |
+| `Data.Player` / `players/data/<uuid>.dat` (26.x) / `playerdata/<uuid>.dat` (older) | `Pos: [d; x, y, z]` (feet), `Rotation: [f; yaw, pitch]`, `Dimension: "minecraft:overworld"` (before 1.16 an int: −1, 0, 1). |
 | Region header | 8 KiB: 1024 location entries (offset, sectors), then 1024 big-endian save times (seconds), entry = `x + 32·z` of the chunk in the region. |
 
 ### Block grid
@@ -196,14 +198,17 @@ read_map(&root, id) → Option<MapPicture>
 | Piece | Detail |
 |---|---|
 | Files | `entities/r.X.Z.mca` next to the dimension's region folder (`World::entity_dir`); chunk NBT `{DataVersion, Position, Entities: [...]}`. No folder or region file → no entities |
-| Kept | `minecraft:painting`, `item_frame`, `glow_item_frame`, `block_display`, `item_display`, `text_display` whose `Pos` (floored) is inside the selection; riders (`Passengers`) included. Other types count as `skipped` |
+| Kept | `minecraft:painting`, `item_frame`, `glow_item_frame`, `block_display`, `item_display`, `text_display`, `cow`, `mooshroom`, `pig`, `sheep`, `chicken`, `squid`, `glow_squid`, `armor_stand` whose `Pos` (floored) is inside the selection; riders (`Passengers`) included. Other types count as `skipped` |
 | Common | `Entity { id, pos: DVec3 (Pos), rotation: [yaw, pitch] (Rotation, default 0), kind }` |
-| Painting | `variant` (string id; also `Variant`/`Motive`; `None` if inline), `facing` (byte 0 south, 1 west, 2 north, 3 east; key `facing` or `Facing`), `block_pos` (int array, or `TileX/Y/Z`, else floor of Pos) |
+| Painting | `variant`: `PaintingRef::Id` (string id; also `Variant`/`Motive`) or `PaintingRef::Inline` (an inline `{asset_id, width, height}` compound, M17; also an id the save's datapacks define, see below), `facing` (byte 0 south, 1 west, 2 north, 3 east; key `facing` or `Facing`), `block_pos` (int array, or `TileX/Y/Z`, else floor of Pos) |
 | Item frame | `glow`, `Facing` (byte 0 down, 1 up, 2 north, 3 south, 4 west, 5 east), `block_pos`, `Item` (`ItemStack { id, count, components, map }`, see "Item components" below), `ItemRotation` 0–7, `Invisible` |
 | Block display | `block_state` as `{Name, Properties}` or `{id, properties}` → `BlockState`; `Display` |
 | Item display | `item`, `item_display` mode string (default `none`); `Display` |
 | Text display (M16) | `text` (a text component, as for signs), `line_width` (default 200), `background` (ARGB int, default `0x40000000`), `default_background`, `text_opacity` (byte, default 255), `shadow`, `see_through` (kept, not drawn differently), `alignment` (`center` / `left` / `right`), `brightness: {block, sky}` (only `block` kept); `Display` |
 | Display | `transformation`: 16 floats (row-major) or `{translation, left_rotation, scale, right_rotation}` (rotations as `[x, y, z, w]` quaternions or `{angle, axis}`) → `Mat4` = T · L · S · R, identity if missing; `billboard` fixed / vertical / horizontal / center |
+| Mob (M17) | `Mob { kind, baby, variant, color, sheared }`: `baby` from `Age` < 0 or `IsBaby` 1; `variant` from `variant` (cows, pigs, chickens, 1.21.5+, e.g. `minecraft:cold`) or `Type` (mooshrooms, `red` / `brown`); sheep `Color` (dye id 0–15) and `Sheared` |
+| Armor stand (M17) | `ArmorStand { pose, small, show_arms, base_plate, invisible, marker, equipment }`: `Pose.{Head, Body, LeftArm, RightArm, LeftLeg, RightLeg}` (degrees; missing parts keep the game's default pose), `Small`, `ShowArms`, `NoBasePlate`, `Invisible`, `Marker` |
+| Equipment (M17) | `Equipment { head, chest, legs, feet, mainhand, offhand, left_handed }`: the 1.21.5+ `equipment` compound, else `ArmorItems` (feet first) and `HandItems`; `LeftHanded`. Items read like framed items, with `equippable.asset_id` as `ItemComponents::equipment_asset` |
 | Errors | Unreadable chunks → `failed_chunks`; supported entities without required data (Pos, facing, block state) → `invalid`, both logged; the load goes on |
 
 **Item components** (M16 task 8, `aktis_assets::ItemComponents`): read from the stack's
@@ -227,8 +232,26 @@ read_map(&root, id) → Option<MapPicture>
 malformed file (not 16 384 colours) is logged and leaves `map` empty. Markers, banners and
 the scale aren't read.
 
+**Players** (M17): `world.load_players(dim, &selection) → Vec<Entity>` reads `level.dat`'s
+`Data.Player` and every `players/data/*.dat` and `playerdata/*.dat`, once per UUID (`UUID`
+int array, or `UUIDMost` / `UUIDLeast`), keeping those in `dim` whose feet are inside the
+selection. Each is an `EntityKind::Player(PlayerData { id, equipment })` with `Pos` and
+`Rotation`; armour comes from `Inventory` slots 100–103, the off hand from slot −106 and the
+main hand from the hotbar slot `SelectedItemSlot`. Unreadable files are logged and skipped.
+The app appends them to `load_entities`' list.
+
+**Datapack painting variants** (M17, `datapacks.rs`): when the selection holds paintings
+with an id, `load_entities` reads `data/<ns>/painting_variant/*.json` from the save's
+enabled datapacks (`level.dat` `DataPacks.Enabled` entries `file/<name>`, as folders or
+zips in `datapacks/`; every pack there when `DataPacks` is missing) and turns the ids they
+define into `PaintingRef::Inline`. Built-in packs (`vanilla`, feature packs) are the jar's.
+
 Real 26.3 saves (radius 4 around spawn): Test has 2 paintings (`changing`, `fighters`, facing
 east, `block_pos` form) among 86 entities; Test2 has none of the supported types (122 others).
+M17 (radius 8 around spawn, 2026-12-05): Test keeps 49 (2 paintings, chickens, pigs, cows,
+sheep and squid, one a baby), 28 others skipped; Test2 keeps 26 mobs plus its one player
+(read from `players/data/`), 141 others skipped. Both list only `vanilla` in
+`DataPacks.Enabled`.
 
 ### Block entities (`block_entities.rs`, `text.rs`, M16 task 1)
 
@@ -277,8 +300,11 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
 - Oversized chunks stored in external `c.<x>.<z>.mcc` files are not read (they count as
   `failed`). Rare; add if a real world needs it.
 - `BlockId` is `u16` (65 536 states). Enough for vanilla; revisit for heavily modded worlds.
-- Inline painting variants (a compound instead of an id) aren't supported: `None`, drawn
-  as nothing. (Planned: roadmap M17 task 1.)
+- Mobs read only what their rest pose shows (variant, baby, wool); their equipment, names,
+  leashes, saddles and riders' seats aren't read. Mobs other than the seven above count as
+  `skipped`. (Decided M17: mobs first.)
+- Players are drawn where the save last saw them, at their saved yaw, standing. A player
+  file that names another dimension is left out. (Default: accept.)
 - The rule for missing sky arrays in sections that hold blocks is inferred from the test
   saves (the documented rule contradicts them). A uniformly lit section made only of glass,
   or a fully dark all-air cave section under an open column, would read wrong. (Default:

@@ -178,6 +178,17 @@ pub fn decode_skin(png: &[u8]) -> Result<RgbaImage, AssetError> {
     })
 }
 
+/// Whether a skin is laid out for the slim (3 px) arms: the column right of a slim right
+/// arm's back (texels x 54–55, y 20–31, scaled to the skin's width) is see-through. Only
+/// 64×64-style skins can be slim; a guess for skin files without a profile (M17).
+pub fn skin_is_slim(img: &RgbaImage) -> bool {
+    if img.height != img.width || img.width < 64 {
+        return false;
+    }
+    let k = i64::from(img.width / 64);
+    (54 * k..56 * k).all(|x| (20 * k..32 * k).all(|y| img.pixel(x, y)[3] == 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,6 +233,25 @@ mod tests {
         assert_eq!(default_skin(Some(0xFFFF_FFFF)), DEFAULT_SKINS[17]);
         // Both halves of the UUID count.
         assert_eq!(default_skin(Some(3u128 << 64)), DEFAULT_SKINS[3]);
+    }
+
+    #[test]
+    fn slim_skins_are_guessed_from_the_arm_column() {
+        let mut wide = RgbaImage::new(64, 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                wide.set(x, y, [10, 20, 30, 255]);
+            }
+        }
+        assert!(!skin_is_slim(&wide));
+        let mut slim = wide.clone();
+        for y in 20..32 {
+            for x in 54..56 {
+                slim.set(x, y, [0; 4]);
+            }
+        }
+        assert!(skin_is_slim(&slim));
+        assert!(!skin_is_slim(&RgbaImage::new(64, 32)));
     }
 
     #[test]

@@ -22,7 +22,7 @@ finishes.
 | M14 | Materials & lighting | Per-block material overrides, glass refraction, subsurface scattering, light grid, sampling modes | Done |
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Done |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Done |
-| M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Planned |
+| M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | In progress |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Planned |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Planned |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings | Planned |
@@ -2369,7 +2369,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M17: Entities & players (planned)
+### M17: Entities & players (in progress)
 
 Goal: people and creatures in the scene, from the save or placed by hand.
 
@@ -2380,20 +2380,64 @@ Decisions:
    asks. [Both; the download only on the user's click]
 3. Placed props saved in the project. [Yes, `[[props]]` in the project file]
 
-- [ ] 1. **Entity reading** (world): mobs, armor stands, players from entity files and
+Answers (maintainer, 2026-12-05, all defaults):
+
+1. Mobs first: armor stands, players, cow, pig, sheep, chicken, squid, mooshroom; more on
+   request.
+2. Skins from a file the user picks or downloaded by player name; the download happens only
+   on the user's click, even with Home › Minecraft › Skins › Download off.
+3. Props are saved in the project as `[[props]]`.
+4. Props reach the engines through a separate small **prop layer** per engine (extra buffers
+   in the preview, a second quad grid traced beside the first in the path tracer, an extra
+   draw in the shader-pack terrain passes), rebuilt in milliseconds; new ADR. Save entities
+   stay in the world mesh.
+5. Entity geometry: Aktis's own box tables producing baked quads, as M16's heads (ADR 0035
+   extended); textures always from the user's jar.
+6. Entities from the save are drawn as saved and not editable in M17, with one switch each
+   for Mobs, Armor stands and Players; Players from the save are off by default.
+7. Mob pose: the rest pose, the whole mob turned by `Rotation` yaw and the head tilted by its
+   pitch. Read baby, sheep colour and sheared, mooshroom red or brown, and the 1.21.5+ cow,
+   pig and chicken variants; glow squid included, lit only by its texture.
+8. Props are players and armor stands only; mobs as props later.
+9. UI: a Props section with a list (add, rename, delete) and fields for position, yaw and
+   head, body, arm and leg angles; **Place** reuses Focus's click-to-pick to drop a prop on
+   the clicked block. No drag gizmo in M17.
+10. Animation: tracks `props.<name>.position` (vec3), `.yaw`, and `.head`, `.body`,
+    `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 of degrees). Prop names are
+    unique; renaming renames the tracks. Props live in `aktis_scene::Scene`, so `scene_at`
+    animates them.
+11. A picked or downloaded skin is copied into the project's `skins/` folder; Classic or Slim
+    is a choice on the prop, guessed from the arm pixels when the skin is loaded.
+12. Armor from the 1.21.2+ `equipment` assets with leather dye; no trims or glint. Held items
+    use the item models' `thirdperson_*` display transforms.
+13. Datapack paintings: `data/<ns>/painting_variant/*.json` from the save's `datapacks/`
+    folders and zips enabled in `level.dat` (all when it lists none); textures from the
+    resource packs.
+14. Task 6: shields plain or with their banner pattern; tridents with their entity model;
+    copper golem statues in all four poses and oxidation stages.
+15. Shader packs draw entities and props as terrain with `mc_Entity` −1 until M19.
+16. Built in rounds with a review between: tasks 1–3, then 4, then 5–6.
+
+- [x] 1. **Entity reading** (world): mobs, armor stands, players from entity files and
       `playerdata`; painting variants from the save's datapacks and inline variants *(M16
       leftover; world.md, render-core.md)*. *Verify:* generated entity-file tests; a
-      datapack painting variant shows.
-- [ ] 2. **Armor stands** (render) *(Chunky: ArmorStand)*: pose, arms, base plate, worn armor
+      datapack painting variant shows. Done (round 1): players also from 26.x
+      `players/data/`, which fixed "To player" on 26.x saves.
+- [x] 2. **Armor stands** (render) *(Chunky: ArmorStand)*: pose, arms, base plate, worn armor
       and held items. *Verify:* fixture pose test.
 - [ ] 3. **Players and skins** (assets, render) *(Chunky: PlayerEntity, MojangApi)*: classic
       and slim models, second layer, skin from file or download. *Verify:* skin UV layout
-      test with a handmade skin.
+      test with a handmade skin. Round 1: save players drawn with their profile or default
+      skin (wide and slim, 64 × 32 skins), Mobs / Armor stands / Players switches;
+      `skin_is_slim` is ready, the file picker and download by name come with task 4's
+      props.
 - [ ] 4. **Pose editor and props** (app) *(Chunky: Poser dialog, EntitiesTab)*: place, move,
       pose and delete players and armor stands; head, arm and leg angles; animatable.
       *Verify:* project round trip.
-- [ ] 5. **Common mobs** (assets, render) *(Chunky: Cow, Pig, Sheep, Chicken, Squid,
-      Mooshroom entities)*. *Verify:* fixture per mob.
+- [x] 5. **Common mobs** (assets, render) *(Chunky: Cow, Pig, Sheep, Chicken, Squid,
+      Mooshroom entities)*. *Verify:* fixture per mob. Drawn in round 1 with the entity
+      reading (decision 1): mesh fixtures for cow, sheep and glow squid plus babies, unit
+      tests for every model table and texture path; by eye on the Test save.
 - [ ] 6. **Special item renderers and copper golem statues** (assets, render) *(M16
       leftover, decision 10; assets.md "Item models")*: items whose definition is `special`
       (chests, shulker boxes, banners, heads, shields, tridents, decorated pots, conduits)

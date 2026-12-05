@@ -445,6 +445,19 @@ how many were meshed. Run on the 26.3 test saves (2026-12-04): Test has 32 decor
 near spawn (all 32 meshed since task 6, 20 quads each) and no signs, banners or heads;
 Test2 has no block entities there.
 
+M17 round 1 (entity reading, armor stands, players, mobs) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-assets | `equipment.rs`: `parses_layers_and_dye` (layer types, texture paths, `color_when_undyed` and dye tints), `legacy_materials_and_armor_ids` (the `models/armor` fallback with the leather overlay, `armor_asset` for gold, turtle and `equippable`); `skin.rs`: `slim_skins_are_guessed_from_the_arm_column`; `painting.rs`: `from_parts` checks the size range |
+| aktis-world | `living.rs`: `mobs_read_their_variants` (cow variant and baby, sheep colour and sheared, mooshroom `Type`, unsupported mobs skipped), `armor_stands_in_new_and_old_forms` (pose, flags, `equipment` and `ArmorItems`/`HandItems`), `players_read_uuid_and_inventory` (both UUID forms, armour slots, off hand, selected hotbar slot); `player.rs`: `reads_26_x_player_files_and_every_player` (`players/data/`, `level.dat` and files once per UUID, dimension and selection filters); `datapacks.rs`: `enabled_packs_and_their_painting_variants` (`DataPacks.Enabled`, folder and zip packs, all packs without the list); `entities.rs`: inline painting variants |
+| aktis-render | `mesh/living.rs`: `cow_body_lies_along_the_cow`, `cold_cow_horns_point_forward_from_the_head`, `model_root_puts_the_feet_on_the_position_facing_yaw`, `armor_stand_default_pose_and_base_plate`, `player_skin_layout`, `armor_pieces_cover_their_parts`, `wool_colours_follow_the_dye`, `squid_tentacles_ring_the_body`, `mob_textures_try_26_x_then_older_places`; `mesh/tests.rs` with handmade textures (`living_pack`: a coordinate-coloured armor stand, wide Steve, cold cow, sheep and wool, glow squid and an `iron` equipment asset): `armor_stands_follow_their_pose_with_armour_and_items`, `players_show_their_skin_layout` (texels of head, hat, body, arms on the right faces, wide and slim through `Skins`), `mobs_use_their_variant_textures_and_models`, `baby_mobs_keep_a_full_size_head`, `inline_painting_variants_draw_like_registry_ones` |
+| aktis-app | `skins.rs`: `players_are_looked_up_by_uuid_only_with_downloads`; `world_look.rs`: `switches_pick_the_shown_entities`; project files: the new `[world]` switches round-trip and default to on, on, off |
+
+`mesh_real` now adds the save's players to its entities and prints how many it found. Run
+on the 26.3 saves (radius 8, 2026-12-05): Test meshes all 49 entities (2 778 quads), Test2
+its 26 mobs and 1 player (1 554 quads); none skipped.
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

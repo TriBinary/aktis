@@ -774,7 +774,7 @@ fn block_state_light_levels_reach_vertices() {
 
 use aktis_world::{
     Billboard, BlockDisplay, Display, Entity, EntityKind, ItemDisplay, ItemFrame, ItemStack,
-    Painting,
+    Painting, PaintingRef,
 };
 use glam::{DVec3, Mat4};
 
@@ -922,7 +922,7 @@ fn paintings_are_boxes_with_front_back_and_edges() {
         entity(
             pos,
             EntityKind::Painting(Painting {
-                variant: Some(format!("minecraft:{variant}")),
+                variant: Some(PaintingRef::Id(format!("minecraft:{variant}"))),
                 facing: Direction::East,
                 block_pos: IVec3::new(5, 3, 1),
             }),
@@ -1319,7 +1319,7 @@ fn entity_quads_record_the_block_they_are_in() {
     let painting = entity(
         pos,
         EntityKind::Painting(Painting {
-            variant: Some("minecraft:wide".into()),
+            variant: Some(PaintingRef::Id("minecraft:wide".into())),
             facing: Direction::East,
             block_pos: IVec3::new(5, 3, 1),
         }),
@@ -2434,4 +2434,382 @@ fn text_displays_show_both_sides_glow_and_tile() {
     let width = (a.1.x - a.0.x) + (b.1.x - b.0.x);
     assert!((width - 242.0 * 0.025).abs() < 1e-3, "{width}");
     assert_eq!(far[0].1[0].emission(), 0);
+}
+
+// ---------------------------------------------------------------------------------------
+// Mobs, armor stands and players (M17).
+
+/// A texture whose texel (x, y) is coloured (4x, 4y, 0): sampling a face tells which texel
+/// it shows. `w` × `h` texels (a skin is 64 × 64).
+fn coordinate_png(pack: &Pack, name: &str, w: u32, h: u32) -> image::RgbaImage {
+    let img = image::RgbaImage::from_fn(w, h, |x, y| {
+        image::Rgba([(x * 4) as u8, (y * 4) as u8, 0, 255])
+    });
+    let p = pack.0.join(format!("assets/minecraft/textures/{name}.png"));
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    img.save(p).unwrap();
+    img
+}
+
+/// The texel (x, y) a quad shows at its centre, read back from the texture array (for
+/// [`coordinate_png`] textures).
+fn sampled_texel(assets: &MeshAssets, v: &[Vertex; 4]) -> (u32, u32) {
+    let t = assets.textures();
+    let uv = (v[0].uv() + v[2].uv()) / 2.0;
+    let size = t.size() as usize;
+    // A quarter texel in: face centres often fall on texel edges.
+    let at = |c: f32| (c * size as f32 + 0.25) as usize;
+    let (x, y) = (at(uv.x), at(uv.y));
+    let i = ((usize::from(v[0].layer) * size + y) * size + x) * 4;
+    let px = &t.mip_data(0)[i..i + 4];
+    (u32::from(px[0]) / 4, u32::from(px[1]) / 4)
+}
+
+fn living_pack(tag: &str) -> Pack {
+    let pack = entity_pack(tag);
+    coordinate_png(&pack, "entity/armorstand/armorstand", 64, 64);
+    coordinate_png(&pack, "entity/player/wide/steve", 64, 64);
+    coordinate_png(&pack, "entity/cow/cow_cold", 64, 64);
+    coordinate_png(&pack, "entity/sheep/sheep", 64, 32);
+    coordinate_png(&pack, "entity/sheep/sheep_wool", 64, 32);
+    coordinate_png(&pack, "entity/squid/glow_squid", 64, 32);
+    coordinate_png(&pack, "entity/equipment/humanoid/iron", 64, 32);
+    pack.write(
+        "assets/minecraft/equipment/iron.json",
+        r#"{"layers": {"humanoid": [{"texture": "minecraft:iron"}]}}"#,
+    );
+    pack
+}
+
+fn living(pos: DVec3, rotation: [f32; 2], kind: EntityKind) -> Entity {
+    Entity {
+        id: "test".into(),
+        pos,
+        rotation,
+        kind,
+    }
+}
+
+fn mob(kind: aktis_world::MobKind, variant: Option<&str>) -> EntityKind {
+    EntityKind::Mob(aktis_world::Mob {
+        kind,
+        baby: false,
+        variant: variant.map(str::to_owned),
+        color: 0,
+        sheared: false,
+    })
+}
+
+#[test]
+fn armor_stands_follow_their_pose_with_armour_and_items() {
+    use aktis_world::{ArmorStand, Equipment, Pose};
+    let pack = living_pack("stand");
+    let stand = |pose: Pose, equipment: Equipment| {
+        living(
+            DVec3::new(0.5, 0.0, 0.5),
+            [0.0, 0.0],
+            EntityKind::ArmorStand(ArmorStand {
+                pose,
+                small: false,
+                show_arms: true,
+                base_plate: true,
+                invisible: false,
+                marker: false,
+                equipment,
+            }),
+        )
+    };
+    let (mesh, stats, assets) =
+        mesh_entities_in(&pack, &[], &[stand(Pose::STANDING, Equipment::default())]);
+    assert_eq!((stats.drawn, stats.skipped), (1, 0));
+    let quads = world_quads(&mesh);
+    // 9 parts of 6 faces (neck, 4 body boxes, 2 legs, 2 arms, base plate) = 10 boxes.
+    assert_eq!(quads.len(), 60);
+    let (lo, hi) = bounds_of(quads.iter().flat_map(|(p, _)| p.iter()));
+    let origin = mesh.origin.as_vec3();
+    // Base plate 12 px square on the ground, the right arm 7 px out to the west; the neck
+    // (7 px, hung 1 px down) tops out at 30 px (all lifted 0.001 by the game's 1.501).
+    assert!(
+        close(
+            lo + origin,
+            Vec3::new(0.5 - 7.0 / 16.0, 0.001, 0.5 - 6.0 / 16.0)
+        ),
+        "{lo}"
+    );
+    assert!((hi.y + origin.y - 30.0 / 16.0 - 0.001).abs() < 2e-3, "{hi}");
+    // The base plate's top shows texels (12..24, 32..44).
+    let top = quads
+        .iter()
+        .find(|(p, v)| {
+            v[0].direction() == Direction::Up
+                && p.iter().all(|c| (c.y + origin.y - 1.0 / 16.0).abs() < 2e-3)
+        })
+        .unwrap();
+    assert_eq!(sampled_texel(&assets, &top.1), (18, 38));
+
+    // The right arm raised forward (−90° about X) reaches out to the south (+Z) on the west
+    // side; a helmet and a held gem add quads.
+    let pose = Pose {
+        right_arm: Vec3::new(-90.0, 0.0, 0.0),
+        ..Pose::STANDING
+    };
+    let gem = Equipment {
+        mainhand: Some(ItemStack::new("minecraft:gem")),
+        ..Equipment::default()
+    };
+    let helmet = Equipment {
+        head: Some(ItemStack::new("minecraft:iron_helmet")),
+        ..gem.clone()
+    };
+    let (mesh, stats, _) = mesh_entities_in(&pack, &[], &[stand(pose, gem)]);
+    assert_eq!(stats.drawn, 1);
+    let quads = world_quads(&mesh);
+    let origin = mesh.origin.as_vec3();
+    let (_, hi) = bounds_of(quads.iter().flat_map(|(p, _)| p.iter()));
+    // The arm is 12 px from the shoulder; the item sticks out further.
+    assert!(hi.z + origin.z > 0.5 + 10.0 / 16.0, "{hi}");
+    assert!(quads.len() > 60, "the gem adds its faces");
+    // The helmet: head and hat boxes (12 faces), 1 and 1.5 px bigger than an 8 px head.
+    let (mesh, _, _) = mesh_entities_in(&pack, &[], &[stand(pose, helmet)]);
+    let with = world_quads(&mesh);
+    assert_eq!(with.len(), quads.len() + 12);
+    let extra: Vec<_> = with
+        .iter()
+        .filter(|q| !quads.iter().any(|o| o.0 == q.0))
+        .collect();
+    let (a, b) = bounds_of(extra.iter().flat_map(|(p, _)| p.iter()));
+    assert!(((b.x - a.x) - 11.0 / 16.0).abs() < 2e-3, "{}", b.x - a.x);
+}
+
+#[test]
+fn players_show_their_skin_layout() {
+    use aktis_assets::{SkinOwner, SkinTexture, Skins};
+    use aktis_world::{Equipment, PlayerData};
+    let pack = living_pack("player");
+    let player = |id: Option<u128>| {
+        living(
+            DVec3::new(0.5, 0.0, 0.5),
+            [0.0, 0.0],
+            EntityKind::Player(PlayerData {
+                id,
+                equipment: Equipment::default(),
+            }),
+        )
+    };
+    // No skins: the default skin for no UUID (wide Steve).
+    let (mesh, stats, assets) = mesh_entities_in(&pack, &[], &[player(None)]);
+    assert_eq!(stats.drawn, 1);
+    let quads = world_quads(&mesh);
+    assert_eq!(quads.len(), 12 * 6, "6 parts, each with its outer layer");
+    let origin = mesh.origin.as_vec3();
+    // The head's front faces south (+Z) and shows the face (8..16, 8..16); the outer layer
+    // (hat) the hat's face (40..48, 8..16).
+    let fronts: Vec<(u32, u32)> = quads
+        .iter()
+        .filter(|(p, v)| {
+            v[0].direction() == Direction::South && p.iter().all(|c| c.y + origin.y > 1.3)
+        })
+        .map(|(_, v)| sampled_texel(&assets, v))
+        .collect();
+    assert!(
+        fronts.contains(&(12, 12)) && fronts.contains(&(44, 12)),
+        "{fronts:?}"
+    );
+    // The right arm (front texels 44..48, 20..32) is on the west side (−X) when facing south.
+    let right_arm = quads
+        .iter()
+        .find(|(_, v)| {
+            v[0].direction() == Direction::South && sampled_texel(&assets, v) == (46, 26)
+        })
+        .unwrap();
+    assert!(bounds_of(right_arm.0.iter()).1.x + origin.x < 0.5);
+    // 15/16 size: the head's top at 32 px × 0.9375 (plus the hat's half pixel).
+    let (_, hi) = bounds_of(quads.iter().flat_map(|(p, _)| p.iter()));
+    assert!(
+        (hi.y + origin.y - (32.5 * 0.9375 / 16.0 + 0.001)).abs() < 3e-3,
+        "{hi}"
+    );
+
+    // A looked-up slim skin: 3 px arms, the front at texels 44..47.
+    let mut skins = Skins::new();
+    let mut slim = aktis_assets::RgbaImage::new(64, 64);
+    for y in 0..64 {
+        for x in 0..64 {
+            slim.set(x, y, [(x * 4) as u8, (y * 4) as u8, 0, 255]);
+        }
+    }
+    skins.insert_image("abc", slim);
+    skins.insert_owner(
+        SkinOwner::Id(7),
+        SkinTexture {
+            url: "https://textures.minecraft.net/texture/abc".into(),
+            hash: "abc".into(),
+            slim: true,
+        },
+    );
+    let grid = BlockGrid::new(Selection::new(IVec3::splat(-16), IVec3::splat(31)));
+    let stack = pack.stack();
+    let entities = [player(Some(7))];
+    let assets = MeshAssets::build_for_grid(&stack, &grid, &entities, &skins, 128);
+    let mut mesh = mesh_world(&grid, &assets);
+    mesh_entities(&entities, &assets, &mut mesh);
+    let quads = world_quads(&mesh);
+    let arm = quads
+        .iter()
+        .find(|(_, v)| {
+            v[0].direction() == Direction::South
+                && sampled_texel(&assets, v).1 == 26
+                && (44..48).contains(&sampled_texel(&assets, v).0)
+        })
+        .unwrap();
+    let (a, b) = bounds_of(arm.0.iter());
+    assert!(
+        ((b.x - a.x) - 3.0 * 0.9375 / 16.0).abs() < 2e-3,
+        "slim arm {}",
+        b.x - a.x
+    );
+    assert_eq!(sampled_texel(&assets, &arm.1), (45, 26));
+}
+
+#[test]
+fn mobs_use_their_variant_textures_and_models() {
+    use aktis_world::MobKind;
+    let pack = living_pack("mobs");
+    let at = DVec3::new(0.5, 0.0, 0.5);
+    let (mesh, stats, assets) = mesh_entities_in(
+        &pack,
+        &[],
+        &[living(
+            at,
+            [0.0, 0.0],
+            mob(MobKind::Cow, Some("minecraft:cold")),
+        )],
+    );
+    assert_eq!(stats.drawn, 1);
+    let quads = world_quads(&mesh);
+    // Head, muzzle, 2 horns, body, udder, wool, 4 legs: 11 boxes.
+    assert_eq!(quads.len(), 66);
+    // The muzzle's front (texels 10..16, 34..37) faces south, in front of the head.
+    let muzzle = quads
+        .iter()
+        .find(|(_, v)| {
+            v[0].direction() == Direction::South && sampled_texel(&assets, v) == (13, 35)
+        })
+        .unwrap();
+    let origin = mesh.origin.as_vec3();
+    assert!((bounds_of(muzzle.0.iter()).0.z + origin.z - (0.5 + 15.0 / 16.0)).abs() < 2e-3);
+    // A missing texture (a warm cow here) draws nothing.
+    let (_, stats, _) = mesh_entities_in(
+        &pack,
+        &[],
+        &[living(
+            at,
+            [0.0, 0.0],
+            mob(MobKind::Cow, Some("minecraft:warm")),
+        )],
+    );
+    assert_eq!((stats.drawn, stats.skipped), (0, 1));
+
+    // Sheep: body and wool, the wool tinted with the dye; sheared: body only (no undercoat
+    // texture in this pack).
+    let sheep = |color: u8, sheared: bool| {
+        living(
+            at,
+            [90.0, 0.0],
+            EntityKind::Mob(aktis_world::Mob {
+                kind: MobKind::Sheep,
+                baby: false,
+                variant: None,
+                color,
+                sheared,
+            }),
+        )
+    };
+    let (mesh, _, _) = mesh_entities_in(&pack, &[], &[sheep(14, false)]);
+    let quads = world_quads(&mesh);
+    assert_eq!(quads.len(), 12 * 6);
+    let red = aktis_assets::DyeColor::Red
+        .texture_rgb()
+        .map(|c| (f32::from(c) * 0.75) as u8);
+    assert_eq!(quads.iter().filter(|(_, v)| v[0].tint() == red).count(), 36);
+    let (mesh, _, _) = mesh_entities_in(&pack, &[], &[sheep(14, true)]);
+    assert_eq!(world_quads(&mesh).len(), 36);
+
+    // Glow squid: unshaded, its tentacles hanging below the position.
+    let (mesh, _, _) = mesh_entities_in(
+        &pack,
+        &[],
+        &[living(
+            DVec3::new(0.5, 5.0, 0.5),
+            [0.0, 0.0],
+            mob(MobKind::GlowSquid, None),
+        )],
+    );
+    let quads = world_quads(&mesh);
+    assert_eq!(quads.len(), 9 * 6);
+    assert!(quads.iter().all(|(_, v)| !v[0].shaded()));
+    let (lo, hi) = bounds_of(quads.iter().flat_map(|(p, _)| p.iter()));
+    let origin = mesh.origin.as_vec3();
+    assert!(
+        (hi.y + origin.y - (5.0 + 0.801)).abs() < 2e-3 && lo.y + origin.y < 4.0,
+        "{lo} {hi}"
+    );
+}
+
+#[test]
+fn baby_mobs_keep_a_full_size_head() {
+    use aktis_world::MobKind;
+    let pack = living_pack("baby");
+    let cow = |baby: bool| {
+        living(
+            DVec3::new(0.5, 0.0, 0.5),
+            [0.0, 0.0],
+            EntityKind::Mob(aktis_world::Mob {
+                kind: MobKind::Cow,
+                baby,
+                variant: Some("cold".into()),
+                color: 0,
+                sheared: false,
+            }),
+        )
+    };
+    let height = |baby| {
+        let (mesh, _, _) = mesh_entities_in(&pack, &[], &[cow(baby)]);
+        let quads = world_quads(&mesh);
+        let (lo, hi) = bounds_of(quads.iter().flat_map(|(p, _)| p.iter()));
+        hi.y - lo.y
+    };
+    let (adult, baby) = (height(false), height(true));
+    assert!(baby < adult && baby > adult / 2.0, "{adult} {baby}");
+}
+
+#[test]
+fn inline_painting_variants_draw_like_registry_ones() {
+    let pack = entity_pack("inline-painting");
+    let painting = |variant: PaintingRef| {
+        entity(
+            DVec3::new(5.0 + 1.0 / 32.0, 3.5, 2.0),
+            EntityKind::Painting(Painting {
+                variant: Some(variant),
+                facing: Direction::East,
+                block_pos: IVec3::new(5, 3, 1),
+            }),
+        )
+    };
+    let inline = aktis_assets::PaintingVariant::from_parts("minecraft:wide_art", 2, 1).unwrap();
+    let (by_id, ..) = mesh_entities_in(
+        &pack,
+        &[],
+        &[painting(PaintingRef::Id("minecraft:wide".into()))],
+    );
+    let (by_value, stats, _) =
+        mesh_entities_in(&pack, &[], &[painting(PaintingRef::Inline(inline))]);
+    assert_eq!(stats.drawn, 1);
+    let pos = |m: &WorldMesh| {
+        world_quads(m)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pos(&by_id), pos(&by_value));
 }

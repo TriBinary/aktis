@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, framed maps' pictures, text displays, item components, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, framed maps' pictures, text displays, item components, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames; since M17, mobs, armor stands with their armour and items, and players with their skins), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
 since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
@@ -333,6 +333,44 @@ after the block entities' images (ADR 0034).
   tiles meeting edge to edge); unit tests for the map palette, wrapping, alignment, opacity
   and shadow.
 
+### Mobs, armor stands and players (`mesh/living.rs`, M17)
+
+`mesh_entities` draws `EntityKind::Mob`, `ArmorStand` and `Player` from Aktis's own box
+tables (ADR 0035, extended to entity models), in their rest pose, through the same sink as
+other entities. `MeshAssets::build_for_grid` loads their textures (mob textures, skins from
+`Skins`, equipment layers) into the shared texture array and the item and block models
+their gear and mushrooms need.
+
+| Piece | Detail |
+|---|---|
+| Model space | Game units: pixels, y down, front −Z, feet at y 24. A part moves to its offset and turns Z · Y · X; a box is `from`, `size`, `grow` (inflate) and a texture offset with the game's box UV layout |
+| Root | `T(pos) · Ry(−yaw) · S(scale) · T(0, lift, 0) · diag(1, −1, −1) / 16`: lift 1.501 px (squid 0.801), scale 0.9375 for players, 0.5 for small armor stands and baby squid |
+| Pitch | Mobs' and players' saved head pitch turns the head; nothing else moves (legs straight, arms down) |
+| Cow, mooshroom | 26.x (64 × 64 textures): body, head with horns and muzzle; `cold` adds the horns' and body's cold parts, `warm` its side horns. 64 × 32 textures (older jars) use the old cow. Textures `entity/cow/cow_<variant>`, `mooshroom_<red/brown>`, then the older names. Adult mooshrooms carry their mushroom's block model: two on the back, one on the head, placed as the game's mushroom layer does |
+| Pig | Body, head, snout, legs; `cold` adds its fur layer (64 × 64 textures) |
+| Sheep | The body texture, then the wool model (`sheep_wool`, grown) tinted with the wool colour: the dye's texture colour × 0.75, white `#E6E6E6`. Sheared sheep show `sheep_wool_undercoat` instead, when the jar has it |
+| Chicken | Body, head, beak, wattle, wings, legs; `cold` adds its comb |
+| Squid, glow squid | Body and eight tentacles in a ring, hanging straight. The glow squid is unshaded with no light |
+| Babies | The old baby layout: the head at full size moved by (0, y, z) px (cow 10, 4; pig 4, 4; sheep 8, 4; chicken 5, 2), the rest at half size; adult textures |
+| Armor stand | Base plate (counter-turned so it stays square to the world; not with `NoBasePlate` or `Marker`), the two leg sticks, the hip and shoulder bars, the body sticks, neck and, with `ShowArms`, arms; every part follows `Pose`. `Invisible` hides the stand, not its gear |
+| Player | The skin: head, body, arms (4 px, 3 px when slim), legs, each with its second layer grown 0.25 px (hat 0.5); 64 × 32 skins mirror the right limbs and have no second layer. Skin: the profile's (`Skins` owner by UUID, slim from its metadata), else `default_skin(uuid)` (slim when its path has `/slim/`) |
+| Armour | The humanoid armour model on 64 × 32 equipment textures, grown 1 px (helmet with hat 1.5 px; chest, boots) or 0.5 px (leggings), following the same pose; each layer tinted (`EquipmentLayer::tint`). Armour sits on the stand's head (0, 1, 0) and legs (±1.9, 11) joints |
+| Head items | Items without an equipment asset in the head slot: head · `T(0, −4, 0) · Ry(π) · S(10, −10, −10)` with the item's `head` display transform |
+| Held items | Arm · `Rx(−90°) · Ry(180°) · T(±1, 2, −10) · S(16)` with `thirdperson_righthand` / `_lefthand`; `LeftHanded` swaps the hands |
+
+- **Skipped:** an entity with no texture found draws nothing and counts as skipped; items
+  without a model (skulls and other special renderers, task 6) are left out of its gear.
+- **Reference:** Chunky's `ArmorStand`, `PlayerEntity`, `CowEntity`, `MooshroomEntity`,
+  `PigEntity`, `ChickenEntity`, `SheepEntity` and `SquidEntity` were read for the 26.x part
+  sizes and offsets only (GPL-3.0; no code taken). Tables were re-derived in the game's
+  y-down space and checked by mesh tests.
+- **Checked:** unit tests for the model tables (cow bounds and cold horns, the root's
+  orientation, the armor stand's pose, the player's layout and slim arms, armour parts, wool
+  colours, the squid ring, texture paths) and mesh tests with handmade textures (stand pose
+  with armour and items, a player's skin texels on the right faces, wide and slim, mob
+  variant textures and models, baby heads). By eye on the 26.3 Test save (path tracer):
+  sheep, a grey sheep, chickens and pigs in place and the right way up.
+
 ### Block entities (`mesh/block_entity.rs`, `mesh/text.rs`, M16)
 
 `mesh_block_entities(&grid, &assets, &mut mesh) → BlockEntityMeshStats { drawn, skipped,
@@ -641,7 +679,14 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
   (maintainer, end of M4). (Default: check once such a save exists.)
 - Billboarded displays face a fixed direction; facing the render camera would need meshing
   per camera. (Default: fixed.)
-- Painting variants from the save's datapacks aren't read. (Planned: roadmap M17 task 1.)
+- Painting variants from the save's datapacks and inline variants are drawn like registry
+  ones since M17 (`PaintingRef`).
+- Mobs (M17) approximations: 26.x babies have their own models and textures, but Aktis
+  draws the old baby layout with the adult texture; small armor stands are scaled 0.5
+  everywhere (the game's small model differs slightly); the pig's front legs sit at z −5
+  px (Chunky has −6); the mirroring of the warm cow's side horns isn't checked; no pig
+  saddles, chicken tail planes or glow squid light. (Default: accept until compared with
+  the game; smoke test.)
 - Framed maps, text displays and item components are checked on fixtures only (neither test
   save has them): the map's 1/128 lift and turn direction, the text display's 1 px shift and
   its back face haven't been compared with the game. Map markers and the frame's map

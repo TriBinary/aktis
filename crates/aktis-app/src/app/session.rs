@@ -148,7 +148,7 @@ impl AktisApp {
         self.session.preview.set_cloud_map(gpu, w.clouds.clone());
         let pack_world = Arc::new(PackWorld {
             grid: Arc::clone(&w.grid),
-            entities: Arc::clone(&w.entities),
+            entities: Arc::clone(&w.shown_entities),
             assets: w.assets,
             celestial: w.celestial,
             render_distance: (w.radius as f32 + 0.5) * 16.0,

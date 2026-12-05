@@ -141,7 +141,9 @@ impl MeshAssets {
     }
 
     /// Like [`Self::build_capped`], also loading what `entities` need (painting variants,
-    /// item frame and item models, block display states) for [`super::mesh_entities`].
+    /// item frame and item models, block display states; since M17 mob, armor stand and
+    /// player textures, armour and held items) for [`super::mesh_entities`]. Players show
+    /// default skins.
     pub fn build_with_entities(
         stack: &AssetStack,
         states: &BlockStates,
@@ -153,8 +155,8 @@ impl MeshAssets {
 
     /// Like [`Self::build_with_entities`] for `grid`'s block states, also drawing the sign
     /// text, composing the banners and loading the head textures of its block entities (M16)
-    /// for [`super::mesh_block_entities`]. Player heads take their skin from `skins` when it
-    /// has one, else a default skin. These pictures are packed into the texture array, which
+    /// for [`super::mesh_block_entities`]. Player heads and players take their skin from
+    /// `skins` when it has one, else a default skin. These pictures are packed into the texture array, which
     /// then has layers of at least the pictures' size (within the cap; ADR 0034).
     pub fn build_for_grid(
         stack: &AssetStack,
@@ -199,7 +201,9 @@ impl MeshAssets {
                 unknown_ids.push(id);
             }
         }
-        let mut entity_assets = EntityAssets::load(&mut builder, entities);
+        let no_skins = Skins::new();
+        let skins = grid.map_or(&no_skins, |(_, s)| s);
+        let mut entity_assets = EntityAssets::load(&mut builder, entities, skins);
         let unknown = builder.unknown;
 
         let mut wanted = referenced_textures(

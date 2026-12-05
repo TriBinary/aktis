@@ -253,6 +253,9 @@ y_range = [-64, 319]
 max_texture_size = 128
 biome_blend = 2                  # blocks, 0–7
 unknown_blocks = "mark"          # mark | hide
+mobs = true                      # draw the save's mobs (M17)
+armor_stands = true              # draw the save's armor stands (M17)
+players = false                  # draw the save's players (M17)
 watch = false                    # live reload
 
 [packs]
@@ -349,6 +352,9 @@ format number stays 1: both fields are optional.
 M10: `biome_blend` (0–7 blocks, clamped; missing = 2), `unknown_blocks` (`"mark"` or
 `"hide"`; missing = mark) and `watch` (live reload; missing = false), all always written.
 Files from before M10 open with these defaults; the format number stays 1.
+
+M17: `mobs`, `armor_stands` (missing = true) and `players` (missing = false), always
+written; they pick which save entities are drawn. The format number doesn't change.
 
 Reading the rest of a project file clamps hand-edited values: radius 0–128, `y_range`
 into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 048 576,

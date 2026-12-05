@@ -1,7 +1,9 @@
-//! How a loaded world looks beyond its blocks (M10): the biome blend radius and what
-//! unknown blocks show. Saved in `[world]` (`biome_blend`, `unknown_blocks`); changing them
-//! reloads the world on screen without reading chunks again (Apply).
+//! How a loaded world looks beyond its blocks (M10): the biome blend radius, what unknown
+//! blocks show, and which save entities are drawn (M17). Saved in `[world]` (`biome_blend`,
+//! `unknown_blocks`, `mobs`, `armor_stands`, `players`); changing them reloads the world on
+//! screen without reading chunks again (Apply).
 
+use aktis_world::{Entity, EntityKind};
 use serde::{Deserialize, Serialize};
 
 /// Default biome blend radius in blocks (the game's default).
@@ -36,6 +38,12 @@ pub struct WorldLook {
     pub biome_blend: u8,
     /// What unknown blocks show.
     pub unknown_blocks: UnknownBlocksChoice,
+    /// Draw the save's mobs (M17).
+    pub mobs: bool,
+    /// Draw the save's armor stands (M17).
+    pub armor_stands: bool,
+    /// Draw the save's players (M17); off by default.
+    pub players: bool,
 }
 
 impl Default for WorldLook {
@@ -43,6 +51,9 @@ impl Default for WorldLook {
         Self {
             biome_blend: DEFAULT_BIOME_BLEND,
             unknown_blocks: UnknownBlocksChoice::Mark,
+            mobs: true,
+            armor_stands: true,
+            players: false,
         }
     }
 }
@@ -56,5 +67,67 @@ impl WorldLook {
                 .min(aktis_render::mesh::BiomeTinting::MAX_RADIUS),
             ..self
         }
+    }
+
+    /// Whether save entity `e` is drawn; paintings, frames and displays always are.
+    pub fn shows(&self, e: &Entity) -> bool {
+        match e.kind {
+            EntityKind::Mob(_) => self.mobs,
+            EntityKind::ArmorStand(_) => self.armor_stands,
+            EntityKind::Player(_) => self.players,
+            _ => true,
+        }
+    }
+
+    /// The entities of `all` that are drawn.
+    pub fn shown(&self, all: &[Entity]) -> Vec<Entity> {
+        all.iter().filter(|e| self.shows(e)).cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aktis_world::{Mob, MobKind, PlayerData};
+
+    use super::*;
+
+    fn entity(kind: EntityKind) -> Entity {
+        Entity {
+            id: String::new(),
+            pos: glam::DVec3::ZERO,
+            rotation: [0.0; 2],
+            kind,
+        }
+    }
+
+    #[test]
+    fn switches_pick_the_shown_entities() {
+        let mob = entity(EntityKind::Mob(Mob {
+            kind: MobKind::Cow,
+            baby: false,
+            variant: None,
+            color: 0,
+            sheared: false,
+        }));
+        let player = entity(EntityKind::Player(PlayerData {
+            id: None,
+            equipment: Default::default(),
+        }));
+        let all = [mob, player];
+        let look = WorldLook::default();
+        assert_eq!(look.shown(&all).len(), 1, "players are off by default");
+        let look = WorldLook {
+            mobs: false,
+            players: true,
+            ..look
+        };
+        let shown = look.shown(&all);
+        assert!(matches!(
+            shown[..],
+            [Entity {
+                kind: EntityKind::Player(_),
+                ..
+            }]
+        ));
     }
 }

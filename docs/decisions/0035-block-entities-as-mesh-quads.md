@@ -1,6 +1,6 @@
 # 0035: Block entities are meshed into the shared world mesh from Aktis's own geometry tables
 
-- **Status:** Accepted (M16 tasks 2–3; per-state models since task 5; pots, bells, books and conduits in task 6; beacon beams, end portals and gateways, and flames in task 7)
+- **Status:** Accepted (M16 tasks 2–3; per-state models since task 5; pots, bells, books and conduits in task 6; beacon beams, end portals and gateways, and flames in task 7; extended to mobs, armor stands and players in M17)
 - **Date:** 2026-12-04
 - **Extends:** [ADR 0015](0015-shader-pack-geometry.md)
 
@@ -26,6 +26,16 @@ entities into the shared `WorldMesh` so all engines draw them.
    entities, draws their pictures (ADR 0034) and keeps where each landed by block position.
    Blocks whose look depends only on their state (chests, beds, shulker boxes, …) will be
    extra per-state models instead (M16 decision 5).
+
+## Amendment (M17): entity models
+
+Mobs, armor stands and players from the save follow the same rule (M17 decision 5): their
+parts are Aktis's own box tables in the game's model space (`mesh/living.rs`), baked into
+the shared `WorldMesh` through the entity sink, with textures, skins and equipment layers
+from the user's jar, packs and skin cache packed into the shared texture array. Unlike
+block entities their quads carry `QuadKind::Entity`, so shader packs see `mc_Entity` −1
+until M19 (M17 decision 15). Placed props will use a separate prop layer instead (M17
+decision 4, its own ADR with task 4).
 
 ## Consequences
 

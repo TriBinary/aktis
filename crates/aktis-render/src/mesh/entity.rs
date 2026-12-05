@@ -1,6 +1,7 @@
 //! Meshing the data-driven entities (M4 task 12): paintings, item frames with their item,
 //! block displays and item displays; since M16 task 8 also maps in frames (their picture),
-//! text displays and the item components that pick an item's models and tints. Their quads
+//! text displays and the item components that pick an item's models and tints; since M17
+//! mobs, armor stands and players (`living.rs`). Their quads
 //! go into the section meshes like block quads, at arbitrary positions and orientations.
 //!
 //! Conventions and the transforms used are listed in `docs/subsystems/render-core.md` →
@@ -11,13 +12,16 @@ use std::sync::Arc;
 
 use aktis_assets::{
     AlphaKind, BakedItemModel, BakedModel, Direction, DisplayContext, Font, ItemComponents,
-    ItemDefinition, ItemTint, PackedImage, PaintingVariant, ResourceLocation, RgbaImage,
+    ItemDefinition, ItemTint, PackedImage, PaintingVariant, ResourceLocation, RgbaImage, Skins,
     referenced_textures,
 };
-use aktis_world::{Billboard, BlockState, Display, Entity, EntityKind, ItemStack, TextDisplay};
+use aktis_world::{
+    Billboard, BlockState, Display, Entity, EntityKind, ItemStack, PaintingRef, TextDisplay,
+};
 use glam::{IVec3, Mat3, Mat4, Vec2, Vec3};
 
 use super::assets::{Entry, EntryBuilder};
+use super::living::LivingAssets;
 use super::map::map_image;
 use super::text::{draw_text_display, supersampling_of};
 use super::tint::GRASS;
@@ -39,7 +43,7 @@ const TEXT_TILE: u32 = 124;
 
 /// The models of one item in one display context, with each model's resolved tints.
 #[derive(Debug, Clone, Default)]
-struct ItemGeometry {
+pub(crate) struct ItemGeometry {
     parts: Vec<(Arc<BakedItemModel>, Vec<[u8; 3]>)>,
 }
 
@@ -63,6 +67,8 @@ struct TextPicture<T = PackedImage> {
 pub(crate) struct EntityAssets {
     /// By variant id; `None` = couldn't be loaded (logged once).
     paintings: HashMap<String, Option<PaintingVariant>>,
+    /// Textures of inline (and datapack) painting variants (M17).
+    inline_paintings: BTreeSet<ResourceLocation>,
     painting_back: Option<ResourceLocation>,
     /// Item frame states (`item_frame[map=…]`) and block display states.
     blocks: HashMap<BlockState, Entry>,
@@ -79,20 +85,29 @@ pub(crate) struct EntityAssets {
     maps: HashMap<i32, PackedImage>,
     /// Text display pictures by index in the entity list.
     texts: HashMap<usize, TextPicture>,
+    /// Mobs, armor stands and players (M17).
+    pub(crate) living: LivingAssets,
 }
 
 impl EntityAssets {
-    /// Loads what `entities` refer to.
-    pub(crate) fn load(builder: &mut EntryBuilder<'_>, entities: &[Entity]) -> Self {
+    /// Loads what `entities` refer to; players take their skins from `skins`.
+    pub(crate) fn load(builder: &mut EntryBuilder<'_>, entities: &[Entity], skins: &Skins) -> Self {
         let mut a = Self::default();
         a.prepare_texts(builder, entities);
-        for e in entities {
+        for (index, e) in entities.iter().enumerate() {
             match &e.kind {
                 EntityKind::Painting(p) => {
-                    let Some(id) = &p.variant else { continue };
-                    if !a.paintings.contains_key(id) {
-                        let v = load_painting(builder, id);
-                        a.paintings.insert(id.clone(), v);
+                    match &p.variant {
+                        None => continue,
+                        Some(PaintingRef::Id(id)) => {
+                            if !a.paintings.contains_key(id) {
+                                let v = load_painting(builder, id);
+                                a.paintings.insert(id.clone(), v);
+                            }
+                        }
+                        Some(PaintingRef::Inline(v)) => {
+                            a.inline_paintings.insert(v.texture.clone());
+                        }
                     }
                     a.painting_back = Some(PaintingVariant::back_texture());
                 }
@@ -127,9 +142,33 @@ impl EntityAssets {
                     }
                 }
                 EntityKind::TextDisplay(_) => {}
+                EntityKind::Mob(_) | EntityKind::ArmorStand(_) | EntityKind::Player(_) => {
+                    LivingAssets::load(&mut a, builder, skins, index, e);
+                }
             }
         }
         a
+    }
+
+    /// Loads block state `state`'s models (for entities drawing blocks).
+    pub(crate) fn load_block(&mut self, builder: &mut EntryBuilder<'_>, state: &BlockState) {
+        self.blocks
+            .entry(state.clone())
+            .or_insert_with_key(|s| builder.entry(s));
+    }
+
+    /// The loaded models of block state `state`.
+    pub(crate) fn block_entry(&self, state: &BlockState) -> Option<&Entry> {
+        self.blocks.get(state)
+    }
+
+    /// The loaded models of `it` in `ctx`.
+    pub(crate) fn item_geometry(
+        &self,
+        it: &ItemStack,
+        ctx: DisplayContext,
+    ) -> Option<&ItemGeometry> {
+        item(self, it, ctx)
     }
 
     /// Draws every text display's picture into [`Self::images`], cut into tiles.
@@ -213,10 +252,16 @@ impl EntityAssets {
                 ))
             })
             .collect();
+        self.living.finish(rects);
         self.images.clear();
     }
 
-    fn load_item(&mut self, builder: &mut EntryBuilder<'_>, item: &ItemStack, ctx: DisplayContext) {
+    pub(crate) fn load_item(
+        &mut self,
+        builder: &mut EntryBuilder<'_>,
+        item: &ItemStack,
+        ctx: DisplayContext,
+    ) {
         let key = item_key(item, ctx);
         if self.items.contains_key(&key) {
             return;
@@ -266,6 +311,7 @@ impl EntityAssets {
                 ),
         );
         set.extend(self.paintings.values().flatten().map(|v| v.texture.clone()));
+        set.extend(self.inline_paintings.iter().cloned());
         set.extend(self.painting_back.clone());
         set
     }
@@ -347,11 +393,11 @@ pub fn mesh_entities(
         let base = (e.pos - mesh.origin.as_dvec3()).as_vec3();
         match &e.kind {
             EntityKind::Painting(p) => {
-                let variant = p
-                    .variant
-                    .as_ref()
-                    .and_then(|id| ea.paintings.get(id))
-                    .and_then(|v| v.as_ref());
+                let variant = match &p.variant {
+                    Some(PaintingRef::Id(id)) => ea.paintings.get(id).and_then(|v| v.as_ref()),
+                    Some(PaintingRef::Inline(v)) => Some(v),
+                    None => None,
+                };
                 if let (Some(v), Some(back)) = (variant, &ea.painting_back) {
                     let m =
                         Mat4::from_translation(base) * Mat4::from_mat3(facing_rotation(p.facing));
@@ -407,6 +453,9 @@ pub fn mesh_entities(
                     let m = display_matrix(base, e.rotation, &t.display, &mut stats);
                     text_display(&mut sink, m, pic, t.brightness.unwrap_or(0));
                 }
+            }
+            EntityKind::Mob(_) | EntityKind::ArmorStand(_) | EntityKind::Player(_) => {
+                super::living::draw(&mut sink, ea, index, e, base);
             }
         }
         if sink.quads > before {
@@ -628,7 +677,7 @@ impl<'a> Sink<'a> {
     }
 
     /// A block state's models (as at `pos` for weighted choices), with its tint and light.
-    fn block(&mut self, m: Mat4, entry: &Entry, pos: IVec3) {
+    pub(crate) fn block(&mut self, m: Mat4, entry: &Entry, pos: IVec3) {
         for part in &entry.parts {
             let tint = entry.tint;
             self.model(
@@ -641,7 +690,7 @@ impl<'a> Sink<'a> {
     }
 
     /// An item's models with the display transform of `ctx`, then `m`.
-    fn item(&mut self, m: Mat4, g: &ItemGeometry, ctx: DisplayContext) {
+    pub(crate) fn item(&mut self, m: Mat4, g: &ItemGeometry, ctx: DisplayContext) {
         for (model, tints) in &g.parts {
             let mm = m * model.display.get(ctx).matrix();
             self.model(
