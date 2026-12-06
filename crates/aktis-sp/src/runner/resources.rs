@@ -181,6 +181,10 @@ pub struct Resources {
     pub clouds: Option<Tex>,
     /// The cloud map it was made from (meshed for `gbuffers_clouds`).
     pub cloud_map: Option<std::sync::Arc<aktis_assets::CloudMap>>,
+    /// The rain and snow textures, once given (M19 task 5c).
+    pub rain: Option<Tex>,
+    /// The snow texture.
+    pub snow: Option<Tex>,
     /// Linear filtering, clamped (colour buffers, lightmap).
     pub linear_clamp: wgpu::Sampler,
     /// Nearest, clamped (depth, unfilterable formats).
@@ -232,6 +236,8 @@ impl Resources {
             moon_uv: [glam::Vec2::ZERO, glam::Vec2::ONE],
             clouds: None,
             cloud_map: None,
+            rain: None,
+            snow: None,
             black: one("black", rgba, [0; 4]),
             linear_clamp: sampler(
                 "linear clamp",
@@ -280,6 +286,8 @@ impl Resources {
         self.sun = t.sun.as_ref().map(|i| tex("sun", i));
         self.moon = t.moon.as_ref().map(|i| tex("moon", i));
         self.moon_uv = t.moon_uv;
+        self.rain = t.rain.as_ref().map(|i| tex("rain", i));
+        self.snow = t.snow.as_ref().map(|i| tex("snow", i));
         self.cloud_map = t.clouds.clone();
         self.clouds = t.clouds.as_ref().map(|m| {
             texture_from_texels(

@@ -46,6 +46,12 @@ uses [Semantic Versioning](https://semver.org/).
   with the pack's `clouds=fast`. Packs that set `clouds=off` (BSL, Complementary) keep
   drawing only their own clouds.
 
+- Weather for shader packs: Light → Weather → Rain (0–1, keyable) makes it rain. Packs get
+  `rainStrength` and `wetness`, a greyer sky and fog, a fading sun, moon and stars, and
+  `gbuffers_weather` streaks round the camera that stop under roofs, with the resource
+  pack's `rain.png`, or `snow.png` in cold biomes. Projects save it as `[weather] rain`.
+  The preview and path tracer ignore it. ADR 0043.
+
 - Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
   of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
   per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a

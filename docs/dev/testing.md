@@ -573,6 +573,13 @@ M19 task 5b (clouds) added:
 |---|---|
 | aktis-sp | `clouds.rs`: `modes_parse`, `off_draws_nothing`, `fancy_boxes_leave_out_inner_faces` (merged runs, run ends, north and south sides only next to clear rows, across the map's repeat), `faces_carry_the_game_shading_and_texels`, `fast_is_one_layer_facing_both_ways`, `positions_are_relative_to_the_origin`, `texels_are_white_with_the_map_as_alpha`. `tests/clouds_gpu.rs` (GPU): `clouds_draw_with_gbuffers_clouds`, a handmade cloud map seen from below: box bottoms over cloud columns (shade, white opaque texel, stage 20), sky through clear ones, no sides with `clouds=fast`, nothing with `clouds=off`, clouds off or no map; a wrongly bound texture fails it (mutation check). `sky_gpu.rs` passes no cloud map |
 
+M19 task 5c (weather) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-scene | `weather_round_trips_clamps_and_is_clear_in_old_files` (`[weather] rain`, `rain()` clamped, NaN 0, files without it clear, the `weather.rain` track) |
+| aktis-sp | `weather.rs`: `columns_fill_the_radius`, `grid_columns_stop_at_the_highest_block` (cave air is air, snow per column), `no_streaks_without_rain`, `streaks_span_the_open_column_cut_at_texture_wraps`, `streaks_stop_at_the_ground_and_face_the_camera` (alpha, light), `rain_scrolls_down_faster_than_snow`, `positions_are_relative_to_the_origin`. `sky.rs`: `rain_fades_the_stars_sun_and_moon`. `uniforms/frame.rs`: `rain_darkens_the_sky_and_fog`. `tests/weather_gpu.rs` (GPU): `rain_and_snow_draw_with_gbuffers_weather`, a handmade pack and flat rain and snow textures, camera in the open: the nearest streak with the rain texture, rain strength as alpha and stage 21, `rainStrength` / `wetness` in the final pass, snow in a cold camera biome, nothing without rain or textures; drawing snow with the rain texture fails it (mutation check). `sky_gpu.rs` builds its `CelestialTextures` from the default |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

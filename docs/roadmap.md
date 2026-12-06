@@ -2798,7 +2798,7 @@ Answers (maintainer, 2026-12-06, all defaults):
       programs. *Verified:* `tests/dh_shadow_gpu.rs` (exact pixels; mutation checks: without
       the hole or without the far water draw it fails), `the_detail_hole_test_is_injected`.
       Limit: no real pack uses `dh_shadow`, so nothing is checked by eye or timed.
-- [ ] 5. **Cloud, weather and entity programs** (sp): `gbuffers_clouds`, `_weather`,
+- [x] 5. **Cloud, weather and entity programs** (sp): `gbuffers_clouds`, `_weather`,
       `_entities`, `_block` for block entities (M16 decision 12: drawn as terrain until
       then) and entities and props (M17 decision 15: drawn as terrain with `mc_Entity` −1
       until then). *Verify:* fixture pack.
@@ -2830,6 +2830,13 @@ Answers (maintainer, 2026-12-06, all defaults):
       role `clouds` after the translucent entities (stage 20), rebuilt on a column or layer
       change. *Verified:* `clouds.rs` unit tests, `tests/clouds_gpu.rs` (mutation check:
       wrong texture). Not checked by eye: BSL and Complementary set `clouds=off`.
+      5c done (2026-12-06): `Scene::weather` (`[weather] rain`, track `weather.rain`, ADR
+      0043); `rainStrength` = `wetness` = rain, `rain_sky` / `rain_fog` darken `skyColor` /
+      `fogColor`, `sky_mesh` fades stars, sun and moon; `aktis_sp::weather` (columns from
+      the grid, camera-facing streaks cut at texture wraps), role `weather` after the clouds
+      (stage 21), rain then snow; the inspector's Weather section. *Verified:* scene,
+      `weather.rs`, `sky.rs` and `frame.rs` unit tests, `tests/weather_gpu.rs` (mutation
+      check: snow drawn with the rain texture). Not checked by eye with a real pack.
 - [ ] 6. **Moon phase sprite** (sp) *(M12 leftover; shader-packs.md "Sky")*: the
       `gbuffers_skytextured` moon quad shows `Scene::moon_phase`'s texture instead of always
       the full moon. *Verify:* handmade-pack GPU test: a new moon draws nothing, a quarter

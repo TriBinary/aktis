@@ -187,7 +187,7 @@ fn sky_disc_sun_and_moon() {
             sun: Some(sun),
             moon: Some((moon, 64, 32)),
             moon_uv: [Vec2::ZERO, Vec2::new(0.25, 0.5)],
-            clouds: None,
+            ..CelestialTextures::default()
         },
     );
     let near = |a: u8, b: f32| (f32::from(a) - b).abs() <= 3.0;

@@ -44,6 +44,7 @@ pub mod properties;
 pub mod runner;
 pub mod sky;
 pub mod uniforms;
+pub mod weather;
 
 pub use compile::{CompileError, CompiledProgram, ProgramCompiler, ProgramOptions};
 pub use cpp::Defines;

@@ -490,6 +490,7 @@ pub fn label(property: Property) -> (&'static str, &'static str) {
         Property::CloudHeight => ("Clouds", "Height"),
         Property::CloudOffsetX => ("Clouds", "Offset X"),
         Property::CloudOffsetZ => ("Clouds", "Offset Z"),
+        Property::WeatherRain => ("Weather", "Rain"),
         Property::FogDensity => ("Fog", "Density"),
         Property::FogHeightFalloff => ("Fog", "Height falloff"),
         Property::FogBaseHeight => ("Fog", "Base height"),
@@ -557,6 +558,7 @@ pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
         Property::CloudHeight => (0.5, any),
         Property::CloudOffsetX => (0.5, any),
         Property::CloudOffsetZ => (0.5, any),
+        Property::WeatherRain => (0.01, 0.0..=1.0),
         Property::FogAnisotropy => (0.01, -0.95..=0.95),
         Property::WaterWaveHeight => (0.002, 0.0..=f64::MAX),
         Property::WaterWaveFrequency => (

@@ -24,7 +24,8 @@ Entities, props, block entities and beacon beams draw with `gbuffers_entities`,
 `gbuffers_block`, `gbuffers_beaconbeam` and their translucent and shadow programs (M19 task
 5a; see "Entities and block entities").
 The scene's clouds draw with `gbuffers_clouds` (M19 task 5b; see "Sky" → Clouds).
-Not yet: weather/hand/particles programs (M19 task 5c), shadow culling. See "Compatibility
+The scene's rain and snow draw with `gbuffers_weather` (M19 task 5c, ADR 0043; see "Sky" →
+Weather). Not yet: hand and particle programs, shadow culling. See "Compatibility
 table" and "Performance". Pack options can be changed (M19 task 1, ADR 0041; see
 "Options"). `PackMesh::heap_bytes()` and
 `ShaderPackRenderer::world_gpu_bytes()` count the pack geometry's memory (M8 task 1:
@@ -248,7 +249,7 @@ write_block(&program.layout, &values) → BlockData { bytes, missing, mismatched
 | Shadow | `shadowModelView`: 100 blocks towards the light from the camera's `shadowIntervalSize` grid cell centre (see "Shadow pass"); `shadowProjection`: ortho ±`shadowDistance`, 0.05–256; inverses |
 | Clip box (M18 task 3) | `aktis_ClipMin`, `aktis_ClipMax`: the kept faces `lo .. hi + 1` relative to the camera (computed in f64), w = 1 when on; zero when off |
 | Frame | `frameCounter` (warm-up frames); `frameTime` and `frameTimeSmooth` = `FrameClock::delta` (1/60 for a still); `frameTimeCounter` = `FrameClock::time`, wrapped at 3600 s as in the game (0 for a still) ([animation.md](animation.md#engines)) |
-| World and player | `eyeBrightness(Smooth)` = saved light at the camera × 16, `isEyeInWater`; weather, night vision, blindness, darkness, player flags 0; held items −1; `screenBrightness` 0.5; `bedrockLevel` −64, `heightLimit` 384, `cloudHeight` 192; `atlasSize`; `biome` (index in the `BIOME_*` list, −1 for others), `temperature`, `rainfall` and `biome_precipitation` (0 none, 1 rain, 2 snow below temperature 0.15) of the biome at the camera (M10, `CameraBiome`; plains 0.8 / 0.4 outside the detail area or without biomes, `ShaderPackEngine::set_biomes`); `skyColor` (plains day sky × daylight); `fogColor` and `gl_Fog.color` = the game's fog colour (`uniforms::fog_color`, M6 task 7): plains fog `#C0D8FF` at the game's day-time brightness, moved towards `skyColor` by 1 − (0.25 + 0.75 × chunks / 32)^¼ (about a quarter at 4 chunks), without the sunset tint towards the sun; `gl_Fog.*`, `fogStart/End`; `entityId`/`blockEntityId` −1, `renderStage` 0 (per draw later) |
+| World and player | `eyeBrightness(Smooth)` = saved light at the camera × 16, `isEyeInWater`; `rainStrength` and `wetness` = the scene's `weather.rain()` (M19 task 5c; `wetness` without the game's slow build-up); thunder, night vision, blindness, darkness, player flags 0; held items −1; `screenBrightness` 0.5; `bedrockLevel` −64, `heightLimit` 384, `cloudHeight` 192; `atlasSize`; `biome` (index in the `BIOME_*` list, −1 for others), `temperature`, `rainfall` and `biome_precipitation` (0 none, 1 rain, 2 snow below temperature 0.15) of the biome at the camera (M10, `CameraBiome`; plains 0.8 / 0.4 outside the detail area or without biomes, `ShaderPackEngine::set_biomes`); `skyColor` (plains day sky × daylight, then `uniforms::rain_sky`: moved 75 % × rain towards its own grey, luma × 0.6, as the game does); `fogColor` and `gl_Fog.color` = the game's fog colour (`uniforms::fog_color`, M6 task 7): plains fog `#C0D8FF` at the game's day-time brightness, moved towards `skyColor` by 1 − (0.25 + 0.75 × chunks / 32)^¼ (about a quarter at 4 chunks), without the sunset tint towards the sun, then `uniforms::rain_fog` (red and green × (1 − rain/2), blue × (1 − 0.4 rain)); `gl_Fog.*`, `fogStart/End`; `entityId`/`blockEntityId` −1, `renderStage` 0 (per draw later) |
 | Per draw | `gl_ModelViewMatrix` (terrain/sky: the view; full screen: identity), `gl_ProjectionMatrix` (full screen: ortho 0..1), `gl_ModelViewProjectionMatrix`, `gl_NormalMatrix`, inverses, `gl_TextureMatrix` (1 and 2: lightmap (v + 8) / 256), Iris core `modelViewMatrix`, `projectionMatrix`, `normalMatrix`, `chunkOffset` (terrain: mesh origin − camera) |
 
 **Custom uniforms** (`uniforms::custom`): `uniform.<type>.<name>` (sent to shaders) and
@@ -296,7 +297,8 @@ images")
 6. `deferred*`.
 7. `gbuffers_water`, blended; then `gbuffers_entities_translucent`,
    `gbuffers_block_translucent` and `gbuffers_beaconbeam`; then the clouds
-   (`gbuffers_clouds`, see "Sky" → Clouds).
+   (`gbuffers_clouds`, see "Sky" → Clouds); then rain and snow (`gbuffers_weather`, see
+   "Sky" → Weather).
 8. Copy depth → `depthtex0`, `depthtex2`.
 9. `composite*`.
 10. `final`'s compute programs, then `final` → bottom-up final texture → flipped into the output (no final pass: colortex0
@@ -313,10 +315,10 @@ images")
 | Depth | One `Depth32Float` buffer; `depthtex0/1/2` are `R32Float` copies made at the points above (`shaders/depth_copy.wgsl`) |
 | Pipelines | Explicit bind-group layout per program (uniforms at 0, each used texture, then one sampler per kind (below); filterability from the bound format; over the device's textures or samplers per stage the program is skipped with an error), pack vertex buffer (`PackVertex::attribute` per input; integer inputs and inputs without data are errors), colour targets per output location → draw buffer, `Cw` front faces and back-face culling for gbuffers (the patch flips y), depth `LessEqual`, no depth for full-screen passes; `final` writes the 8-bit output |
 | World upload | Vertex buffers of up to 32 MiB per pass (solid, cutout, translucent), one draw each, sharing one quad index buffer sized for the largest. `WorldUpload` copies pushed sections into one staging list per pass and creates a buffer whenever a list fills, so at most one batch per pass waits on the CPU (M8 task 2c; before, the whole `PackMesh` plus a per-pass copy of it). The world drawn so far stays until `finish_world` |
-| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water`, `gbuffers_entities_translucent`, `gbuffers_block_translucent`, `gbuffers_beaconbeam` and `gbuffers_clouds` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off. `blend.<program>.<buffer>` (M6 task 6) overrides it for one output buffer (`colortexN` or a legacy name; `shadowcolorN` in shadow programs); unknown buffer names are logged |
-| Alpha test | Cutout terrain, entities, block entities (and their translucent and shadow programs), clouds: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
+| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water`, `gbuffers_entities_translucent`, `gbuffers_block_translucent`, `gbuffers_beaconbeam`, `gbuffers_clouds` and `gbuffers_weather` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off. `blend.<program>.<buffer>` (M6 task 6) overrides it for one output buffer (`colortexN` or a legacy name; `shadowcolorN` in shadow programs); unknown buffer names are logged |
+| Alpha test | Cutout terrain, entities, block entities (and their translucent and shadow programs), clouds, weather: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
 | Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` (a custom texture) or 256² repeatable noise; custom textures (see "Custom textures") replace a sampler's source in their stage; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise); nearest + repeat (custom textures without `blur`; non-filtering). Custom textures use the kind their `.mcmeta` gives. `program_bindings()` reports textures and samplers per program |
-| Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, 11 entities, 12 block entities and beams, 20 clouds, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once. Entity and block-entity draws get one uniform buffer per draw (`Program::group_uniforms`), since their `entityId` / `blockEntityId` differ and every buffer write lands before the frame's commands run |
+| Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, 11 entities, 12 block entities and beams, 20 clouds, 21 weather, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once. Entity and block-entity draws get one uniform buffer per draw (`Program::group_uniforms`), since their `entityId` / `blockEntityId` differ and every buffer write lands before the frame's commands run |
 | Not supported yet | The sunset fan, mipmapped buffers, buffer scaling, `sampler3D`/integer samplers other than custom images and custom textures |
 
 Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
@@ -608,9 +610,9 @@ the runner draws it after `prepare` and before terrain, as the game does:
 | Draw | Program (`renderStage`) | Geometry | Colour, texture | Blend |
 |---|---|---|---|---|
 | Disc | `gbuffers_skybasic` (1 SKY) | Fan 16 above the camera, radius 512, 8 segments | `skyColor`, white | off |
-| Stars | `gbuffers_skybasic` (6 STARS) | 1500 quads (half-size 0.15–0.25) 100 away, Aktis's own repeatable field; only when the star brightness > 0 | (b, b, b, b), the game's curve: 0 by day, 0.28 at sunrise and sunset, 0.5 at night | additive |
-| Sun | `gbuffers_skytextured` (4 SUN) | Quad, half-size 30, 100 towards the scene's sun | white, the sun texture | additive |
-| Moon | `gbuffers_skytextured` (5 MOON) | Quad, half-size 20, opposite the sun | white, the full moon (the scene's phase: Planned, M19 task 6) | additive |
+| Stars | `gbuffers_skybasic` (6 STARS) | 1500 quads (half-size 0.15–0.25) 100 away, Aktis's own repeatable field; only when the star brightness > 0 | (b, b, b, b), the game's curve: 0 by day, 0.28 at sunrise and sunset, 0.5 at night; × (1 − rain) | additive |
+| Sun | `gbuffers_skytextured` (4 SUN) | Quad, half-size 30, 100 towards the scene's sun | white with alpha 1 − rain, the sun texture | additive |
+| Moon | `gbuffers_skytextured` (5 MOON) | Quad, half-size 20, opposite the sun | white with alpha 1 − rain, the full moon (the scene's phase: Planned, M19 task 6) | additive |
 
 - Sky programs follow the gbuffers rules (write the buffer side being read; colortex0–3
   unreadable) except that `gtexture` is the sun or moon texture. They test no depth and
@@ -653,6 +655,29 @@ one clear), the centre pixel shows a box bottom (shade 0.7, white opaque texel, 
 the sky shows through clear columns, `clouds=fast` draws no sides, and `clouds=off`, clouds
 off in the scene or no map draw nothing. Unit tests in `clouds.rs` check modes, merged
 runs and the faces left out, shading and texels, the flat layer and the origin.
+
+### Weather (M19 task 5c, working)
+
+`gbuffers_weather` (→ `gbuffers_textured_lit`…) draws rain and snow while the scene's
+`[weather] rain` is above 0 (ADR 0043). Aktis's own construction after the game's look;
+nothing copied.
+
+| Piece | Rule |
+|---|---|
+| Columns | Every block column within `WEATHER_RADIUS` (10) of the camera, a circle (317 columns). The engine finds them in the world (`weather::grid_columns`, passed with `set_weather_columns`): the ground is the top of the highest non-air block in the selection (leaves and glass count; no heightmap), the light the saved light at the ground or eye height, whichever is higher. Without a world every column is open, with the camera's light (`open_columns`) |
+| Rain or snow | Snow where the column's biome is colder than 0.15 (`SNOW_BELOW`; the biome's base temperature, without the game's cooling with height); without biome data there, the camera's biome; plains (rain) without any. Biomes without precipitation (deserts) still rain: open question |
+| Geometry (`weather::weather_mesh`) | One quad per column, 1 block wide, centred on it and turned to face the camera (any way up), from the ground or 10 below the eye, whichever is higher, to 10 above the eye; nothing when the ground is higher. Cut where the texture wraps, since vertex UVs can't repeat |
+| Vertices | Relative to the camera's block, drawn as terrain (`DrawKind::Terrain`); white, alpha `rainStrength` × (0.5 + 0.5 × (1 − d²/100)), d = horizontal distance; the column's light; normal towards the camera; `mc_Entity` −1. Rebuilt every frame (about 2,000 quads) |
+| Texture | `gtexture` is `environment/rain.png` or `snow.png` from the jar and resource packs (`CelestialTextures::rain` / `snow`; a missing one isn't drawn), u across the quad, 4 blocks per texture height, scrolling down `frameTimeCounter` × 10 (rain) or × 1 (snow) blocks a second from a random start per column |
+| Draw | After the clouds, rain first then snow (two draws, same uniforms), `renderStage` 21 (RAIN_SNOW); depth test and write, back faces culled, blended like water, alpha-tested at 0.1 unless the pack says otherwise; no clip box, not in the shadow pass |
+| Sky | Rain greys `skyColor` and darkens `fogColor` (see "Uniforms") and fades the stars, sun and moon by (1 − rain) (`sky_mesh`'s `rain`) |
+
+Checked by `tests/weather_gpu.rs`: in the open, looking level, the centre pixel shows the
+nearest streak with the rain texture, the rain strength as alpha and stage 21;
+`rainStrength` and `wetness` reach the final pass; a cold camera biome draws snow; no rain
+or no textures draw nothing. Unit tests in `weather.rs` (columns, ground, cutting at
+texture wraps, alpha, light, scrolling, origin), `sky.rs` (fading) and `frame.rs` (sky and
+fog colours).
 
 ## BSL bring-up (M5 task 9, working)
 
@@ -864,6 +889,12 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
   clouds keep their usual height. (Default: keep.)
 - With the camera inside the cloud layer, the box around it is culled from inside (the
   game draws inner faces then), and blended cloud faces aren't sorted. (Default: keep.)
+- Rain falls in biomes without precipitation (deserts, badlands, savannas), where the game
+  draws none, and snow ignores the game's cooling with height. (Default: keep, as decided
+  for M19 task 5c; follow the biome's precipitation if deserts look wrong.)
+- Weather streaks stop at the highest non-air block, so they also stop at leaves, glass
+  and fences, and they don't splash or make the ground wet; there is no thunder.
+  (Default: keep.)
 - Chests, shulker boxes, beds, bells and the lectern and enchanting-table books are block
   entities in the game but ordinary block models in Aktis, so they draw as terrain, not
   with `gbuffers_block`. (Default: keep; move them if a pack treats them differently.)

@@ -40,7 +40,9 @@ bottom edge meets the north face's top, the down face's top meets its bottom; ya
 roll and mirror turn it like an HDRI. Seen brightness (task 6): `sun.seen_intensity`, `sun.draw_disc`,
 `sky.seen_intensity`; the two intensities are tracks. Clouds (task 8): `[clouds]` (`Clouds`; `cell_size()` ≥ 1, `thickness()` = a third of
 it, `CLOUD_RANGE` = 2048); `clouds.height`, `offset_x`, `offset_z` are the tracks
-`CloudHeight`, `CloudOffsetX`, `CloudOffsetZ`. Night (task 10): `[night]` (`Night`:
+`CloudHeight`, `CloudOffsetX`, `CloudOffsetZ`. Weather (M19 task 5c, ADR 0043):
+`[weather]` (`Weather`: `rain`; `rain()` clamps to 0–1, NaN to 0), track `weather.rain`;
+files without it are clear; only shader packs draw it. Night (task 10): `[night]` (`Night`:
 `moon`, `stars`, `phase`; not animatable); `Scene::moon_phase()` gives `night.phase` with a
 manual sun and `solar::moon_phase` (the mean lunar month from a new moon on 2000-01-06
 18:14 UT, cut into eight phases centred on the named ones, Minecraft's numbering) with a sun
@@ -165,6 +167,9 @@ height = 192.0            # world y of the boxes' bottoms; animatable
 size = 12.0               # blocks per texel across (≥ 1); boxes are a third as high; not animatable
 offset_x = 0.0            # world x, z of the texture's corner; animatable, so the clouds drift
 offset_z = 0.0
+
+[weather]                 # rain and snow (M19, ADR 0043); shader packs only; clear in new projects
+rain = 0.0                # 0 clear … 1 full rain (clamped); animatable; snow in cold biomes
 
 [night]                   # moon and stars (M12); path tracer only; not animatable
 moon = 1.0                # moonlight × this (a full moon is 1/400 of the sun); also the night glow

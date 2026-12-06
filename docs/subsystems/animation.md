@@ -58,6 +58,7 @@ track; everything else is a scalar track.
 | Fog | `density`, `height_falloff`, `base_height`, `color` (vec3, linear RGB), `anisotropy` |
 | Water (M13) | `water.wave_height`, `water.wave_frequency`, `water.color` (vec3, linear RGB), `water.clarity`, `water.murk`, `water.plane.height`; wave mode, colour mode and the plane switches are not keyed. Waves also move with the timeline clock (`FrameClock::time`) without any key |
 | Block light (M14) | `block_light.strength` |
+| Weather (M19 task 5c) | `weather.rain` (0–1; shader packs only) |
 | Clip (M18 task 3) | `clip.min`, `clip.max` (vec3, the corner blocks; rounded to whole blocks when used, so a moving box steps a block at a time); the On switch is not keyed. The dope sheet has a Clip group |
 | Props (M17 task 4) | Per prop: `props.<name>.position` (vec3), `.yaw` (wraps like the camera's yaw), `.head`, `.body`, `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 degrees, each component on its own). Renaming a prop renames its tracks; deleting it removes them. The dope sheet shows one group per prop, named after it, with rows Position, Yaw, Head, Body, Left arm, Right arm, Left leg, Right leg |
 | Light groups (M15) | `post.light_groups.sun.strength`, `.sun.color`, `.sky.strength`, `.sky.color`, `.block.strength`, `.block.color` (colours vec3, linear RGB); path tracer with Passes on |

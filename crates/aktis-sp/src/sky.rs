@@ -86,14 +86,19 @@ fn quad(
 
 /// Builds the sky for a frame. `far_plane`: the projection's far distance; `sun`: unit
 /// direction to the sun; `sky_color`: linear sky colour for the disc; `stars`: brightness
-/// ([`star_brightness`]); `moon_uv`: the moon phase's texture rectangle.
+/// ([`star_brightness`]); `rain`: `rainStrength` 0–1, which fades the stars, sun and moon by
+/// (1 − rain) as the game does (the sun and moon through their vertex alpha); `moon_uv`: the
+/// moon phase's texture rectangle.
 pub fn sky_mesh(
     far_plane: f32,
     sun: Vec3,
     sky_color: Vec3,
     stars: f32,
+    rain: f32,
     moon_uv: [Vec2; 2],
 ) -> SkyMesh {
+    let clear = 1.0 - rain.clamp(0.0, 1.0);
+    let stars = stars * clear;
     let ring = 512.0f32;
     let scale = (0.9 * far_plane / ring.hypot(16.0)).min(1.0);
     let mut mesh = SkyMesh::default();
@@ -146,8 +151,8 @@ pub fn sky_mesh(
         }
     }
 
-    // Sun and moon.
-    let white = [1.0; 4];
+    // Sun and moon: white, faded by rain.
+    let white = [1.0, 1.0, 1.0, clear];
     quad(
         &mut mesh.sun,
         sun * 100.0 * scale,
@@ -170,7 +175,7 @@ pub fn sky_mesh(
 /// RGBA8 image: (texels, width, height).
 pub type Image = (Vec<u8>, u32, u32);
 
-/// The sun and moon textures, and the cloud map.
+/// The sun and moon textures, the cloud map and the weather textures.
 #[derive(Debug, Clone, Default)]
 pub struct CelestialTextures {
     /// The sun.
@@ -182,13 +187,18 @@ pub struct CelestialTextures {
     /// `environment/clouds.png` as a cloud map, for `gbuffers_clouds` (M19 task 5b); `None`:
     /// no clouds.
     pub clouds: Option<std::sync::Arc<aktis_assets::CloudMap>>,
+    /// `environment/rain.png`, for `gbuffers_weather` (M19 task 5c); `None`: no rain drawn.
+    pub rain: Option<Image>,
+    /// `environment/snow.png`; `None`: no snow drawn.
+    pub snow: Option<Image>,
 }
 
 impl CelestialTextures {
     /// Reads them from the asset stack: 26.x `environment/celestial/sun.png` and
     /// `celestial/moon/full_moon.png`, else the older `environment/sun.png` and
     /// `moon_phases.png` (4 × 2 grid, full moon top-left). Missing textures stay `None`
-    /// (that body isn't drawn). The cloud map is [`aktis_assets::CloudMap::load`]'s.
+    /// (that body isn't drawn). The cloud map is [`aktis_assets::CloudMap::load`]'s; rain
+    /// and snow are `environment/rain.png` and `snow.png`.
     pub fn load(stack: &AssetStack) -> Self {
         let image = |path: &str| -> Option<Image> {
             let bytes = stack.read(path).ok()?;
@@ -222,6 +232,8 @@ impl CelestialTextures {
             moon,
             moon_uv,
             clouds: aktis_assets::CloudMap::load(stack).map(std::sync::Arc::new),
+            rain: image("assets/minecraft/textures/environment/rain.png"),
+            snow: image("assets/minecraft/textures/environment/snow.png"),
         }
     }
 }
@@ -258,6 +270,7 @@ mod tests {
             sun,
             Vec3::new(0.4, 0.6, 1.0),
             0.5,
+            0.0,
             [Vec2::ZERO, Vec2::new(0.25, 0.5)],
         );
         assert_eq!(m.disc.len(), 24);
@@ -290,8 +303,21 @@ mod tests {
     }
 
     #[test]
+    fn rain_fades_the_stars_sun_and_moon() {
+        let uv = [Vec2::ZERO, Vec2::ONE];
+        let half = sky_mesh(2048.0, Vec3::Y, Vec3::ONE, 0.5, 0.5, uv);
+        assert_eq!(half.stars[0].color, [64; 4], "0.5 × (1 − 0.5)");
+        assert_eq!(half.sun[0].color, [255, 255, 255, 128]);
+        assert_eq!(half.moon[0].color, [255, 255, 255, 128]);
+        let full = sky_mesh(2048.0, Vec3::Y, Vec3::ONE, 0.5, 1.0, uv);
+        assert!(full.stars.is_empty(), "no stars in full rain");
+        assert_eq!(full.sun[0].color[3], 0);
+        assert_eq!(full.disc, half.disc, "the disc colour comes from skyColor");
+    }
+
+    #[test]
     fn sky_fits_inside_a_close_far_plane() {
-        let m = sky_mesh(256.0, Vec3::Y, Vec3::ONE, 0.0, [Vec2::ZERO, Vec2::ONE]);
+        let m = sky_mesh(256.0, Vec3::Y, Vec3::ONE, 0.0, 0.0, [Vec2::ZERO, Vec2::ONE]);
         let far = m
             .disc
             .iter()

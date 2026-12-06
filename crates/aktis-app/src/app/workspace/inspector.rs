@@ -643,6 +643,15 @@ impl AktisApp {
                 theme::section(ui, "Clouds");
                 clouds_ui(ui, &mut edit.clouds, &mut keys);
                 theme::rule(ui);
+                theme::section(ui, "Weather");
+                ui.horizontal(|ui| {
+                    keys.button(ui, Property::WeatherRain);
+                    theme::row(ui, "Rain", |ui| {
+                        theme::slider(ui, egui::Slider::new(&mut edit.weather.rain, 0.0..=1.0))
+                    });
+                });
+                ui.weak("Shader packs only.");
+                theme::rule(ui);
                 theme::section(ui, "Night");
                 night_ui(ui, &mut edit, &mut keys);
                 theme::rule(ui);

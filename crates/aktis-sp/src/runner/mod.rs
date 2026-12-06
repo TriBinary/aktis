@@ -429,6 +429,11 @@ pub struct ShaderPackRenderer {
     cloud_mode: crate::clouds::CloudMode,
     cloud_mesh: GpuWorld,
     cloud_key: Option<CloudKey>,
+    /// `gbuffers_weather` (M19 task 5c), this frame's streaks (pass 0 rain, pass 1 snow) and
+    /// the columns round the camera the engine found in the world (`None`: open columns).
+    weather: Option<Program>,
+    weather_mesh: GpuWorld,
+    weather_columns: Option<Vec<crate::weather::WeatherColumn>>,
     /// Their shadow programs (unless `shadowEntities` / `shadowBlockEntities` is false).
     shadow_entities: Option<Program>,
     shadow_block: Option<Program>,
@@ -798,6 +803,17 @@ impl ShaderPackRenderer {
                 },
             );
         }
+        // Rain and snow (M19 task 5c).
+        let source = set.resolve("gbuffers_weather");
+        compile(
+            "weather",
+            source,
+            ProgramOptions {
+                alpha_test: source.and_then(|p| alpha(&p.name, Some(0.1))),
+                clip: false,
+                hole: false,
+            },
+        );
         // Distant Horizons programs, when far terrain is drawn (`DISTANT_HORIZONS`, M8 task 8).
         if pack.macros().contains_key("DISTANT_HORIZONS") {
             for (role, name) in [("dh_terrain", "dh_terrain"), ("dh_water", "dh_water")] {
@@ -1036,6 +1052,7 @@ impl ShaderPackRenderer {
         let block_translucent = one(take(&mut programs, "block_translucent"));
         let beaconbeam = one(take(&mut programs, "beaconbeam"));
         let clouds = one(take(&mut programs, "clouds"));
+        let weather = one(take(&mut programs, "weather"));
         let dh_terrain = one(take(&mut programs, "dh_terrain"));
         let dh_water = one(take(&mut programs, "dh_water"));
         let dh_shadow = one(take(&mut programs, "dh_shadow"));
@@ -1095,6 +1112,9 @@ impl ShaderPackRenderer {
             cloud_mode,
             cloud_mesh: GpuWorld::default(),
             cloud_key: None,
+            weather,
+            weather_mesh: GpuWorld::default(),
+            weather_columns: None,
             shadow_entities,
             shadow_block,
             entity_ids: pack.entity_ids(),
@@ -1200,6 +1220,7 @@ impl ShaderPackRenderer {
             .chain(self.block_translucent.iter())
             .chain(self.beaconbeam.iter())
             .chain(self.clouds.iter())
+            .chain(self.weather.iter())
             .chain(self.composite.iter())
             .chain(self.final_computes.iter())
             .chain(self.final_pass.iter())
@@ -1499,9 +1520,77 @@ impl ShaderPackRenderer {
         self.cloud_key = Some(key);
     }
 
+    /// The block columns round the camera for this frame's rain and snow (M19 task 5c,
+    /// [`crate::weather::grid_columns`]); `None`: every column open, snowing when the
+    /// camera's biome is cold.
+    pub fn set_weather_columns(&mut self, columns: Option<Vec<crate::weather::WeatherColumn>>) {
+        self.weather_columns = columns;
+    }
+
+    /// Builds this frame's rain and snow streaks (M19 task 5c): none without rain or
+    /// `gbuffers_weather`.
+    fn update_weather(&mut self, gpu: &GpuContext, input: &FrameInputs<'_>) {
+        use wgpu::util::DeviceExt;
+        let rain = input.scene.weather.rain();
+        self.weather_mesh = GpuWorld::default();
+        if self.weather.is_none() || rain <= 0.0 {
+            return;
+        }
+        let eye = input.scene.camera.position.as_dvec3();
+        let origin = eye.floor().as_ivec3();
+        let open;
+        let columns = match &self.weather_columns {
+            Some(c) => c.as_slice(),
+            None => {
+                let snow = input
+                    .biome
+                    .as_ref()
+                    .is_some_and(|b| b.temperature < crate::weather::SNOW_BELOW);
+                open = crate::weather::open_columns(origin, snow, input.eye_light);
+                open.as_slice()
+            }
+        };
+        let mesh =
+            crate::weather::weather_mesh(columns, eye, origin, rain, input.frame_time_counter);
+        let buffer = |label, contents: &[u8], usage| {
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage,
+                })
+        };
+        let mut gpu_mesh = GpuWorld {
+            origin,
+            ..GpuWorld::default()
+        };
+        let mut most = 0;
+        for (pass, vertices) in [(0, &mesh.rain), (1, &mesh.snow)] {
+            let quads = (vertices.len() / 4) as u32;
+            if quads > 0 {
+                let v = buffer(
+                    "weather vertices",
+                    bytemuck::cast_slice(vertices),
+                    wgpu::BufferUsages::VERTEX,
+                );
+                gpu_mesh.passes[pass].push((v, quads));
+                most = most.max(quads);
+            }
+        }
+        if most > 0 {
+            gpu_mesh.index = Some(buffer(
+                "weather indices",
+                bytemuck::cast_slice(&quad_indices(most)),
+                wgpu::BufferUsages::INDEX,
+            ));
+        }
+        self.weather_mesh = gpu_mesh;
+    }
+
     /// Renders one frame.
     pub fn render(&mut self, gpu: &GpuContext, input: &FrameInputs<'_>) -> Result<(), RenderError> {
         self.update_clouds(gpu, input.scene);
+        self.update_weather(gpu, input);
         let size = (input.resolution.0.max(1), input.resolution.1.max(1));
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
             self.targets = Some(Targets::new(
@@ -1574,6 +1663,7 @@ impl ShaderPackRenderer {
             targets,
             shadow: self.shadow.as_ref(),
             shadow_flipped: std::cell::Cell::new([false; SHADOW_COLORS]),
+            weather_snow: std::cell::Cell::new(false),
             images: &self.images,
             res,
             base: &base,
@@ -1657,6 +1747,7 @@ impl ShaderPackRenderer {
             input.scene.sun.direction(),
             sky_color,
             crate::sky::star_brightness(base.float("sunAngle").unwrap_or(0.25)),
+            input.scene.weather.rain(),
             res.moon_uv,
         );
         let parts: [(&Option<Program>, &[PackVertex], bool); 4] = [
@@ -1753,6 +1844,19 @@ impl ShaderPackRenderer {
             };
             let depth = &targets.depth;
             ctx.draw_world(&mut encoder, p, &self.cloud_mesh, 0, &flipped, depth, kind);
+        }
+        // 7d. rain, then snow (M19 task 5c)
+        if let Some(p) = &self.weather {
+            let kind = DrawKind::Terrain {
+                mesh_origin: self.weather_mesh.origin,
+            };
+            for (pass, snow, tex) in [(0, false, &res.rain), (1, true, &res.snow)] {
+                if tex.is_some() {
+                    ctx.weather_snow.set(snow);
+                    let (mesh, depth) = (&self.weather_mesh, &targets.depth);
+                    ctx.draw_world(&mut encoder, p, mesh, pass, &flipped, depth, kind);
+                }
+            }
         }
         // 8. full depth: depthtex0 and depthtex2 (no hand)
         copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 2]);
@@ -1851,6 +1955,7 @@ impl ShaderPackRenderer {
             targets,
             shadow: Some(shadow),
             shadow_flipped: std::cell::Cell::new([false; SHADOW_COLORS]),
+            weather_snow: std::cell::Cell::new(false),
             images: &self.images,
             res: &self.resources,
             base,
@@ -2019,7 +2124,8 @@ fn phase_of(role: &str) -> Phase {
         | "block"
         | "block_translucent"
         | "beaconbeam"
-        | "clouds" => Phase::Gbuffers,
+        | "clouds"
+        | "weather" => Phase::Gbuffers,
         "shadow_solid" | "shadow_cutout" | "shadow_water" | "dh_shadow" | "dh_shadow_water"
         | "shadow_entities" | "shadow_block" => Phase::Shadow,
         "sky" | "stars" | "sun" | "moon" => Phase::Sky,
@@ -2190,6 +2296,8 @@ fn build_program(
         None => match sampled_source(&t.name, phase, watershadow, images) {
             // `gbuffers_clouds` samples the cloud texture (M19 task 5b).
             Source::Atlas if role == "clouds" => Source::SkyTexture,
+            // `gbuffers_weather` samples the rain or snow texture (M19 task 5c).
+            Source::Atlas if role == "weather" => Source::SkyTexture,
             s => s,
         },
     };
@@ -2596,6 +2704,7 @@ fn build_program(
                     | "block_translucent"
                     | "beaconbeam"
                     | "clouds"
+                    | "weather"
             ) =>
             {
                 Some(TRANSLUCENT_BLEND)
@@ -2699,6 +2808,7 @@ fn build_program(
         "entities" | "entities_translucent" | "shadow_entities" => 11,
         "block" | "block_translucent" | "beaconbeam" | "shadow_block" => 12,
         "clouds" => 20,
+        "weather" => 21,
         "sky" => 1,
         "sun" => 4,
         "moon" => 5,
@@ -2896,6 +3006,8 @@ struct PassContext<'a> {
     shadow: Option<&'a ShadowTargets>,
     /// The current side of each shadowcolor (`shadowcomp` flips them; M19 task 2).
     shadow_flipped: std::cell::Cell<[bool; SHADOW_COLORS]>,
+    /// `gbuffers_weather` is drawing snow, not rain (M19 task 5c).
+    weather_snow: std::cell::Cell<bool>,
     /// Custom images.
     images: &'a [GpuImage],
     res: &'a Resources,
@@ -3005,6 +3117,14 @@ impl PassContext<'_> {
                 Source::SkyTexture => match (p.role, &r.sun, &r.moon, &r.clouds) {
                     ("sun", Some(t), _, _) | ("moon", _, Some(t), _) => &t.view,
                     ("clouds", _, _, Some(t)) => &t.view,
+                    ("weather", ..) => {
+                        let t = if self.weather_snow.get() {
+                            &r.snow
+                        } else {
+                            &r.rain
+                        };
+                        t.as_ref().map_or(&r.white.view, |t| &t.view)
+                    }
                     _ => &r.white.view,
                 },
                 Source::AtlasNormal => &r.atlas_normal.view,

@@ -168,6 +168,26 @@ impl ShaderPackEngine {
         ))
     }
 
+    /// The block columns round the camera for rain and snow (M19 task 5c): `None` without
+    /// rain or a world. A column snows where its biome is colder than
+    /// [`crate::weather::SNOW_BELOW`]; without biome data there, the camera's biome decides.
+    fn weather_columns(
+        &self,
+        scene: &aktis_scene::Scene,
+        camera: Option<&CameraBiome>,
+    ) -> Option<Vec<crate::weather::WeatherColumn>> {
+        let grid = self.grid.as_ref().filter(|_| scene.weather.rain() > 0.0)?;
+        let cold = |t: f32| t < crate::weather::SNOW_BELOW;
+        let fallback = camera.is_some_and(|b| cold(b.temperature));
+        let eye = scene.camera.position.floor().as_ivec3();
+        Some(crate::weather::grid_columns(grid, eye, |p| {
+            match (&self.biomes, grid.biome(p)) {
+                (Some(t), Some(id)) => cold(t.tints(id).temperature),
+                _ => fallback,
+            }
+        }))
+    }
+
     /// Changes how many frames a still view needs (at least 1).
     pub fn set_warm_up_frames(&mut self, frames: u32) {
         self.warm_up_frames = frames.max(1);
@@ -183,6 +203,7 @@ impl RenderEngine for ShaderPackEngine {
         self.prepare_props(gpu, &input.scene.props);
         let edge = self.distance_to_detail_edge(input.scene.camera.position);
         let biome = self.camera_biome(input.scene.camera.position.floor().as_ivec3());
+        let weather = self.weather_columns(input.scene, biome.as_ref());
         let Some(renderer) = self.renderer.as_mut() else {
             return Err(RenderError::MissingInput("no shader pack built"));
         };
@@ -191,6 +212,7 @@ impl RenderEngine for ShaderPackEngine {
             Some(g) => (g.light(eye), g.state(eye).name == "minecraft:water"),
             None => (Light::FALLBACK, false),
         };
+        renderer.set_weather_columns(weather);
         // Consecutive animation frames see the last frame's camera as "previous" (TAA and
         // motion blur as in the game at that fps); stills and jumps see this frame's.
         let previous_camera = match &self.last_frame {

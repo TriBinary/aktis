@@ -400,9 +400,12 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     u.set("eyeBrightness", Value::IVec2(eye));
     u.set("eyeBrightnessSmooth", Value::IVec2(eye));
     u.set("isEyeInWater", Value::Int(i32::from(input.eye_in_water)));
+    // Weather (M19 task 5c): `wetness` follows the rain at once (a still image has no
+    // build-up); no thunder.
+    let rain = input.scene.weather.rain();
+    u.set("rainStrength", Value::Float(rain));
+    u.set("wetness", Value::Float(rain));
     for zero in [
-        "rainStrength",
-        "wetness",
         "thunderStrength",
         "nightVision",
         "blindness",
@@ -455,9 +458,9 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     u.set("rainfall", Value::Float(biome.rainfall));
     // Sky and fog colours: the game's plains daytime sky, scaled by daylight.
     let daylight = (angle * std::f32::consts::TAU).sin().clamp(0.0, 1.0);
-    let sky = Vec3::new(0.47, 0.65, 1.0) * (0.1 + 0.9 * daylight);
+    let sky = rain_sky(Vec3::new(0.47, 0.65, 1.0) * (0.1 + 0.9 * daylight), rain);
     u.set("skyColor", Value::Vec3(sky));
-    let fog = fog_color(angle, input.render_distance, sky);
+    let fog = rain_fog(fog_color(angle, input.render_distance, sky), rain);
     u.set("fogColor", Value::Vec3(fog));
     u.set("fogStart", Value::Float(far * 0.9));
     u.set("fogEnd", Value::Float(far));
@@ -571,10 +574,36 @@ pub fn fog_color(sun_angle: f32, render_distance: f32, sky: Vec3) -> Vec3 {
     fog + (sky - fog) * towards_sky
 }
 
+/// The game's rainy sky (re-implemented): the sky colour moved 75 % of the way, at full
+/// rain, towards its own grey (luma × 0.6). `rain`: `rainStrength`.
+pub fn rain_sky(sky: Vec3, rain: f32) -> Vec3 {
+    let grey = Vec3::splat(sky.dot(Vec3::new(0.3, 0.59, 0.11)) * 0.6);
+    sky.lerp(grey, rain * 0.75)
+}
+
+/// The game's rainy fog (re-implemented): red and green darkened by half, blue by 40 %, at
+/// full rain. `rain`: `rainStrength`.
+pub fn rain_fog(fog: Vec3, rain: f32) -> Vec3 {
+    fog * Vec3::new(1.0 - rain * 0.5, 1.0 - rain * 0.5, 1.0 - rain * 0.4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use glam::Vec4Swizzles;
+
+    #[test]
+    fn rain_darkens_the_sky_and_fog() {
+        let sky = Vec3::new(0.47, 0.65, 1.0);
+        assert_eq!(rain_sky(sky, 0.0), sky);
+        let grey = 0.6 * (0.47 * 0.3 + 0.65 * 0.59 + 0.11);
+        let wet = rain_sky(sky, 1.0);
+        assert!(close(wet, sky * 0.25 + Vec3::splat(grey) * 0.75), "{wet}");
+        assert!(wet.max_element() < sky.max_element(), "darker");
+        let fog = Vec3::ONE;
+        assert_eq!(rain_fog(fog, 0.0), fog);
+        assert!(close(rain_fog(fog, 1.0), Vec3::new(0.5, 0.5, 0.6)));
+    }
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4

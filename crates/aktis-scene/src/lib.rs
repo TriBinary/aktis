@@ -46,6 +46,8 @@ pub struct Scene {
     pub fog: Fog,
     /// Game-style cloud layer (M12 task 8, `[clouds]`).
     pub clouds: Clouds,
+    /// Rain and snow (M19 task 5c, `[weather]`); shader packs only.
+    pub weather: Weather,
     /// Moon and stars (M12 task 10, `[night]`).
     pub night: Night,
     /// Waves, colour, clarity, murk and the water plane (M13, `[water]`).
@@ -364,6 +366,27 @@ impl Default for Clouds {
             size: 12.0,
             offset_x: 0.0,
             offset_z: 0.0,
+        }
+    }
+}
+
+/// Rain and snow (M19 task 5c, ADR 0043): how hard it rains. Only shader packs draw it, as
+/// `rainStrength` / `wetness`, a darker sky and `gbuffers_weather` streaks (snow in cold
+/// biomes); the preview and the path tracer ignore it. Clear in new projects.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Weather {
+    /// 0 (clear) to 1 (full rain); read through [`Weather::rain`]. Animatable.
+    pub rain: f32,
+}
+
+impl Weather {
+    /// The rain strength, clamped to 0–1 (0 when not a number).
+    pub fn rain(&self) -> f32 {
+        if self.rain.is_nan() {
+            0.0
+        } else {
+            self.rain.clamp(0.0, 1.0)
         }
     }
 }
@@ -1235,6 +1258,31 @@ mod tests {
         assert_eq!(scene.clouds.cell_size(), MIN_CLOUD_SIZE);
         let old = Scene::from_toml("[sky]\nintensity = 1.0\n").unwrap();
         assert_eq!(old.clouds, Clouds::default());
+    }
+
+    #[test]
+    fn weather_round_trips_clamps_and_is_clear_in_old_files() {
+        let mut scene = Scene::default();
+        assert_eq!(scene.weather.rain(), 0.0, "clear by default");
+        scene.weather.rain = 0.75;
+        let text = scene.to_toml().unwrap();
+        assert!(
+            text.contains("[weather]") && text.contains("rain = 0.75"),
+            "{text}"
+        );
+        assert_eq!(Scene::from_toml(&text).unwrap(), scene);
+        for (raw, rain) in [(-1.0, 0.0), (2.0, 1.0), (f32::NAN, 0.0)] {
+            assert_eq!(Weather { rain: raw }.rain(), rain, "{raw}");
+        }
+        let old = Scene::from_toml("[sky]\nintensity = 1.0\n").unwrap();
+        assert_eq!(old.weather, Weather::default());
+        // Keyable as `weather.rain`.
+        let p = timeline::Property::WeatherRain;
+        assert_eq!(p.path(), "weather.rain");
+        assert_eq!(
+            timeline::Property::ALL.iter().filter(|&&q| q == p).count(),
+            1
+        );
     }
 
     #[test]

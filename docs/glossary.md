@@ -212,3 +212,4 @@
 | **Prop** | A player or armor stand placed by hand in the scene (M17 task 4): `[[props]]` in the project, posed and animated through `props.<name>.<field>` tracks (`aktis_scene::Prop`). Save entities aren't props. |
 | **Prop layer** | An engine's own small copy of the props' geometry, kept beside the world's and rebuilt when the props change: buffers in the preview and shader packs, a box table and quad list in the path tracer (ADR 0037). |
 | **Rest pose** | How Aktis draws a mob from the save (M17): standing still, legs straight, turned by its saved yaw with the head tilted by its pitch; no walking or idle animation. |
+| **Weather streaks** | The rain or snow quads a shader pack draws with `gbuffers_weather` in the block columns round the camera while the scene's `[weather] rain` is above 0 (`aktis_sp::weather`, M19 task 5c, ADR 0043). |

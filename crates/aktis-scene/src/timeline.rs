@@ -80,6 +80,8 @@ pub enum Property {
     CloudOffsetX,
     /// `clouds.offset_z` (M12): drifts the clouds south.
     CloudOffsetZ,
+    /// `weather.rain` (M19 task 5c): how hard it rains, 0–1.
+    WeatherRain,
     /// `fog.density`.
     FogDensity,
     /// `fog.height_falloff`.
@@ -137,7 +139,7 @@ pub enum ValueKind {
 impl Property {
     /// Every property, in UI order (Camera, Sun, Sky, Fog, Water, Block light, Clip, Light
     /// groups).
-    pub const ALL: [Property; 46] = [
+    pub const ALL: [Property; 47] = [
         Property::CameraPosition,
         Property::CameraYaw,
         Property::CameraPitch,
@@ -164,6 +166,7 @@ impl Property {
         Property::CloudHeight,
         Property::CloudOffsetX,
         Property::CloudOffsetZ,
+        Property::WeatherRain,
         Property::FogDensity,
         Property::FogHeightFalloff,
         Property::FogBaseHeight,
@@ -231,6 +234,7 @@ impl Property {
             Property::CloudHeight => "clouds.height",
             Property::CloudOffsetX => "clouds.offset_x",
             Property::CloudOffsetZ => "clouds.offset_z",
+            Property::WeatherRain => "weather.rain",
             Property::FogDensity => "fog.density",
             Property::FogHeightFalloff => "fog.height_falloff",
             Property::FogBaseHeight => "fog.base_height",
@@ -328,6 +332,7 @@ impl Property {
             Property::CloudHeight => s(scene.clouds.height),
             Property::CloudOffsetX => s(scene.clouds.offset_x),
             Property::CloudOffsetZ => s(scene.clouds.offset_z),
+            Property::WeatherRain => s(scene.weather.rain),
             Property::FogDensity => s(scene.fog.density),
             Property::FogHeightFalloff => s(scene.fog.height_falloff),
             Property::FogBaseHeight => s(scene.fog.base_height),
@@ -422,6 +427,7 @@ impl Property {
             (Property::CloudHeight, _) => &mut scene.clouds.height,
             (Property::CloudOffsetX, _) => &mut scene.clouds.offset_x,
             (Property::CloudOffsetZ, _) => &mut scene.clouds.offset_z,
+            (Property::WeatherRain, _) => &mut scene.weather.rain,
             (Property::FogDensity, _) => &mut scene.fog.density,
             (Property::FogHeightFalloff, _) => &mut scene.fog.height_falloff,
             (Property::FogBaseHeight, _) => &mut scene.fog.base_height,
