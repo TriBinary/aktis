@@ -23,12 +23,12 @@ finishes.
 | M15 | Output & render workflow | Float/16-bit/JPEG export, tonemappers, render passes, light groups, render dumps, adaptive sampling, headless CLI | Done |
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Done |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Done |
-| M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | In progress |
+| M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Done |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Planned |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
-| M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M17, signed and notarized builds | Planned |
+| M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M18, signed and notarized builds | Planned |
 
 ## Releases
 
@@ -37,7 +37,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M18–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M19–M23)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -2454,29 +2454,7 @@ M19 task 5). Accepted limits stay documented where they are:
 Out of scope for M17: animated mobs and walking poses (decision 7: rest pose), armour trims
 and enchantment glint (decision 12), and editing entities from the save (decision 6).
 
-## Planned milestones (M18–M23)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M14 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M18: Selection & imports (in progress)
+## M18: Selection & imports (done)
 
 Goal: pick what to render on a map, cut into it, and render builds that aren't in a world.
 
@@ -2629,6 +2607,47 @@ Answers (maintainer, 2026-12-05, all defaults):
       fixture (no encoder among the dependencies). Not yet checked on a real world or
       pack (smoke-test row 118).
 
+M18 closed on 2026-12-06 (maintainer): reviewed and smoke-tested on macOS (rows 111–118).
+Leftovers: the Windows (DX12/Vulkan) smoke test (rows 111–118, M23); pre-1.13 saves with
+numeric block ids (answer 15, M22 task 8). Accepted limits stay documented where they are:
+- `world.md`: structures' sky light doesn't spread sideways or dim through leaves and
+  water, solid blocks are guessed by name, and Sponge entity positions are taken from the
+  lowest corner; the old-save rename table covers only renames that change a model; the
+  LZ4 and custom `.mcc` compressions have no fixture.
+- `assets.md`: a never-played Modrinth profile with several versions is skipped; only
+  CurseForge's default instance folder is scanned; mod blocks drawn by the mod's own code
+  show as unknown; a mod added while the app runs needs Rescan; pack overlays show only in
+  the log, and mod jars' overlays are ignored.
+- `app.md`: painting a chunk set isn't an undo step; the chunk map reads only the
+  overworld and keeps no tiles on disk.
+- `render-core.md` and `shader-packs.md`: the water plane, clouds and sky aren't clipped;
+  a shader pack with no free varying location renders without the clip box (logged).
+
+Out of scope for M18: MCEdit `.schematic` files (answer 3), caps on clip-box cut faces
+(answer 9) and drawing blocks that mods draw with their own code (answer 14).
+
+## Planned milestones (M19–M23)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M14 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
+
 ### M19: Shader-pack compatibility II (planned)
 
 Goal: more packs render fully, and their options can be changed. Items from
@@ -2738,6 +2757,12 @@ Goal: bigger and smoother worlds. Items from [far-terrain.md](subsystems/far-ter
       Tiled frames)*: tiled frames written to disk tile by tile (EXR tiles, PNG rows) instead of
       put together in RAM, so the canvas cap can rise. *Verify:* a 32 768² render stays
       within a set memory bound and matches the in-RAM result at a size both can do.
+- [ ] 8. **Pre-1.13 saves** (world) *(M18 leftover, answer 15; world.md "Older saves")*:
+      numeric block ids and data values (`Blocks`, `Add`, `Data`) turned into today's
+      block states through a handmade id table, with the old biome bytes, so 1.12 and older
+      saves load (they fail with one log line since M18 task 7). The same table could
+      later read MCEdit `.schematic` files (out of scope for M18, answer 3). *Verify:* a
+      generated pre-1.13 chunk loads with today's names.
 
 ### M23: Platforms & signing (planned)
 
@@ -2745,7 +2770,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M17 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M18 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 

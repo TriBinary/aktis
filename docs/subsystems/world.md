@@ -56,7 +56,7 @@ its entities (see "Structure files"). The block light-level table lives here sin
 | Far terrain (`lod`) | Working (M8 task 4) | Columns from `Heightmaps` + the two blocks they point at; see "Far terrain" below. |
 | Map tiles (`map`) | Working (M18 task 1) | One region file as far-terrain columns for the chunk map; see "Map tiles" below. |
 | Chunk sets (`chunks`) | Working (M18 task 2) | `ChunkSet`: free-shape selections, loaded through their bounding box; see "Chunk sets" below. |
-| Version range | Working (1.13–26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. 1.13–1.17 chunks are converted (M18 task 7, see "Older saves"). Pre-1.13 numeric ids `Planned` (a later milestone). |
+| Version range | Working (1.13–26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. 1.13–1.17 chunks are converted (M18 task 7, see "Older saves"). Pre-1.13 numeric ids `Planned` (roadmap M22 task 8). |
 
 ### Loading
 
@@ -433,7 +433,8 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
 - Older saves (M18 task 7): the rename table covers only renames that change a model;
   other old states (e.g. a property the game later changed) may show as unknown. Old
   entities and block entities go through today's readers; fields that changed name since
-  are lost. Pre-1.13 saves aren't read. (Default: add renames when seen.)
+  are lost. Pre-1.13 saves aren't read (roadmap M22 task 8). (Default: add renames when
+  seen.)
 - Oversized chunks (M18 task 8): the LZ4 and custom compressions of `.mcc` files aren't
   covered by a fixture (the game writes zlib by default). (Default: test LZ4 if a save uses
   it.)

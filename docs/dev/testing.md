@@ -664,7 +664,6 @@ cargo run --release
 | 115 | With PolyMC, CurseForge or the Modrinth App installed, open Home's library; Add folder on a MultiMC folder, a CurseForge instance and a Modrinth `profiles` folder; open a world from one of them | Their instances show with the launcher in brackets and the Minecraft version; one never launched is greyed out ("No client jar"); the world opens with that instance's packs |
 | 116 | Open a world from a modded instance (Fabric or Forge, with a content mod such as a decoration mod); turn Mods off and Apply; open the chunk map | Modded blocks draw with their textures (not magenta) and modded biomes tint grass; the Loaded box shows Mods with the count and names; Mods off brings back the unknown markers; the map colours modded blocks |
 | 117 | Open a 1.16 save and a 1.13 save (made with those game versions) with a 26.x instance; open the chunk map; choose a 1.12 save | Both load with their blocks, biome tints, signs and armor stands, far terrain and map; paths, tall grass and walls draw with today's models; the 1.12 save shows "Made before 1.13: not supported" |
-
 | 118 | Open a world with a huge chunk (e.g. thousands of filled chests in one chunk, so the save writes a `c.<x>.<z>.mcc` file); add a resource pack that uses overlays (a recent multi-version pack) | The huge chunk loads with its blocks and shows on the map, not as failed; the log names the pack's applying overlays and the pack's textures for this version show |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.
