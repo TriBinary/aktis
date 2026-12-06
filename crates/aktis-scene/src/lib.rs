@@ -338,7 +338,8 @@ pub struct Sky {
 /// A game-style cloud layer (M12 task 8): the pack's `environment/clouds.png` laid flat,
 /// each opaque texel a box `size` × `size` blocks across and `size / 3` high, translucent
 /// white, repeating up to [`CLOUD_RANGE`] blocks round the camera. Path tracer (lit, casting
-/// shadows) and preview (flat boxes behind the world). Off in new projects.
+/// shadows), preview (flat boxes behind the world) and shader packs (`gbuffers_clouds`, M19
+/// task 5b). Off in new projects.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Clouds {

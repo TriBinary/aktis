@@ -41,6 +41,11 @@ uses [Semantic Versioning](https://semver.org/).
   and Complementary entities no longer cast shadows. Before, all of these were drawn as
   terrain.
 
+- Shader packs draw the scene's clouds (Light → Clouds) with `gbuffers_clouds`: the same
+  boxes as the path tracer and preview, shaded per face like the game's, or a flat layer
+  with the pack's `clouds=fast`. Packs that set `clouds=off` (BSL, Complementary) keep
+  drawing only their own clouds.
+
 - Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
   of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
   per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a

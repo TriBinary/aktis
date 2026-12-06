@@ -30,6 +30,7 @@
 
 pub mod atlas;
 pub mod block_ids;
+pub mod clouds;
 pub mod compile;
 mod cpp;
 pub mod engine;

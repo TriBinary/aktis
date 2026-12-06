@@ -23,7 +23,8 @@ Raw and resource-location custom textures load (M19 task 3; see "Custom textures
 Entities, props, block entities and beacon beams draw with `gbuffers_entities`,
 `gbuffers_block`, `gbuffers_beaconbeam` and their translucent and shadow programs (M19 task
 5a; see "Entities and block entities").
-Not yet: clouds/weather/hand/particles programs (M19 tasks 5b, 5c), shadow culling. See "Compatibility
+The scene's clouds draw with `gbuffers_clouds` (M19 task 5b; see "Sky" → Clouds).
+Not yet: weather/hand/particles programs (M19 task 5c), shadow culling. See "Compatibility
 table" and "Performance". Pack options can be changed (M19 task 1, ADR 0041; see
 "Options"). `PackMesh::heap_bytes()` and
 `ShaderPackRenderer::world_gpu_bytes()` count the pack geometry's memory (M8 task 1:
@@ -294,7 +295,8 @@ images")
 5. Copy depth → `depthtex0`, `depthtex1`.
 6. `deferred*`.
 7. `gbuffers_water`, blended; then `gbuffers_entities_translucent`,
-   `gbuffers_block_translucent` and `gbuffers_beaconbeam`.
+   `gbuffers_block_translucent` and `gbuffers_beaconbeam`; then the clouds
+   (`gbuffers_clouds`, see "Sky" → Clouds).
 8. Copy depth → `depthtex0`, `depthtex2`.
 9. `composite*`.
 10. `final`'s compute programs, then `final` → bottom-up final texture → flipped into the output (no final pass: colortex0
@@ -311,10 +313,10 @@ images")
 | Depth | One `Depth32Float` buffer; `depthtex0/1/2` are `R32Float` copies made at the points above (`shaders/depth_copy.wgsl`) |
 | Pipelines | Explicit bind-group layout per program (uniforms at 0, each used texture, then one sampler per kind (below); filterability from the bound format; over the device's textures or samplers per stage the program is skipped with an error), pack vertex buffer (`PackVertex::attribute` per input; integer inputs and inputs without data are errors), colour targets per output location → draw buffer, `Cw` front faces and back-face culling for gbuffers (the patch flips y), depth `LessEqual`, no depth for full-screen passes; `final` writes the 8-bit output |
 | World upload | Vertex buffers of up to 32 MiB per pass (solid, cutout, translucent), one draw each, sharing one quad index buffer sized for the largest. `WorldUpload` copies pushed sections into one staging list per pass and creates a buffer whenever a list fills, so at most one batch per pass waits on the CPU (M8 task 2c; before, the whole `PackMesh` plus a per-pass copy of it). The world drawn so far stays until `finish_world` |
-| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water`, `gbuffers_entities_translucent`, `gbuffers_block_translucent` and `gbuffers_beaconbeam` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off. `blend.<program>.<buffer>` (M6 task 6) overrides it for one output buffer (`colortexN` or a legacy name; `shadowcolorN` in shadow programs); unknown buffer names are logged |
-| Alpha test | Cutout terrain, entities, block entities (and their translucent and shadow programs): 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
+| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water`, `gbuffers_entities_translucent`, `gbuffers_block_translucent`, `gbuffers_beaconbeam` and `gbuffers_clouds` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off. `blend.<program>.<buffer>` (M6 task 6) overrides it for one output buffer (`colortexN` or a legacy name; `shadowcolorN` in shadow programs); unknown buffer names are logged |
+| Alpha test | Cutout terrain, entities, block entities (and their translucent and shadow programs), clouds: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
 | Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` (a custom texture) or 256² repeatable noise; custom textures (see "Custom textures") replace a sampler's source in their stage; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise); nearest + repeat (custom textures without `blur`; non-filtering). Custom textures use the kind their `.mcmeta` gives. `program_bindings()` reports textures and samplers per program |
-| Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, 11 entities, 12 block entities and beams, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once. Entity and block-entity draws get one uniform buffer per draw (`Program::group_uniforms`), since their `entityId` / `blockEntityId` differ and every buffer write lands before the frame's commands run |
+| Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, 11 entities, 12 block entities and beams, 20 clouds, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once. Entity and block-entity draws get one uniform buffer per draw (`Program::group_uniforms`), since their `entityId` / `blockEntityId` differ and every buffer write lands before the frame's commands run |
 | Not supported yet | The sunset fan, mipmapped buffers, buffer scaling, `sampler3D`/integer samplers other than custom images and custom textures |
 
 Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
@@ -630,6 +632,28 @@ the runner draws it after `prepare` and before terrain, as the game does:
   linear values, so packs that linearize, as BSL does, would have darkened textures twice).
   The atlas and the sky textures are now sampled raw (`Rgba8Unorm`), like the game's.
 
+### Clouds (M19 task 5b, working)
+
+`gbuffers_clouds` (→ `gbuffers_textured`…) draws the scene's `[clouds]` layer, the same
+boxes the path tracer and the preview show ([scene.md](scene.md), [render-core.md →
+clouds](render-core.md)). Aktis's own construction after the game's look; nothing copied.
+
+| Piece | Rule |
+|---|---|
+| When | The scene's clouds are on, the world has a cloud map (`environment/clouds.png`, read with the sun and moon: `CelestialTextures::clouds`) and the pack doesn't set `clouds=off` (then the program isn't built) |
+| Mode | `clouds=` in `shaders.properties`: `off`; `fast` = one flat layer at the boxes' bottom, an up and a down face per run; `fancy` or unset (or unknown) = boxes |
+| Geometry (`clouds::cloud_mesh`) | Every column within `CLOUD_RANGE` (2048 blocks) of the camera whose texel is cloud is a box. Per map row the boxes merge into runs (split where the map repeats): one top and one bottom quad per run, a side at each run end, north and south sides only where the neighbouring row is clear (merged along the run); faces between boxes are left out. About 18,000 quads (3 MiB) for a 256² map with a third cloud; built in 2–4 ms |
+| Vertices | Relative to the camera's block when built, drawn as terrain (`DrawKind::Terrain`, so `chunkOffset` and `gl_ModelViewMatrix` as for terrain). Colour white × the face's shade (top 1.0, bottom 0.7, east/west 0.9, north/south 0.8), alpha 0.8 (the game's); texture coordinates = the cloud texel under the face (pulled in by 1/16 texel); full sky light; `mc_Entity` −1 |
+| Texture | `gtexture` is the cloud texture: white with the map as alpha (as the game's `clouds.png`), nearest, clamped |
+| Rebuilt | When the camera enters another cloud column, the layer's settings (height, size, offsets: drifting clouds rebuild every frame) or the map change |
+| Draw | After the translucent entities and beams, `renderStage` 20 (CLOUDS); depth test and write, back faces culled, blended like water and alpha-tested at 0.1 unless the pack says otherwise; no clip box, not in the shadow pass |
+
+Checked by `tests/clouds_gpu.rs`: looking up from below a handmade map (one cloud texel,
+one clear), the centre pixel shows a box bottom (shade 0.7, white opaque texel, stage 20),
+the sky shows through clear columns, `clouds=fast` draws no sides, and `clouds=off`, clouds
+off in the scene or no map draw nothing. Unit tests in `clouds.rs` check modes, merged
+runs and the faces left out, shading and texels, the flat layer and the origin.
+
 ## BSL bring-up (M5 task 9, working)
 
 `tests/pack_real.rs` renders a real world with a real pack (gated, see
@@ -834,6 +858,12 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 - A program that runs several times a frame would see only its last uniform values, since
   uniforms are written before the frame's commands run. Entity and block-entity draws
   avoid it with a uniform buffer per draw (M19 task 5); no other program runs twice.
+- Clouds are white by day and night: the game tints them with the time of day and
+  weather. (Default: add the game's cloud colour if a pack shows bright clouds at night.)
+- `cloudHeight` stays 192, whatever the scene's cloud height; packs that draw their own
+  clouds keep their usual height. (Default: keep.)
+- With the camera inside the cloud layer, the box around it is culled from inside (the
+  game draws inner faces then), and blended cloud faces aren't sorted. (Default: keep.)
 - Chests, shulker boxes, beds, bells and the lectern and enchanting-table books are block
   entities in the game but ordinary block models in Aktis, so they draw as terrain, not
   with `gbuffers_block`. (Default: keep; move them if a pack treats them differently.)

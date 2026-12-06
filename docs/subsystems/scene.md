@@ -159,7 +159,7 @@ color = [0.45, 0.55, 0.65]
 elevation = 90.0
 color = [0.1, 0.25, 0.6]
 
-[clouds]                  # the pack's clouds.png as boxes (M12); off in new projects
+[clouds]                  # the pack's clouds.png as boxes (M12; shader packs since M19); off in new projects
 enabled = false           # not animatable
 height = 192.0            # world y of the boxes' bottoms; animatable
 size = 12.0               # blocks per texel across (≥ 1); boxes are a third as high; not animatable

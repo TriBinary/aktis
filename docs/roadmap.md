@@ -2825,6 +2825,11 @@ Answers (maintainer, 2026-12-06, all defaults):
       props draw as entities. *Verified:* `tests/entities_gpu.rs` (exact pixels and shadow
       ids; mutation checks), `entity_ids_follow_file_order`, mesher origin tests. Not yet
       checked by eye with a real pack.
+      5b done (2026-12-06): `aktis_sp::clouds` (`CloudMode`, `cloud_mesh`: merged runs, inner
+      faces left out), the cloud map read with the sun and moon (`CelestialTextures::clouds`),
+      role `clouds` after the translucent entities (stage 20), rebuilt on a column or layer
+      change. *Verified:* `clouds.rs` unit tests, `tests/clouds_gpu.rs` (mutation check:
+      wrong texture). Not checked by eye: BSL and Complementary set `clouds=off`.
 - [ ] 6. **Moon phase sprite** (sp) *(M12 leftover; shader-packs.md "Sky")*: the
       `gbuffers_skytextured` moon quad shows `Scene::moon_phase`'s texture instead of always
       the full moon. *Verify:* handmade-pack GPU test: a new moon draws nothing, a quarter

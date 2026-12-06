@@ -1041,7 +1041,8 @@ with the reason. Builds without the feature skip it.
   keyed), and when on **Height** (−64…512, keyable), **Size** (blocks per texel, 1–48; not
   keyed) and **Offset X** / **Offset Z** (drag values in blocks, keyable: key two offsets
   to make them drift). The loader reads the cloud map with the world (`LoadedWorld::clouds`)
-  and hands it to both engines. The dope sheet has a Clouds group.
+  and hands it to the path tracer and the preview; shader packs read it with the sun and
+  moon (`CelestialTextures::clouds`, M19 task 5b). The dope sheet has a Clouds group.
 - Night panel (`night_ui`, M12 task 10; none keyed): **Moon** (`night.moon`, 0–4),
   **Phase** (`night.phase`, a 0–7 slider showing the phase's name; with Position › Time the
   date's phase, read only) and **Stars** (`night.stars`, 0–4). The loader reads the moon's

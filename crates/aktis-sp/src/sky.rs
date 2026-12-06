@@ -170,7 +170,7 @@ pub fn sky_mesh(
 /// RGBA8 image: (texels, width, height).
 pub type Image = (Vec<u8>, u32, u32);
 
-/// The sun and moon textures.
+/// The sun and moon textures, and the cloud map.
 #[derive(Debug, Clone, Default)]
 pub struct CelestialTextures {
     /// The sun.
@@ -179,13 +179,16 @@ pub struct CelestialTextures {
     pub moon: Option<Image>,
     /// The rectangle of the full moon (phase 0) in `moon`.
     pub moon_uv: [Vec2; 2],
+    /// `environment/clouds.png` as a cloud map, for `gbuffers_clouds` (M19 task 5b); `None`:
+    /// no clouds.
+    pub clouds: Option<std::sync::Arc<aktis_assets::CloudMap>>,
 }
 
 impl CelestialTextures {
     /// Reads them from the asset stack: 26.x `environment/celestial/sun.png` and
     /// `celestial/moon/full_moon.png`, else the older `environment/sun.png` and
     /// `moon_phases.png` (4 × 2 grid, full moon top-left). Missing textures stay `None`
-    /// (that body isn't drawn).
+    /// (that body isn't drawn). The cloud map is [`aktis_assets::CloudMap::load`]'s.
     pub fn load(stack: &AssetStack) -> Self {
         let image = |path: &str| -> Option<Image> {
             let bytes = stack.read(path).ok()?;
@@ -214,7 +217,12 @@ impl CelestialTextures {
         if sun.is_none() || moon.is_none() {
             log::warn!("sun or moon texture not found; it won't be drawn");
         }
-        Self { sun, moon, moon_uv }
+        Self {
+            sun,
+            moon,
+            moon_uv,
+            clouds: aktis_assets::CloudMap::load(stack).map(std::sync::Arc::new),
+        }
     }
 }
 

@@ -567,6 +567,12 @@ M19 task 5a (entity and block-entity programs) added:
 | aktis-render | `mesh/tests.rs`: entity quads carry their `EntityType` (`entity_quads_record_the_block_they_are_in`), sign text is a `BlockEntity` quad, beacon beams are `Beam` quads |
 | aktis-sp | `block_ids.rs`: `entity_ids_follow_file_order` (`entity.properties`: namespaces, first match, preprocessor, bad keys). `tests/entities_gpu.rs`: `quads_are_grouped_by_kind_and_id` (no GPU: a handmade mesh's terrain, entity, block-entity and beam quads land in the terrain passes or their (group, id), with their `mc_Entity`); `entities_and_block_entities_draw_with_their_programs_and_ids` (GPU): one quad per kind, each program writes its code, `entityId`, `blockEntityId` and `renderStage`, exact pixels; the final pass reads the shadow map's largest ids, so blended groups and beams cast none and `shadowEntities` / `shadowBlockEntities` = false turn the others off. Mutation checks: a shared uniform buffer for all draws, or no shadow group draws, fail it. `engine_gpu.rs` renamed `props_are_drawn_as_entities`; `runner_gpu.rs` lists the `gbuffers_block` fallbacks |
 
+M19 task 5b (clouds) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-sp | `clouds.rs`: `modes_parse`, `off_draws_nothing`, `fancy_boxes_leave_out_inner_faces` (merged runs, run ends, north and south sides only next to clear rows, across the map's repeat), `faces_carry_the_game_shading_and_texels`, `fast_is_one_layer_facing_both_ways`, `positions_are_relative_to_the_origin`, `texels_are_white_with_the_map_as_alpha`. `tests/clouds_gpu.rs` (GPU): `clouds_draw_with_gbuffers_clouds`, a handmade cloud map seen from below: box bottoms over cloud columns (shade, white opaque texel, stage 20), sky through clear ones, no sides with `clouds=fast`, nothing with `clouds=off`, clouds off or no map; a wrongly bound texture fails it (mutation check). `sky_gpu.rs` passes no cloud map |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

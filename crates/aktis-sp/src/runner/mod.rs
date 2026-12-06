@@ -316,6 +316,15 @@ impl GpuGroups {
     }
 }
 
+/// What the cloud quads were built for (M19 task 5b): rebuilt when the camera enters
+/// another cloud column or the layer changes.
+#[derive(Debug, Clone, PartialEq)]
+struct CloudKey {
+    column: (i64, i64),
+    clouds: aktis_scene::Clouds,
+    map: (u32, u32),
+}
+
 /// A world upload in progress ([`ShaderPackRenderer::begin_world`]): sections are copied
 /// into one staging list per pass, and each list goes to a vertex buffer whenever it holds
 /// a batch (32 MiB). At most one batch per pass is held on the CPU.
@@ -414,6 +423,12 @@ pub struct ShaderPackRenderer {
     block: Option<Program>,
     block_translucent: Option<Program>,
     beaconbeam: Option<Program>,
+    /// `gbuffers_clouds` (M19 task 5b; not built with `clouds=off`), the pack's `clouds=`
+    /// mode, the cloud quads (pass 0, relative to their origin) and what they were built for.
+    clouds: Option<Program>,
+    cloud_mode: crate::clouds::CloudMode,
+    cloud_mesh: GpuWorld,
+    cloud_key: Option<CloudKey>,
     /// Their shadow programs (unless `shadowEntities` / `shadowBlockEntities` is false).
     shadow_entities: Option<Program>,
     shadow_block: Option<Program>,
@@ -769,6 +784,20 @@ impl ShaderPackRenderer {
                 },
             );
         }
+        // The scene's cloud layer (M19 task 5b), unless the pack sets `clouds=off`.
+        let cloud_mode = crate::clouds::CloudMode::parse(props.get("clouds"));
+        if cloud_mode != crate::clouds::CloudMode::Off {
+            let source = set.resolve("gbuffers_clouds");
+            compile(
+                "clouds",
+                source,
+                ProgramOptions {
+                    alpha_test: source.and_then(|p| alpha(&p.name, Some(0.1))),
+                    clip: false,
+                    hole: false,
+                },
+            );
+        }
         // Distant Horizons programs, when far terrain is drawn (`DISTANT_HORIZONS`, M8 task 8).
         if pack.macros().contains_key("DISTANT_HORIZONS") {
             for (role, name) in [("dh_terrain", "dh_terrain"), ("dh_water", "dh_water")] {
@@ -1006,6 +1035,7 @@ impl ShaderPackRenderer {
         let block = one(take(&mut programs, "block"));
         let block_translucent = one(take(&mut programs, "block_translucent"));
         let beaconbeam = one(take(&mut programs, "beaconbeam"));
+        let clouds = one(take(&mut programs, "clouds"));
         let dh_terrain = one(take(&mut programs, "dh_terrain"));
         let dh_water = one(take(&mut programs, "dh_water"));
         let dh_shadow = one(take(&mut programs, "dh_shadow"));
@@ -1061,6 +1091,10 @@ impl ShaderPackRenderer {
             block,
             block_translucent,
             beaconbeam,
+            clouds,
+            cloud_mode,
+            cloud_mesh: GpuWorld::default(),
+            cloud_key: None,
             shadow_entities,
             shadow_block,
             entity_ids: pack.entity_ids(),
@@ -1165,6 +1199,7 @@ impl ShaderPackRenderer {
             .chain(self.entities_translucent.iter())
             .chain(self.block_translucent.iter())
             .chain(self.beaconbeam.iter())
+            .chain(self.clouds.iter())
             .chain(self.composite.iter())
             .chain(self.final_computes.iter())
             .chain(self.final_pass.iter())
@@ -1228,10 +1263,12 @@ impl ShaderPackRenderer {
         self.resources.custom.reload_resources(gpu, assets);
     }
 
-    /// Takes the sun and moon textures ([`crate::sky::CelestialTextures::load`] reads them
-    /// from the client jar and resource packs). Without them the sun and moon aren't drawn.
+    /// Takes the sun and moon textures and the cloud map ([`crate::sky::CelestialTextures::load`]
+    /// reads them from the client jar and resource packs). Without them the sun, moon and
+    /// clouds aren't drawn.
     pub fn set_celestial(&mut self, gpu: &GpuContext, textures: &crate::sky::CelestialTextures) {
         self.resources.set_celestial(gpu, textures);
+        self.cloud_key = None;
     }
 
     /// Frees the world's vertex and index buffers (the compiled programs, targets and atlas
@@ -1402,8 +1439,69 @@ impl ShaderPackRenderer {
         self.resources.set_atlas(atlas.upload(gpu), atlas.size());
     }
 
+    /// Brings the cloud quads up to the scene (M19 task 5b): rebuilt when the camera enters
+    /// another cloud column or the layer or map changes; dropped when the clouds are off,
+    /// there is no cloud map or no `gbuffers_clouds`.
+    fn update_clouds(&mut self, gpu: &GpuContext, scene: &aktis_scene::Scene) {
+        use wgpu::util::DeviceExt;
+        let map = self.resources.cloud_map.clone();
+        let (Some(_), Some(map), true) = (&self.clouds, map, scene.clouds.enabled) else {
+            self.cloud_mesh = GpuWorld::default();
+            self.cloud_key = None;
+            return;
+        };
+        let c = &scene.clouds;
+        let eye = scene.camera.position.as_dvec3();
+        let cell = f64::from(c.cell_size());
+        let key = CloudKey {
+            column: (
+                ((eye.x - f64::from(c.offset_x)) / cell).floor() as i64,
+                ((eye.z - f64::from(c.offset_z)) / cell).floor() as i64,
+            ),
+            clouds: c.clone(),
+            map: map.size,
+        };
+        if self.cloud_key.as_ref() == Some(&key) {
+            return;
+        }
+        let origin = eye.floor().as_ivec3();
+        let vertices = crate::clouds::cloud_mesh(c, &map, self.cloud_mode, eye, origin);
+        let mut mesh = GpuWorld {
+            origin,
+            ..GpuWorld::default()
+        };
+        let quads = vertices.len() / 4;
+        if quads > 0 {
+            let buffer = |label, contents: &[u8], usage| {
+                gpu.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents,
+                        usage,
+                    })
+            };
+            mesh.passes[0].push((
+                buffer(
+                    "cloud vertices",
+                    bytemuck::cast_slice(&vertices),
+                    wgpu::BufferUsages::VERTEX,
+                ),
+                quads as u32,
+            ));
+            mesh.index = Some(buffer(
+                "cloud indices",
+                bytemuck::cast_slice(&quad_indices(quads as u32)),
+                wgpu::BufferUsages::INDEX,
+            ));
+        }
+        log::debug!("clouds: {quads} quads");
+        self.cloud_mesh = mesh;
+        self.cloud_key = Some(key);
+    }
+
     /// Renders one frame.
     pub fn render(&mut self, gpu: &GpuContext, input: &FrameInputs<'_>) -> Result<(), RenderError> {
+        self.update_clouds(gpu, input.scene);
         let size = (input.resolution.0.max(1), input.resolution.1.max(1));
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
             self.targets = Some(Targets::new(
@@ -1647,6 +1745,14 @@ impl ShaderPackRenderer {
             if let Some(p) = program {
                 ctx.group_pass(&mut encoder, p, group, &flipped, false);
             }
+        }
+        // 7c. clouds (M19 task 5b)
+        if let Some(p) = &self.clouds {
+            let kind = DrawKind::Terrain {
+                mesh_origin: self.cloud_mesh.origin,
+            };
+            let depth = &targets.depth;
+            ctx.draw_world(&mut encoder, p, &self.cloud_mesh, 0, &flipped, depth, kind);
         }
         // 8. full depth: depthtex0 and depthtex2 (no hand)
         copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 2]);
@@ -1912,7 +2018,8 @@ fn phase_of(role: &str) -> Phase {
         | "entities_translucent"
         | "block"
         | "block_translucent"
-        | "beaconbeam" => Phase::Gbuffers,
+        | "beaconbeam"
+        | "clouds" => Phase::Gbuffers,
         "shadow_solid" | "shadow_cutout" | "shadow_water" | "dh_shadow" | "dh_shadow_water"
         | "shadow_entities" | "shadow_block" => Phase::Shadow,
         "sky" | "stars" | "sun" | "moon" => Phase::Sky,
@@ -2080,7 +2187,11 @@ fn build_program(
     let source_of = |t: &TextureSlot| match customs.find(role, &t.name) {
         Some(i) if customs.0[i].tex.is_none() => Source::Atlas,
         Some(i) => Source::Custom(i),
-        None => sampled_source(&t.name, phase, watershadow, images),
+        None => match sampled_source(&t.name, phase, watershadow, images) {
+            // `gbuffers_clouds` samples the cloud texture (M19 task 5b).
+            Source::Atlas if role == "clouds" => Source::SkyTexture,
+            s => s,
+        },
     };
     for t in &p.layout.textures {
         if t.is_image() {
@@ -2484,6 +2595,7 @@ fn build_program(
                     | "entities_translucent"
                     | "block_translucent"
                     | "beaconbeam"
+                    | "clouds"
             ) =>
             {
                 Some(TRANSLUCENT_BLEND)
@@ -2586,6 +2698,7 @@ fn build_program(
         "water" | "shadow_water" | "dh_water" | "dh_shadow_water" => 17,
         "entities" | "entities_translucent" | "shadow_entities" => 11,
         "block" | "block_translucent" | "beaconbeam" | "shadow_block" => 12,
+        "clouds" => 20,
         "sky" => 1,
         "sun" => 4,
         "moon" => 5,
@@ -2889,8 +3002,9 @@ impl PassContext<'_> {
                     _ => &self.images[i].view,
                 },
                 Source::Atlas => &r.atlas.view,
-                Source::SkyTexture => match (p.role, &r.sun, &r.moon) {
-                    ("sun", Some(t), _) | ("moon", _, Some(t)) => &t.view,
+                Source::SkyTexture => match (p.role, &r.sun, &r.moon, &r.clouds) {
+                    ("sun", Some(t), _, _) | ("moon", _, Some(t), _) => &t.view,
+                    ("clouds", _, _, Some(t)) => &t.view,
                     _ => &r.white.view,
                 },
                 Source::AtlasNormal => &r.atlas_normal.view,
