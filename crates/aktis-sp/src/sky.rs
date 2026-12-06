@@ -172,6 +172,35 @@ pub fn sky_mesh(
     mesh
 }
 
+/// The texture rectangle (min, max corner) of moon `phase` (taken modulo 8) in a
+/// [`moon_grid`]: phase 0 top left, row by row.
+pub fn moon_uv(phase: u8) -> [Vec2; 2] {
+    let i = phase % 8;
+    let min = Vec2::new(f32::from(i % 4) * 0.25, f32::from(i / 4) * 0.5);
+    [min, min + Vec2::new(0.25, 0.5)]
+}
+
+/// Packs eight phase images (in `moonPhase` order) into one 4 × 2 grid, each cell the size
+/// of the largest image; smaller ones are scaled up (nearest). Fewer than eight images
+/// repeat from the first.
+pub fn moon_grid(phases: &[image::RgbaImage]) -> Image {
+    let w = phases.iter().map(|p| p.width()).max().unwrap_or(1).max(1);
+    let h = phases.iter().map(|p| p.height()).max().unwrap_or(1).max(1);
+    let mut grid = image::RgbaImage::new(w * 4, h * 2);
+    if !phases.is_empty() {
+        for i in 0..8u32 {
+            let p = &phases[i as usize % phases.len()];
+            let cell = if p.dimensions() == (w, h) {
+                p.clone()
+            } else {
+                image::imageops::resize(p, w, h, image::imageops::FilterType::Nearest)
+            };
+            image::imageops::replace(&mut grid, &cell, i64::from(i % 4 * w), i64::from(i / 4 * h));
+        }
+    }
+    (grid.into_raw(), w * 4, h * 2)
+}
+
 /// RGBA8 image: (texels, width, height).
 pub type Image = (Vec<u8>, u32, u32);
 
@@ -180,10 +209,9 @@ pub type Image = (Vec<u8>, u32, u32);
 pub struct CelestialTextures {
     /// The sun.
     pub sun: Option<Image>,
-    /// The moon texture (one phase, or the old 4 × 2 grid of phases).
+    /// The moon: a 4 × 2 grid of the eight phases, phase 0 (full) top left, row by row in
+    /// `moonPhase` order ([`moon_grid`]); [`moon_uv`] picks one.
     pub moon: Option<Image>,
-    /// The rectangle of the full moon (phase 0) in `moon`.
-    pub moon_uv: [Vec2; 2],
     /// `environment/clouds.png` as a cloud map, for `gbuffers_clouds` (M19 task 5b); `None`:
     /// no clouds.
     pub clouds: Option<std::sync::Arc<aktis_assets::CloudMap>>,
@@ -194,10 +222,11 @@ pub struct CelestialTextures {
 }
 
 impl CelestialTextures {
-    /// Reads them from the asset stack: 26.x `environment/celestial/sun.png` and
-    /// `celestial/moon/full_moon.png`, else the older `environment/sun.png` and
-    /// `moon_phases.png` (4 × 2 grid, full moon top-left). Missing textures stay `None`
-    /// (that body isn't drawn). The cloud map is [`aktis_assets::CloudMap::load`]'s; rain
+    /// Reads them from the asset stack: 26.x `environment/celestial/sun.png`, else the older
+    /// `environment/sun.png`; the moon's phases as [`aktis_assets::MoonPhases::load`] finds
+    /// them (the eight 26.x files or the older `moon_phases.png` grid), else 26.x
+    /// `celestial/moon/full_moon.png` for every phase. Missing textures stay `None` (that
+    /// body isn't drawn). The cloud map is [`aktis_assets::CloudMap::load`]'s; rain
     /// and snow are `environment/rain.png` and `snow.png`.
     pub fn load(stack: &AssetStack) -> Self {
         let image = |path: &str| -> Option<Image> {
@@ -216,21 +245,20 @@ impl CelestialTextures {
         };
         let sun = image("assets/minecraft/textures/environment/celestial/sun.png")
             .or_else(|| image("assets/minecraft/textures/environment/sun.png"));
-        let (moon, moon_uv) =
-            match image("assets/minecraft/textures/environment/celestial/moon/full_moon.png") {
-                Some(m) => (Some(m), [Vec2::ZERO, Vec2::ONE]),
-                None => (
-                    image("assets/minecraft/textures/environment/moon_phases.png"),
-                    [Vec2::ZERO, Vec2::new(0.25, 0.5)],
-                ),
-            };
+        let moon = match aktis_assets::MoonPhases::load(stack) {
+            Some(phases) => Some(moon_grid(&phases.phases)),
+            None => image("assets/minecraft/textures/environment/celestial/moon/full_moon.png")
+                .map(|(texels, w, h)| {
+                    let full = image::RgbaImage::from_raw(w, h, texels).expect("RGBA8 size");
+                    moon_grid(&vec![full; 8])
+                }),
+        };
         if sun.is_none() || moon.is_none() {
             log::warn!("sun or moon texture not found; it won't be drawn");
         }
         Self {
             sun,
             moon,
-            moon_uv,
             clouds: aktis_assets::CloudMap::load(stack).map(std::sync::Arc::new),
             rain: image("assets/minecraft/textures/environment/rain.png"),
             snow: image("assets/minecraft/textures/environment/snow.png"),
@@ -300,6 +328,36 @@ mod tests {
         assert!(moon_centre.dot(sun) < -90.0);
         let uvs: Vec<[u16; 2]> = m.moon.iter().map(|v| v.uv).collect();
         assert!(uvs.contains(&[0, 0]) && uvs.contains(&[16384, 32768]));
+    }
+
+    #[test]
+    fn moon_phases_pack_into_a_grid() {
+        assert_eq!(moon_uv(0), [Vec2::ZERO, Vec2::new(0.25, 0.5)]);
+        assert_eq!(moon_uv(2), [Vec2::new(0.5, 0.0), Vec2::new(0.75, 0.5)]);
+        assert_eq!(moon_uv(5), [Vec2::new(0.25, 0.5), Vec2::new(0.5, 1.0)]);
+        assert_eq!(moon_uv(12), moon_uv(4), "modulo 8");
+        // Phase i is grey i × 30; phase 3 is half size and scaled up.
+        let phases: Vec<_> = (0..8u8)
+            .map(|i| {
+                let s = if i == 3 { 2 } else { 4 };
+                image::RgbaImage::from_pixel(s, s, image::Rgba([i * 30, 0, 0, 255]))
+            })
+            .collect();
+        let (texels, w, h) = moon_grid(&phases);
+        assert_eq!((w, h), (16, 8));
+        for i in 0..8u32 {
+            let (x, y) = (i % 4 * 4 + 3, i / 4 * 4 + 3);
+            assert_eq!(
+                texels[((y * w + x) * 4) as usize],
+                i as u8 * 30,
+                "phase {i}"
+            );
+        }
+        // One image fills every cell.
+        let one = image::RgbaImage::from_pixel(2, 2, image::Rgba([9, 0, 0, 255]));
+        let (texels, w, h) = moon_grid(&[one]);
+        assert_eq!((w, h), (8, 4));
+        assert!(texels.chunks(4).all(|p| p[0] == 9));
     }
 
     #[test]

@@ -612,7 +612,7 @@ the runner draws it after `prepare` and before terrain, as the game does:
 | Disc | `gbuffers_skybasic` (1 SKY) | Fan 16 above the camera, radius 512, 8 segments | `skyColor`, white | off |
 | Stars | `gbuffers_skybasic` (6 STARS) | 1500 quads (half-size 0.15–0.25) 100 away, Aktis's own repeatable field; only when the star brightness > 0 | (b, b, b, b), the game's curve: 0 by day, 0.28 at sunrise and sunset, 0.5 at night; × (1 − rain) | additive |
 | Sun | `gbuffers_skytextured` (4 SUN) | Quad, half-size 30, 100 towards the scene's sun | white with alpha 1 − rain, the sun texture | additive |
-| Moon | `gbuffers_skytextured` (5 MOON) | Quad, half-size 20, opposite the sun | white with alpha 1 − rain, the full moon (the scene's phase: Planned, M19 task 6) | additive |
+| Moon | `gbuffers_skytextured` (5 MOON) | Quad, half-size 20, opposite the sun | white with alpha 1 − rain, the scene's phase (`Scene::moon_phase`, as `moonPhase`; M19 task 6) | additive |
 
 - Sky programs follow the gbuffers rules (write the buffer side being read; colortex0–3
   unreadable) except that `gtexture` is the sun or moon texture. They test no depth and
@@ -621,14 +621,22 @@ the runner draws it after `prepare` and before terrain, as the game does:
 - Everything is scaled down together if the far plane (4 × `far`) is closer than the
   disc's rim; packs only use directions.
 - Textures: `sky::CelestialTextures::load(&stack)` reads 26.x
-  `textures/environment/celestial/sun.png` and `celestial/moon/full_moon.png`, else the older
-  `environment/sun.png` and `moon_phases.png` (full moon = the top-left cell of the 4 × 2
-  grid), from the client jar and resource packs. `ShaderPackRenderer::set_celestial` takes
-  them; a missing texture means that body isn't drawn.
+  `textures/environment/celestial/sun.png`, else the older `environment/sun.png`, and the
+  moon's eight phases through `aktis_assets::MoonPhases` (the 26.x
+  `celestial/moon/<phase>.png` files or the older `moon_phases.png` grid), from the client
+  jar and resource packs. `sky::moon_grid` packs the phases once into one 4 × 2 texture
+  (phase 0 top left, row by row; cells the size of the largest image, smaller ones scaled
+  up, nearest); each frame `sky::moon_uv(Scene::moon_phase())` gives the moon quad's
+  rectangle, so a phase change uploads nothing. A new moon is drawn with its dark texture
+  (additive, so it adds about nothing). Without a complete set of phases, 26.x
+  `full_moon.png` stands for every phase. `ShaderPackRenderer::set_celestial` takes them; a
+  missing texture means that body isn't drawn.
 - Checked with a handmade pack (`tests/sky_gpu.rs`): disc pixels carry half the sky colour
   only under `renderStage` SKY, below the horizon the fog-coloured clear shows, the sun and
   the full moon add their raw texture colour where their direction projects, no depth is
-  written; stars appear with renderStage STARS. BSL v10.1.8 draws its sky gradient, clouds
+  written; stars appear with renderStage STARS. The phase picks the grid cell (M19 task 6):
+  a third quarter lit on half its cell lights about half the full moon's pixels and none
+  of its colour, and a new moon gives the same picture as no moon. BSL v10.1.8 draws its sky gradient, clouds
   and sun (`runner_builds_the_pack` with `AKTIS_TEST_CLIENT_JAR`).
 - While building this, the atlas turned out to be uploaded as `Rgba8UnormSrgb` (shaders got
   linear values, so packs that linearize, as BSL does, would have darkened textures twice).

@@ -580,6 +580,12 @@ M19 task 5c (weather) added:
 | aktis-scene | `weather_round_trips_clamps_and_is_clear_in_old_files` (`[weather] rain`, `rain()` clamped, NaN 0, files without it clear, the `weather.rain` track) |
 | aktis-sp | `weather.rs`: `columns_fill_the_radius`, `grid_columns_stop_at_the_highest_block` (cave air is air, snow per column), `no_streaks_without_rain`, `streaks_span_the_open_column_cut_at_texture_wraps`, `streaks_stop_at_the_ground_and_face_the_camera` (alpha, light), `rain_scrolls_down_faster_than_snow`, `positions_are_relative_to_the_origin`. `sky.rs`: `rain_fades_the_stars_sun_and_moon`. `uniforms/frame.rs`: `rain_darkens_the_sky_and_fog`. `tests/weather_gpu.rs` (GPU): `rain_and_snow_draw_with_gbuffers_weather`, a handmade pack and flat rain and snow textures, camera in the open: the nearest streak with the rain texture, rain strength as alpha and stage 21, `rainStrength` / `wetness` in the final pass, snow in a cold camera biome, nothing without rain or textures; drawing snow with the rain texture fails it (mutation check). `sky_gpu.rs` builds its `CelestialTextures` from the default |
 
+M19 task 6 (moon phase sprite) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-sp | `sky.rs`: `moon_phases_pack_into_a_grid` (`moon_uv` per phase and modulo 8, a smaller phase scaled up into its cell, one image filling every cell). `tests/sky_gpu.rs`: after the full moon, `night.phase` 2 shows a handmade third quarter lit on half its cell (about half the full moon's pixels, none of its colour) and phase 4's black new moon gives the same pixels as no moon; always drawing phase 0 fails it (mutation check) |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

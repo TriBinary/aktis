@@ -173,10 +173,8 @@ pub struct Resources {
     pub black: Tex,
     /// The sun texture, once given.
     pub sun: Option<Tex>,
-    /// The moon texture, once given.
+    /// The moon's phases as a 4 × 2 grid ([`crate::sky::moon_grid`]), once given.
     pub moon: Option<Tex>,
-    /// The full moon's rectangle in `moon`.
-    pub moon_uv: [glam::Vec2; 2],
     /// The cloud texture (white, the cloud map as alpha), once given (M19 task 5b).
     pub clouds: Option<Tex>,
     /// The cloud map it was made from (meshed for `gbuffers_clouds`).
@@ -233,7 +231,6 @@ impl Resources {
             white: one("white", rgba, [255; 4]),
             sun: None,
             moon: None,
-            moon_uv: [glam::Vec2::ZERO, glam::Vec2::ONE],
             clouds: None,
             cloud_map: None,
             rain: None,
@@ -285,7 +282,6 @@ impl Resources {
         };
         self.sun = t.sun.as_ref().map(|i| tex("sun", i));
         self.moon = t.moon.as_ref().map(|i| tex("moon", i));
-        self.moon_uv = t.moon_uv;
         self.rain = t.rain.as_ref().map(|i| tex("rain", i));
         self.snow = t.snow.as_ref().map(|i| tex("snow", i));
         self.cloud_map = t.clouds.clone();

@@ -487,8 +487,9 @@ tracer's night sky, top of the stack first like every texture:
 | 26.x | `textures/environment/celestial/moon/<name>.png`, `MOON_PHASE_FILES` in phase order: `full_moon`, `waning_gibbous`, `third_quarter`, `waning_crescent`, `new_moon`, `waxing_crescent`, `first_quarter`, `waxing_gibbous` (all eight needed) |
 | Older | `textures/environment/moon_phases.png`: a 4 × 2 grid, phase 0 top left, row by row (`MoonPhases::from_grid`) |
 
-`None` (logged) when neither is complete; the path tracer then draws a plain moon. The shader
-packs read the sun and full moon separately (`aktis_sp::sky::CelestialTextures`).
+`None` (logged) when neither is complete; the path tracer then draws a plain moon. Shader packs
+use the same phases (`aktis_sp::sky::CelestialTextures`, packed into one 4 × 2 texture, M19
+task 6).
 
 `CloudMap::load(stack)` (M12 task 8) reads `textures/environment/clouds.png`
 (`CLOUDS_TEXTURE`) into one byte per texel (255 where alpha ≥ 128); `is_cloud(x, z)`

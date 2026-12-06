@@ -2837,10 +2837,20 @@ Answers (maintainer, 2026-12-06, all defaults):
       (stage 21), rain then snow; the inspector's Weather section. *Verified:* scene,
       `weather.rs`, `sky.rs` and `frame.rs` unit tests, `tests/weather_gpu.rs` (mutation
       check: snow drawn with the rain texture). Not checked by eye with a real pack.
-- [ ] 6. **Moon phase sprite** (sp) *(M12 leftover; shader-packs.md "Sky")*: the
+- [x] 6. **Moon phase sprite** (sp) *(M12 leftover; shader-packs.md "Sky")*: the
       `gbuffers_skytextured` moon quad shows `Scene::moon_phase`'s texture instead of always
       the full moon. *Verify:* handmade-pack GPU test: a new moon draws nothing, a quarter
       moon one half.
+      Follow-up answers (maintainer, 2026-12-06, defaults): (1) reuse
+      `aktis_assets::MoonPhases`, drop `moon_uv`. (2) The eight phases packed once into a
+      4 × 2 texture, the phase picked by UVs each frame; sizes scaled to the largest.
+      (3) Phase = `Scene::moon_phase()`. (4) The new moon is drawn with its (dark)
+      texture. (5) Without a complete set, `full_moon.png` for every phase.
+      Done (2026-12-06): `sky::moon_grid`, `sky::moon_uv`; `CelestialTextures::moon` is the
+      grid. *Verified:* `moon_phases_pack_into_a_grid`, `tests/sky_gpu.rs` (a third quarter
+      lights about half the full moon's pixels, a new moon draws the same picture as no
+      moon; mutation check: always phase 0 fails it). Not checked by eye with a real pack.
+      All M19 tasks are done; the milestone waits for the maintainer's review to close.
 
 ### M20: Animation II (planned)
 

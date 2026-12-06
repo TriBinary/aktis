@@ -1748,7 +1748,7 @@ impl ShaderPackRenderer {
             sky_color,
             crate::sky::star_brightness(base.float("sunAngle").unwrap_or(0.25)),
             input.scene.weather.rain(),
-            res.moon_uv,
+            crate::sky::moon_uv(input.scene.moon_phase()),
         );
         let parts: [(&Option<Program>, &[PackVertex], bool); 4] = [
             (&self.sky_basic, &sky.disc, true),

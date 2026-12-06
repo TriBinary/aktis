@@ -52,6 +52,9 @@ uses [Semantic Versioning](https://semver.org/).
   pack's `rain.png`, or `snow.png` in cold biomes. Projects save it as `[weather] rain`.
   The preview and path tracer ignore it. ADR 0043.
 
+- Shader packs draw the moon in the scene's phase (Light → Night → Phase, or the date's
+  phase), from the resource pack's phase textures, instead of always the full moon.
+
 - Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
   of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
   per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a
