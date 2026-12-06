@@ -18,6 +18,7 @@ pub mod materials;
 pub mod passes;
 pub mod props;
 pub mod shading;
+pub mod temporal;
 pub mod tiles;
 pub mod timer;
 pub mod water;

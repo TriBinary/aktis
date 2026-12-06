@@ -608,6 +608,13 @@ M20 round 3 (Props II) added:
 | aktis-render | `mesh/tests.rs`: `mob_props_and_prop_equipment` (handmade jar: a cold cow's 11 boxes, a 90° head turn moving only the head's quads, an iron chestplate adding boxes to a stand), `prop_items_name_minecraft_by_default_and_carry_their_dye` |
 | aktis-app | `gizmo.rs`: `only_raster_projections_get_a_gizmo`, `the_shape_sits_on_the_prop_and_its_arrows_are_hit`, `dragging_an_arrow_moves_along_its_axis_snapped` (1/16 and Shift whole blocks), `an_off_grid_prop_keeps_its_offset`, `dragging_the_ring_turns_the_prop` (1°, Shift 15°), `helpers`; `loader.rs`: `prop_assets_list_held_items_but_not_armour_or_mob_gear` (and `PropAssets::covers`), `item_ids_come_from_item_definitions_or_item_models`; `project_file/tests.rs`: the project round trip now has equipment with a leather dye and a baby sheared lime sheep |
 
+M20 round 4 (temporal denoising) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-pt | `temporal.rs`: `a_history_needs_raster_projections_on_both_sides`, `positions_are_near_the_eye_and_a_still_camera_maps_pixels_to_themselves`, `the_uniform_matches_the_shader_layout`, `the_guide_packs_albedo_depth_and_normal`; `engine.rs`: `shaders_are_valid_wgsl` now parses `temporal.wgsl` too. GPU (skip without an adapter): `tests/temporal_gpu.rs` `a_still_camera_blends_with_the_clamped_history` (first frame unchanged, 0.8 × history + 0.2 × current, a flat frame clamps the history away), `another_surface_or_a_reset_rejects_the_history` (albedo, normal, depth, sky, reset), `a_moving_camera_reprojects_the_history` (an orthographic pan of 2 pixels reprojects a ramp exactly; a perspective turn moves the sky's history); `tests/pt_gpu.rs` `the_depth_feature_holds_the_first_hits_distance` (off by default, 5–5.35 blocks looking down at a floor, `NO_DEPTH` at the sky, none in the AOV views) |
+| aktis-app | `job/tests.rs`: `only_denoised_path_traced_animations_blend_over_time`; `denoising.rs`: Temporal defaults off; `project_file/tests.rs`: `temporal_denoise` round-trips; `job_runner/tests.rs` `temporal_denoising_lowers_frame_to_frame_flicker` (GPU and OIDN builds: a slow pan over a handmade floor with a noisy stone texture, 64 × 48, 2 spp, 8 frames; the mean frame-to-frame difference of the PNGs at least halves; the engine ends without the depth feature) |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -744,5 +751,6 @@ cargo run --release
 | 120 | Shader Pack engine with BSL: Options › Lighting, turn on multicoloured block light (if the pack shows it); watch the log | The pack rebuilds; the log lists `shadow: the vertex stage writes image voxelimg` and no wgpu validation error; the image still renders (without coloured light and shadows) |
 | 121 | Image project: Inspector › Props › Mob › Sheep; set Wool, Sheared, Baby. Add a Player; give it a diamond sword in Main hand (from the search list), a leather helmet with a Dye colour and iron boots. Switch to the Path Tracer and the Shader Pack engine | The sheep draws in its colour, sheared and small; the sword shows in the right hand after a short reload, the helmet in the dye colour, the boots in iron, in every engine |
 | 122 | With the player selected in Props, drag the gizmo's arrows and ring in the viewport (once with Shift), with the position stopwatch on in a Video project; Undo; switch the camera to Fisheye | The prop follows the arrow in 1/16 steps (whole blocks with Shift) and turns with the ring (15° with Shift); a key appears at the playhead; one Undo puts the whole drag back; no gizmo with Fisheye |
+| 123 | Video project, Path Tracer, Denoise on: render a slow 3 s camera pan at 16 spp twice into the queue, once with Render › Denoise › Temporal on; play both videos | The Temporal render shimmers visibly less on textured ground and sky; no smearing or trails behind block edges as the camera moves; the checkbox is gone in Image projects |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

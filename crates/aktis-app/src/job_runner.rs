@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use aktis_pt::denoise::{self, Denoiser, Stamp};
 use aktis_pt::dump::Dump;
+use aktis_pt::temporal::{TemporalDenoiser, TemporalFrame};
 use aktis_pt::tiles::{self, Assembly, Tile, TilePlan};
 use aktis_pt::{PathTracer, PathTracerSettings, PtView};
 use aktis_render::export::{self, ExrLayer, HdrImage, ImageFormat};
@@ -246,6 +247,24 @@ struct Denoising {
     /// A tile of a tiled frame: which, and for the last tile the frame's assembly (the
     /// frame is written when it comes back; earlier tiles paste into the current frame's).
     tile: Option<(Tile, Option<Box<Assembly>>)>,
+    /// With temporal denoising: what the blend needs besides the denoised image.
+    guide: Option<Guide>,
+}
+
+/// A frame's features and camera, for temporal denoising (M20 task 5).
+#[derive(Debug)]
+struct Guide {
+    albedo: Vec<[f32; 3]>,
+    normal: Vec<[f32; 3]>,
+    depth: Vec<f32>,
+    camera: aktis_scene::Camera,
+}
+
+/// Temporal denoising in a job (M20 task 5, ADR 0045): the pass, built at the first frame,
+/// and the frame its history holds.
+struct Temporal {
+    pass: Option<TemporalDenoiser>,
+    last: Option<u32>,
 }
 
 /// Longest side of [`Overview`].
@@ -375,6 +394,8 @@ pub struct JobRunner {
     planned: bool,
     /// The current tiled frame put together so far.
     assembly: Option<Assembly>,
+    /// Temporal denoising (path-traced, denoised animation jobs with it on).
+    temporal: Option<Temporal>,
     /// A small picture of the current tiled frame.
     overview: Option<Overview>,
 }
@@ -405,6 +426,11 @@ impl JobRunner {
             s.pbr = spec.pt.pbr;
             spec.pt.lighting.apply(s);
         }
+        let temporal = spec.wants_temporal().then_some(Temporal {
+            pass: None,
+            last: None,
+        });
+        engines.pt.set_depth_feature(temporal.is_some());
         engines.preview.set_overlay(None);
         let (writer, written, writer_thread) = spawn_writer();
         let todo = spec.frames_to_render();
@@ -441,6 +467,7 @@ impl JobRunner {
             tiles: None,
             planned: false,
             assembly: None,
+            temporal,
             overview: None,
         }
     }
@@ -540,7 +567,7 @@ impl JobRunner {
         if !self.status.is_active() {
             return;
         }
-        if let Err(e) = self.collect() {
+        if let Err(e) = self.collect(gpu) {
             return self.fail(e, engines);
         }
         let deadline = Instant::now() + STEP_BUDGET;
@@ -670,6 +697,11 @@ impl JobRunner {
                     plan.tiles.len()
                 );
                 self.tiles = Some(plan);
+                // Tiles are denoised one by one: no temporal blend.
+                if self.temporal.take().is_some() {
+                    log::info!("job: tiled frames aren't blended over time");
+                    engines.pt.set_depth_feature(false);
+                }
             }
         }
         let first = self.tiles.as_ref().map(|p| p.tiles[0]);
@@ -735,6 +767,7 @@ impl JobRunner {
                 raw,
                 passes,
                 tile: Some((tile, assembly)),
+                guide: None,
             });
             self.denoiser
                 .get_or_insert_with(Denoiser::new)
@@ -1010,6 +1043,21 @@ impl JobRunner {
             let raw = input.hdr(look.scale());
             let passes = input.pass_layers(look.scale());
             if denoise {
+                let guide = match &self.temporal {
+                    Some(_) => Some(Guide {
+                        albedo: input.features.albedo.clone(),
+                        normal: input.features.normal.clone(),
+                        depth: engines
+                            .pt
+                            .read_depth(gpu)
+                            .map_err(|e| format!("reading frame {} back failed: {e}", cur.frame))?
+                            .unwrap_or_else(|| {
+                                vec![aktis_pt::passes::NO_DEPTH; input.features.albedo.len()]
+                            }),
+                        camera: self.spec.scene_at(cur.frame).camera,
+                    }),
+                    None => None,
+                };
                 self.denoising = Some(Denoising {
                     stamp: input.stamp,
                     frame: cur.frame,
@@ -1017,6 +1065,7 @@ impl JobRunner {
                     raw,
                     passes,
                     tile: None,
+                    guide,
                 });
                 self.denoiser
                     .get_or_insert_with(Denoiser::new)
@@ -1067,7 +1116,7 @@ impl JobRunner {
     }
 
     /// Takes finished denoising and writes.
-    fn collect(&mut self) -> Result<(), String> {
+    fn collect(&mut self, gpu: &GpuContext) -> Result<(), String> {
         if let Some(result) = self.denoiser.as_ref().and_then(Denoiser::try_recv) {
             let Denoising {
                 stamp,
@@ -1076,6 +1125,7 @@ impl JobRunner {
                 raw,
                 passes,
                 tile,
+                guide,
             } = self.denoising.take().ok_or("unexpected denoise")?;
             let image = result.map_err(|e| format!("denoising frame {frame} failed: {e}"))?;
             if image.stamp != stamp {
@@ -1100,11 +1150,15 @@ impl JobRunner {
                 }
                 return self.collect_written();
             }
+            let mut denoised = image.hdr(look.scale(), &raw);
+            if let Some(guide) = guide {
+                self.blend_temporal(gpu, frame, &mut denoised, &guide)?;
+            }
             self.send(WriteTask::Hdr {
                 frame,
                 path: self.spec.path(frame),
                 format: self.spec.output.format,
-                image: image.hdr(look.scale(), &raw),
+                image: denoised,
                 noisy: Some(raw),
                 passes,
                 tonemapper: look.tonemapper,
@@ -1112,6 +1166,39 @@ impl JobRunner {
             })?;
         }
         self.collect_written()
+    }
+
+    /// Temporal denoising: blends `image` (frame `frame`, denoised) with the history, which
+    /// is dropped first when the frames don't follow on (a resume skipped some).
+    fn blend_temporal(
+        &mut self,
+        gpu: &GpuContext,
+        frame: u32,
+        image: &mut HdrImage,
+        guide: &Guide,
+    ) -> Result<(), String> {
+        let Some(t) = &mut self.temporal else {
+            return Ok(());
+        };
+        let pass = t.pass.get_or_insert_with(|| TemporalDenoiser::new(gpu));
+        if t.last.is_none_or(|last| last + 1 != frame) {
+            pass.reset();
+        }
+        t.last = Some(frame);
+        image.rgba = pass
+            .blend(
+                gpu,
+                &TemporalFrame {
+                    size: image.size,
+                    color: &image.rgba,
+                    albedo: &guide.albedo,
+                    normal: &guide.normal,
+                    depth: &guide.depth,
+                    camera: &guide.camera,
+                },
+            )
+            .map_err(|e| format!("temporal denoising of frame {frame} failed: {e}"))?;
+        Ok(())
     }
 
     /// Takes the writer's answers.
@@ -1159,6 +1246,8 @@ impl JobRunner {
             engines.pt.set_seed_offset(0);
             engines.pt.set_tile(None);
         }
+        self.temporal = None;
+        engines.pt.set_depth_feature(false);
         engines.get(self.spec.engine).reset();
     }
 }

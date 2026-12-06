@@ -51,6 +51,8 @@ pub struct PtJobSettings {
     pub pbr: bool,
     /// Denoise each frame (builds with OIDN).
     pub denoise: bool,
+    /// Blend each denoised frame with the previous one (animations; M20 task 5).
+    pub temporal_denoise: bool,
     /// Light and sun sampling (M14).
     pub lighting: crate::pt_panel::Lighting,
 }
@@ -105,6 +107,16 @@ impl JobSpec {
     /// Number of frames.
     pub fn frame_count(&self) -> u32 {
         self.frames.len() as u32
+    }
+
+    /// Whether frames are blended over time (M20 task 5): a path-traced animation, denoised
+    /// (in builds with OIDN), with temporal denoising on.
+    pub fn wants_temporal(&self) -> bool {
+        self.kind == JobKind::Animation
+            && self.engine == EngineChoice::PathTracer
+            && self.pt.denoise
+            && self.pt.temporal_denoise
+            && aktis_pt::denoise::AVAILABLE
     }
 
     /// The scene of `frame`.

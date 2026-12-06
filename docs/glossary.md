@@ -212,6 +212,8 @@
 | **Adaptive sampling** | Stopping a pixel once its estimated noise (standard error of its mean luminance) is below a threshold, so samples go where the image is still noisy. |
 | **Tile (core, render rectangle)** | A part of an image the path tracer renders on its own when the whole is too large for the GPU; its core is the pixels it contributes, its render rectangle the core plus a margin for the denoiser (M15, ADR 0033). |
 | **Equipment asset** | `assets/<ns>/equipment/<id>.json` (1.21.2+): the texture layers worn armour is drawn with, per layer type (`humanoid`, `humanoid_leggings`, …); an armour item names one through `equippable.asset_id` (`aktis_assets::EquipmentAsset`, M17). |
+| **Temporal denoising** | Blending each denoised animation frame with the previous one, moved to where the camera now sees it (reprojection), so the denoiser's blotches don't shimmer (M20 task 5, ADR 0045). |
+| **Depth feature** | The path tracer's per-pixel mean distance to the first hit, recorded only for temporal denoising (M20 task 5). |
 | **Prop** | A player, armor stand or mob placed by hand in the scene (M17 task 4; mobs and equipment M20 task 6): `[[props]]` in the project, posed and animated through `props.<name>.<field>` tracks (`aktis_scene::Prop`). Save entities aren't props. |
 | **Prop equipment** | The items a player or armor stand prop wears and holds: six item ids and leather dyes in `[props.equipment]` (`aktis_scene::PropEquipment`, M20). |
 | **Gizmo** | The arrows and yaw ring painted over the viewport on the selected prop; dragging them moves or turns it (M20 task 6, `aktis-app` `gizmo.rs`). |

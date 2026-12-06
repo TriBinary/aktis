@@ -9,6 +9,7 @@ fn spec(frames: Range<u32>, target: JobTarget) -> JobSpec {
             bounces: 2,
             pbr: true,
             denoise: false,
+            temporal_denoise: false,
             lighting: Default::default(),
         },
         scene: Scene::default(),
@@ -164,4 +165,22 @@ fn animated_spp_and_materials_follow_the_frame() {
     track.set_key(Key::new(0.0, Value::Scalar(0.0), Interp::Linear));
     track.set_key(Key::new(1.0, Value::Scalar(3.0), Interp::Linear));
     assert_eq!(s.scene_at(10).materials[0].emission, Some(1.0));
+}
+
+#[test]
+fn only_denoised_path_traced_animations_blend_over_time() {
+    let mut s = spec(0..10, JobTarget::File(PathBuf::from("/out/a.png")));
+    s.engine = EngineChoice::PathTracer;
+    s.pt.denoise = true;
+    s.pt.temporal_denoise = true;
+    assert_eq!(s.wants_temporal(), aktis_pt::denoise::AVAILABLE);
+    let off = |f: fn(&mut JobSpec)| {
+        let mut o = s.clone();
+        f(&mut o);
+        assert!(!o.wants_temporal());
+    };
+    off(|o| o.kind = JobKind::Still);
+    off(|o| o.engine = EngineChoice::Preview);
+    off(|o| o.pt.denoise = false);
+    off(|o| o.pt.temporal_denoise = false);
 }

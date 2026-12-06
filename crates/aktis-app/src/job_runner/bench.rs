@@ -230,6 +230,7 @@ fn m7_frame_times() {
                 bounces: 5,
                 pbr: true,
                 denoise,
+                temporal_denoise: false,
                 lighting: Default::default(),
             },
             scene: scene.clone(),

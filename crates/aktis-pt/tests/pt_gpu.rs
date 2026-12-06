@@ -2155,6 +2155,43 @@ fn features_after(
         .expect("features after a pass")
 }
 
+/// The depth feature (M20 task 5): the first hit's distance from the eye, `NO_DEPTH` over the
+/// sky, recorded only when asked for.
+#[test]
+fn the_depth_feature_holds_the_first_hits_distance() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(-300, 64, 300);
+    let (mesh, assets) = floor(&pack, base, &[]);
+    let mut pt = path_tracer(&gpu, &mesh, &assets);
+    let mut scene = Scene::default();
+    // 5 blocks above the floor's top, looking down with a 30° field of view.
+    let eye = base.as_vec3() + Vec3::new(0.5, 6.0, 0.5);
+    vertical_camera(&mut scene, eye, true, 30.0);
+    let size = (16, 16);
+    features_after(&gpu, &mut pt, &scene, PtView::Path, size, 2);
+    assert!(pt.read_depth(&gpu).unwrap().is_none(), "off by default");
+
+    pt.set_depth_feature(true);
+    features_after(&gpu, &mut pt, &scene, PtView::Path, size, 4);
+    let depth = pt.read_depth(&gpu).unwrap().expect("depth");
+    assert_eq!(depth.len(), 256);
+    // 5 straight down, at most 5 / cos(15° × √2) towards the corners.
+    for (i, &d) in depth.iter().enumerate() {
+        assert!((4.99..5.35).contains(&d), "pixel {i}: {d}");
+    }
+    let centre = depth[8 * 16 + 8];
+    assert!(centre < 5.02, "{centre}");
+
+    vertical_camera(&mut scene, eye, false, 30.0);
+    features_after(&gpu, &mut pt, &scene, PtView::Path, size, 2);
+    let depth = pt.read_depth(&gpu).unwrap().expect("depth");
+    assert!(depth.iter().all(|&d| d == aktis_pt::passes::NO_DEPTH));
+    // Not in other views.
+    features_after(&gpu, &mut pt, &scene, PtView::AlbedoAov, size, 1);
+    assert!(pt.read_depth(&gpu).unwrap().is_none());
+}
+
 fn assert_all_near(what: &str, values: &[[f32; 3]], want: [f32; 3], tol: f32) {
     for (i, v) in values.iter().enumerate() {
         assert!(

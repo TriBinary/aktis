@@ -13,8 +13,9 @@ a graph editor as the Timeline tab's second view, `bezier` keys with editable ha
 more keyed values (`engine.spp`, sky colour and map pitch/roll, gradient stops, moon and
 stars, fog layers, material override values), and the first load centred on the keyed
 camera. Round 2 (task 2): animated block textures follow the timeline clock. Round 3 (task 6):
-mob props animate position, yaw and head, and a viewport gizmo keys prop moves. Temporal
-denoising is `Planned` (task 5).
+mob props animate position, yaw and head, and a viewport gizmo keys prop moves. Round 4
+(task 5, [ADR 0045](../decisions/0045-temporal-denoising.md)): temporal denoising blends
+the denoised frames of animation jobs.
 
 **M9 (ADR 0022):** the timeline, playback, Orbit helper and render queue live in Video
 projects' Animate and Deliver pages since task 7 ([app.md → Video
@@ -320,7 +321,8 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
   per frame too: when a frame's overrides differ from the last frame's, the job pauses for
   one step so the app can rebuild the material map before the frame traces
   (`JobRunner::materials`). With Denoise on, OIDN runs per
-  frame on the denoise worker while the next frame traces. No temporal denoising. Motion
+  frame on the denoise worker while the next frame traces; with Temporal on (M20 task 5) each
+denoised frame is then blended with the last (path-tracer.md → "Temporal denoising"). Motion
   blur (M11 task 8, ADR 0025): with `[output] shutter_angle` above 0 (Video projects,
   default 180°), the app evaluates the timeline at `SHUTTER_SAMPLES` (8) times spread over
   `shutter_angle / 360` of a frame, centred on the frame's time (`playback::shutter`,
@@ -510,7 +512,7 @@ about 50 ms of GPU work (76 ms worst case above) without changing throughput.
 - Animated textures change on whole ticks like the game, so at 30 or 60 fps some frames
   repeat and interpolated textures step. (Default: keep the game's timing; blend by
   fractional ticks if renders look jerky.)
-- Temporal denoising for the path tracer? (Default: later. Motion blur is built, M11.)
+- ~~Temporal denoising for the path tracer?~~ Built in M20 task 5 (ADR 0045).
 - Motion blur moves only the camera: moving sun, fog or other animated values stay at the
   frame's value. (Default: keep it; snapshot more of the scene if renders need it.)
 - ~~Graph editor (value curves) and Bézier handles?~~ Built in M20 task 1 (ADR 0044).

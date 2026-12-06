@@ -144,7 +144,8 @@ struct Frame {
     // Render passes (M15 tasks 3–4): x = accumulation layers per pixel (1, or PASS_LAYERS
     // with passes: beauty, sun + depth sum, sky + hit count, block light, emission); y = 1:
     // show the light groups mixed by `mix` (sun, sky, block light weights in xyz); z = seed
-    // offset added to the sample index (M15 task 6).
+    // offset added to the sample index (M15 task 6); w = 1: record the depth feature
+    // (`depth_feature`, M20 task 5).
     passes: vec4<u32>,
     mix: array<vec4<f32>, 3>,
     // Tiled rendering (M15 task 9): xy = the tile's top-left pixel in the whole image, zw =
@@ -238,6 +239,11 @@ struct Band {
 @group(0) @binding(13) var<storage, read> lights: array<vec4<u32>>;
 
 @group(0) @binding(14) var<storage, read> far: array<u32>;
+// The first-hit depth feature (M20 task 5, temporal denoising), one entry per pixel when
+// `frame.passes.w == 1` (else a single unused entry): x = sum of the first scattering
+// point's distance from the camera ray's origin over the samples that hit something, y =
+// those samples' count.
+@group(0) @binding(25) var<storage, read_write> depth_feature: array<vec2<f32>>;
 // Lens mask CDF (aktis_pt::lens): LENS_MASK columns × LENS_MASK + 1 rows of f32; rows
 // 0..LENS_MASK are each row's conditional CDF, the last row the row marginal. 1×1 when
 // the lens is round.
@@ -3451,6 +3457,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // transparent with a transparent background).
         feature_albedo = vec3<f32>(0.0);
         feature_normal = vec3<f32>(0.0);
+        path_depth = -1.0;
         path_alpha = select(1.0, 0.0, frame.sky_mode.y != 0u);
     }
 
@@ -3464,6 +3471,14 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     features[2u * index] = albedo_sum;
     features[2u * index + 1u] = normal_sum;
+    if frame.passes.w != 0u {
+        let hit = select(0.0, 1.0, path_depth >= 0.0);
+        var depth_sum = vec2<f32>(max(path_depth, 0.0) * hit, hit);
+        if frame.size.z > 0u {
+            depth_sum += depth_feature[index];
+        }
+        depth_feature[index] = depth_sum;
+    }
     if feature_view {
         let albedo_mean = albedo_sum.rgb / albedo_sum.a;
         var shown = linear_to_srgb(albedo_mean);

@@ -23,6 +23,9 @@ pub struct DenoiseSettings {
     pub auto: bool,
     /// Show the denoised image when there is one (else the raw samples).
     pub show_denoised: bool,
+    /// Blend each denoised frame of an animation render with the previous one (M20 task 5,
+    /// ADR 0045; Video projects).
+    pub temporal: bool,
 }
 
 impl Default for DenoiseSettings {
@@ -31,6 +34,7 @@ impl Default for DenoiseSettings {
             enabled: true,
             auto: true,
             show_denoised: true,
+            temporal: false,
         }
     }
 }
@@ -250,12 +254,13 @@ pub struct DenoiseAction {
 }
 
 /// Draws the Denoise controls (only in builds with OIDN). `can_now`: see
-/// [`can_denoise_now`].
+/// [`can_denoise_now`]; `video`: show Temporal (Video projects).
 pub fn ui(
     ui: &mut egui::Ui,
     settings: &mut DenoiseSettings,
     status: &DenoiseStatus,
     can_now: bool,
+    video: bool,
 ) -> DenoiseAction {
     let mut action = DenoiseAction::default();
     if !denoise::AVAILABLE {
@@ -271,6 +276,12 @@ pub fn ui(
         theme::row(ui, "", |ui| {
             ui.checkbox(&mut settings.auto, "When finished")
         });
+        if video {
+            theme::row(ui, "", |ui| {
+                ui.checkbox(&mut settings.temporal, "Temporal")
+                    .on_hover_text("Blends each rendered frame with the one before");
+            });
+        }
         theme::row(ui, "Show", |ui| {
             theme::segmented(
                 ui,
@@ -326,7 +337,7 @@ mod tests {
     #[test]
     fn settings_default_on_and_old_files_load() {
         let d = DenoiseSettings::default();
-        assert!(d.enabled && d.auto && d.show_denoised);
+        assert!(d.enabled && d.auto && d.show_denoised && !d.temporal);
         let old: DenoiseSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(old, d);
         let partial: DenoiseSettings = serde_json::from_str(r#"{"auto": false}"#).unwrap();

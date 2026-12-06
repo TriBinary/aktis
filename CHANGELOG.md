@@ -24,6 +24,12 @@ uses [Semantic Versioning](https://semver.org/).
   second, with `interpolate`), in the viewport and in renders, with every engine. Their
   LabPBR maps animate too. Image projects and stills show the first frame.
 
+- Temporal denoising: Video projects get a Temporal checkbox under Denoise. Path-traced
+  animation renders then blend each denoised frame with the previous one, following the
+  camera, which calms the shimmer the denoiser leaves at low sample counts (on a test pan
+  the change between frames falls to about a third). Saved as `[engine] temporal_denoise`.
+  ADR 0045.
+
 - Props II: props can be cows, mooshrooms, pigs, sheep, chickens, squid and glow squid
   (with their variants, wool colour, sheared and baby; position, yaw and head animate).
   Players and armor stands wear armour and hold items, picked from a searchable list of

@@ -2954,9 +2954,15 @@ Answers (maintainer, 2026-12-06, all defaults):
       the first key. Done (round 1): `loader::keyed_centre`; the stored request keeps no
       centre, so re-centring and the render queue's comparison are unchanged.
 
-- [ ] 5. **Temporal denoising** (pt, app) *(M15 task 10, M7)*: a reprojection pass with
+- [x] 5. **Temporal denoising** (pt, app) *(M15 task 10, M7)*: a reprojection pass with
       motion vectors (OIDN has no temporal mode). *Verify:* lower frame-to-frame flicker on a
-      test sequence.
+      test sequence. Done (round 4, ADR 0045): `aktis_pt::temporal` blends each denoised
+      animation frame with the last, reprojected by the camera with a new depth feature
+      (binding 25, only while a job asks); Temporal under Denoise in Video projects,
+      `[engine] temporal_denoise`. A slow pan's mean frame-to-frame difference falls from 7.9
+      to 2.5 per channel (`temporal_denoising_lowers_frame_to_frame_flicker`). Found while
+      building: an albedo tolerance of 0.1 rejected most of the history at low spp (a
+      textured pixel's mean albedo is noisy), so it is 0.3.
 - [x] 6. **Props II** (scene, render, app) *(M17 leftover, decisions 8–9; render-core.md,
       scene.md)*: armour and held items on props (the save entities' equipment drawing),
       the seven save mobs as props, and a gizmo to drag a prop in the viewport. *Verify:*

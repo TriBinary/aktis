@@ -345,6 +345,7 @@ impl AktisApp {
                     &mut self.denoise_settings,
                     self.session.denoising.status(),
                     denoising::can_denoise_now(progress, self.pt_paused),
+                    self.mode == ProjectMode::Video,
                 );
                 if action.now {
                     self.session

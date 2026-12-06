@@ -353,6 +353,9 @@ pub struct EngineSection {
     pub pbr: bool,
     /// Path tracer: denoise.
     pub denoise: bool,
+    /// Path tracer, Video projects: blend each denoised frame of an animation render with
+    /// the previous one (M20 task 5, ADR 0045).
+    pub temporal_denoise: bool,
     /// Path tracer: `lights`, `light_cell`, `sun`, `tint_cap` (M14).
     #[serde(flatten)]
     pub lighting: crate::pt_panel::Lighting,
@@ -382,6 +385,7 @@ impl Default for EngineSection {
             bounces: pt.max_bounces,
             pbr: pt.pbr,
             denoise: true,
+            temporal_denoise: false,
             lighting: crate::pt_panel::Lighting::of(&pt),
             snapshot_every: 0,
             dump_every: crate::dumps::DEFAULT_EVERY_MINUTES,

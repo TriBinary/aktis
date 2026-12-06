@@ -116,6 +116,7 @@ fn full() -> ProjectFile {
             bounces: 7,
             pbr: false,
             denoise: false,
+            temporal_denoise: true,
             lighting: crate::pt_panel::Lighting {
                 lights: crate::pt_panel::SavedLightMode::Block,
                 light_cell: 16,

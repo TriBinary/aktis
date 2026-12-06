@@ -834,7 +834,16 @@ written). The latest failure's message shows under the list.
   read back (tonemapped RGBA8) and a writer thread encodes the file while the next frame
   renders; at most 2 frames wait. With Denoise (builds with OIDN) the path tracer's
   radiance goes to a denoiser worker, one frame at a time (it skips older queued inputs),
-  and the writer tonemaps the result like the path tracer's display. Formats (M15 task 1,
+  and the writer tonemaps the result like the path tracer's display. With Temporal
+  (`JobSpec::wants_temporal`: a denoised path-traced animation; M20 task 5, ADR 0045) the
+  job turns the path tracer's depth feature on for its run, keeps each frame's albedo,
+  normal, depth and camera beside the denoiser input, and blends the denoised frame with
+  the previous one (`aktis_pt::temporal::TemporalDenoiser`, on the UI thread when the
+  denoiser answers) before it is written; the EXR's `noisy` layer stays the raw image. The
+  history starts over at the first frame and after a gap (frames a resume skipped); tiled
+  jobs aren't blended (logged). Checked by `temporal_denoising_lowers_frame_to_frame_flicker`
+  (`job_runner/tests.rs`, GPU and OIDN builds): a slow pan over a handmade textured floor
+  at 2 spp, the mean frame-to-frame difference at least halved (7.9 → 2.5 on Metal). Formats (M15 task 1,
   `JobSpec::output: FrameOutput`): PNG, PNG 16-bit, JPEG or EXR (`aktis_render::export`).
   The path tracer's radiance is read back instead of the RGBA8 texture when the frame is
   denoised, the format keeps more than 8 bits, or the job writes an EXR copy; EXR frames
@@ -1148,6 +1157,7 @@ with the reason. Builds without the feature skip it.
   | When finished | On by default: when the sample target is reached, the image is read back and sent to the denoiser worker (`aktis_pt::denoise::Denoiser`, CPU); once per image (stamp), also after a failure |
   | Denoised / Raw | Which image to show when a denoised one exists for the current image; switching is instant (the denoised image is kept, `show_denoised` / `show_raw`) |
   | Denoise now | Denoises the current image when it is finished or paused (disabled while samples are being added) |
+  | Temporal (M20 task 5) | Video projects only, off by default: animation renders blend each denoised frame with the previous one (see "Render jobs"; ADR 0045). The viewport is unchanged. Saved in the project as `[engine] temporal_denoise` and copied into queued jobs (`PtJobSettings::temporal_denoise`) |
   | Status | Spinner "Denoising…", "Denoised in 146 ms", or "Denoising failed: …" |
 
   A result for an image that has moved on (more samples, reset, resize) is kept but not

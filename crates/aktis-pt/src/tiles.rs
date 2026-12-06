@@ -23,6 +23,8 @@ pub const DENOISE_MARGIN: u32 = 64;
 pub(crate) const ACCUM_BYTES_PER_PIXEL: u64 = 16;
 /// Bytes per pixel of the denoiser features (two `vec4<f32>`).
 pub(crate) const FEATURE_BYTES_PER_PIXEL: u64 = 32;
+/// Bytes per pixel of the depth feature when it is recorded (`vec2<f32>`, M20 task 5).
+pub(crate) const DEPTH_BYTES_PER_PIXEL: u64 = 8;
 
 /// A rectangle of pixels in the whole image.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

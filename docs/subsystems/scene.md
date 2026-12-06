@@ -344,6 +344,7 @@ spp = 256
 bounces = 5
 pbr = true
 denoise = true
+temporal_denoise = false         # M20: Video projects, blend denoised animation frames (ADR 0045)
 lights = "one"                   # M14: none | one | block | all (path tracer light sampling)
 light_cell = 8                   # M14: light-grid cell in blocks (2–32)
 sun = "fast"                     # M14: fast | importance | high (high: caustics)

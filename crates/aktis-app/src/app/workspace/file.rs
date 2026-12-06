@@ -23,6 +23,7 @@ impl AktisApp {
                 bounces: pt.max_bounces,
                 pbr: pt.pbr,
                 denoise: self.denoise_settings.enabled,
+                temporal_denoise: self.denoise_settings.temporal,
                 lighting: crate::pt_panel::Lighting::of(pt),
                 snapshot_every: self.snapshot_every,
                 dump_every: self.dump_every,
@@ -364,6 +365,7 @@ impl AktisApp {
         pt.pbr = file.engine.pbr;
         file.engine.lighting.apply(pt);
         self.denoise_settings.enabled = file.engine.denoise;
+        self.denoise_settings.temporal = file.engine.temporal_denoise;
         self.snapshot_every = file.engine.snapshot_every;
         self.shader_options = file.engine.shader_options.clone();
         self.shader_options_applied = self.shader_options.clone();

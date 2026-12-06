@@ -54,7 +54,10 @@ const VIEW_ALBEDO_AOV: u32 = 4;
 const VIEW_NORMAL_AOV: u32 = 5;
 /// First bounce at which Russian roulette may end a path.
 const ROULETTE_START: u32 = 3;
-use crate::tiles::{ACCUM_BYTES_PER_PIXEL, FEATURE_BYTES_PER_PIXEL, Limit, Placement, Rect, Tile};
+use crate::tiles::{
+    ACCUM_BYTES_PER_PIXEL, DEPTH_BYTES_PER_PIXEL, FEATURE_BYTES_PER_PIXEL, Limit, Placement, Rect,
+    Tile,
+};
 /// Most pixels traced by one dispatch. A pass is split into bands of rows, each submitted on
 /// its own, so no single GPU submission runs long enough to trip a driver watchdog (Windows
 /// TDR, ~2 s) on slow GPUs or large images.
@@ -127,6 +130,23 @@ impl Features {
             coverage,
         }
     }
+}
+
+/// Mean depths from the depth feature's sums (`[depth sum, hits]` per pixel) and the
+/// feature sums (the sample count in the albedo's w): [`crate::passes::NO_DEPTH`] where
+/// fewer than half the samples hit.
+pub(crate) fn depth_means(depth: &[[f32; 2]], features: &[[f32; 4]]) -> Vec<f32> {
+    depth
+        .iter()
+        .zip(features.iter().step_by(2))
+        .map(|(&[sum, hits], a)| {
+            if hits > 0.0 && hits * 2.0 >= a[3] {
+                sum / hits
+            } else {
+                crate::passes::NO_DEPTH
+            }
+        })
+        .collect()
 }
 
 /// Uniform block of the display pass, matches `Display` in `display.wgsl`.
@@ -335,6 +355,10 @@ struct Target {
     accum: wgpu::Buffer,
     /// Denoiser features (see [`Features`]).
     features: wgpu::Buffer,
+    /// The depth feature (M20 task 5): `vec2<f32>` per pixel when recorded, else one entry.
+    depth: wgpu::Buffer,
+    /// Whether [`Self::depth`] is recorded.
+    records_depth: bool,
     /// The last denoised image shown, `vec4<f32>` per pixel (a = 1); created when needed.
     denoised: Option<wgpu::Buffer>,
     /// One `Band` uniform per band, `band_stride` bytes apart (dynamic offsets).
@@ -417,6 +441,8 @@ pub struct PathTracer {
     cloud_texture: (wgpu::Texture, wgpu::TextureView),
     /// Added to every pass's sample index, the random seed ([`Self::set_seed_offset`]).
     seed_offset: u32,
+    /// Record the depth feature in the path view ([`Self::set_depth_feature`]).
+    depth_feature: bool,
     /// Adaptive sampling: the pixels done at the last count.
     converged: Option<aktis_render::Converged>,
     /// The tile being rendered ([`Self::set_tile`], M15 task 9); `None`: the whole image.
@@ -752,6 +778,7 @@ impl PathTracer {
                     count: None,
                 },
                 storage_entry(24),
+                storage_entry_rw(25, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -884,6 +911,7 @@ impl PathTracer {
             clouds: None,
             cloud_texture: cloud_texture(gpu, &aktis_assets::CloudMap::default()),
             seed_offset: 0,
+            depth_feature: false,
             tile: None,
             image_size: (1, 1),
             max_tile_side: None,
@@ -1384,6 +1412,35 @@ impl PathTracer {
         Ok(Some(Features::from_sums(target.size, sums)))
     }
 
+    /// Records the first-hit depth feature in the path view (M20 task 5, temporal
+    /// denoising), read with [`Self::read_depth`]. A change takes effect at the next
+    /// render and restarts the accumulation; off, the feature costs one 8-byte buffer.
+    pub fn set_depth_feature(&mut self, on: bool) {
+        self.depth_feature = on;
+    }
+
+    /// Reads the depth feature back (blocks until the GPU is done): per pixel, rows top to
+    /// bottom, the mean distance from the camera ray's origin to the first scattering point
+    /// (surface, cloud or fog event) over the samples that hit something, or
+    /// [`crate::passes::NO_DEPTH`] where fewer than half the pixel's samples did. `None`
+    /// when the feature isn't recorded (see [`Self::set_depth_feature`]; path view only)
+    /// or before the first pass.
+    pub fn read_depth(&self, gpu: &GpuContext) -> Result<Option<Vec<f32>>, RenderError> {
+        let Some(target) = self
+            .target
+            .as_ref()
+            .filter(|t| t.records_depth && self.samples > 0)
+        else {
+            return Ok(None);
+        };
+        let depth = readback::read_buffer(gpu, &target.depth)?;
+        let features = readback::read_buffer(gpu, &target.features)?;
+        Ok(Some(depth_means(
+            bytemuck::cast_slice(&depth),
+            bytemuck::cast_slice(&features),
+        )))
+    }
+
     /// Identifies the current accumulation and how many passes it has.
     pub fn stamp(&self) -> Stamp {
         Stamp {
@@ -1467,6 +1524,14 @@ impl PathTracer {
             .write_buffer(&target.accum, 0, bytemuck::cast_slice(&acc.accum));
         gpu.queue
             .write_buffer(&target.features, 0, bytemuck::cast_slice(&acc.features));
+        // Dumps hold no depth feature: it counts only the passes from here on.
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("aktis path tracer depth clear"),
+            });
+        encoder.clear_buffer(&target.depth, 0, None);
+        gpu.queue.submit([encoder.finish()]);
         self.samples = acc.samples;
         let look = self.look;
         self.show_raw(gpu, look);
@@ -1842,11 +1907,10 @@ impl PathTracer {
         layers: u32,
     ) -> Result<(), RenderError> {
         let size = (size.0.max(1), size.1.max(1));
-        if self
-            .target
-            .as_ref()
-            .is_some_and(|t| t.size == size && t.layers == layers)
-        {
+        let records_depth = self.depth_feature && self.settings.view == PtView::Path;
+        if self.target.as_ref().is_some_and(|t| {
+            t.size == size && t.layers == layers && t.records_depth == records_depth
+        }) {
             return Ok(());
         }
         let limits = gpu.device.limits();
@@ -1862,6 +1926,10 @@ impl PathTracer {
             (
                 "path-tracer feature buffer",
                 pixels * FEATURE_BYTES_PER_PIXEL,
+            ),
+            (
+                "path-tracer depth buffer",
+                pixels * DEPTH_BYTES_PER_PIXEL * u64::from(records_depth),
             ),
         ] {
             if bytes > max {
@@ -1883,6 +1951,18 @@ impl PathTracer {
         let features = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("aktis path tracer features"),
             size: pixels * FEATURE_BYTES_PER_PIXEL,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let depth = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aktis path tracer depth"),
+            size: if records_depth {
+                pixels * DEPTH_BYTES_PER_PIXEL
+            } else {
+                DEPTH_BYTES_PER_PIXEL
+            },
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
@@ -1933,6 +2013,8 @@ impl PathTracer {
             texture,
             accum,
             features,
+            depth,
+            records_depth,
             denoised: None,
             bands,
             band_stride,
@@ -2198,7 +2280,12 @@ impl RenderEngine for PathTracer {
             sun: sun.extend(scene.sun.intensity.max(0.0)).to_array(),
             sky: [sky[0], sky[1], sky[2], 0.0],
             params: [scene.camera.exposure.exp2(), world.light_power, 0.0, 0.0],
-            passes: [target.layers, u32::from(mixing), self.seed_offset, 0],
+            passes: [
+                target.layers,
+                u32::from(mixing),
+                self.seed_offset,
+                u32::from(target.records_depth),
+            ],
             mix: mix_uniform(self.look),
             tile: [tile.x, tile.y, image.0, image.1],
             clip_min: clip.0,
@@ -2439,6 +2526,10 @@ impl RenderEngine for PathTracer {
                     resource: self.prop_quads.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
+                    binding: 25,
+                    resource: target.depth.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
                     binding: 9,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                         buffer: &target.bands,
@@ -2554,7 +2645,11 @@ mod tests {
     /// Parses and validates the shader without a GPU, so CI (no adapter) catches WGSL errors.
     #[test]
     fn shaders_are_valid_wgsl() {
-        for source in [super::trace_source(), super::display_source()] {
+        for source in [
+            super::trace_source(),
+            super::display_source(),
+            include_str!("../shaders/temporal.wgsl").to_owned(),
+        ] {
             let module = naga::front::wgsl::parse_str(&source)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
             naga::valid::Validator::new(

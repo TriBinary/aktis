@@ -108,6 +108,7 @@ fn spec(
             bounces: 2,
             pbr: true,
             denoise: false,
+            temporal_denoise: false,
             lighting: Default::default(),
         },
         scene,
@@ -666,4 +667,153 @@ fn tiled_frames_equal_whole_frames_and_resume_by_tile() {
         assert_eq!(noisy.rgba, read("whole.exr").rgba);
     }
     engines.pt.set_max_tile_side(None);
+}
+
+/// A handmade world for the path tracer: a stone floor (a noisy grey texture) from −8 to 23
+/// with a few columns, meshed as the app does.
+fn floor_world(gpu: &GpuContext, engines: &mut Engines, t: &crate::loader::tests::Temp) {
+    use aktis_world::{BlockGrid, BlockState, Selection};
+    let jar = crate::loader::tests::jar(t);
+    let mut seed = 12345u32;
+    let stone = ::image::RgbaImage::from_fn(16, 16, |_, _| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let v = 80 + (seed >> 24) as u8 / 2;
+        ::image::Rgba([v, v, v, 255])
+    });
+    let png = jar.join("assets/minecraft/textures/block/stone.png");
+    std::fs::create_dir_all(png.parent().unwrap()).unwrap();
+    stone.save(png).unwrap();
+    let mut grid = BlockGrid::new(Selection::new(
+        glam::IVec3::splat(-8),
+        glam::IVec3::splat(23),
+    ));
+    let id = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    for x in -8..24 {
+        for z in -8..24 {
+            grid.set(glam::IVec3::new(x, 0, z), id);
+        }
+    }
+    for (x, z) in [(2, 6), (5, 9), (8, 5), (11, 10)] {
+        for y in 1..4 {
+            grid.set(glam::IVec3::new(x, y, z), id);
+        }
+    }
+    let (stack, _) = aktis_assets::AssetStack::open(&jar, &[]).unwrap();
+    let assets = aktis_render::mesh::MeshAssets::build_for_grid(
+        &stack,
+        &grid,
+        &[],
+        &aktis_assets::Skins::new(),
+        aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
+    );
+    let world = std::sync::Arc::new(crate::shader_pack::PackWorld {
+        grid: std::sync::Arc::new(grid),
+        entities: std::sync::Arc::default(),
+        assets: std::sync::Arc::new(assets),
+        celestial: aktis_sp::sky::CelestialTextures::load(&stack),
+        stack: std::sync::Arc::new(stack),
+        render_distance: 24.0,
+        far: None,
+    });
+    let wanted = crate::loader::Residency {
+        preview: false,
+        path_tracer: true,
+    };
+    let mut task = crate::loader::MeshTask::spawn(std::sync::Arc::clone(&world), 1, wanted, || {});
+    let g = loop {
+        if let Some(g) = task.poll() {
+            break g;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    engines
+        .pt
+        .upload_world(
+            gpu,
+            g.quad_grid.as_ref().unwrap(),
+            g.mesh.origin,
+            world.assets.textures(),
+        )
+        .unwrap();
+}
+
+/// Mean absolute difference of the RGB values of consecutive PNG frames `1..=n` in `dir`.
+fn flicker(dir: &Path, n: u32) -> f64 {
+    let frames: Vec<Vec<u8>> = (1..=n)
+        .map(|i| {
+            ::image::open(dir.join(format!("test_{i:04}.png")))
+                .unwrap()
+                .to_rgb8()
+                .into_raw()
+        })
+        .collect();
+    let mut sum = 0.0;
+    let mut count = 0.0;
+    for w in frames.windows(2) {
+        for (a, b) in w[0].iter().zip(&w[1]) {
+            sum += f64::from((i16::from(*a) - i16::from(*b)).unsigned_abs());
+            count += 1.0;
+        }
+    }
+    sum / count
+}
+
+/// M20 task 5: temporal denoising calms the flicker of a slow pan over a handmade floor:
+/// the mean frame-to-frame difference drops by at least half (OIDN builds; measured on Metal:
+/// 7.9 → 2.5 per channel).
+#[test]
+fn temporal_denoising_lowers_frame_to_frame_flicker() {
+    let Some(gpu) = gpu() else { return };
+    if !denoise::AVAILABLE {
+        return;
+    }
+    let t = crate::loader::tests::Temp::new("temporal-job");
+    let mut engines = Engines::new(&gpu);
+    floor_world(&gpu, &mut engines, &t);
+    let mut scene = Scene::default();
+    scene.camera.pitch = 40.0;
+    scene.camera.yaw = -30.0;
+    // A slow pan: 0.02 blocks a frame, so the picture barely moves and the difference
+    // between frames is mostly noise.
+    const FRAMES: u32 = 8;
+    let mut timeline = moving_timeline(glam::Vec3::new(0.5, 9.0, -4.0), FRAMES);
+    let track = timeline.track_mut(Property::CameraPosition);
+    let end = track.keys[1].time;
+    track.set_key(Key {
+        time: end,
+        value: Value::Vec3(glam::Vec3::new(0.5 + 0.02 * FRAMES as f32, 9.0, -4.0)),
+        interp: Interp::Linear,
+        in_handle: None,
+        out_handle: None,
+    });
+    let mut diffs = Vec::new();
+    for temporal in [false, true] {
+        let dir = t.0.join(format!("temporal-{temporal}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = spec(
+            EngineChoice::PathTracer,
+            scene.clone(),
+            timeline.clone(),
+            (64, 48),
+            &dir,
+        );
+        s.pt.spp = 2;
+        s.pt.denoise = true;
+        s.pt.temporal_denoise = temporal;
+        assert_eq!(s.wants_temporal(), temporal);
+        let mut job = JobRunner::start(s, &mut engines.borrow());
+        run(&mut job, &gpu, &mut engines, 20_000);
+        assert_eq!(*job.status(), JobStatus::Done);
+        diffs.push(flicker(&dir, FRAMES));
+    }
+    eprintln!(
+        "flicker: {:.3} per channel → {:.3} with temporal",
+        diffs[0], diffs[1]
+    );
+    assert!(diffs[1] < diffs[0] * 0.5, "{diffs:?}");
+    // The job gives the engine back without the depth feature.
+    assert!(engines.pt.read_depth(&gpu).unwrap().is_none());
 }
