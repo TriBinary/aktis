@@ -957,7 +957,9 @@ eframe creates the wgpu device. `main.rs` replaces `WgpuSetupCreateNew::device_d
 the device gets **`adapter.limits()`**: the block texture array can need more than wgpu's
 default 256 layers (up to ~1 250 for every 26.3 texture; Metal and DX12 allow 2 048). It also
 asks for `TIMESTAMP_QUERY` when the adapter has it (the path tracer's pass timer, M15 task
-8). The app shares eframe's device and queue with the engines through `GpuContext`.
+8), and for `aktis_sp::OPTIONAL_FEATURES` (adapter-specific format features and
+`CLEAR_TEXTURE`, for shader-pack compute passes and images, M19 task 2); `aktis render`
+asks for the same. The app shares eframe's device and queue with the engines through `GpuContext`.
 
 ### App icon
 

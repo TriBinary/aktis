@@ -131,6 +131,8 @@
 | **Dimension folder** | The folder of a pack holding one dimension's programs (`world0` = overworld), from `dimension.properties`. |
 | **Shader-pack option** | A `#define` or `const` line a pack's settings menu changes (`aktis_sp::options`). |
 | **Option menu (shader pack)** | A pack's settings screens from `shaders.properties` (`screen`, `screen.<NAME>`, `sliders`, `profile.<NAME>`) with labels from `lang/en_us.lang` (`aktis_sp::menu`, M19). |
+| **Compute program (shader pack)** | A pack's `.csh` file, run as a GPU dispatch before its pass's full-screen program (`composite.csh`, `composite_a.csh` …); sized by `workGroups` or `workGroupsRender` (M19, ADR 0042). |
+| **Image (shader pack)** | A texture a program writes (or reads) by pixel: `colorimgN` (a colour buffer), `shadowcolorimgN`, or a custom image declared as `image.<name>` in `shaders.properties` (M19, ADR 0042). |
 | **Profile (shader pack)** | A named set of option values a pack offers (`profile.LOW = …`), such as a quality level; "Custom" when the values match none. |
 | **Border fog** | A shader pack's fog that fades terrain into the sky near the render distance (`far`), so the edge of the loaded world doesn't show (Complementary's `DoBorderFog`). |
 | **Custom texture** | An image a shader pack names in `shaders.properties` (`texture.<stage>.<sampler>=path.png`, `customTexture.<name>`, `texture.noise`) that a sampler reads instead of its usual texture; filtering from the PNG's `.mcmeta`. |

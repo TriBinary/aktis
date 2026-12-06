@@ -2712,7 +2712,40 @@ Answers (maintainer, 2026-12-06, all defaults):
       profiles, a handmade pack's enables and compiled uniforms, project round trip, and the
       GPU build test now rebuilds on an option change. Not yet checked by eye with a real
       pack (smoke-test row 119).
-- [ ] 2. **Compute passes** (sp): `.csh` programs and their dispatch sizes. *Verify:* fixture pack.
+- [x] 2. **Compute passes** (sp): `.csh` programs and their dispatch sizes. *Verify:* fixture pack.
+      Follow-up answers (maintainer, 2026-12-06, defaults): (1) compute files as Iris:
+      `<pass>.csh`, then `_a`…`_z` without gaps, before that index's fragment program;
+      compute-only indices allowed; `final.csh` too. (2) `setup` runs once per build before
+      the first frame, and again when screen-relative images and buffers are recreated
+      after a resize. (3) `begin` and `shadowcomp` fragment passes too: `begin` like
+      `prepare` before the shadow pass, `shadowcomp` into shadowcolor at the shadow-map size
+      with flipping (a second shadowcolor texture only where a `shadowcomp` pass writes
+      it). (4) `shadowcomp` right after the shadow pass, before the clears and `prepare`.
+      (5) `colorimgN` binds the side `colortexN` reads at that point; compute never flips;
+      `shadowcolorimgN` the current shadowcolor side. (6) Images in fragment stages read
+      and write, vertex stages read-only; `colorimg` of a buffer the same program renders
+      into is an error. (7) `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` requested when the
+      adapter has it (`main.rs`, `headless.rs`); each image's access inferred from the
+      shader's loads and stores; a read-write image this device can't read-write fails its
+      program with an error. (8) `clear = true` images clear every frame before `begin`,
+      `clear = false` keep their contents (cleared on creation); relative images follow the
+      screen size; the sampler name (unless `none`) reads the image in every program; 1D
+      images become 2D with height 1; 3D images bring `sampler3D` forward from task 3.
+      (9) A handmade-pack GPU test with exact pixels; ADR 0042.
+      Done (2026-12-06): `ProgramSet::computes` and `computes_for`; workgroups from
+      `workGroups`/`workGroupsRender`; image access narrowed after compiling, formats set
+      to the bound texture's, format-less images get a placeholder; runner passes for
+      `setup`, `begin`, `shadowcomp` (compute and full-screen with flipping) and compute
+      before every pass index; `colorimg`/`shadowcolorimg`/custom images (1D, 2D, 3D,
+      relative, cleared or kept, sampler names with `sampler3D` and integer samplers); a
+      copy before a program that samples what it writes; `OPTIONAL_FEATURES` requested by
+      the app and `aktis render`. ADR 0042. *Verified:* `tests/compute_gpu.rs` (exact
+      pixels); BSL with `MULTICOLORED_BLOCKLIGHT` builds and runs its `shadowcomp`.
+      Deviation from answer (8): 1D images are real 1D textures (shaders declare
+      `image1D`/`sampler1D`, which can't bind a 2D texture), not 2D with height 1. Limit:
+      image writes from vertex stages (BSL's and Complementary's voxelisation) stay an
+      error in wgpu, so those packs' shadow program fails with coloured light on.
+      Not yet checked by eye (smoke-test row 120).
 - [ ] 3. **Raw and resource-location custom textures** (sp). *Verify:* fixture pack.
 - [ ] 4. **`dh_shadow`** (sp): far terrain in the shadow pass. *Verify:* far terrain casts shadows.
 - [ ] 5. **Cloud, weather and entity programs** (sp): `gbuffers_clouds`, `_weather`,

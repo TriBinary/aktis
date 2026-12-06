@@ -17,8 +17,8 @@ v10.1.8 renders with shadows and Complementary Reimagined r5.10 renders. The par
   pack's custom textures ("Custom textures");
 - the engine drives it from the app ("Engine").
 
-Not yet: raw and resource-location custom textures, `shadowcomp` and other compute passes,
-images, `dh_shadow` (far terrain casts no shadow), clouds/weather/hand/particles/entity programs (Aktis's
+Compute passes and images run (M19 task 2, ADR 0042; see "Compute passes and images").
+Not yet: raw and resource-location custom textures, `dh_shadow` (far terrain casts no shadow), clouds/weather/hand/particles/entity programs (Aktis's
 few entities are drawn as terrain), shadow culling and `shadowEntities`. See "Compatibility
 table" and "Performance". Pack options can be changed (M19 task 1, ADR 0041; see
 "Options"). `PackMesh::heap_bytes()` and
@@ -54,7 +54,7 @@ ShaderPack::open(path, &Environment)   .zip or folder → files below shaders/ (
 | Files | `shaders/` at the top of the zip/folder or one folder down (`MyPack/shaders/`); everything below it is kept in memory (BSL: 292 files, opened in 4.5 ms). Unsafe zip paths (`..`) are skipped; more than 20 000 files or 512 MiB is `PackError::TooLarge`; no `shaders/` is `PackError::NoShaders`. Shader text is read as UTF-8 (lossy), properties files as ISO-8859-1 |
 | Includes | `#include "/abs"` from `shaders/`, `"rel"` from the including file's folder, `.`/`..` applied (`ShaderPack::resolve_include`, `includes`) |
 | Dimensions | `dimension.<folder> = <ids…>`, `*` = any; folders that don't exist are ignored. Without the file: `world0` → overworld and `*`, `world-1` → nether, `world1` → end. `dimension_folder(id)`: the id's folder, else `*`'s, else the root `""`. A dimension folder replaces the root programs completely (no merging, as in Iris) |
-| Programs (`programs`) | Stage files `<name>.vsh/.fsh/.gsh/.tcs/.tes/.csh` directly in the folder, grouped by name. Kinds: single programs (`PROGRAMS`, with fallbacks), passes `setup`, `begin`, `shadowcomp`, `prepare`, `deferred`, `composite` with index 0 = bare name and 1–99, and unknown names (ignored, e.g. Colorwheel's `clrwl_*`). Usable = enabled and vertex + fragment (or compute). `resolve(name)` walks the fallback chain; `passes(group)` lists usable passes in index order |
+| Programs (`programs`) | Stage files `<name>.vsh/.fsh/.gsh/.tcs/.tes/.csh` directly in the folder, grouped by name. Kinds: single programs (`PROGRAMS`, with fallbacks), passes `setup`, `begin`, `shadowcomp`, `prepare`, `deferred`, `composite` with index 0 = bare name and 1–99, and unknown names (ignored, e.g. Colorwheel's `clrwl_*`). Usable = enabled and vertex + fragment. `.csh` files are kept apart in `computes`, by file stem (M19 task 2): `computes_for(name)` gives a pass's compute programs in run order and `pass_indices(group)` the indices with a full-screen or compute program. `resolve(name)` walks the fallback chain; `passes(group)` lists usable full-screen passes in index order |
 | Enables | `program.<folder>/<name>.enabled`, else `program.<name>.enabled`: an expression over the options (on = 1, off = 0), e.g. `TAA && !RETRO_FILTER`; no key = enabled |
 | Options (`options`) | OptiFine/Iris line rules (table in `options.rs`): boolean `#define` (on) / `//#define` (off), value `#define NAME v // [a b c]`, `const int/float/bool` for Iris's fixed list of const names. A boolean `#define` needs an `#ifdef`/`#ifndef` reference somewhere; conflicting declarations are dropped as ambiguous. Values other than the defaults: see "Options" |
 | Properties (`properties`) | Java properties (`=`/`:` separators, `\` continuations, `#`/`!` comments) after a C-style preprocessor (`#if/#ifdef/#ifndef/#elif/#else/#endif/#define/#undef`, C expressions with `defined`). Every entry is kept in order; typed so far: `program.*.enabled`, `uniform.*` / `variable.*` (custom uniforms, expressions stored as text), `with_prefix("texture.")` etc. Custom textures and blends are read by the runner (`runner::custom`, `buffer_blends`) |
@@ -273,8 +273,12 @@ upload_world(gpu, &pack_mesh, &atlas)        or, streamed (the app):
 render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's colours
 ```
 
-**Frame:**
-0. Shadow pass, when the pack has shadow programs (see "Shadow pass").
+**Frame:** (each pass index runs its compute programs first, see "Compute passes and
+images")
+- Custom images with `clear = true` are zeroed; `setup` runs on the first frame and after
+  a resize; then `begin*`.
+0. Shadow pass, when the pack has shadow programs (see "Shadow pass"); then
+   `shadowcomp*`.
 1. Clear every buffer that clears (both sides) and the depth buffer (1).
 2. `prepare*`.
 3. Sky: `gbuffers_skybasic` (disc, then stars), `gbuffers_skytextured` (sun, then moon); no
@@ -286,7 +290,7 @@ render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's co
 7. `gbuffers_water`, blended.
 8. Copy depth → `depthtex0`, `depthtex2`.
 9. `composite*`.
-10. `final` → bottom-up final texture → flipped into the output (no final pass: colortex0
+10. `final`'s compute programs, then `final` → bottom-up final texture → flipped into the output (no final pass: colortex0
    is flipped).
 11. Buffers flipped an odd number of times that don't clear copy alt → main, so history
     buffers (TAA) read their latest content next frame.
@@ -304,7 +308,7 @@ render(gpu, &FrameInputs) → output(): top-down Rgba8Unorm, the final pass's co
 | Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
 | Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` (a custom texture) or 256² repeatable noise; custom textures (see "Custom textures") replace a sampler's source in their stage; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise); nearest + repeat (custom textures without `blur`; non-filtering). Custom textures use the kind their `.mcmeta` gives. `program_bindings()` reports textures and samplers per program |
 | Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once |
-| Not supported yet | The sunset fan, compute passes, images, raw and resource-location custom textures (logged), mipmapped buffers, buffer scaling, `sampler3D`/integer samplers, `shadowcomp` |
+| Not supported yet | The sunset fan, raw and resource-location custom textures (logged), mipmapped buffers, buffer scaling, `sampler3D`/integer samplers other than custom images' sampler names |
 
 Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
 deferred (depth mask) → water blend → two composite flips of colortex0 → final, the image
@@ -313,6 +317,36 @@ an atlas-bleeding bug: corner UVs on a tile edge sampled the neighbouring tile, 
 geometry now pulls atlas UVs 1/16 px into the tile, as the game shrinks its UVs. BSL
 v10.1.8: all 12 programs of its default pipeline build in 1.85 s, and frames run without
 wgpu validation errors (`pack_census.rs` → `runner_builds_the_pack`).
+
+## Compute passes and images (M19 task 2, working)
+
+Compute programs and storage images (ADR 0042). Iris (LGPL-3.0) is the behavioural
+reference; re-implemented, no code copied.
+
+| Piece | Rule |
+|---|---|
+| Files | `<pass>.csh`, then `<pass>_a.csh` … `_z` up to the first missing letter, before that index's full-screen program; an index may be compute only. `setupN.csh` has no letters; `final.csh` and its letters run before `final`. `program.<stem>.enabled` switches one off (a disabled letter is skipped, later ones still run) |
+| Groups | `setup` (compute only; once per build and after each resize), `begin` (before the shadow pass), `shadowcomp` (after it, before the clears), `prepare`, `deferred`, `composite`, `final` |
+| Dispatch | One compute pass per program. `const ivec3 workGroups` = absolute groups; else `const vec2 workGroupsRender` (default 1, 1): `ceil(ceil(size × scale) / local_size)` per axis, size = render size (`shadowcomp`: shadow map; `setup`: 1 × 1). Clamped to the device's groups per dimension (logged) |
+| `colorimgN` | colortexN's side being read; compute never flips. A buffer bound as an image is created with `STORAGE_BINDING` |
+| `shadowcolorimgN` | shadowcolorN's current side. The shadow targets also exist without shadow programs when `shadowcomp` or shadowcolor images need them |
+| `shadowcomp` full-screen | Reads one shadowcolor side, writes the other at the shadow map's size and flips; shadowcolors get an alt texture only where a `shadowcomp` pass writes them. Flipped shadowcolors that don't clear copy alt → main after the frame |
+| Custom images | `image.<name> = <sampler\|none> <format> <internalFormat> <pixelType> <clear> <relative> <w> [h] [d]` (at most 16). Relative: `w`, `h` scale the render size (2D, made again on resize); absolute: 1, 2 or 3 sizes → 1D, 2D, 3D, made once. `clear = true`: zeroed every frame (`clear_texture`, or made again without `CLEAR_TEXTURE`); else kept (zero on creation). Internal formats: `r8`…`rgba32ui`, `r11f_g11f_b10f`, `rgb10_a2(ui)` (`runner::images::image_format`); 16-bit normalised ones need `TEXTURE_FORMAT_16BIT_NORM`, else 16-bit float. The sampler name reads the image in every program (`sampler3D`, `usampler2D`, … matched to the format) |
+| Access | Narrowed after compiling to what the stage does (loads, stores, atomics; images passed to functions keep the declared access). Read-write in a format the device can't read-write, a vertex-stage write, or an image of a buffer the program renders into fail the program with an error |
+| Formats | An image declared without a format gets `rgba32f`/`rgba32ui`/`rgba32i` in the patch; the runner then sets the bound texture's format (`set_image_format`), which must be of the same kind. A format must be a storage format here: guaranteed ones, or tested in an error scope with `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` |
+| Sample and write | A program that samples a texture it writes as an image samples a copy made just before it runs: the other side (colour buffers, shadowcolors) or a twin (custom images) |
+| Device features | `aktis_sp::OPTIONAL_FEATURES` (`TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, `CLEAR_TEXTURE`), requested by the app and `aktis render` when the adapter has them |
+
+Checked with a handmade pack (`tests/compute_gpu.rs`): exact pixels from `setup` filling a
+custom `r32ui` image that `begin` increments read-write each frame (11, 12, 13; 11 again
+after a resize), `shadowcomp` writing shadowcolor0 after the shadow clear,
+`workGroupsRender = vec2(0.5)` covering exactly the lower-left quarter, and a compute
+program sampling colortex2 while writing `colorimg2` (it reads the copy; without the copy
+the test fails). BSL v10.1.8 with `MULTICOLORED_BLOCKLIGHT` on
+(`AKTIS_TEST_SP_OPTIONS`): its `shadowcomp` (3D images without a format, `usampler3D`,
+`sampler3D`, both sampled and written) builds and runs without validation errors; its
+`shadow` program fails, because the vertex stage writes `voxelimg`. At default options
+both BSL and Complementary build the same programs as before (their `shadowcomp` is off).
 
 ## Distant Horizons (M8 task 8, working)
 
@@ -706,6 +740,14 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 `gl_GlobalInvocationID` (all valid in core GLSL).
 
 ## Open questions
+
+- Packs that voxelise in the shadow program's vertex stage (BSL's and Complementary's
+  coloured block light) can't write images there in wgpu, so the whole shadow program
+  fails with that option on. (Default: leave it failing with its message; a later task
+  could move the image writes to the fragment stage, where most of them can go.)
+- A program that runs several times a frame (none yet) would see only its last uniform
+  values, since uniforms are written before the frame's commands run. Compute programs
+  don't change that.
 
 - Packs are written for a perspective camera: with an orthographic one (M11 task 5) the
   terrain is right, but sky, fog and effects that rebuild view rays or linear depth from

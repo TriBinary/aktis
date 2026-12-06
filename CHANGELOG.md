@@ -16,6 +16,12 @@ uses [Semantic Versioning](https://semver.org/).
   pack, the options set in the game (Iris's `shaderpacks/<pack>.txt`) are the starting
   values. ADR 0041.
 
+- Shader-pack compute passes and images: packs' `.csh` programs run (`setup`, `begin`,
+  `shadowcomp`, `prepare`, `deferred`, `composite`, `final`, with their `_a`…`_z`
+  letters), as do `begin` and `shadowcomp` full-screen passes, `colorimgN` /
+  `shadowcolorimgN` images and `image.<name>` custom images (1D, 2D, 3D, screen-relative,
+  cleared or kept). BSL's coloured-light volume builds. ADR 0042.
+
 - Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
   of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
   per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a

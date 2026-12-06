@@ -9,8 +9,11 @@
 //! ```
 
 mod directives;
+mod images;
 mod lex;
 mod patch;
+
+pub use images::{ImageInfo, SampledInfo, WorkGroups};
 
 pub use patch::{
     CLIP_MAX, CLIP_MIN, ClipInject, DH_MATERIAL_INPUT, ProgramLayout, SHADOW_FILTER_CONSTANT,
@@ -377,6 +380,9 @@ impl ProgramCompiler {
             // Drop what the entry point never reaches (packs declare many textures they
             // don't use in every program), then validate the result for its info.
             naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+            // Images get only the access the stage uses (M19 task 2): wgpu allows
+            // read-write images in few formats.
+            images::narrow_image_access(&mut module);
             let info = validate(&module, &glsl).map_err(naga_err)?;
             compiled.push(CompiledStage {
                 stage: *stage,

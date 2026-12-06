@@ -22,6 +22,7 @@ fn compile(files: &[(&str, &str)], program: &str) -> Result<CompiledProgram, Com
     let source = set
         .programs
         .get(program)
+        .or_else(|| set.computes.get(program))
         .unwrap_or_else(|| panic!("no program {program}"));
     ProgramCompiler::new().unwrap().compile(&pack, source)
 }

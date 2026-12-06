@@ -48,6 +48,12 @@ pub use compile::{CompileError, CompiledProgram, ProgramCompiler, ProgramOptions
 pub use cpp::Defines;
 pub use macros::Environment;
 pub use options::OptionValues;
+
+/// Device features the shader-pack engine uses when the adapter has them (M19 task 2):
+/// adapter-specific format features (more storage-image formats, read-write images) and
+/// `clear_texture` (custom images with `clear = true`; without it they are made again).
+pub const OPTIONAL_FEATURES: wgpu::Features =
+    wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES.union(wgpu::Features::CLEAR_TEXTURE);
 pub use pack::{PackError, ShaderPack};
 
 pub use engine::ShaderPackEngine;

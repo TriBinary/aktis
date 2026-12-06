@@ -119,11 +119,14 @@ fn main() -> anyhow::Result<()> {
             );
             // GPU timestamps time the path tracer's passes (M15 task 8); without them it
             // falls back to when the GPU reports work done.
-            let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+            // The shader-pack engine's optional features (compute passes and images, M19
+            // task 2) when the adapter has them.
+            let features = adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY | aktis_sp::OPTIONAL_FEATURES);
             wgpu::DeviceDescriptor {
                 label: Some("aktis device"),
                 required_limits: limits,
-                required_features: timestamps,
+                required_features: features,
                 ..Default::default()
             }
         });

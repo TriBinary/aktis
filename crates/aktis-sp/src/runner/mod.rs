@@ -19,6 +19,7 @@
 //! → "Pipeline runner".
 
 mod custom;
+pub mod images;
 mod resources;
 pub mod shadow;
 mod targets;
@@ -33,10 +34,11 @@ use aktis_render::mesh::quad_indices;
 use aktis_render::{GpuContext, RenderError};
 
 use self::custom::CustomTextures;
+use self::images::{GpuImage, ImageSpec};
 use self::shadow::{SHADOW_COLORS, ShadowSettings, ShadowTargets, shadow_color_index};
 use crate::atlas::Atlas;
 use crate::compile::{
-    CompiledProgram, ProgramLayout, ProgramOptions, SHADOW_FILTER_CONSTANT, TextureSlot,
+    CompiledProgram, ProgramLayout, ProgramOptions, SHADOW_FILTER_CONSTANT, TextureSlot, WorkGroups,
 };
 use crate::geometry::{PackMesh, PackVertex};
 use crate::pack::ShaderPack;
@@ -71,6 +73,34 @@ enum Source {
     /// A custom texture (`texture.<stage>.<name>`, `customTexture.<name>`, `texture.noise`):
     /// its index in `Resources::custom`.
     Custom(usize),
+    /// A custom image read through its sampler name (M19 task 2): its index in the pack's
+    /// image list.
+    Image(usize),
+}
+
+/// The texture a storage image binds (M19 task 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageSource {
+    /// `colorimgN`: the side of colortexN being read.
+    Buffer(usize),
+    /// `shadowcolorimgN`: the current side of shadowcolorN.
+    ShadowColor(usize),
+    /// A custom image (`image.<name>`).
+    Custom(usize),
+}
+
+#[derive(Debug)]
+struct ImageSlot {
+    binding: u32,
+    source: ImageSource,
+}
+
+/// A program's pipeline.
+#[derive(Debug)]
+enum Pipeline {
+    Render(wgpu::RenderPipeline),
+    /// A compute program (M19 task 2) and its dispatch: groups and local size.
+    Compute(wgpu::ComputePipeline, WorkGroups, [u32; 3]),
 }
 
 /// What a program draws.
@@ -80,10 +110,12 @@ enum Phase {
     Gbuffers,
     /// The sky (disc, stars, sun, moon) into the gbuffers, before the world.
     Sky,
-    /// A full-screen pass (prepare, deferred, composite, final).
+    /// A full-screen or compute pass (setup, begin, prepare, deferred, composite, final).
     FullScreen,
     /// World geometry into the shadow map (`shadow*` programs).
     Shadow,
+    /// A `shadowcomp` pass: full-screen into the shadowcolor buffers, or compute.
+    ShadowComp,
 }
 
 /// How a texture is sampled; textures of one kind share a sampler (ADR 0014 addendum).
@@ -109,7 +141,7 @@ impl SamplerKind {
             Source::Lightmap => Self::LinearClamp,
             Source::Noise => Self::LinearRepeat,
             // Custom textures carry their own kind (see `build_program`).
-            Source::Custom(_) => Self::LinearClamp,
+            Source::Custom(_) | Source::Image(_) => Self::LinearClamp,
             Source::Buffer(_) | Source::ShadowColor(_) if filterable => Self::LinearClamp,
             Source::Buffer(_)
             | Source::Depth(_)
@@ -164,15 +196,31 @@ struct Program {
     role: &'static str,
     render_stage: i32,
     layout: ProgramLayout,
-    pipeline: wgpu::RenderPipeline,
+    pipeline: Pipeline,
     bind_group_layout: wgpu::BindGroupLayout,
     uniform_buffer: Option<wgpu::Buffer>,
     slots: Vec<Slot>,
+    /// Storage images.
+    images: Vec<ImageSlot>,
+    /// Textures the program both samples and writes as an image: before it runs they are
+    /// copied to their other side (or twin), which its samplers read.
+    conflicts: Vec<ImageSource>,
     /// Shared samplers: (binding, kind).
     samplers: Vec<(u32, SamplerKind)>,
     /// (fragment output location, colour buffer).
     outputs: Vec<(u32, usize)>,
     warned_missing: std::cell::Cell<bool>,
+}
+
+impl Program {
+    /// The render pipeline (full-screen and geometry programs; compute programs are
+    /// dispatched instead and never reach a render pass).
+    fn render_pipeline(&self) -> &wgpu::RenderPipeline {
+        match &self.pipeline {
+            Pipeline::Render(p) => p,
+            Pipeline::Compute(..) => unreachable!("{} is a compute program", self.name),
+        }
+    }
 }
 
 /// The world's vertices on the GPU, per pass.
@@ -275,10 +323,29 @@ pub struct ShaderPackRenderer {
     far: GpuWorld,
     /// `dhRenderDistance` in blocks while far terrain is uploaded, else 0.
     far_distance: f32,
+    /// Passes in run order; a pass's compute programs come before its full-screen one
+    /// (M19 task 2). `setup` is compute only and runs once per build and resize.
+    setup: Vec<Program>,
+    begin: Vec<Program>,
+    shadowcomp: Vec<Program>,
     prepare: Vec<Program>,
     deferred: Vec<Program>,
     composite: Vec<Program>,
+    /// `final.csh` and friends, before `final`.
+    final_computes: Vec<Program>,
     final_pass: Option<Program>,
+    /// The `setup` passes run before the next frame.
+    setup_pending: bool,
+    /// Whether shadow programs built (the shadow targets also exist for `shadowcomp`
+    /// and shadowcolor images).
+    shadow_programs: bool,
+    /// Custom images: specs, which are bound as images, which need a twin.
+    image_specs: Vec<ImageSpec>,
+    image_storage: Vec<bool>,
+    image_twins: Vec<bool>,
+    /// The images, once the first frame created them.
+    images: Vec<GpuImage>,
+    storage_buffers: [bool; BUFFERS],
     errors: Vec<String>,
     settings: [BufferSettings; BUFFERS],
     used: [bool; BUFFERS],
@@ -537,22 +604,29 @@ impl ShaderPackRenderer {
                 );
             }
         }
-        let mut skipped = Vec::new();
-        for group in ["prepare", "deferred", "composite"] {
-            for p in set.passes(group) {
-                if p.is_graphics() {
-                    compile(group, Some(p), ProgramOptions::default());
-                } else {
-                    skipped.push(format!("{}: compute passes aren't supported yet", p.name));
+        // Passes: each index's compute programs, then its full-screen program (M19 task 2).
+        for group in [
+            "setup",
+            "begin",
+            "shadowcomp",
+            "prepare",
+            "deferred",
+            "composite",
+        ] {
+            for index in set.pass_indices(group) {
+                let name = crate::programs::pass_name(group, index);
+                for c in set.computes_for(&name) {
+                    compile(group, Some(c), ProgramOptions::default());
+                }
+                if group != "setup" {
+                    compile(group, set.get(&name), ProgramOptions::default());
                 }
             }
         }
-        compile(
-            "final",
-            set.get("final").filter(|p| p.is_graphics()),
-            ProgramOptions::default(),
-        );
-        errors.extend(skipped);
+        for c in set.computes_for("final") {
+            compile("final_compute", Some(c), ProgramOptions::default());
+        }
+        compile("final", set.get("final"), ProgramOptions::default());
 
         // Buffer formats and clears from every program's directives.
         // Iris's rule looks at declarations, used or not.
@@ -577,18 +651,61 @@ impl ShaderPackRenderer {
             &options,
             gpu.device.limits().max_texture_dimension_2d,
         );
+        let features = gpu.device.features();
+        let (image_specs, image_errors) = images::parse_images(props, features);
+        errors.extend(image_errors);
         let mut used = [false; BUFFERS];
         let mut used_shadow = [false; SHADOW_COLORS];
+        let mut storage_buffers = [false; BUFFERS];
+        let mut storage_shadow = [false; SHADOW_COLORS];
+        let mut alt_shadow = [false; SHADOW_COLORS];
+        let mut image_storage = vec![false; image_specs.len()];
+        let mut image_twins = vec![false; image_specs.len()];
         for (role, p) in &compiled {
             let phase = phase_of(role);
+            let mut sampled = Vec::new();
+            let mut written = Vec::new();
             for t in &p.layout.textures {
-                match source_for(&t.name, phase, watershadow) {
-                    Source::Buffer(i) => used[i] = true,
-                    Source::ShadowColor(i) if phase != Phase::Shadow => used_shadow[i] = true,
+                if t.is_image() {
+                    let Some(source) = image_source(&t.name, &image_specs) else {
+                        continue;
+                    };
+                    match source {
+                        ImageSource::Buffer(i) => (used[i], storage_buffers[i]) = (true, true),
+                        ImageSource::ShadowColor(i) => {
+                            (used_shadow[i], storage_shadow[i]) = (true, true);
+                        }
+                        ImageSource::Custom(i) => image_storage[i] = true,
+                    }
+                    if p.image(t.texture_binding)
+                        .is_some_and(|i| i.access.contains(naga::StorageAccess::STORE))
+                    {
+                        written.push(source);
+                    }
+                    continue;
+                }
+                match sampled_source(&t.name, phase, watershadow, &image_specs) {
+                    Source::Buffer(i) => {
+                        used[i] = true;
+                        sampled.push(ImageSource::Buffer(i));
+                    }
+                    Source::ShadowColor(i) if phase != Phase::Shadow => {
+                        used_shadow[i] = true;
+                        sampled.push(ImageSource::ShadowColor(i));
+                    }
+                    Source::Image(i) => sampled.push(ImageSource::Custom(i)),
                     _ => {}
                 }
             }
-            let (outputs, count) = if phase == Phase::Shadow {
+            for w in written.iter().filter(|w| sampled.contains(w)) {
+                match *w {
+                    ImageSource::ShadowColor(i) => alt_shadow[i] = true,
+                    ImageSource::Custom(i) => image_twins[i] = true,
+                    ImageSource::Buffer(_) => {}
+                }
+            }
+            let shadow_outputs = writes_shadow(phase);
+            let (outputs, count) = if shadow_outputs {
                 (&mut used_shadow[..], SHADOW_COLORS)
             } else {
                 (&mut used[..], BUFFERS)
@@ -596,12 +713,14 @@ impl ShaderPackRenderer {
             for (_, b) in output_buffers(p) {
                 if b < count {
                     outputs[b] = true;
+                    if phase == Phase::ShadowComp && p.stage(Stage::Fragment).is_some() {
+                        alt_shadow[b] = true;
+                    }
                 }
             }
         }
         used[0] = true; // the default output when there's no final pass
 
-        let features = gpu.device.features();
         let format_of = |s: &BufferSettings| {
             let (f, filterable) = pack_format(&s.format, features);
             (f, filterable, has_alpha(&s.format))
@@ -615,10 +734,35 @@ impl ShaderPackRenderer {
             }),
             compare_filter: shadow_settings.compare_filter,
         };
+        // Which formats can be storage images here (buffers and images bound as one).
+        let mut storage_ok = std::collections::HashMap::new();
+        let mut can_store = |f: wgpu::TextureFormat| {
+            *storage_ok
+                .entry(f)
+                .or_insert_with(|| images::storage_supported(gpu, f))
+        };
+        let storage = Storage {
+            buffers: std::array::from_fn(|i| storage_buffers[i] && can_store(formats.buffers[i].0)),
+            shadow_colors: std::array::from_fn(|i| {
+                storage_shadow[i] && can_store(formats.shadow_colors[i].0)
+            }),
+            images: image_specs
+                .iter()
+                .zip(&image_storage)
+                .map(|(s, &u)| u && can_store(s.format))
+                .collect(),
+        };
         let custom_textures = CustomTextures::load(gpu, pack);
         let mut programs: Vec<(&'static str, Program)> = Vec::new();
         for (role, p) in compiled {
-            match build_program(gpu, props, role, p, &formats, watershadow, &custom_textures) {
+            let input = BuildInput {
+                formats: &formats,
+                watershadow,
+                customs: &custom_textures,
+                images: &image_specs,
+                storage: &storage,
+            };
+            match build_program(gpu, props, role, p, &input) {
                 Ok(prog) => programs.push((role, prog)),
                 Err(e) => errors.push(e),
             }
@@ -632,8 +776,21 @@ impl ShaderPackRenderer {
         let shadow_solid = one(take(&mut programs, "shadow_solid"));
         let shadow_cutout = one(take(&mut programs, "shadow_cutout"));
         let shadow_water = one(take(&mut programs, "shadow_water"));
-        let shadow = (shadow_solid.is_some() || shadow_cutout.is_some() || shadow_water.is_some())
-            .then(|| ShadowTargets::new(gpu, &shadow_settings, &used_shadow));
+        let shadow_programs =
+            shadow_solid.is_some() || shadow_cutout.is_some() || shadow_water.is_some();
+        let setup = take(&mut programs, "setup");
+        let begin = take(&mut programs, "begin");
+        let shadowcomp = take(&mut programs, "shadowcomp");
+        let shadow = (shadow_programs || !shadowcomp.is_empty() || storage_shadow.contains(&true))
+            .then(|| {
+                ShadowTargets::new(
+                    gpu,
+                    &shadow_settings,
+                    &used_shadow,
+                    &alt_shadow,
+                    &storage.shadow_colors,
+                )
+            });
         let sky_basic = one(take(&mut programs, "sky"));
         let stars = one(take(&mut programs, "stars"));
         let sun = one(take(&mut programs, "sun"));
@@ -646,6 +803,7 @@ impl ShaderPackRenderer {
         let prepare = take(&mut programs, "prepare");
         let deferred = take(&mut programs, "deferred");
         let composite = take(&mut programs, "composite");
+        let final_computes = take(&mut programs, "final_compute");
         let final_pass = one(take(&mut programs, "final"));
 
         let (custom, custom_errors) = CustomUniforms::parse(&props.custom_uniforms);
@@ -692,10 +850,21 @@ impl ShaderPackRenderer {
             dh_water,
             far: GpuWorld::default(),
             far_distance: 0.0,
+            setup,
+            begin,
+            shadowcomp,
             prepare,
             deferred,
             composite,
+            final_computes,
             final_pass,
+            setup_pending: true,
+            shadow_programs,
+            image_twins,
+            image_storage: storage.images,
+            image_specs,
+            images: Vec::new(),
+            storage_buffers: storage.buffers,
             errors,
             settings,
             used,
@@ -747,10 +916,13 @@ impl ShaderPackRenderer {
     }
 
     fn programs(&self) -> impl Iterator<Item = &Program> {
-        self.shadow_solid
+        self.setup
             .iter()
+            .chain(self.begin.iter())
+            .chain(self.shadow_solid.iter())
             .chain(self.shadow_cutout.iter())
             .chain(self.shadow_water.iter())
+            .chain(self.shadowcomp.iter())
             .chain(self.prepare.iter())
             .chain(self.sky_basic.iter())
             .chain(self.stars.iter())
@@ -761,6 +933,7 @@ impl ShaderPackRenderer {
             .chain(self.deferred.iter())
             .chain(self.water.iter())
             .chain(self.composite.iter())
+            .chain(self.final_computes.iter())
             .chain(self.final_pass.iter())
     }
 
@@ -798,7 +971,7 @@ impl ShaderPackRenderer {
 
     /// Whether the pack's shadow pass runs (it has shadow programs that built).
     pub fn has_shadow_pass(&self) -> bool {
-        self.shadow.is_some()
+        self.shadow_programs
     }
 
     /// The last frame's image (top-down `Rgba8Unorm`), once a frame has been rendered.
@@ -991,10 +1164,41 @@ impl ShaderPackRenderer {
                 gpu,
                 size,
                 &self.used,
+                &self.storage_buffers,
                 &self.settings,
                 self.dh_terrain.is_some() || self.dh_water.is_some(),
             ));
+            // Screen-relative images follow the size; fixed ones are made once.
+            let first = self.images.is_empty();
+            for (i, spec) in self.image_specs.iter().enumerate() {
+                let relative = matches!(spec.size, images::ImageSize::Relative(_));
+                if first || relative {
+                    let image =
+                        GpuImage::new(gpu, spec, size, self.image_storage[i], self.image_twins[i]);
+                    if first {
+                        self.images.push(image);
+                    } else {
+                        self.images[i] = image;
+                    }
+                }
+            }
+            self.setup_pending = true;
         }
+        // Images with `clear = true` start every frame at zero; without `CLEAR_TEXTURE`
+        // they are made again (new textures are zeroed).
+        let clear_texture = gpu
+            .device
+            .features()
+            .contains(wgpu::Features::CLEAR_TEXTURE);
+        if !clear_texture {
+            for (i, spec) in self.image_specs.iter().enumerate() {
+                if spec.clear {
+                    self.images[i] =
+                        GpuImage::new(gpu, spec, size, self.image_storage[i], self.image_twins[i]);
+                }
+            }
+        }
+        let run_setup = std::mem::take(&mut self.setup_pending);
         let mut base = frame(input);
         for e in self.custom.evaluate(&mut base) {
             log::debug!("{e}");
@@ -1003,11 +1207,45 @@ impl ShaderPackRenderer {
         let res = &self.resources;
         let mut flipped = [false; BUFFERS];
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        if clear_texture {
+            for (spec, image) in self.image_specs.iter().zip(&self.images) {
+                if spec.clear {
+                    encoder.clear_texture(&image.texture, &Default::default());
+                }
+            }
+        }
+        let ctx = PassContext {
+            gpu,
+            targets,
+            shadow: self.shadow.as_ref(),
+            shadow_flipped: std::cell::Cell::new([false; SHADOW_COLORS]),
+            images: &self.images,
+            res,
+            base: &base,
+            quad: &self.quad,
+            quad_index: &self.quad_index,
+            world: &self.world,
+            props: &self.props,
+            far: &self.far,
+        };
+        // Setup (compute only, dispatched over 1 × 1), then begin.
+        if run_setup {
+            for p in &self.setup {
+                ctx.dispatch(&mut encoder, p, &flipped, (1, 1));
+            }
+        }
+        for p in &self.begin {
+            ctx.run(&mut encoder, p, &mut flipped, &targets.output.1);
+        }
 
         // 0. Shadow pass: solid and cutout terrain, depth → shadowtex1, translucent terrain,
-        //    depth → shadowtex0 (as Iris; both sides of every face, no culling).
+        //    depth → shadowtex0 (as Iris; both sides of every face, no culling); then
+        //    shadowcomp at the shadow map's size.
         if let Some(shadow) = &self.shadow {
             self.shadow_pass(gpu, &mut encoder, shadow, &base);
+            for p in &self.shadowcomp {
+                ctx.run_shadowcomp(&mut encoder, p, &flipped);
+            }
         }
 
         // 1. Clears (both sides of every buffer that clears) and the depth buffer.
@@ -1048,21 +1286,9 @@ impl ShaderPackRenderer {
             multiview_mask: None,
         });
 
-        let ctx = PassContext {
-            gpu,
-            targets,
-            shadow: self.shadow.as_ref(),
-            res,
-            base: &base,
-            quad: &self.quad,
-            quad_index: &self.quad_index,
-            world: &self.world,
-            props: &self.props,
-            far: &self.far,
-        };
         // 2. prepare
         for p in &self.prepare {
-            ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
+            ctx.run(&mut encoder, p, &mut flipped, &targets.output.1);
         }
         // 3. sky: disc, stars, sun, moon (camera-relative, no depth writes)
         let far = base.float("far").unwrap_or(128.0);
@@ -1116,7 +1342,7 @@ impl ShaderPackRenderer {
         copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 1]);
         // 6. deferred
         for p in &self.deferred {
-            ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
+            ctx.run(&mut encoder, p, &mut flipped, &targets.output.1);
         }
         // 7. far water (dh_water) → dhDepthTex0, then translucent terrain. The far water is
         //    tested against the detail area's opaque depth too (merged into the far depth in
@@ -1149,9 +1375,12 @@ impl ShaderPackRenderer {
         copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 2]);
         // 9. composite
         for p in &self.composite {
-            ctx.full_screen(&mut encoder, p, &mut flipped, &targets.output.1);
+            ctx.run(&mut encoder, p, &mut flipped, &targets.output.1);
         }
-        // 10. final → flip into the output
+        // 10. final's compute programs, final → flip into the output
+        for p in &self.final_computes {
+            ctx.run(&mut encoder, p, &mut flipped, &targets.output.1);
+        }
         let source = match &self.final_pass {
             Some(p) => {
                 ctx.full_screen(&mut encoder, p, &mut flipped, &targets.final_target.1);
@@ -1178,6 +1407,22 @@ impl ShaderPackRenderer {
                 );
             }
         }
+        // Shadowcolor history: the shadow pass draws into the main side.
+        if let Some(shadow) = &self.shadow {
+            let sf = ctx.shadow_flipped.get();
+            for (i, c) in shadow.colors.iter().enumerate() {
+                if let Some(c) = c
+                    && sf[i]
+                    && !self.shadow_settings.colors[i].clear
+                {
+                    encoder.copy_texture_to_texture(
+                        c.textures[1].as_image_copy(),
+                        c.textures[0].as_image_copy(),
+                        c.textures[0].size(),
+                    );
+                }
+            }
+        }
         gpu.queue.submit([encoder.finish()]);
         Ok(())
     }
@@ -1199,7 +1444,7 @@ impl ShaderPackRenderer {
                 if !has_alpha(&settings.format) {
                     color[3] = 1.0;
                 }
-                clear_pass(encoder, &c.view, color);
+                clear_pass(encoder, &c.views[0], color);
             }
         }
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1222,6 +1467,8 @@ impl ShaderPackRenderer {
             gpu,
             targets,
             shadow: Some(shadow),
+            shadow_flipped: std::cell::Cell::new([false; SHADOW_COLORS]),
+            images: &self.images,
             res: &self.resources,
             base,
             quad: &self.quad,
@@ -1363,8 +1610,63 @@ fn phase_of(role: &str) -> Phase {
         "solid" | "cutout" | "water" | "dh_terrain" | "dh_water" => Phase::Gbuffers,
         "shadow_solid" | "shadow_cutout" | "shadow_water" => Phase::Shadow,
         "sky" | "stars" | "sun" | "moon" => Phase::Sky,
+        "shadowcomp" => Phase::ShadowComp,
         _ => Phase::FullScreen,
     }
+}
+
+/// Whether a phase's colour outputs are the shadowcolor buffers.
+fn writes_shadow(phase: Phase) -> bool {
+    matches!(phase, Phase::Shadow | Phase::ShadowComp)
+}
+
+/// The texture an image name binds: `colorimgN`, `shadowcolorimgN` or a custom image.
+fn image_source(name: &str, specs: &[ImageSpec]) -> Option<ImageSource> {
+    if let Some(i) = specs.iter().position(|s| s.name == name) {
+        return Some(ImageSource::Custom(i));
+    }
+    if let Some(n) = name.strip_prefix("colorimg")
+        && let Ok(i) = n.parse::<usize>()
+        && i < BUFFERS
+    {
+        return Some(ImageSource::Buffer(i));
+    }
+    if let Some(n) = name.strip_prefix("shadowcolorimg")
+        && let Ok(i) = n.parse::<usize>()
+        && i < SHADOW_COLORS
+    {
+        return Some(ImageSource::ShadowColor(i));
+    }
+    None
+}
+
+/// A sampler's source, with custom images' sampler names first (custom textures are
+/// matched per program in `build_program`).
+fn sampled_source(name: &str, phase: Phase, watershadow: bool, specs: &[ImageSpec]) -> Source {
+    match specs
+        .iter()
+        .position(|s| s.sampler.as_deref() == Some(name))
+    {
+        Some(i) => Source::Image(i),
+        None => source_for(name, phase, watershadow),
+    }
+}
+
+/// Which buffers, shadowcolors and custom images were created as storage images.
+#[derive(Debug)]
+struct Storage {
+    buffers: [bool; BUFFERS],
+    shadow_colors: [bool; SHADOW_COLORS],
+    images: Vec<bool>,
+}
+
+/// What [`build_program`] needs besides the program.
+struct BuildInput<'a> {
+    formats: &'a Formats,
+    watershadow: bool,
+    customs: &'a CustomTextures,
+    images: &'a [ImageSpec],
+    storage: &'a Storage,
 }
 
 /// The texture a pack sampler binds to. `watershadow`: some program declares a
@@ -1372,7 +1674,7 @@ fn phase_of(role: &str) -> Phase {
 fn source_for(name: &str, phase: Phase, watershadow: bool) -> Source {
     // Sky and shadow programs follow the gbuffers rules (sky: its texture is the sun or
     // moon; shadow: no colour or depth buffers to read).
-    let gbuffers = phase != Phase::FullScreen;
+    let gbuffers = !matches!(phase, Phase::FullScreen | Phase::ShadowComp);
     if phase == Phase::Shadow && (buffer_index(name).is_some() || name.starts_with("depthtex")) {
         return Source::Black;
     }
@@ -1427,46 +1729,164 @@ fn build_program(
     props: &crate::properties::ShaderProperties,
     role: &'static str,
     mut p: CompiledProgram,
-    formats: &Formats,
-    watershadow: bool,
-    customs: &CustomTextures,
+    input: &BuildInput<'_>,
 ) -> Result<Program, String> {
+    let BuildInput {
+        formats,
+        watershadow,
+        customs,
+        images,
+        storage,
+    } = *input;
     let device = &gpu.device;
     let phase = phase_of(role);
+    let compute = p.stage(Stage::Compute).is_some();
     let name = p.name.clone();
     let err = |m: String| format!("{name}: {m}");
+    let features = device.features();
     let filterable = |s: Source| match s {
         Source::Buffer(i) => formats.buffers[i].1,
         // Inside the shadow pass shadowcolor is the (filterable) stand-in.
         Source::ShadowColor(i) if phase != Phase::Shadow => formats.shadow_colors[i].1,
-        Source::Depth(_) | Source::DhDepth(_) | Source::ShadowTex(_) => device
-            .features()
-            .contains(wgpu::Features::FLOAT32_FILTERABLE),
+        Source::Depth(_) | Source::DhDepth(_) | Source::ShadowTex(_) => {
+            features.contains(wgpu::Features::FLOAT32_FILTERABLE)
+        }
+        Source::Image(i) => matches!(
+            images[i].format.sample_type(None, Some(features)),
+            Some(wgpu::TextureSampleType::Float { filterable: true })
+        ),
         _ => true,
     };
 
-    for t in &p.layout.textures {
-        if t.is_image() {
-            return Err(err(format!("image {} isn't supported yet", t.name)));
-        }
-        if !t.ty.starts_with("sampler2D") {
-            return Err(err(format!("{} {} isn't supported yet", t.ty, t.name)));
-        }
-    }
     // A custom texture replaces the sampler's usual source in its stage.
     let source_of = |t: &TextureSlot| match customs.find(role, &t.name) {
         Some(i) => Source::Custom(i),
-        None => source_for(&t.name, phase, watershadow),
+        None => sampled_source(&t.name, phase, watershadow, images),
     };
+    for t in &p.layout.textures {
+        if t.is_image() {
+            continue;
+        }
+        // Custom images may be 1D, 3D or integer (M19 task 2); other sources are 2D.
+        let image = matches!(source_of(t), Source::Image(_));
+        if !image && !t.ty.starts_with("sampler2D") {
+            return Err(err(format!("{} {} isn't supported yet", t.ty, t.name)));
+        }
+    }
     let kind_of = |t: &TextureSlot| match source_of(t) {
         Source::Custom(i) => customs.0[i].kind,
         source => SamplerKind::of(source, filterable(source)),
     };
     p.share_samplers(kind_of).map_err(|e| e.to_string())?;
 
+    // Storage images: the texture each binds, with the declared format made the texture's.
+    let mut image_slots = Vec::new();
+    let mut image_entries = Vec::new();
+    let image_bindings: Vec<(String, u32)> = p
+        .layout
+        .textures
+        .iter()
+        .filter(|t| t.is_image())
+        .map(|t| (t.name.clone(), t.texture_binding))
+        .collect();
+    for (image_name, binding) in image_bindings {
+        let source = image_source(&image_name, images)
+            .ok_or_else(|| err(format!("image {image_name} has no texture")))?;
+        let (format, stored) = match source {
+            ImageSource::Buffer(i) => (formats.buffers[i].0, storage.buffers[i]),
+            ImageSource::ShadowColor(i) => (formats.shadow_colors[i].0, storage.shadow_colors[i]),
+            ImageSource::Custom(i) => (images[i].format, storage.images[i]),
+        };
+        if !stored {
+            return Err(err(format!(
+                "image {image_name}: {format:?} can't be a storage image on this GPU"
+            )));
+        }
+        let info = p
+            .image(binding)
+            .ok_or_else(|| err(format!("image {image_name} isn't a storage image")))?;
+        let storage_format = images::storage_format(format).ok_or_else(|| {
+            err(format!(
+                "image {image_name}: {format:?} has no image format"
+            ))
+        })?;
+        if naga::Scalar::from(info.format).kind != naga::Scalar::from(storage_format).kind {
+            return Err(err(format!(
+                "image {image_name} is declared {:?} but its texture is {format:?}",
+                info.format
+            )));
+        }
+        p.set_image_format(binding, storage_format)
+            .map_err(|e| e.to_string())?;
+        let mut visibility = wgpu::ShaderStages::empty();
+        for (stage, access) in p.image_stages(binding) {
+            visibility |= match stage {
+                Stage::Vertex if access.contains(naga::StorageAccess::STORE) => {
+                    return Err(err(format!(
+                        "the vertex stage writes image {image_name}; only fragment and \
+                         compute stages may"
+                    )));
+                }
+                Stage::Vertex => wgpu::ShaderStages::VERTEX,
+                Stage::Fragment => wgpu::ShaderStages::FRAGMENT,
+                Stage::Compute => wgpu::ShaderStages::COMPUTE,
+                _ => wgpu::ShaderStages::empty(),
+            };
+        }
+        let access = if info.access.contains(naga::StorageAccess::ATOMIC) {
+            wgpu::StorageTextureAccess::Atomic
+        } else if info
+            .access
+            .contains(naga::StorageAccess::LOAD | naga::StorageAccess::STORE)
+        {
+            wgpu::StorageTextureAccess::ReadWrite
+        } else if info.access.contains(naga::StorageAccess::STORE) {
+            wgpu::StorageTextureAccess::WriteOnly
+        } else {
+            wgpu::StorageTextureAccess::ReadOnly
+        };
+        let view_dimension = match info.dim {
+            naga::ImageDimension::D1 => wgpu::TextureViewDimension::D1,
+            naga::ImageDimension::D2 => wgpu::TextureViewDimension::D2,
+            naga::ImageDimension::D3 => wgpu::TextureViewDimension::D3,
+            naga::ImageDimension::Cube => {
+                return Err(err(format!("cube image {image_name} isn't supported")));
+            }
+        };
+        let texture_dim = match source {
+            ImageSource::Custom(i) => match images[i].size.extent((1, 1)).0 {
+                wgpu::TextureDimension::D1 => wgpu::TextureViewDimension::D1,
+                wgpu::TextureDimension::D2 => wgpu::TextureViewDimension::D2,
+                wgpu::TextureDimension::D3 => wgpu::TextureViewDimension::D3,
+            },
+            _ => wgpu::TextureViewDimension::D2,
+        };
+        if view_dimension != texture_dim {
+            return Err(err(format!(
+                "image {image_name} is declared {view_dimension:?} but its texture is \
+                 {texture_dim:?}"
+            )));
+        }
+        image_entries.push(wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::StorageTexture {
+                access,
+                format,
+                view_dimension,
+            },
+            count: None,
+        });
+        image_slots.push(ImageSlot { binding, source });
+    }
+
     // Bind group layout: uniforms at 0, then each texture, then the shared samplers.
     let mut entries = Vec::new();
-    let vis = wgpu::ShaderStages::VERTEX_FRAGMENT;
+    let vis = if compute {
+        wgpu::ShaderStages::COMPUTE
+    } else {
+        wgpu::ShaderStages::VERTEX_FRAGMENT
+    };
     if p.layout.uniform_block_size > 0 {
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: 0,
@@ -1481,16 +1901,60 @@ fn build_program(
     }
     let mut slots = Vec::new();
     let mut samplers: Vec<(u32, SamplerKind)> = Vec::new();
-    for t in &p.layout.textures {
+    for t in p.layout.textures.iter().filter(|t| !t.is_image()) {
         let source = source_of(t);
+        let (sample_type, view_dimension) = match source {
+            Source::Image(i) => {
+                let info = p
+                    .sampled(t.texture_binding)
+                    .ok_or_else(|| err(format!("{} isn't a sampled texture", t.name)))?;
+                let format = images[i].format;
+                let sample_type = match (info.kind, format.sample_type(None, Some(features))) {
+                    (
+                        Some(naga::ScalarKind::Float),
+                        Some(f @ wgpu::TextureSampleType::Float { .. }),
+                    )
+                    | (Some(naga::ScalarKind::Uint), Some(f @ wgpu::TextureSampleType::Uint))
+                    | (Some(naga::ScalarKind::Sint), Some(f @ wgpu::TextureSampleType::Sint)) => f,
+                    _ => {
+                        return Err(err(format!(
+                            "{} {} doesn't fit its image's format {format:?}",
+                            t.ty, t.name
+                        )));
+                    }
+                };
+                let dim = match (info.dim, info.arrayed, images[i].size.extent((1, 1)).0) {
+                    (naga::ImageDimension::D1, false, wgpu::TextureDimension::D1) => {
+                        wgpu::TextureViewDimension::D1
+                    }
+                    (naga::ImageDimension::D2, false, wgpu::TextureDimension::D2) => {
+                        wgpu::TextureViewDimension::D2
+                    }
+                    (naga::ImageDimension::D3, false, wgpu::TextureDimension::D3) => {
+                        wgpu::TextureViewDimension::D3
+                    }
+                    _ => {
+                        return Err(err(format!(
+                            "{} {} doesn't fit its image's size",
+                            t.ty, t.name
+                        )));
+                    }
+                };
+                (sample_type, dim)
+            }
+            _ => (
+                wgpu::TextureSampleType::Float {
+                    filterable: filterable(source),
+                },
+                wgpu::TextureViewDimension::D2,
+            ),
+        };
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: t.texture_binding,
             visibility: vis,
             ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float {
-                    filterable: filterable(source),
-                },
-                view_dimension: wgpu::TextureViewDimension::D2,
+                sample_type,
+                view_dimension,
                 multisampled: false,
             },
             count: None,
@@ -1513,6 +1977,7 @@ fn build_program(
             count: None,
         });
     }
+    entries.extend(image_entries);
     // Over the device's limits wgpu would raise an uncaptured error (a panic by default):
     // skip the program instead. Metal allows 16 samplers per stage.
     let limits = device.limits();
@@ -1528,6 +1993,42 @@ fn build_program(
              {max_textures} textures and {max_samplers} samplers per stage"
         )));
     }
+    let (image_count, max_images) = (
+        image_slots.len() as u32,
+        limits.max_storage_textures_per_shader_stage,
+    );
+    if image_count > max_images {
+        return Err(err(format!(
+            "uses {image_count} images; this GPU allows {max_images} per stage"
+        )));
+    }
+
+    // Textures sampled and written as an image in this program.
+    let mut conflicts = Vec::new();
+    for slot in &image_slots {
+        let written = p
+            .image(slot.binding)
+            .is_some_and(|i| i.access.contains(naga::StorageAccess::STORE));
+        let sampled = slots.iter().any(|s| {
+            matches!(
+                (s.source, slot.source),
+                (Source::Buffer(a), ImageSource::Buffer(b)) if a == b
+            ) || matches!(
+                (s.source, slot.source),
+                (Source::ShadowColor(a), ImageSource::ShadowColor(b)) if a == b && phase != Phase::Shadow
+            ) || matches!(
+                (s.source, slot.source),
+                (Source::Image(a), ImageSource::Custom(b)) if a == b
+            )
+        });
+        if written && sampled && !conflicts.contains(&slot.source) {
+            conflicts.push(slot.source);
+        }
+    }
+
+    // Layout creation is checked too: a read-write image of a format this device can't
+    // read-write fails here.
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(&name),
         entries: &entries,
@@ -1537,104 +2038,8 @@ fn build_program(
         bind_group_layouts: &[Some(&bind_group_layout)],
         immediate_size: 0,
     });
-
-    // Vertex inputs from the pack vertex buffer.
-    let mut attributes = Vec::new();
-    for v in &p.layout.vertex_inputs {
-        let float = matches!(v.ty.as_str(), "float" | "vec2" | "vec3" | "vec4");
-        if !float {
-            return Err(err(format!(
-                "vertex input {} is {}; only float inputs are supported",
-                v.name, v.ty
-            )));
-        }
-        let attribute = if role.starts_with("dh_") {
-            PackVertex::dh_attribute(v.location)
-        } else {
-            PackVertex::attribute(v.location)
-        };
-        let a = attribute.ok_or_else(|| {
-            err(format!(
-                "vertex input {} (location {}) has no data",
-                v.name, v.location
-            ))
-        })?;
-        attributes.push(a);
-    }
-
-    // Colour targets per output location: colour buffers, or shadowcolor buffers for
-    // shadow programs.
-    let target_format = |b: usize| {
-        if phase == Phase::Shadow {
-            formats.shadow_colors[b]
-        } else {
-            formats.buffers[b]
-        }
-    };
-    let count = if phase == Phase::Shadow {
-        SHADOW_COLORS
-    } else {
-        BUFFERS
-    };
-    let outputs: Vec<(u32, usize)> = output_buffers(&p)
-        .into_iter()
-        .filter(|(_, b)| {
-            let ok = *b < count;
-            if !ok {
-                log::warn!("{name}: draw buffer {b} doesn't exist");
-            }
-            ok
-        })
-        .collect();
-    let max_loc = outputs
-        .iter()
-        .map(|(l, _)| *l as usize + 1)
-        .max()
-        .unwrap_or(0);
-    if max_loc > device.limits().max_color_attachments as usize {
-        return Err(err(format!(
-            "{max_loc} colour outputs; the device allows {}",
-            device.limits().max_color_attachments
-        )));
-    }
-    let blend = match props.get(&format!("blend.{name}")) {
-        Some(v) => parse_blend(v).map_err(err)?,
-        // Translucent geometry blends as in the game, in the shadow pass too.
-        None if matches!(role, "water" | "shadow_water" | "dh_water") => Some(TRANSLUCENT_BLEND),
-        // The game draws stars, sun and moon additively.
-        None if matches!(role, "stars" | "sun" | "moon") => Some(ADDITIVE_BLEND),
-        None => None,
-    };
-    // `blend.<program>.<buffer>` overrides the program's blend for one buffer.
-    let per_buffer = buffer_blends(props, &name, phase).map_err(err)?;
-    let mut targets_state: Vec<Option<wgpu::ColorTargetState>> = vec![None; max_loc];
-    for (loc, b) in &outputs {
-        let (format, _, alpha) = target_format(*b);
-        targets_state[*loc as usize] = Some(wgpu::ColorTargetState {
-            format,
-            blend: per_buffer.get(b).copied().unwrap_or(blend),
-            // Formats without alpha keep it at 1 (GL reads them so).
-            write_mask: if alpha {
-                wgpu::ColorWrites::ALL
-            } else {
-                wgpu::ColorWrites::COLOR
-            },
-        });
-    }
-    if role == "final" {
-        // The final pass writes location 0 to the screen.
-        targets_state = vec![Some(wgpu::ColorTargetState {
-            format: targets::OUTPUT_FORMAT,
-            blend,
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
-    }
-    if targets_state.is_empty() && phase == Phase::FullScreen {
-        return Err(err("writes no colour buffer".into()));
-    }
-
     let module = |stage: Stage| {
-        let s = p.stage(stage).expect("graphics program");
+        let s = p.stage(stage).expect("stage compiled");
         device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(&s.path),
             source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(s.module.clone())),
@@ -1658,54 +2063,181 @@ fn build_program(
         constants: constants(stage),
         ..Default::default()
     };
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let (vs, fs) = (module(Stage::Vertex), module(Stage::Fragment));
-    let gbuffers = phase != Phase::FullScreen;
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(&name),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &vs,
+
+    let mut outputs = Vec::new();
+    let pipeline = if compute {
+        let cs = module(Stage::Compute);
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(&name),
+            layout: Some(&pipeline_layout),
+            module: &cs,
             entry_point: Some("main"),
-            compilation_options: options(Stage::Vertex),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: PackVertex::SIZE,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &attributes,
-            })],
-        },
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            // The patch flips y (ADR 0014), so the game's counter-clockwise fronts arrive
-            // clockwise.
-            front_face: wgpu::FrontFace::Cw,
-            // The shadow pass draws both sides, as the game does (thin and one-sided
-            // geometry still casts shadows).
-            cull_mode: (phase == Phase::Gbuffers).then_some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        // The sky doesn't touch depth (it stays 1 where only sky is seen, as packs expect).
-        depth_stencil: gbuffers.then_some(wgpu::DepthStencilState {
-            format: targets::DEPTH_FORMAT,
-            depth_write_enabled: Some(matches!(phase, Phase::Gbuffers | Phase::Shadow)),
-            depth_compare: Some(if phase == Phase::Sky {
-                wgpu::CompareFunction::Always
+            compilation_options: options(Stage::Compute),
+            cache: None,
+        });
+        Pipeline::Compute(pipeline, p.work_groups(), p.workgroup_size())
+    } else {
+        // Vertex inputs from the pack vertex buffer.
+        let mut attributes = Vec::new();
+        for v in &p.layout.vertex_inputs {
+            let float = matches!(v.ty.as_str(), "float" | "vec2" | "vec3" | "vec4");
+            if !float {
+                return Err(err(format!(
+                    "vertex input {} is {}; only float inputs are supported",
+                    v.name, v.ty
+                )));
+            }
+            let attribute = if role.starts_with("dh_") {
+                PackVertex::dh_attribute(v.location)
             } else {
-                wgpu::CompareFunction::LessEqual
+                PackVertex::attribute(v.location)
+            };
+            let a = attribute.ok_or_else(|| {
+                err(format!(
+                    "vertex input {} (location {}) has no data",
+                    v.name, v.location
+                ))
+            })?;
+            attributes.push(a);
+        }
+
+        // Colour targets per output location: colour buffers, or shadowcolor buffers for
+        // shadow and shadowcomp programs.
+        let shadow_outputs = writes_shadow(phase);
+        let target_format = |b: usize| {
+            if shadow_outputs {
+                formats.shadow_colors[b]
+            } else {
+                formats.buffers[b]
+            }
+        };
+        let count = if shadow_outputs {
+            SHADOW_COLORS
+        } else {
+            BUFFERS
+        };
+        outputs = output_buffers(&p)
+            .into_iter()
+            .filter(|(_, b)| {
+                let ok = *b < count;
+                if !ok {
+                    log::warn!("{name}: draw buffer {b} doesn't exist");
+                }
+                ok
+            })
+            .collect();
+        // A program can't render into a buffer it also binds as an image.
+        for slot in &image_slots {
+            let clash = outputs.iter().any(|&(_, b)| match slot.source {
+                ImageSource::Buffer(i) => !shadow_outputs && i == b,
+                ImageSource::ShadowColor(i) => shadow_outputs && i == b,
+                ImageSource::Custom(_) => false,
+            });
+            if clash && role != "final" {
+                return Err(err(format!(
+                    "renders into a buffer it also binds as an image ({:?})",
+                    slot.source
+                )));
+            }
+        }
+        let max_loc = outputs
+            .iter()
+            .map(|(l, _)| *l as usize + 1)
+            .max()
+            .unwrap_or(0);
+        if max_loc > device.limits().max_color_attachments as usize {
+            return Err(err(format!(
+                "{max_loc} colour outputs; the device allows {}",
+                device.limits().max_color_attachments
+            )));
+        }
+        let blend = match props.get(&format!("blend.{name}")) {
+            Some(v) => parse_blend(v).map_err(err)?,
+            // Translucent geometry blends as in the game, in the shadow pass too.
+            None if matches!(role, "water" | "shadow_water" | "dh_water") => {
+                Some(TRANSLUCENT_BLEND)
+            }
+            // The game draws stars, sun and moon additively.
+            None if matches!(role, "stars" | "sun" | "moon") => Some(ADDITIVE_BLEND),
+            None => None,
+        };
+        // `blend.<program>.<buffer>` overrides the program's blend for one buffer.
+        let per_buffer = buffer_blends(props, &name, phase).map_err(err)?;
+        let mut targets_state: Vec<Option<wgpu::ColorTargetState>> = vec![None; max_loc];
+        for (loc, b) in &outputs {
+            let (format, _, alpha) = target_format(*b);
+            targets_state[*loc as usize] = Some(wgpu::ColorTargetState {
+                format,
+                blend: per_buffer.get(b).copied().unwrap_or(blend),
+                // Formats without alpha keep it at 1 (GL reads them so).
+                write_mask: if alpha {
+                    wgpu::ColorWrites::ALL
+                } else {
+                    wgpu::ColorWrites::COLOR
+                },
+            });
+        }
+        if role == "final" {
+            // The final pass writes location 0 to the screen.
+            targets_state = vec![Some(wgpu::ColorTargetState {
+                format: targets::OUTPUT_FORMAT,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })];
+        }
+        if targets_state.is_empty() && matches!(phase, Phase::FullScreen | Phase::ShadowComp) {
+            return Err(err("writes no colour buffer".into()));
+        }
+        let (vs, fs) = (module(Stage::Vertex), module(Stage::Fragment));
+        let gbuffers = !matches!(phase, Phase::FullScreen | Phase::ShadowComp);
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(&name),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &vs,
+                entry_point: Some("main"),
+                compilation_options: options(Stage::Vertex),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: PackVertex::SIZE,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &attributes,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                // The patch flips y (ADR 0014), so the game's counter-clockwise fronts
+                // arrive clockwise.
+                front_face: wgpu::FrontFace::Cw,
+                // The shadow pass draws both sides, as the game does (thin and one-sided
+                // geometry still casts shadows).
+                cull_mode: (phase == Phase::Gbuffers).then_some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            // The sky doesn't touch depth (it stays 1 where only sky is seen, as packs
+            // expect).
+            depth_stencil: gbuffers.then_some(wgpu::DepthStencilState {
+                format: targets::DEPTH_FORMAT,
+                depth_write_enabled: Some(matches!(phase, Phase::Gbuffers | Phase::Shadow)),
+                depth_compare: Some(if phase == Phase::Sky {
+                    wgpu::CompareFunction::Always
+                } else {
+                    wgpu::CompareFunction::LessEqual
+                }),
+                stencil: Default::default(),
+                bias: Default::default(),
             }),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &fs,
-            entry_point: Some("main"),
-            compilation_options: options(Stage::Fragment),
-            targets: &targets_state,
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &fs,
+                entry_point: Some("main"),
+                compilation_options: options(Stage::Fragment),
+                targets: &targets_state,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        Pipeline::Render(pipeline)
+    };
     if let Some(e) = pollster::block_on(scope.pop()) {
         return Err(err(e.to_string()));
     }
@@ -1736,6 +2268,8 @@ fn build_program(
         bind_group_layout,
         uniform_buffer,
         slots,
+        images: image_slots,
+        conflicts,
         samplers,
         outputs,
         warned_missing: std::cell::Cell::new(false),
@@ -1913,6 +2447,10 @@ struct PassContext<'a> {
     gpu: &'a GpuContext,
     targets: &'a Targets,
     shadow: Option<&'a ShadowTargets>,
+    /// The current side of each shadowcolor (`shadowcomp` flips them; M19 task 2).
+    shadow_flipped: std::cell::Cell<[bool; SHADOW_COLORS]>,
+    /// Custom images.
+    images: &'a [GpuImage],
     res: &'a Resources,
     base: &'a Uniforms,
     quad: &'a wgpu::Buffer,
@@ -1952,8 +2490,14 @@ impl PassContext<'_> {
             });
         }
         let r = self.res;
+        let sf = self.shadow_flipped.get();
+        let conflict = |c: ImageSource| p.conflicts.contains(&c);
         for s in &p.slots {
             let view = match s.source {
+                Source::Image(i) => match &self.images[i].twin {
+                    Some((_, twin)) if conflict(ImageSource::Custom(i)) => twin,
+                    _ => &self.images[i].view,
+                },
                 Source::Atlas => &r.atlas.view,
                 Source::SkyTexture => match (p.role, &r.sun, &r.moon) {
                     ("sun", Some(t), _) | ("moon", _, Some(t)) => &t.view,
@@ -1970,7 +2514,13 @@ impl PassContext<'_> {
                     _ => &r.shadow_depth.view,
                 },
                 Source::ShadowColor(i) => match self.shadow.and_then(|s| s.colors[i].as_ref()) {
-                    Some(c) if phase_of(p.role) != Phase::Shadow => &c.view,
+                    Some(c) if phase_of(p.role) != Phase::Shadow => {
+                        let mut side = usize::from(sf[i]);
+                        if conflict(ImageSource::ShadowColor(i)) {
+                            side ^= 1;
+                        }
+                        &c.views[side.min(c.views.len() - 1)]
+                    }
                     _ => &r.shadow_color.view,
                 },
                 Source::Black => &r.black.view,
@@ -1984,7 +2534,7 @@ impl PassContext<'_> {
                         let mut side = usize::from(flipped[i]);
                         // A gbuffers program can't read the texture it renders into (wgpu
                         // forbids it): it gets the other side.
-                        if writes[i] == Some(side) {
+                        if writes[i] == Some(side) || conflict(ImageSource::Buffer(i)) {
                             side ^= 1;
                         }
                         &b.views[side]
@@ -1994,6 +2544,26 @@ impl PassContext<'_> {
             };
             entries.push(wgpu::BindGroupEntry {
                 binding: s.texture_binding,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
+        for slot in &p.images {
+            let view = match slot.source {
+                ImageSource::Buffer(i) => {
+                    let b = self.targets.buffers[i].as_ref().expect("image buffer");
+                    &b.views[usize::from(flipped[i])]
+                }
+                ImageSource::ShadowColor(i) => {
+                    let c = self
+                        .shadow
+                        .and_then(|s| s.colors[i].as_ref())
+                        .expect("image shadowcolor");
+                    &c.views[usize::from(sf[i]).min(c.views.len() - 1)]
+                }
+                ImageSource::Custom(i) => &self.images[i].view,
+            };
+            entries.push(wgpu::BindGroupEntry {
+                binding: slot.binding,
                 resource: wgpu::BindingResource::TextureView(view),
             });
         }
@@ -2017,6 +2587,158 @@ impl PassContext<'_> {
                 layout: &p.bind_group_layout,
                 entries: &entries,
             })
+    }
+
+    /// Copies each texture the program samples and writes as an image to the side (or
+    /// twin) its samplers read, so they see the contents from before it runs.
+    fn copy_conflicts(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        flipped: &[bool; BUFFERS],
+    ) {
+        let sf = self.shadow_flipped.get();
+        for c in &p.conflicts {
+            let (from, to) = match *c {
+                ImageSource::Buffer(i) => {
+                    let Some(b) = &self.targets.buffers[i] else {
+                        continue;
+                    };
+                    let side = usize::from(flipped[i]);
+                    (&b.textures[side], &b.textures[side ^ 1])
+                }
+                ImageSource::ShadowColor(i) => {
+                    let Some(c) = self.shadow.and_then(|s| s.colors[i].as_ref()) else {
+                        continue;
+                    };
+                    if c.textures.len() < 2 {
+                        continue;
+                    }
+                    let side = usize::from(sf[i]);
+                    (&c.textures[side], &c.textures[side ^ 1])
+                }
+                ImageSource::Custom(i) => {
+                    let image = &self.images[i];
+                    let Some((twin, _)) = &image.twin else {
+                        continue;
+                    };
+                    (&image.texture, twin)
+                }
+            };
+            encoder.copy_texture_to_texture(from.as_image_copy(), to.as_image_copy(), from.size());
+        }
+    }
+
+    /// Runs a full-screen or compute program of a screen pass.
+    fn run(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        flipped: &mut [bool; BUFFERS],
+        screen: &wgpu::TextureView,
+    ) {
+        match &p.pipeline {
+            Pipeline::Compute(..) => self.dispatch(encoder, p, flipped, self.targets.size),
+            Pipeline::Render(_) => self.full_screen(encoder, p, flipped, screen),
+        }
+    }
+
+    /// Dispatches a compute program over a target of `size` (its own compute pass, so
+    /// later programs see its writes). Compute never flips buffers.
+    fn dispatch(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        flipped: &[bool; BUFFERS],
+        size: (u32, u32),
+    ) {
+        let Pipeline::Compute(pipeline, groups, local) = &p.pipeline else {
+            return;
+        };
+        self.upload_uniforms(p, DrawKind::FullScreen);
+        self.copy_conflicts(encoder, p, flipped);
+        let bind = self.bind_group(p, flipped, &[None; BUFFERS]);
+        let max = self
+            .gpu
+            .device
+            .limits()
+            .max_compute_workgroups_per_dimension;
+        let g = groups.groups(size, *local);
+        if g.iter().any(|&n| n > max) {
+            log::warn!("{}: {g:?} work groups; clamped to {max}", p.name);
+        }
+        let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(&p.name),
+            timestamp_writes: None,
+        });
+        cp.set_pipeline(pipeline);
+        cp.set_bind_group(0, &bind, &[]);
+        cp.dispatch_workgroups(g[0].min(max), g[1].min(max), g[2].min(max));
+    }
+
+    /// Runs a `shadowcomp` program: compute over the shadow map's size, or a full-screen
+    /// pass that reads the current shadowcolor side, writes the other and flips it.
+    fn run_shadowcomp(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        flipped: &[bool; BUFFERS],
+    ) {
+        let Some(shadow) = self.shadow else { return };
+        if let Pipeline::Compute(..) = p.pipeline {
+            let r = shadow.resolution;
+            self.dispatch(encoder, p, flipped, (r, r));
+            return;
+        }
+        self.upload_uniforms(p, DrawKind::FullScreen);
+        self.copy_conflicts(encoder, p, flipped);
+        let bind = self.bind_group(p, flipped, &[None; BUFFERS]);
+        let mut sf = self.shadow_flipped.get();
+        let max = p
+            .outputs
+            .iter()
+            .map(|(l, _)| *l as usize + 1)
+            .max()
+            .unwrap_or(0);
+        let mut attachments = vec![None; max];
+        for &(loc, b) in &p.outputs {
+            if let Some(c) = &shadow.colors[b] {
+                let side = usize::from(!sf[b]).min(c.views.len() - 1);
+                attachments[loc as usize] = Some(wgpu::RenderPassColorAttachment {
+                    view: &c.views[side],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                });
+            }
+        }
+        {
+            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(&p.name),
+                color_attachments: &attachments,
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rp.set_pipeline(p.render_pipeline());
+            rp.set_bind_group(0, &bind, &[]);
+            rp.set_vertex_buffer(0, self.quad.slice(..));
+            rp.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint32);
+            rp.draw_indexed(0..6, 0, 0..1);
+        }
+        for &(_, b) in &p.outputs {
+            if shadow.colors[b]
+                .as_ref()
+                .is_some_and(|c| c.views.len() == 2)
+            {
+                sf[b] = !sf[b];
+            }
+        }
+        self.shadow_flipped.set(sf);
     }
 
     /// Colour attachments for the program's outputs, writing side `side_of(buffer)`.
@@ -2058,6 +2780,7 @@ impl PassContext<'_> {
     ) {
         use wgpu::util::DeviceExt;
         self.upload_uniforms(p, DrawKind::Sky);
+        self.copy_conflicts(encoder, p, flipped);
         let buffer = self
             .gpu
             .device
@@ -2087,7 +2810,7 @@ impl PassContext<'_> {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        rp.set_pipeline(&p.pipeline);
+        rp.set_pipeline(p.render_pipeline());
         rp.set_bind_group(0, &bind, &[]);
         rp.set_vertex_buffer(0, buffer.slice(..));
         rp.draw(0..vertices.len() as u32, 0..1);
@@ -2144,6 +2867,7 @@ impl PassContext<'_> {
             return;
         }
         self.upload_uniforms(p, kind);
+        self.copy_conflicts(encoder, p, flipped);
         // gbuffers write the side being read.
         let mut writes = [None; BUFFERS];
         for &(_, b) in &p.outputs {
@@ -2166,7 +2890,7 @@ impl PassContext<'_> {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        rp.set_pipeline(&p.pipeline);
+        rp.set_pipeline(p.render_pipeline());
         rp.set_bind_group(0, &bind, &[]);
         rp.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
         for (buffer, quads) in batches {
@@ -2203,6 +2927,7 @@ impl PassContext<'_> {
                 mesh_origin: world.origin,
             },
         );
+        self.copy_conflicts(encoder, p, &[false; BUFFERS]);
         let bind = self.bind_group(p, &[false; BUFFERS], &[None; BUFFERS]);
         let max = p
             .outputs
@@ -2214,7 +2939,7 @@ impl PassContext<'_> {
         for &(loc, b) in &p.outputs {
             if let Some(c) = &shadow.colors[b] {
                 attachments[loc as usize] = Some(wgpu::RenderPassColorAttachment {
-                    view: &c.view,
+                    view: &c.views[0],
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -2239,7 +2964,7 @@ impl PassContext<'_> {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        rp.set_pipeline(&p.pipeline);
+        rp.set_pipeline(p.render_pipeline());
         rp.set_bind_group(0, &bind, &[]);
         rp.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
         for (buffer, quads) in batches {
@@ -2258,7 +2983,8 @@ impl PassContext<'_> {
         screen: &wgpu::TextureView,
     ) {
         self.upload_uniforms(p, DrawKind::FullScreen);
-        let is_final = p.name == "final";
+        self.copy_conflicts(encoder, p, flipped);
+        let is_final = p.role == "final";
         let mut writes = [None; BUFFERS];
         if !is_final {
             for &(_, b) in &p.outputs {
@@ -2289,7 +3015,7 @@ impl PassContext<'_> {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rp.set_pipeline(&p.pipeline);
+            rp.set_pipeline(p.render_pipeline());
             rp.set_bind_group(0, &bind, &[]);
             rp.set_vertex_buffer(0, self.quad.slice(..));
             rp.set_index_buffer(self.quad_index.slice(..), wgpu::IndexFormat::Uint32);

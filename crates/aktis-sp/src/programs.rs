@@ -120,8 +120,8 @@ pub enum ProgramKind {
         /// 0–99.
         index: u32,
     },
-    /// A name Aktis doesn't know (a mod's program such as `clrwl_gbuffers`, compute
-    /// variants such as `composite_a`); kept but not used.
+    /// A name Aktis doesn't know (a mod's program such as `clrwl_gbuffers`); kept but not
+    /// used. Compute variants such as `composite_a` are classified by [`compute_base`].
     Other,
 }
 
@@ -144,6 +144,16 @@ pub fn program_kind(name: &str) -> ProgramKind {
         }
     }
     ProgramKind::Other
+}
+
+/// A pass's program name: index 0 is the bare group name (`composite`), others append the
+/// index (`composite3`).
+pub fn pass_name(group: &str, index: u32) -> String {
+    if index == 0 {
+        group.to_string()
+    } else {
+        format!("{group}{index}")
+    }
 }
 
 /// The fallback of a single program (`gbuffers_water` → `gbuffers_terrain`).
@@ -171,10 +181,23 @@ impl ProgramSource {
         self.stages.contains_key(&Stage::Vertex) && self.stages.contains_key(&Stage::Fragment)
     }
 
-    /// Has a compute stage.
+    /// Has a compute stage (programs in [`ProgramSet::computes`]).
     pub fn is_compute(&self) -> bool {
         self.stages.contains_key(&Stage::Compute)
     }
+}
+
+/// Splits a compute file stem into its program and letter: `composite_a` →
+/// (`composite`, `Some('a')`), `composite2` → (`composite2`, `None`). Only `_a`…`_z` count.
+pub fn compute_base(stem: &str) -> (&str, Option<char>) {
+    if let Some((base, letter)) = stem.rsplit_once('_')
+        && let [c] = letter.as_bytes()
+        && c.is_ascii_lowercase()
+        && program_kind(base) != ProgramKind::Other
+    {
+        return (base, Some(char::from(*c)));
+    }
+    (stem, None)
 }
 
 /// The programs of one folder (a dimension folder such as `world0`, or the pack root).
@@ -182,9 +205,13 @@ impl ProgramSource {
 pub struct ProgramSet {
     /// Folder below `shaders/` (`"world0"`, `""` for the root).
     pub folder: String,
-    /// Every program found, enabled or not, by name.
+    /// Every drawable program's stage files (all but `.csh`), enabled or not, by name.
     pub programs: BTreeMap<String, ProgramSource>,
-    /// Programs switched off by `program.<name>.enabled`.
+    /// Every compute program (`.csh`, M19 task 2), enabled or not, by file stem
+    /// (`composite`, `composite_a`, `setup1`); `kind` is that of the program it belongs
+    /// to (`composite_a` → composite pass 0).
+    pub computes: BTreeMap<String, ProgramSource>,
+    /// Programs switched off by `program.<name>.enabled` (drawable and compute stems).
     pub disabled: BTreeSet<String>,
 }
 
@@ -202,6 +229,7 @@ impl ProgramSet {
             format!("{folder}/")
         };
         let mut programs: BTreeMap<String, ProgramSource> = BTreeMap::new();
+        let mut computes: BTreeMap<String, ProgramSource> = BTreeMap::new();
         for path in files {
             let Some(rest) = path.strip_prefix(&prefix) else {
                 continue;
@@ -215,6 +243,18 @@ impl ProgramSet {
             let Some(stage) = Stage::from_extension(ext) else {
                 continue;
             };
+            if stage == Stage::Compute {
+                let (base, _) = compute_base(stem);
+                computes.insert(
+                    stem.to_string(),
+                    ProgramSource {
+                        name: stem.to_string(),
+                        kind: program_kind(base),
+                        stages: BTreeMap::from([(stage, path.to_string())]),
+                    },
+                );
+                continue;
+            }
             programs
                 .entry(stem.to_string())
                 .or_insert_with(|| ProgramSource {
@@ -225,19 +265,65 @@ impl ProgramSet {
                 .stages
                 .insert(stage, path.to_string());
         }
-        let disabled = programs.keys().filter(|n| !enabled(n)).cloned().collect();
+        let disabled = programs
+            .keys()
+            .chain(computes.keys())
+            .filter(|n| !enabled(n))
+            .cloned()
+            .collect();
         Self {
             folder: folder.to_string(),
             programs,
+            computes,
             disabled,
         }
     }
 
-    /// The program `name` if it exists, is enabled and can be drawn (or computed).
+    /// The program `name` if it exists, is enabled and can be drawn.
     pub fn get(&self, name: &str) -> Option<&ProgramSource> {
         let p = self.programs.get(name)?;
-        let usable = p.is_graphics() || p.is_compute();
-        (usable && !self.disabled.contains(name)).then_some(p)
+        (p.is_graphics() && !self.disabled.contains(name)).then_some(p)
+    }
+
+    /// The enabled compute programs that run with program `name` (a pass such as
+    /// `composite1`, or `final`), in order: `<name>.csh`, then `<name>_a.csh` … `_z` up to
+    /// the first missing letter, as Iris does. `setup` passes have only `<name>.csh`.
+    pub fn computes_for(&self, name: &str) -> Vec<&ProgramSource> {
+        let mut out = Vec::new();
+        let mut stems = vec![name.to_string()];
+        let lettered = !matches!(program_kind(name), ProgramKind::Pass { group: "setup", .. });
+        if lettered {
+            stems.extend(('a'..='z').map(|c| format!("{name}_{c}")));
+        }
+        for (i, stem) in stems.iter().enumerate() {
+            let Some(p) = self.computes.get(stem) else {
+                if i == 0 {
+                    continue; // letters may follow without a bare `<name>.csh`
+                }
+                break;
+            };
+            if !self.disabled.contains(stem) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// Pass indices of a group that have an enabled drawable pass or compute programs, in
+    /// order (M19 task 2: a pass may be compute only).
+    pub fn pass_indices(&self, group: &str) -> Vec<u32> {
+        let mut out: BTreeSet<u32> = BTreeSet::new();
+        for p in self.programs.values().chain(self.computes.values()) {
+            if let ProgramKind::Pass { group: g, index } = p.kind
+                && g == group
+            {
+                let name = pass_name(group, index);
+                if self.get(&name).is_some() || !self.computes_for(&name).is_empty() {
+                    out.insert(index);
+                }
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// The program used for `name`: itself, else the first usable one along its fallback
@@ -326,6 +412,14 @@ mod tests {
             "world0/composite10.vsh",
             "world0/composite10.fsh",
             "world0/shadowcomp.csh",
+            "world0/composite.csh",
+            "world0/composite_a.csh",
+            "world0/composite_b.csh",
+            "world0/composite_d.csh",
+            "world0/composite4_a.csh",
+            "world0/setup1.csh",
+            "world0/setup1_a.csh",
+            "world0/final.csh",
             "world0/voxy_opaque.glsl",
             "world0/sub/composite3.fsh",
             "gbuffers_basic.vsh",
@@ -338,7 +432,7 @@ mod tests {
     #[test]
     fn groups_files_and_resolves_fallbacks() {
         let s = set(&[]);
-        assert_eq!(s.programs.len(), 7, "{:?}", s.programs.keys());
+        assert_eq!(s.programs.len(), 6, "{:?}", s.programs.keys());
         assert_eq!(
             s.resolve("gbuffers_water").unwrap().name,
             "gbuffers_terrain"
@@ -351,7 +445,30 @@ mod tests {
             s.resolve("gbuffers_basic").is_none(),
             "root files aren't in world0"
         );
-        assert!(s.get("shadowcomp").is_some_and(ProgramSource::is_compute));
+        assert!(s.get("shadowcomp").is_none(), "compute only");
+        let names = |v: Vec<&ProgramSource>| -> Vec<String> {
+            v.into_iter().map(|p| p.name.clone()).collect()
+        };
+        assert_eq!(names(s.computes_for("shadowcomp")), ["shadowcomp"]);
+        assert_eq!(
+            names(s.computes_for("composite")),
+            ["composite", "composite_a", "composite_b"],
+            "letters stop at the first gap"
+        );
+        assert_eq!(names(s.computes_for("composite4")), ["composite4_a"]);
+        assert_eq!(
+            names(s.computes_for("setup1")),
+            ["setup1"],
+            "setup has no letters"
+        );
+        assert_eq!(names(s.computes_for("final")), ["final"]);
+        assert_eq!(s.computes["composite_a"].kind, program_kind("composite"));
+        assert_eq!(s.pass_indices("composite"), [0, 2, 4, 10]);
+        assert_eq!(s.pass_indices("setup"), [1]);
+        assert_eq!(compute_base("composite_a"), ("composite", Some('a')));
+        assert_eq!(compute_base("composite10_z"), ("composite10", Some('z')));
+        assert_eq!(compute_base("my_a"), ("my_a", None));
+        assert_eq!(compute_base("composite_ab"), ("composite_ab", None));
         let passes: Vec<_> = s
             .passes("composite")
             .iter()
@@ -367,7 +484,7 @@ mod tests {
 
     #[test]
     fn disabled_programs_fall_back_or_drop_out() {
-        let s = set(&["gbuffers_terrain", "composite2"]);
+        let s = set(&["gbuffers_terrain", "composite2", "composite_a"]);
         assert_eq!(
             s.resolve("gbuffers_water").unwrap().name,
             "gbuffers_textured"
@@ -379,6 +496,16 @@ mod tests {
             .collect();
         assert_eq!(passes, ["composite", "composite10"]);
         assert!(s.disabled.contains("composite2"));
+        let computes: Vec<_> = s
+            .computes_for("composite")
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(
+            computes,
+            ["composite", "composite_b"],
+            "a disabled letter is skipped"
+        );
     }
 
     #[test]

@@ -419,7 +419,8 @@ fn gpu() -> Result<GpuContext, Failure> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("aktis render device"),
         required_limits: adapter.limits(),
-        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+        required_features: adapter.features()
+            & (wgpu::Features::TIMESTAMP_QUERY | aktis_sp::OPTIONAL_FEATURES),
         ..Default::default()
     }))
     .map_err(|e| fail(format!("can't open the GPU: {e}")))?;

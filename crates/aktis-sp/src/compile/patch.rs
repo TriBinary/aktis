@@ -537,6 +537,65 @@ fn sampler_parts(ty: &str) -> Option<(String, String)> {
     ))
 }
 
+/// GLSL image format qualifiers.
+const IMAGE_FORMATS: &[&str] = &[
+    "rgba32f",
+    "rgba16f",
+    "rg32f",
+    "rg16f",
+    "r11f_g11f_b10f",
+    "r32f",
+    "r16f",
+    "rgba16",
+    "rgb10_a2",
+    "rgba8",
+    "rg16",
+    "rg8",
+    "r16",
+    "r8",
+    "rgba16_snorm",
+    "rgba8_snorm",
+    "rg16_snorm",
+    "rg8_snorm",
+    "r16_snorm",
+    "r8_snorm",
+    "rgba32i",
+    "rgba16i",
+    "rgba8i",
+    "rg32i",
+    "rg16i",
+    "rg8i",
+    "r32i",
+    "r16i",
+    "r8i",
+    "rgba32ui",
+    "rgba16ui",
+    "rgb10_a2ui",
+    "rgba8ui",
+    "rg32ui",
+    "rg16ui",
+    "rg8ui",
+    "r32ui",
+    "r16ui",
+    "r8ui",
+];
+
+/// Whether a `layout(…)` list names an image format.
+fn has_image_format(layout: &str) -> bool {
+    layout
+        .split(',')
+        .any(|q| IMAGE_FORMATS.contains(&q.trim().to_ascii_lowercase().as_str()))
+}
+
+/// A format for an image declared without one: `rgba32f`, `rgba32ui` or `rgba32i`.
+fn default_image_format(ty: &str) -> &'static str {
+    match ty.as_bytes().first() {
+        Some(b'u') => "rgba32ui",
+        Some(b'i') if !ty.starts_with("image") => "rgba32i",
+        _ => "rgba32f",
+    }
+}
+
 fn is_shadow(ty: &str) -> bool {
     ty.ends_with("Shadow")
 }
@@ -1373,7 +1432,16 @@ pub fn emit(
                             slot.sampler_binding.unwrap_or_default()
                         )),
                         None => {
-                            let extra = decl.layout.as_deref().map(|l| format!("{l}, ")).unwrap_or_default();
+                            let mut extra = decl.layout.as_deref().map(|l| format!("{l}, ")).unwrap_or_default();
+                            // GLSL allows `writeonly` images without a format; SPIR-V for
+                            // wgpu needs one. The runner sets the bound texture's format
+                            // later (M19 task 2), so any format of the right kind does.
+                            if decl.ty.contains("image")
+                                && !decl.layout.as_deref().is_some_and(has_image_format)
+                            {
+                                extra.push_str(default_image_format(&decl.ty));
+                                extra.push_str(", ");
+                            }
                             let quals: Vec<&str> = decl
                                 .qualifiers
                                 .iter()
