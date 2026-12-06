@@ -90,16 +90,19 @@ and `clip.max` (vec3); files without it have no clip box.
   [animation.md](animation.md)). Keep new fields interpolatable (numbers/vectors/colours),
   or document how they should step; angles that wrap must be listed in `animation.md`.
 
-### Props (`prop`, M17 task 4)
+### Props (`prop`, M17 task 4; M20 task 6)
 
-Players and armor stands placed by hand: `Scene::props`, at most `MAX_PROPS` (64) drawn.
+Players, armor stands and a few mobs placed by hand: `Scene::props`, at most `MAX_PROPS`
+(64) drawn.
 
 | Piece | Detail |
 |---|---|
 | `Prop` | `name`, `kind` (`player` \| `armor_stand`), `position` (feet, world blocks), `yaw` (degrees, the game's: 0 south, 90 west), part angles `head`, `body`, `left_arm`, `right_arm`, `left_leg`, `right_leg` (x, y, z degrees, the armor stand `Pose` convention), `skin` (project-relative PNG, empty = the default skin), `model` (`classic` \| `slim`), `arms`, `base_plate`, `small` (armor stands). The pose fields are flat on the prop (no nested table) |
+| Mob kinds (M20) | `cow`, `pig`, `chicken` (`variant` `temperate` \| `cold` \| `warm`), `mooshroom` (`variant` `red` \| `brown`), `sheep` (`color`: a dye name, empty = white; `sheared`), `squid`, `glow_squid`. Every mob has `baby`. `PropKind::is_mob`, `variants()` (first = default), `fields()`. A mob animates only `position`, `yaw` and `head` (added to the model's own head angles); its other pose fields and `equipment` are ignored |
+| `PropEquipment` (M20) | `Prop::equipment`, players and armor stands only: item ids `head`, `chest`, `legs`, `feet`, `mainhand`, `offhand` (empty = nothing; no namespace = `minecraft:`) and `head_dye` … `feet_dye` (`DyeRgb`, `#rrggbb` in files, for leather). No trims, glint or other components. `EquipmentSlot` names a slot; `item`, `item_mut`, `dye`, `dye_mut` reach it |
 | `Prop::new(kind, name, position)` | The kind's default pose: zero for players, `PropPose::ARMOR_STAND` (the game's: left arm (−10, 0, −10), right arm (−15, 0, 10), left leg (−1, 0, −1), right leg (1, 0, 1)) for stands |
 | Names | Unique in the scene; `valid_prop_name`: 1–32 characters, no `.`, `"` or control characters, not only spaces. `unique_prop_name(props, base)` gives `base`, `"<base> 2"`, `"<base> 3"`… |
-| Tracks | `props.<name>.position` (vec3), `.yaw` (wraps, normalised to 0–360), `.head`, `.body`, `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 degrees): `Property::Prop(PropName, PropField)`. `PropName` is a process-wide interned handle, so `Property` stays `Copy`. `Property::every(scene)` lists the fixed properties plus every prop field; `Timeline::rename_prop` and `remove_prop` follow renames and deletes |
+| Tracks | `props.<name>.position` (vec3), `.yaw` (wraps, normalised to 0–360), `.head`, `.body`, `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 degrees; mobs: the first three only): `Property::Prop(PropName, PropField)`. `PropName` is a process-wide interned handle, so `Property` stays `Copy`. `Property::every(scene)` lists the fixed properties plus every prop field; `Timeline::rename_prop` and `remove_prop` follow renames and deletes |
 
 ## File format
 
@@ -260,9 +263,24 @@ model = "slim"            # classic | slim
 arms = true               # armor stands: arms shown
 base_plate = true         # armor stands: base plate shown
 small = false             # armor stands: half size
+
+[props.equipment]         # M20; players and armor stands; empty slots are left out
+head = "minecraft:leather_helmet"   # head, chest, legs, feet, mainhand, offhand
+head_dye = "#a06540"      # leather: head_dye, chest_dye, legs_dye, feet_dye
+mainhand = "minecraft:diamond_sword"
+
+[[props]]
+name = "Sheep"
+kind = "sheep"            # cow | mooshroom | pig | sheep | chicken | squid | glow_squid
+position = [5.5, 64.0, -2.5]
+color = "lime"            # sheep: dye name ("" = white)
+sheared = true            # sheep
+baby = true               # every mob
+# variant = "cold"        # cow, pig, chicken: temperate | cold | warm; mooshroom: red | brown
 ```
 
-Missing prop fields take `Prop::default()`'s values; a file without `[[props]]` has none
+An empty `equipment` table and empty or false `variant`, `color`, `sheared` and `baby` are
+left out; the pose fields are always written, mobs included. Missing prop fields take `Prop::default()`'s values; a file without `[[props]]` has none
 and writes none.
 
 Every override field is optional: unset fields keep the LabPBR map or the vanilla look. Per
@@ -580,9 +598,6 @@ don't overlap; adjacent ranges join.
 
 - Clip box caps: cut faces stay open (M18 answer 9). Closing them would need a remesh or a
   second pass; not planned.
-
-- Props wear no armour or items, and mobs can't be props yet. (Decided M17: roadmap M20
-  task 6.)
 
 - None open for the scene data itself; animation questions are in
   [animation.md](animation.md#open-questions). (The project-file question from M1 is

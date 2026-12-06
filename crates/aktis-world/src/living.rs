@@ -57,6 +57,9 @@ pub struct Mob {
     pub color: u8,
     /// A sheared sheep (`Sheared`).
     pub sheared: bool,
+    /// Extra head angles in degrees (x down, y, z; the armor stand `Pose` convention) on top
+    /// of the entity's pitch: 0 for saved mobs, a prop's head (M20 task 6).
+    pub head: Vec3,
 }
 
 /// Reads a mob's look from its NBT.
@@ -71,6 +74,7 @@ pub(crate) fn mob(kind: MobKind, nbt: &Value) -> Mob {
         variant,
         color: int(nbt, &["Color"]).map_or(0, |c| c.clamp(0, 15) as u8),
         sheared: int(nbt, &["Sheared"]).unwrap_or(0) != 0,
+        head: Vec3::ZERO,
     }
 }
 

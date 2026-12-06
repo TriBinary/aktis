@@ -10,6 +10,7 @@ mod dumps;
 mod ffmpeg;
 mod fly;
 mod focus;
+mod gizmo;
 mod headless;
 mod history;
 mod iso;

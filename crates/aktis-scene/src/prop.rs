@@ -1,6 +1,7 @@
 //! Props (M17 task 4): players and armor stands placed by hand, saved in the project as
-//! `[[props]]` and animated through `props.<name>.<field>` tracks. See
-//! `docs/subsystems/scene.md` → "Props".
+//! `[[props]]` and animated through `props.<name>.<field>` tracks. M20 task 6 adds worn and
+//! held items ([`PropEquipment`]) and seven mobs as props. See `docs/subsystems/scene.md` →
+//! "Props".
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -23,6 +24,228 @@ pub enum PropKind {
     Player,
     /// An armor stand.
     ArmorStand,
+    /// A cow (M20 task 6; `variant` temperate, cold or warm).
+    Cow,
+    /// A mooshroom (`variant` red or brown).
+    Mooshroom,
+    /// A pig (`variant` temperate, cold or warm).
+    Pig,
+    /// A sheep (`color`, `sheared`).
+    Sheep,
+    /// A chicken (`variant` temperate, cold or warm).
+    Chicken,
+    /// A squid.
+    Squid,
+    /// A glow squid.
+    GlowSquid,
+}
+
+impl PropKind {
+    /// Every kind, in menu order.
+    pub const ALL: [PropKind; 9] = [
+        PropKind::Player,
+        PropKind::ArmorStand,
+        PropKind::Cow,
+        PropKind::Mooshroom,
+        PropKind::Pig,
+        PropKind::Sheep,
+        PropKind::Chicken,
+        PropKind::Squid,
+        PropKind::GlowSquid,
+    ];
+
+    /// Whether the kind is a mob (no body, arm or leg pose; no equipment).
+    pub fn is_mob(self) -> bool {
+        !matches!(self, PropKind::Player | PropKind::ArmorStand)
+    }
+
+    /// The variants a mob has (first = the default), or none.
+    pub fn variants(self) -> &'static [&'static str] {
+        match self {
+            PropKind::Cow | PropKind::Pig | PropKind::Chicken => &["temperate", "cold", "warm"],
+            PropKind::Mooshroom => &["red", "brown"],
+            _ => &[],
+        }
+    }
+
+    /// Whether the kind has a baby form (every mob).
+    pub fn has_baby(self) -> bool {
+        self.is_mob()
+    }
+
+    /// The fields a prop of this kind animates: every field for players and stands,
+    /// position, yaw and head for mobs.
+    pub fn fields(self) -> &'static [PropField] {
+        if self.is_mob() {
+            &PropField::ALL[..3]
+        } else {
+            &PropField::ALL
+        }
+    }
+}
+
+/// A leather dye colour, `#rrggbb` in files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DyeRgb(pub [u8; 3]);
+
+impl DyeRgb {
+    /// `#rrggbb`.
+    pub fn to_hex(self) -> String {
+        let [r, g, b] = self.0;
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+
+    /// Reads `#rrggbb` (the `#` optional).
+    pub fn parse(s: &str) -> Option<Self> {
+        let h = s.trim().strip_prefix('#').unwrap_or(s.trim());
+        if h.len() != 6 || !h.is_ascii() {
+            return None;
+        }
+        let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
+        Some(Self([c(0)?, c(2)?, c(4)?]))
+    }
+}
+
+impl Serialize for DyeRgb {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for DyeRgb {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Self::parse(&s)
+            .ok_or_else(|| serde::de::Error::custom(format!("not a #rrggbb colour: {s}")))
+    }
+}
+
+/// What a player or armor stand prop wears and holds (M20 task 6): item ids
+/// (`minecraft:diamond_sword`; empty = nothing) and a dye per armour piece (leather).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PropEquipment {
+    /// Head slot: a helmet, or any item or block (drawn on the head).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub head: String,
+    /// Chest slot.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub chest: String,
+    /// Legs slot.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub legs: String,
+    /// Feet slot.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub feet: String,
+    /// Right hand.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub mainhand: String,
+    /// Left hand.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub offhand: String,
+    /// The head piece's dye.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_dye: Option<DyeRgb>,
+    /// The chest piece's dye.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chest_dye: Option<DyeRgb>,
+    /// The legs piece's dye.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub legs_dye: Option<DyeRgb>,
+    /// The feet piece's dye.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feet_dye: Option<DyeRgb>,
+}
+
+/// One equipment slot of a prop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EquipmentSlot {
+    /// Head.
+    Head,
+    /// Chest.
+    Chest,
+    /// Legs.
+    Legs,
+    /// Feet.
+    Feet,
+    /// Right hand.
+    Mainhand,
+    /// Left hand.
+    Offhand,
+}
+
+impl EquipmentSlot {
+    /// Every slot, in UI order.
+    pub const ALL: [EquipmentSlot; 6] = [
+        EquipmentSlot::Head,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Feet,
+        EquipmentSlot::Mainhand,
+        EquipmentSlot::Offhand,
+    ];
+
+    /// Whether armour goes here (the slot has a dye).
+    pub fn is_armour(self) -> bool {
+        !matches!(self, EquipmentSlot::Mainhand | EquipmentSlot::Offhand)
+    }
+}
+
+impl PropEquipment {
+    /// Whether nothing is worn or held.
+    pub fn is_empty(&self) -> bool {
+        EquipmentSlot::ALL.iter().all(|s| self.item(*s).is_empty())
+    }
+
+    /// The item in `slot` (empty = none).
+    pub fn item(&self, slot: EquipmentSlot) -> &str {
+        match slot {
+            EquipmentSlot::Head => &self.head,
+            EquipmentSlot::Chest => &self.chest,
+            EquipmentSlot::Legs => &self.legs,
+            EquipmentSlot::Feet => &self.feet,
+            EquipmentSlot::Mainhand => &self.mainhand,
+            EquipmentSlot::Offhand => &self.offhand,
+        }
+    }
+
+    /// The item in `slot`, to edit.
+    pub fn item_mut(&mut self, slot: EquipmentSlot) -> &mut String {
+        match slot {
+            EquipmentSlot::Head => &mut self.head,
+            EquipmentSlot::Chest => &mut self.chest,
+            EquipmentSlot::Legs => &mut self.legs,
+            EquipmentSlot::Feet => &mut self.feet,
+            EquipmentSlot::Mainhand => &mut self.mainhand,
+            EquipmentSlot::Offhand => &mut self.offhand,
+        }
+    }
+
+    /// The dye of an armour slot (`None` for the hands).
+    pub fn dye(&self, slot: EquipmentSlot) -> Option<DyeRgb> {
+        match slot {
+            EquipmentSlot::Head => self.head_dye,
+            EquipmentSlot::Chest => self.chest_dye,
+            EquipmentSlot::Legs => self.legs_dye,
+            EquipmentSlot::Feet => self.feet_dye,
+            _ => None,
+        }
+    }
+
+    /// The dye of an armour slot, to edit (`None` for the hands).
+    pub fn dye_mut(&mut self, slot: EquipmentSlot) -> Option<&mut Option<DyeRgb>> {
+        match slot {
+            EquipmentSlot::Head => Some(&mut self.head_dye),
+            EquipmentSlot::Chest => Some(&mut self.chest_dye),
+            EquipmentSlot::Legs => Some(&mut self.legs_dye),
+            EquipmentSlot::Feet => Some(&mut self.feet_dye),
+            _ => None,
+        }
+    }
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// A player skin's arm width.
@@ -100,6 +323,21 @@ pub struct Prop {
     pub base_plate: bool,
     /// Armor stand: half size.
     pub small: bool,
+    /// Players and armor stands: worn and held items (M20 task 6).
+    #[serde(skip_serializing_if = "PropEquipment::is_empty")]
+    pub equipment: PropEquipment,
+    /// Mobs: the variant (`PropKind::variants`; empty or unknown = the default).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub variant: String,
+    /// Sheep: the wool's dye colour name (`white`, `light_blue`…; empty = white).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// Sheep: sheared.
+    #[serde(skip_serializing_if = "is_false")]
+    pub sheared: bool,
+    /// Mobs: a baby.
+    #[serde(skip_serializing_if = "is_false")]
+    pub baby: bool,
 }
 
 impl Default for Prop {
@@ -112,8 +350,8 @@ impl Prop {
     /// A new prop of `kind` at `position` in its default pose.
     pub fn new(kind: PropKind, name: &str, position: Vec3) -> Self {
         let pose = match kind {
-            PropKind::Player => PropPose::default(),
             PropKind::ArmorStand => PropPose::ARMOR_STAND,
+            _ => PropPose::default(),
         };
         let mut p = Self {
             name: name.to_owned(),
@@ -131,6 +369,11 @@ impl Prop {
             arms: true,
             base_plate: true,
             small: false,
+            equipment: PropEquipment::default(),
+            variant: String::new(),
+            color: String::new(),
+            sheared: false,
+            baby: false,
         };
         p.set_pose(pose);
         p
@@ -359,5 +602,49 @@ mod tests {
         *PropField::RightArm.vec3_mut(&mut p).unwrap() = Vec3::X;
         assert_eq!(PropField::RightArm.get(&p), Err(Vec3::X));
         assert_eq!(PropField::Yaw.get(&p), Ok(0.0));
+    }
+
+    #[test]
+    fn mobs_and_equipment() {
+        assert!(PropKind::Cow.is_mob() && !PropKind::ArmorStand.is_mob());
+        assert_eq!(
+            PropKind::Sheep.fields(),
+            &[PropField::Position, PropField::Yaw, PropField::Head]
+        );
+        assert_eq!(PropKind::Player.fields().len(), 8);
+        assert_eq!(PropKind::Mooshroom.variants()[0], "red");
+        assert_eq!(DyeRgb::parse("#A06540"), Some(DyeRgb([0xA0, 0x65, 0x40])));
+        assert_eq!(
+            DyeRgb::parse("a06540").map(DyeRgb::to_hex).as_deref(),
+            Some("#a06540")
+        );
+        assert_eq!(DyeRgb::parse("#12345"), None);
+        let mut e = PropEquipment::default();
+        assert!(e.is_empty());
+        *e.item_mut(EquipmentSlot::Chest) = "minecraft:leather_chestplate".into();
+        *e.dye_mut(EquipmentSlot::Chest).unwrap() = Some(DyeRgb([1, 2, 3]));
+        assert!(e.dye_mut(EquipmentSlot::Mainhand).is_none());
+        assert!(!e.is_empty());
+        assert_eq!(e.dye(EquipmentSlot::Chest), Some(DyeRgb([1, 2, 3])));
+
+        // In the file: a nested `equipment` table, dyes as hex; defaults left out.
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct File {
+            props: Vec<Prop>,
+        }
+        let mut steve = Prop::new(PropKind::Player, "Steve", Vec3::ZERO);
+        steve.equipment = e;
+        let mut cow = Prop::new(PropKind::Cow, "Cow", Vec3::ZERO);
+        cow.variant = "warm".into();
+        cow.baby = true;
+        let file = File {
+            props: vec![steve, cow],
+        };
+        let text = toml::to_string(&file).unwrap();
+        assert!(text.contains("[props.equipment]"), "{text}");
+        assert!(text.contains("chest_dye = \"#010203\""), "{text}");
+        assert!(!text.contains("mainhand"), "{text}");
+        assert!(!text.contains("sheared"), "{text}");
+        assert_eq!(toml::from_str::<File>(&text).unwrap(), file);
     }
 }

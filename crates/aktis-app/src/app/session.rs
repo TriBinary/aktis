@@ -65,20 +65,20 @@ impl AktisApp {
         );
         let ctx = self.egui_ctx.clone();
         self.error = None;
-        let prop_skins =
-            crate::loader::prop_skins(self.project_root().as_deref(), &self.scene.props);
+        let prop_assets =
+            crate::loader::prop_assets(self.project_root().as_deref(), &self.scene.props);
         // Replacing a running load drops (cancels) it.
         self.session.load = Some(PendingLoad {
             task: LoadTask::spawn(
                 load,
-                prop_skins.clone(),
+                prop_assets.clone(),
                 reuse,
                 self.wanted_residency(),
                 Some(Budget::new(request.memory_budget_gb, self.engines_in_use())),
                 move || ctx.request_repaint(),
             ),
             request,
-            prop_skins,
+            prop_assets,
             from_panel,
             recentre: false,
             camera,
@@ -131,10 +131,10 @@ impl AktisApp {
             l.recentre = true;
         }
     }
-    /// Props use skin files the loaded world's texture array lacks (a skin was picked or
-    /// downloaded, M17 task 4): reloads with the same blocks, keeping the camera. Not while
+    /// Props use skin files or items the loaded world's assets lack (a skin was picked or
+    /// downloaded, M17 task 4; an item picked, M20 task 6): reloads with the same blocks, keeping the camera. Not while
     /// loading, playing back or rendering jobs.
-    pub(in crate::app) fn maybe_reload_prop_skins(&mut self) {
+    pub(in crate::app) fn maybe_reload_prop_assets(&mut self) {
         let Some(w) = &self.session.world else { return };
         if self.session.load.is_some()
             || self.queue_running
@@ -143,12 +143,12 @@ impl AktisApp {
         {
             return;
         }
-        let wanted = crate::loader::prop_skins(self.project_root().as_deref(), &self.scene.props);
-        // Skins no prop uses any more stay until the next load.
-        if wanted.iter().all(|s| w.prop_skins.contains(s)) {
+        let wanted = crate::loader::prop_assets(self.project_root().as_deref(), &self.scene.props);
+        // Skins and items no prop uses any more stay until the next load.
+        if w.prop_assets.covers(&wanted) {
             return;
         }
-        log::info!("reloading the world's assets for new prop skins");
+        log::info!("reloading the world's assets for new prop skins or items");
         let (request, from_panel, blocks) = (w.request.clone(), w.from_panel, w.blocks.clone());
         let camera = Some(self.scene.camera.clone());
         self.start_load(request, from_panel, camera, Some(blocks));
@@ -219,6 +219,7 @@ impl AktisApp {
             .path_tracer
             .set_cloud_map(gpu, w.clouds.clone());
         self.session.preview.set_cloud_map(gpu, w.clouds.clone());
+        let pack_world_stack = Arc::clone(&w.stack);
         let pack_world = Arc::new(PackWorld {
             grid: Arc::clone(&w.grid),
             entities: Arc::clone(&w.shown_entities),
@@ -272,7 +273,8 @@ impl AktisApp {
             load_seconds: w.seconds,
             from_panel: pending.from_panel,
             request: pending.request.clone(),
-            prop_skins: pending.prop_skins.clone(),
+            prop_assets: pending.prop_assets.clone(),
+            items: Arc::new(crate::loader::item_ids(&pack_world_stack)),
         });
         self.session.world_version += 1;
         self.error = None;

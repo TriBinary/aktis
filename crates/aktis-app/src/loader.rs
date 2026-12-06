@@ -41,23 +41,87 @@ use glam::IVec3;
 
 use crate::budget::{self, Budget, Fitted};
 
-/// Prop skin files (M17 task 4): (the prop's `skin` key, the file in the project folder),
-/// sorted, without repeats. Loaded into the texture array with the world's assets.
-pub type PropSkins = Vec<(String, PathBuf)>;
+/// What props need loaded with the world's assets: skin files (M17 task 4; the prop's
+/// `skin` key and the file in the project folder) and the items they hold or wear on the
+/// head (M20 task 6; armour is always loaded). Sorted, without repeats.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PropAssets {
+    /// (the prop's `skin` key, the file in the project folder).
+    pub skins: Vec<(String, PathBuf)>,
+    /// Item ids.
+    pub items: Vec<String>,
+}
 
-/// The skin files `props` use, in the project folder `root` (none without a folder).
-pub fn prop_skins(root: Option<&Path>, props: &[aktis_scene::Prop]) -> PropSkins {
-    let Some(root) = root else {
-        return Vec::new();
+impl PropAssets {
+    /// Whether everything `wanted` names is here (extra skins and items may stay).
+    pub fn covers(&self, wanted: &PropAssets) -> bool {
+        wanted.skins.iter().all(|s| self.skins.contains(s))
+            && wanted.items.iter().all(|i| self.items.contains(i))
+    }
+}
+
+/// What `props` need: skin files in the project folder `root` (none without a folder) and
+/// the non-armour items they hold or wear on the head.
+pub fn prop_assets(root: Option<&Path>, props: &[aktis_scene::Prop]) -> PropAssets {
+    use aktis_scene::{EquipmentSlot, PropKind};
+    let mut skins: Vec<(String, PathBuf)> = match root {
+        Some(root) => props
+            .iter()
+            .filter(|p| p.kind == PropKind::Player && !p.skin.is_empty())
+            .map(|p| (p.skin.clone(), root.join(&p.skin)))
+            .collect(),
+        None => Vec::new(),
     };
-    let mut out: PropSkins = props
+    skins.sort();
+    skins.dedup();
+    let mut items: Vec<String> = props
         .iter()
-        .filter(|p| p.kind == aktis_scene::PropKind::Player && !p.skin.is_empty())
-        .map(|p| (p.skin.clone(), root.join(&p.skin)))
+        .filter(|p| !p.kind.is_mob())
+        .flat_map(|p| {
+            [
+                EquipmentSlot::Head,
+                EquipmentSlot::Mainhand,
+                EquipmentSlot::Offhand,
+            ]
+            .map(|s| aktis_render::mesh::prop_item(p.equipment.item(s), None))
+        })
+        .flatten()
+        .map(|i| i.id)
+        .filter(|id| aktis_assets::armor_asset(id, None).is_none())
         .collect();
-    out.sort();
-    out.dedup();
-    out
+    items.sort();
+    items.dedup();
+    PropAssets { skins, items }
+}
+
+/// Every item id in `stack` (M20 task 6, the props' item pickers): `assets/<ns>/items/`
+/// (1.21.4+), else `assets/<ns>/models/item/`, sorted.
+pub fn item_ids(stack: &AssetStack) -> Vec<String> {
+    let namespaces = stack.namespaces().unwrap_or_default();
+    let list = |dir: &str| -> Vec<String> {
+        namespaces
+            .iter()
+            .flat_map(|ns| {
+                let prefix = format!("assets/{ns}/{dir}/");
+                stack
+                    .list(&prefix)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|p| {
+                        let name = p.strip_prefix(&prefix)?.strip_suffix(".json")?;
+                        (!name.contains('/')).then(|| format!("{ns}:{name}"))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let mut ids = list("items");
+    if ids.is_empty() {
+        ids = list("models/item");
+    }
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 /// What to load.
@@ -311,11 +375,11 @@ impl LoadTask {
     /// Starts loading on a new thread. With `reuse`, its blocks are used instead of reading
     /// the save (the caller checks [`LoadRequest::same_blocks`]). With `budget`, the radius
     /// shrinks to the largest whose estimate fits it (ADR 0020). `wake` is called after every
-    /// progress message (use it to request a repaint). `prop_skins` are read into the
+    /// progress message (use it to request a repaint). `prop_assets` are read into the
     /// texture array (a missing or bad file is logged and the prop gets the default skin).
     pub fn spawn(
         request: LoadRequest,
-        prop_skins: PropSkins,
+        prop_assets: PropAssets,
         reuse: Option<Reuse>,
         wanted: Residency,
         budget: Option<Budget>,
@@ -334,7 +398,7 @@ impl LoadTask {
                 };
                 let result = load(
                     &request,
-                    &prop_skins,
+                    &prop_assets,
                     reuse,
                     wanted,
                     budget,
@@ -382,7 +446,7 @@ impl LoadTask {
 #[allow(clippy::too_many_arguments)]
 fn load(
     req: &LoadRequest,
-    prop_skins: &PropSkins,
+    prop_assets: &PropAssets,
     reuse: Option<Reuse>,
     wanted: Residency,
     budget: Option<Budget>,
@@ -432,7 +496,7 @@ fn load(
         &crate::skins::Http::new(),
     );
     // Prop skins (M17 task 4), from the project's skins/ folder.
-    for (key, file) in prop_skins {
+    for (key, file) in &prop_assets.skins {
         match std::fs::read(file)
             .map_err(anyhow::Error::from)
             .and_then(|png| Ok(aktis_assets::decode_skin(&png)?))
@@ -441,8 +505,14 @@ fn load(
             Err(e) => log::warn!("prop skin {}: {e:#}", file.display()),
         }
     }
-    let mut assets =
-        MeshAssets::build_for_grid(&stack, &grid, &shown_entities, &skins, req.max_texture_size);
+    let mut assets = MeshAssets::build_with_prop_items(
+        &stack,
+        &grid,
+        &shown_entities,
+        &skins,
+        &prop_assets.items,
+        req.max_texture_size,
+    );
     assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
     // Biome colours from the jar, the mods (M18 task 6) and the save's datapacks (M10).
     let datapacks = BiomeColors::datapacks(&req.world);
@@ -1033,6 +1103,60 @@ pub(crate) mod tests {
         t.0.join("slab")
     }
 
+    #[test]
+    fn prop_assets_list_held_items_but_not_armour_or_mob_gear() {
+        use aktis_scene::{Prop, PropKind};
+        let mut steve = Prop::new(PropKind::Player, "Steve", glam::Vec3::ZERO);
+        steve.skin = "skins/steve.png".into();
+        steve.equipment.mainhand = "diamond_sword".into();
+        steve.equipment.head = "iron_helmet".into();
+        steve.equipment.chest = "iron_chestplate".into();
+        let mut stand = Prop::new(PropKind::ArmorStand, "Stand", glam::Vec3::ZERO);
+        stand.equipment.offhand = "minecraft:diamond_sword".into();
+        stand.equipment.head = "carved_pumpkin".into();
+        let mut cow = Prop::new(PropKind::Cow, "Cow", glam::Vec3::ZERO);
+        cow.equipment.mainhand = "stick".into();
+        let props = [steve, stand, cow];
+        let wanted = prop_assets(Some(Path::new("/p")), &props);
+        assert_eq!(
+            wanted.items,
+            ["minecraft:carved_pumpkin", "minecraft:diamond_sword"]
+        );
+        assert_eq!(
+            wanted.skins,
+            [(
+                "skins/steve.png".to_owned(),
+                PathBuf::from("/p/skins/steve.png")
+            )]
+        );
+        assert!(wanted.covers(&wanted));
+        assert!(wanted.covers(&PropAssets::default()));
+        let fewer = PropAssets {
+            items: vec!["minecraft:diamond_sword".into()],
+            ..wanted.clone()
+        };
+        assert!(!fewer.covers(&wanted));
+        assert!(prop_assets(None, &props).skins.is_empty());
+    }
+
+    #[test]
+    fn item_ids_come_from_item_definitions_or_item_models() {
+        let t = Temp::new("item-ids");
+        t.write("old/assets/minecraft/models/item/stick.json", "{}");
+        t.write("old/assets/minecraft/models/item/handheld/x.json", "{}");
+        let (stack, _) = AssetStack::open(&t.0.join("old"), &[]).unwrap();
+        assert_eq!(item_ids(&stack), ["minecraft:stick"]);
+        t.write("new/assets/minecraft/items/stick.json", "{}");
+        t.write("new/assets/minecraft/items/apple.json", "{}");
+        t.write("new/assets/minecraft/models/item/ignored.json", "{}");
+        t.write("new/assets/mod/items/gear.json", "{}");
+        let (stack, _) = AssetStack::open(&t.0.join("new"), &[]).unwrap();
+        assert_eq!(
+            item_ids(&stack),
+            ["minecraft:apple", "minecraft:stick", "mod:gear"]
+        );
+    }
+
     /// Two stacked stone blocks.
     pub(crate) fn blocks() -> Reuse {
         let mut grid = BlockGrid::new(Selection::new(IVec3::splat(-8), IVec3::splat(23)));
@@ -1080,7 +1204,7 @@ pub(crate) mod tests {
     };
 
     fn run(req: LoadRequest, reuse: Option<Reuse>) -> anyhow::Result<Box<LoadedWorld>> {
-        let mut task = LoadTask::spawn(req, Vec::new(), reuse, ALL, None, || {});
+        let mut task = LoadTask::spawn(req, Default::default(), reuse, ALL, None, || {});
         loop {
             if let LoadPoll::Finished(r) = task.poll() {
                 return r;
@@ -1120,7 +1244,7 @@ pub(crate) mod tests {
         reuse: Option<Reuse>,
         wanted: Residency,
     ) -> anyhow::Result<Box<LoadedWorld>> {
-        let mut task = LoadTask::spawn(req, Vec::new(), reuse, wanted, None, || {});
+        let mut task = LoadTask::spawn(req, Default::default(), reuse, wanted, None, || {});
         loop {
             if let LoadPoll::Finished(r) = task.poll() {
                 return r;

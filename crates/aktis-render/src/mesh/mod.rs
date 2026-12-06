@@ -36,7 +36,7 @@ pub use assets::{MeshAssets, UnknownBlocks};
 pub use biome::BiomeTinting;
 pub use block_entity::{BlockEntityMeshStats, mesh_block_entities};
 pub use entity::{EntityMeshStats, mesh_entities};
-pub use props::{PropMeshes, PropSource, mesh_props, prop_entity};
+pub use props::{PropMeshes, PropSource, mesh_props, mob_kind, prop_entity, prop_item};
 pub use tint::{DRY_FOLIAGE, FOLIAGE, GRASS, TintKind, WATER, tint_color, tint_kind};
 
 /// Scale of [`Vertex::position`]: units per block.

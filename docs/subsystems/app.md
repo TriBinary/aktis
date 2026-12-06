@@ -67,7 +67,8 @@ come from the cache, or from Mojang when Home › Minecraft › Skins › Downlo
 entities and draws mobs, armor stands and players; World › Mobs, Armor stands and Players
 switch them (see "World look"). Players' skins are looked up like heads' (see "Player-head
 skins"). Props (task 4, ADR 0037): Inspector › Props places, poses and animates players and
-armor stands, with skins from a file or downloaded by name (see "Props").
+armor stands, with skins from a file or downloaded by name (see "Props"); M20 task 6 adds
+mobs, equipment and a viewport gizmo.
 
 ## Design
 
@@ -413,31 +414,51 @@ them to `MeshAssets::build_for_grid`; heads and players without one show a defau
   `textures.minecraft.net` URLs are fetched for skins; a response that isn't a 64×64 or
   64×32-shaped PNG is dropped. Failures are logged and the head keeps its default skin.
 
-### Props (M17 task 4, ADR 0037)
+### Props (M17 task 4, M20 task 6, ADR 0037)
 
 Inspector › Props (`inspector/props.rs`) edits `scene.props` (scene.md → "Props").
 
 | Piece | Detail |
 |---|---|
-| Add | **Player** / **Armor stand** (disabled at 64 props): a prop named "Player", "Armor stand" (then "Player 2"…) on the block in the middle of the view (`focus::pick_place` on the centre pixel), else 4 blocks in front of the camera, facing the camera; it becomes the chosen prop |
+| Add | **Player** / **Armor stand** / **Mob** ▸ Cow, Mooshroom, Pig, Sheep, Chicken, Squid, Glow squid (disabled at 64 props): a prop named after its kind ("Player", "Armor stand", "Cow"…, then "Player 2"…) on the block in the middle of the view (`focus::pick_place` on the centre pixel), else 4 blocks in front of the camera, facing the camera; it becomes the chosen prop |
 | List | One selectable row per prop; "No props." when empty |
 | Name | Committed when the field loses focus if `valid_prop_name` and not taken ("Name taken" / "Not a valid name" while typing); renames the prop's tracks (`Timeline::rename_prop`) |
-| Position, Yaw, parts | Position (three drag boxes, 0.05 blocks), **Place**, Yaw (degrees), Head, Body, Left arm, Right arm, Left leg, Right leg (x, y, z degrees); each with its ◆. Edits go through `animate::route_edit`, so they key where a track is on |
+| Position, Yaw, parts | Position (three drag boxes, 0.05 blocks), **Place**, Yaw (degrees), Head, Body, Left arm, Right arm, Left leg, Right leg (x, y, z degrees; mobs: Head only); each with its ◆. Edits go through `animate::route_edit`, so they key where a track is on |
 | Place | Disabled without a world. While on, a crosshair and "Click to place `<name>`" show; a click on the viewport image stands the prop on top of the block under it (`focus::pick_place`, through `route_edit`, an undo step); the sky changes nothing; Esc or Place again cancels |
 | Player | **Skin**: the file name or "Default"; **Choose…** copies a PNG into the project's `skins/` (`skins::import_prop_skin`; an untitled project is saved first; numbered on a name clash) and sets Model from its arm pixels (`skin_is_slim`); **Default** clears it. **Download**: a player name and **Get** (on click only, also with Home › Minecraft › Skins › Download off): `skins::download_by_name` on its own thread (`SkinDownload`), the profile API then the texture host as for heads, copied into `skins/` as `<name>.png`, Model from the profile. **Model**: Classic / Slim |
 | Armor stand | Arms, Base plate, Small |
+| Mob (M20) | **Variant** (segmented: Temperate / Cold / Warm, or Red / Brown) where the kind has variants; sheep: **Wool** (combo of the 16 dye colours) and **Sheared**; **Baby** |
+| Equipment (M20) | Players and armor stands: Head, Chest, Legs, Feet, Main hand, Off hand, each a searchable combo of the world's items (`loader::item_ids`: the stack's `items/` definitions, else `models/item/`; "None" clears; the search text lives in egui memory while the list is open). Without a world, an "Item id" text field. A `leather_` item gets a **Dye** checkbox and a colour button. Not animatable |
 | Delete | Removes the prop and its tracks (`Timeline::remove_prop`) |
 
-- **Skins in the texture array:** a load reads the skin files the props name
-  (`loader::prop_skins`, from the project folder) into `Skins::insert_prop_skin`. When
-  props name a skin the shown world lacks, `maybe_reload_prop_skins` reloads with the same
+- **Skins and items in the texture array:** a load reads the skin files the props name
+  (`loader::prop_assets`, from the project folder) into `Skins::insert_prop_skin`, and
+  loads the models of the items players and stands hold or wear on the head (armour is
+  always loaded; mob props have no equipment). When props name a skin or item the shown
+  world lacks (`PropAssets::covers`), `maybe_reload_prop_assets` reloads with the same
   blocks (Apply's path), keeping the camera; not while loading, playing or rendering jobs.
-  `aktis render` loads the job's prop skins with its world.
+  `aktis render` loads the job's prop skins and items with its world.
 - **Engines:** `install_world` gives the preview and the path tracer `PackWorld::prop_source()`;
   the shader-pack engine gets it when its build is picked up (`ShaderPacks::poll`,
   `build_now`). `aktis render` does the same for its engines. `PackWorld::assets` is an
   `Arc<MeshAssets>` shared with the sources.
-- Props have no gizmo; the dope sheet shows one group per prop (animation.md).
+- The dope sheet shows one group per prop, mobs with position, yaw and head only
+  (animation.md).
+
+### Gizmo (M20 task 6)
+
+The selected prop's move gizmo, painted by egui over the viewport image (`gizmo.rs` for the
+maths, `viewport.rs` → `gizmo_ui`), so it shows in every engine and never in saved images.
+
+| Piece | Detail |
+|---|---|
+| When | Inspector › Props is open, a prop is selected, the camera is perspective or orthographic (`gizmo::rig`), and neither Pick (focus) nor Place is on |
+| Shape | Three arrows from the prop's feet along +x, +y, +z (`theme::AXES`) and a horizontal yaw ring (`theme::WARN`), 12 % of the image height long at the prop (`gizmo::world_size`); the hovered or dragged handle is drawn thicker, an arrow in `INK` |
+| Hit | Within 6 points of an arrow, then of the ring (`gizmo::hit`) |
+| Arrow drag | The prop moves along that axis to where the mouse ray passes closest to it (`axis_param`); the amount moved snaps to 1/16 block, Shift: whole blocks, so a prop off the grid stays off it |
+| Ring drag | The prop turns by the change of the mouse's angle round its feet on the horizontal plane (`ring_yaw`); snaps to 1°, Shift: 15° |
+| Edits | Each frame of a drag goes through `animate::route_edit` (keyed where the stopwatch is on); the history takes the whole drag as one undo step (it records once the mouse is up). Left drags only; mouse look stays on the right button |
+| Checked | `gizmo::tests` (no gizmo for fisheye, shape and hits, snapped arrow drags, an off-grid prop keeping its offset, ring turns with Shift) |
 
 ### Saved state
 
@@ -1511,9 +1532,11 @@ project file, if any, joins the recents).
   the panel shows the menu of the last build, so screens hidden by an option appear or go
   only after the rebuild. (Default: accept.)
 
-- Props: a new skin reloads the world's assets (seconds on a big world) because skins live
-  in the shared texture array; a missing skin file falls back to the default skin with a
-  log line only. (Default: accept.)
+- Props: a new skin or held item reloads the world's assets (seconds on a big world)
+  because skins and item textures live in the shared texture array; a missing skin file
+  falls back to the default skin with a log line only. (Default: accept.)
+- Gizmo: there is no plane handle (drag in two axes at once) and no gizmo for head or limb
+  angles; drag the Inspector fields instead. (Decided at M20.)
 - Player-head skins looked up by UUID or name aren't cached between loads, so with
   Download on every load asks Mojang again (rate limits: about 200 lookups a minute).
   (Default: accept; cache lookups for a day if worlds with many named heads hit the limit.)

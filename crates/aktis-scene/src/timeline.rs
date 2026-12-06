@@ -239,7 +239,7 @@ impl Property {
     pub fn props_of(scene: &Scene) -> impl Iterator<Item = Property> + '_ {
         scene.props.iter().flat_map(|p| {
             let n = PropName::new(&p.name);
-            PropField::ALL.map(|f| Property::Prop(n, f))
+            p.kind.fields().iter().map(move |f| Property::Prop(n, *f))
         })
     }
 

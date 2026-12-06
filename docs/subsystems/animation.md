@@ -12,8 +12,9 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 a graph editor as the Timeline tab's second view, `bezier` keys with editable handles,
 more keyed values (`engine.spp`, sky colour and map pitch/roll, gradient stops, moon and
 stars, fog layers, material override values), and the first load centred on the keyed
-camera. Round 2 (task 2): animated block textures follow the timeline clock. Props II and
-temporal denoising are `Planned` (tasks 6, 5).
+camera. Round 2 (task 2): animated block textures follow the timeline clock. Round 3 (task 6):
+mob props animate position, yaw and head, and a viewport gizmo keys prop moves. Temporal
+denoising is `Planned` (task 5).
 
 **M9 (ADR 0022):** the timeline, playback, Orbit helper and render queue live in Video
 projects' Animate and Deliver pages since task 7 ([app.md → Video
@@ -67,7 +68,7 @@ track; everything else is a scalar track.
 | Block light (M14) | `block_light.strength` |
 | Weather (M19 task 5c) | `weather.rain` (0–1; shader packs only) |
 | Clip (M18 task 3) | `clip.min`, `clip.max` (vec3, the corner blocks; rounded to whole blocks when used, so a moving box steps a block at a time); the On switch is not keyed. The dope sheet has a Clip group |
-| Props (M17 task 4) | Per prop: `props.<name>.position` (vec3), `.yaw` (wraps like the camera's yaw), `.head`, `.body`, `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 degrees, each component on its own). Renaming a prop renames its tracks; deleting it removes them. The dope sheet shows one group per prop, named after it, with rows Position, Yaw, Head, Body, Left arm, Right arm, Left leg, Right leg |
+| Props (M17 task 4) | Per prop: `props.<name>.position` (vec3), `.yaw` (wraps like the camera's yaw), `.head`, `.body`, `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 degrees, each component on its own). Renaming a prop renames its tracks; deleting it removes them. The dope sheet shows one group per prop, named after it, with rows Position, Yaw, Head, Body, Left arm, Right arm, Left leg, Right leg; a mob prop (M20) has only `.position`, `.yaw` and `.head` (`PropKind::fields`), and its group only those rows. The viewport gizmo (app.md → "Gizmo") keys position and yaw like the Inspector fields |
 | Light groups (M15) | `post.light_groups.sun.strength`, `.sun.color`, `.sky.strength`, `.sky.color`, `.block.strength`, `.block.color` (colours vec3, linear RGB); path tracer with Passes on |
 | Sky (M20) | `sky.color` (vec3, the Colour mode's colour), `sky.map.pitch`, `sky.map.roll` (wrap, −180…180°), `sky.gradient.<i>.elevation` and `.color` (vec3) per stop (index 0–7) |
 | Night (M20) | `night.moon`, `night.stars` (path tracer); the phase isn't keyed |

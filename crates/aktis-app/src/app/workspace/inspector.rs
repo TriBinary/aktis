@@ -722,8 +722,20 @@ impl AktisApp {
             }
             InspectorTab::Props => {
                 let has_world = self.session.world.is_some();
-                prop_actions =
-                    props::props_ui(ui, &mut edit, &mut self.props_state, &mut keys, has_world);
+                let items = self
+                    .session
+                    .world
+                    .as_ref()
+                    .map(|w| Arc::clone(&w.items))
+                    .unwrap_or_default();
+                prop_actions = props::props_ui(
+                    ui,
+                    &mut edit,
+                    &mut self.props_state,
+                    &mut keys,
+                    has_world,
+                    &items,
+                );
             }
             InspectorTab::Materials => {
                 let world = self.session.world.as_ref();

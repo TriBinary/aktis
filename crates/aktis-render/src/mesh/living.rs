@@ -203,7 +203,7 @@ enum CowLook {
 }
 
 /// Cow and mooshroom: head parts first (`head` count), then body and legs.
-fn cow_model(look: CowLook, pitch: f32) -> (Vec<Part>, usize) {
+fn cow_model(look: CowLook, head_rot: Vec3) -> (Vec<Part>, usize) {
     let mut head = vec![bx([-4.0, -4.0, -6.0], [8.0, 8.0, 6.0], (0.0, 0.0))];
     let mut head_children = Vec::new();
     let horns = [
@@ -240,7 +240,7 @@ fn cow_model(look: CowLook, pitch: f32) -> (Vec<Part>, usize) {
             ]);
         }
     }
-    let mut head = part([0.0, 4.0, -8.0], head).turned(Vec3::new(pitch, 0.0, 0.0));
+    let mut head = part([0.0, 4.0, -8.0], head).turned(head_rot);
     head.children = head_children;
     let mut body = vec![
         bx([-6.0, -10.0, -7.0], [12.0, 18.0, 10.0], (18.0, 4.0)),
@@ -263,7 +263,7 @@ fn cow_model(look: CowLook, pitch: f32) -> (Vec<Part>, usize) {
 }
 
 /// Pig; `cold` adds the cold pig's fur layer over the body.
-fn pig_model(cold: bool, pitch: f32) -> (Vec<Part>, usize) {
+fn pig_model(cold: bool, head_rot: Vec3) -> (Vec<Part>, usize) {
     let head = part(
         [0.0, 12.0, -6.0],
         vec![
@@ -271,7 +271,7 @@ fn pig_model(cold: bool, pitch: f32) -> (Vec<Part>, usize) {
             bx([-2.0, 0.0, -9.0], [4.0, 3.0, 1.0], (16.0, 16.0)),
         ],
     )
-    .turned(Vec3::new(pitch, 0.0, 0.0));
+    .turned(head_rot);
     let mut body = vec![bx([-5.0, -10.0, -7.0], [10.0, 16.0, 8.0], (28.0, 8.0))];
     if cold {
         body.push(bx([-5.0, -10.0, -7.0], [10.0, 16.0, 8.0], (28.0, 32.0)).grow(0.25));
@@ -290,7 +290,7 @@ fn pig_model(cold: bool, pitch: f32) -> (Vec<Part>, usize) {
 }
 
 /// Chicken; `comb` adds the cold chicken's comb.
-fn chicken_model(comb: bool, pitch: f32) -> (Vec<Part>, usize) {
+fn chicken_model(comb: bool, head_rot: Vec3) -> (Vec<Part>, usize) {
     let mut head = vec![
         bx([-2.0, -6.0, -2.0], [4.0, 6.0, 3.0], (0.0, 0.0)),
         bx([-2.0, -4.0, -4.0], [4.0, 2.0, 2.0], (14.0, 0.0)),
@@ -306,7 +306,7 @@ fn chicken_model(comb: bool, pitch: f32) -> (Vec<Part>, usize) {
         )
     };
     let parts = vec![
-        part([0.0, 15.0, -4.0], head).turned(Vec3::new(pitch, 0.0, 0.0)),
+        part([0.0, 15.0, -4.0], head).turned(head_rot),
         part(
             [0.0, 16.0, 0.0],
             vec![bx([-3.0, -4.0, -3.0], [6.0, 8.0, 6.0], (0.0, 9.0))],
@@ -327,7 +327,7 @@ fn chicken_model(comb: bool, pitch: f32) -> (Vec<Part>, usize) {
 }
 
 /// Sheep: the body (`wool` false) or its wool coat (`wool` true).
-fn sheep_model(wool: bool, pitch: f32) -> (Vec<Part>, usize) {
+fn sheep_model(wool: bool, head_rot: Vec3) -> (Vec<Part>, usize) {
     let (head, body, leg_h, g) = if wool {
         (
             bx([-3.0, -4.0, -4.0], [6.0, 6.0, 6.0], (0.0, 0.0)).grow(0.6),
@@ -344,7 +344,7 @@ fn sheep_model(wool: bool, pitch: f32) -> (Vec<Part>, usize) {
         )
     };
     let mut parts = vec![
-        part([0.0, 6.0, -8.0], vec![head]).turned(Vec3::new(pitch, 0.0, 0.0)),
+        part([0.0, 6.0, -8.0], vec![head]).turned(head_rot),
         part([0.0, 5.0, 2.0], vec![body]).turned(Vec3::X * FRAC_PI_2),
     ];
     parts.extend(legs(
@@ -709,6 +709,18 @@ impl PlayerKey {
     }
 }
 
+/// Armour materials whose layers are always loaded for props (M20 task 6), as item id
+/// prefixes; plus the turtle helmet.
+const PROP_ARMOUR: [&str; 7] = [
+    "leather",
+    "chainmail",
+    "iron",
+    "golden",
+    "diamond",
+    "netherite",
+    "copper",
+];
+
 /// Textures always loaded, so props (M17 task 4) can be added without new assets: the armor
 /// stand and the classic and slim default skins.
 const PROP_TEXTURES: [&str; 3] = [
@@ -733,6 +745,89 @@ impl LivingAssets {
         let files = skins.prop_skins().map(|k| TexKey::Skin(k.to_owned()));
         for key in fixed.into_iter().chain(files) {
             ea.living.request(builder, &mut ea.images, key, skins);
+        }
+        // M20 task 6: every mob prop's textures in every variant, the sheep's wool and the
+        // mooshrooms' mushrooms, and every vanilla armour material's layers.
+        for kind in aktis_scene::PropKind::ALL {
+            let Some((mob, _)) = super::props::mob_kind(kind) else {
+                continue;
+            };
+            let variants = kind.variants();
+            let variants = if variants.is_empty() {
+                &[""][..]
+            } else {
+                variants
+            };
+            for v in variants {
+                let m = Mob {
+                    kind: mob,
+                    baby: false,
+                    variant: (!v.is_empty()).then(|| format!("minecraft:{v}")),
+                    color: 0,
+                    sheared: false,
+                    head: Vec3::ZERO,
+                };
+                ea.living
+                    .request(builder, &mut ea.images, mob_texture(&m), skins);
+                // Only where the pack has the block, so a missing one isn't reported as
+                // an unknown block of the world.
+                let block = mushroom(&m);
+                let file = format!(
+                    "assets/minecraft/blockstates/{}.json",
+                    block.name.trim_start_matches("minecraft:")
+                );
+                if mob == MobKind::Mooshroom && builder.stack.contains(&file) {
+                    ea.load_block(builder, &block);
+                }
+            }
+        }
+        for k in [asset(&SHEEP_WOOL), asset(&SHEEP_UNDERCOAT)] {
+            ea.living.request(builder, &mut ea.images, k, skins);
+        }
+        for material in PROP_ARMOUR {
+            // Copper armour is new in 1.21.9: only where the jar has it.
+            if material == "copper"
+                && !builder
+                    .stack
+                    .contains("assets/minecraft/equipment/copper.json")
+            {
+                continue;
+            }
+            let piece = |p: &str| super::props::prop_item(&format!("{material}_{p}"), None);
+            let eq = Equipment {
+                head: piece("helmet"),
+                chest: piece("chestplate"),
+                legs: piece("leggings"),
+                feet: piece("boots"),
+                ..Equipment::default()
+            };
+            Self::load_equipment(ea, builder, skins, &eq);
+        }
+        let turtle = Equipment {
+            head: super::props::prop_item("turtle_helmet", None),
+            ..Equipment::default()
+        };
+        Self::load_equipment(ea, builder, skins, &turtle);
+    }
+
+    /// Loads the items props hold or wear on the head (`ids`), in both hands and on the head.
+    pub(crate) fn load_prop_items(
+        ea: &mut EntityAssets,
+        builder: &mut EntryBuilder<'_>,
+        skins: &Skins,
+        ids: &[String],
+    ) {
+        for id in ids {
+            let Some(item) = super::props::prop_item(id, None) else {
+                continue;
+            };
+            for ctx in [
+                DisplayContext::ThirdPersonRightHand,
+                DisplayContext::ThirdPersonLeftHand,
+                DisplayContext::Head,
+            ] {
+                ea.load_item(builder, skins, &item, ctx);
+            }
         }
     }
 
@@ -992,7 +1087,8 @@ fn draw_mob(sink: &mut Sink<'_>, ea: &EntityAssets, m: &Mob, e: &Entity, base: V
         return;
     };
     let [yaw, pitch] = e.rotation;
-    let pitch = pitch.to_radians();
+    // The head: the entity's pitch plus the mob's own head angles (a prop's).
+    let pitch = rad(m.head) + Vec3::X * pitch.to_radians();
     let modern = tex.size.y >= 64.0;
     let variant = m.variant.as_deref().map(short);
     let look = |tex: Tex, tint: [u8; 3]| Look {
@@ -1271,7 +1367,7 @@ mod tests {
 
     #[test]
     fn cow_body_lies_along_the_cow() {
-        let (parts, heads) = cow_model(CowLook::Temperate, 0.0);
+        let (parts, heads) = cow_model(CowLook::Temperate, Vec3::ZERO);
         assert_eq!(heads, 1);
         let b = bounds(&parts);
         // Head 8 × 8 × 6 in front (z −14..−8), body 12 × 10 × 18 from y 2 to 12, z −8..10.
@@ -1296,7 +1392,7 @@ mod tests {
 
     #[test]
     fn cold_cow_horns_point_forward_from_the_head() {
-        let (parts, _) = cow_model(CowLook::Cold, 0.0);
+        let (parts, _) = cow_model(CowLook::Cold, Vec3::ZERO);
         let horns: Vec<_> = bounds(&parts[..1])
             .into_iter()
             .filter(|(lo, hi)| (hi.z - lo.z - 6.0).abs() < 1e-4 && (hi.x - lo.x - 2.0).abs() < 1e-4)
@@ -1418,6 +1514,7 @@ mod tests {
             variant: variant.map(str::to_owned),
             color: 0,
             sheared: false,
+            head: glam::Vec3::ZERO,
         };
         assert_eq!(
             mob_texture(&m(MobKind::Cow, Some("minecraft:cold"))),

@@ -184,7 +184,8 @@ fn m7_frame_times() {
         preview: true,
         path_tracer: true,
     };
-    let mut task = crate::loader::LoadTask::spawn(request, Vec::new(), None, all, None, || {});
+    let mut task =
+        crate::loader::LoadTask::spawn(request, Default::default(), None, all, None, || {});
     let mut w = loop {
         match task.poll() {
             crate::loader::LoadPoll::Running => std::thread::sleep(Duration::from_millis(20)),

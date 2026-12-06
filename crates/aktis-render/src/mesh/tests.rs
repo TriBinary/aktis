@@ -2506,6 +2506,7 @@ fn mob(kind: aktis_world::MobKind, variant: Option<&str>) -> EntityKind {
         variant: variant.map(str::to_owned),
         color: 0,
         sheared: false,
+        head: glam::Vec3::ZERO,
     })
 }
 
@@ -2731,6 +2732,7 @@ fn mobs_use_their_variant_textures_and_models() {
                 variant: None,
                 color,
                 sheared,
+                head: glam::Vec3::ZERO,
             }),
         )
     };
@@ -2779,6 +2781,7 @@ fn baby_mobs_keep_a_full_size_head() {
                 variant: Some("cold".into()),
                 color: 0,
                 sheared: false,
+                head: glam::Vec3::ZERO,
             }),
         )
     };
@@ -2891,6 +2894,51 @@ fn props_mesh_with_their_pose_and_skin_file() {
         t.mip_data(0)[i + 2] == 255
     });
     assert!(uses_file);
+}
+
+/// Props II (M20 task 6): mob props draw in their variant and turn their head; props wear
+/// armour from their equipment.
+#[test]
+fn mob_props_and_prop_equipment() {
+    use aktis_scene::{Prop, PropKind};
+    let pack = living_pack("props-ii");
+    let stack = pack.stack();
+    let grid = BlockGrid::new(Selection::new(IVec3::splat(-16), IVec3::splat(31)));
+    let assets = MeshAssets::build_for_grid(&stack, &grid, &[], &aktis_assets::Skins::new(), 128);
+    let origin = grid.selection().min;
+
+    // A cold cow: head, muzzle, 2 horns, body, udder, wool, 4 legs.
+    let mut cow = Prop::new(PropKind::Cow, "Cow", Vec3::new(0.5, 0.0, 0.5));
+    cow.variant = "cold".into();
+    let meshes = mesh_props(std::slice::from_ref(&cow), &assets, origin);
+    let still = world_quads(&meshes.props[0]);
+    assert_eq!(still.len(), 11 * 6);
+    // Turning the head 90° moves only the head's boxes.
+    cow.head = Vec3::new(0.0, 90.0, 0.0);
+    let turned = world_quads(&mesh_props(std::slice::from_ref(&cow), &assets, origin).props[0]);
+    assert_eq!(turned.len(), still.len());
+    let moved = still
+        .iter()
+        .zip(&turned)
+        .filter(|(a, b)| a.0 != b.0)
+        .count();
+    assert!(moved > 0 && moved < still.len(), "{moved}");
+
+    // An iron chestplate adds armour boxes to a stand.
+    let mut stand = Prop::new(PropKind::ArmorStand, "S", Vec3::new(0.5, 0.0, 0.5));
+    let bare = world_quads(&mesh_props(std::slice::from_ref(&stand), &assets, origin).props[0]);
+    stand.equipment.chest = "iron_chestplate".into();
+    let worn = world_quads(&mesh_props(&[stand], &assets, origin).props[0]);
+    assert!(worn.len() > bare.len(), "{} → {}", bare.len(), worn.len());
+}
+
+#[test]
+fn prop_items_name_minecraft_by_default_and_carry_their_dye() {
+    assert!(super::prop_item(" ", None).is_none());
+    let boots = super::prop_item("leather_boots", Some([1, 2, 3])).unwrap();
+    assert_eq!(boots.id, "minecraft:leather_boots");
+    assert_eq!(boots.components.dyed_color, Some([1, 2, 3]));
+    assert_eq!(super::prop_item("mod:thing", None).unwrap().id, "mod:thing");
 }
 
 /// A pack with special item definitions (M17 task 6): a chest, a skeleton skull and an

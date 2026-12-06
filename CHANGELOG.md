@@ -24,6 +24,13 @@ uses [Semantic Versioning](https://semver.org/).
   second, with `interpolate`), in the viewport and in renders, with every engine. Their
   LabPBR maps animate too. Image projects and stills show the first frame.
 
+- Props II: props can be cows, mooshrooms, pigs, sheep, chickens, squid and glow squid
+  (with their variants, wool colour, sheared and baby; position, yaw and head animate).
+  Players and armor stands wear armour and hold items, picked from a searchable list of
+  the game's items, with a dye colour for leather. A gizmo on the selected prop in the
+  viewport moves it along x, y, z and turns it, snapping to 1/16 block (Shift: whole
+  blocks, 15°), and keys the move when the stopwatch is on. Amends ADR 0037.
+
 - A world opened without a custom centre loads around the animated camera instead of
   spawn, so it doesn't reload right after opening; queued jobs use the camera at their in
   point.

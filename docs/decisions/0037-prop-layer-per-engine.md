@@ -52,3 +52,19 @@ and timeline frames change them without the app touching the engines.
   cheap and the table needs no build step.
 - **The app meshes props and pushes them to each engine:** every render path (export, jobs,
   headless, timeline frames) would need the same code; a missed path draws no props.
+
+## Amendment (M20 task 6): mobs, equipment and prop items
+
+- **Mob props** (cow, mooshroom, pig, sheep, chicken, squid, glow squid) use the same layer:
+  `prop_entity` gives them a save-style `Mob` entity, so they reuse the M17 mob tables.
+  They animate position, yaw and head only; the head angles ride on the new `Mob::head`.
+- **Equipment** on players and armor stands is a nested `[props.equipment]` table of item
+  ids plus a leather dye per armour piece (`head` already names the head angle). No trims,
+  glint or other components. It is drawn by the M17 armour and held-item code.
+- **Decision 3 grows:** every mob prop texture in every variant and every vanilla armour
+  material's layers are always loaded, so picking a mob or a helmet needs no rebuild.
+  Held items and non-armour head items can't all be loaded up front (thousands of models),
+  so the load takes the props' item ids (`MeshAssets::build_with_prop_items`) and the app
+  reloads with the same blocks when a prop names an item the world lacks, as for skins.
+- **Gizmo:** the viewport gizmo is painted by the app over the image, not drawn by the
+  engines, so this layer stays geometry only.

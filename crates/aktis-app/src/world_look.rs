@@ -108,6 +108,7 @@ mod tests {
             variant: None,
             color: 0,
             sheared: false,
+            head: glam::Vec3::ZERO,
         }));
         let player = entity(EntityKind::Player(PlayerData {
             id: None,

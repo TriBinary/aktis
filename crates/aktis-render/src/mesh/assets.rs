@@ -150,7 +150,7 @@ impl MeshAssets {
         entities: &[Entity],
         max_texture_size: u32,
     ) -> Self {
-        Self::build_inner(stack, states, entities, None, max_texture_size)
+        Self::build_inner(stack, states, entities, None, &[], max_texture_size)
     }
 
     /// Like [`Self::build_with_entities`] for `grid`'s block states, also drawing the sign
@@ -165,11 +165,25 @@ impl MeshAssets {
         skins: &Skins,
         max_texture_size: u32,
     ) -> Self {
+        Self::build_with_prop_items(stack, grid, entities, skins, &[], max_texture_size)
+    }
+
+    /// Like [`Self::build_for_grid`], also loading `prop_items` (item ids props hold or wear
+    /// on the head, M20 task 6) in the hand and head display contexts, so props can draw them.
+    pub fn build_with_prop_items(
+        stack: &AssetStack,
+        grid: &BlockGrid,
+        entities: &[Entity],
+        skins: &Skins,
+        prop_items: &[String],
+        max_texture_size: u32,
+    ) -> Self {
         Self::build_inner(
             stack,
             grid.states(),
             entities,
             Some((grid, skins)),
+            prop_items,
             max_texture_size,
         )
     }
@@ -179,6 +193,7 @@ impl MeshAssets {
         states: &BlockStates,
         entities: &[Entity],
         grid: Option<(&BlockGrid, &Skins)>,
+        prop_items: &[String],
         max_texture_size: u32,
     ) -> Self {
         let mut builder = EntryBuilder {
@@ -203,7 +218,7 @@ impl MeshAssets {
         }
         let no_skins = Skins::new();
         let skins = grid.map_or(&no_skins, |(_, s)| s);
-        let mut entity_assets = EntityAssets::load(&mut builder, entities, skins);
+        let mut entity_assets = EntityAssets::load(&mut builder, entities, skins, prop_items);
         let unknown = builder.unknown;
 
         let mut wanted = referenced_textures(

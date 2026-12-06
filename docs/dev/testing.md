@@ -600,6 +600,14 @@ M20 round 2 (animated block textures) added:
 | aktis-assets | `animation.rs`: `ticks_follow_the_clock` (20 per second, exact frame times at 30 fps, negative and NaN times), `frames_play_in_order_with_their_times` (`frametime`, timed `frames`, frames across rows, non-square frames), `still_and_broken_animations_are_none` (one frame, a repeated frame, indices outside the image dropped, times below a tick), `interpolation_blends_within_a_frame` (unblended at a frame's start, the last frame blending back, mixed texels). `texture.rs`: `animated_layers_carry_every_frame` (tick 0 equals the layer, frames at later ticks, looping, every mip at a raised layer size, the normal map following the albedo's order and the specular map its own, a one-frame animation not animating) |
 | aktis-render | `textures.rs`: `the_animator_reports_only_changed_frames` (nothing at tick 0 or within a frame, one change at the next frame, nothing for the same tick, going back, an engine that wants no albedo, no animations) |
 
+M20 round 3 (Props II) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-scene | `prop.rs`: `mobs_and_equipment` (mob kinds, variants and fields, `#rrggbb` dyes, slot access; in TOML a nested `[props.equipment]` table with hex dyes, empty slots and false flags left out, round trip) |
+| aktis-render | `mesh/tests.rs`: `mob_props_and_prop_equipment` (handmade jar: a cold cow's 11 boxes, a 90° head turn moving only the head's quads, an iron chestplate adding boxes to a stand), `prop_items_name_minecraft_by_default_and_carry_their_dye` |
+| aktis-app | `gizmo.rs`: `only_raster_projections_get_a_gizmo`, `the_shape_sits_on_the_prop_and_its_arrows_are_hit`, `dragging_an_arrow_moves_along_its_axis_snapped` (1/16 and Shift whole blocks), `an_off_grid_prop_keeps_its_offset`, `dragging_the_ring_turns_the_prop` (1°, Shift 15°), `helpers`; `loader.rs`: `prop_assets_list_held_items_but_not_armour_or_mob_gear` (and `PropAssets::covers`), `item_ids_come_from_item_definitions_or_item_models`; `project_file/tests.rs`: the project round trip now has equipment with a leather dye and a baby sheared lime sheep |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -734,5 +742,7 @@ cargo run --release
 | 118 | Open a world with a huge chunk (e.g. thousands of filled chests in one chunk, so the save writes a `c.<x>.<z>.mcc` file); add a resource pack that uses overlays (a recent multi-version pack) | The huge chunk loads with its blocks and shows on the map, not as failed; the log names the pack's applying overlays and the pack's textures for this version show |
 | 119 | Shader Pack engine with BSL: Render tab › Options; open a sub-screen, change a slider, a dropdown and a checkbox, go back through the breadcrumb, pick a profile, Reset; save, reopen; put a `BSL_….zip.txt` with a changed option next to the pack and choose the pack in a new project | The panel opens left of the Inspector with BSL's screens, labels and tooltips; each change rebuilds once about half a second after the last edit and the image follows; the row says "n changed"; the profile reads Custom after a manual change; Reset goes back to the defaults; the reopened project has the same values; the new project starts from the `.txt` values |
 | 120 | Shader Pack engine with BSL: Options › Lighting, turn on multicoloured block light (if the pack shows it); watch the log | The pack rebuilds; the log lists `shadow: the vertex stage writes image voxelimg` and no wgpu validation error; the image still renders (without coloured light and shadows) |
+| 121 | Image project: Inspector › Props › Mob › Sheep; set Wool, Sheared, Baby. Add a Player; give it a diamond sword in Main hand (from the search list), a leather helmet with a Dye colour and iron boots. Switch to the Path Tracer and the Shader Pack engine | The sheep draws in its colour, sheared and small; the sword shows in the right hand after a short reload, the helmet in the dye colour, the boots in iron, in every engine |
+| 122 | With the player selected in Props, drag the gizmo's arrows and ring in the viewport (once with Shift), with the position stopwatch on in a Video project; Undo; switch the camera to Fisheye | The prop follows the arrow in 1/16 steps (whole blocks with Shift) and turns with the ring (15° with Shift); a key appears at the playhead; one Undo puts the whole drag back; no gizmo with Fisheye |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

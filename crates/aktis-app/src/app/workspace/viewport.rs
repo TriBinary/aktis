@@ -339,6 +339,7 @@ impl AktisApp {
 
         self.focus_pick_ui(ui, &response, image_rect, size);
         self.prop_place_ui(ui, &response, image_rect, size);
+        self.gizmo_ui(ui, &response, image_rect, size);
 
         // Overlays.
         let painter = ui.painter_at(rect);
@@ -542,6 +543,125 @@ impl AktisApp {
             self.playhead,
         );
         self.props_state.place = None;
+    }
+    /// The move gizmo (M20 task 6): while the Props tab is open, three axis arrows and a yaw
+    /// ring on the selected prop (perspective and orthographic only). A drag moves or turns
+    /// it, snapped (Shift: coarser), keyed when its track's stopwatch is on; the whole drag
+    /// is one undo step.
+    fn gizmo_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        image_rect: egui::Rect,
+        size: (u32, u32),
+    ) {
+        use crate::gizmo::{self, Handle};
+        if self.inspector_tab != super::InspectorTab::Props
+            || self.focus_pick
+            || self.props_state.place.is_some()
+        {
+            self.props_state.drag = None;
+            return;
+        }
+        let shown = self.shown_scene();
+        let Some(name) = self.props_state.selected.clone() else {
+            return;
+        };
+        let Some(prop) = shown.props.iter().find(|p| p.name == name) else {
+            return;
+        };
+        let Some(rig) = gizmo::rig(&shown.camera, size) else {
+            return;
+        };
+        let Some(shape) = gizmo::shape(&rig, prop.position) else {
+            return;
+        };
+        let scale = egui::vec2(
+            image_rect.width() / size.0 as f32,
+            image_rect.height() / size.1 as f32,
+        );
+        let to_screen = |p: glam::Vec2| image_rect.min + egui::vec2(p.x, p.y) * scale;
+        let to_pixel = |p: egui::Pos2| {
+            let rel = (p - image_rect.min) / scale;
+            glam::Vec2::new(rel.x, rel.y)
+        };
+        let reach = 6.0 / scale.x.max(1e-3);
+
+        // Drag.
+        if response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some(handle) = gizmo::hit(&shape, to_pixel(origin), reach)
+        {
+            self.props_state.drag = gizmo::Drag::start(
+                &rig,
+                &name,
+                handle,
+                prop.position,
+                prop.yaw,
+                to_pixel(origin),
+            );
+        }
+        if let Some(drag) = self.props_state.drag.clone() {
+            if !response.dragged_by(egui::PointerButton::Primary) || drag.prop != name {
+                self.props_state.drag = None;
+            } else if let Some(pos) = response.interact_pointer_pos() {
+                let coarse = ui.input(|i| i.modifiers.shift);
+                if let Some((position, yaw)) = drag.update(&rig, to_pixel(pos), coarse) {
+                    let mut after = shown.clone();
+                    if let Some(p) = after.props.iter_mut().find(|p| p.name == name)
+                        && (p.position != position || p.yaw != yaw)
+                    {
+                        p.position = position;
+                        p.yaw = yaw;
+                        animate::route_edit(
+                            &mut self.timeline,
+                            &mut self.scene,
+                            &shown,
+                            &after,
+                            self.playhead,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Paint.
+        let active = self
+            .props_state
+            .drag
+            .as_ref()
+            .map(|d| d.handle)
+            .or_else(|| {
+                response
+                    .hover_pos()
+                    .and_then(|p| gizmo::hit(&shape, to_pixel(p), reach))
+            });
+        let painter = ui.painter_at(image_rect);
+        let width = |h: Handle| if active == Some(h) { 3.0 } else { 2.0 };
+        let ring: Vec<egui::Pos2> = shape.ring.iter().map(|p| to_screen(*p)).collect();
+        painter.add(egui::Shape::line(
+            ring,
+            egui::Stroke::new(width(Handle::Yaw), theme::WARN),
+        ));
+        let origin = to_screen(shape.origin);
+        for (i, tip) in shape.tips.iter().enumerate() {
+            let Some(tip) = tip else { continue };
+            let color = if active == Some(Handle::Axis(i)) {
+                theme::INK
+            } else {
+                theme::AXES[i]
+            };
+            let tip = to_screen(*tip);
+            painter.line_segment(
+                [origin, tip],
+                egui::Stroke::new(width(Handle::Axis(i)), color),
+            );
+            painter.circle_filled(tip, 4.0, color);
+        }
+        painter.circle_filled(origin, 3.0, theme::INK);
+        if active.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
     }
     /// "Camera not keyed" with a Key camera button, while the fly camera has moved values
     /// the timeline animates.

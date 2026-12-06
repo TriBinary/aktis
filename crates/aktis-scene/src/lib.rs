@@ -12,7 +12,9 @@ pub mod timeline;
 
 pub use material::{BlockLight, MaterialGroup, MaterialOverride, MaterialTarget};
 pub use post::{LightGroup, LightGroups, MAX_GROUP_STRENGTH, Post, Tonemapper};
-pub use prop::{Prop, PropField, PropKind, PropName, PropPose, SkinModel};
+pub use prop::{
+    DyeRgb, EquipmentSlot, Prop, PropEquipment, PropField, PropKind, PropName, PropPose, SkinModel,
+};
 
 use glam::{IVec3, Vec3};
 use serde::{Deserialize, Serialize};

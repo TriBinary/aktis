@@ -212,7 +212,9 @@
 | **Adaptive sampling** | Stopping a pixel once its estimated noise (standard error of its mean luminance) is below a threshold, so samples go where the image is still noisy. |
 | **Tile (core, render rectangle)** | A part of an image the path tracer renders on its own when the whole is too large for the GPU; its core is the pixels it contributes, its render rectangle the core plus a margin for the denoiser (M15, ADR 0033). |
 | **Equipment asset** | `assets/<ns>/equipment/<id>.json` (1.21.2+): the texture layers worn armour is drawn with, per layer type (`humanoid`, `humanoid_leggings`, …); an armour item names one through `equippable.asset_id` (`aktis_assets::EquipmentAsset`, M17). |
-| **Prop** | A player or armor stand placed by hand in the scene (M17 task 4): `[[props]]` in the project, posed and animated through `props.<name>.<field>` tracks (`aktis_scene::Prop`). Save entities aren't props. |
+| **Prop** | A player, armor stand or mob placed by hand in the scene (M17 task 4; mobs and equipment M20 task 6): `[[props]]` in the project, posed and animated through `props.<name>.<field>` tracks (`aktis_scene::Prop`). Save entities aren't props. |
+| **Prop equipment** | The items a player or armor stand prop wears and holds: six item ids and leather dyes in `[props.equipment]` (`aktis_scene::PropEquipment`, M20). |
+| **Gizmo** | The arrows and yaw ring painted over the viewport on the selected prop; dragging them moves or turns it (M20 task 6, `aktis-app` `gizmo.rs`). |
 | **Prop layer** | An engine's own small copy of the props' geometry, kept beside the world's and rebuilt when the props change: buffers in the preview and shader packs, a box table and quad list in the path tracer (ADR 0037). |
 | **Rest pose** | How Aktis draws a mob from the save (M17): standing still, legs straight, turned by its saved yaw with the head tilted by its pitch; no walking or idle animation. |
 | **Weather streaks** | The rain or snow quads a shader pack draws with `gbuffers_weather` in the block columns round the camera while the scene's `[weather] rain` is above 0 (`aktis_sp::weather`, M19 task 5c, ADR 0043). |

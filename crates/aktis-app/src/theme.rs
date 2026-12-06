@@ -47,6 +47,8 @@ pub const CURVES: [Color32; 6] = [
     Color32::from_rgb(0xc0, 0x84, 0xe0),
     Color32::from_rgb(0x5c, 0xc8, 0xc0),
 ];
+/// The viewport gizmo's x, y and z arrows (M20): the graph editor's x, y and z colours.
+pub const AXES: [Color32; 3] = [CURVES[0], CURVES[1], CURVES[2]];
 
 /// The banner word on the Home screen: "ray" in Greek, in capitals (which drop the accent
 /// and breathing of ἀκτίς).

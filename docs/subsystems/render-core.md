@@ -452,23 +452,27 @@ The copper golem's body in the statue's four poses (`standing`, `sitting`, `runn
   sitting legs flat and forward, every pose built) and a mesh test where the statue item,
   turned over as its display does, matches the statue block corner for corner.
 
-### Props (`mesh/props.rs`, M17 task 4, ADR 0037)
+### Props (`mesh/props.rs`, M17 task 4, M20 task 6, ADR 0037)
 
-Props (`aktis_scene::Prop`: players and armor stands placed by hand) are meshed apart from
+Props (`aktis_scene::Prop`: players, armor stands and mobs placed by hand) are meshed apart from
 the world, one `WorldMesh` per prop, so a pose edit never touches the world mesh.
 
 | Piece | Detail |
 |---|---|
-| `prop_entity(&Prop)` | The entity a prop draws as (id `minecraft:player` or `minecraft:armor_stand` since M19 task 5, so shader packs give it that `entityId`): a player with the prop's pose, `skin` (its file key, or none for the default) and `slim`; an armor stand with the pose, `ShowArms`, `NoBasePlate` and `Small`. Feet at `position`, turned by `yaw` |
+| `prop_entity(&Prop)` | The entity a prop draws as (id `minecraft:player` or `minecraft:armor_stand` since M19 task 5, so shader packs give it that `entityId`): a player with the prop's pose, `skin` (its file key, or none for the default) and `slim`; an armor stand with the pose, `ShowArms`, `NoBasePlate` and `Small`. Feet at `position`, turned by `yaw`. Players and stands carry the prop's equipment (M20). A mob prop (M20) draws as that mob (`mob_kind`: cow, mooshroom, pig, sheep, chicken, squid, glow squid) with its variant (`minecraft:<variant>`), wool colour, sheared, baby and `Mob::head` |
+| `prop_item(id, dye)` | An equipment slot as an `ItemStack`: `minecraft:` added to a bare id, a leather dye as `dyed_color`; `None` for an empty slot |
+| `Mob::head` | Head angles (degrees, the armor stand `Pose` convention) added on top of the mob's own head pitch. Zero for save mobs; mob props set it from `Prop::head` |
 | `mesh_props(props, assets, origin)` | `PropMeshes { origin, props }`: each prop through its own entity sink; `merged()` joins them for one upload |
 | `PropSource` | An `Arc<MeshAssets>` and the world's mesh origin. `update(&scene.props)` returns new meshes only when the props differ from the last call; `invalidate()` forces the next |
 | `RenderEngine::set_prop_source` | Default: ignored. The preview, the path tracer and the shader-pack engine keep it and call `update` at the top of each `render`, so every render path (viewport, export, jobs, headless, timeline frames) draws props |
-| Textures | `LivingAssets::load_prop_textures` always loads the armor stand, the wide Steve and slim Alex skins and every skin in `Skins::prop_skins()`, so adding a prop needs no asset rebuild. A prop without a load-time plan picks its skin when drawn: its file if loaded, else the default for its model |
+| Textures | `LivingAssets::load_prop_textures` always loads the armor stand, the wide Steve and slim Alex skins and every skin in `Skins::prop_skins()`, so adding a prop needs no asset rebuild. Since M20 it also loads every mob prop's textures in every variant, the sheep's wool and undercoat, the mooshrooms' mushroom blocks (where the pack has them) and every vanilla armour material's layers (`PROP_ARMOUR`; copper only where the jar has `equipment/copper.json`; turtle helmet) |
+| Prop items (M20) | Held items and non-armour head items need their models loaded: `MeshAssets::build_with_prop_items(…, prop_items, …)` passes the ids to `EntityAssets::load`, which loads them through `load_prop_items`. An item that isn't loaded draws nothing until the app reloads (app.md → "Props") | A prop without a load-time plan picks its skin when drawn: its file if loaded, else the default for its model |
 | Preview | A second `GpuWorld` (`props`), uploaded from `merged()` when the source returns meshes and drawn after the world in the opaque, cutout and translucent passes (translucent quads sorted like the world's). `upload_world` invalidates the source; `clear_world` drops the props |
 
-- Props wear no armour or items (open question).
 - **Checked:** `props_mesh_with_their_pose_and_skin_file` (default skin quads at the prop's
-  feet, the stand drawn, a raised arm reaching forward, the skin file's texels used), and
+  feet, the stand drawn, a raised arm reaching forward, the skin file's texels used),
+  `mob_props_and_prop_equipment` (a cold cow's 11 boxes, a turned head moving only the head,
+  an iron chestplate adding boxes), `prop_items_name_minecraft_by_default_and_carry_their_dye`, and
   GPU tests that a prop shows in the preview and the path tracer (`aktis-pt/tests/pt_gpu.rs`)
   and in a shader pack (`aktis-sp/tests/engine_gpu.rs`).
 
@@ -831,8 +835,9 @@ playhead's frame (the viewport and jobs pass the frame's clock).
   in use (shield blocking, trident throwing) aren't compared with the game; Aktis never
   draws the in-use poses. (Accepted at M17's review and smoke test; smoke-test rows
   108–109 cover them.)
-- Props (M17 task 4) wear no armour or held items, and only players and armor stands can be
-  props. (Decided M17: roadmap M20 task 6.)
+- Prop equipment has no armour trims, enchantment glint or other item components, and
+  only players and armor stands wear it; mob props have no body or leg pose. (Decided at
+  M20.)
 - Framed maps, text displays and item components are checked on fixtures only (neither test
   save has them): the map's 1/128 lift and turn direction, the text display's 1 px shift and
   its back face haven't been compared with the game. Map markers and the frame's map

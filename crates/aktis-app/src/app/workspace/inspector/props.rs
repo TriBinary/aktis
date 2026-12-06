@@ -1,10 +1,12 @@
-//! Inspector › Props (M17 task 4): players and armor stands placed by hand. A list (add,
-//! rename, delete), then the chosen prop's position, yaw and part angles (each with its ◆),
-//! skin and stand options. Place drops the prop on the next block clicked in the viewport.
-//! See `docs/subsystems/app.md` → "Props".
+//! Inspector › Props (M17 task 4): players, armor stands and (M20 task 6) mobs placed by
+//! hand. A list (add, rename, delete), then the chosen prop's position, yaw and part angles
+//! (each with its ◆), skin, stand or mob options and (players and stands) worn and held
+//! items. Place drops the prop on the next block clicked in the viewport. See
+//! `docs/subsystems/app.md` → "Props".
 
+use aktis_assets::DyeColor;
 use aktis_scene::prop::{MAX_PROPS, unique_prop_name, valid_prop_name};
-use aktis_scene::{Prop, PropField, PropKind, PropName, SkinModel};
+use aktis_scene::{DyeRgb, EquipmentSlot, Prop, PropField, PropKind, PropName, SkinModel};
 
 use super::*;
 
@@ -21,6 +23,107 @@ pub(in crate::app) struct PropsState {
     pub(in crate::app) download: Option<(String, crate::skins::SkinDownload)>,
     /// Place is on for this prop: the next click in the viewport moves it there.
     pub(in crate::app) place: Option<String>,
+    /// A viewport gizmo drag in progress.
+    pub(in crate::app) drag: Option<crate::gizmo::Drag>,
+}
+
+/// A kind's label (and a new prop's name).
+pub(in crate::app) fn kind_label(k: PropKind) -> &'static str {
+    match k {
+        PropKind::Player => "Player",
+        PropKind::ArmorStand => "Armor stand",
+        PropKind::Cow => "Cow",
+        PropKind::Mooshroom => "Mooshroom",
+        PropKind::Pig => "Pig",
+        PropKind::Sheep => "Sheep",
+        PropKind::Chicken => "Chicken",
+        PropKind::Squid => "Squid",
+        PropKind::GlowSquid => "Glow squid",
+    }
+}
+
+/// A slot's label.
+fn slot_label(s: EquipmentSlot) -> &'static str {
+    match s {
+        EquipmentSlot::Head => "Head",
+        EquipmentSlot::Chest => "Chest",
+        EquipmentSlot::Legs => "Legs",
+        EquipmentSlot::Feet => "Feet",
+        EquipmentSlot::Mainhand => "Main hand",
+        EquipmentSlot::Offhand => "Off hand",
+    }
+}
+
+/// A variant's or dye's label: `light_blue` → "Light blue".
+fn pretty(id: &str) -> String {
+    let id = id
+        .strip_prefix("minecraft:")
+        .unwrap_or(id)
+        .replace('_', " ");
+    let mut c = id.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
+/// Most matches an item picker lists.
+const PICKER_ROWS: usize = 60;
+
+/// A searchable item combo box for `value` (an item id, empty = none) from `items`. The
+/// search text lives in egui's memory while the list is open. Returns whether the value
+/// changed.
+fn item_picker(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    value: &mut String,
+    items: &[String],
+) -> bool {
+    let mut changed = false;
+    let search_id = ui.make_persistent_id(("item search", &salt));
+    let mut search: String = ui.data_mut(|d| d.get_temp(search_id).unwrap_or_default());
+    let shown = if value.is_empty() {
+        "None".to_owned()
+    } else {
+        value.strip_prefix("minecraft:").unwrap_or(value).to_owned()
+    };
+    let width = ui.available_width().max(80.0);
+    let r = egui::ComboBox::from_id_salt(salt)
+        .selected_text(shown)
+        .width(width)
+        .height(260.0)
+        .show_ui(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut search)
+                    .hint_text("Search")
+                    .desired_width(f32::INFINITY),
+            )
+            .request_focus();
+            if ui.selectable_label(value.is_empty(), "None").clicked() {
+                value.clear();
+                changed = true;
+            }
+            let needle = search.trim().to_lowercase().replace(' ', "_");
+            for id in items
+                .iter()
+                .filter(|i| needle.is_empty() || i.contains(&needle))
+                .take(PICKER_ROWS)
+            {
+                let label = id.strip_prefix("minecraft:").unwrap_or(id);
+                if ui.selectable_label(value == id, label).clicked() {
+                    *value = id.clone();
+                    changed = true;
+                }
+            }
+        });
+    // Closed: the next open starts with an empty search.
+    ui.data_mut(|d| {
+        if r.inner.is_some() {
+            d.insert_temp(search_id, search);
+        } else {
+            d.remove::<String>(search_id);
+        }
+    });
+    changed
 }
 
 /// What the tab asks for beyond field edits (applied after the edit is routed).
@@ -66,29 +169,39 @@ fn vec3_drags(ui: &mut egui::Ui, v: &mut glam::Vec3, speed: f64, suffix: &str) {
     }
 }
 
-/// The tab. `edit` is the shown scene being edited; `has_world` enables Place;
-/// `downloading` is a skin download running.
+/// The tab. `edit` is the shown scene being edited; `has_world` enables Place; `items`
+/// are the loaded world's item ids (empty without a world).
 pub(super) fn props_ui(
     ui: &mut egui::Ui,
     edit: &mut Scene,
     state: &mut PropsState,
     keys: &mut Keys<'_>,
     has_world: bool,
+    items: &[String],
 ) -> Vec<PropAction> {
     let mut actions = Vec::new();
     ui.add_space(8.0);
     keys.spacer(ui, |ui| {
         theme::row(ui, "Add", |ui| {
             let room = edit.props.len() < MAX_PROPS;
-            if ui.add_enabled(room, egui::Button::new("Player")).clicked() {
-                actions.push(PropAction::Add(PropKind::Player));
+            for kind in [PropKind::Player, PropKind::ArmorStand] {
+                if ui
+                    .add_enabled(room, egui::Button::new(kind_label(kind)))
+                    .clicked()
+                {
+                    actions.push(PropAction::Add(kind));
+                }
             }
-            if ui
-                .add_enabled(room, egui::Button::new("Armor stand"))
-                .clicked()
-            {
-                actions.push(PropAction::Add(PropKind::ArmorStand));
-            }
+            ui.add_enabled_ui(room, |ui| {
+                ui.menu_button("Mob", |ui| {
+                    for kind in PropKind::ALL.into_iter().filter(|k| k.is_mob()) {
+                        if ui.button(kind_label(kind)).clicked() {
+                            actions.push(PropAction::Add(kind));
+                            ui.close();
+                        }
+                    }
+                });
+            });
         });
     });
     if edit.props.is_empty() {
@@ -176,7 +289,7 @@ pub(super) fn props_ui(
             ui.add(egui::DragValue::new(&mut prop.yaw).speed(0.5).suffix("°"))
         });
     });
-    for f in &PropField::ALL[2..] {
+    for f in &prop.kind.fields()[2..] {
         let v = f.vec3_mut(prop).expect("parts are vectors");
         ui.horizontal(|ui| {
             keys.button(ui, Property::Prop(handle, *f));
@@ -249,6 +362,39 @@ pub(super) fn props_ui(
                 });
             }
         }
+        kind => mob_options(ui, prop, kind, keys),
+    }
+    if !prop.kind.is_mob() {
+        theme::rule(ui);
+        theme::section(ui, "Equipment");
+        for slot in EquipmentSlot::ALL {
+            keys.spacer(ui, |ui| {
+                theme::row(ui, slot_label(slot), |ui| {
+                    let name = prop.name.clone();
+                    let value = prop.equipment.item_mut(slot);
+                    if items.is_empty() {
+                        // No world: the id can still be typed.
+                        ui.add(egui::TextEdit::singleline(value).hint_text("Item id"));
+                    } else {
+                        item_picker(ui, ("prop item", name, slot), value, items);
+                    }
+                });
+            });
+            let leather = prop.equipment.item(slot).contains("leather_");
+            if let (true, Some(dye)) = (leather, prop.equipment.dye_mut(slot)) {
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "", |ui| {
+                        let mut on = dye.is_some();
+                        if ui.checkbox(&mut on, "Dye").changed() {
+                            *dye = on.then_some(DyeRgb([0xA0, 0x65, 0x40]));
+                        }
+                        if let Some(d) = dye {
+                            ui.color_edit_button_srgb(&mut d.0);
+                        }
+                    });
+                });
+            }
+        }
     }
     theme::rule(ui);
     keys.spacer(ui, |ui| {
@@ -261,16 +407,66 @@ pub(super) fn props_ui(
     actions
 }
 
+/// A mob's options: variant, wool colour and sheared (sheep), baby.
+fn mob_options(ui: &mut egui::Ui, prop: &mut Prop, kind: PropKind, keys: &mut Keys<'_>) {
+    let variants = kind.variants();
+    if !variants.is_empty() {
+        keys.spacer(ui, |ui| {
+            theme::row(ui, "Variant", |ui| {
+                let mut v = variants
+                    .iter()
+                    .position(|v| *v == prop.variant)
+                    .unwrap_or(0);
+                let labels: Vec<String> = variants.iter().map(|v| pretty(v)).collect();
+                let options: Vec<(usize, &str)> = labels
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| (i, l.as_str()))
+                    .collect();
+                if theme::segmented(ui, &mut v, &options) {
+                    prop.variant = variants[v].to_owned();
+                }
+            });
+        });
+    }
+    if kind == PropKind::Sheep {
+        keys.spacer(ui, |ui| {
+            theme::row(ui, "Wool", |ui| {
+                let current = DyeColor::from_name(&prop.color).unwrap_or(DyeColor::White);
+                egui::ComboBox::from_id_salt(("prop wool", &prop.name))
+                    .selected_text(pretty(current.name()))
+                    .show_ui(ui, |ui| {
+                        for c in DyeColor::ALL {
+                            if ui
+                                .selectable_label(c == current, pretty(c.name()))
+                                .clicked()
+                            {
+                                prop.color = if c == DyeColor::White {
+                                    String::new()
+                                } else {
+                                    c.name().to_owned()
+                                };
+                            }
+                        }
+                    });
+            });
+        });
+        keys.spacer(ui, |ui| {
+            theme::row(ui, "Sheared", |ui| ui.checkbox(&mut prop.sheared, ""));
+        });
+    }
+    keys.spacer(ui, |ui| {
+        theme::row(ui, "Baby", |ui| ui.checkbox(&mut prop.baby, ""));
+    });
+}
+
 impl AktisApp {
     /// Applies the Props tab's actions to the base scene and the timeline.
     pub(super) fn apply_prop_actions(&mut self, actions: Vec<PropAction>) {
         for a in actions {
             match a {
                 PropAction::Add(kind) => {
-                    let base = match kind {
-                        PropKind::Player => "Player",
-                        PropKind::ArmorStand => "Armor stand",
-                    };
+                    let base = kind_label(kind);
                     let name = unique_prop_name(&self.scene.props, base);
                     let at = self.new_prop_position();
                     let mut prop = Prop::new(kind, &name, at);

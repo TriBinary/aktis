@@ -112,11 +112,18 @@ pub(crate) struct EntityAssets {
 }
 
 impl EntityAssets {
-    /// Loads what `entities` refer to; players take their skins from `skins`.
-    pub(crate) fn load(builder: &mut EntryBuilder<'_>, entities: &[Entity], skins: &Skins) -> Self {
+    /// Loads what `entities` refer to; players take their skins from `skins`. Also what
+    /// props may need: their textures, and `prop_items` (M20 task 6).
+    pub(crate) fn load(
+        builder: &mut EntryBuilder<'_>,
+        entities: &[Entity],
+        skins: &Skins,
+        prop_items: &[String],
+    ) -> Self {
         let mut a = Self::default();
         a.prepare_texts(builder, entities);
         LivingAssets::load_prop_textures(&mut a, builder, skins);
+        LivingAssets::load_prop_items(&mut a, builder, skins, prop_items);
         for e in entities {
             match &e.kind {
                 EntityKind::Painting(p) => {

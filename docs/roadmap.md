@@ -2957,10 +2957,17 @@ Answers (maintainer, 2026-12-06, all defaults):
 - [ ] 5. **Temporal denoising** (pt, app) *(M15 task 10, M7)*: a reprojection pass with
       motion vectors (OIDN has no temporal mode). *Verify:* lower frame-to-frame flicker on a
       test sequence.
-- [ ] 6. **Props II** (scene, render, app) *(M17 leftover, decisions 8–9; render-core.md,
+- [x] 6. **Props II** (scene, render, app) *(M17 leftover, decisions 8–9; render-core.md,
       scene.md)*: armour and held items on props (the save entities' equipment drawing),
       the seven save mobs as props, and a gizmo to drag a prop in the viewport. *Verify:*
-      project round trip with equipment and a mob prop; a dragged prop's position.
+      project round trip with equipment and a mob prop; a dragged prop's position. Done
+      (round 3): `PropEquipment` and seven mob kinds (ADR 0037 amendment), item pickers and
+      mob options in Inspector › Props, held items loaded with the world (a reload when a
+      prop names a new one), and `gizmo.rs` with arrows and a yaw ring; tests in
+      `prop.rs`, `project_file/tests.rs`, `mesh/tests.rs`, `loader.rs` and `gizmo.rs`.
+      Found while building: a mooshroom's mushroom block was loaded even where the pack has
+      none, which would have reported it as an unknown block; it now loads only when the
+      blockstate file exists.
 
 ### M21: Projects II (planned)
 

@@ -1,10 +1,13 @@
 //! Props (M17 task 4): the scene's placed players and armor stands, meshed apart from the
 //! world into one small mesh per prop, so engines can redraw them in milliseconds whenever a
 //! prop moves (ADR 0037). They are drawn by the same code as the save's players and armor
-//! stands (`living.rs`), with textures the meshing assets always load.
+//! stands (`living.rs`), with textures the meshing assets always load. M20 task 6 adds their
+//! worn and held items and the seven save mobs as props.
 
-use aktis_scene::{Prop, PropKind, PropPose, SkinModel};
-use aktis_world::{ArmorStand, Entity, EntityKind, PlayerData, Pose};
+use aktis_scene::{EquipmentSlot, Prop, PropEquipment, PropKind, PropPose, SkinModel};
+use aktis_world::{
+    ArmorStand, Entity, EntityKind, Equipment, ItemStack, Mob, MobKind, PlayerData, Pose,
+};
 use glam::{IVec3, Vec3};
 
 use super::entity::Sink;
@@ -63,14 +66,97 @@ fn pose(p: PropPose) -> Pose {
     }
 }
 
-/// A prop as the entity the mesher draws (id `minecraft:player` or `minecraft:armor_stand`,
-/// M19 task 5). A player's skin file is looked up in the meshing
+/// An item stack of `id` (empty = none), dyed `dye`.
+pub fn prop_item(id: &str, dye: Option<[u8; 3]>) -> Option<ItemStack> {
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    let id = if id.contains(':') {
+        id.to_owned()
+    } else {
+        format!("minecraft:{id}")
+    };
+    let mut components = aktis_assets::ItemComponents::default();
+    if let Some(rgb) = dye {
+        components.dyed_color = Some(rgb);
+        components.present.insert("minecraft:dyed_color".into());
+    }
+    Some(ItemStack {
+        id,
+        count: 1,
+        components,
+        map: None,
+        block_data: Default::default(),
+    })
+}
+
+/// A prop's equipment as the mesher's.
+fn equipment(e: &PropEquipment) -> Equipment {
+    let slot = |s: EquipmentSlot| prop_item(e.item(s), e.dye(s).map(|d| d.0));
+    Equipment {
+        head: slot(EquipmentSlot::Head),
+        chest: slot(EquipmentSlot::Chest),
+        legs: slot(EquipmentSlot::Legs),
+        feet: slot(EquipmentSlot::Feet),
+        mainhand: slot(EquipmentSlot::Mainhand),
+        offhand: slot(EquipmentSlot::Offhand),
+        left_handed: false,
+    }
+}
+
+/// The save mob a mob prop kind draws as, with its entity id.
+pub fn mob_kind(kind: PropKind) -> Option<(MobKind, &'static str)> {
+    Some(match kind {
+        PropKind::Cow => (MobKind::Cow, "minecraft:cow"),
+        PropKind::Mooshroom => (MobKind::Mooshroom, "minecraft:mooshroom"),
+        PropKind::Pig => (MobKind::Pig, "minecraft:pig"),
+        PropKind::Sheep => (MobKind::Sheep, "minecraft:sheep"),
+        PropKind::Chicken => (MobKind::Chicken, "minecraft:chicken"),
+        PropKind::Squid => (MobKind::Squid, "minecraft:squid"),
+        PropKind::GlowSquid => (MobKind::GlowSquid, "minecraft:glow_squid"),
+        PropKind::Player | PropKind::ArmorStand => return None,
+    })
+}
+
+/// A mob prop's look: its variant when the kind has it (else the default), wool colour,
+/// sheared and baby flags, head angles.
+fn prop_mob(p: &Prop, kind: MobKind) -> Mob {
+    let variants = p.kind.variants();
+    let variant = variants
+        .iter()
+        .find(|v| **v == p.variant.trim())
+        .or(variants.first())
+        .map(|v| format!("minecraft:{v}"));
+    let color = aktis_assets::DyeColor::from_name(p.color.trim())
+        .and_then(|d| aktis_assets::DyeColor::ALL.iter().position(|c| *c == d))
+        .map_or(0, |i| i as u8);
+    Mob {
+        kind,
+        baby: p.baby,
+        variant,
+        color,
+        sheared: p.sheared,
+        head: p.head,
+    }
+}
+
+/// A prop as the entity the mesher draws (id `minecraft:player`, `minecraft:armor_stand`
+/// or the mob's, M19 task 5). A player's skin file is looked up in the meshing
 /// assets' skins under the prop's `skin` path (see `aktis_assets::Skins::insert_prop_skin`).
 pub fn prop_entity(p: &Prop) -> Entity {
+    if let Some((mob, id)) = mob_kind(p.kind) {
+        return Entity {
+            id: id.into(),
+            pos: p.position.as_dvec3(),
+            rotation: [p.yaw, 0.0],
+            kind: EntityKind::Mob(prop_mob(p, mob)),
+        };
+    }
     let kind = match p.kind {
         PropKind::Player => EntityKind::Player(PlayerData {
             id: None,
-            equipment: Default::default(),
+            equipment: equipment(&p.equipment),
             pose: pose(p.pose()),
             skin: (!p.skin.is_empty()).then(|| p.skin.clone()),
             slim: Some(p.model == SkinModel::Slim),
@@ -82,12 +168,13 @@ pub fn prop_entity(p: &Prop) -> Entity {
             base_plate: p.base_plate,
             invisible: false,
             marker: false,
-            equipment: Default::default(),
+            equipment: equipment(&p.equipment),
         }),
+        _ => unreachable!("mobs returned above"),
     };
     let id = match p.kind {
         PropKind::Player => "minecraft:player",
-        PropKind::ArmorStand => "minecraft:armor_stand",
+        _ => "minecraft:armor_stand",
     };
     Entity {
         id: id.into(),

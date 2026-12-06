@@ -403,7 +403,7 @@ struct LoadedWorldData {
     /// The shader pack built for it.
     pack: Option<(PathBuf, aktis_sp::OptionValues)>,
     /// The prop skins loaded with it (M17 task 4).
-    prop_skins: crate::loader::PropSkins,
+    prop_assets: crate::loader::PropAssets,
 }
 
 /// A GPU device of its own, with every limit the adapter has and timestamps when there.
@@ -451,11 +451,11 @@ impl Stage {
             .request()
             .map_err(|missing| Failure::Render(missing.join(" ")))?;
         let engine = spec.engine;
-        let skins = crate::loader::prop_skins(self.root.as_deref(), &spec.scene.props);
+        let skins = crate::loader::prop_assets(self.root.as_deref(), &spec.scene.props);
         let loaded = self
             .world
             .as_ref()
-            .is_some_and(|(r, e, d)| *r == request && *e == engine && d.prop_skins == skins);
+            .is_some_and(|(r, e, d)| *r == request && *e == engine && d.prop_assets == skins);
         if !loaded {
             self.world = None;
             self.preview.clear_world();
@@ -473,7 +473,7 @@ impl Stage {
             }
             let world = load_world(load, skins.clone(), engine)?;
             let mut data = self.upload(world, engine)?;
-            data.prop_skins = skins;
+            data.prop_assets = skins;
             self.world = Some((request, engine, data));
         }
         let (_, _, data) = self.world.as_mut().expect("just loaded");
@@ -594,7 +594,7 @@ impl Stage {
             tags: w.tags,
             pack_world,
             pack: None,
-            prop_skins: Vec::new(),
+            prop_assets: Default::default(),
         })
     }
 
@@ -845,14 +845,14 @@ impl Stage {
 /// Loads `request`'s world with the geometry `engine` renders, reporting the stages.
 fn load_world(
     request: LoadRequest,
-    prop_skins: crate::loader::PropSkins,
+    prop_assets: crate::loader::PropAssets,
     engine: EngineChoice,
 ) -> Result<LoadedWorld, Failure> {
     eprintln!("loading {}", request.world.display());
     let started = Instant::now();
     let mut task = LoadTask::spawn(
         request,
-        prop_skins,
+        prop_assets,
         None,
         Residency::for_engine(engine),
         None,

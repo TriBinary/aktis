@@ -244,8 +244,11 @@ struct WorldInfo {
     from_panel: bool,
     /// What was loaded (the packs panel compares and reuses it for Apply).
     request: LoadRequest,
-    /// The prop skins loaded with it (M17 task 4); a change reloads with the same blocks.
-    prop_skins: crate::loader::PropSkins,
+    /// The prop skins and items loaded with it (M17 task 4, M20 task 6); a change reloads
+    /// with the same blocks.
+    prop_assets: crate::loader::PropAssets,
+    /// Item ids of the world's jar, mods and packs, for the props' item pickers (M20).
+    items: Arc<Vec<String>>,
     /// The world's blocks, kept so Apply skips reading chunks.
     blocks: Reuse,
     /// This load reused the previous load's blocks.
@@ -312,7 +315,7 @@ struct PendingLoad {
     task: LoadTask,
     request: LoadRequest,
     /// The prop skins it loads (M17 task 4).
-    prop_skins: crate::loader::PropSkins,
+    prop_assets: crate::loader::PropAssets,
     from_panel: bool,
     /// Started by re-centring (M8 task 9): the centre follows the camera, not the user.
     recentre: bool,
@@ -1000,7 +1003,7 @@ impl eframe::App for AktisApp {
         theme::begin_frame(ui.ctx());
         self.poll_load();
         self.maybe_recentre();
-        self.maybe_reload_prop_skins();
+        self.maybe_reload_prop_assets();
         self.sync_prop_download();
         self.live_reload_tick(ui.ctx());
         self.sync_residency();

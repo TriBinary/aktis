@@ -31,7 +31,15 @@ fn full() -> ProjectFile {
     let mut stand = aktis_scene::Prop::new(aktis_scene::PropKind::ArmorStand, "Stand", Vec3::ZERO);
     stand.small = true;
     stand.base_plate = false;
-    scene.props = vec![steve, stand];
+    // M20 task 6: equipment with a leather dye, and a mob.
+    steve.equipment.mainhand = "minecraft:diamond_sword".into();
+    steve.equipment.feet = "minecraft:leather_boots".into();
+    steve.equipment.feet_dye = Some(aktis_scene::DyeRgb([0xA0, 0x65, 0x40]));
+    let mut sheep = aktis_scene::Prop::new(aktis_scene::PropKind::Sheep, "Sheep", Vec3::X);
+    sheep.color = "lime".into();
+    sheep.sheared = true;
+    sheep.baby = true;
+    scene.props = vec![steve, stand, sheep];
     let mut timeline = Timeline {
         fps: 24,
         duration: 8.0,
