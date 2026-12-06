@@ -19,8 +19,9 @@ v10.1.8 renders with shadows and Complementary Reimagined r5.10 renders. The par
 
 Not yet: raw and resource-location custom textures, `shadowcomp` and other compute passes,
 images, `dh_shadow` (far terrain casts no shadow), clouds/weather/hand/particles/entity programs (Aktis's
-few entities are drawn as terrain), shadow culling and `shadowEntities`, pack options (pack
-defaults only). See "Compatibility table" and "Performance". `PackMesh::heap_bytes()` and
+few entities are drawn as terrain), shadow culling and `shadowEntities`. See "Compatibility
+table" and "Performance". Pack options can be changed (M19 task 1, ADR 0041; see
+"Options"). `PackMesh::heap_bytes()` and
 `ShaderPackRenderer::world_gpu_bytes()` count the pack geometry's memory (M8 task 1:
 209 bytes per quad, the largest per-chunk cost; see far-terrain.md → "Measurements").
 Pack geometry is kept only while the engine
@@ -55,7 +56,7 @@ ShaderPack::open(path, &Environment)   .zip or folder → files below shaders/ (
 | Dimensions | `dimension.<folder> = <ids…>`, `*` = any; folders that don't exist are ignored. Without the file: `world0` → overworld and `*`, `world-1` → nether, `world1` → end. `dimension_folder(id)`: the id's folder, else `*`'s, else the root `""`. A dimension folder replaces the root programs completely (no merging, as in Iris) |
 | Programs (`programs`) | Stage files `<name>.vsh/.fsh/.gsh/.tcs/.tes/.csh` directly in the folder, grouped by name. Kinds: single programs (`PROGRAMS`, with fallbacks), passes `setup`, `begin`, `shadowcomp`, `prepare`, `deferred`, `composite` with index 0 = bare name and 1–99, and unknown names (ignored, e.g. Colorwheel's `clrwl_*`). Usable = enabled and vertex + fragment (or compute). `resolve(name)` walks the fallback chain; `passes(group)` lists usable passes in index order |
 | Enables | `program.<folder>/<name>.enabled`, else `program.<name>.enabled`: an expression over the options (on = 1, off = 0), e.g. `TAA && !RETRO_FILTER`; no key = enabled |
-| Options (`options`) | OptiFine/Iris line rules (table in `options.rs`): boolean `#define` (on) / `//#define` (off), value `#define NAME v // [a b c]`, `const int/float/bool` for Iris's fixed list of const names. A boolean `#define` needs an `#ifdef`/`#ifndef` reference somewhere; conflicting declarations are dropped as ambiguous. Defaults only for now |
+| Options (`options`) | OptiFine/Iris line rules (table in `options.rs`): boolean `#define` (on) / `//#define` (off), value `#define NAME v // [a b c]`, `const int/float/bool` for Iris's fixed list of const names. A boolean `#define` needs an `#ifdef`/`#ifndef` reference somewhere; conflicting declarations are dropped as ambiguous. Values other than the defaults: see "Options" |
 | Properties (`properties`) | Java properties (`=`/`:` separators, `\` continuations, `#`/`!` comments) after a C-style preprocessor (`#if/#ifdef/#ifndef/#elif/#else/#endif/#define/#undef`, C expressions with `defined`). Every entry is kept in order; typed so far: `program.*.enabled`, `uniform.*` / `variable.*` (custom uniforms, expressions stored as text), `with_prefix("texture.")` etc. Custom textures and blends are read by the runner (`runner::custom`, `buffer_blends`) |
 
 ### Programs and fallbacks
@@ -92,6 +93,47 @@ What Iris 1.11.4 defines, re-implemented (Iris is the behavioural reference, no 
 | `MC_RENDER_STAGE_<NAME>` | Index in Iris's order: NONE 0, SKY, SUNSET, CUSTOM_SKY, SUN, MOON, STARS 6, VOID, TERRAIN_SOLID 8, TERRAIN_CUTOUT_MIPPED, TERRAIN_CUTOUT, ENTITIES 11, BLOCK_ENTITIES, DESTROY, OUTLINE, DEBUG, HAND_SOLID 16, TERRAIN_TRANSLUCENT 17, TRIPWIRE, PARTICLES, CLOUDS 20, RAIN_SNOW, WORLD_BORDER, HAND_TRANSLUCENT 23 |
 | `DISTANT_HORIZONS` | Defined while far terrain is drawn (`Environment::distant_horizons`, M8 task 8), for every program |
 | Not defined | `MC_GL_ARB_*` extensions, mod macros (`DISTANT_HORIZONS_TEXTURES`, …), `IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*` (until Aktis does what they promise) |
+
+## Options (M19 task 1, working)
+
+A pack's options can be changed (ADR 0041). OptiFine's documented format, with Iris as the
+behavioural reference (re-implemented, no code copied).
+
+```text
+ShaderPack::set_option_values(&values)   or with_option_values(values)
+  ├─ OptionSet::clean        known options, valid values, only those ≠ default
+  ├─ OptionSet::rewrite      each scanned file that declares a changed option, line by line
+  └─ shaders.properties      read again with the new macros (enables, textures, menu)
+ShaderPack::menu() → OptionMenu   screens, sliders, profiles, labels
+```
+
+| Piece | Rule |
+|---|---|
+| Values (`OptionValues`) | Name → text; `"true"`/`"false"` for on/off options (also accepted: `on`/`off`, `1`/`0`). A value option takes only the values of its `[ ]` list. Unknown names and invalid values are dropped with a log line |
+| Rewriting (`OptionSet::rewrite`) | Only lines the discovery rules count as declarations: an on/off `#define` gains or loses its leading `//` (indent and comment kept), a value `#define` or `const` gets the new value in place. CRLF line ends are kept. `ShaderPack::text` serves rewritten files, so compiling and `const` directives (`shadowMapResolution`, …) see the values; `ShadowSettings` takes an option's current value |
+| Macros | `defines()` holds the current values, for `shaders.properties`, `block.properties` and `program.*.enabled` |
+| Screens (`menu`) | `screen = …` is the main screen, `screen.<NAME> = …` the others. Items: an option name, `[NAME]` (a link; dropped if that screen doesn't exist), `<empty>`, `<profile>`, `*` (every option on no screen, by name). Names that aren't options are dropped. Without `screen` the main screen lists every option by name. `screen.*.columns` is ignored |
+| Sliders | `sliders = …`: value options shown as sliders over their allowed values |
+| Profiles | `profile.<NAME> = A !B C:v D=v profile.OTHER` (`A` on, `B` off, `C`/`D` set, `OTHER` first; 16 levels at most), in file order. The current profile is the first whose values all match (else "Custom"); applying one sets its values and keeps the others |
+| Labels (`menu::Lang`) | `lang/en_us.lang` (any case): `option.X`, `option.X.comment` (tooltip), `screen.X`, `value.X.v`, `profile.X`; `§` colour codes dropped. Missing labels show the raw name |
+| Iris's file | `options::parse_iris_options` reads `shaderpacks/<pack>.txt` (`NAME=value`); the app seeds a project's values from it once (see [app.md → Shader packs](app.md#shader-packs)) |
+
+Tests: unit tests of values, cleaning, rewriting (every declaration kind, CRLF, nothing
+when unchanged), Iris's file, screens (links, `*`, unknown names, sliders), profiles
+(includes, a loop, matching, applying) and labels; `pack_load.rs` →
+`option_values_rewrite_sources_and_reread_properties` (rewritten files, enables and
+properties follow, back to the defaults); `compile_rules.rs` →
+`option_values_change_the_compiled_program` (an on/off and a value option decide which
+uniforms the compiled program has).
+
+Real packs (`pack_census.rs` → `option_menu_of_the_pack`, release, M5 Max, 2026-12-06):
+
+| Pack | Screens | Items | Sliders | Profiles | Labelled | Profiles applied |
+|---|---|---|---|---|---|---|
+| BSL v10.1.8 | 67 | 630 | 251 | 5 (Minimum … Ultra) | 364 of 385 options | Each reads back as the current profile; enabled programs 25 (Minimum) to 29 (High = the defaults), all compile |
+| Complementary r5.10 | 51 | 541 | 163 | 8 (Potato … Complementary) | 312 of 411 | Each reads back as current; 27–29 programs, all compile except `dh_terrain`/`dh_water` (no `DISTANT_HORIZONS` in the census, as before) |
+
+Every screen of both packs is reachable from the main screen.
 
 ## Compiling (M5 task 3, working)
 
@@ -720,5 +762,9 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
   the same texture (undefined in GL). (Default: keep; watch for packs that rely on it.)
 - Integer vertex input declarations (`in ivec2 mc_Entity`) can't read the float buffer.
   (Default: error in task 7 until a pack needs them.)
-- How to expose a pack's option menu in Aktis's simple UI?
+- A changed option compiles the whole pack again (about 0.5–2 s for BSL or Complementary).
+  (Default: keep; recompile only programs that include a changed file if it feels slow.)
+- Options are saved per pack file name, so two packs with the same name share their values
+  (ADR 0041). (Default: keep; invalid values are dropped.)
+- `screen.*.columns` is ignored: the options panel is one column. (Default: keep.)
 - Fallback plan: an optional Fabric + Iris backend controlled by Aktis, if emulation stalls?

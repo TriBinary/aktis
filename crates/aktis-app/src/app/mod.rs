@@ -4,8 +4,10 @@
 //! project files, and the Video workspace's timeline, queue and encoding). See
 //! `docs/subsystems/app.md` → "Modules".
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::theme;
 
@@ -409,6 +411,18 @@ pub struct AktisApp {
     live_reload: Option<live_reload::LiveReload>,
     /// `--shaderpack`: the pack for this run (not saved), and the engine to save instead.
     shader_pack_override: Option<(PathBuf, EngineChoice)>,
+    /// Shader-pack option values per pack file name (`[engine] shader_options`, M19
+    /// task 1).
+    shader_options: BTreeMap<String, aktis_sp::OptionValues>,
+    /// The values builds use: `shader_options` as it was
+    /// [`crate::pack_options::REBUILD_DELAY`] after the last edit.
+    shader_options_applied: BTreeMap<String, aktis_sp::OptionValues>,
+    /// When the options were last edited, until the build has them.
+    shader_options_edited: Option<Instant>,
+    /// Packs whose Iris options file was looked for this session.
+    shader_options_seeded: std::collections::BTreeSet<String>,
+    /// The pack options panel (open, screen).
+    pack_options: crate::pack_options::PanelState,
     /// Last load or render error, shown in the viewport.
     error: Option<String>,
     frame_rate: FrameRate,
@@ -521,8 +535,9 @@ pub struct AktisApp {
     queue_job: Option<u64>,
     /// The world load the queue started for its job.
     queue_loading: Option<LoadRequest>,
-    /// The current job's shader pack (built instead of the editor's while the queue runs).
-    queue_pack: Option<PathBuf>,
+    /// The current job's shader pack and its option values (built instead of the editor's
+    /// while the queue runs).
+    queue_pack: Option<(PathBuf, aktis_sp::OptionValues)>,
     /// The current job's engine: its geometry is kept on the GPU while the queue prepares
     /// or renders it, whichever engine the viewport shows (ADR 0020).
     queue_engine: Option<EngineChoice>,
@@ -621,6 +636,11 @@ impl AktisApp {
             player: None,
             live_reload: None,
             shader_pack_override: None,
+            shader_options: BTreeMap::new(),
+            shader_options_applied: BTreeMap::new(),
+            shader_options_edited: None,
+            shader_options_seeded: Default::default(),
+            pack_options: Default::default(),
             error: None,
             frame_rate: FrameRate::default(),
             look_anchor: None,

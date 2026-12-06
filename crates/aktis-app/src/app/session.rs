@@ -464,7 +464,7 @@ impl AktisApp {
     }
     /// The shader pack to render with: `--shaderpack`, else the instance's choice.
     pub(in crate::app) fn chosen_shader_pack(&self) -> Option<PathBuf> {
-        if let Some(pack) = &self.queue_pack {
+        if let Some((pack, _)) = &self.queue_pack {
             return Some(pack.clone());
         }
         match &self.shader_pack_override {
@@ -475,9 +475,64 @@ impl AktisApp {
                 .and_then(|c| c.selected.clone()),
         }
     }
+    /// The option values builds of `pack` use: the queued job's, else the project's as of
+    /// [`crate::pack_options::REBUILD_DELAY`] after the last edit (M19 task 1).
+    pub(in crate::app) fn build_shader_options(&self, pack: &Path) -> aktis_sp::OptionValues {
+        if let Some((_, options)) = &self.queue_pack {
+            return options.clone();
+        }
+        self.shader_options_applied
+            .get(&crate::packs::pack_name(pack))
+            .cloned()
+            .unwrap_or_default()
+    }
+    /// Seeds a pack's option values from Iris's `shaderpacks/<pack>.txt` the first time the
+    /// project uses the pack (it has no table for it yet); the file is never written.
+    fn seed_shader_options(&mut self, pack: &Path) {
+        let name = crate::packs::pack_name(pack);
+        if self.shader_options.contains_key(&name)
+            || !self.shader_options_seeded.insert(name.clone())
+        {
+            return;
+        }
+        let mut txt = pack.as_os_str().to_owned();
+        txt.push(".txt");
+        let Ok(text) = std::fs::read(&txt) else {
+            return;
+        };
+        // Java properties files are ISO-8859-1.
+        let text: String = text.iter().map(|&c| char::from(c)).collect();
+        let values = aktis_sp::options::parse_iris_options(&text);
+        if values.is_empty() {
+            return;
+        }
+        log::info!(
+            "shader pack {name}: {} option values from {}",
+            values.len(),
+            std::path::Path::new(&txt).display()
+        );
+        self.shader_options.insert(name.clone(), values.clone());
+        self.shader_options_applied.insert(name, values);
+    }
+    /// Hands edited option values to the build once
+    /// [`crate::pack_options::REBUILD_DELAY`] has passed since the last edit.
+    fn settle_shader_options(&mut self) {
+        let Some(at) = self.shader_options_edited else {
+            return;
+        };
+        let wait = crate::pack_options::REBUILD_DELAY - at.elapsed().as_secs_f32();
+        if wait > 0.0 {
+            self.egui_ctx
+                .request_repaint_after(std::time::Duration::from_secs_f32(wait));
+            return;
+        }
+        self.shader_options_applied = self.shader_options.clone();
+        self.shader_options_edited = None;
+    }
     /// Picks up a finished shader-pack build and, with the Shader Pack engine selected,
-    /// starts one when the pack or the world changed.
+    /// starts one when the pack, its option values or the world changed.
     pub(in crate::app) fn sync_shader_pack(&mut self) {
+        self.settle_shader_options();
         let world = self
             .session
             .world
@@ -490,17 +545,27 @@ impl AktisApp {
         let wanted = self.engine == EngineChoice::ShaderPack || self.queue_pack.is_some();
         if wanted && self.session.load.is_none() {
             let pack = self.chosen_shader_pack();
+            if let Some(p) = &pack
+                && self.queue_pack.is_none()
+            {
+                self.seed_shader_options(p);
+            }
+            let options = pack
+                .as_deref()
+                .map(|p| self.build_shader_options(p))
+                .unwrap_or_default();
             let ctx = self.egui_ctx.clone();
             let world = self
                 .session
                 .world
                 .as_ref()
                 .map(|w| (self.session.world_version, &w.pack_world));
-            self.session
-                .shader_packs
-                .sync(&self.session.gpu, pack.as_deref(), world, move || {
-                    ctx.request_repaint()
-                });
+            self.session.shader_packs.sync(
+                &self.session.gpu,
+                pack.as_deref().map(|p| (p, &options)),
+                world,
+                move || ctx.request_repaint(),
+            );
         }
     }
     /// Whether a job's runner holds the engines (the viewport shows its frame).

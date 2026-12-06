@@ -312,7 +312,14 @@ fn m8_big_world() {
             None,
         );
         t.start();
-        crate::shader_pack::build_now(&gpu, &mut sp, pack, Arc::clone(&pack_world)).unwrap();
+        crate::shader_pack::build_now(
+            &gpu,
+            &mut sp,
+            pack,
+            &Default::default(),
+            Arc::clone(&pack_world),
+        )
+        .unwrap();
         sp_bytes = sp.renderer().map(|r| r.world_gpu_bytes());
         t.row(&gpu, "Shader-pack build (meshes, then geometry)", sp_bytes);
         t.row(&gpu, "Steady: Shader Pack engine", None);

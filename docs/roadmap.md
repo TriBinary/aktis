@@ -24,7 +24,7 @@ finishes.
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Done |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Done |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Done |
-| M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Planned |
+| M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | In progress |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Planned |
@@ -2648,7 +2648,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M19: Shader-pack compatibility II (planned)
+### M19: Shader-pack compatibility II (in progress)
 
 Goal: more packs render fully, and their options can be changed. Items from
 [shader-packs.md](subsystems/shader-packs.md#open-questions).
@@ -2657,8 +2657,61 @@ Decisions:
 1. Options UI: generated from `shaders.properties` screens and sliders. [Yes]
 2. Which packs to test against after BSL and Complementary. [Maintainer names them]
 
-- [ ] 1. **Pack options UI** (sp, app): screens, sliders, profiles; saved per pack per project.
-      *Verify:* parsing tests; changing an option rebuilds the pack.
+Answers (maintainer, 2026-12-06, all defaults):
+1. Options UI generated from `shaders.properties` screens, sliders and profiles.
+2. Packs after BSL and Complementary: Photon (compute, images, many options), Sildur's
+   Vibrant (simple, classic) and Complementary Unbound (voxel coloured light through
+   `shadowcomp`).
+3. An Options button in the Render panel's Shader pack section opens a side panel: a
+   breadcrumb through the screens, a Profile dropdown and Reset; booleans are checkboxes,
+   `sliders=` options sliders, other value options dropdowns.
+4. Labels from the pack's `lang/en_us.lang` (`option.X`, `screen.X`, `value.X.v`), else the
+   raw name; `option.X.comment` is the tooltip.
+5. Project file: `[engine.shader_options."<pack file name>"]` with only the values that
+   differ from the defaults, keyed by file name (not path) so projects move between
+   machines; other packs' tables are kept when switching. ADR.
+6. Iris's `shaderpacks/<pack>.txt` is read once as the starting values when a project first
+   uses that pack; never written.
+7. A change rebuilds in the background after 0.5 s; the old image stays until the new one is
+   ready. Render-queue jobs use the project's options.
+8. Images in task 2 (`colorimgN`, `shadowcolorimgN`, `image.<name>=` custom images); formats
+   Metal can't read-write get a write-only path or are logged. ADR for compute and images in
+   the runner.
+9. All compute programs with their dispatch sizes (`workGroups`, `workGroupsRender`):
+   `setup`, `begin`, `shadowcomp` and the compute stages of `prepare`, `deferred` and
+   `composite`; their `texture.begin/setup/shadowcomp.*` custom textures follow.
+10. Raw textures: `TEXTURE_1D/2D/3D` with the common formats and pixel types (`sampler3D`
+    support).
+11. Resource-location textures (`minecraft:…`, `namespace:…`) read at runtime from the
+    instance's asset stack (jar, mods, resource packs); nothing bundled.
+12. `dh_shadow`: far terrain in the shadow pass only when the pack has `dh_shadow` (no
+    fallback), limited to the shadow box (`shadowDistance`).
+13. `gbuffers_clouds` draws the scene's `[clouds]` boxes with the jar's `clouds.png` when
+    clouds are on, render stage CLOUDS.
+14. Weather: an optional `[weather]` scene table (rain strength 0–1, animatable, off by
+    default) driving `rainStrength`, `wetness` and `gbuffers_weather` streaks (rain or snow
+    by biome temperature, the jar's `rain.png` / `snow.png`). Shader packs only; the path
+    tracer ignores it for now (open question). ADR.
+15. Entities, mobs, armour stands, players and props → `gbuffers_entities`; block entities
+    → `gbuffers_block`; `entityId` / `blockEntityId` from `entity.properties` /
+    `block.properties`, one draw per id group; in the shadow pass only when
+    `shadowEntities` / `shadowBlockEntities` allow.
+16. Moon phase: 26.x `celestial/moon/<phase>.png`, else the matching cell of
+    `moon_phases.png`; a new moon draws nothing.
+17. One task at a time in roadmap order, with a review after each. ADRs: pack options in
+    the project file, compute and images in the runner, weather in the scene.
+
+- [x] 1. **Pack options UI** (sp, app): screens, sliders, profiles; saved per pack per project.
+      *Verify:* parsing tests; changing an option rebuilds the pack. Done:
+      `ShaderPack::set_option_values` (values cleaned, declaring lines rewritten as
+      OptiFine and Iris do, `shaders.properties` read again), `aktis_sp::menu`
+      (`OptionMenu`: screens, sliders, profiles, lang labels), `parse_iris_options`; the
+      app's Options row and panel (`pack_options`), `[engine.shader_options]` per pack file
+      name (ADR 0041), seeding from Iris's `.txt`, a rebuild 0.5 s after the last edit, and
+      the queue and `aktis render` using the job's values. Tests: parsing, rewriting,
+      profiles, a handmade pack's enables and compiled uniforms, project round trip, and the
+      GPU build test now rebuilds on an option change. Not yet checked by eye with a real
+      pack (smoke-test row 119).
 - [ ] 2. **Compute passes** (sp): `.csh` programs and their dispatch sizes. *Verify:* fixture pack.
 - [ ] 3. **Raw and resource-location custom textures** (sp). *Verify:* fixture pack.
 - [ ] 4. **`dh_shadow`** (sp): far terrain in the shadow pass. *Verify:* far terrain casts shadows.

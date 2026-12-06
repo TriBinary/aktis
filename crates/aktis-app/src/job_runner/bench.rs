@@ -276,7 +276,14 @@ fn m7_frame_times() {
     for pack in &packs {
         let name = crate::packs::pack_name(pack);
         let t = Instant::now();
-        crate::shader_pack::build_now(&gpu, &mut sp, pack, Arc::clone(&pack_world)).unwrap();
+        crate::shader_pack::build_now(
+            &gpu,
+            &mut sp,
+            pack,
+            &Default::default(),
+            Arc::clone(&pack_world),
+        )
+        .unwrap();
         eprintln!("{name}: built in {:.1} s", t.elapsed().as_secs_f64());
         {
             let mut engines = JobEngines {

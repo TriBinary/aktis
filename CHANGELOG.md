@@ -8,6 +8,14 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Shader-pack options: Options in the Render tab's Shader pack section opens a panel with
+  the pack's own screens, sliders, profiles and labels. Changes rebuild the pack half a
+  second after the last edit, Reset goes back to the pack's defaults, and the row shows
+  how many options are changed. Values are saved in the project per pack (by file name),
+  so render-queue jobs and `aktis render` use them too. The first time a project uses a
+  pack, the options set in the game (Iris's `shaderpacks/<pack>.txt`) are the starting
+  values. ADR 0041.
+
 - Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
   of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
   per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a

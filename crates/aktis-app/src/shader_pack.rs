@@ -14,9 +14,10 @@ use std::time::Instant;
 use aktis_render::mesh::{MeshAssets, mesh_block_entities, mesh_entities, mesh_world};
 use aktis_render::{GpuContext, RenderEngine};
 use aktis_sp::atlas::Atlas;
+use aktis_sp::menu::OptionMenu;
 use aktis_sp::runner::ShaderPackRenderer;
 use aktis_sp::sky::CelestialTextures;
-use aktis_sp::{Environment, ShaderPack, ShaderPackEngine, geometry};
+use aktis_sp::{Environment, OptionValues, ShaderPack, ShaderPackEngine, geometry};
 use aktis_world::{BlockGrid, Entity};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
@@ -92,12 +93,21 @@ impl PackWorld {
 }
 
 /// What a build is for: the pack and the world version (`None` = no world yet).
-type BuildKey = (PathBuf, Option<u64>);
+/// What a build is for: the pack, its option values and the world version (`None` = no
+/// world geometry).
+#[derive(Debug, Clone, PartialEq)]
+struct BuildKey {
+    pack: PathBuf,
+    options: OptionValues,
+    world: Option<u64>,
+}
 
 /// A pack read and compiled, ready to render.
 struct Built {
     key: BuildKey,
     pack: ShaderPack,
+    /// The pack's option menu at the built values.
+    menu: OptionMenu,
     renderer: ShaderPackRenderer,
     /// Seconds spent compiling (0 when the compiled pack was reused).
     compile_seconds: f32,
@@ -216,7 +226,7 @@ fn build(
         }
         Ok(())
     };
-    let path = &key.0;
+    let path = &key.pack;
     let t = Instant::now();
     let reused = reuse.is_some();
     let (pack, mut renderer) = match reuse {
@@ -230,7 +240,8 @@ fn build(
                 ..Environment::default()
             };
             let pack = ShaderPack::open(path, &env)
-                .with_context(|| format!("opening {}", path.display()))?;
+                .with_context(|| format!("opening {}", path.display()))?
+                .with_option_values(&key.options);
             check()?;
             stage(BuildStage::Compiling);
             let renderer = ShaderPackRenderer::new(gpu, &pack).context("starting the compiler")?;
@@ -324,21 +335,25 @@ fn build(
             t.elapsed().as_secs_f32()
         );
     }
+    let menu = pack.menu();
     Ok(Built {
         key,
         pack,
+        menu,
         renderer,
         compile_seconds,
         world_seconds: t.elapsed().as_secs_f32(),
     })
 }
 
-/// Builds `pack` for `world` on the calling thread and puts it into `engine` (tests and
-/// benchmarks; the app builds on a worker with [`ShaderPacks::sync`]; `aktis render`).
+/// Builds `pack` with `options` for `world` on the calling thread and puts it into `engine`
+/// (tests and benchmarks; the app builds on a worker with [`ShaderPacks::sync`]; `aktis
+/// render`).
 pub fn build_now(
     gpu: &GpuContext,
     engine: &mut ShaderPackEngine,
     pack: &Path,
+    options: &OptionValues,
     world: Arc<PackWorld>,
 ) -> anyhow::Result<()> {
     let grid = Arc::clone(&world.grid);
@@ -347,7 +362,11 @@ pub fn build_now(
     let source = world.prop_source();
     let built = build(
         gpu,
-        (pack.to_path_buf(), Some(0)),
+        BuildKey {
+            pack: pack.to_path_buf(),
+            options: options.clone(),
+            world: Some(0),
+        },
         Some(world),
         None,
         &AtomicBool::new(false),
@@ -391,7 +410,7 @@ pub struct ShaderPacks {
     /// The engine the viewport renders with once a pack is built.
     pub engine: ShaderPackEngine,
     /// What the engine's renderer was built for, and the pack it came from.
-    built: Option<(BuildKey, ShaderPack, f32, f32)>,
+    built: Option<(BuildKey, ShaderPack, f32, f32, OptionMenu)>,
     task: Option<BuildTask>,
     /// A failed build (not retried until the pack or world changes, or Reload).
     failed: Option<(BuildKey, String)>,
@@ -402,17 +421,17 @@ pub struct ShaderPacks {
 }
 
 impl ShaderPacks {
-    /// Makes the engine match `pack` and `world` (with its version), starting a background
-    /// build when they changed. Call every frame while the Shader Pack engine is selected.
-    /// `wake` requests a repaint when the build moves on.
+    /// Makes the engine match `pack` with its option values and `world` (with its
+    /// version), starting a background build when they changed. Call every frame while the
+    /// Shader Pack engine is selected. `wake` requests a repaint when the build moves on.
     pub fn sync(
         &mut self,
         gpu: &GpuContext,
-        pack: Option<&Path>,
+        pack: Option<(&Path, &OptionValues)>,
         world: Option<(u64, &Arc<PackWorld>)>,
         wake: impl Fn() + Send + 'static,
     ) {
-        let Some(path) = pack else {
+        let Some((path, options)) = pack else {
             self.task = None;
             self.failed = None;
             if self.built.take().is_some() {
@@ -420,7 +439,11 @@ impl ShaderPacks {
             }
             return;
         };
-        let key: BuildKey = (path.to_path_buf(), world.map(|(v, _)| v));
+        let key = BuildKey {
+            pack: path.to_path_buf(),
+            options: options.clone(),
+            world: world.map(|(v, _)| v),
+        };
         let up_to_date = !self.force
             && (self.built.as_ref().is_some_and(|b| b.0 == key)
                 || self.task.as_ref().is_some_and(|t| t.key == key)
@@ -429,12 +452,14 @@ impl ShaderPacks {
             return;
         }
         // Reuse the compiled pack when only the world changed and it needs no other
-        // `DISTANT_HORIZONS` (defined while the world has far terrain, M8 task 8).
+        // `DISTANT_HORIZONS` (defined while the world has far terrain, M8 task 8). New
+        // option values compile again (M19 task 1).
         let far = world.is_some_and(|(_, w)| w.far.is_some());
         self.world_has_far = far;
         let reuse = match self.built.take() {
             Some((old, pack, ..))
-                if old.0 == key.0
+                if old.pack == key.pack
+                    && old.options == key.options
                     && !self.force
                     && pack.macros().contains_key("DISTANT_HORIZONS") == far =>
             {
@@ -483,7 +508,7 @@ impl ShaderPacks {
             Ok(b) => {
                 self.engine.set_renderer(Some(b.renderer));
                 match world {
-                    Some((version, w)) if b.key.1 == Some(version) => {
+                    Some((version, w)) if b.key.world == Some(version) => {
                         self.engine
                             .set_world(Some(Arc::clone(&w.grid)), w.render_distance);
                         self.engine.set_biomes(w.assets.biomes().cloned());
@@ -495,7 +520,7 @@ impl ShaderPacks {
                         self.engine.set_prop_source(None);
                     }
                 }
-                self.built = Some((b.key, b.pack, b.compile_seconds, b.world_seconds));
+                self.built = Some((b.key, b.pack, b.compile_seconds, b.world_seconds, b.menu));
             }
             Err(e) => self.failed = Some((key, format!("{e:#}"))),
         }
@@ -510,10 +535,10 @@ impl ShaderPacks {
         let Some(built) = &mut self.built else {
             return;
         };
-        if built.0.1.is_none() {
+        if built.0.world.is_none() {
             return;
         }
-        built.0.1 = None;
+        built.0.world = None;
         if let Some(mut renderer) = self.engine.take_renderer() {
             renderer.clear_world();
             self.engine.set_renderer(Some(renderer));
@@ -532,14 +557,14 @@ impl ShaderPacks {
     /// What to show about the build.
     pub fn status(&self) -> Status {
         if let Some(t) = &self.task {
-            return Status::Working(t.stage, pack_name(&t.key.0));
+            return Status::Working(t.stage, pack_name(&t.key.pack));
         }
         if let Some((_, e)) = &self.failed {
             return Status::Failed(e.clone());
         }
         match (&self.built, self.engine.renderer()) {
-            (Some((key, _, compile, world)), Some(r)) => Status::Ready {
-                name: pack_name(&key.0),
+            (Some((key, _, compile, world, _)), Some(r)) => Status::Ready {
+                name: pack_name(&key.pack),
                 programs: r.program_names().len(),
                 compile_seconds: *compile,
                 world_seconds: *world,
@@ -554,11 +579,20 @@ impl ShaderPacks {
         self.engine.renderer().map_or(&[], |r| r.errors())
     }
 
-    /// Whether the engine holds `pack` built for world version `world_version`: `Some(Ok)`
-    /// when ready, `Some(Err)` when that build failed, `None` while it isn't there yet (the
-    /// render queue waits on this).
-    pub fn ready_for(&self, pack: &Path, world_version: u64) -> Option<Result<(), String>> {
-        let key: BuildKey = (pack.to_path_buf(), Some(world_version));
+    /// Whether the engine holds `pack` with `options` built for world version
+    /// `world_version`: `Some(Ok)` when ready, `Some(Err)` when that build failed, `None`
+    /// while it isn't there yet (the render queue waits on this).
+    pub fn ready_for(
+        &self,
+        pack: &Path,
+        options: &OptionValues,
+        world_version: u64,
+    ) -> Option<Result<(), String>> {
+        let key = BuildKey {
+            pack: pack.to_path_buf(),
+            options: options.clone(),
+            world: Some(world_version),
+        };
         if self.built.as_ref().is_some_and(|b| b.0 == key) && self.engine.is_ready() {
             return Some(Ok(()));
         }
@@ -570,7 +604,16 @@ impl ShaderPacks {
 
     /// The built pack's name.
     pub fn built_name(&self) -> Option<String> {
-        self.built.as_ref().map(|b| pack_name(&b.0.0))
+        self.built.as_ref().map(|b| pack_name(&b.0.pack))
+    }
+
+    /// The last pack built from `path` and its option menu, whatever its option values or
+    /// world; `None` before one is built.
+    pub fn built_pack(&self, path: &Path) -> Option<(&ShaderPack, &OptionMenu)> {
+        self.built
+            .as_ref()
+            .filter(|b| b.0.pack == path)
+            .map(|b| (&b.1, &b.4))
     }
 }
 
@@ -579,16 +622,30 @@ impl ShaderPacks {
 pub struct PanelAction {
     /// Compile the pack again.
     pub reload: bool,
+    /// Open or close the pack options panel.
+    pub toggle_options: bool,
 }
 
-/// Draws the shader-pack section: pack picker, Add pack…, Rescan, Reload, status and errors.
-/// `found` is the instance's `shaderpacks/` contents (`None` without an instance); Rescan
-/// clears it so the caller lists the folder again.
+/// The Options row of the shader-pack section: how many options differ from the pack's
+/// defaults, and whether the options panel is open.
+#[derive(Debug, Clone, Copy)]
+pub struct OptionsRow {
+    /// Options changed in this project.
+    pub changed: usize,
+    /// The options panel is open.
+    pub open: bool,
+}
+
+/// Draws the shader-pack section: pack picker, Add pack…, Rescan, Reload, Options, status
+/// and errors. `found` is the instance's `shaderpacks/` contents (`None` without an
+/// instance); Rescan clears it so the caller lists the folder again. `options` is `None`
+/// while no pack is chosen.
 pub fn ui(
     ui: &mut egui::Ui,
     choice: &mut ShaderPackChoice,
     found: &mut Option<Vec<PathBuf>>,
     override_pack: Option<&Path>,
+    options: Option<OptionsRow>,
     status: &Status,
     errors: &[String],
 ) -> PanelAction {
@@ -681,6 +738,18 @@ pub fn ui(
     {
         action.reload = true;
     }
+    if let Some(o) = options {
+        theme::row(ui, "Options", |ui| {
+            let text = match o.changed {
+                0 => "Defaults".to_owned(),
+                1 => "1 changed".to_owned(),
+                n => format!("{n} changed"),
+            };
+            if ui.selectable_label(o.open, text).clicked() {
+                action.toggle_options = true;
+            }
+        });
+    }
     match status {
         Status::NoPack => {}
         Status::Working(stage, name) => {
@@ -703,7 +772,7 @@ pub fn ui(
             if *world_seconds > 0.0 {
                 s.push_str(&format!(" · world {world_seconds:.1} s"));
             }
-            ui.weak(s).on_hover_text("Default pack options");
+            ui.weak(s);
             match far {
                 Some(true) => {
                     ui.weak("Far terrain: Distant Horizons");
@@ -839,33 +908,50 @@ mod tests {
         );
         t.write(
             "pack/shaders/final.fsh",
-            "#version 120\nvoid main() { gl_FragColor = vec4(1.0); }\n",
+            "#version 120\n//#define DIM // Dim\nvoid main() {\n#ifdef DIM\n\
+             gl_FragColor = vec4(0.5);\n#else\ngl_FragColor = vec4(1.0);\n#endif\n}\n",
         );
         let pack = t.0.join("pack");
         let world = crate::loader::tests::pack_world(&t);
+        let none = OptionValues::new();
         let mut s = ShaderPacks::default();
-        s.sync(&gpu, Some(&pack), Some((1, &world)), || {});
+        s.sync(&gpu, Some((&pack, &none)), Some((1, &world)), || {});
         finish(&mut s, Some((1, &world)));
-        assert_eq!(s.ready_for(&pack, 1), Some(Ok(())));
+        assert_eq!(s.ready_for(&pack, &none, 1), Some(Ok(())));
         let bytes = s.engine.renderer().unwrap().world_gpu_bytes();
         assert!(bytes > 0, "the world's vertices are on the GPU");
 
         // Another engine in use: geometry freed, compiled programs kept.
         s.release_world();
         assert_eq!(s.engine.renderer().unwrap().world_gpu_bytes(), 0);
-        assert_eq!(s.ready_for(&pack, 1), None);
+        assert_eq!(s.ready_for(&pack, &none, 1), None);
         assert!(matches!(s.status(), Status::Ready { .. }));
         s.release_world(); // twice is harmless
 
         // Back to the Shader Pack engine: only the geometry is built again.
-        s.sync(&gpu, Some(&pack), Some((1, &world)), || {});
+        s.sync(&gpu, Some((&pack, &none)), Some((1, &world)), || {});
         finish(&mut s, Some((1, &world)));
-        assert_eq!(s.ready_for(&pack, 1), Some(Ok(())));
+        assert_eq!(s.ready_for(&pack, &none, 1), Some(Ok(())));
         assert_eq!(s.engine.renderer().unwrap().world_gpu_bytes(), bytes);
         match s.status() {
             Status::Ready {
                 compile_seconds, ..
             } => assert_eq!(compile_seconds, 0.0, "the compiled pack was reused"),
+            other => panic!("{other:?}"),
+        }
+
+        // A changed option compiles the pack again with the new value (M19 task 1).
+        let dim: OptionValues = [("DIM".to_owned(), "true".to_owned())].into();
+        s.sync(&gpu, Some((&pack, &dim)), Some((1, &world)), || {});
+        assert!(matches!(s.status(), Status::Working(..)));
+        finish(&mut s, Some((1, &world)));
+        assert_eq!(s.ready_for(&pack, &dim, 1), Some(Ok(())));
+        assert_eq!(s.ready_for(&pack, &none, 1), None);
+        assert_eq!(s.built_pack(&pack).unwrap().0.option_values(), &dim);
+        match s.status() {
+            Status::Ready {
+                compile_seconds, ..
+            } => assert!(compile_seconds > 0.0, "compiled again"),
             other => panic!("{other:?}"),
         }
     }

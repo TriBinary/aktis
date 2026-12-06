@@ -114,6 +114,18 @@ fn full() -> ProjectFile {
             snapshot_every: 64,
             dump_every: 5,
             shader_pack: Some(PathBuf::from("/games/26.3/minecraft/shaderpacks/BSL.zip")),
+            shader_options: [
+                (
+                    "BSL.zip".to_owned(),
+                    [("SHADOW", "false"), ("QUALITY", "3")]
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                ),
+                ("Other v1.2.zip".to_owned(), Default::default()),
+            ]
+            .into_iter()
+            .collect(),
         },
         scene,
         timeline,
@@ -200,6 +212,10 @@ fn every_section_round_trips() {
     let output = &text[text.find("[output]").unwrap()..];
     assert!(!output.contains("width"), "the size is in [canvas]: {text}");
     assert!(text.contains("kind = \"ShaderPack\""), "{text}");
+    assert!(
+        text.contains("[engine.shader_options.\"BSL.zip\"]\nQUALITY = \"3\"\nSHADOW = \"false\""),
+        "{text}"
+    );
     assert!(text.contains("format = \"mp4_h265\""), "{text}");
     // Defaults round trip too, and leave optional paths out.
     let empty = ProjectFile::default();

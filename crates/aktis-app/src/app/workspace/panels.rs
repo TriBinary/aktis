@@ -20,6 +20,18 @@ impl AktisApp {
         }
         let status = self.session.shader_packs.status();
         let errors = self.session.shader_packs.errors().to_vec();
+        let options = self.chosen_shader_pack().map(|p| shader_pack::OptionsRow {
+            changed: self
+                .session
+                .shader_packs
+                .built_pack(&p)
+                .map(|(pack, _)| {
+                    let values = self.shader_options.get(&crate::packs::pack_name(&p));
+                    values.map_or(0, |v| pack.options().clean(v).len())
+                })
+                .unwrap_or(0),
+            open: self.pack_options.open,
+        });
         let found = &mut self.shader_packs_found.as_mut().expect("listed").1;
         let choice: &mut ShaderPackChoice = self.shader_pack_choices.entry(key).or_default();
         let action = shader_pack::ui(
@@ -27,12 +39,53 @@ impl AktisApp {
             choice,
             found,
             self.shader_pack_override.as_ref().map(|(p, _)| p.as_path()),
+            options,
             &status,
             &errors,
         );
         if action.reload {
             self.session.shader_packs.reload();
         }
+        if action.toggle_options {
+            self.pack_options.open = !self.pack_options.open;
+        }
+    }
+    /// The pack options panel (M19 task 1), right of the Inspector's left edge, while it's
+    /// open and the Shader Pack engine shows a pack.
+    pub(in crate::app) fn pack_options_panel(&mut self, ui: &mut egui::Ui) {
+        if !self.pack_options.open || self.engine != EngineChoice::ShaderPack {
+            return;
+        }
+        let Some(path) = self.chosen_shader_pack() else {
+            return;
+        };
+        let key = crate::packs::pack_name(&path);
+        let busy = self.job_active();
+        egui::Panel::right("pack_options")
+            .default_size(theme::INSPECTOR_WIDTH)
+            .frame(theme::side_frame())
+            .show(ui, |ui| {
+                let Some((pack, menu)) = self.session.shader_packs.built_pack(&path) else {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.weak("Building");
+                    });
+                    return;
+                };
+                let mut values = self.shader_options.get(&key).cloned().unwrap_or_default();
+                let action = ui
+                    .add_enabled_ui(!busy, |ui| {
+                        crate::pack_options::ui(ui, pack, menu, &mut values, &mut self.pack_options)
+                    })
+                    .inner;
+                if action.changed {
+                    self.shader_options.insert(key.clone(), values);
+                    self.shader_options_edited = Some(Instant::now());
+                }
+                if action.close {
+                    self.pack_options.open = false;
+                }
+            });
     }
     /// The left panel's world section and, once loaded, its details.
     pub(in crate::app) fn project_ui(&mut self, ui: &mut egui::Ui) {

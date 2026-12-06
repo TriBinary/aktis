@@ -91,6 +91,7 @@ impl AktisApp {
             .show(ui, |ui| {
                 self.inspector_ui(ui);
             });
+        self.pack_options_panel(ui);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| self.view_area_ui(ui));

@@ -152,6 +152,7 @@ impl AktisApp {
             .default_size(theme::INSPECTOR_WIDTH)
             .frame(theme::bar_frame(egui::Margin::ZERO))
             .show(ui, |ui| self.inspector_ui(ui));
+        self.pack_options_panel(ui);
         let showing = self.image.showing.clone();
         let busy = self.engines_busy();
         egui::CentralPanel::default()

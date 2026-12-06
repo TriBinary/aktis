@@ -221,7 +221,8 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
 | `skins.rs` | Player-head skins (M16 task 4) and drawn players' skins (M17): which skins a world's heads and players need, the skin cache, lookups and downloads (`gather`, `Http`), the Download switch (see "Player-head skins") |
-| `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (the loaded world kept on the CPU: blocks, entities, assets, sun and moon; every engine's geometry is meshed from it), the background build (`ShaderPacks::sync` / `poll`), the Render panel section and image names |
+| `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (the loaded world kept on the CPU: blocks, entities, assets, sun and moon; every engine's geometry is meshed from it), the background build (`ShaderPacks::sync` / `poll`, keyed by pack, option values and world version), the Render panel section and image names |
+| `pack_options.rs` | The shader-pack options panel (M19 task 1): screens, breadcrumb, profiles, checkboxes, dropdowns and sliders over the built pack's `OptionMenu`; `set_value` and `valid_path` |
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
 | `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
 | `lens.rs` | Aperture images (M11): `import` into `lens/`, `load` (greyscale = luma × alpha, padded to a square, resampled to 256²), `resolve` against the project folder. `sync_aperture_mask` (Inspector) hands the shown camera's image to the path tracer each frame it changes; an unreadable image is a project note and the lens is round |
@@ -1121,11 +1122,12 @@ Shown on the Inspector's Render tab (the Render panel before M9 task 7) with Sha
 | Add | Zip file… or Folder… (native dialog); remembered for this instance and selected |
 | Rescan | Lists `shaderpacks/` again |
 | Reload | Reads and compiles the pack again (after editing it) |
-| Status | Spinner "Reading / Compiling / Building geometry for / Uploading <pack>…", then "16 programs · compiled in 1.7 s · world in 0.1 s" (hover: default options only), or the error. With far terrain loaded, a line says "Far terrain through the pack's Distant Horizons programs" or warns "No far terrain: this pack has no Distant Horizons programs." (M8 task 8) |
+| Options (M19 task 1) | "Defaults" or "n changed" (options that differ from the pack's defaults in this project); a click opens or closes the options panel (below) |
+| Status | Spinner "Reading / Compiling / Building geometry for / Uploading <pack>…", then "16 programs · 1.7 s · world 0.1 s", or the error. With far terrain loaded, a line says "Far terrain through the pack's Distant Horizons programs" or warns "No far terrain: this pack has no Distant Horizons programs." (M8 task 8) |
 | Problems (n) | Programs that failed, unsupported passes, custom uniforms that didn't parse |
 
 **Building** (`ShaderPacks`): while the engine is selected and no world load is running,
-each frame compares (pack, world version) with what was built. On a change a worker thread
+each frame compares (pack, option values, world version) with what was built. On a change a worker thread
 (`aktis-shader-pack`) reads the pack, compiles its programs into a renderer, builds the
 atlas, meshes the kept world (`PackWorld`: block grid, entities, texture array, sun and
 moon textures, kept after every load; the mesh itself isn't kept, ADR 0020), turns the mesh
@@ -1133,12 +1135,35 @@ into pack vertices, drops it and uploads them. With far terrain (M8 task 8) the 
 compiled with `DISTANT_HORIZONS` and, if its `dh_*` programs built, the far terrain (under the
 detail area too) goes up as far pack vertices after the world. When only the world changed,
 the compiled pack is handed to the worker and reused (geometry only; Ready then reports 0 s
-compiling), unless the world's far terrain switches `DISTANT_HORIZONS` on or off.
+compiling), unless the world's far terrain switches `DISTANT_HORIZONS` on or off or the
+option values changed (M19 task 1: always compiled again).
 A new change drops the running build (it stops at the next step; compiling, once started,
 finishes). A failed build isn't retried until the pack or world changes or Reload. Leaving
 the engine frees the pack's world geometry (`ShaderPacks::release_world`: a running build
 is cancelled, the renderer drops its vertex buffers and keeps its compiled programs), so
 switching back rebuilds only the geometry (radius 64: ~6 s, meshing included).
+
+**Options panel** (`pack_options` module, M19 task 1, ADR 0041): a panel left of the
+Inspector while it's open, the Shader Pack engine is selected and a pack is chosen
+("Building" with a spinner until the pack has been built once). It is drawn from the built
+pack's menu ([shader-packs.md → Options](shader-packs.md#options-m19-task-1-working)):
+
+| Part | Does |
+|---|---|
+| Header | "Pack options", **Reset** (back to the pack's defaults; disabled at the defaults), ✕ closes; the pack's name under it |
+| Breadcrumb | "Main › Lighting › Shadows" on sub-screens; a click goes back to that screen. Screens an option change removed are left |
+| Profile | A dropdown of the pack's profiles, or "Custom" when none matches; where the pack puts `<profile>`, else at the top of the main screen |
+| Items | On/off options are checkboxes; value options are dropdowns, or sliders when listed in `sliders`; links open sub-screens; `<empty>` is a gap. Labels and value names come from the pack's lang file; the tooltip is `option.X.comment`, else the comment in the source |
+
+Disabled while a render job runs. Edits go into the project's values for the pack at once
+(and mark the project changed). The build gets them `REBUILD_DELAY` (0.5 s) after the last
+edit (`shader_options_applied`), so dragging a slider compiles once; the old image stays
+until the new build is ready. Values are saved in the project file as
+`[engine.shader_options."<pack file name>"]`, only those that differ from the defaults;
+other packs' tables are kept. The first time a project uses a pack (no table for it), the
+values are seeded from Iris's `<pack>.txt` next to the pack if it exists (read once per
+session; never written). Queue jobs build the pack with their project's values;
+`aktis render` too.
 
 **Viewport:** until the pack is built, the preview is shown (without world geometry, which
 the Shader Pack engine doesn't keep: sky only, M8) with "Preparing <pack>…", "Choose a shader pack on the Inspector's Render tab." or a build-error
@@ -1441,6 +1466,10 @@ project file, if any, joins the recents).
 **Modules:** as planned, with autosave in its own `autosave.rs` and `app/recovery.rs` (see "Modules").
 
 ## Open questions
+
+- Pack options: the Options row counts changes only once the pack has been built, and
+  the panel shows the menu of the last build, so screens hidden by an option appear or go
+  only after the rebuild. (Default: accept.)
 
 - Props: a new skin reloads the world's assets (seconds on a big world) because skins live
   in the shared texture array; a missing skin file falls back to the default skin with a

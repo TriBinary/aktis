@@ -330,6 +330,10 @@ noise = 0.02                     # M15: its noise threshold, relative standard e
 dump_every = 10                  # M15: minutes between render dumps (0 = only on Stop and quit; ≤ 1440)
 shader_pack = ""                 # path; used with kind = "ShaderPack"
 
+[engine.shader_options."BSL_v10.1.8.zip"]   # M19: per pack file name, only non-default values (ADR 0041)
+SHADOW_QUALITY = "2"                       # value options: one of the pack's listed values
+BLOOM = "false"                            # on/off options: "true" / "false"
+
 # [camera], [sun], [sky], [fog] as above: the base scene
 
 [timeline]
@@ -404,6 +408,14 @@ format number stays 1: both fields are optional.
 M18 task 6: `mods`, whether the instance's mod jars (`<game_folder>/mods/*.jar`, found again
 on each load, `.disabled` ones skipped) are loaded; written only when off, missing = on. The
 mod list itself isn't stored. The format number is unchanged; older versions ignore it.
+
+M19 task 1 ([ADR 0041](../decisions/0041-shader-pack-options.md)): `[engine.shader_options]`,
+one table per shader pack, keyed by its file or folder name (not its path), holding the
+options that differ from the pack's defaults as strings (`"true"`/`"false"` for on/off
+options). Written only when some pack has a table; a table, even empty, means the project
+has used that pack (Iris's `.txt` isn't read again). Unknown names and invalid values are
+ignored on load. The format number is unchanged; older versions ignore it and render with
+the defaults.
 
 M18 task 4 ([ADR 0040](../decisions/0040-structures-as-a-world-source.md)): `structure`, a
 structure file (`.nbt`, `.schem`, `.litematic`), written only when one is open. When

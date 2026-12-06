@@ -978,3 +978,53 @@ void main() {
         "{vs}"
     );
 }
+
+/// M19 task 1: option values reach the compiled program through the rewritten sources.
+#[test]
+fn option_values_change_the_compiled_program() {
+    let files: &[(&str, &str)] = &[
+        (
+            "lib/settings.glsl",
+            "//#define TINT // Tint\n#define LEVEL 1 // [1 2]\n",
+        ),
+        (
+            "gbuffers_basic.vsh",
+            "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+        ),
+        (
+            "gbuffers_basic.fsh",
+            "#version 120\n#include \"/lib/settings.glsl\"\n\
+             #ifdef TINT\nuniform float tintAmount;\n#endif\n\
+             #if LEVEL == 2\nuniform float levelTwo;\n#endif\n\
+             void main() {\n\
+             vec4 c = vec4(1.0);\n\
+             #ifdef TINT\n c.r *= tintAmount;\n #endif\n\
+             #if LEVEL == 2\n c.g *= levelTwo;\n #endif\n\
+             gl_FragData[0] = c;\n}\n",
+        ),
+    ];
+    let uniforms = |values: &[(&str, &str)]| -> Vec<String> {
+        let values = values
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let pack = pack(files).with_option_values(&values);
+        let set = pack.programs("minecraft:overworld");
+        let p = ProgramCompiler::new()
+            .unwrap()
+            .compile(&pack, &set.programs["gbuffers_basic"])
+            .unwrap();
+        p.layout
+            .uniforms
+            .iter()
+            .map(|u| u.name.clone())
+            .filter(|n| n == "tintAmount" || n == "levelTwo")
+            .collect()
+    };
+    assert!(uniforms(&[]).is_empty(), "defaults: TINT off, LEVEL 1");
+    assert_eq!(uniforms(&[("TINT", "true")]), ["tintAmount"]);
+    assert_eq!(
+        uniforms(&[("TINT", "true"), ("LEVEL", "2")]),
+        ["tintAmount", "levelTwo"]
+    );
+}

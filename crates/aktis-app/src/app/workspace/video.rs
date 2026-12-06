@@ -158,11 +158,17 @@ impl AktisApp {
             let Some(pack) = project.engine.shader_pack.clone() else {
                 return self.fail_queued(id, "The job names no shader pack.".to_owned());
             };
-            self.queue_pack = Some(pack.clone());
+            let options = project
+                .engine
+                .shader_options
+                .get(&crate::packs::pack_name(&pack))
+                .cloned()
+                .unwrap_or_default();
+            self.queue_pack = Some((pack.clone(), options.clone()));
             match self
                 .session
                 .shader_packs
-                .ready_for(&pack, self.session.world_version)
+                .ready_for(&pack, &options, self.session.world_version)
             {
                 None => return,
                 Some(Err(e)) => return self.fail_queued(id, format!("shader pack: {e}")),

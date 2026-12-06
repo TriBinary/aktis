@@ -27,6 +27,7 @@ impl AktisApp {
                 snapshot_every: self.snapshot_every,
                 dump_every: self.dump_every,
                 shader_pack: self.chosen_shader_pack(),
+                shader_options: self.shader_options.clone(),
             },
             scene: self.scene.clone(),
             timeline: self.timeline.clone(),
@@ -364,6 +365,11 @@ impl AktisApp {
         file.engine.lighting.apply(pt);
         self.denoise_settings.enabled = file.engine.denoise;
         self.snapshot_every = file.engine.snapshot_every;
+        self.shader_options = file.engine.shader_options.clone();
+        self.shader_options_applied = self.shader_options.clone();
+        self.shader_options_edited = None;
+        self.shader_options_seeded.clear();
+        self.pack_options.path.clear();
         self.dump_every = file.engine.dump_every;
         self.session.viewport.invalidate();
 

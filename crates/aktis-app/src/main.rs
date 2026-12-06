@@ -21,6 +21,7 @@ mod map_view;
 mod new_project;
 mod orbit;
 mod output;
+mod pack_options;
 mod packs;
 mod playback;
 mod project;

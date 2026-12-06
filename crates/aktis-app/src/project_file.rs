@@ -4,6 +4,7 @@
 //! in one TOML file. Format: `docs/subsystems/scene.md` → "Project file" and "Project
 //! format 2"; behaviour: `docs/subsystems/app.md` → "Project files".
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use aktis_pt::PathTracerSettings;
@@ -364,6 +365,12 @@ pub struct EngineSection {
     /// Shader pack (zip or folder); `None` = none chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader_pack: Option<PathBuf>,
+    /// Shader-pack option values per pack (M19 task 1, ADR 0041): pack file name
+    /// (`"BSL_v10.1.8.zip"`, not the path, so a project moves between machines) → the
+    /// options that differ from the pack's defaults (`"true"`/`"false"` for on/off ones).
+    /// A pack's table, even empty, means the project has used it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shader_options: BTreeMap<String, aktis_sp::OptionValues>,
 }
 
 impl Default for EngineSection {
@@ -379,6 +386,7 @@ impl Default for EngineSection {
             snapshot_every: 0,
             dump_every: crate::dumps::DEFAULT_EVERY_MINUTES,
             shader_pack: None,
+            shader_options: BTreeMap::new(),
         }
     }
 }

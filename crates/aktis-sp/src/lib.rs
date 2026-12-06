@@ -8,6 +8,8 @@
 //! Loading a pack (M5 task 2): [`ShaderPack::open`] reads a `.zip` or folder, maps
 //! dimensions to folders, discovers [`options`], preprocesses and parses
 //! [`properties`], and lists each dimension's [`programs`] with their fallbacks.
+//! [`ShaderPack::set_option_values`] applies option values and [`ShaderPack::menu`] gives
+//! the option [`menu`] (M19 task 1).
 //!
 //! Compiling (M5 task 3): [`ProgramCompiler::compile`] turns a program into validated naga
 //! modules plus the [`compile::ProgramLayout`] its stages share (see [`compile`]).
@@ -33,6 +35,7 @@ mod cpp;
 pub mod engine;
 pub mod geometry;
 pub mod macros;
+pub mod menu;
 pub mod options;
 pub mod pack;
 pub mod programs;
@@ -44,6 +47,7 @@ pub mod uniforms;
 pub use compile::{CompileError, CompiledProgram, ProgramCompiler, ProgramOptions};
 pub use cpp::Defines;
 pub use macros::Environment;
+pub use options::OptionValues;
 pub use pack::{PackError, ShaderPack};
 
 pub use engine::ShaderPackEngine;

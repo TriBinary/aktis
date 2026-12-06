@@ -569,8 +569,8 @@ impl ShaderPackRenderer {
         let options: std::collections::BTreeMap<String, String> = pack
             .options()
             .values
-            .iter()
-            .map(|(k, v)| (k.clone(), v.default.clone()))
+            .keys()
+            .filter_map(|k| Some((k.clone(), pack.options().value(k, pack.option_values())?)))
             .collect();
         let shadow_settings = ShadowSettings::from_consts(
             compiled.iter().flat_map(|(_, p)| p.consts.iter()),

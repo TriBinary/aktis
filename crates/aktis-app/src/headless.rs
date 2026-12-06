@@ -401,7 +401,7 @@ struct LoadedWorldData {
     tags: Arc<aktis_assets::BlockTags>,
     pack_world: Arc<crate::shader_pack::PackWorld>,
     /// The shader pack built for it.
-    pack: Option<PathBuf>,
+    pack: Option<(PathBuf, aktis_sp::OptionValues)>,
     /// The prop skins loaded with it (M17 task 4).
     prop_skins: crate::loader::PropSkins,
 }
@@ -506,16 +506,25 @@ impl Stage {
                 .shader_pack
                 .clone()
                 .ok_or_else(|| Failure::Args("the project names no shader pack".into()))?;
-            if data.pack.as_ref() != Some(&pack) {
+            let options = project
+                .engine
+                .shader_options
+                .get(&crate::packs::pack_name(&pack))
+                .cloned()
+                .unwrap_or_default();
+            let wanted = (pack, options);
+            if data.pack.as_ref() != Some(&wanted) {
+                let (pack, options) = wanted;
                 eprintln!("building shader pack {}", pack.display());
                 crate::shader_pack::build_now(
                     &self.gpu,
                     &mut self.sp,
                     &pack,
+                    &options,
                     Arc::clone(&data.pack_world),
                 )
                 .map_err(|e| fail(format!("shader pack: {e:#}")))?;
-                data.pack = Some(pack);
+                data.pack = Some((pack, options));
             }
         }
         Ok(())

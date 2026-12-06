@@ -567,3 +567,94 @@ fn runner_builds_the_pack() {
     }
     assert!(error.is_none(), "{error:?}");
 }
+
+/// The pack's option menu (M19 task 1): screens, sliders, profiles and labels, then each
+/// profile applied: files rewritten, programs enabled, and how many of the enabled
+/// overworld programs compile, against the defaults.
+#[test]
+fn option_menu_of_the_pack() {
+    use aktis_sp::menu::MenuItem;
+    let Some(mut pack) = open_pack() else { return };
+    let menu = pack.menu();
+    let items: usize = menu.screens.values().map(Vec::len).sum();
+    let labelled = pack
+        .options()
+        .booleans
+        .keys()
+        .chain(pack.options().values.keys())
+        .filter(|n| menu.lang.option(n) != **n)
+        .count();
+    println!(
+        "\n# {}: {} screens, {} items, {} sliders, {} profiles, {} of {} options labelled",
+        pack.name(),
+        menu.screens.len(),
+        items,
+        menu.sliders.len(),
+        menu.profiles.len(),
+        labelled,
+        pack.options().booleans.len() + pack.options().values.len()
+    );
+    let main: Vec<String> = menu.screens[""]
+        .iter()
+        .map(|i| match i {
+            MenuItem::Option(n) => menu.lang.option(n),
+            MenuItem::Screen(n) => format!("[{}]", menu.lang.screen(n)),
+            MenuItem::Empty => "<empty>".into(),
+            MenuItem::Profile => "<profile>".into(),
+        })
+        .collect();
+    println!("main screen: {main:?}");
+    // Every screen but the main one is reachable from the main one.
+    let mut reached = std::collections::BTreeSet::from([String::new()]);
+    let mut queue = vec![String::new()];
+    while let Some(s) = queue.pop() {
+        for i in &menu.screens[&s] {
+            if let MenuItem::Screen(n) = i
+                && reached.insert(n.clone())
+            {
+                queue.push(n.clone());
+            }
+        }
+    }
+    let unreached: Vec<_> = menu
+        .screens
+        .keys()
+        .filter(|s| !reached.contains(*s))
+        .collect();
+    println!("screens not linked from the main screen: {unreached:?}");
+
+    let compiler = ProgramCompiler::new().unwrap();
+    let compile_all = |pack: &ShaderPack| {
+        let set = pack.programs("minecraft:overworld");
+        let mut ok = 0;
+        let mut failed = Vec::new();
+        for (name, p) in &set.programs {
+            if set.disabled.contains(name) || p.kind == ProgramKind::Other {
+                continue;
+            }
+            match compiler.compile(pack, p) {
+                Ok(_) => ok += 1,
+                Err(_) => failed.push(name.clone()),
+            }
+        }
+        (ok, failed)
+    };
+    let (ok, failed) = compile_all(&pack);
+    println!("defaults: {ok} programs compile, failing {failed:?}");
+    for profile in menu.profiles.clone() {
+        let values = menu.apply_profile(&profile.name, pack.options(), &Default::default());
+        pack.set_option_values(&values);
+        assert_eq!(
+            menu.current_profile(pack.options(), pack.option_values()),
+            Some(profile.name.as_str()),
+            "a profile applied is the current one (unless an earlier one matches)"
+        );
+        let (ok, failed) = compile_all(&pack);
+        println!(
+            "profile {} ({}): {} values, {ok} programs compile, failing {failed:?}",
+            profile.name,
+            menu.lang.profile(&profile.name),
+            pack.option_values().len(),
+        );
+    }
+}
