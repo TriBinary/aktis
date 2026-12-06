@@ -878,13 +878,13 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 
 - Packs that voxelise in the shadow program's vertex stage (BSL's and Complementary's
   coloured block light) can't write images there in wgpu, so the whole shadow program
-  fails with that option on. (Default: leave it failing with its message; a later task
-  could move the image writes to the fragment stage, where most of them can go.)
+  fails with that option on. (Default: leave it failing with its message; M24 task 3
+  moves the image writes to the fragment stage, where most of them can go.)
 - Iris's feature flags (`iris.features.required/optional` → `IRIS_FEATURE_CUSTOM_IMAGES`,
   `IRIS_FEATURE_COMPUTE_SHADERS`, …) aren't defined, so packs that gate features on them
   (Complementary's coloured lighting, and with it the reflections that read
   `customTexture.textureAtlas`) leave them off even though compute and images now run.
-  (Default: define the flags Aktis supports in a later task.)
+  (Default: define the flags Aktis supports in M24 task 2.)
 - A resource-location texture that didn't load when the pack was built (no world yet)
   waits for the next build; a kept pack only reloads the ones that loaded. (Default: keep;
   the app builds the pack with the world's stack.)

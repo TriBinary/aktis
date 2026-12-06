@@ -24,11 +24,12 @@ finishes.
 | M16 | Block entities | Signs with text, banners, heads, chests, beds, lecterns, pots, beacon beams and more | Done |
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Done |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Done |
-| M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | In progress |
+| M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Done |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Planned |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M18, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M19, signed and notarized builds | Planned |
+| M24 | Shader-pack compatibility III | Photon, Sildur's Vibrant and Complementary Unbound, Iris feature flags, image writes from vertex stages | Planned |
 
 ## Releases
 
@@ -37,7 +38,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M19–M23)" at the end of this file.
+What's planned next is under "Planned milestones (M20–M24)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -2626,29 +2627,7 @@ numeric block ids (answer 15, M22 task 8). Accepted limits stay documented where
 Out of scope for M18: MCEdit `.schematic` files (answer 3), caps on clip-box cut faces
 (answer 9) and drawing blocks that mods draw with their own code (answer 14).
 
-## Planned milestones (M19–M23)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M14 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M19: Shader-pack compatibility II (in progress)
+## M19: Shader-pack compatibility II (done)
 
 Goal: more packs render fully, and their options can be changed. Items from
 [shader-packs.md](subsystems/shader-packs.md#open-questions).
@@ -2850,7 +2829,43 @@ Answers (maintainer, 2026-12-06, all defaults):
       grid. *Verified:* `moon_phases_pack_into_a_grid`, `tests/sky_gpu.rs` (a third quarter
       lights about half the full moon's pixels, a new moon draws the same picture as no
       moon; mutation check: always phase 0 fails it). Not checked by eye with a real pack.
-      All M19 tasks are done; the milestone waits for the maintainer's review to close.
+
+M19 closed on 2026-12-06 (maintainer): reviewed and smoke-tested on macOS (rows 119–120).
+Leftovers: the Windows (DX12/Vulkan) smoke test (rows 119–120, M23); checking Photon,
+Sildur's Vibrant and Complementary Unbound (answer 2, M24 task 1); Iris's feature flags
+(M24 task 2); image writes from vertex stages (task 2's limit, M24 task 3). Accepted
+limits stay documented where they are:
+- `shader-packs.md`: a resource-location texture that didn't load waits for the next
+  build; clouds are white by day and night, `cloudHeight` stays 192, and the box round a
+  camera inside the layer is culled with blended faces unsorted; rain falls in biomes
+  without precipitation, snow ignores height, and streaks stop at any non-air block, with
+  no splashes or thunder; chests, beds, bells and lectern books stay terrain; blended
+  entities and beams cast no shadow; an entity group with no program on its fallback chain
+  draws nothing; `dh_shadow` draws every far vertex with no culling; packed raw-texture
+  formats (`R11F_G11F_B10F`, `RGB10_A2`) are skipped.
+- ADR 0043: the preview and the path tracer ignore weather (answer 14).
+
+## Planned milestones (M20–M24)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M14 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
 
 ### M20: Animation II (planned)
 
@@ -2951,8 +2966,34 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M18 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M19 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
+
+### M24: Shader-pack compatibility III (planned)
+
+Goal: the packs named for M19 render fully, coloured light included. Items from M19's
+leftovers and [shader-packs.md](subsystems/shader-packs.md#open-questions).
+
+Decisions:
+1. Which Iris feature flags to define: those Aktis supports (custom images, compute
+   shaders, …). [Only supported ones]
+2. Image writes from vertex stages: move them to the fragment stage where the shader
+   allows, else keep the error. [Move where possible]
+
+- [ ] 1. **Test packs** (sp) *(M19 leftover, answer 2)*: Photon (compute, images, many
+      options), Sildur's Vibrant (simple, classic) and Complementary Unbound (voxel coloured
+      light through `shadowcomp`) build and render; fix what they need or record it.
+      *Verify:* each builds without errors and renders a world (smoke-test rows).
+- [ ] 2. **Iris feature flags** (sp) *(M19 leftover; shader-packs.md)*:
+      `iris.features.required/optional` and the `IRIS_FEATURE_*` macros
+      (`IRIS_FEATURE_CUSTOM_IMAGES`, `IRIS_FEATURE_COMPUTE_SHADERS`, …) for what Aktis
+      supports; a pack requiring a missing feature gets an error. *Verify:* compile tests;
+      Complementary's `customTexture.textureAtlas` path is exercised.
+- [ ] 3. **Image writes from vertex stages** (sp) *(M19 task 2 limit; shader-packs.md)*:
+      BSL's and Complementary's voxelisation writes images in the shadow vertex stage,
+      which wgpu forbids; move those writes to the fragment stage where possible, so
+      coloured block light works. *Verify:* a handmade pack's vertex-stage write lands;
+      BSL with `MULTICOLORED_BLOCKLIGHT` shows coloured light.
 
 Not planned: a plugin system (Chunky has JAR plugins; Aktis keeps features built in, ADR 0024).

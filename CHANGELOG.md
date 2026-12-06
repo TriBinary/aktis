@@ -362,6 +362,9 @@ uses [Semantic Versioning](https://semver.org/).
   closed. It also applies Biome blend and Unknown.
 - Far terrain keeps a biome per column (10 bytes per column instead of 8), and the path
   tracer's far field 12 bytes per column instead of 8.
+- M19 (shader-pack compatibility II) is done (2026-12-06). Its leftovers moved to M23 (the
+  Windows smoke test) and the new M24 (Photon, Sildur's Vibrant and Complementary Unbound,
+  Iris feature flags, image writes from vertex stages). Smoke-test rows 119–120 cover it.
 - M18 (selection & imports) is done (2026-12-06). Its leftovers moved to M23 (the Windows
   smoke test) and M22 (pre-1.13 saves). Smoke-test rows 111–118 cover it.
 - M17 (entities & players) is done (2026-12-05). Its leftovers moved to M23 (the Windows
