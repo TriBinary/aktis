@@ -238,6 +238,9 @@ const BUILTINS: &[(&str, &str, Builtin)] = &[
     (CLIP_MIN, CLIP_MIN, Builtin::Uniform("vec4")),
     (CLIP_MAX, CLIP_MAX, Builtin::Uniform("vec4")),
     (CLIP_POS, CLIP_POS, Builtin::Varying("vec3")),
+    // The detail-area hole of `dh_shadow` (M19 task 4, [`ClipInject::hole`]).
+    (HOLE_MIN, HOLE_MIN, Builtin::Uniform("vec4")),
+    (HOLE_MAX, HOLE_MAX, Builtin::Uniform("vec4")),
 ];
 
 /// Uniform: the clip box's kept space, camera-relative lowest block faces (xyz), w = 1
@@ -245,6 +248,11 @@ const BUILTINS: &[(&str, &str, Builtin)] = &[
 pub const CLIP_MIN: &str = "aktis_ClipMin";
 /// Uniform: the clip box's kept space, camera-relative highest block faces (xyz).
 pub const CLIP_MAX: &str = "aktis_ClipMax";
+/// Uniform: the detail area's camera-relative lowest block faces (xz; w = 1 when the hole
+/// is on), whose columns `dh_shadow` leaves out (M19 task 4). The engine fills it every frame.
+pub const HOLE_MIN: &str = "aktis_HoleMin";
+/// Uniform: the detail area's camera-relative highest block faces (xz).
+pub const HOLE_MAX: &str = "aktis_HoleMax";
 /// Varying: the vertex's camera-relative position moved 1/256 block against its normal.
 const CLIP_POS: &str = "aktis_ClipPos";
 
@@ -257,13 +265,16 @@ pub struct ClipInject {
     pub position: String,
     /// The vertex normal, as a `vec3` expression.
     pub normal: String,
+    /// Also discard inside the columns [`HOLE_MIN`]..[`HOLE_MAX`] (M19 task 4: far terrain
+    /// in the shadow pass leaves the detail area to the detail terrain).
+    pub hole: bool,
 }
 
 impl ClipInject {
     /// Marks what the test needs as used in `vertex` and `fragment` (so the layout gives
     /// them inputs, uniforms and a varying) and says which inputs it reads: the pack's own
     /// `vaPosition` / `vaNormal` when it declares them, else the legacy inputs.
-    pub fn add_to(vertex: &mut StageInfo, fragment: &mut StageInfo) -> Self {
+    pub fn add_to(vertex: &mut StageInfo, fragment: &mut StageInfo, hole: bool) -> Self {
         let declared = |n: &str| vertex.inputs.iter().any(|i| i.name == n);
         let position = if declared("vaPosition") {
             "vaPosition.xyz".to_string()
@@ -283,7 +294,16 @@ impl ClipInject {
         for name in [CLIP_MIN, CLIP_MAX, CLIP_POS] {
             fragment.builtins.insert(name.into());
         }
-        Self { position, normal }
+        if hole {
+            for name in [HOLE_MIN, HOLE_MAX] {
+                fragment.builtins.insert(name.into());
+            }
+        }
+        Self {
+            position,
+            normal,
+            hole,
+        }
     }
 
     /// The location its varying got in `layout`, if any.
@@ -1640,7 +1660,7 @@ pub fn emit(
             }
             _ => String::new(),
         };
-        let clip_test = if clip.is_some() {
+        let mut clip_test = if clip.is_some() {
             format!(
                 "    if ({CLIP_MIN}.w > 0.5 && (any(lessThan({CLIP_POS}, {CLIP_MIN}.xyz)) || \
                  any(greaterThanEqual({CLIP_POS}, {CLIP_MAX}.xyz)))) discard;\n"
@@ -1648,6 +1668,12 @@ pub fn emit(
         } else {
             String::new()
         };
+        if clip.is_some_and(|c| c.hole) {
+            clip_test.push_str(&format!(
+                "    if ({HOLE_MIN}.w > 0.5 && all(greaterThanEqual({CLIP_POS}.xz, {HOLE_MIN}.xz)) \
+                 && all(lessThan({CLIP_POS}.xz, {HOLE_MAX}.xz))) discard;\n"
+            ));
+        }
         out.push_str(&format!(
             "\nvoid main() {{\n{clip_test}    aktis_main();\n{test}}}\n"
         ));

@@ -114,7 +114,14 @@ fn shader_pack_renders_a_real_world() {
             grid.states(),
             mesh.origin,
         );
-        renderer.upload_far(&gpu, mesh.origin, &far_mesh, far_radius as f32 * 16.0);
+        let sel = grid.selection();
+        renderer.upload_far(
+            &gpu,
+            mesh.origin,
+            &far_mesh,
+            far_radius as f32 * 16.0,
+            (sel.min, sel.max),
+        );
         println!(
             "far terrain to radius {far_radius}: {:.1} MiB on the GPU",
             renderer.far_gpu_bytes() as f64 / 1048576.0

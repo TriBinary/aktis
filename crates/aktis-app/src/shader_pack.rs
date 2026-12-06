@@ -321,7 +321,8 @@ fn build(
             );
             let distance = far.area().far_radius as f32 * 16.0;
             if let Err(e) = aktis_render::catch_out_of_memory(&gpu.device, || {
-                renderer.upload_far(gpu, origin, &far_mesh, distance)
+                let sel = w.grid.selection();
+                renderer.upload_far(gpu, origin, &far_mesh, distance, (sel.min, sel.max))
             }) {
                 renderer.clear_far();
                 log::error!("shader pack: the GPU can't hold the far terrain ({e})");

@@ -905,6 +905,41 @@ fn compile_clipped(files: &[(&str, &str)], program: &str) -> CompiledProgram {
         .unwrap()
 }
 
+/// M19 task 4: `dh_shadow`'s hole test discards inside the detail area's columns, after
+/// the clip box and before the pack's main; only with `hole`.
+#[test]
+fn the_detail_hole_test_is_injected() {
+    let files = [
+        ("world0/gbuffers_terrain.vsh", LEGACY_VSH),
+        ("world0/gbuffers_terrain.fsh", LEGACY_FSH),
+    ];
+    let pack = pack(&files);
+    let set = pack.programs("minecraft:overworld");
+    let source = set.programs.get("gbuffers_terrain").expect("program");
+    let options = aktis_sp::ProgramOptions {
+        clip: true,
+        hole: true,
+        ..Default::default()
+    };
+    let p = ProgramCompiler::new()
+        .unwrap()
+        .compile_with(&pack, source, &options)
+        .unwrap();
+    let fs = glsl(&p, Stage::Fragment);
+    let hole = fs
+        .find("all(lessThan(aktis_ClipPos.xz, aktis_HoleMax.xz))) discard;\n    aktis_main();")
+        .expect("hole test before main");
+    assert!(fs[..hole].contains("any(greaterThanEqual(aktis_ClipPos, aktis_ClipMax.xyz))"));
+    let names: Vec<&str> = p.layout.uniforms.iter().map(|u| u.name.as_str()).collect();
+    assert!(
+        names.contains(&"aktis_HoleMin") && names.contains(&"aktis_HoleMax"),
+        "{names:?}"
+    );
+    // The clip box alone has no hole.
+    let clipped = compile_clipped(&files, "gbuffers_terrain");
+    assert!(!glsl(&clipped, Stage::Fragment).contains("aktis_HoleMin"));
+}
+
 #[test]
 fn the_clip_box_test_is_injected() {
     // A legacy program: the test reads the legacy position and normal inputs.

@@ -554,6 +554,12 @@ M19 task 3 (raw and resource-location custom textures) added:
 | aktis-sp | `runner/raw.rs`: `lines_parse` (1D/2D/3D/rectangle, `_INTEGER` and BGR forms, bad sizes, packed formats rejected), `texels_convert` (RGB → RGBA, BGR swap, normalised and integer data, half floats, short and long files). `runner/custom.rs`: parsing of `setup/begin/shadowcomp` stages, raw and resource values, the block atlas and other atlases; `applies` for compute programs and `final`; `animated_textures_keep_their_first_frame`. `tests/textures_gpu.rs` (GPU): `raw_and_resource_location_textures_load`, a handmade pack and resource pack: raw 3D RGBA8 LUT through `sampler3D`, raw 1D `R32F` ramp, raw `R8UI` through `usampler2D` (file one byte long, cut), an animated PNG by resource location (first frame, then read again from another stack), the block atlas by location; without a stack the location keeps the usual source; exact pixels |
 | aktis-app | `loader.rs` and `shader_pack.rs` keep the world's asset stack for the pack (covered by the existing loader and shader-pack tests) |
 
+M19 task 4 (`dh_shadow`) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-sp | `tests/compile_rules.rs`: `the_detail_hole_test_is_injected` (the hole discard after the clip box and before `main`, its uniforms, none without `hole`). `tests/dh_shadow_gpu.rs` (GPU): `far_terrain_casts_shadows_with_dh_shadow`, a handmade pack and world: a detail stone floor, a far stone pillar and a far water pillar east of it in a 45° sun, a tall far column inside the detail area; the floor reads `shadowtex0`, `shadowtex1` and shadowcolor0 per row: water shadows only `shadowtex0`, stone both (its `dhMaterialId` in shadowcolor0), the inner column casts nothing; with `dhShadow.enabled = false` every row is lit; exact pixels. `tests/runner_gpu.rs` and `tests/pack_real.rs` pass the detail area to `upload_far` |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

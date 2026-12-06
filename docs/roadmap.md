@@ -2776,7 +2776,28 @@ Answers (maintainer, 2026-12-06, all defaults):
       the programs that read it need `IRIS_FEATURE_CUSTOM_IMAGES`, which Aktis doesn't
       define yet (open question in shader-packs.md). Packed internal formats
       (`R11F_G11F_B10F`, `RGB10_A2`) are logged and skipped.
-- [ ] 4. **`dh_shadow`** (sp): far terrain in the shadow pass. *Verify:* far terrain casts shadows.
+- [x] 4. **`dh_shadow`** (sp): far terrain in the shadow pass. *Verify:* far terrain casts shadows.
+      Follow-up answers (maintainer, 2026-12-06, defaults): (1) `dh_shadow` runs only when
+      the pack has it (no fallback to `shadow`, as Iris), is compiled with
+      `DISTANT_HORIZONS`, the world has far terrain, a shadow pass runs and
+      `dhShadow.enabled` isn't `false`. (2) Far land after the detail solid and cutout
+      terrain, before the `shadowtex1` copy; far water after `shadow_water`, before the
+      `shadowtex0` copy; same depth buffer and shadowcolors; water blended like
+      `shadow_water` (or `blend.dh_shadow`); one program for both. (3) The shadow pass's
+      matrices, so far terrain casts only within `shadowDistance`; no extra far shadow map.
+      (4) Far fragments in the detail area's columns are discarded (an injected test like
+      the clip box); the detail terrain casts there. (5) Inputs as `dh_terrain`:
+      `dhMaterialId`, `dh*` uniforms, render stage 8 / 17, clip box, gbuffers custom
+      textures. (6) Every far vertex drawn again, no culling; cull later if slow. (7) A
+      handmade-pack GPU test with exact pixels (far pillar shadows the floor, far water only
+      in `shadowtex0`, `dhShadow.enabled=false` turns it off); no ADR. Neither BSL nor
+      Complementary has `dh_shadow` (both set `dhShadow.enabled=false`).
+      Done (2026-12-06): roles `dh_shadow` and `dh_shadow_water` in the runner's shadow pass;
+      `ProgramOptions::hole` injects the detail-area discard (`aktis_HoleMin/Max`, filled
+      from the detail area that `upload_far` now takes); `program_names()` lists the `dh_*`
+      programs. *Verified:* `tests/dh_shadow_gpu.rs` (exact pixels; mutation checks: without
+      the hole or without the far water draw it fails), `the_detail_hole_test_is_injected`.
+      Limit: no real pack uses `dh_shadow`, so nothing is checked by eye or timed.
 - [ ] 5. **Cloud, weather and entity programs** (sp): `gbuffers_clouds`, `_weather`,
       `_entities`, `_block` for block entities (M16 decision 12: drawn as terrain until
       then) and entities and props (M17 decision 15: drawn as terrain with `mc_Entity` −1

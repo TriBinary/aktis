@@ -867,7 +867,8 @@ fn distant_horizons_programs_draw_far_terrain() {
             &atlas,
         );
         if renderer.has_dh_programs() {
-            renderer.upload_far(&gpu, mesh.origin, &far_mesh, 64.0);
+            let sel = grid.selection();
+            renderer.upload_far(&gpu, mesh.origin, &far_mesh, 64.0, (sel.min, sel.max));
             assert!(renderer.far_gpu_bytes() > 0);
         }
         renderer

@@ -28,6 +28,10 @@ uses [Semantic Versioning](https://semver.org/).
   (`minecraft:textures/atlas/blocks.png`) load, as do `texture.setup/begin/shadowcomp`
   lines. Programs may read them through `sampler1D`, `sampler3D` and integer samplers.
 
+- Shader packs' `dh_shadow` program: far terrain casts shadows within the pack's shadow
+  distance (unless the pack sets `dhShadow.enabled = false`). The loaded area's own blocks
+  cast the shadows there.
+
 - Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
   of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
   per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a

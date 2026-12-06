@@ -320,10 +320,17 @@ pub struct ShaderPackRenderer {
     /// Distant Horizons programs (M8 task 8; only compiled with `DISTANT_HORIZONS`).
     dh_terrain: Option<Program>,
     dh_water: Option<Program>,
+    /// `dh_shadow` for the far land and, blended, the far water in the shadow pass (M19
+    /// task 4; only with `DISTANT_HORIZONS` and `dhShadow.enabled` not `false`).
+    dh_shadow: Option<Program>,
+    dh_shadow_water: Option<Program>,
     /// Far terrain for the `dh_*` programs: solid in pass 0, water in pass 2.
     far: GpuWorld,
     /// `dhRenderDistance` in blocks while far terrain is uploaded, else 0.
     far_distance: f32,
+    /// The detail area (lowest block corner, highest block corner + 1) whose columns
+    /// `dh_shadow` leaves out, while far terrain is uploaded.
+    far_detail: Option<(glam::IVec3, glam::IVec3)>,
     /// Passes in run order; a pass's compute programs come before its full-screen one
     /// (M19 task 2). `setup` is compute only and runs once per build and resize.
     setup: Vec<Program>,
@@ -555,6 +562,7 @@ impl ShaderPackRenderer {
                 ProgramOptions {
                     alpha_test: source.and_then(|p| alpha(&p.name, default)),
                     clip: true,
+                    hole: false,
                 },
             );
         }
@@ -572,6 +580,7 @@ impl ShaderPackRenderer {
                 ProgramOptions {
                     alpha_test: source.and_then(|p| alpha(&p.name, None)),
                     clip: false,
+                    hole: false,
                 },
             );
         }
@@ -584,6 +593,7 @@ impl ShaderPackRenderer {
             ProgramOptions {
                 alpha_test: solid.and_then(|p| alpha(&p.name, None)),
                 clip: true,
+                hole: false,
             },
         );
         compile(
@@ -592,6 +602,7 @@ impl ShaderPackRenderer {
             ProgramOptions {
                 alpha_test: cutout.and_then(|p| alpha(&p.name, Some(0.1))),
                 clip: true,
+                hole: false,
             },
         );
         compile(
@@ -600,6 +611,7 @@ impl ShaderPackRenderer {
             ProgramOptions {
                 alpha_test: water.and_then(|p| alpha(&p.name, None)),
                 clip: true,
+                hole: false,
             },
         );
         // Distant Horizons programs, when far terrain is drawn (`DISTANT_HORIZONS`, M8 task 8).
@@ -612,8 +624,30 @@ impl ShaderPackRenderer {
                     ProgramOptions {
                         alpha_test: source.and_then(|p| alpha(&p.name, None)),
                         clip: true,
+                        hole: false,
                     },
                 );
+            }
+            // `dh_shadow` (M19 task 4): far terrain in the shadow pass, once for the land
+            // and once, blended, for the water; off with `dhShadow.enabled = false`.
+            let dh_shadow_on = props
+                .get("dhShadow.enabled")
+                .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"));
+            if dh_shadow_on {
+                let source = set.resolve("dh_shadow");
+                for role in ["dh_shadow", "dh_shadow_water"] {
+                    compile(
+                        role,
+                        source,
+                        ProgramOptions {
+                            alpha_test: source.and_then(|p| alpha(&p.name, None)),
+                            clip: true,
+                            hole: true,
+                        },
+                    );
+                }
+            } else if set.resolve("dh_shadow").is_some() {
+                log::info!("shader pack: dh_shadow is off (dhShadow.enabled = false)");
             }
         }
         // Passes: each index's compute programs, then its full-screen program (M19 task 2).
@@ -812,6 +846,8 @@ impl ShaderPackRenderer {
         let water = one(take(&mut programs, "water"));
         let dh_terrain = one(take(&mut programs, "dh_terrain"));
         let dh_water = one(take(&mut programs, "dh_water"));
+        let dh_shadow = one(take(&mut programs, "dh_shadow"));
+        let dh_shadow_water = one(take(&mut programs, "dh_shadow_water"));
         let prepare = take(&mut programs, "prepare");
         let deferred = take(&mut programs, "deferred");
         let composite = take(&mut programs, "composite");
@@ -860,8 +896,11 @@ impl ShaderPackRenderer {
             water,
             dh_terrain,
             dh_water,
+            dh_shadow,
+            dh_shadow_water,
             far: GpuWorld::default(),
             far_distance: 0.0,
+            far_detail: None,
             setup,
             begin,
             shadowcomp,
@@ -933,16 +972,20 @@ impl ShaderPackRenderer {
             .chain(self.begin.iter())
             .chain(self.shadow_solid.iter())
             .chain(self.shadow_cutout.iter())
+            .chain(self.dh_shadow.iter())
             .chain(self.shadow_water.iter())
+            .chain(self.dh_shadow_water.iter())
             .chain(self.shadowcomp.iter())
             .chain(self.prepare.iter())
             .chain(self.sky_basic.iter())
             .chain(self.stars.iter())
             .chain(self.sun.iter())
             .chain(self.moon.iter())
+            .chain(self.dh_terrain.iter())
             .chain(self.terrain_solid.iter())
             .chain(self.terrain_cutout.iter())
             .chain(self.deferred.iter())
+            .chain(self.dh_water.iter())
             .chain(self.water.iter())
             .chain(self.composite.iter())
             .chain(self.final_computes.iter())
@@ -1066,13 +1109,16 @@ impl ShaderPackRenderer {
 
     /// Uploads far terrain for the `dh_*` programs (M8 task 8), positions relative to
     /// `origin` (the world's mesh origin), out to `far_distance` blocks (`dhRenderDistance`).
-    /// Replaces any previous far terrain.
+    /// `detail` is the detail area, lowest and highest block (both inclusive): `dh_shadow`
+    /// leaves its columns to the detail terrain (M19 task 4). Replaces any previous far
+    /// terrain.
     pub fn upload_far(
         &mut self,
         gpu: &GpuContext,
         origin: glam::IVec3,
         mesh: &crate::geometry::FarPackMesh,
         far_distance: f32,
+        detail: (glam::IVec3, glam::IVec3),
     ) {
         use wgpu::util::DeviceExt;
         let mut upload = Self::begin_world(gpu, origin);
@@ -1093,12 +1139,14 @@ impl ShaderPackRenderer {
         }
         self.far = far;
         self.far_distance = far_distance;
+        self.far_detail = Some((detail.0, detail.1 + glam::IVec3::ONE));
     }
 
     /// Drops the far terrain.
     pub fn clear_far(&mut self) {
         self.far = GpuWorld::default();
         self.far_distance = 0.0;
+        self.far_detail = None;
     }
 
     /// `dhRenderDistance` for the frame: the uploaded far terrain's radius in blocks, 0
@@ -1223,6 +1271,17 @@ impl ShaderPackRenderer {
         }
         let run_setup = std::mem::take(&mut self.setup_pending);
         let mut base = frame(input);
+        // The detail area's columns, camera-relative, for `dh_shadow`'s hole (M19 task 4).
+        let (hole_min, hole_max) = match self.far_detail {
+            Some((lo, hi)) => {
+                let pos = input.scene.camera.position.as_dvec3();
+                let rel = |v: glam::IVec3| (v.as_dvec3() - pos).as_vec3();
+                (rel(lo).extend(1.0), rel(hi).extend(0.0))
+            }
+            None => (glam::Vec4::ZERO, glam::Vec4::ZERO),
+        };
+        base.set(crate::compile::HOLE_MIN, Value::Vec4(hole_min));
+        base.set(crate::compile::HOLE_MAX, Value::Vec4(hole_max));
         for e in self.custom.evaluate(&mut base) {
             log::debug!("{e}");
         }
@@ -1506,6 +1565,11 @@ impl ShaderPackRenderer {
         if let Some(p) = &self.shadow_cutout {
             ctx.shadow_world_pass(encoder, p, 1);
         }
+        // Far land and water with `dh_shadow` (M19 task 4), after the detail terrain of
+        // the same kind, so shadowtex1 holds the far land and shadowtex0 the far water too.
+        if let Some(p) = &self.dh_shadow {
+            ctx.shadow_draw(encoder, p, &self.far, 0);
+        }
         helper_draw(
             encoder,
             gpu,
@@ -1515,6 +1579,9 @@ impl ShaderPackRenderer {
         );
         if let Some(p) = &self.shadow_water {
             ctx.shadow_world_pass(encoder, p, 2);
+        }
+        if let Some(p) = &self.dh_shadow_water {
+            ctx.shadow_draw(encoder, p, &self.far, 2);
         }
         helper_draw(
             encoder,
@@ -1631,7 +1698,9 @@ const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
 fn phase_of(role: &str) -> Phase {
     match role {
         "solid" | "cutout" | "water" | "dh_terrain" | "dh_water" => Phase::Gbuffers,
-        "shadow_solid" | "shadow_cutout" | "shadow_water" => Phase::Shadow,
+        "shadow_solid" | "shadow_cutout" | "shadow_water" | "dh_shadow" | "dh_shadow_water" => {
+            Phase::Shadow
+        }
         "sky" | "stars" | "sun" | "moon" => Phase::Sky,
         "shadowcomp" => Phase::ShadowComp,
         _ => Phase::FullScreen,
@@ -2192,7 +2261,11 @@ fn build_program(
         let blend = match props.get(&format!("blend.{name}")) {
             Some(v) => parse_blend(v).map_err(err)?,
             // Translucent geometry blends as in the game, in the shadow pass too.
-            None if matches!(role, "water" | "shadow_water" | "dh_water") => {
+            None if matches!(
+                role,
+                "water" | "shadow_water" | "dh_water" | "dh_shadow_water"
+            ) =>
+            {
                 Some(TRANSLUCENT_BLEND)
             }
             // The game draws stars, sun and moon additively.
@@ -2288,9 +2361,9 @@ fn build_program(
         })
     });
     let render_stage = match role {
-        "solid" | "shadow_solid" | "dh_terrain" => 8,
+        "solid" | "shadow_solid" | "dh_terrain" | "dh_shadow" => 8,
         "cutout" | "shadow_cutout" => 10,
-        "water" | "shadow_water" | "dh_water" => 17,
+        "water" | "shadow_water" | "dh_water" | "dh_shadow_water" => 17,
         "sky" => 1,
         "sun" => 4,
         "moon" => 5,

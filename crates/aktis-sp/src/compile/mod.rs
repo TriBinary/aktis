@@ -16,8 +16,8 @@ mod patch;
 pub use images::{ImageInfo, SampledInfo, WorkGroups};
 
 pub use patch::{
-    CLIP_MAX, CLIP_MIN, ClipInject, DH_MATERIAL_INPUT, ProgramLayout, SHADOW_FILTER_CONSTANT,
-    TextureSlot, UniformSlot, VertexInput, packed_input,
+    CLIP_MAX, CLIP_MIN, ClipInject, DH_MATERIAL_INPUT, HOLE_MAX, HOLE_MIN, ProgramLayout,
+    SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot, VertexInput, packed_input,
 };
 
 use shaderc::{
@@ -160,6 +160,9 @@ pub struct ProgramOptions {
     pub alpha_test: Option<f32>,
     /// Add the clip-box test (M18 task 3): terrain, water, entity and shadow programs.
     pub clip: bool,
+    /// With `clip`, also discard inside the detail area's columns (`aktis_HoleMin` ..
+    /// `aktis_HoleMax`; M19 task 4, `dh_shadow`).
+    pub hole: bool,
 }
 
 /// Compiles programs of a pack. Holds the glslang compiler; make one and reuse it.
@@ -309,7 +312,7 @@ impl ProgramCompiler {
             let mut infos: Vec<patch::StageInfo> =
                 prepared.iter().map(|(_, _, _, i)| i.clone()).collect();
             let (vs, fs) = infos.split_at_mut(1);
-            let inject = patch::ClipInject::add_to(&mut vs[0], &mut fs[0]);
+            let inject = patch::ClipInject::add_to(&mut vs[0], &mut fs[0], options.hole);
             let staged: Vec<(Stage, &patch::StageInfo)> =
                 stages.iter().copied().zip(infos.iter()).collect();
             match patch::build_layout(&staged) {
@@ -319,7 +322,14 @@ impl ProgramCompiler {
                     }
                     clip = Some(inject);
                 }
-                _ => log::warn!("{name}: no room for the clip box's varying; it won't clip"),
+                _ => log::warn!(
+                    "{name}: no room for the clip box's varying; it won't clip{}",
+                    if options.hole {
+                        " or leave out the detail area"
+                    } else {
+                        ""
+                    }
+                ),
             }
         }
         let infos: Vec<(Stage, &patch::StageInfo)> =

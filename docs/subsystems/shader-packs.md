@@ -19,7 +19,8 @@ v10.1.8 renders with shadows and Complementary Reimagined r5.10 renders. The par
 
 Compute passes and images run (M19 task 2, ADR 0042; see "Compute passes and images").
 Raw and resource-location custom textures load (M19 task 3; see "Custom textures").
-Not yet: `dh_shadow` (far terrain casts no shadow), clouds/weather/hand/particles/entity programs (Aktis's
+`dh_shadow` draws far terrain into the shadow map (M19 task 4; see "Distant Horizons").
+Not yet: clouds/weather/hand/particles/entity programs (Aktis's
 few entities are drawn as terrain), shadow culling and `shadowEntities`. See "Compatibility
 table" and "Performance". Pack options can be changed (M19 task 1, ADR 0041; see
 "Options"). `PackMesh::heap_bytes()` and
@@ -186,7 +187,7 @@ unit tests):
 | 13 | `modf(x, i)`, `frexp(x, e)` → helpers `aktis_modf` (`trunc`) and `aktis_frexp` (`log2`/`exp2`, normalised to 0.5 ≤ \|m\| < 1), float and vec2–4 overloads (M6 task 2) | glslang emits `ModfStruct`/`FrexpStruct`, whose result types naga's SPIR-V reader leaves unregistered ("Special type is not registered"); Complementary's cloud coordinates use `modf` |
 | 14 | Iris core uniforms (`modelViewMatrix`, `projectionMatrix`, their inverses, `normalMatrix`, `textureMatrix`, `chunkOffset`) and vertex attributes (`vaPosition`, `vaColor`, `vaUV0/1/2`, `vaNormal`) used without a global declaration get one; an attribute whose slot a legacy input already has (`vaNormal` with `gl_Normal`) becomes `#define vaNormal (aktis_Normal)` (M6 task 2) | Iris declares them for packs; Complementary's `gbuffers_line` relies on it. A local of the same name only hides the extra uniform |
 | 15 | `gl_VertexID` → `gl_VertexIndex`, `gl_InstanceID` → `gl_InstanceIndex` (M6 task 2) | Vulkan GLSL names; Aktis draws without base vertex or instance, so the values agree |
-| 16 | With `ProgramOptions::clip` (M18 task 3, ADR 0039; `ClipInject`): a vec3 varying `aktis_ClipPos` = the vertex position (`vaPosition.xyz` if the program declares it, else `aktis_Vertex.xyz`) + `chunkOffset` − the normal (`vaNormal` or `aktis_Normal`) / 256, written in the vertex epilogue; uniforms `aktis_ClipMin`, `aktis_ClipMax` (vec4); the fragment `main` first discards when `aktis_ClipMin.w > 0.5` and the position is outside `[min, max)`. On for `gbuffers_terrain`/`_water` and their fallbacks, `dh_terrain`, `dh_water` and the shadow programs; off for sky programs, composites and finals. If the varying's location would be 15 or more the program is compiled without it and a warning is logged | The clip box, cut per fragment so depth and shadow maps leave cut blocks out. Test: `the_clip_box_test_is_injected` |
+| 16 | With `ProgramOptions::clip` (M18 task 3, ADR 0039; `ClipInject`): a vec3 varying `aktis_ClipPos` = the vertex position (`vaPosition.xyz` if the program declares it, else `aktis_Vertex.xyz`) + `chunkOffset` − the normal (`vaNormal` or `aktis_Normal`) / 256, written in the vertex epilogue; uniforms `aktis_ClipMin`, `aktis_ClipMax` (vec4); the fragment `main` first discards when `aktis_ClipMin.w > 0.5` and the position is outside `[min, max)`. On for `gbuffers_terrain`/`_water` and their fallbacks, `dh_terrain`, `dh_water` and the shadow programs; off for sky programs, composites and finals. If the varying's location would be 15 or more the program is compiled without it and a warning is logged With `ProgramOptions::hole` too (M19 task 4, `dh_shadow` only): uniforms `aktis_HoleMin`, `aktis_HoleMax` (vec4, the detail area's camera-relative block faces, w = 1 while far terrain is uploaded), and a second discard when `aktis_ClipPos.xz` lies inside them | The clip box, cut per fragment so depth and shadow maps leave cut blocks out. Tests: `the_clip_box_test_is_injected`, `the_detail_hole_test_is_injected` |
 
 Rejected with an error: sampler arrays, `bool` uniform arrays, interface blocks, uniform
 blocks, non-constant `gl_FragData`/`gl_TexCoord` indices, geometry and tessellation stages,
@@ -367,7 +368,15 @@ tracer still do.
 | `far` | While far terrain is drawn: the distance from the camera to the detail area's nearest edge (at most the view distance; the projection is unchanged). Packs such as BSL hide detail terrain beyond `far` and far terrain within it, expecting the game's loaded chunks to be a circle round the player: this keeps the circle inside the detail area, so nothing is missing however far the camera is from the centre. With the camera at the centre it's the view distance as before; near an edge, detail textures show only that far round the camera |
 | Depth | `dh_terrain` and `dh_water` draw into the colour buffers with their own depth buffer (`Targets::dh`), copied to `dhDepthTex1` after `dh_terrain` and to `dhDepthTex0` after `dh_water` (`dhDepthTex` = 0); a stand-in (depth 1) without far terrain. Before `dh_water` the detail area's opaque depth is written into the far depth buffer in the far projection (`dh_depth_merge.wgsl`), so far water never covers nearer detail terrain |
 | Frame | … sky → `dh_terrain` → terrain solid and cutout → depth copies → deferred → depth merge, `dh_water` → `gbuffers_water` → … |
-| API | `ShaderPackRenderer::has_dh_programs()`, `upload_far(gpu, origin, &far_pack_mesh, far_distance)`, `clear_far()` (also by `clear_world`), `far_distance()`, `far_gpu_bytes()` |
+| Shadow (M19 task 4) | `dh_shadow` (no fallback, as Iris) is compiled with `DISTANT_HORIZONS` unless `dhShadow.enabled = false`, twice: role `dh_shadow` (far land, render stage 8) and `dh_shadow_water` (far water, stage 17, blended like `shadow_water` unless `blend.dh_shadow`). It runs only in a shadow pass (a pack needs a `shadow` program too). Order: detail solid and cutout → far land → copy to `shadowtex1` → detail water → far water → copy to `shadowtex0`. Same depth buffer, shadowcolors, matrices (`shadowModelView`, `shadowProjection`, so far terrain casts only within `shadowDistance`) and samplers as the shadow programs; `dhMaterialId` and the `dh*` uniforms as in `dh_terrain`; the clip box applies. The far mesh also covers the detail area, as blocky columns: `dh_shadow` discards fragments in the detail area's columns (all heights), so the detail terrain alone casts there (`ProgramOptions::hole`, rule 16) |
+| API | `ShaderPackRenderer::has_dh_programs()`, `upload_far(gpu, origin, &far_pack_mesh, far_distance, (detail_min, detail_max))` (the detail area's lowest and highest blocks, for `dh_shadow`'s hole), `clear_far()` (also by `clear_world`), `far_distance()`, `far_gpu_bytes()`. `program_names()` lists the `dh_*` programs too (in frame order) |
+
+`dh_shadow` is checked with a handmade pack (`tests/dh_shadow_gpu.rs`): a detail floor,
+far stone and water pillars east of it in a 45° sun, and a tall far column inside the
+detail area. The floor reads both maps and shadowcolor0: the far water shadows only
+`shadowtex0`, the far stone both (with its `dhMaterialId` in shadowcolor0), the column
+inside the detail area casts nothing, and `dhShadow.enabled = false` turns it all off.
+Neither BSL nor Complementary has `dh_shadow`.
 
 `Test`, detail 8, far 128, 1280×720 (release, M5 Max, 2026-12-01): BSL builds 19 programs and
 Complementary 18 with no problems; 164 MiB of far pack vertices (44 B × 4 per quad, the
@@ -481,10 +490,11 @@ Iris as the behavioural reference, re-implemented. When the pack has a `shadow` 
 
 1. Clear the shadow depth (1) and every shadowcolor that clears.
 2. Solid terrain with `shadow_solid`, cutout terrain with `shadow_cutout` (alpha test 0.1
-   unless `alphaTest.<program>`), both falling back to `shadow`.
+   unless `alphaTest.<program>`), both falling back to `shadow`. Then far land with
+   `dh_shadow` (M19 task 4, see "Distant Horizons").
 3. Copy depth → `shadowtex1` (no translucents).
 4. Translucent terrain with `shadow_water` (→ `shadow`), blended like `gbuffers_water`
-   unless `blend.<program>`.
+   unless `blend.<program>`. Then far water with `dh_shadow`.
 5. Copy depth → `shadowtex0` (everything).
 
 | Piece | Rule |
@@ -785,8 +795,14 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 - Packs are written for a perspective camera: with an orthographic one (M11 task 5) the
   terrain is right, but sky, fog and effects that rebuild view rays or linear depth from
   `near`/`far` may look wrong. (Default: leave it; see whether packs cope once people use it.)
-- Far terrain casts no shadow in shader packs (`dh_shadow` isn't run), and its materials are
-  guessed from block names. (Default: add `dh_shadow` if a pack's far terrain looks flat.)
+- Far terrain's materials are guessed from block names. (Default: keep until a pack's far
+  terrain looks wrong.)
+- `dh_shadow` draws every far vertex again each frame, with no culling against the shadow
+  box. Neither target pack has `dh_shadow` (both set `dhShadow.enabled = false`), so no
+  real pack has been measured. (Default: cull by section if a pack is slow.)
+- A pack with `dh_shadow` but no `dh_terrain`/`dh_water` gets no far terrain: the app
+  uploads it only for packs that draw it (`has_dh_programs`). (Default: keep; Iris needs
+  `dh_terrain` too.)
 - With far terrain, `far` shrinks to the distance to the detail area's edge; near an edge,
   packs that hide detail terrain beyond `far` (BSL) show far columns there instead of
   textured blocks. (Default: keep; it's what avoids holes. Re-centring, task 9, keeps the
