@@ -8,14 +8,14 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 
 ## Status
 
-**M20 (in progress, round 1 built: tasks 1, 3, 4; [ADR 0044](../decisions/0044-bezier-key-handles.md)):**
-a graph editor as the Timeline tab's second view, `bezier` keys with editable handles,
-more keyed values (`engine.spp`, sky colour and map pitch/roll, gradient stops, moon and
-stars, fog layers, material override values), and the first load centred on the keyed
-camera. Round 2 (task 2): animated block textures follow the timeline clock. Round 3 (task 6):
-mob props animate position, yaw and head, and a viewport gizmo keys prop moves. Round 4
-(task 5, [ADR 0045](../decisions/0045-temporal-denoising.md)): temporal denoising blends
-the denoised frames of animation jobs.
+**M20 (done 2026-12-06; [ADR 0044](../decisions/0044-bezier-key-handles.md),
+[ADR 0045](../decisions/0045-temporal-denoising.md)):** a graph editor as the Timeline
+tab's second view, `bezier` keys with editable handles, more keyed values (`engine.spp`,
+sky colour and map pitch/roll, gradient stops, moon and stars, fog layers, material
+override values), and the first load centred on the keyed camera (tasks 1, 3, 4);
+animated block textures follow the timeline clock (task 2); mob props animate position,
+yaw and head, and a viewport gizmo keys prop moves (task 6); temporal denoising blends the
+denoised frames of animation jobs (task 5).
 
 **M9 (ADR 0022):** the timeline, playback, Orbit helper and render queue live in Video
 projects' Animate and Deliver pages since task 7 ([app.md → Video

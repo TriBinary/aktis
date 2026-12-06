@@ -25,10 +25,10 @@ finishes.
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Done |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Done |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Done |
-| M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | In progress |
+| M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Done |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M19, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M20, signed and notarized builds | Planned |
 | M24 | Shader-pack compatibility III | Photon, Sildur's Vibrant and Complementary Unbound, Iris feature flags, image writes from vertex stages | Planned |
 
 ## Releases
@@ -38,7 +38,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M20–M24)" at the end of this file.
+What's planned next is under "Planned milestones (M21–M24)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -2845,29 +2845,7 @@ limits stay documented where they are:
   formats (`R11F_G11F_B10F`, `RGB10_A2`) are skipped.
 - ADR 0043: the preview and the path tracer ignore weather (answer 14).
 
-## Planned milestones (M20–M24)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M14 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M20: Animation II (in progress)
+## M20: Animation II (done)
 
 Goal: finer animation control. Items from [animation.md](subsystems/animation.md#open-questions).
 
@@ -2975,6 +2953,45 @@ Answers (maintainer, 2026-12-06, all defaults):
       none, which would have reported it as an unknown block; it now loads only when the
       blockstate file exists.
 
+M20 closed on 2026-12-06 (maintainer): reviewed and smoke-tested on macOS (rows 121–123).
+Leftovers: the Windows (DX12/Vulkan) smoke test (rows 121–123, M23). Accepted limits stay
+documented where they are:
+- `animation.md`: animated textures change on whole ticks (answer 8); the position track
+  shows read-only curves without handles (answer 4); the new list tracks are keyed from the
+  dope sheet only; motion blur moves only the camera.
+- `render-core.md`, `shader-packs.md`, `assets.md`: Image projects and stills show the
+  first animation frame; shader-pack custom textures keep their first frame (answer 9).
+- `scene.md`, `render-core.md`: prop equipment has no trims, glint or other components and
+  only players and armor stands wear it; mob props have no body or leg pose (answers
+  17, 20).
+- `app.md`: a new skin or held item reloads the world's assets; the gizmo has no plane
+  handles and none for head or limb angles.
+- `path-tracer.md`, ADR 0045: temporal denoising follows the camera only (moving props
+  aren't reprojected), tiled frames aren't blended, a resumed job restarts the history,
+  and the pass's cost on large frames isn't measured.
+
+## Planned milestones (M21–M24)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M14 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
+
 ### M21: Projects II (planned)
 
 Goal: workspace comfort. Items from M9 and [app.md](subsystems/app.md#open-questions).
@@ -3047,7 +3064,7 @@ Goal: the Windows build checked by hand and both platforms signed. Needs the mai
 (hardware and certificates), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M19 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M20 rows (DX12 and Vulkan).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
 
