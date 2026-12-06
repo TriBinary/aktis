@@ -259,7 +259,7 @@ pictures of the grid's block entities, player heads taking their skins from `ski
   | Corners (M4) | Each top corner from the four cells that share it (`fluid::corner_height`, Aktis's own rule after the game's look): 1 if any holds the same fluid with the same fluid above; else the weighted mean of same-fluid heights (weight 10 at height ≥ 0.8, else 1) and open cells (height 0, weight 1; air, plants, glass, other fluids); full opaque blocks don't count. Neighbours share their corners, so the surface is continuous. Example: a lone source has corners at 10·(8/9)/13 ≈ 0.68 |
   | Faces | Top through the four corners (not flat when they differ; drawn as triangles 0-1-2, 0-2-3, and the path tracer splits it the same way, ADR 0007 addendum); sides follow their two top corners (trapezoids); all corners 1 (same fluid above) → no top face |
   | Culling | A face is skipped next to the same fluid or a full opaque neighbour face; the top is kept under an opaque block if the surface is below 1 |
-  | Look | `block/water_still` (translucent pass, water tint) / `block/lava_still` (opaque pass, light 15); first animation frame. Flow textures (M13 task 5): `block/water_flow` / `block/lava_flow` on sloped tops (turned so the texture runs down the slope: `flow_direction` = the corners' negative gradient, `flow_uv`) and on sides (flow texture at half scale, as the game samples it); flat tops and bottoms keep the still texture. Without a flow texture everything stays still. The path tracer treats the flow layer as water too |
+  | Look | `block/water_still` (translucent pass, water tint) / `block/lava_still` (opaque pass, light 15); animated with the clock since M20 task 2 (first frame for stills). Flow textures (M13 task 5): `block/water_flow` / `block/lava_flow` on sloped tops (turned so the texture runs down the slope: `flow_direction` = the corners' negative gradient, `flow_uv`) and on sides (flow texture at half scale, as the game samples it); flat tops and bottoms keep the still texture. Without a flow texture everything stays still. The path tracer treats the flow layer as water too |
 
   With the block light table, glowing blocks also look fully bright in the preview (its
   lighting raises a face to at least light/15).
@@ -768,6 +768,25 @@ their own tonemapping.
 Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU, upload
 15 ms, ~2.9 ms per 1280×720 frame (M5 Max, Metal, release).
 
+### Animated textures (M20 task 2)
+
+`aktis_render::textures`: `TextureAnimator::new(array.animations().clone())` starts at
+tick 0, the frames the upload already holds. `advance(time, wanted)` returns the animations
+whose frame changed since the last tick it saw; `update(gpu, time, albedo, normal,
+specular)` writes them with `write_layer` (one `write_texture` per mip level of that
+layer). Every engine keeps its own animator with its world and calls it at the start of
+`render` with `FrameInput::clock.time`, so only layers whose frame changed are written, with
+no shader change and no extra GPU memory.
+
+| Engine | Writes |
+|---|---|
+| Preview | The albedo array (it has no LabPBR maps) |
+| Path tracer | Albedo, and `_n`/`_s` when the world has maps; a change restarts the accumulation (a new clock already does) |
+| Shader packs | The atlas tile of each changed layer at every mip level (`Atlas::write_tile`), albedo and the LabPBR atlases; the block atlas used as a custom texture is the same texture |
+
+Stills and Image projects render at time 0: the first frames. Video projects show the
+playhead's frame (the viewport and jobs pass the frame's clock).
+
 ## Open questions
 
 - Tonemappers have no parameters (AgX is the base look, no Punchy or Golden; Hable's white
@@ -825,8 +844,7 @@ Radius 8 of the 26.3 test world: 1.38 M quads in 4 114 draws, 85 MiB on the GPU,
 - Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
   cave walls (M8 keeps them; see [far-terrain.md](far-terrain.md#open-questions)). The selection's min Y (project panel, default −64) cuts them when needed; hiding
   unlit caves is a later option. (Default: keep full height.)
-- Preview water: flow textures use the first animation frame only (animated: Planned, M20
-  task 2); waves only shade (no
+- Preview water: flow textures animate with the clock since M20 task 2; waves only shade (no
   reflections or refraction); the plane's "outside only" clip uses the detail sections'
   bounding box and the far chunk mask, while the path tracer uses its grid box and far chunk
   table, so the two can differ by part of a section at the edge. (Decided M13.)

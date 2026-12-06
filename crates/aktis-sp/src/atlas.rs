@@ -5,9 +5,12 @@
 //! (ADR 0015). Every array layer has the same size (ADR 0009), so the atlas is a grid of
 //! equal tiles: layer `l` sits at column `l % columns`, row `l / columns`. Atlas mip `k` is
 //! the same grid of each layer's mip `k`, so mips never mix neighbouring tiles. The normal
-//! and specular atlases (LabPBR) use the same layout.
+//! and specular atlases (LabPBR) use the same layout. Animated textures (M20 task 2) rewrite
+//! their tile at every mip level when their frame changes ([`Atlas::write_tile`]).
 
-use aktis_assets::TextureArray;
+use std::sync::Arc;
+
+use aktis_assets::{TextureAnimations, TextureArray};
 use aktis_render::GpuContext;
 use glam::Vec2;
 
@@ -36,6 +39,10 @@ pub struct Atlas {
     mips: Vec<Vec<u8>>,
     normal: Option<Vec<Vec<u8>>>,
     specular: Option<Vec<Vec<u8>>>,
+    /// The textures have LabPBR maps (kept by [`Self::layout`]).
+    maps: bool,
+    /// The array's animated layers (M20 task 2).
+    animations: Arc<TextureAnimations>,
 }
 
 /// The atlas on the GPU.
@@ -90,8 +97,10 @@ impl Atlas {
             rows,
             layers,
             mips,
+            maps: normal.is_some(),
             normal,
             specular,
+            animations: array.animations().clone(),
         })
     }
 
@@ -102,7 +111,61 @@ impl Atlas {
             mips: Vec::new(),
             normal: None,
             specular: None,
+            animations: self.animations.clone(),
             ..*self
+        }
+    }
+
+    /// Whether the textures have LabPBR maps (normal and specular atlases).
+    pub fn has_maps(&self) -> bool {
+        self.maps
+    }
+
+    /// The array's animated layers.
+    pub fn animations(&self) -> &Arc<TextureAnimations> {
+        &self.animations
+    }
+
+    /// Writes one layer's tile into an atlas texture laid out like this one, every mip
+    /// level, from `data(level)` (`(tile >> level)²` RGBA8 texels).
+    pub fn write_tile<'a>(
+        &self,
+        gpu: &GpuContext,
+        texture: &wgpu::Texture,
+        layer: u32,
+        data: impl Fn(u32) -> std::borrow::Cow<'a, [u8]>,
+    ) {
+        let (x, y) = self.tile_origin(layer);
+        let levels = texture.mip_level_count().min(self.tile.ilog2() + 1);
+        for level in 0..levels {
+            let s = self.tile >> level;
+            let texels = data(level);
+            if texels.len() < (4 * s * s) as usize {
+                continue;
+            }
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d {
+                        x: x >> level,
+                        y: y >> level,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &texels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * s),
+                    rows_per_image: Some(s),
+                },
+                wgpu::Extent3d {
+                    width: s,
+                    height: s,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
     }
 

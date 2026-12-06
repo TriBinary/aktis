@@ -1,7 +1,11 @@
 //! The block texture array on the GPU, shared by every engine: upload, a placeholder for when
-//! no world is loaded, and the sampler (nearest texels, linear between mips, repeat).
+//! no world is loaded, the sampler (nearest texels, linear between mips, repeat), and
+//! animated textures (M20 task 2): [`TextureAnimator`] finds the layers whose frame changed
+//! and [`write_layer`] rewrites one layer's mips.
 
-use aktis_assets::TextureArray;
+use std::sync::Arc;
+
+use aktis_assets::{FrameState, TextureAnimations, TextureArray, TextureMap};
 use wgpu::util::DeviceExt;
 
 use crate::{GpuContext, RenderError};
@@ -190,4 +194,180 @@ fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     })
+}
+
+/// Tracks which frame each animated layer shows (M20 task 2). Starts at tick 0, the frames
+/// the uploaded array already holds, so nothing is written until the clock moves on.
+#[derive(Debug, Clone, Default)]
+pub struct TextureAnimator {
+    anims: Arc<TextureAnimations>,
+    shown: Vec<FrameState>,
+    tick: u64,
+}
+
+impl TextureAnimator {
+    /// An animator for the array whose animations are `anims`.
+    pub fn new(anims: Arc<TextureAnimations>) -> Self {
+        let shown = (0..anims.len()).map(|i| anims.state(i, 0)).collect();
+        Self {
+            anims,
+            shown,
+            tick: 0,
+        }
+    }
+
+    /// The animations.
+    pub fn animations(&self) -> &TextureAnimations {
+        &self.anims
+    }
+
+    /// Moves to `time` seconds (see [`aktis_assets::tick_at`]) and returns the animations
+    /// whose frame changed, with their new state. Only animations whose map `wanted` accepts
+    /// are tracked (an engine that ignores LabPBR maps skips them).
+    pub fn advance(
+        &mut self,
+        time: f64,
+        wanted: impl Fn(TextureMap) -> bool,
+    ) -> Vec<(usize, FrameState)> {
+        let tick = aktis_assets::tick_at(time);
+        if tick == self.tick || self.anims.is_empty() {
+            return Vec::new();
+        }
+        self.tick = tick;
+        let mut changed = Vec::new();
+        for (i, shown) in self.shown.iter_mut().enumerate() {
+            if !wanted(self.anims.target(i).1) {
+                continue;
+            }
+            let state = self.anims.state(i, tick);
+            if state != *shown {
+                *shown = state;
+                changed.push((i, state));
+            }
+        }
+        changed
+    }
+
+    /// Writes the frames that changed by `time` into the arrays: `albedo`, and `normal` and
+    /// `specular` when given (an engine without them passes `None`, and their animations are
+    /// skipped). Returns whether anything was written.
+    pub fn update(
+        &mut self,
+        gpu: &GpuContext,
+        time: f64,
+        albedo: &wgpu::Texture,
+        normal: Option<&wgpu::Texture>,
+        specular: Option<&wgpu::Texture>,
+    ) -> bool {
+        let target = |map| match map {
+            TextureMap::Albedo => Some(albedo),
+            TextureMap::Normal => normal,
+            TextureMap::Specular => specular,
+        };
+        let changed = self.advance(time, |m| target(m).is_some());
+        for &(i, state) in &changed {
+            let (layer, map) = self.anims.target(i);
+            if let Some(texture) = target(map) {
+                write_layer(gpu, texture, layer, self.anims.size(), |level| {
+                    self.anims.texels(i, state, level)
+                });
+            }
+        }
+        !changed.is_empty()
+    }
+}
+
+/// Writes one layer of an array texture whose layers are `size` px, all its mip levels,
+/// from `data(level)` (`(size >> level)²` RGBA8 texels).
+pub fn write_layer<'a>(
+    gpu: &GpuContext,
+    texture: &wgpu::Texture,
+    layer: u32,
+    size: u32,
+    data: impl Fn(u32) -> std::borrow::Cow<'a, [u8]>,
+) {
+    for level in 0..texture.mip_level_count() {
+        let s = (size >> level).max(1);
+        let texels = data(level);
+        if texels.len() < (4 * s * s) as usize {
+            continue;
+        }
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &texels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * s),
+                rows_per_image: Some(s),
+            },
+            wgpu::Extent3d {
+                width: s,
+                height: s,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aktis_assets::{AssetSource, AssetStack, ResourceLocation};
+
+    /// A handmade pack with a 3-frame strip (`frametime` 2) and a still texture.
+    fn array() -> (TextureArray, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("aktis-anim-{}", std::process::id()));
+        let dir = root.join("assets/minecraft/textures/block");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(root.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+        image::RgbaImage::from_fn(16, 48, |_, y| {
+            image::Rgba([(y / 16) as u8 * 100, 0, 0, 255])
+        })
+        .save(dir.join("glow.png"))
+        .unwrap();
+        std::fs::write(
+            dir.join("glow.png.mcmeta"),
+            r#"{"animation":{"frametime":2}}"#,
+        )
+        .unwrap();
+        image::RgbaImage::from_pixel(16, 16, image::Rgba([1, 2, 3, 255]))
+            .save(dir.join("still.png"))
+            .unwrap();
+        let mut stack = AssetStack::new();
+        stack.push(AssetSource::ResourcePack(root.clone())).unwrap();
+        let locs = ["block/glow", "block/still"].map(|s| ResourceLocation::parse(s).unwrap());
+        (TextureArray::build(&stack, locs), root)
+    }
+
+    #[test]
+    fn the_animator_reports_only_changed_frames() {
+        let (array, root) = array();
+        let mut a = TextureAnimator::new(array.animations().clone());
+        assert_eq!(a.animations().len(), 1, "only the strip animates");
+        let all = |_| true;
+        // Tick 0 is what the upload holds; 0.05 s is tick 1, still frame 0.
+        assert!(a.advance(0.0, all).is_empty());
+        assert!(a.advance(0.05, all).is_empty());
+        // Tick 2: frame 1.
+        let changed = a.advance(0.1, all);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].1.frame, 1);
+        // Same tick again: nothing; back to the start: frame 0 again.
+        assert!(a.advance(0.1, all).is_empty());
+        assert_eq!(a.advance(0.0, all)[0].1.frame, 0);
+        // An engine that wants no albedo sees nothing.
+        assert!(a.advance(0.1, |m| m != TextureMap::Albedo).is_empty());
+        // No animations: never anything.
+        assert!(TextureAnimator::default().advance(5.0, all).is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

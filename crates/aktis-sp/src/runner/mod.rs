@@ -493,6 +493,8 @@ pub struct ShaderPackRenderer {
     props: GpuGroups,
     /// The uploaded atlas's layout (no texels), for the prop layer's vertices.
     atlas_layout: Option<Atlas>,
+    /// Which frame each animated texture shows in the atlas (M20 task 2).
+    atlas_animator: aktis_render::textures::TextureAnimator,
     quad: wgpu::Buffer,
     quad_index: wgpu::Buffer,
     depth_copy: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
@@ -1152,6 +1154,7 @@ impl ShaderPackRenderer {
             groups: GpuGroups::default(),
             props: GpuGroups::default(),
             atlas_layout: None,
+            atlas_animator: Default::default(),
             quad: buffer(
                 "full-screen quad",
                 bytemuck::cast_slice(&quad),
@@ -1457,7 +1460,33 @@ impl ShaderPackRenderer {
         self.world = world;
         self.props = GpuGroups::default();
         self.atlas_layout = Some(atlas.layout());
+        self.atlas_animator =
+            aktis_render::textures::TextureAnimator::new(atlas.animations().clone());
         self.resources.set_atlas(atlas.upload(gpu), atlas.size());
+    }
+
+    /// Brings animated textures in the atlas to their frame at `time` seconds (M20 task 2):
+    /// only tiles whose frame changed are written. Shader-pack custom textures other than
+    /// the block atlas keep their first frame.
+    pub fn animate_textures(&mut self, gpu: &GpuContext, time: f64) {
+        use aktis_assets::TextureMap;
+        let Some(atlas) = &self.atlas_layout else {
+            return;
+        };
+        let maps = atlas.has_maps();
+        let changed = self
+            .atlas_animator
+            .advance(time, |m| m == TextureMap::Albedo || maps);
+        let anims = self.atlas_animator.animations();
+        for (i, state) in changed {
+            let (layer, map) = anims.target(i);
+            let texture = match map {
+                TextureMap::Albedo => &self.resources.atlas.texture,
+                TextureMap::Normal => &self.resources.atlas_normal.texture,
+                TextureMap::Specular => &self.resources.atlas_specular.texture,
+            };
+            atlas.write_tile(gpu, texture, layer, |level| anims.texels(i, state, level));
+        }
     }
 
     /// Brings the cloud quads up to the scene (M19 task 5b): rebuilt when the camera enters

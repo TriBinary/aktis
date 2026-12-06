@@ -324,6 +324,10 @@ pub struct PreviewRenderer {
     plane_pipeline: wgpu::RenderPipeline,
     /// The block texture array's view (to rebuild the bind group).
     blocks_view: wgpu::TextureView,
+    /// The world's block texture array, for animated textures (none before a world).
+    blocks_texture: Option<wgpu::Texture>,
+    /// Which frame each animated texture shows (M20 task 2).
+    animator: textures::TextureAnimator,
     /// The far chunk mask (binding 3; 1×1 zero without far terrain).
     far_mask: wgpu::TextureView,
     /// Mesh-relative corner x, z of the far mask and its side in chunks.
@@ -669,6 +673,8 @@ impl PreviewRenderer {
             pipelines,
             plane_pipeline,
             blocks_view: placeholder.view.clone(),
+            blocks_texture: None,
+            animator: textures::TextureAnimator::default(),
             far_mask,
             far_square: [0.0; 4],
             water_layers: [0; 2],
@@ -716,6 +722,8 @@ impl PreviewRenderer {
         let gpu_textures = textures::upload(gpu, textures)?;
         let texture_bytes = gpu_textures.bytes;
         self.blocks_view = gpu_textures.view.clone();
+        self.blocks_texture = Some(gpu_textures.texture.clone());
+        self.animator = textures::TextureAnimator::new(textures.animations().clone());
         self.rebind(device);
         self.texture_bytes = texture_bytes;
         self.water_layers =
@@ -976,6 +984,12 @@ impl RenderEngine for PreviewRenderer {
 
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
         self.ensure_target(gpu, input.resolution);
+        // Animated textures show their frame at the clock's time (the preview has no
+        // LabPBR maps).
+        if let Some(blocks) = &self.blocks_texture {
+            self.animator
+                .update(gpu, input.clock.time, blocks, None, None);
+        }
         let target = self.target.as_ref().expect("target just created");
 
         let origin = self.world.as_ref().map_or(glam::IVec3::ZERO, |w| w.origin);

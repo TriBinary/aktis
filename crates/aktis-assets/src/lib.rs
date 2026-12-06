@@ -13,6 +13,7 @@
 //! - Read block tags from the jar and a save's datapacks (material overrides).
 //! - Fonts, dye colours and banner patterns for block entities (sign text, banners).
 
+mod animation;
 mod banner;
 mod biome;
 mod blockstate;
@@ -33,6 +34,7 @@ mod source;
 mod tags;
 mod texture;
 
+pub use animation::{FrameState, TICKS_PER_SECOND, TextureAnimations, TextureMap, tick_at};
 pub use banner::{
     BANNER_BASE, BASE_PATTERN, banner_base, banner_pattern_texture, compose_banner,
     shield_pattern_texture,

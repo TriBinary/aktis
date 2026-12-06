@@ -2938,9 +2938,12 @@ Answers (maintainer, 2026-12-06, all defaults):
       Timeline tab's Graph view with key and handle drags; tests in `timeline/tests.rs` and
       `animate/tests.rs`. Found while building: the dope sheet lacked the Weather, Block
       light and Light groups groups, so their tracks had no rows; added with Night and Render.
-- [ ] 2. **Animated block textures** (assets, render, pt, sp): `.mcmeta` frames follow timeline
+- [x] 2. **Animated block textures** (assets, render, pt, sp): `.mcmeta` frames follow timeline
       time, the flowing water and lava textures included *(M13 leftover; render-core.md
-      "Fluids")*. *Verify:* frame index at given times.
+      "Fluids")*. *Verify:* frame index at given times. Done (round 2):
+      `aktis_assets::TextureAnimations` keeps every frame's mips; `TextureAnimator` writes
+      only layers whose frame changed, in the preview, the path tracer (with LabPBR maps)
+      and the shader-pack atlas. Frames change on whole ticks, as in the game.
 - [x] 3. **Animating engine settings** (scene, app), material override values included
       *(M14 leftover; path-tracer.md "Material overrides")*. *Verify:* project round trip;
       values at the playhead. Done (round 1): `engine.spp`, sky colour and map pitch/roll,

@@ -23,7 +23,7 @@ same under `textures/entity/shield/`) and generated images packed into the
 texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skins`,
 `decode_textures`, `default_skin`); see "Fonts", "Dyes and banner patterns", "Skins" and
 "Textures". M17: equipment assets (`EquipmentAsset`, `armor_asset`), `skin_is_slim` and
-`PaintingVariant::from_parts`; see "Equipment" and "Skins". M17 task 6: `special` item nodes kept as `SpecialModel` with their fields and `base`, node `transformation`s, and `shield_pattern_texture`; see "Item models". M18 task 8: pack overlays; see "Pack formats".
+`PaintingVariant::from_parts`; see "Equipment" and "Skins". M20 task 2: animated textures (`TextureAnimations`, `tick_at`); see "Animated textures". M17 task 6: `special` item nodes kept as `SpecialModel` with their fields and `base`, node `transformation`s, and `shield_pattern_texture`; see "Item models". M18 task 8: pack overlays; see "Pack formats".
 
 ## Design
 
@@ -39,7 +39,7 @@ texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skin
 | Block models | Working | See "Block models" below. |
 | Painting variants | Working | `PaintingVariant::load(stack, id)` reads `data/<ns>/painting_variant/<id>.json` (in the client jar): `width`, `height` (1–16 blocks), `asset_id` → texture `<ns>:painting/<path>`; `back_texture()` = `minecraft:painting/back`. `PaintingVariant::from_parts(asset_id, width, height)` builds one from an inline save compound (M17); `aktis-world` reads the save's datapack variants with an `AssetStack` of its packs. |
 | Item models | Working | Definitions, tints, display transforms, extruded sprites, item components (M16), `special` nodes and node `transformation`s (M17). See "Item models" below. The special renderers' geometry is built in `aktis-render` (render-core.md → "Special item renderers"). |
-| Texture array | Working | See "Textures" below. Animation playback `Planned` (first frame only). |
+| Texture array | Working | See "Textures" below. Animated textures (M20 task 2): every frame kept, see "Animated textures". |
 | LabPBR | Working | `_n` and `_s` maps loaded with the texture array, decoders for their texels. See "LabPBR maps" below. Used by the path tracer from M3 task 6. |
 | Biome colours | Working (M10) | Biome files of the jar and datapacks, colormaps, modifiers. See "Biome colours" below. |
 | Block tags | Working (M14) | Block tags of the jar and datapacks, for material overrides. See "Block tags" below. |
@@ -392,12 +392,30 @@ one array with a cap: ADR 0009.
 | Layer size | Largest frame, rounded up to a power of two (minimum 16), **at most the cap** (`clamp_texture_size_cap`: 16–512, rounded down to a power of two). Smaller textures are scaled up nearest-neighbour. |
 | Bigger than the layer | Scaled nearest-neighbour to a power-of-two square, then halved with the mip filter until it fits, so it equals that texture's own mip level. Counted in `downscaled()`; `natural_size()` is the size without the cap |
 | Memory | `bytes()`; `texture_array_bytes(layers, size)` estimates it beforehand (1 250 layers: 104 MiB at 128 px, 416 MiB at 256 px) |
-| Animation | `.png.mcmeta` `animation`: first frame (`frames[0]`, number or `{index}`, else 0). Frame size = `width`/`height`, default a square of the image's smaller side; frames run left→right, top→bottom. |
+| Animation | `.png.mcmeta` `animation`: the layer holds the first frame (`frames[0]`, number or `{index}`, else 0). Frame size = `width`/`height`, default a square of the image's smaller side; frames run left→right, top→bottom. The other frames are in `animations()` (see "Animated textures"). |
 | Mips | Full chain down to 1 px. 2×2 box filter in linear light; colour weighted by alpha so transparent texels don't darken edges; alpha averaged. |
 | Alpha kind | Per layer from the original pixels: `Opaque` (all 255), `Cutout` (only 0/255), `Translucent` (anything between). Drives the opaque/cutout/translucent split in meshing. |
 
 Upload layout: `mip_data(level)` holds all layers back to back, `(size >> level)²` texels
 each, rows top to bottom; one `write_texture` per mip level.
+
+**Animated textures** (M20 task 2, `animation.rs`): `TextureArray::animations()` is an
+`Arc<TextureAnimations>` with one entry per animated layer and array (albedo, `_n`, `_s`):
+the play order and each used frame's mip chain, made exactly as the layer's own (same fit
+and filter). The engines keep the `Arc` and write a layer again when its frame changes
+(`aktis_render::textures::TextureAnimator`).
+
+| Rule | Detail |
+|---|---|
+| Ticks | 20 per second (`TICKS_PER_SECOND`); `tick_at(time)` = ⌊time × 20⌋ (0 for negative or non-finite times). Frames change on whole ticks, as in the game |
+| Play order | `frames` (indices or `{index, time}`), else every frame of the image in order; `frametime` (default 1) for frames without `time`; times are rounded, at least 1 tick. The order loops |
+| Interpolate | `interpolate: true` mixes the frame with the next one by ticks into the frame ÷ its ticks, per byte of each mip level (`FrameState::step` / `steps`); the last frame blends towards the first |
+| Not animated | One entry, or one frame repeated; entries naming a frame outside the image are dropped (logged) |
+| Memory | `TextureAnimations::bytes()` (logged at build): vanilla's animated textures are a few MiB at 16–32 px |
+| Not covered | The layer's alpha kind, the path tracer's light power per layer and the far terrain's colours come from the first frame |
+
+Reference: the Minecraft wiki's "Resource pack" page (`.mcmeta` `animation` fields);
+re-implemented, no game code read.
 
 **Generated images** (M16, ADR 0034): `build_with_images(stack, textures, images,
 max_size) → (TextureArray, Vec<PackedImage>)` also packs CPU-made `RgbaImage`s (sign text,
@@ -511,7 +529,7 @@ includes the maps.
 | Missing map | `DEFAULT_NORMAL` = (128, 128, 255, 255): flat, no AO, no depth. `DEFAULT_SPECULAR` = (0, 0, 0, 255): rough, F0 0 (plain diffuse, the vanilla look), no emission. The missing-texture layer gets the defaults too |
 | Broken map | Unreadable PNG or bad `.mcmeta`: logged, treated as missing |
 | Size | Fitted to the albedo layer size like albedo textures (nearest up; halved with the map's own filter if bigger). Maps never raise the layer size |
-| Animation | The map's own `.png.mcmeta` picks its first frame; without one, an animated albedo's frame rectangle is cut at the same relative position (scaled by map width ÷ albedo width) |
+| Animation | The map's own `.png.mcmeta` picks its first frame and (M20) its play order; without one, an animated albedo's frame rectangles are cut at the same relative positions (scaled by map width ÷ albedo width) and play in the albedo's order |
 | `_n` mips | Normals decoded, averaged as vectors and renormalized; AO and height averaged |
 | `_s` mips | Smoothness averaged. F0: ≥ 2 metal texels (≥ 230) → the most common metal code (lowest on a tie); else the dielectric values averaged. Porosity/SSS averaged within the range ≥ 2 texels use (SSS on a tie). Emission averaged with 255 as 0; a result of 0 is stored as 255 |
 

@@ -19,6 +19,11 @@ uses [Semantic Versioning](https://semver.org/).
   smoothness, metalness, IOR, subsurface). The dope sheet also gains the Weather, Night,
   Block light, Light groups and Render groups and a group per material override.
 
+- Animated block textures play in Video projects: water, lava, fire, sea lanterns and
+  other textures with a `.mcmeta` animation show their frame at the playhead (20 ticks per
+  second, with `interpolate`), in the viewport and in renders, with every engine. Their
+  LabPBR maps animate too. Image projects and stills show the first frame.
+
 - A world opened without a custom centre loads around the animated camera instead of
   spawn, so it doesn't reload right after opening; queued jobs use the camera at their in
   point.

@@ -213,6 +213,7 @@ impl RenderEngine for ShaderPackEngine {
             None => (Light::FALLBACK, false),
         };
         renderer.set_weather_columns(weather);
+        renderer.animate_textures(gpu, input.clock.time);
         // Consecutive animation frames see the last frame's camera as "previous" (TAA and
         // motion blur as in the game at that fps); stills and jumps see this frame's.
         let previous_camera = match &self.last_frame {

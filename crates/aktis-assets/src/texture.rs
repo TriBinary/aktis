@@ -3,7 +3,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::pbr::PbrMaps;
+use std::sync::Arc;
+
+use crate::animation::{AnimationMeta, TextureAnimations, TextureMap, TextureMeta, Timeline};
+use crate::pbr::{AlbedoAnimation, PbrMaps};
 use crate::{AssetError, AssetStack, BakedModel, ResourceLocation};
 
 /// Layer used for missing or unreadable textures (a magenta/black checkerboard).
@@ -61,6 +64,8 @@ pub struct TextureArray {
     index: HashMap<ResourceLocation, u32>,
     /// LabPBR maps aligned with the layers; `None` when no texture has one.
     pbr: Option<PbrMaps>,
+    /// Animated layers (M20 task 2), shared with the engines that upload frames.
+    animations: Arc<TextureAnimations>,
 }
 
 impl TextureArray {
@@ -108,11 +113,22 @@ impl TextureArray {
         let mut layers = vec![Image::missing()];
         let mut sources = vec![None];
         let mut index = HashMap::with_capacity(unique.len());
+        let mut animated = Vec::new();
         for loc in unique {
-            match load_first_frame(stack, &loc) {
-                Ok((img, frame)) => {
-                    index.insert(loc.clone(), layers.len() as u32);
-                    sources.push(Some((loc, frame)));
+            match load_animated(stack, &loc) {
+                Ok((img, frame, anim)) => {
+                    let layer = layers.len() as u32;
+                    index.insert(loc.clone(), layer);
+                    let source_anim = anim.as_ref().map(|a| AlbedoAnimation {
+                        meta: a.meta.clone(),
+                        timeline: a.timeline.clone(),
+                        width: a.image.width,
+                        height: a.image.height,
+                    });
+                    sources.push(Some((loc, frame, source_anim)));
+                    if let Some(a) = anim {
+                        animated.push((layer, a));
+                    }
                     layers.push(img);
                 }
                 Err(e) => {
@@ -152,7 +168,26 @@ impl TextureArray {
         if !images.is_empty() {
             array.natural_size = array.natural_size.max(image_need);
         }
-        array.pbr = PbrMaps::build(stack, &sources, array.size);
+        let mut anims = TextureAnimations::new(array.size);
+        for (layer, a) in animated {
+            let Animated {
+                image,
+                meta,
+                timeline,
+            } = a;
+            anims.push(layer, TextureMap::Albedo, timeline, albedo_filter, |i| {
+                meta.rect(image.width, image.height, i)?.cut(&image)
+            });
+        }
+        array.pbr = PbrMaps::build(stack, &sources, array.size, &mut anims);
+        if !anims.is_empty() {
+            log::info!(
+                "{} animated texture layers, {:.1} MiB of frames",
+                anims.len(),
+                anims.bytes() as f64 / 1048576.0
+            );
+        }
+        array.animations = Arc::new(anims);
         (array, packed)
     }
 
@@ -205,7 +240,14 @@ impl TextureArray {
             alpha,
             index,
             pbr: None,
+            animations: Arc::default(),
         }
+    }
+
+    /// The animated layers (`.mcmeta` `animation`; M20 task 2): each frame's mips, ready to
+    /// write into a layer when its frame changes. The array itself holds the first frames.
+    pub fn animations(&self) -> &Arc<TextureAnimations> {
+        &self.animations
     }
 
     /// Whether any texture has a LabPBR map (then [`Self::normal_mip_data`] and
@@ -679,13 +721,13 @@ impl Frame {
     }
 
     /// Cuts the frame out of `img`; `None` if it lies outside.
-    pub(crate) fn cut(&self, img: Image) -> Option<Image> {
+    pub(crate) fn cut(&self, img: &Image) -> Option<Image> {
         if self.w == 0 || self.h == 0 || self.x + self.w > img.width || self.y + self.h > img.height
         {
             return None;
         }
         if (self.w, self.h) == (img.width, img.height) {
-            return Some(img);
+            return Some(img.clone());
         }
         let mut rgba = Vec::with_capacity((self.w * self.h * 4) as usize);
         for y in self.y..self.y + self.h {
@@ -714,14 +756,11 @@ pub(crate) fn read_png(stack: &AssetStack, loc: &ResourceLocation) -> Result<Ima
     })
 }
 
-/// The first animation frame of a `width`×`height` texture, from its `.png.mcmeta`; `None`
-/// if it has no `.mcmeta` or no `animation`. An error if the frame lies outside the image.
-pub(crate) fn read_frame(
+/// The `animation` section of a texture's `.png.mcmeta`; `None` without one.
+pub(crate) fn read_animation(
     stack: &AssetStack,
     loc: &ResourceLocation,
-    width: u32,
-    height: u32,
-) -> Result<Option<Frame>, AssetError> {
+) -> Result<Option<AnimationMeta>, AssetError> {
     let meta_path = format!("{}.mcmeta", loc.asset_path("textures", "png"));
     if !stack.contains(&meta_path) {
         return Ok(None);
@@ -730,81 +769,63 @@ pub(crate) fn read_frame(
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     let meta: TextureMeta =
         serde_json::from_slice(bytes).map_err(|e| AssetError::Json(meta_path.into(), e))?;
-    let Some(anim) = meta.animation else {
-        return Ok(None);
-    };
-    first_frame(width, height, &anim)
-        .map(Some)
+    Ok(meta.animation)
+}
+
+/// The first animation frame of a `width`×`height` texture with animation `anim`. An error
+/// if the frame lies outside the image.
+pub(crate) fn first_frame_of(
+    loc: &ResourceLocation,
+    anim: &AnimationMeta,
+    width: u32,
+    height: u32,
+) -> Result<Frame, AssetError> {
+    anim.rect(width, height, anim.first_index())
         .ok_or_else(|| AssetError::InvalidAsset {
             name: loc.to_string(),
             reason: "animation frame outside the image".into(),
         })
 }
 
+/// An animated texture's whole image and play order, kept to cut its other frames.
+pub(crate) struct Animated {
+    pub(crate) image: Image,
+    pub(crate) meta: AnimationMeta,
+    pub(crate) timeline: Timeline,
+}
+
 /// Decodes a texture and cuts out its first animation frame if it has a `.mcmeta`; also
-/// returns that frame's rectangle (for the PBR maps).
+/// returns that frame's rectangle (for the PBR maps) and, when the frame changes over time,
+/// the whole image and play order.
+pub(crate) fn load_animated(
+    stack: &AssetStack,
+    loc: &ResourceLocation,
+) -> Result<(Image, Option<Frame>, Option<Animated>), AssetError> {
+    let img = read_png(stack, loc)?;
+    let Some(meta) = read_animation(stack, loc)? else {
+        return Ok((img, None, None));
+    };
+    let frame = first_frame_of(loc, &meta, img.width, img.height)?;
+    let timeline = Timeline::new(&meta, img.width, img.height, &loc.to_string());
+    let cut = frame.cut(&img).ok_or_else(|| AssetError::InvalidAsset {
+        name: loc.to_string(),
+        reason: "animation frame outside the image".into(),
+    })?;
+    let animated = timeline.map(|timeline| Animated {
+        image: img,
+        meta,
+        timeline,
+    });
+    Ok((cut, Some(frame), animated))
+}
+
+/// Decodes a texture and cuts out its first animation frame if it has a `.mcmeta`; also
+/// returns that frame's rectangle.
 pub(crate) fn load_first_frame(
     stack: &AssetStack,
     loc: &ResourceLocation,
 ) -> Result<(Image, Option<Frame>), AssetError> {
-    let img = read_png(stack, loc)?;
-    match read_frame(stack, loc, img.width, img.height)? {
-        Some(frame) => {
-            let cut = frame.cut(img).ok_or_else(|| AssetError::InvalidAsset {
-                name: loc.to_string(),
-                reason: "animation frame outside the image".into(),
-            })?;
-            Ok((cut, Some(frame)))
-        }
-        None => Ok((img, None)),
-    }
-}
-
-/// Frame `frames[0]` (or 0). Frames run left to right, then top to bottom; the frame size
-/// defaults to a square of the image's smaller side.
-fn first_frame(width: u32, height: u32, anim: &Animation) -> Option<Frame> {
-    let side = width.min(height);
-    let fw = anim.width.unwrap_or(side);
-    let fh = anim.height.unwrap_or(side);
-    if fw == 0 || fh == 0 || fw > width || fh > height {
-        return None;
-    }
-    let index = match anim.frames.first() {
-        Some(FrameRef::Index(i)) | Some(FrameRef::Timed { index: i }) => *i,
-        None => 0,
-    };
-    let cols = width / fw;
-    let (x, y) = ((index % cols) * fw, (index / cols) * fh);
-    if y + fh > height {
-        return None;
-    }
-    Some(Frame {
-        x,
-        y,
-        w: fw,
-        h: fh,
-        image_w: width,
-    })
-}
-
-#[derive(serde::Deserialize)]
-struct TextureMeta {
-    animation: Option<Animation>,
-}
-
-#[derive(serde::Deserialize)]
-struct Animation {
-    #[serde(default)]
-    frames: Vec<FrameRef>,
-    width: Option<u32>,
-    height: Option<u32>,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum FrameRef {
-    Index(u32),
-    Timed { index: u32 },
+    load_animated(stack, loc).map(|(img, frame, _)| (img, frame))
 }
 
 #[cfg(test)]
@@ -1335,5 +1356,76 @@ mod tests {
         assert_eq!(a.normal_mip_data(0), None);
         assert_eq!(a.pbr_layer_counts(), (0, 0));
         assert_eq!(a.bytes(), texture_array_bytes(2, 16));
+    }
+
+    #[test]
+    fn animated_layers_carry_every_frame() {
+        let pack = Pack::new("frames");
+        // Three 16 px frames: red, green, blue; frametime 2.
+        let strip = |_: u32, y: u32| match y / 16 {
+            0 => [255, 0, 0, 255],
+            1 => [0, 255, 0, 255],
+            _ => [0, 0, 255, 255],
+        };
+        pack.png("block/glow", 16, 48, strip);
+        pack.file(
+            "block/glow",
+            "png.mcmeta",
+            r#"{"animation":{"frametime":2}}"#,
+        );
+        // A larger texture raises the layer to 32 px: frames are scaled like layers.
+        pack.png("block/big", 32, 32, |_, _| [9, 9, 9, 255]);
+        // Its normal map follows the albedo's order; its specular map has its own.
+        pack.png("block/glow_n", 16, 48, |_, y| {
+            [(y / 16) as u8 * 100, 128, 255, 255]
+        });
+        pack.png("block/glow_s", 16, 32, |_, y| {
+            [(y / 16) as u8 * 50, 0, 0, 255]
+        });
+        pack.file(
+            "block/glow_s",
+            "png.mcmeta",
+            r#"{"animation":{"frames":[{"index":1,"time":5},0]}}"#,
+        );
+        // A still texture with a one-frame animation doesn't animate.
+        pack.png("block/still", 16, 32, strip);
+        pack.file(
+            "block/still",
+            "png.mcmeta",
+            r#"{"animation":{"frames":[1]}}"#,
+        );
+        let stack = pack.stack();
+        let a = TextureArray::build(&stack, ["block/glow", "block/big", "block/still"].map(loc));
+        let anims = a.animations();
+        let glow = a.layer(&loc("block/glow"));
+        assert_eq!(anims.size(), 32);
+        let targets: Vec<_> = (0..anims.len()).map(|i| anims.target(i)).collect();
+        assert_eq!(
+            targets,
+            [
+                (glow, TextureMap::Albedo),
+                (glow, TextureMap::Normal),
+                (glow, TextureMap::Specular)
+            ]
+        );
+        let first = |i: usize, tick: u64, level: u32| -> [u8; 4] {
+            anims.texels(i, anims.state(i, tick), level)[..4]
+                .try_into()
+                .unwrap()
+        };
+        // Tick 0 is what the array holds.
+        assert_eq!(first(0, 0, 0), pixel(&a, 0, glow, 0, 0));
+        assert_eq!(first(0, 2, 0), [0, 255, 0, 255]);
+        assert_eq!(first(0, 5, 0), [0, 0, 255, 255]);
+        assert_eq!(first(0, 6, 0), [255, 0, 0, 255], "loops");
+        // Every mip level is there, 32 px down to 1.
+        assert_eq!(anims.texels(0, anims.state(0, 2), 0).len(), 32 * 32 * 4);
+        assert_eq!(anims.texels(0, anims.state(0, 2), 5).len(), 4);
+        assert_eq!(first(0, 2, 5), [0, 255, 0, 255]);
+        // Normal: the albedo's timing; specular: its own (frame 1 for 5 ticks, then 0).
+        assert_eq!(first(1, 2, 0)[0], 100);
+        assert_eq!(first(2, 4, 0)[0], 50);
+        assert_eq!(first(2, 5, 0)[0], 0);
+        assert!(anims.bytes() > 0);
     }
 }

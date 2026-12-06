@@ -285,6 +285,8 @@ struct GpuWorld {
     specular_maps: GpuTextures,
     /// The world has LabPBR maps (else the shader uses the defaults without sampling).
     has_pbr: bool,
+    /// Which frame each animated texture shows (M20 task 2).
+    animator: textures::TextureAnimator,
     /// Where each quad came from (CPU copy, 16 bytes per quad): material overrides and the
     /// light set are resolved from it without the mesh (M14).
     infos: Vec<QuadInfo>,
@@ -789,6 +791,7 @@ impl PathTracer {
             normal_maps: textures::default_map(gpu, DEFAULT_NORMAL),
             specular_maps: textures::default_map(gpu, DEFAULT_SPECULAR),
             has_pbr: false,
+            animator: textures::TextureAnimator::default(),
             infos: Vec::new(),
             layer_emission: Vec::new(),
             quad_info: quad_info_texture(gpu, &[[0, 0]]),
@@ -1091,6 +1094,7 @@ impl PathTracer {
             normal_maps,
             specular_maps,
             has_pbr,
+            animator: textures::TextureAnimator::new(textures.animations().clone()),
             infos: grid.infos().to_vec(),
             layer_emission,
             quad_info,
@@ -2112,6 +2116,24 @@ impl RenderEngine for PathTracer {
             .filter(|r| Rect::full(image).contains(r) && r.pixels() > 0)
             .unwrap_or(Rect::full(image));
         self.image_size = image;
+        // Animated textures show their frame at the clock's time (M20 task 2). A new frame
+        // means a new clock, which restarts the image anyway; restarting here too keeps an
+        // image from mixing two frames.
+        let changed = self.world.as_mut().is_some_and(|world| {
+            let maps = world
+                .has_pbr
+                .then_some((&world.normal_maps.texture, &world.specular_maps.texture));
+            world.animator.update(
+                gpu,
+                input.clock.time,
+                &world.textures.texture,
+                maps.map(|m| m.0),
+                maps.map(|m| m.1),
+            )
+        });
+        if changed && self.samples > 0 {
+            self.restart();
+        }
         self.ensure_target(gpu, tile.size(), self.wanted_layers())?;
         let passes = self.passes_this_call(gpu);
         let shaped_lens = input.scene.camera.aperture > 0.0

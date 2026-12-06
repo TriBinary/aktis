@@ -12,7 +12,8 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 a graph editor as the Timeline tab's second view, `bezier` keys with editable handles,
 more keyed values (`engine.spp`, sky colour and map pitch/roll, gradient stops, moon and
 stars, fog layers, material override values), and the first load centred on the keyed
-camera. Animated block textures, props II and temporal denoising are `Planned` (tasks 2, 6, 5).
+camera. Round 2 (task 2): animated block textures follow the timeline clock. Props II and
+temporal denoising are `Planned` (tasks 6, 5).
 
 **M9 (ADR 0022):** the timeline, playback, Orbit helper and render queue live in Video
 projects' Animate and Deliver pages since task 7 ([app.md → Video
@@ -84,8 +85,12 @@ track whose index no longer exists, which has no effect until an entry fills it 
 material track whose target no longer exists does nothing in the same way.
 
 Not animated: engine settings other than spp (bounces, denoise, shader pack and its
-options), switches and modes, resolution, the world, the selection, resource packs, and animated block textures (`.mcmeta`), which
-keep their first frame (`assets.md`).
+options), switches and modes, resolution, the world, the selection and resource packs.
+
+Driven by the clock without keys (M20 task 2): animated block textures (`.mcmeta` frames,
+water and lava flow included) show their frame at `FrameClock::time`, 20 ticks per second,
+in every engine; stills and Image projects show the first frame ([render-core.md →
+Animated textures](render-core.md#animated-textures-m20-task-2)).
 
 ### Data model
 
@@ -500,9 +505,10 @@ about 50 ms of GPU work (76 ms worst case above) without changing throughput.
 
 ## Open questions
 
-- Should the timeline also animate animated block textures (`.mcmeta` frames, water and lava
-  flow) in later milestones? (Default: later, as an assets + render task, driven by
-  `FrameClock::time`.)
+- ~~Should the timeline also animate animated block textures?~~ Built in M20 task 2.
+- Animated textures change on whole ticks like the game, so at 30 or 60 fps some frames
+  repeat and interpolated textures step. (Default: keep the game's timing; blend by
+  fractional ticks if renders look jerky.)
 - Temporal denoising for the path tracer? (Default: later. Motion blur is built, M11.)
 - Motion blur moves only the camera: moving sun, fog or other animated values stay at the
   frame's value. (Default: keep it; snapshot more of the scene if renders need it.)
