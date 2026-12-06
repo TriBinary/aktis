@@ -2615,8 +2615,19 @@ Answers (maintainer, 2026-12-05, all defaults):
       log line. Pre-1.13 numeric ids move to a later milestone. Tests: generated 1.13,
       1.15 and 1.16 chunks and a pre-1.13 one in a handmade save. Not yet checked on a
       real old save (smoke-test row 117). Chunky's code wasn't read.
-- [ ] 8. **Large chunks and pack overlays** *(world.md, assets.md)*: external `.mcc` chunk
-      files; `overlays.entries` in `pack.mcmeta`. *Verify:* fixtures.
+- [x] 8. **Large chunks and pack overlays** *(world.md, assets.md)*: external `.mcc` chunk
+      files; `overlays.entries` in `pack.mcmeta`. *Verify:* fixtures. Done:
+      `aktis_world::region::read_chunk` (crate-private) reads the `c.<x>.<z>.mcc` file
+      when a region stub has bit `0x80` set (gzip, zlib, none, LZ4), for the block loader,
+      far terrain, the map and entity files; `PackMeta::overlays` (`Overlay`) and overlays
+      laid over a pack at push time by the jar's format. Follow-up answers (maintainer,
+      2026-12-06, defaults): one shared region helper; LZ4 via fastanvil, a missing file
+      or custom compression fails the chunk; later overlays win; both entry syntaxes, bad
+      names and rangeless entries skipped, none without a jar format; packs only; log and
+      API only, no UI. Tests: a handmade region with stubs and `.mcc` files in each
+      compression; zip and folder packs with five overlay entries. LZ4 isn't covered by a
+      fixture (no encoder among the dependencies). Not yet checked on a real world or
+      pack (smoke-test row 118).
 
 ### M19: Shader-pack compatibility II (planned)
 

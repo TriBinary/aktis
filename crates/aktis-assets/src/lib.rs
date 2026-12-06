@@ -67,7 +67,7 @@ pub use skin::{
     DEFAULT_SKINS, SKIN_HOST, SkinOwner, SkinTexture, Skins, decode_skin, decode_textures,
     default_skin, skin_is_slim,
 };
-pub use source::{AssetSource, AssetStack, PackMeta, PackWarning, PackWarningKind};
+pub use source::{AssetSource, AssetStack, Overlay, PackMeta, PackWarning, PackWarningKind};
 pub use tags::BlockTags;
 pub use texture::{
     AlphaKind, DEFAULT_MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE_CAP, MIN_TEXTURE_SIZE_CAP, MISSING_LAYER,

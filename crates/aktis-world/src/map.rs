@@ -127,11 +127,16 @@ pub(crate) fn load_region(
         }
         Err(e) => return Err(e.into()),
     };
+    let (bx, bz) = (
+        region.0 * REGION_CHUNKS as i32,
+        region.1 * REGION_CHUNKS as i32,
+    );
     // Read every chunk's bytes (decompression is per file handle), then parse in parallel.
     let mut saved = Vec::new();
     for lz in 0..REGION_CHUNKS {
         for lx in 0..REGION_CHUNKS {
-            match file.read_chunk(lx, lz) {
+            let (cx, cz) = (bx + lx as i32, bz + lz as i32);
+            match crate::region::read_chunk(&mut file, region_dir, cx, cz) {
                 Ok(Some(bytes)) => saved.push((lx, lz, bytes)),
                 Ok(None) => out.stats.missing += 1,
                 Err(e) => {
@@ -141,10 +146,6 @@ pub(crate) fn load_region(
             }
         }
     }
-    let (bx, bz) = (
-        region.0 * REGION_CHUNKS as i32,
-        region.1 * REGION_CHUNKS as i32,
-    );
     let parsed: Vec<(usize, usize, FarRead)> = saved
         .par_iter()
         .map(|(lx, lz, bytes)| {

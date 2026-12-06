@@ -526,6 +526,13 @@ M18 task 7 (older worlds) added:
 |---|---|
 | aktis-world | `legacy/tests.rs`, a handmade save with generated chunks: `old_chunks_load_under_todays_names` (1.15.2 spanning 5-bit data, 1024-int biomes, renames incl. wall sides, block light, an old sign, an in-chunk armor stand; 1.13.2 `postprocessed` without `isLightOn`, 256-int biomes, the old stone slab; 1.16.5 unspanned, cauldrons, chains; a pre-1.13 chunk failing; a `carved` chunk not full), `old_heightmaps_give_far_columns` (spanning heightmaps, and the block scan without them), `both_packings_unpack_and_a_wrong_guess_falls_back`, `renames_follow_the_data_version` |
 
+M18 task 8 (large chunks and pack overlays) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-world | `region/tests.rs`, a handmade region with one ordinary chunk and five one-sector stubs (zlib, gzip and uncompressed `.mcc` files, a missing file, the custom compression): `each_compression_decompresses`, `external_chunks_are_read_from_mcc_files`, `every_reader_sees_external_chunks` (block loader, map tile, far terrain, an armor stand in an external entity file) |
+| aktis-assets | `source.rs`: `overlays_for_the_games_format_lie_over_the_pack` (a zip and a folder pack with an old-syntax overlay that doesn't apply, two that do, the later winning, a bad folder name and a rangeless entry; read, `read_each`, `contains`, `list`; no overlay without the jar's format) |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -657,5 +664,7 @@ cargo run --release
 | 115 | With PolyMC, CurseForge or the Modrinth App installed, open Home's library; Add folder on a MultiMC folder, a CurseForge instance and a Modrinth `profiles` folder; open a world from one of them | Their instances show with the launcher in brackets and the Minecraft version; one never launched is greyed out ("No client jar"); the world opens with that instance's packs |
 | 116 | Open a world from a modded instance (Fabric or Forge, with a content mod such as a decoration mod); turn Mods off and Apply; open the chunk map | Modded blocks draw with their textures (not magenta) and modded biomes tint grass; the Loaded box shows Mods with the count and names; Mods off brings back the unknown markers; the map colours modded blocks |
 | 117 | Open a 1.16 save and a 1.13 save (made with those game versions) with a 26.x instance; open the chunk map; choose a 1.12 save | Both load with their blocks, biome tints, signs and armor stands, far terrain and map; paths, tall grass and walls draw with today's models; the 1.12 save shows "Made before 1.13: not supported" |
+
+| 118 | Open a world with a huge chunk (e.g. thousands of filled chests in one chunk, so the save writes a `c.<x>.<z>.mcc` file); add a resource pack that uses overlays (a recent multi-version pack) | The huge chunk loads with its blocks and shows on the map, not as failed; the log names the pack's applying overlays and the pack's textures for this version show |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

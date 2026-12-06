@@ -515,8 +515,10 @@ fn read_region(
     Ok(chunks
         .iter()
         .map(|&(cx, cz, level)| {
-            let local = (cx.rem_euclid(32) as usize, cz.rem_euclid(32) as usize);
-            match region.as_mut().map(|r| r.read_chunk(local.0, local.1)) {
+            match region
+                .as_mut()
+                .map(|r| crate::region::read_chunk(r, region_dir, cx, cz))
+            {
                 // The file exists but its header is unreadable (logged above).
                 None => FarRead::Failed,
                 Some(Ok(None)) => FarRead::Missing,

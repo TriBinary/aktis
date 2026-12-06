@@ -35,6 +35,7 @@ pub mod map;
 mod maps;
 mod pick;
 mod player;
+mod region;
 mod rings;
 pub mod structure;
 mod text;

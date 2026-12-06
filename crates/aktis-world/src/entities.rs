@@ -278,16 +278,15 @@ pub(crate) fn load(
             Err(e) => return Err(e.into()),
         };
         for (cx, cz) in chunks {
-            let bytes =
-                match region.read_chunk(cx.rem_euclid(32) as usize, cz.rem_euclid(32) as usize) {
-                    Ok(Some(b)) => b,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        log::warn!("entity chunk {cx},{cz} in {}: {e}", path.display());
-                        stats.failed_chunks += 1;
-                        continue;
-                    }
-                };
+            let bytes = match crate::region::read_chunk(&mut region, dir, cx, cz) {
+                Ok(Some(b)) => b,
+                Ok(None) => continue,
+                Err(e) => {
+                    log::warn!("entity chunk {cx},{cz} in {}: {e}", path.display());
+                    stats.failed_chunks += 1;
+                    continue;
+                }
+            };
             let root: Value = match fastnbt::from_bytes(&bytes) {
                 Ok(v) => v,
                 Err(e) => {

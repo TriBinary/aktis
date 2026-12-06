@@ -269,8 +269,10 @@ fn read_region(
     let raw: Vec<(i32, i32, Result<Vec<u8>, ChunkRead>)> = chunks
         .iter()
         .map(|&(cx, cz)| {
-            let local = (cx.rem_euclid(32) as usize, cz.rem_euclid(32) as usize);
-            let data = match region.as_mut().map(|r| r.read_chunk(local.0, local.1)) {
+            let data = match region
+                .as_mut()
+                .map(|r| crate::region::read_chunk(r, region_dir, cx, cz))
+            {
                 // No region file (or unreadable header): count as missing / failed.
                 None if path.is_file() => Err(ChunkRead::Failed),
                 None | Some(Ok(None)) => Err(ChunkRead::Missing),

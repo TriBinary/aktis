@@ -12,7 +12,7 @@ M10 (biomes, the saved player, live reload), M16 task 1 (block entities), M16 ta
 (item components, framed maps' pictures, text displays), M17 tasks 1–3 (mobs, armor
 stands, players, datapack painting variants), M17 task 6 (what special items carry:
 `ItemBlockData`), M18 task 1 (map tiles), M18 task 2 (chunk sets), M18 task 4
-(structure files) and M18 task 7 (1.13–1.17 saves).
+(structure files), M18 task 7 (1.13–1.17 saves) and M18 task 8 (oversized chunks).
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
@@ -90,6 +90,24 @@ its entities (see "Structure files"). The block light-level table lives here sin
   batch). Decompression stays sequential within a region file. That matters for few, big
   regions (radius 8 spans ~2 regions); task 4 revisits it when far terrain reads many
   chunks.
+
+Oversized chunks (`region.rs`, M18 task 8): a chunk over 255 sectors (about 1 MiB
+compressed) is saved by the game in `c.<x>.<z>.mcc` next to its region (world chunk
+coordinates). The region keeps a one-sector stub whose compression byte has bit `0x80` set;
+fastanvil stops there with `UnknownCompression`. `region::read_chunk` catches that and reads
+the file instead. Every region reader goes through it: the block loader, far terrain, the
+map and entity files.
+
+| Low 7 bits | `.mcc` holds |
+|---|---|
+| 1 | gzip |
+| 2 | zlib (what the game writes) |
+| 3 | uncompressed |
+| 4 | LZ4 (fastanvil's decoder; untested, no encoder in the dependencies) |
+| other (127 = custom) | `failed`, logged |
+
+A missing `.mcc` file also counts as `failed`. Ring counts already saw these chunks (the
+stub is in the header).
 
 `World::chunk_rings(dim, center_chunk, radius)` (M8 task 3, `rings.rs`) returns the number of
 saved chunks at each Chebyshev distance `0..=radius` from a chunk; `cumulative` turns it
@@ -416,8 +434,9 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
   other old states (e.g. a property the game later changed) may show as unknown. Old
   entities and block entities go through today's readers; fields that changed name since
   are lost. Pre-1.13 saves aren't read. (Default: add renames when seen.)
-- Oversized chunks stored in external `c.<x>.<z>.mcc` files are not read (they count as
-  `failed`). Rare; add if a real world needs it.
+- Oversized chunks (M18 task 8): the LZ4 and custom compressions of `.mcc` files aren't
+  covered by a fixture (the game writes zlib by default). (Default: test LZ4 if a save uses
+  it.)
 - `BlockId` is `u16` (65 536 states). Enough for vanilla; revisit for heavily modded worlds.
 - Mobs read only what their rest pose shows (variant, baby, wool); their equipment, names,
   leashes, saddles and riders' seats aren't read. Mobs other than the seven above count as

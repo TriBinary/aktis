@@ -23,7 +23,7 @@ same under `textures/entity/shield/`) and generated images packed into the
 texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skins`,
 `decode_textures`, `default_skin`); see "Fonts", "Dyes and banner patterns", "Skins" and
 "Textures". M17: equipment assets (`EquipmentAsset`, `armor_asset`), `skin_is_slim` and
-`PaintingVariant::from_parts`; see "Equipment" and "Skins". M17 task 6: `special` item nodes kept as `SpecialModel` with their fields and `base`, node `transformation`s, and `shield_pattern_texture`; see "Item models". Pack overlays are `Planned`.
+`PaintingVariant::from_parts`; see "Equipment" and "Skins". M17 task 6: `special` item nodes kept as `SpecialModel` with their fields and `base`, node `transformation`s, and `shield_pattern_texture`; see "Item models". M18 task 8: pack overlays; see "Pack formats".
 
 ## Design
 
@@ -31,7 +31,7 @@ texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skin
 |---|---|---|
 | Minecraft install discovery | Working | See "Install discovery" below. |
 | Client jar reader | Working | Read straight from the jar zip; never extracted. |
-| Resource pack reader | Working | Zip or folder; `pack.mcmeta` description and declared formats are read. Overlays (`overlays.entries`) `Planned`. |
+| Resource pack reader | Working | Zip or folder; `pack.mcmeta` description and declared formats are read; overlays (`overlays.entries`) apply by the jar's format (M18 task 8). |
 | Pack formats | Working | Pack vs. jar format check, warning only. See "Pack formats" below. |
 | Asset stack lookup | Working | Top of stack wins, like the in-game pack screen. See "Asset stack" below. |
 | Mod jars | Working (M18) | An instance's `mods/*.jar` between the jar and the packs, `assets/` and `data/` both. See "Mod jars" below. |
@@ -158,6 +158,23 @@ first, then mod jars (`AssetSource::Mod`, M18), then packs from lowest to highes
 | Client jar (`version.json`) | `pack_version.resource_major` + `resource_minor` → `pack_version.resource` → `pack_version` as a number |
 
 The 26.3 jar reports format **97.1**. A missing side gives `Unknown` and no warning.
+
+**Overlays** (M18 task 8): `overlays.entries` in `pack.mcmeta` lists sub-folders of the pack,
+each with its own range. `PackMeta::overlays` keeps every usable entry (`Overlay { directory,
+formats }`) in listed order.
+
+| Entry | Read as |
+|---|---|
+| `min_format` + `max_format` (1.21.9+) | As in a pack's `pack` object |
+| `formats` (older) | The `supported_formats` syntax |
+| no readable range, or `directory` not one part of `[-_a-zA-Z0-9.]` | Skipped, logged |
+
+When a pack is pushed, the overlays whose range includes the format of the client jar already
+in the stack apply. With no jar format, none applies. A lookup in the pack tries the
+applying overlays, the last listed first, then the pack's own files. Listing merges them
+under pack-root paths, and `read_each` takes the pack's winning copy. Overlays only apply to
+resource packs, not to mod jars or the jar. The applying overlays are logged at info level;
+the app shows nothing.
 
 ### Blockstates
 
@@ -532,9 +549,8 @@ includes the maps.
   shows it; radius 8 builds assets in ~10 ms.)
 - Should `pack_format` / `supported_formats` be checked against the game version? **Decided
   for M3:** warn only.
-- Pack overlays (`overlays.entries` in `pack.mcmeta`: sub-folders applied for some formats) are
-  ignored, so a pack that puts its current files in an overlay shows its base files. (Default:
-  add when a pack needs it.)
+- Pack overlays (M18 task 8) aren't shown in the app (log only), and mod jars' overlays are
+  ignored. (Default: add if a pack or mod needs it.)
 - Default properties are guessed (see "Blockstates"). A block whose real default differs and
   isn't in the override list shows in the wrong state. Fix by adding an override when seen;
   reading the game's generated data reports would need the server jar. (Default: overrides.)

@@ -48,6 +48,11 @@ uses [Semantic Versioning](https://semver.org/).
   structure files get the same renames. Saves from before 1.13 aren't supported; the
   Project panel says so.
 
+- Large chunks and pack overlays: chunks too big for their region file (saved by the
+  game in a `.mcc` file of their own) now load instead of counting as failed. Resource
+  packs' overlays (sub-folders a pack uses for some game versions) apply when they match
+  the instance's version, so such packs show the files meant for it.
+
 - Clip box: Inspector › Light › Clip cuts the world down to a box of whole blocks, in
   every engine and without reloading. Blocks outside it, far terrain, entities and props
   included, don't show, cast shadows or give light; cut faces stay open. On fills the
