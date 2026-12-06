@@ -43,7 +43,8 @@ it, `CLOUD_RANGE` = 2048); `clouds.height`, `offset_x`, `offset_z` are the track
 `CloudHeight`, `CloudOffsetX`, `CloudOffsetZ`. Weather (M19 task 5c, ADR 0043):
 `[weather]` (`Weather`: `rain`; `rain()` clamps to 0–1, NaN to 0), track `weather.rain`;
 files without it are clear; only shader packs draw it. Night (task 10): `[night]` (`Night`:
-`moon`, `stars`, `phase`; not animatable); `Scene::moon_phase()` gives `night.phase` with a
+`moon`, `stars`, `phase`; `night.moon` and `night.stars` are tracks since M20, `phase`
+isn't); `Scene::moon_phase()` gives `night.phase` with a
 manual sun and `solar::moon_phase` (the mean lunar month from a new moon on 2000-01-06
 18:14 UT, cut into eight phases centred on the named ones, Minecraft's numbering) with a sun
 from time. Water (M13, ADR 0027): `[water]` (`Water`: `waves` `still` | `noise` | `tiled`,
@@ -57,8 +58,9 @@ Tracks: `water.wave_height`, `water.wave_frequency`, `water.color`, `water.clari
 `water.murk`, `water.plane.height`; modes and switches are not keyed. Materials (M14, ADR
 0028): `[[materials]]` (`MaterialOverride`: `target` = `MaterialTarget` block id, `#tag` or
 `group:<id>` of `MaterialGroup`, plus optional `emission`, `smoothness`, `metalness`,
-`ior`, `refractive`, `subsurface`; `MAX_MATERIALS` = 255 used), not keyed (M20 task 3), path tracer
-only; files without it have no overrides, new projects get
+`ior`, `refractive`, `subsurface`; `MAX_MATERIALS` = 255 used), path tracer only; since
+M20 task 3 the set number fields are tracks `materials.<target>.<field>` (the last entry with
+that target, the one that wins; `refractive` isn't keyed); files without it have no overrides, new projects get
 `MaterialOverride::new_project_defaults()`. `[block_light]` (`BlockLight`: `strength`,
 track `block_light.strength`; `strength()` clamps to ≥ 0). Post (M15 task 2): `[post]`
 (`Post`: `tonemapper`, a `Tonemapper` `aces` | `agx` | `hable` | `reinhard` | `none`, with
@@ -171,7 +173,7 @@ offset_z = 0.0
 [weather]                 # rain and snow (M19, ADR 0043); shader packs only; clear in new projects
 rain = 0.0                # 0 clear … 1 full rain (clamped); animatable; snow in cold biomes
 
-[night]                   # moon and stars (M12); path tracer only; not animatable
+[night]                   # moon and stars (M12); path tracer only; moon and stars animatable (M20), phase not
 moon = 1.0                # moonlight × this (a full moon is 1/400 of the sun); also the night glow
 stars = 1.0               # star brightness; they fade in as the sun goes from −6° to −12°
 phase = 0                 # 0 full, 1 waning gibbous, 2 last quarter, 3 waning crescent, 4 new, 5 waxing crescent, 6 first quarter, 7 waxing gibbous; a sun from time uses the date instead
@@ -183,7 +185,7 @@ base_height = 63.0        # world y of `density`
 color = [1.0, 1.0, 1.0]   # scattering colour (linear, 0–1): white haze … black smoke
 anisotropy = 0.6          # Henyey–Greenstein g (−0.95…0.95), path tracer only
 
-[[fog.layers]]            # layered fog (M12); up to 4, added to the height fog; not animatable
+[[fog.layers]]            # layered fog (M12); up to 4, added to the height fog; fields animatable by index (M20): fog.layers.<i>.height
 height = 64.0             # world y of the layer's middle
 thickness = 4.0           # blocks from the middle to 1/e of its density (min 0.5)
 density = 0.05            # extinction per block in the middle
@@ -214,7 +216,7 @@ max = [20.0, 120.0, 20.0]   # the opposite corner block (kept, inclusive); anima
 [block_light]             # M14; path tracer only
 strength = 1.0            # × every kind of block emission (light levels, maps, overrides); animatable
 
-[[materials]]             # M14 overrides, in order; path tracer only; not animatable
+[[materials]]             # M14 overrides, in order; path tracer only; set number fields animatable (M20): materials.<target>.<field>
 target = "group:glass"    # block id ("minecraft:stone"; no namespace = minecraft), "#minecraft:leaves" (block tag) or group:glass | leaves | plants | ores | metals
 refractive = true         # a smooth interface instead of pass-through; texel alpha = chance of a diffuse hit
 ior = 1.52                # 1–3: refraction and the dielectric F0
@@ -360,8 +362,16 @@ keys = [
 property = "sun.altitude"
 enabled = true
 keys = [
-  { time = 0.0, value = 30.0, interp = "ease" },  # step | linear | smooth | ease
-  { time = 10.0, value = 5.0, interp = "linear" },
+  { time = 0.0, value = 30.0, interp = "ease" },  # step | linear | smooth | ease | bezier
+  { time = 6.0, value = 12.0, interp = "bezier", in = [-1.0, 4.0], out = [1.5, -2.0] },
+  { time = 10.0, value = 5.0, interp = "linear", in = [-0.5, 0.0] },
+]
+
+[[timeline.tracks]]
+property = "fog.color"           # a vector track's handles: [dt, dx, dy, dz]
+keys = [
+  { time = 0.0, value = [1.0, 1.0, 1.0], interp = "bezier", out = [0.5, 0.0, -0.2, 0.1] },
+  { time = 2.0, value = [0.8, 0.6, 0.5] },
 ]
 
 [output]
@@ -374,8 +384,8 @@ keep_frames = false
 shutter_angle = 180              # motion blur, degrees of a frame; 0 = off (M11, Video only)
 ```
 
-Track values are a number, or `[x, y, z]` for `camera.position`, `camera.look_at` and
-`fog.color`. Keys are kept sorted by `time`; an unknown `property` is skipped with a
+Track values are a number, or `[x, y, z]` for vector properties (`camera.position`,
+`camera.look_at`, colours, clip corners, prop angles). Keys are kept sorted by `time`; an unknown `property` is skipped with a
 warning, so newer files open in older builds with the known tracks.
 
 Reading `[timeline]` (`aktis_scene::timeline`, built) cleans the file up and logs a warning
@@ -391,6 +401,8 @@ for each fix:
 | A key of the wrong kind (number vs `[x, y, z]`) or not finite | Key skipped |
 | Keys out of order, or two at the same time | Sorted; the later one in the file wins |
 | `interp` missing | `smooth` |
+| `in` / `out` handle missing (M20) | None: the segment takes the `smooth` tangent there |
+| A handle that isn't `[dt, dv]` or `[dt, dx, dy, dz]` | The file doesn't read (as any malformed key) |
 | `enabled` missing | `true` |
 
 The same reader takes the timeline in the app's RON saved state, where `in`/`out` are plain
@@ -401,7 +413,20 @@ missing.
 `Timeline::to_toml_section` writes the section compactly, one line per key as above
 (floats in their shortest round-trip form); `toml`'s own writer would give each key a
 `[[timeline.tracks.keys]]` table, which reads the same. `constant_speed` is written only
-when on.
+when on, handles only when set.
+
+M20 ([ADR 0044](../decisions/0044-bezier-key-handles.md)): keys may carry Bézier handles,
+`in` (towards the previous key, `dt` ≤ 0) and `out` (towards the next, `dt` ≥ 0): the
+control point's offset in seconds and in value. `[dt, dv]` for numbers; vector tracks share
+`dt` and write `[dt, dx, dy, dz]` (a handle whose y and z offsets are 0 is written short).
+A segment uses its start key's `out` and its end key's `in` only when the start key is
+`bezier`; other modes ignore stored handles. New property paths: `engine.spp`,
+`sky.color`, `sky.map.pitch`, `sky.map.roll`, `night.moon`, `night.stars`,
+`fog.layers.<0–3>.<height|thickness|density>`, `sky.gradient.<0–7>.<elevation|color>` and
+`materials.<target>.<emission|smoothness|metalness|ior|subsurface>` (the target in its file
+form; one without a namespace names the same track as with `minecraft:`). The format number
+is unchanged: older builds skip the new tracks (unknown property) and ignore `in`/`out`,
+but refuse a file with an `interp = "bezier"` key (unknown mode).
 
 M8 ([far-terrain.md](far-terrain.md#settings), ADRs 0019 and 0020): `memory_budget_gb`
 (task 3: whole GB, missing or 0 = Auto, clamped to 4096; always written): a load whose

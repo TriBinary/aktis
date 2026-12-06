@@ -113,6 +113,16 @@ impl JobSpec {
             .scene_at(&self.scene, self.timeline.frame_time(frame))
     }
 
+    /// The path tracer's samples per pixel for `frame`: the timeline's `engine.spp` there
+    /// when it's animated (M20), else the job's.
+    pub fn spp_at(&self, frame: u32) -> u32 {
+        self.timeline
+            .spp_at(self.timeline.frame_time(frame))
+            .map_or(self.pt.spp, |n| {
+                n.clamp(crate::pt_panel::SPP_RANGE.0, crate::pt_panel::SPP_RANGE.1)
+            })
+    }
+
     /// The motion blur snapshots of `frame` (see [`crate::playback::shutter`]).
     pub fn shutter_at(&self, frame: u32) -> Vec<aktis_scene::Camera> {
         crate::playback::shutter(&self.timeline, &self.scene, frame, self.shutter_angle)

@@ -16,7 +16,8 @@ command line can load a world directly. The viewport can show the progressive pa
 OptiFine/Iris pack chosen per instance, built in the background (see "Shader packs").
 Projects open and save from the File menu as project folders (`<Name>.aktis/`, M9 task 2),
 with an Image or Video mode; older single files still open (see "Project files"). A
-bottom panel holds the timeline's dope sheet (see "Timeline panel"). Edit › Undo/Redo
+bottom panel holds the timeline's dope sheet and, since M20, a graph editor (see "Timeline
+panel" and "Graph editor"). Edit › Undo/Redo
 step through scene and timeline edits (see "Undo and redo"). The timeline plays in real
 time (K), the preview draws the camera path, and a frame guide shows the output's aspect
 (see "Playback"). Orbit… writes camera keys around a circle (see "Orbit helper"). The viewport renders at the
@@ -556,16 +557,17 @@ else changes the base (`animate::route_edit`).
 
 **Header:** time (`mm:ss.ff`), frame (drag to scrub), fps (24/25/30/60; keys stay in
 seconds, the playhead snaps), duration (an out point at the end follows it), in and out (in
-seconds, frame steps).
+seconds, frame steps). On the right (M20) a **Dope sheet / Graph** segmented control
+switches the key area between the dope sheet and the graph editor (saved with the panel).
 
 **Dope sheet:**
 
 | Part | Does |
 |---|---|
 | Ruler | Labelled ticks at least 70 px apart, frame ticks when frames are 6 px apart, in/out shading, the playhead (blue). Click or drag to move the playhead (snapped to frames) |
-| Group rows | Camera, Sun, Sky, Fog, Water (M13) with a disclosure arrow (Sun, Sky, Fog, Water start collapsed) and every child's keys as small grey marks |
+| Group rows | Camera, Sun, Sky, Clouds, Weather, Night, Fog, Water, Block light, Clip, Light groups and Render (M20 added the missing Weather, Block light and Light groups groups, plus Night and Render), then one group per material override target (rows Emission, Smoothness, Metalness, IOR, Subsurface: the fields that override sets) and one per prop; each with a disclosure arrow (all but Camera start collapsed) and every child's keys as small grey marks. Fog layers and gradient stops are rows of Fog and Sky ("Layer 1 height", "Stop 2 colour") |
 | Property rows | Stopwatch (filled = animated), name, value fields at the playhead (three for position, Look at and fog colour, which also has a colour button), then ◀ ◆ ▶ |
-| Keys | Painted per mode: step ■, linear ◆, smooth ●, ease ⧗; yellow on an enabled track, dark grey on a disabled one |
+| Keys | Painted per mode: step ■, linear ◆, smooth ●, ease ⧗, Bézier (M20) a dot on a short bar; yellow on an enabled track, dark grey on a disabled one |
 | Scrolling | Vertical: the property list. Horizontal: pans time. Cmd/Ctrl + scroll: zooms around the pointer |
 
 | Control | Does |
@@ -585,7 +587,7 @@ Key editing (M7 task 5b):
 | Drag from empty key space | Box selection across rows (Shift adds) |
 | Drag a key | Moves the selected keys; the grabbed key snaps to frames (Alt: free), nothing goes before 0, keys landed on are replaced |
 | Group-row mark | Stands for every child key at that time: click selects them all, drag moves them |
-| Right-click a key | Mode (Step, Linear, Smooth, Ease in and out) for the selected keys; Constant speed for position keys (the mode is greyed out while it's on) |
+| Right-click a key | Mode (Step, Linear, Smooth, Ease in and out, Bézier; Bézier not for position keys) for the selected keys; Constant speed for position keys (the mode is greyed out while it's on) |
 | Delete / Backspace | Removes the selected keys (the stopwatch stays on) |
 | Escape | Clears the selection |
 | Cmd/Ctrl-C | Copies the selected keys to the system clipboard as text (`# aktis keys 1` + TOML) |
@@ -604,6 +606,36 @@ the override. Opening a project puts the playhead at its in point; New at 0.
 
 Icons (arrows, stopwatch, ◀ ◆ ▶) are painted, not font glyphs, because the default fonts
 lack some of them.
+
+**Samples (M20).** Render › Samples is the `engine.spp` track. It isn't a scene value, so
+the panel handles it itself: the value field and ◆ read and write the path tracer's target
+spp, turning its stopwatch off with keys sets the target to the value at the playhead, and
+in a Video project the target follows the track at the playhead while no job runs
+(`sync_animated_spp`). Moving the Inspector's Samples slider keys it when the stopwatch is on.
+
+### Graph editor
+
+The Timeline tab's second view (M20 task 1, ADR 0044; code `timeline_panel/graph.rs`). The
+property list stays on the left; the key area becomes a graph over the same time axis
+(ruler, zoom and pan as in the dope sheet).
+
+| Part | Does |
+|---|---|
+| Curves | Every keyed track of the listed rows; clicking a property name shows only it (Shift adds, clicking the only picked name again shows all). Scalars cycle yellow, purple and teal; vectors draw x, y, z in red, green, blue (`theme::CURVES`). Angles show unwrapped. Disabled tracks are faded |
+| Value axis | Fits the shown curves, their keys and the selected keys' handles; grid lines on round numbers with labels. It stays fixed during a drag |
+| Keys | Dots; click, Shift-click and box drag select (shared with the dope sheet) |
+| Handles | Shown on selected keys: a line and a dot per side, where the segment can be shaped (not at the ends' outer side or next to a step segment) |
+| Read only | The camera position (x, y, z; its path has no handles) and disabled tracks |
+
+| Action | Does |
+|---|---|
+| Drag a key | Moves the selected keys in time (snapped to frames, Alt: free) and the grabbed track's selected keys in value |
+| Drag a handle | Shapes the segment; the key turns Bézier with handles from its current curve, so nothing jumps. Aligned: the opposite handle keeps the same slope (and that segment turns Bézier too). Alt: moves one side only. A handle can't cross its key; one longer than the segment is shortened when evaluated |
+| Right-click | The mode menu for the selected keys, as in the dope sheet |
+| Delete, copy, paste, Escape | As in the dope sheet (paste keeps handles) |
+
+"No keys" shows when nothing is keyed. Drags rebuild the timeline from where they started,
+and each finished drag is one undo step.
 
 ### Undo and redo
 
@@ -1271,7 +1303,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 | Camera | Position, yaw and pitch readouts, Roll, **Projection** (M11 tasks 5–6: Perspective, Orthographic, Fisheye, Stereographic, 360° (equirectangular), Panoramic (slot), VR left, VR right, VR both (M11 task 7: omni-directional stereo, both = left eye on top); tooltip "Fisheye, panoramas and VR: path tracer only", the preview and shader packs show a perspective stand-in; not keyed, so it edits the base scene; choosing 360° or one VR eye sets the canvas to 2:1 and VR both to 1:1, `Canvas::with_ratio` from `Projection::canvas_ratio`, keeping the width, even sides in Video, and a note under it says "Canvas set to 2:1" (or 1:1), or warns "Canvas isn't 2:1" with **Fix** if the canvas was changed since; with a VR projection, **Eye gap**: eye separation in blocks, 0–1, ◆ keyable), FOV (vertical; stays when the canvas changes; up to 110° for perspective, 360° fisheye, 300° stereographic, 150° panoramic; none for 360°) or **Height** (orthographic view height in blocks, 0.1–1024, logarithmic, ◆ keyable) instead, **Isometric** (M11 task 5): NE, NW, SE, SW buttons turn the camera into an orthographic view from that corner (`iso::preset`: yaw 45/315/135/225°, pitch 35.26° = atan(1/√2), roll 0), keeping the first block on the view axis (or the focus point) in the middle and putting the camera 256 blocks back from it, Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
 | Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Weather (Rain, ◆ keyable, shader packs only; M19 task 5c), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), Block light (Strength, ◆ keyable, path tracer only; M14 task 5), Clip (M18 task 3, ADR 0039: On, which fills the loaded area when the box is empty; then Min and Max as x, y, z block fields, each ◆ keyable, and Fit, which sets the box to the loaded area), then Fog (density, height falloff, base height, layers, colour, forward scattering), then Water (waves, height, frequency, colour, clarity, murk, plane; M13). New projects start with the Physical sky (M12) and Noise waves (M13) |
 | Props | M17 task 4, see "Props" |
-| Materials | M14 task 1 (ADR 0028), a "Path tracer only." note, then **Overrides**: the scene's `[[materials]]` in order, each a selectable row with its target and **−** (Remove). **Add**: a search field ("Block, #tag or group") listing up to 8 matches: the loaded world's block ids, then block tags (`#…`), then groups (`group:…`), leaving out targets already in the list; a click adds that target, Enter adds the first match or the typed id. The chosen override's section: Emission (0–16), Smoothness, Metalness, IOR (1–3), Refractive (On/Off), Subsurface, each behind a checkbox that sets the field (unset = the pack's or vanilla look). Not keyed: edits go to the base scene and are undo steps. The app resolves the list with the world's block tags whenever it or the world changes (`sync_materials`; a running job's scene while it renders). New projects start with Glass refractive and Leaves and Plants at subsurface 0.4 |
+| Materials | M14 task 1 (ADR 0028), a "Path tracer only." note, then **Overrides**: the scene's `[[materials]]` in order, each a selectable row with its target and **−** (Remove). **Add**: a search field ("Block, #tag or group") listing up to 8 matches: the loaded world's block ids, then block tags (`#…`), then groups (`group:…`), leaving out targets already in the list; a click adds that target, Enter adds the first match or the typed id. The chosen override's section: Emission (0–16), Smoothness, Metalness, IOR (1–3), Refractive (On/Off), Subsurface, each behind a checkbox that sets the field (unset = the pack's or vanilla look). Not keyed from the Inspector (no ◆): since M20 the set number fields are keyed in the dope sheet's group for the target (`materials.<target>.<field>`); edits here go to the base scene and are undo steps. The app resolves the list with the world's block tags whenever it or the world changes (`sync_materials`): the base list without material tracks, else the scene at the playhead; while a job runs, the overrides of the frame it renders (`JobRunner::materials`). New projects start with Glass refractive and Leaves and Plants at subsurface 0.4 |
 | Render | The engine's controls (shader pack list; path tracer view, samples, bounces, PBR, progress, denoise; lighting: Lights, Light cell, Sun, Tint cap and **Passes** On/Off (M15 task 3: render passes and light groups, saved as `[engine] passes` in `Lighting`); **Adaptive** On/Off and **Noise** (M15 task 7: adaptive sampling, a log slider 0.005–0.2, saved as `[engine] adaptive`/`noise` in `Lighting`); Image projects: **Snapshots**, every N spp, 0 = off, M15 task 5; **Dump every**, minutes, M15 task 6), Save PNG, the Viewport section (see "Canvas"; shown once: before ADR 0023 it showed twice). Locked while a job runs ("Rendering") |
 | Post | Exposure (EV, moved here from the path-tracer controls); **Tonemapping** › Curve (M15 task 2): ACES, AgX, Hable, Reinhard, None (`scene.post.tonemapper`; hover "Path tracer and preview sky"; not keyed); **Light groups** (M15 task 4, only with Passes on): Sun, Sky, Block light, each a strength slider (0–8) and a Colour button, all ◆ keyable; changing any of these keeps the path tracer's samples (after a remix, automatic denoising runs again) |
 

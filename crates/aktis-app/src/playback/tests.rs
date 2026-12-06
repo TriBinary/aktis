@@ -111,6 +111,8 @@ fn overlay_samples_the_path_between_the_keys() {
         time: t,
         value: Value::Vec3(p),
         interp: Interp::Linear,
+        in_handle: None,
+        out_handle: None,
     };
     let track = tl.track_mut(Property::CameraPosition);
     track.set_key(key(1.0, Vec3::ZERO));
@@ -143,6 +145,8 @@ fn shutter_snapshots_span_the_open_shutter_round_the_frame() {
         time: t,
         value: Value::Vec3(p),
         interp: Interp::Linear,
+        in_handle: None,
+        out_handle: None,
     };
     // 30 blocks a second at 30 fps: one block a frame.
     tl.track_mut(Property::CameraPosition)

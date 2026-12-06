@@ -5,7 +5,8 @@ use super::*;
 
 impl AktisApp {
     /// Starts a background load. `camera` is kept instead of the default placement; `reuse`
-    /// skips reading chunks (only for a request with the same blocks).
+    /// skips reading chunks (only for a request with the same blocks). A request without a
+    /// centre loads around the keyed camera at the playhead (M20 task 4).
     pub(in crate::app) fn start_load(
         &mut self,
         request: LoadRequest,
@@ -13,6 +14,42 @@ impl AktisApp {
         camera: Option<Camera>,
         reuse: Option<Reuse>,
     ) {
+        let keyed = self.keyed_camera_position(&self.timeline, &self.scene, self.playhead);
+        self.start_load_at(request, from_panel, camera, reuse, keyed);
+    }
+
+    /// Where a Video project's keyed camera is at `t`: the position when its track is
+    /// active, else `None`.
+    pub(in crate::app) fn keyed_camera_position(
+        &self,
+        timeline: &aktis_scene::timeline::Timeline,
+        scene: &Scene,
+        t: f64,
+    ) -> Option<glam::Vec3> {
+        if self.mode != ProjectMode::Video {
+            return None;
+        }
+        timeline.position_path()?;
+        Some(timeline.scene_at(scene, t).camera.position)
+    }
+
+    /// [`Self::start_load`] with the keyed camera given: a request with no centre, chunk
+    /// set or structure (Spawn) that reads its chunks loads around `keyed` instead of the
+    /// spawn (M20 task 4). The world still counts as loaded with the Spawn centre, so it
+    /// follows the camera when it re-centres and matches its project's request.
+    pub(in crate::app) fn start_load_at(
+        &mut self,
+        request: LoadRequest,
+        from_panel: bool,
+        camera: Option<Camera>,
+        reuse: Option<Reuse>,
+        keyed: Option<glam::Vec3>,
+    ) {
+        let mut load = request.clone();
+        if let Some((x, z)) = crate::loader::keyed_centre(&request, reuse.is_some(), keyed) {
+            log::info!("loading around the keyed camera at {x}, {z}");
+            load.center = Some((x, z));
+        }
         log::info!(
             "loading {} (radius {}, y {}..{}, {} packs{})",
             request.world.display(),
@@ -33,7 +70,7 @@ impl AktisApp {
         // Replacing a running load drops (cancels) it.
         self.session.load = Some(PendingLoad {
             task: LoadTask::spawn(
-                request.clone(),
+                load,
                 prop_skins.clone(),
                 reuse,
                 self.wanted_residency(),
@@ -140,14 +177,20 @@ impl AktisApp {
         }
     }
     /// Resolves the material overrides for the path tracer when they or the world changed
-    /// (M14): the running job's while one renders, else the scene's.
+    /// (M14): the running job's frame's while one renders, else the shown scene's (M20:
+    /// material values can be animated).
     pub(in crate::app) fn sync_materials(&mut self) {
+        if self.session.world.is_none() {
+            return;
+        }
+        let materials = match &self.session.job {
+            Some(job) => job.materials(),
+            None if self.timeline.tracks.is_empty() => self.scene.materials.clone(),
+            None => self.shown_scene().materials,
+        };
+        let materials = &materials;
         let Some(w) = &self.session.world else {
             return;
-        };
-        let materials = match &self.session.job {
-            Some(job) => &job.spec().scene.materials,
-            None => &self.scene.materials,
         };
         let version = self.session.world_version;
         if self

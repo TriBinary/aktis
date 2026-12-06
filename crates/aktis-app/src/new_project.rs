@@ -453,6 +453,8 @@ mod tests {
             time: 1.0,
             value: Value::Scalar(1.0),
             interp: Interp::Linear,
+            in_handle: None,
+            out_handle: None,
         });
         d.mode = ProjectMode::Image;
         let from = d.build(Some(&base), None);

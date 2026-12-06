@@ -326,7 +326,8 @@ pub struct Sky {
     /// [`SkyKind::Solid`]: the sky's colour (linear RGB radiance, × the intensities).
     pub color: Vec3,
     /// [`SkyKind::Gradient`]: colours by elevation, linear between stops (2–8 kept; sorted
-    /// by elevation when read). Not animatable.
+    /// by elevation when read). Each stop's elevation and colour are animatable by index
+    /// (`sky.gradient.<i>.elevation`, `.color`; M20).
     pub gradient: Vec<GradientStop>,
     /// Transparent background (M12): camera rays that reach the sky get alpha 0 (bounces
     /// still see the sky, so it keeps lighting the scene). Path tracer and preview; PNG and
@@ -415,7 +416,7 @@ pub const CLOUD_RANGE: f32 = 2048.0;
 
 /// The night sky (M12 task 10): the moon, opposite the sun, lights the scene once the sun
 /// is below the horizon; stars fade in as the sun goes from −6° to −12°. Path tracer only
-/// (shader packs get `moonPhase`). Not animatable.
+/// (shader packs get `moonPhase`). `moon` and `stars` are animatable (M20); `phase` isn't.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Night {
@@ -444,7 +445,8 @@ impl Default for Night {
 /// Number of moon phases ([`Night::phase`] is below it).
 pub const MOON_PHASES: u8 = 8;
 
-/// An image sky (M12): the file and its orientation. Only `yaw` is animatable.
+/// An image sky (M12): the file and its orientation. `yaw` is animatable, and since M20
+/// `pitch` and `roll` too.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SkyMap {
@@ -635,7 +637,8 @@ pub struct Fog {
     /// sun and light shafts towards it), 0 evenly, < 0 back.
     pub anisotropy: f32,
     /// Horizontal layers added to the height fog (`[[fog.layers]]`, M12 task 9); only the
-    /// first [`MAX_FOG_LAYERS`] count. Not animatable.
+    /// first [`MAX_FOG_LAYERS`] count. Each layer's height, thickness and density are
+    /// animatable by index (`fog.layers.<i>.<field>`; M20).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<FogLayer>,
 }

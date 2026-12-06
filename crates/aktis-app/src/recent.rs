@@ -339,6 +339,8 @@ mod tests {
                 time: 1.0,
                 value: Value::Scalar(1.0),
                 interp: Interp::Linear,
+                in_handle: None,
+                out_handle: None,
             });
         let e = RecentProject::new(Path::new("/p/Castle.aktis/project.aktis.toml"), &video, 7);
         assert_eq!(e.path, PathBuf::from("/p/Castle.aktis"));

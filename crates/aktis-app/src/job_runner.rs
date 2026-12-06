@@ -343,6 +343,12 @@ pub struct JobRunner {
     next: usize,
     /// The last frame started (a shader pack warms up again after a gap).
     last_started: Option<u32>,
+    /// Path tracer: the material overrides of the last frame started (M20: they can be
+    /// animated). A frame whose overrides differ waits a step, so the app resolves them
+    /// ([`JobRunner::materials`]) before it renders.
+    last_materials: Option<Vec<aktis_scene::MaterialOverride>>,
+    /// The frame just started needs other material overrides: stop this step.
+    materials_changed: bool,
     current: Option<Current>,
     /// Frames handed off and not written yet, with their start time.
     in_flight: Vec<(u32, Instant)>,
@@ -416,6 +422,8 @@ impl JobRunner {
             todo,
             next: 0,
             last_started: None,
+            last_materials: None,
+            materials_changed: false,
             spec,
             status: JobStatus::Rendering,
             current: None,
@@ -453,6 +461,17 @@ impl JobRunner {
     /// The picture of the tiled frame being rendered, with the tiles done so far.
     pub fn overview(&self) -> Option<&Overview> {
         self.overview.as_ref().filter(|_| self.current.is_some())
+    }
+
+    /// The material overrides the path tracer needs now: those of the frame being rendered,
+    /// else of the next one to start (M20: material values can be animated).
+    pub fn materials(&self) -> Vec<aktis_scene::MaterialOverride> {
+        let frame = self
+            .current
+            .map(|c| c.frame)
+            .or_else(|| self.todo.get(self.next).copied())
+            .unwrap_or(self.spec.frames.start);
+        self.spec.scene_at(frame).materials
     }
 
     /// The job's snapshot.
@@ -593,6 +612,9 @@ impl JobRunner {
                         break;
                     }
                     self.start_frame(gpu, engines);
+                    if std::mem::take(&mut self.materials_changed) {
+                        break; // the app resolves the frame's materials first
+                    }
                 }
             }
             if Instant::now() >= deadline {
@@ -620,8 +642,18 @@ impl JobRunner {
     fn start_frame(&mut self, gpu: &GpuContext, engines: &mut JobEngines<'_>) {
         let frame = self.todo[self.next];
         self.next += 1;
-        engines.get(self.spec.engine).reset();
         let pt = self.spec.engine == EngineChoice::PathTracer;
+        if pt {
+            // Animated samples and material values (M20).
+            engines.pt.settings.target_spp = self.spec.spp_at(frame);
+            let materials = self.spec.scene_at(frame).materials;
+            self.materials_changed = self
+                .last_materials
+                .as_ref()
+                .is_some_and(|m| *m != materials);
+            self.last_materials = Some(materials);
+        }
+        engines.get(self.spec.engine).reset();
         if pt && !self.planned {
             self.planned = true;
             let margin = if self.spec.pt.denoise && denoise::AVAILABLE {
@@ -850,7 +882,7 @@ impl JobRunner {
             && placement.map(|t| t.tile) == pt.tile()
             && placement.map_or(dump.accumulation.size, |t| t.image) == self.spec.size
             && dump.ranges == aktis_pt::dump::one_range(start, dump.samples())
-            && dump.samples() <= self.spec.pt.spp;
+            && dump.samples() <= self.spec.spp_at(frame);
         if !fits {
             log::warn!(
                 "{} is of another render; starting frame {frame} over",

@@ -586,6 +586,13 @@ M19 task 6 (moon phase sprite) added:
 |---|---|
 | aktis-sp | `sky.rs`: `moon_phases_pack_into_a_grid` (`moon_uv` per phase and modulo 8, a smaller phase scaled up into its cell, one image filling every cell). `tests/sky_gpu.rs`: after the full moon, `night.phase` 2 shows a handmade third quarter lit on half its cell (about half the full moon's pixels, none of its colour) and phase 4's black new moon gives the same pixels as no moon; always drawing phase 0 fails it (mutation check) |
 
+M20 round 1 (graph editor, Bézier handles, animated settings, keyed first load) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-scene | `timeline/tests.rs`: `make_bezier_keeps_the_curve` (smooth, linear and ease keys turned Bézier sample the same), `bezier_handles_shape_the_segment`, `long_handles_never_run_time_backwards` (handles longer than the segment shrink together; values stay monotone in time), `vector_bezier_shares_time_and_moves_each_component`, `handles_are_none_at_ends_steps_and_on_the_position`, `handles_round_trip_through_toml_and_ron` (`in`/`out`, short and long forms), `list_properties_name_their_entries` (fog layers, gradient stops, materials: paths, parsing, `minecraft:` added, only the winning entry's set fields listed), `new_scene_properties_read_and_write` (sky colour and map angles, moon, stars, layers, stops, material values), `spp_is_rounded_and_off_the_scene` (`engine.spp` isn't a scene value; `spp_at` rounds, at least 1) |
+| aktis-app | `animate/tests.rs`: `bezier_mode_keeps_the_curve_and_other_modes_drop_handles`, `dragging_a_handle_makes_bezier_and_aligns_the_other_side` (aligned slope, Alt one side, no crossing the key, nothing next to a step segment or on the position), `vector_handles_move_one_component`, `shifting_values_moves_one_component_and_wraps_angles`, `copied_keys_keep_their_handles`, `new_properties_have_labels_and_ranges`. `job/tests.rs`: `animated_spp_and_materials_follow_the_frame` (per-frame spp clamped to the Samples range, the job's spp without a track; material values per frame). `loader.rs`: `spawn_loads_centre_on_the_keyed_camera` (only without a centre or chunk set, not when reusing chunks, not for a missing or non-finite camera). The graph editor's drawing and dragging are checked by hand |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

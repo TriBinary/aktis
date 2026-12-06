@@ -1082,6 +1082,8 @@ mod tests {
             time: 2.0,
             value: Value::Scalar(30.0),
             interp: Interp::Ease,
+            in_handle: None,
+            out_handle: None,
         });
         let path = timeline.track_mut(Property::CameraPosition);
         path.constant_speed = true;
@@ -1089,6 +1091,8 @@ mod tests {
             time: 0.0,
             value: Value::Vec3(Vec3::new(1.0, 64.0, -3.5)),
             interp: Interp::Linear,
+            in_handle: None,
+            out_handle: None,
         });
         let saved = Saved {
             engine: EngineChoice::ShaderPack,
@@ -1182,6 +1186,8 @@ mod tests {
                 time: 1.0,
                 value: aktis_scene::timeline::Value::Scalar(10.0),
                 interp: aktis_scene::timeline::Interp::Smooth,
+                in_handle: None,
+                out_handle: None,
             });
         assert!(timeline_has_keys(&timeline));
     }

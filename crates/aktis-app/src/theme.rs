@@ -37,6 +37,16 @@ pub const FAINT: Color32 = Color32::from_rgb(0x55, 0x55, 0x5b);
 pub const ERROR: Color32 = Color32::from_rgb(0xf0, 0x5a, 0x5a);
 /// Warnings, and keyframes on the timeline.
 pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb0, 0x4a);
+/// Curves of the timeline's graph editor (M20): x, y and z of a vector in the first three,
+/// then more for further scalar curves.
+pub const CURVES: [Color32; 6] = [
+    Color32::from_rgb(0xe0, 0x6c, 0x6c),
+    Color32::from_rgb(0x7c, 0xc4, 0x6a),
+    Color32::from_rgb(0x6a, 0x9c, 0xe0),
+    WARN,
+    Color32::from_rgb(0xc0, 0x84, 0xe0),
+    Color32::from_rgb(0x5c, 0xc8, 0xc0),
+];
 
 /// The banner word on the Home screen: "ray" in Greek, in capitals (which drop the accent
 /// and breathing of ἀκτίς).

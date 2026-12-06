@@ -503,8 +503,12 @@ gigabytes, so a map can be shown far past what its blocks would fit in.
 - Re-centring reloads the whole detail area and far terrain (~0.45 s at detail 8 / far 128),
   though most of it overlaps the old one. (Default: accept; reuse the overlap if flights
   feel slow at large radii.)
-- A world opened without a centre loads around spawn even when the timeline puts the shown
-  camera elsewhere, so re-centring loads it a second time right away (seen in "M8
-  results"). (Default: accept; centre the first load on the shown camera if it matters.)
+- ~~A world opened without a centre loads around spawn even when the timeline puts the
+  shown camera elsewhere, so re-centring loads it a second time right away~~: answered in
+  M20 task 4. In Video projects with an enabled, keyed camera position, a load without a
+  centre, chunk set or structure (and not reusing chunks) is read around the camera at the
+  playhead (`loader::keyed_centre`); queued jobs and headless renders use the camera at the
+  job's in point. The stored request keeps no centre, so the world still counts as
+  spawn-centred, follows the camera and matches the render queue's requests.
 - Old project files without `far_radius` load with far terrain off, so M7 renders and queued
   jobs look as before; new projects write 64. (Default: off when missing.)

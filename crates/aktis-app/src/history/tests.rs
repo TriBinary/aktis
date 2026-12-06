@@ -6,6 +6,8 @@ fn key(timeline: &mut Timeline, t: f64, v: f32) {
         time: t,
         value: Value::Scalar(v),
         interp: Interp::Smooth,
+        in_handle: None,
+        out_handle: None,
     });
 }
 

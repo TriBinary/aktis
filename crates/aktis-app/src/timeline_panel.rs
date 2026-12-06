@@ -1,7 +1,10 @@
 //! The bottom panel (M7 task 5a): Timeline and Render queue tabs. The Timeline tab is a dope
 //! sheet: groups of properties with a stopwatch, value fields and ◀ ◆ ▶ per property on the
-//! left, a time ruler and key diamonds on the right. Editing rules live in
+//! left, a time ruler and key diamonds on the right. Its second view, the graph editor (M20,
+//! [`graph`]), draws the values as curves with Bézier handles. Editing rules live in
 //! [`crate::animate`]; see `docs/subsystems/app.md` → "Timeline panel".
+
+mod graph;
 
 use crate::theme;
 use aktis_scene::Scene;
@@ -18,8 +21,21 @@ const ROW_H: f32 = 22.0;
 const LEFT_W: f32 = 480.0;
 /// Width of a property name.
 const NAME_W: f32 = 112.0;
-/// Groups in UI order.
-const GROUPS: [&str; 7] = ["Camera", "Sun", "Sky", "Clouds", "Fog", "Water", "Clip"];
+/// Fixed groups in UI order; material targets and props follow with a group each.
+const GROUPS: [&str; 12] = [
+    "Camera",
+    "Sun",
+    "Sky",
+    "Clouds",
+    "Weather",
+    "Night",
+    "Fog",
+    "Water",
+    "Block light",
+    "Clip",
+    "Light groups",
+    "Render",
+];
 /// Key colour on an enabled track.
 const KEY_COLOR: Color32 = theme::WARN;
 /// Playhead colour.
@@ -33,6 +49,16 @@ pub enum Tab {
     Timeline,
     /// Render jobs.
     Queue,
+}
+
+/// What the Timeline tab shows (M20).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sheet {
+    /// Keys as marks on rows.
+    #[default]
+    DopeSheet,
+    /// Values as curves.
+    Graph,
 }
 
 /// Panel state kept in the session.
@@ -49,6 +75,14 @@ pub struct PanelState {
     pub view: Option<(f64, f64)>,
     /// Playback wraps from out to in.
     pub looping: bool,
+    /// Dope sheet or graph editor (M20).
+    pub sheet: Sheet,
+    /// Properties picked for the graph (clicked names); none = every keyed track.
+    #[serde(skip)]
+    graph_props: Vec<Property>,
+    /// A graph edit in progress.
+    #[serde(skip)]
+    graph_drag: Option<graph::GraphDrag>,
     /// Stopwatch off waiting for "Delete keys?".
     #[serde(skip)]
     pending_off: Option<Property>,
@@ -91,9 +125,26 @@ impl Default for PanelState {
         Self {
             open: true,
             tab: Tab::Timeline,
-            collapsed: vec!["Sun".into(), "Sky".into(), "Fog".into(), "Water".into()],
+            collapsed: [
+                "Sun",
+                "Sky",
+                "Clouds",
+                "Weather",
+                "Night",
+                "Fog",
+                "Water",
+                "Block light",
+                "Clip",
+                "Light groups",
+                "Render",
+            ]
+            .map(String::from)
+            .to_vec(),
             view: None,
             looping: false,
+            sheet: Sheet::DopeSheet,
+            graph_props: Vec::new(),
+            graph_drag: None,
             pending_off: None,
             selected: Vec::new(),
             drag: None,
@@ -109,6 +160,16 @@ pub struct PanelResponse {
     pub playhead_moved: bool,
     /// "Orbit…" was clicked.
     pub orbit: bool,
+}
+
+/// The path tracer's samples per pixel, for the Render › Samples row (M20): not a scene
+/// field, so the app passes its value in and takes a changed base back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineSpp {
+    /// The value now (the animated one while `engine.spp` is keyed).
+    pub value: u32,
+    /// Set when the row changed the base value (stopwatch off).
+    pub new_base: Option<u32>,
 }
 
 /// Time ↔ x mapping of the key area.
@@ -166,6 +227,7 @@ pub fn ui(
     base: &mut Scene,
     playhead: &mut f64,
     shown: &Scene,
+    spp: &mut EngineSpp,
     playback: &mut Playback,
     transport: bool,
 ) -> PanelResponse {
@@ -178,8 +240,8 @@ pub fn ui(
             key_shortcuts(ui.ctx(), state, timeline, *playhead);
             response.orbit = header(ui, state, timeline, playhead, playback, transport);
             ui.separator();
-            dope_sheet(ui, state, timeline, base, playhead, shown);
-            confirm_off(ui.ctx(), state, timeline, base, shown);
+            dope_sheet(ui, state, timeline, base, playhead, shown, spp);
+            confirm_off(ui.ctx(), state, timeline, base, shown, spp);
             response.playhead_moved = *playhead != before;
         }
     }
@@ -247,13 +309,20 @@ fn header(
         timeline.out_point = timeline.out_point.clamp(0.0, timeline.duration);
         timeline.in_point = timeline.in_point.clamp(0.0, timeline.out_point);
         *playhead = playhead.clamp(0.0, timeline.duration);
-        if transport {
-            return false;
-        }
-        ui.separator();
-        ui.button("Orbit…")
-            .on_hover_text("Circle around a point")
-            .clicked()
+        let orbit = !transport && {
+            ui.separator();
+            ui.button("Orbit…")
+                .on_hover_text("Circle around a point")
+                .clicked()
+        };
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            theme::segmented(
+                ui,
+                &mut state.sheet,
+                &[(Sheet::DopeSheet, "Dope sheet"), (Sheet::Graph, "Graph")],
+            );
+        });
+        orbit
     })
     .inner
 }
@@ -370,6 +439,38 @@ fn play_controls_core(
     }
 }
 
+/// The rows' groups in UI order: the fixed groups, then a group per material target and per
+/// prop (M17 task 4, M20 task 3). Tracks of list entries or props the scene no longer has
+/// still get a row, so their keys can be deleted.
+fn row_groups(timeline: &Timeline, shown: &Scene) -> Vec<(&'static str, Vec<Property>)> {
+    let mut every = Property::every(shown);
+    for t in &timeline.tracks {
+        if !every.contains(&t.property) {
+            every.push(t.property);
+        }
+    }
+    // Groups are told apart by kind too, so a prop named "Sun" gets its own group.
+    let kind = |p: Property| match p {
+        Property::Material(..) => 1u8,
+        Property::Prop(..) => 2,
+        _ => 0,
+    };
+    let mut groups: Vec<(u8, &'static str, Vec<Property>)> =
+        GROUPS.iter().map(|&g| (0, g, Vec::new())).collect();
+    for p in every {
+        let (k, name) = (kind(p), animate::label(p).0);
+        match groups.iter_mut().find(|(gk, g, _)| *gk == k && *g == name) {
+            Some((_, _, v)) => v.push(p),
+            None => groups.push((k, name, vec![p])),
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, _, v)| !v.is_empty())
+        .map(|(_, g, v)| (g, v))
+        .collect()
+}
+
 fn dope_sheet(
     ui: &mut egui::Ui,
     state: &mut PanelState,
@@ -377,7 +478,9 @@ fn dope_sheet(
     base: &mut Scene,
     playhead: &mut f64,
     shown: &Scene,
+    spp: &mut EngineSpp,
 ) {
+    let graph = state.sheet == Sheet::Graph;
     let width = ui.available_width();
     let key_w = (width - LEFT_W).max(40.0);
     let (start, length) = state.view.unwrap_or((0.0, timeline.duration));
@@ -427,101 +530,117 @@ fn dope_sheet(
     let mut edited = shown.clone();
     let look_at = animate::look_at_active(timeline);
     let mut key_area_hovered = ruler_response.hovered();
-    egui::ScrollArea::vertical()
-        .id_salt("dope_sheet")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            // The fixed groups, then one group per prop (M17 task 4).
-            let mut groups: Vec<(&'static str, Vec<Property>)> = GROUPS
-                .iter()
-                .map(|&g| {
-                    let props = Property::ALL
-                        .into_iter()
-                        .filter(|p| animate::label(*p).0 == g)
-                        .collect();
-                    (g, props)
-                })
-                .collect();
-            for p in &shown.props {
-                let name = aktis_scene::PropName::new(&p.name);
-                let props = aktis_scene::PropField::ALL
-                    .map(|f| Property::Prop(name, f))
-                    .to_vec();
-                groups.push((name.as_str(), props));
-            }
-            for (group, props) in groups {
-                let collapsed = state.collapsed.iter().any(|g| g == group);
-                let (row, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
-                let (left, right) = split(row);
-                ui.scope_builder(
-                    UiBuilder::new()
-                        .max_rect(left)
-                        .layout(Layout::left_to_right(Align::Center)),
-                    |ui| {
-                        if icon(ui, Icon::Disclosure(!collapsed), true).clicked() {
-                            if collapsed {
-                                state.collapsed.retain(|g| g != group);
-                            } else {
-                                state.collapsed.push(group.to_owned());
-                            }
-                        }
-                        ui.label(theme::strong(group.to_string()));
-                    },
-                );
-                key_area_hovered |= ui.rect_contains_pointer(right);
-                paint_row_background(ui, right, &axis, timeline, *playhead, true);
-                let marks = group_marks(timeline, &props);
-                key_row(
-                    ui,
-                    state,
-                    timeline,
-                    &axis,
-                    right,
-                    ui.scope_id().with(group),
-                    marks,
-                    &mut hits,
-                );
-                if collapsed {
-                    continue;
-                }
-                for p in props {
-                    let (row, _) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::hover());
+    // In the graph view the list keeps only the left column; the graph fills the rest.
+    let body = ui.available_rect_before_wrap();
+    let row_w = if graph { LEFT_W } else { width };
+    let list_rect = Rect::from_min_size(body.min, vec2(row_w, body.height()));
+    let graph_rect = Rect::from_min_max(pos2(body.left() + LEFT_W, body.top()), body.max);
+    let groups = row_groups(timeline, shown);
+    ui.scope_builder(UiBuilder::new().max_rect(list_rect), |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("dope_sheet")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (group, props) in &groups {
+                    let group = *group;
+                    let collapsed = state.collapsed.iter().any(|g| g == group);
+                    let (row, _) = ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::hover());
                     let (left, right) = split(row);
-                    key_area_hovered |= ui.rect_contains_pointer(right);
                     ui.scope_builder(
                         UiBuilder::new()
                             .max_rect(left)
                             .layout(Layout::left_to_right(Align::Center)),
                         |ui| {
-                            property_controls(
-                                ui,
-                                state,
-                                timeline,
-                                base,
-                                playhead,
-                                shown,
-                                &mut edited,
-                                p,
-                                look_at,
-                            );
+                            if icon(ui, Icon::Disclosure(!collapsed), true).clicked() {
+                                if collapsed {
+                                    state.collapsed.retain(|g| g != group);
+                                } else {
+                                    state.collapsed.push(group.to_owned());
+                                }
+                            }
+                            ui.label(theme::strong(group.to_string()));
                         },
                     );
-                    paint_row_background(ui, right, &axis, timeline, *playhead, false);
-                    let marks = property_marks(timeline, p);
-                    key_row(
-                        ui,
-                        state,
-                        timeline,
-                        &axis,
-                        right,
-                        ui.scope_id().with(p.path()),
-                        marks,
-                        &mut hits,
-                    );
+                    if !graph {
+                        key_area_hovered |= ui.rect_contains_pointer(right);
+                        paint_row_background(ui, right, &axis, timeline, *playhead, true);
+                        let marks = group_marks(timeline, props);
+                        key_row(
+                            ui,
+                            state,
+                            timeline,
+                            &axis,
+                            right,
+                            ui.scope_id().with(group),
+                            marks,
+                            &mut hits,
+                        );
+                    }
+                    if collapsed {
+                        continue;
+                    }
+                    for &p in props {
+                        let (row, _) = ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::hover());
+                        let (left, right) = split(row);
+                        if graph && state.graph_props.contains(&p) {
+                            ui.painter().rect_filled(left, 0.0, theme::RAISED);
+                        }
+                        ui.scope_builder(
+                            UiBuilder::new()
+                                .max_rect(left)
+                                .layout(Layout::left_to_right(Align::Center)),
+                            |ui| {
+                                property_controls(
+                                    ui,
+                                    state,
+                                    timeline,
+                                    base,
+                                    playhead,
+                                    shown,
+                                    &mut edited,
+                                    spp,
+                                    p,
+                                    look_at,
+                                );
+                            },
+                        );
+                        if graph {
+                            continue;
+                        }
+                        key_area_hovered |= ui.rect_contains_pointer(right);
+                        paint_row_background(ui, right, &axis, timeline, *playhead, false);
+                        let marks = property_marks(timeline, p);
+                        key_row(
+                            ui,
+                            state,
+                            timeline,
+                            &axis,
+                            right,
+                            ui.scope_id().with(p.path()),
+                            marks,
+                            &mut hits,
+                        );
+                    }
                 }
-            }
-            box_select(ui, state, &hits, primary_down, shift, pointer);
-        });
+                if !graph {
+                    box_select(ui, state, &hits, primary_down, shift, pointer);
+                }
+            });
+    });
+    if graph {
+        ui.allocate_rect(body, Sense::hover());
+        key_area_hovered |= ui.rect_contains_pointer(graph_rect);
+        let shown_props: Vec<Property> = groups.iter().flat_map(|(_, v)| v.clone()).collect();
+        graph::show(
+            ui,
+            state,
+            timeline,
+            &axis,
+            graph_rect,
+            *playhead,
+            &shown_props,
+        );
+    }
 
     // Value-field edits: keys where the stopwatch is on, else the base (Look at keys itself
     // in `value_fields`, having no scene field).
@@ -564,37 +683,71 @@ fn property_controls(
     playhead: &mut f64,
     shown: &Scene,
     edited: &mut Scene,
+    spp: &mut EngineSpp,
     p: Property,
     look_at: bool,
 ) {
     ui.add_space(18.0);
     let on = timeline.track(p).is_some_and(|t| t.enabled);
     let has_keys = timeline.track(p).is_some_and(|t| !t.keys.is_empty());
+    let spp_value = Value::Scalar(spp.value as f32);
     if stopwatch(ui, on)
         .on_hover_text(if on { "Stop animating" } else { "Animate" })
         .clicked()
     {
-        if !on {
+        if !on && p == Property::EngineSpp {
+            timeline.track_mut(p).enabled = true;
+            if !has_keys {
+                animate::set_key(timeline, p, *playhead, spp_value);
+            }
+        } else if !on {
             animate::stopwatch_on(timeline, p, shown, *playhead);
         } else if has_keys {
             state.pending_off = Some(p);
         } else {
-            animate::stopwatch_off(timeline, base, p, shown);
+            stopwatch_off(timeline, base, p, shown, spp);
         }
     }
     let (_, name) = animate::label(p);
+    let graph = state.sheet == Sheet::Graph;
     ui.allocate_ui_with_layout(
         vec2(NAME_W, ROW_H),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.set_min_width(NAME_W);
-            ui.add(egui::Label::new(name).truncate());
+            let label = egui::Label::new(name).truncate();
+            if graph {
+                // Clicking a name picks its curves for the graph (Shift adds).
+                let response = ui.add(label.sense(Sense::click()));
+                if response.clicked() {
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    let picked = state.graph_props.contains(&p);
+                    if shift {
+                        if picked {
+                            state.graph_props.retain(|q| *q != p);
+                        } else {
+                            state.graph_props.push(p);
+                        }
+                    } else if picked && state.graph_props.len() == 1 {
+                        state.graph_props.clear();
+                    } else {
+                        state.graph_props = vec![p];
+                    }
+                }
+                response.on_hover_text("Show in the graph (Shift: add)");
+            } else {
+                ui.add(label);
+            }
         },
     );
 
     let disabled = look_at && matches!(p, Property::CameraYaw | Property::CameraPitch);
     ui.add_enabled_ui(!disabled, |ui| {
-        value_fields(ui, timeline, playhead, shown, edited, p);
+        if p == Property::EngineSpp {
+            spp_field(ui, timeline, *playhead, spp);
+        } else {
+            value_fields(ui, timeline, playhead, shown, edited, p);
+        }
     })
     .response
     .on_disabled_hover_text("Set by Look at");
@@ -615,7 +768,16 @@ fn property_controls(
             .on_hover_text(if here { "Remove key" } else { "Add key" })
             .clicked()
         {
-            animate::toggle_key_here(timeline, p, shown, *playhead);
+            if p == Property::EngineSpp {
+                match animate::key_here(timeline, p, *playhead) {
+                    Some(i) => {
+                        timeline.track_mut(p).keys.remove(i);
+                    }
+                    None => animate::set_key(timeline, p, *playhead, spp_value),
+                }
+            } else {
+                animate::toggle_key_here(timeline, p, shown, *playhead);
+            }
         }
         let prev = animate::previous_key(timeline, p, *playhead);
         if icon(ui, Icon::Previous, prev.is_some())
@@ -626,6 +788,53 @@ fn property_controls(
             *playhead = t.clamp(0.0, timeline.duration);
         }
     });
+}
+
+/// Stopwatch off: the track goes and its value at the playhead becomes the base; for
+/// Render › Samples the app's spp takes it.
+fn stopwatch_off(
+    timeline: &mut Timeline,
+    base: &mut Scene,
+    p: Property,
+    shown: &Scene,
+    spp: &mut EngineSpp,
+) {
+    if p == Property::EngineSpp {
+        spp.new_base = Some(spp.value);
+        timeline.tracks.retain(|t| t.property != p);
+    } else {
+        animate::stopwatch_off(timeline, base, p, shown);
+    }
+}
+
+/// Render › Samples: the animated value at the playhead, else the app's; an edit keys it
+/// with the stopwatch on, else changes the base.
+fn spp_field(ui: &mut egui::Ui, timeline: &mut Timeline, playhead: f64, spp: &mut EngineSpp) {
+    let (speed, range) = animate::field_range(Property::EngineSpp);
+    let mut v = f64::from(timeline.spp_at(playhead).unwrap_or(spp.value));
+    let changed = ui
+        .add_sized(
+            vec2(80.0, ROW_H - 4.0),
+            egui::DragValue::new(&mut v).speed(speed).range(range),
+        )
+        .changed();
+    if changed {
+        let n = v.round() as u32;
+        if timeline
+            .track(Property::EngineSpp)
+            .is_some_and(|t| t.enabled)
+        {
+            animate::set_key(
+                timeline,
+                Property::EngineSpp,
+                playhead,
+                Value::Scalar(n as f32),
+            );
+        } else {
+            spp.value = n;
+            spp.new_base = Some(n);
+        }
+    }
 }
 
 /// The value at the playhead as drag fields (three for vectors).
@@ -678,14 +887,7 @@ fn value_fields(
         Some(Value::Vec3(x)) => {
             let mut v = x.to_array().map(f64::from);
             let mut changed = false;
-            let colour = matches!(
-                p,
-                Property::FogColor
-                    | Property::WaterColor
-                    | Property::PostSunColor
-                    | Property::PostSkyColor
-                    | Property::PostBlockColor
-            );
+            let colour = animate::is_colour(p);
             let w = if colour { 46.0 } else { 62.0 };
             for c in &mut v {
                 changed |= drag(c, w, ui);
@@ -713,6 +915,7 @@ fn confirm_off(
     timeline: &mut Timeline,
     base: &mut Scene,
     shown: &Scene,
+    spp: &mut EngineSpp,
 ) {
     let Some(p) = state.pending_off else { return };
     let n = timeline.track(p).map_or(0, |t| t.keys.len());
@@ -728,7 +931,7 @@ fn confirm_off(
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.add(theme::primary("Delete keys")).clicked() {
-                animate::stopwatch_off(timeline, base, p, shown);
+                stopwatch_off(timeline, base, p, shown, spp);
                 close = true;
             }
             if ui.button("Cancel").clicked() {
@@ -883,12 +1086,18 @@ fn key_row(
 /// the position track.
 fn key_menu(ui: &mut egui::Ui, state: &mut PanelState, timeline: &mut Timeline, mark: &Mark) {
     ui.add_enabled_ui(!mark.constant_speed, |ui| {
+        let position = mark.keys.iter().all(|k| k.0 == Property::CameraPosition);
         for (interp, name) in [
             (Interp::Step, "Step"),
             (Interp::Linear, "Linear"),
             (Interp::Smooth, "Smooth"),
             (Interp::Ease, "Ease in and out"),
+            (Interp::Bezier, "Bézier"),
         ] {
+            // The position path has no handles.
+            if interp == Interp::Bezier && position {
+                continue;
+            }
             let current = mark.keys.len() == 1 && mark.interp == interp;
             if ui.radio(current, name).clicked() {
                 animate::set_interp(timeline, &state.selected, interp);
@@ -1217,6 +1426,14 @@ fn paint_key(
                     outline,
                 ));
             }
+        }
+        Interp::Bezier => {
+            // A dot on a handle bar.
+            painter.line_segment(
+                [c + vec2(-r * 1.1, 0.0), c + vec2(r * 1.1, 0.0)],
+                Stroke::new(1.5, color),
+            );
+            painter.circle(c, r * 0.6, color, outline);
         }
     }
 }

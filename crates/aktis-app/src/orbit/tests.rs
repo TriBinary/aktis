@@ -131,6 +131,8 @@ fn keys_in_the_range_are_replaced_and_others_kept() {
         time: t,
         value: Value::Vec3(v),
         interp: Interp::Linear,
+        in_handle: None,
+        out_handle: None,
     };
     for t in [1.0, 2.0, 5.0, 10.0, 10.5] {
         tl.track_mut(Property::CameraPosition)

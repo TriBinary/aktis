@@ -151,7 +151,9 @@
 | **Draw buffers** | Which colour buffers a program's outputs go to (`DRAWBUFFERS:045`, `RENDERTARGETS: 0,4,5`). |
 | **Timeline** | A project's animation: fps, duration, in/out range and its tracks (`aktis_scene::timeline`, Planned, M7). |
 | **Track** | The keys of one animatable property (`camera.position`, `sun.altitude`…), with its stopwatch (on/off). |
-| **Keyframe (key)** | A property's value at a time (seconds) plus the interpolation mode for the segment to the next key: step, linear, smooth or ease. |
+| **Keyframe (key)** | A property's value at a time (seconds) plus the interpolation mode for the segment to the next key: step, linear, smooth, ease or (M20) Bézier. |
+| **Bézier handle** | A key's optional `in` or `out` control point, an offset `(dt, dv)` from the key that shapes a Bézier segment (M20, ADR 0044); aligned handles keep one slope through the key. |
+| **Graph editor** | The Timeline tab's second view (M20): each keyed track drawn as value curves over time, with keys and Bézier handles to drag. |
 | **Stopwatch** | A track's on switch in the timeline; while on, editing that property at the playhead sets a key (auto-key). |
 | **Playhead** | The current time on the timeline; the viewport shows the scene evaluated there. |
 | **Spatial path** | The curve the camera position follows through its keys (centripetal Catmull-Rom); "constant speed" re-times it by arc length. |

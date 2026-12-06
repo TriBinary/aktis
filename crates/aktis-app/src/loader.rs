@@ -529,6 +529,19 @@ fn load(
     })
 }
 
+/// The centre a load should use instead of the spawn (M20 task 4): the keyed camera's block
+/// x, z, for a request without a centre, chunk set or structure whose chunks are read (not
+/// reused). `None` otherwise.
+pub fn keyed_centre(
+    request: &LoadRequest,
+    reuse: bool,
+    keyed: Option<glam::Vec3>,
+) -> Option<(i32, i32)> {
+    let p = keyed.filter(|p| p.is_finite())?;
+    (request.center.is_none() && request.chunks.is_none() && request.structure.is_none() && !reuse)
+        .then(|| (p.x.floor() as i32, p.z.floor() as i32))
+}
+
 /// Where to re-centre the detail area (M8 task 9): `Some(block x, z)` of the camera when its
 /// chunk is more than `max(radius / 2, 2)` chunks (Chebyshev) from the chunk of `center`,
 /// the detail area's centre; `None` while it's close enough.
@@ -1125,6 +1138,38 @@ pub(crate) mod tests {
         let set = ChunkSet::square((0, 0), 0);
         assert!(in_set(&set, glam::DVec3::new(15.9, 70.0, 0.0)));
         assert!(!in_set(&set, glam::DVec3::new(-0.1, 70.0, 0.0)));
+    }
+
+    #[test]
+    fn spawn_loads_centre_on_the_keyed_camera() {
+        let spawn = LoadRequest {
+            center: None,
+            ..request(Path::new("/a.jar"), vec![])
+        };
+        let cam = Some(glam::Vec3::new(-20.5, 70.0, 300.2));
+        assert_eq!(keyed_centre(&spawn, false, cam), Some((-21, 300)));
+        assert_eq!(keyed_centre(&spawn, false, None), None, "no keyed camera");
+        assert_eq!(keyed_centre(&spawn, true, cam), None, "reused blocks stay");
+        let chosen = LoadRequest {
+            center: Some((5, 5)),
+            ..spawn.clone()
+        };
+        assert_eq!(
+            keyed_centre(&chosen, false, cam),
+            None,
+            "the user's centre wins"
+        );
+        let set = LoadRequest {
+            chunks: Some(Arc::new(ChunkSet::square((0, 0), 1))),
+            ..spawn.clone()
+        };
+        assert_eq!(
+            keyed_centre(&set, false, cam),
+            None,
+            "a chunk set is placed by hand"
+        );
+        let nan = Some(glam::Vec3::NAN);
+        assert_eq!(keyed_centre(&spawn, false, nan), None);
     }
 
     #[test]

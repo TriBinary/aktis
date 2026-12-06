@@ -22,7 +22,8 @@ pub const MIN_IOR: f32 = 1.0;
 pub const MAX_IOR: f32 = 3.0;
 
 /// One material override (`[[materials]]`). Every field but `target` is optional: an unset
-/// field keeps what the LabPBR maps or the vanilla look give (answer 2).
+/// field keeps what the LabPBR maps or the vanilla look give (answer 2). The set number
+/// fields are animatable as `materials.<target>.<field>` (M20); `refractive` isn't.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MaterialOverride {
     /// What the override applies to.

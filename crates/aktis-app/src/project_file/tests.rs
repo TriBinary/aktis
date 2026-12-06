@@ -49,6 +49,8 @@ fn full() -> ProjectFile {
             time,
             value: Value::Vec3(p),
             interp: Interp::Smooth,
+            in_handle: None,
+            out_handle: None,
         });
     }
     timeline
@@ -60,11 +62,15 @@ fn full() -> ProjectFile {
             time: 1.0,
             value: Value::Vec3(Vec3::new(-20.0, 30.0, 0.0)),
             interp: Interp::Linear,
+            in_handle: None,
+            out_handle: None,
         });
     timeline.track_mut(Property::SunAltitude).set_key(Key {
         time: 2.0,
         value: Value::Scalar(30.0),
         interp: Interp::Ease,
+        in_handle: None,
+        out_handle: None,
     });
     ProjectFile {
         header: Header::default(),

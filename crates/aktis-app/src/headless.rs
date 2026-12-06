@@ -461,7 +461,17 @@ impl Stage {
             self.preview.clear_world();
             self.pt.clear_world();
             self.sp.set_renderer(None);
-            let world = load_world(request.clone(), skins.clone(), engine)?;
+            // A Spawn world loads around the keyed camera at the job's first frame (M20
+            // task 4); the request itself stays as the project wrote it.
+            let mut load = request.clone();
+            let keyed = spec
+                .timeline
+                .position_path()
+                .map(|_| spec.scene_at(spec.frames.start).camera.position);
+            if let Some(centre) = crate::loader::keyed_centre(&request, false, keyed) {
+                load.center = Some(centre);
+            }
+            let world = load_world(load, skins.clone(), engine)?;
             let mut data = self.upload(world, engine)?;
             data.prop_skins = skins;
             self.world = Some((request, engine, data));
@@ -588,6 +598,18 @@ impl Stage {
         })
     }
 
+    /// Resolves `materials` against the loaded world for the path tracer.
+    fn set_materials(&mut self, materials: &[aktis_scene::MaterialOverride]) {
+        if let Some((_, _, data)) = &self.world {
+            self.pt
+                .set_materials(aktis_pt::materials::MaterialMap::resolve(
+                    materials,
+                    data.grid.states(),
+                    &data.tags,
+                ));
+        }
+    }
+
     fn engines(&mut self) -> JobEngines<'_> {
         JobEngines {
             preview: &mut self.preview,
@@ -609,7 +631,16 @@ impl Stage {
         eprintln!("rendering {total} frame(s)");
         let (mut done, mut tenth) = (0, 0);
         let started = Instant::now();
+        let mut materials = job.spec().scene.materials.clone();
         while job.status().is_active() {
+            // Animated material values (M20): each frame's overrides before it renders.
+            if pt {
+                let now = job.materials();
+                if now != materials {
+                    self.set_materials(&now);
+                    materials = now;
+                }
+            }
             job.step(&gpu, &mut self.engines());
             if job.done() != done {
                 done = job.done();

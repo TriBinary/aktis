@@ -197,6 +197,7 @@ ADR 0028. The scene's `[[materials]]` list (`aktis_scene::MaterialOverride`,
 | Per quad | `QuadGrid::infos()` keeps each quad's block, state, layer and light level; the engine writes the state's entry into the info texture (binding 21) when the materials, PBR or cell size change, never re-meshing |
 | Shader | `apply_override(m, i)` after the material is built; `mat_refractive(i)`, `mat_shapes_brdf(i)` |
 | Scope | Path tracer only: the preview and shader packs ignore overrides; overrides apply with PBR off too |
+| Animation (M20 task 3) | The set number fields are tracks `materials.<target>.<field>` ([animation.md](animation.md#what-can-be-animated)). The app resolves the map from the scene at the playhead, and in jobs per frame: a frame whose overrides changed waits one step for the new map before it traces |
 
 ### Refractive glass (M14 task 2, Working)
 

@@ -140,3 +140,28 @@ fn snapshots_fall_on_multiples_below_the_target() {
         Path::new("renders/0004_s12800.png")
     );
 }
+
+#[test]
+fn animated_spp_and_materials_follow_the_frame() {
+    use aktis_scene::timeline::{Interp, Key, Property, Value};
+    let mut s = spec(0..30, JobTarget::File("/out/shot.png".into()));
+    assert_eq!(
+        (s.spp_at(0), s.spp_at(29)),
+        (4, 4),
+        "not animated: the job's"
+    );
+    let spp = s.timeline.track_mut(Property::EngineSpp);
+    spp.set_key(Key::new(0.0, Value::Scalar(16.0), Interp::Linear));
+    spp.set_key(Key::new(0.5, Value::Scalar(64.0), Interp::Linear));
+    assert_eq!(s.spp_at(0), 16);
+    assert_eq!(s.spp_at(15), 64, "frame 15 is at 0.5 s");
+    let mut glow =
+        aktis_scene::MaterialOverride::new(aktis_scene::MaterialTarget::parse("stone").unwrap());
+    glow.emission = Some(0.0);
+    s.scene.materials = vec![glow];
+    let p = Property::from_path("materials.stone.emission").unwrap();
+    let track = s.timeline.track_mut(p);
+    track.set_key(Key::new(0.0, Value::Scalar(0.0), Interp::Linear));
+    track.set_key(Key::new(1.0, Value::Scalar(3.0), Interp::Linear));
+    assert_eq!(s.scene_at(10).materials[0].emission, Some(1.0));
+}

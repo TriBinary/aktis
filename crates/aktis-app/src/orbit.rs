@@ -122,12 +122,16 @@ impl Orbit {
                 time,
                 value: Value::Vec3(p),
                 interp: Interp::Smooth,
+                in_handle: None,
+                out_handle: None,
             });
         }
         timeline.track_mut(Property::CameraLookAt).set_key(Key {
             time: self.start,
             value: Value::Vec3(self.center),
             interp: Interp::Smooth,
+            in_handle: None,
+            out_handle: None,
         });
         if end > timeline.duration {
             let fps = f64::from(timeline.fps.max(1));

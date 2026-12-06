@@ -282,6 +282,7 @@ impl AktisApp {
         if self.engine == EngineChoice::PathTracer {
             let progress = self.session.path_tracer.progress();
             let has_maps = self.session.path_tracer.has_pbr_maps();
+            let spp_before = self.session.path_tracer.settings.target_spp;
             let action = pt_panel::ui(
                 ui,
                 &mut self.session.path_tracer.settings,
@@ -291,6 +292,22 @@ impl AktisApp {
                 &self.pt_clock,
             );
             changed |= action.invalidate;
+            // Samples auto-key while `engine.spp` is animated (M20 task 3).
+            let spp = self.session.path_tracer.settings.target_spp;
+            if spp != spp_before
+                && self.mode == ProjectMode::Video
+                && self
+                    .timeline
+                    .track(Property::EngineSpp)
+                    .is_some_and(|t| t.enabled)
+            {
+                animate::set_key(
+                    &mut self.timeline,
+                    Property::EngineSpp,
+                    self.playhead,
+                    aktis_scene::timeline::Value::Scalar(spp as f32),
+                );
+            }
             if self.mode == ProjectMode::Video {
                 theme::row(ui, "Shutter", |ui| {
                     theme::slider(

@@ -25,7 +25,7 @@ finishes.
 | M17 | Entities & players | Armor stands, players with skins, pose editor, placeable props, common mobs | Done |
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Done |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Done |
-| M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Planned |
+| M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | In progress |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Planned |
 | M23 | Platforms & signing | Windows smoke tests M3–M19, signed and notarized builds | Planned |
@@ -2867,7 +2867,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M20: Animation II (planned)
+### M20: Animation II (in progress)
 
 Goal: finer animation control. Items from [animation.md](subsystems/animation.md#open-questions).
 
@@ -2876,15 +2876,80 @@ Decisions:
 2. Which engine settings can be animated. [Exposure, spp, fog, sky and water settings; not
    bounces or resolution]
 
-- [ ] 1. **Graph editor and Bézier handles** (scene, app). *Verify:* interpolation tests.
+Answers (maintainer, 2026-12-06, all defaults):
+1. The graph editor is a second view of the timeline's bottom panel, switched with a
+   Dope sheet / Graph segmented control.
+2. Newly animatable (exposure, fog density, sky intensity and turbidity and most water values
+   were already keyed): `engine.spp` (whole numbers; jobs render each frame to the spp at
+   that frame), `sun.seen_intensity`, `sky.seen_intensity`, `sky.color`, `sky.map.pitch`
+   and `roll`, each gradient stop's colour and elevation, `night.moon`, `night.stars`, each
+   fog layer's height, thickness and density, and material override values (answer 10).
+   Not bounces, resolution, switches or modes.
+3. Handles: a new `Interp::Bezier` and optional per-key `in`/`out` handles (Δtime, Δvalue),
+   aligned by default, Alt-drag breaks one side. Grabbing a handle of a `smooth` or `ease`
+   key turns it into `Bezier` with handles from its current tangents, so the curve doesn't
+   jump.
+4. The position track shows x/y/z as read-only curves in the graph, without handles. Other
+   vec3 tracks (look at, colours, prop angles) show one curve per component; a handle's time
+   offset is shared, its value offset is per component.
+5. Angles show unwrapped in the graph.
+6. Keys store `in = [dt, dv…]` and `out = [dt, dv…]`, both optional; the project format stays 2.
+   ADR for the key format.
+7. Animated textures: each frame, only layers whose animation frame changed are uploaded
+   again (no shader change, no extra memory); the shader-pack atlas region too.
+8. Texture time: 20 ticks per second from `FrameClock::time`, with `frametime`, the
+   `frames` list and `interpolate` (blended on the CPU). Image projects and stills stay at
+   time 0 (first frame).
+9. LabPBR `_n`/`_s` maps animate by the same rule from their own `.mcmeta`; shader-pack
+   custom textures keep their first frame.
+10. Material override tracks are `materials.<target>.<field>` (emission, smoothness,
+    metalness, ior, subsurface); with repeated targets the track drives the last entry (the
+    one that wins).
+11. An animated `spp` also sets the viewport's target at the playhead.
+12. The first load centres on the camera at the playhead (the first key at t = 0) only when
+    the world has no custom centre, chunk set or structure; queue jobs use the camera at
+    the in point.
+13. Temporal denoising runs in animation jobs only.
+14. Method: OIDN per frame, then a GPU pass blending with the previous denoised frame,
+    reprojected with camera motion vectors and clamped to the current frame's neighbourhood
+    colours (α ≈ 0.2); pixels whose depth, normal or albedo don't match are rejected (a new
+    first-hit depth feature).
+15. One Temporal checkbox under Denoise, Video projects only, `[engine] temporal_denoise =
+    false`; no strength slider.
+16. Verify with a GPU test on a short handmade pan: the mean frame-to-frame difference drops
+    by a set fraction. ADR for the pass.
+17. Prop equipment: `head`, `chest`, `legs`, `feet`, `mainhand`, `offhand` item ids and an
+    optional leather dye `#rrggbb` per armour piece; no trims, glint or components; players
+    and armor stands only.
+18. Items are picked from a searchable combo box of the jar's items.
+19. Every equipment layer is loaded up front; a held item whose textures aren't loaded
+    reloads the assets, as a new skin does.
+20. Mob props: cow, pig, sheep, chicken, squid, glow squid and mooshroom with their variants
+    (temperature, sheep colour, sheared, baby, red or brown); position, yaw and head
+    animatable; no body or leg pose.
+21. Gizmo: three axis arrows and a yaw ring on the selected prop, painted by egui over the
+    viewport in every engine; drags snap to 1/16 block (Shift: whole blocks, 15°) and
+    auto-key with the stopwatch on.
+22. ADRs for key handles and temporal denoising; prop equipment amends ADR 0037.
+23. Built in rounds with a review between: tasks 1, 3, 4; then 2; then 6; then 5.
+
+- [x] 1. **Graph editor and Bézier handles** (scene, app). *Verify:* interpolation tests.
+      Done (round 1): `Interp::Bezier` with optional `in`/`out` key handles (ADR 0044), the
+      Timeline tab's Graph view with key and handle drags; tests in `timeline/tests.rs` and
+      `animate/tests.rs`. Found while building: the dope sheet lacked the Weather, Block
+      light and Light groups groups, so their tracks had no rows; added with Night and Render.
 - [ ] 2. **Animated block textures** (assets, render, pt, sp): `.mcmeta` frames follow timeline
       time, the flowing water and lava textures included *(M13 leftover; render-core.md
       "Fluids")*. *Verify:* frame index at given times.
-- [ ] 3. **Animating engine settings** (scene, app), material override values included
+- [x] 3. **Animating engine settings** (scene, app), material override values included
       *(M14 leftover; path-tracer.md "Material overrides")*. *Verify:* project round trip;
-      values at the playhead.
-- [ ] 4. **Centring the first load on a keyed camera** *(M8)*. *Verify:* load centre follows
-      the first key.
+      values at the playhead. Done (round 1): `engine.spp`, sky colour and map pitch/roll,
+      gradient stops, moon, stars, fog layers and `materials.<target>.<field>`; jobs set spp
+      and resolve materials per frame. The new list tracks are keyed from the dope sheet
+      (no Inspector ◆).
+- [x] 4. **Centring the first load on a keyed camera** *(M8)*. *Verify:* load centre follows
+      the first key. Done (round 1): `loader::keyed_centre`; the stored request keeps no
+      centre, so re-centring and the render queue's comparison are unchanged.
 
 - [ ] 5. **Temporal denoising** (pt, app) *(M15 task 10, M7)*: a reprojection pass with
       motion vectors (OIDN has no temporal mode). *Verify:* lower frame-to-frame flicker on a

@@ -141,7 +141,13 @@ impl AktisApp {
                 self.queue_loading = None;
                 return self.fail_queued(id, why);
             }
-            self.start_queue_load(request.clone());
+            // The job's keyed camera at its in point (M20 task 4).
+            let keyed = self.keyed_camera_position(
+                &project.timeline,
+                &project.scene,
+                project.timeline.in_point,
+            );
+            self.start_queue_load(request.clone(), keyed);
             self.queue_loading = Some(request);
             return;
         }
@@ -321,8 +327,9 @@ impl AktisApp {
             e.status = QueueStatus::Done;
         }
     }
-    /// Loads a job's world, keeping the editor's camera.
-    pub(in crate::app) fn start_queue_load(&mut self, request: LoadRequest) {
+    /// Loads a job's world, keeping the editor's camera; `keyed` is where the job's keyed
+    /// camera starts (a Spawn world loads around it).
+    pub(in crate::app) fn start_queue_load(&mut self, request: LoadRequest, keyed: Option<Vec3>) {
         let from_panel = self.session.world.as_ref().is_none_or(|w| w.from_panel);
         let reuse = self
             .session
@@ -331,7 +338,7 @@ impl AktisApp {
             .filter(|w| w.request.same_blocks(&request))
             .map(|w| w.blocks.clone());
         let camera = Some(self.scene.camera.clone());
-        self.start_load(request, from_panel, camera, reuse);
+        self.start_load_at(request, from_panel, camera, reuse, keyed);
     }
     /// Marks job `id` failed; the queue goes on with the next one.
     pub(in crate::app) fn fail_queued(&mut self, id: u64, message: String) {
@@ -376,7 +383,8 @@ impl AktisApp {
             let shown = self.session.world.as_ref().map(|w| &w.request);
             let loading = self.session.load.as_ref().map(|l| &l.request);
             if loading != Some(&request) && queue::needs_load(&request, shown) {
-                self.start_queue_load(request);
+                let keyed = self.keyed_camera_position(&self.timeline, &self.scene, self.playhead);
+                self.start_queue_load(request, keyed);
             }
         }
         self.session.viewport.invalidate();
@@ -975,6 +983,10 @@ impl AktisApp {
             return;
         }
         let shown = self.shown_scene();
+        let mut spp = timeline_panel::EngineSpp {
+            value: self.session.path_tracer.settings.target_spp,
+            new_base: None,
+        };
         let response = timeline_panel::ui(
             ui,
             &mut self.timeline_panel,
@@ -982,9 +994,13 @@ impl AktisApp {
             &mut self.scene,
             &mut self.playhead,
             &shown,
+            &mut spp,
             &mut self.playback,
             video,
         );
+        if let Some(n) = spp.new_base {
+            self.session.path_tracer.settings.target_spp = n;
+        }
         if response.playhead_moved {
             // Moving the playhead puts the camera back on the timeline.
             self.camera_override = CameraOverride::default();
@@ -995,6 +1011,18 @@ impl AktisApp {
         }
     }
     /// K: Play/Pause (Space is the fly camera's). Not while a text field has the keyboard.
+    /// Video projects: the path tracer's samples follow an animated `engine.spp` at the
+    /// playhead (M20 task 3). A running job sets its own per frame.
+    pub(in crate::app) fn sync_animated_spp(&mut self) {
+        if self.session.job.is_some() || self.mode != ProjectMode::Video {
+            return;
+        }
+        if let Some(n) = self.timeline.spp_at(self.playhead) {
+            let n = n.clamp(crate::pt_panel::SPP_RANGE.0, crate::pt_panel::SPP_RANGE.1);
+            self.session.path_tracer.settings.target_spp = n;
+        }
+    }
+
     /// The transport bar under the viewport (Video › Animate).
     pub(in crate::app) fn transport_ui(&mut self, ui: &mut egui::Ui) {
         let job = self.job_active();

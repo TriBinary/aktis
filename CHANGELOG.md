@@ -8,6 +8,21 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Graph editor: the Timeline tab's Dope sheet / Graph switch shows keyed tracks as value
+  curves (one per component for colours and vectors). Keys drag in time and value, and a
+  new Bézier key mode has handles to drag (aligned; Alt moves one side). Keys store the
+  handles as optional `in` and `out` fields; the project format stays 2. ADR 0044.
+
+- More values can be animated: Samples (each frame of a job renders to the samples keyed
+  at that frame, and the viewport follows the playhead), the sky colour, sky map pitch and
+  roll, gradient stops, moon and stars, fog layers and material override values (emission,
+  smoothness, metalness, IOR, subsurface). The dope sheet also gains the Weather, Night,
+  Block light, Light groups and Render groups and a group per material override.
+
+- A world opened without a custom centre loads around the animated camera instead of
+  spawn, so it doesn't reload right after opening; queued jobs use the camera at their in
+  point.
+
 - Shader-pack options: Options in the Render tab's Shader pack section opens a panel with
   the pack's own screens, sliders, profiles and labels. Changes rebuild the pack half a
   second after the last edit, Reset goes back to the pack's defaults, and the row shows

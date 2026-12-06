@@ -7,6 +7,8 @@ fn scalar_track(property: Property, keys: &[(f64, f32, Interp)]) -> Track {
             time,
             value: Value::Scalar(value),
             interp,
+            in_handle: None,
+            out_handle: None,
         });
     }
     track
@@ -20,6 +22,8 @@ fn path_track(keys: &[(f64, Vec3, Interp)], constant_speed: bool) -> Track {
             time,
             value: Value::Vec3(p),
             interp,
+            in_handle: None,
+            out_handle: None,
         });
     }
     track
@@ -187,6 +191,8 @@ fn vector_tracks_interpolate_per_component() {
             time,
             value: Value::Vec3(c),
             interp: Interp::Linear,
+            in_handle: None,
+            out_handle: None,
         });
     }
     let scene = timeline(vec![track]).scene_at(&Scene::default(), 1.0);
@@ -201,6 +207,8 @@ fn set_key_sorts_replaces_and_checks_kinds() {
             time: t,
             value: Value::Scalar(v),
             interp: Interp::Smooth,
+            in_handle: None,
+            out_handle: None,
         });
     }
     let got: Vec<_> = track.keys.iter().map(|k| (k.time, k.value)).collect();
@@ -216,11 +224,15 @@ fn set_key_sorts_replaces_and_checks_kinds() {
         time: 5.0,
         value: Value::Vec3(Vec3::ONE),
         interp: Interp::Smooth,
+        in_handle: None,
+        out_handle: None,
     });
     track.set_key(Key {
         time: 6.0,
         value: Value::Scalar(f32::NAN),
         interp: Interp::Smooth,
+        in_handle: None,
+        out_handle: None,
     });
     assert_eq!(track.keys.len(), 3);
 }
@@ -400,6 +412,8 @@ fn look_at_sets_yaw_and_pitch() {
         time: 0.0,
         value: Value::Vec3(target),
         interp: Interp::Smooth,
+        in_handle: None,
+        out_handle: None,
     });
     for t in [0.0, 0.7, 2.0] {
         let cam = tl.scene_at(&Scene::default(), t).camera;
@@ -412,6 +426,8 @@ fn look_at_sets_yaw_and_pitch() {
         time: 0.0,
         value: Value::Vec3(Vec3::new(5.0, 80.0, -3.0)),
         interp: Interp::Smooth,
+        in_handle: None,
+        out_handle: None,
     });
     assert_eq!(tl.scene_at(&Scene::default(), 0.0).camera.yaw, 123.0);
 }
@@ -434,14 +450,14 @@ fn frame_range_excludes_the_out_point() {
 fn property_paths_round_trip() {
     for p in Property::ALL {
         assert_eq!(Property::from_path(p.path()), Some(p));
-        // Every property but look_at reads and writes a scene field.
+        // Every property but look_at and engine.spp reads and writes a scene field.
         let mut scene = Scene::default();
         let value = match p.kind() {
             ValueKind::Scalar => Value::Scalar(7.25),
             ValueKind::Vec3 => Value::Vec3(Vec3::new(1.0, 2.0, 3.0)),
         };
         p.set(&mut scene, value);
-        if p == Property::CameraLookAt {
+        if !p.in_scene() {
             assert_eq!(p.get(&scene), None);
         } else {
             assert_eq!(p.get(&scene), Some(value), "{}", p.path());
@@ -611,6 +627,8 @@ fn value_at_matches_evaluation() {
         time: 0.0,
         value: Value::Vec3(Vec3::new(1.0, 2.0, 3.0)),
         interp: l,
+        in_handle: None,
+        out_handle: None,
     });
     let yaw = tl.track(Property::CameraYaw).unwrap().value_at(0.5);
     assert_eq!(yaw, Some(Value::Scalar(0.0)));
@@ -679,7 +697,10 @@ fn prop_tracks_animate_their_prop() {
         (ValueKind::Vec3, ValueKind::Scalar)
     );
     assert!(yaw.wraps() && !arm.wraps());
-    assert_eq!(Property::every(&base).len(), Property::ALL.len() + 8);
+    assert_eq!(
+        Property::every(&base).len(),
+        Property::ALL.len() + Property::lists_of(&base).len() + 8
+    );
 
     let mut tl = timeline(vec![scalar_track(
         yaw,
@@ -690,11 +711,15 @@ fn prop_tracks_animate_their_prop() {
         time: 0.0,
         value: Value::Vec3(Vec3::ZERO),
         interp: Interp::Linear,
+        in_handle: None,
+        out_handle: None,
     });
     t.set_key(Key {
         time: 1.0,
         value: Value::Vec3(Vec3::new(2.0, 0.0, 0.0)),
         interp: Interp::Linear,
+        in_handle: None,
+        out_handle: None,
     });
     let s = tl.scene_at(&base, 0.5);
     assert!(near(s.props[0].position.x, 1.0));
@@ -718,4 +743,327 @@ fn prop_tracks_animate_their_prop() {
     assert!(near(tl.scene_at(&other, 0.5).props[0].position.x, 1.0));
     tl.remove_prop("Other");
     assert!(tl.tracks.is_empty());
+}
+
+// ---- M20: Bézier handles, list properties, engine.spp ----
+
+fn sample_all(track: &Track) -> Vec<f32> {
+    (0..=200)
+        .map(|i| track.graph_value(f64::from(i) * 0.02).unwrap().x)
+        .collect()
+}
+
+#[test]
+fn make_bezier_keeps_the_curve() {
+    for mode in [Interp::Linear, Interp::Smooth, Interp::Ease] {
+        let mut track = scalar_track(
+            Property::SunAltitude,
+            &[
+                (0.0, 0.0, mode),
+                (1.0, 10.0, mode),
+                (2.5, 4.0, mode),
+                (4.0, 20.0, mode),
+            ],
+        );
+        let before = sample_all(&track);
+        for i in 0..3 {
+            track.make_bezier(i);
+        }
+        assert!(track.keys[..3].iter().all(|k| k.interp == Interp::Bezier));
+        assert!(track.keys[0].out_handle.is_some() && track.keys[3].in_handle.is_some());
+        for (a, b) in before.iter().zip(sample_all(&track)) {
+            assert!((a - b).abs() < 1e-4, "{mode:?}: {a} vs {b}");
+        }
+    }
+    // Step keys and the last key stay as they are.
+    let mut track = scalar_track(
+        Property::SunAltitude,
+        &[(0.0, 0.0, Interp::Step), (1.0, 1.0, Interp::Smooth)],
+    );
+    track.make_bezier(0);
+    track.make_bezier(1);
+    assert_eq!(track.keys[0].interp, Interp::Step);
+    assert_eq!(track.keys[1].interp, Interp::Smooth);
+}
+
+fn bezier_track(out: Handle, inn: Handle) -> Track {
+    let mut track = scalar_track(
+        Property::SunAltitude,
+        &[(0.0, 0.0, Interp::Bezier), (1.0, 1.0, Interp::Smooth)],
+    );
+    track.keys[0].out_handle = Some(out);
+    track.keys[1].in_handle = Some(inn);
+    track
+}
+
+#[test]
+fn bezier_handles_shape_the_segment() {
+    let flat = |dt: f64| Handle::new(dt, Vec3::ZERO);
+    // Flat handles a third long are `ease`.
+    let track = bezier_track(flat(1.0 / 3.0), flat(-1.0 / 3.0));
+    let ease = scalar_track(
+        Property::SunAltitude,
+        &[(0.0, 0.0, Interp::Ease), (1.0, 1.0, Interp::Smooth)],
+    );
+    for (a, b) in sample_all(&track).iter().zip(sample_all(&ease)) {
+        assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+    }
+    // Symmetric handles cross the middle at the middle.
+    let track = bezier_track(flat(0.6), flat(-0.6));
+    assert!(near(track.graph_value(0.5).unwrap().x, 0.5));
+    // Longer flat handles hold the ends longer.
+    assert!(track.graph_value(0.2).unwrap().x < ease.graph_value(0.2).unwrap().x);
+    // Handles pointing past the keys overshoot.
+    let up = Handle::new(0.3, Vec3::new(1.0, 0.0, 0.0));
+    let track = bezier_track(up, Handle::new(-0.3, Vec3::new(1.0, 0.0, 0.0)));
+    let peak = sample_all(&track).into_iter().fold(f32::MIN, f32::max);
+    assert!(peak > 1.2, "{peak}");
+    // A missing handle takes the smooth tangent: no handles at all is `smooth`.
+    let mut bare = bezier_track(flat(0.3), flat(-0.3));
+    bare.keys[0].out_handle = None;
+    bare.keys[1].in_handle = None;
+    let smooth = scalar_track(
+        Property::SunAltitude,
+        &[(0.0, 0.0, Interp::Smooth), (1.0, 1.0, Interp::Smooth)],
+    );
+    assert_eq!(sample_all(&bare), sample_all(&smooth));
+}
+
+#[test]
+fn long_handles_never_run_time_backwards() {
+    // Handles longer than the segment are clamped, so the value is still a function of time.
+    let track = bezier_track(
+        Handle::new(5.0, Vec3::new(2.0, 0.0, 0.0)),
+        Handle::new(-5.0, Vec3::new(-2.0, 0.0, 0.0)),
+    );
+    let values = sample_all(&track);
+    assert!(values.iter().all(|v| v.is_finite()));
+    // Both clamp to half the segment with their slopes kept: (0.5, 0.2) and (−0.5, −0.2),
+    // a curve rising steadily from 0 to 1.
+    for w in values.windows(2) {
+        assert!(w[1] >= w[0] - 1e-6, "{w:?}");
+    }
+    assert!(near(track.graph_value(0.5).unwrap().x, 0.5));
+}
+
+#[test]
+fn vector_bezier_shares_time_and_moves_each_component() {
+    let mut track = Track::new(Property::FogColor);
+    track.set_key(Key::new(0.0, Value::Vec3(Vec3::ZERO), Interp::Smooth));
+    track.set_key(Key::new(1.0, Value::Vec3(Vec3::ONE), Interp::Smooth));
+    let before: Vec<Vec3> = (0..=10)
+        .map(|i| track.graph_value(f64::from(i) / 10.0).unwrap())
+        .collect();
+    track.make_bezier(0);
+    let (_, out) = track.handles(0);
+    assert_eq!(track.keys[0].out_handle, out);
+    for (i, b) in before.iter().enumerate() {
+        let a = track.graph_value(i as f64 / 10.0).unwrap();
+        assert!((a - *b).abs().max_element() < 1e-5);
+    }
+    // Lifting only the red handle bends only red.
+    track.keys[0].out_handle = Some(Handle::new(1.0 / 3.0, Vec3::new(1.0, 0.0, 0.0)));
+    let mid = track.graph_value(0.5).unwrap();
+    assert!(mid.x > 0.6 && near(mid.y, 0.5) && near(mid.z, 0.5), "{mid}");
+}
+
+#[test]
+fn handles_are_none_at_ends_steps_and_on_the_position() {
+    let track = scalar_track(
+        Property::SunAltitude,
+        &[
+            (0.0, 0.0, Interp::Linear),
+            (1.0, 3.0, Interp::Step),
+            (2.0, 6.0, Interp::Linear),
+        ],
+    );
+    let (inn, out) = track.handles(0);
+    assert_eq!(inn, None);
+    assert_eq!(out, Some(Handle::new(1.0 / 3.0, Vec3::new(1.0, 0.0, 0.0))));
+    assert_eq!(track.handles(1).1, None, "a step segment has no handles");
+    assert_eq!(track.handles(2), (None, None));
+    let path = path_track(
+        &[
+            (0.0, Vec3::ZERO, Interp::Bezier),
+            (1.0, Vec3::ONE, Interp::Smooth),
+        ],
+        false,
+    );
+    assert_eq!(path.handles(0), (None, None));
+    // The position path treats `bezier` as `smooth`.
+    let smooth = path_track(
+        &[
+            (0.0, Vec3::ZERO, Interp::Smooth),
+            (1.0, Vec3::ONE, Interp::Smooth),
+        ],
+        false,
+    );
+    assert_eq!(path.graph_value(0.3), smooth.graph_value(0.3));
+}
+
+#[test]
+fn handles_round_trip_through_toml_and_ron() {
+    let mut track = bezier_track(
+        Handle::new(0.25, Vec3::new(1.5, 0.0, 0.0)),
+        Handle::new(-0.125, Vec3::new(-0.5, 0.0, 0.0)),
+    );
+    track.keys[1].out_handle = Some(Handle::new(0.5, Vec3::new(0.0, 0.0, 0.0)));
+    let mut colour = Track::new(Property::FogColor);
+    let mut key = Key::new(0.0, Value::Vec3(Vec3::ONE), Interp::Bezier);
+    key.out_handle = Some(Handle::new(0.2, Vec3::new(0.1, -0.2, 0.3)));
+    colour.set_key(key);
+    let tl = timeline(vec![track, colour]);
+    let text = tl.to_toml_section();
+    assert!(
+        text.contains("interp = \"bezier\", out = [0.25, 1.5]"),
+        "{text}"
+    );
+    assert!(text.contains("in = [-0.125, -0.5]"), "{text}");
+    assert!(text.contains("out = [0.2, 0.1, -0.2, 0.3]"), "{text}");
+    let back: File = toml::from_str(&text).unwrap();
+    assert_eq!(back.timeline, tl);
+    let pretty = toml::to_string_pretty(&File {
+        timeline: tl.clone(),
+    })
+    .unwrap();
+    assert_eq!(toml::from_str::<File>(&pretty).unwrap().timeline, tl);
+    let ron_text = ron::to_string(&tl).unwrap();
+    assert_eq!(ron::from_str::<Timeline>(&ron_text).unwrap(), tl);
+    // A handle of the wrong length is an error, as any malformed key.
+    assert!(
+        toml::from_str::<File>(
+            "[timeline]\n[[timeline.tracks]]\nproperty = \"sun.altitude\"\n\
+             keys = [{ time = 0.0, value = 1.0, out = [1.0] }]\n"
+        )
+        .is_err()
+    );
+    // Old files without handles read as before.
+    let old: File = toml::from_str(
+        "[timeline]\n[[timeline.tracks]]\nproperty = \"sun.altitude\"\n\
+         keys = [{ time = 0.0, value = 1.0, interp = \"ease\" }]\n",
+    )
+    .unwrap();
+    assert_eq!(old.timeline.tracks[0].keys[0].in_handle, None);
+}
+
+#[test]
+fn list_properties_name_their_entries() {
+    let mut scene = Scene::default();
+    scene.fog.layers = vec![crate::FogLayer::default(); 2];
+    scene.sky.gradient = crate::default_gradient();
+    scene.materials = vec![
+        {
+            let mut m = crate::MaterialOverride::new(
+                crate::MaterialTarget::parse("#minecraft:leaves").unwrap(),
+            );
+            m.subsurface = Some(0.4);
+            m
+        },
+        {
+            let mut m =
+                crate::MaterialOverride::new(crate::MaterialTarget::parse("stone").unwrap());
+            m.smoothness = Some(0.2);
+            m
+        },
+        {
+            let mut m =
+                crate::MaterialOverride::new(crate::MaterialTarget::parse("stone").unwrap());
+            m.emission = Some(1.0);
+            m
+        },
+    ];
+    let list = Property::lists_of(&scene);
+    let paths: Vec<&str> = list.iter().map(|p| p.path()).collect();
+    assert!(paths.contains(&"fog.layers.1.density"), "{paths:?}");
+    assert!(!paths.contains(&"fog.layers.2.density"));
+    assert!(paths.contains(&"sky.gradient.0.color"));
+    assert!(paths.contains(&"materials.#minecraft:leaves.subsurface"));
+    // Only the winning stone entry, and only the field it sets.
+    assert!(paths.contains(&"materials.minecraft:stone.emission"));
+    assert!(!paths.contains(&"materials.minecraft:stone.smoothness"));
+    for p in &list {
+        assert_eq!(Property::from_path(p.path()), Some(*p), "{}", p.path());
+    }
+    // A target without a namespace names the same track.
+    assert_eq!(
+        Property::from_path("materials.stone.emission").map(|p| p.path()),
+        Some("materials.minecraft:stone.emission")
+    );
+    assert_eq!(Property::from_path("fog.layers.4.height"), None);
+    assert_eq!(Property::from_path("sky.gradient.8.color"), None);
+    assert_eq!(Property::from_path("materials.stone.refractive"), None);
+
+    let density = Property::FogLayer(1, LayerField::Density);
+    let colour = Property::GradientStop(0, StopField::Color);
+    let glow = Property::from_path("materials.minecraft:stone.emission").unwrap();
+    assert_eq!(colour.kind(), ValueKind::Vec3);
+    let mut tl = timeline(vec![
+        scalar_track(
+            density,
+            &[(0.0, 0.0, Interp::Linear), (1.0, 1.0, Interp::Linear)],
+        ),
+        scalar_track(
+            glow,
+            &[(0.0, 2.0, Interp::Linear), (1.0, 4.0, Interp::Linear)],
+        ),
+    ]);
+    tl.track_mut(colour)
+        .set_key(Key::new(0.0, Value::Vec3(Vec3::X), Interp::Step));
+    let at = tl.scene_at(&scene, 0.5);
+    assert!(near(at.fog.layers[1].density, 0.5));
+    assert_eq!(at.fog.layers[0], scene.fog.layers[0]);
+    assert_eq!(at.sky.gradient[0].color, Vec3::X);
+    assert_eq!(at.materials[2].emission, Some(3.0), "the last stone entry");
+    assert_eq!(at.materials[1], scene.materials[1]);
+    // Tracks of entries the scene lacks change nothing.
+    let mut less = scene.clone();
+    less.fog.layers.truncate(1);
+    less.materials.clear();
+    let at = tl.scene_at(&less, 0.5);
+    assert_eq!((at.fog.layers.len(), at.materials.len()), (1, 0));
+}
+
+#[test]
+fn new_scene_properties_read_and_write() {
+    let mut scene = Scene::default();
+    for (p, v) in [
+        (Property::SkyMapPitch, Value::Scalar(12.0)),
+        (Property::SkyMapRoll, Value::Scalar(-30.0)),
+        (Property::SkyColor, Value::Vec3(Vec3::new(0.1, 0.2, 0.3))),
+        (Property::NightMoon, Value::Scalar(2.0)),
+        (Property::NightStars, Value::Scalar(0.5)),
+    ] {
+        p.set(&mut scene, v);
+        assert_eq!(p.get(&scene), Some(v), "{}", p.path());
+    }
+    assert_eq!(scene.sky.map.roll, -30.0);
+    assert!(Property::SkyMapRoll.wraps() && !Property::SkyMapPitch.wraps());
+    // Roll goes the short way and normalises like the camera's.
+    assert!(near(
+        eval(
+            Property::SkyMapRoll,
+            &[(0.0, 170.0, Interp::Linear), (1.0, -170.0, Interp::Linear)],
+            0.5
+        )
+        .abs(),
+        180.0
+    ));
+}
+
+#[test]
+fn spp_is_rounded_and_off_the_scene() {
+    let mut tl = timeline(vec![scalar_track(
+        Property::EngineSpp,
+        &[(0.0, 16.0, Interp::Linear), (1.0, 33.0, Interp::Linear)],
+    )]);
+    assert_eq!(tl.spp_at(0.0), Some(16));
+    assert_eq!(tl.spp_at(0.5), Some(25)); // 24.5 rounds up
+    assert_eq!(tl.spp_at(2.0), Some(33));
+    let base = Scene::default();
+    assert_eq!(tl.scene_at(&base, 0.5), base, "spp never touches the scene");
+    tl.tracks[0].keys[0].value = Value::Scalar(-5.0);
+    assert_eq!(tl.spp_at(0.0), Some(1), "at least one sample");
+    tl.tracks[0].enabled = false;
+    assert_eq!(tl.spp_at(0.0), None);
+    assert!(!Property::EngineSpp.in_scene());
 }

@@ -8,7 +8,9 @@
 //! camera values stay in the override until "Key camera" or a playhead move.
 
 use aktis_scene::PropField;
-use aktis_scene::timeline::{Interp, Key, Property, Timeline, Value};
+use aktis_scene::timeline::{
+    Handle, Interp, Key, LayerField, MaterialField, Property, StopField, Timeline, Value,
+};
 use aktis_scene::{Camera, Scene};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -154,6 +156,8 @@ pub fn set_key(timeline: &mut Timeline, property: Property, t: f64, value: Value
         time,
         value,
         interp,
+        in_handle: None,
+        out_handle: None,
     });
 }
 
@@ -362,12 +366,138 @@ pub fn delete_keys(timeline: &mut Timeline, selected: &[KeyRef]) {
     }
 }
 
-/// Sets the mode of the `selected` keys.
+/// Sets the mode of the `selected` keys. `bezier` starts from the handles the curve has
+/// now, so it doesn't jump (M20); other modes drop the segment's handles.
 pub fn set_interp(timeline: &mut Timeline, selected: &[KeyRef], interp: Interp) {
     for &(p, time) in selected {
         if let Some(track) = timeline.tracks.iter_mut().find(|t| t.property == p) {
-            for k in track.keys.iter_mut().filter(|k| k.time == time) {
-                k.interp = interp;
+            let Some(i) = track.keys.iter().position(|k| k.time == time) else {
+                continue;
+            };
+            if track.keys[i].interp == interp {
+                continue;
+            }
+            if interp == Interp::Bezier && track.keys[i].interp != Interp::Step {
+                track.make_bezier(i);
+                if track.keys[i].interp == Interp::Bezier {
+                    continue;
+                }
+            }
+            track.keys[i].interp = interp;
+            track.keys[i].out_handle = None;
+            if let Some(next) = track.keys.get_mut(i + 1) {
+                next.in_handle = None;
+            }
+        }
+    }
+}
+
+// ---- Graph editor (M20 task 1) ----
+
+/// Which handle of a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// Towards the previous key.
+    In,
+    /// Towards the next key.
+    Out,
+}
+
+/// Shortest handle, in seconds: a handle never crosses its key.
+const MIN_HANDLE: f64 = 1e-4;
+
+/// Sets component `comp` of the `side` handle of `key` to `dt` seconds and `dv` away. The
+/// segment it shapes becomes `bezier` first (its curve unchanged until the handle moves).
+/// `aligned` turns the opposite handle to the same slope, keeping its length. Does nothing
+/// on the camera position, at an end without that side, or next to a `step` segment.
+pub fn set_handle(
+    timeline: &mut Timeline,
+    key: KeyRef,
+    comp: usize,
+    side: Side,
+    dt: f64,
+    dv: f32,
+    aligned: bool,
+) {
+    let Some(track) = timeline.tracks.iter_mut().find(|t| t.property == key.0) else {
+        return;
+    };
+    let Some(i) = track.keys.iter().position(|k| k.time == key.1) else {
+        return;
+    };
+    // The segment each side shapes.
+    let segment = |side: Side| match side {
+        Side::In => i.checked_sub(1),
+        Side::Out => (i + 1 < track.keys.len()).then_some(i),
+    };
+    let usable = |track: &aktis_scene::timeline::Track, s: Option<usize>| {
+        s.filter(|&s| track.keys[s].interp != Interp::Step)
+    };
+    let Some(own) = usable(track, segment(side)) else {
+        return;
+    };
+    if track.property == Property::CameraPosition {
+        return;
+    }
+    let other_side = match side {
+        Side::In => Side::Out,
+        Side::Out => Side::In,
+    };
+    let other = usable(track, segment(other_side)).filter(|_| aligned);
+    track.make_bezier(own);
+    if let Some(o) = other {
+        track.make_bezier(o);
+    }
+    let (inn, out) = track.handles(i);
+    let dt = match side {
+        Side::In => dt.min(-MIN_HANDLE),
+        Side::Out => dt.max(MIN_HANDLE),
+    };
+    let mut handle = match side {
+        Side::In => inn,
+        Side::Out => out,
+    }
+    .unwrap_or(Handle::new(dt, Vec3::ZERO));
+    handle.dt = dt;
+    handle.dv[comp.min(2)] = dv;
+    let slope = dv / dt as f32;
+    let k = &mut track.keys[i];
+    match side {
+        Side::In => k.in_handle = Some(handle),
+        Side::Out => k.out_handle = Some(handle),
+    }
+    if other.is_some() {
+        let opposite = match side {
+            Side::In => out,
+            Side::Out => inn,
+        };
+        if let Some(mut h) = opposite {
+            h.dv[comp.min(2)] = slope * h.dt as f32;
+            match side {
+                Side::In => k.out_handle = Some(h),
+                Side::Out => k.in_handle = Some(h),
+            }
+        }
+    }
+}
+
+/// `before` with component `comp` of the keys `refs` (all of `property`) moved by `delta` in
+/// value; angles stay within 0–360° (they are unwrapped against their neighbours anyway).
+pub fn shift_values(timeline: &mut Timeline, refs: &[KeyRef], comp: usize, delta: f32) {
+    for &(p, time) in refs {
+        let Some(track) = timeline.tracks.iter_mut().find(|t| t.property == p) else {
+            continue;
+        };
+        let wraps = p.wraps();
+        for k in track.keys.iter_mut().filter(|k| k.time == time) {
+            match &mut k.value {
+                Value::Scalar(x) => {
+                    *x += delta;
+                    if wraps {
+                        *x = x.rem_euclid(360.0);
+                    }
+                }
+                Value::Vec3(v) => v[comp.min(2)] += delta,
             }
         }
     }
@@ -391,6 +521,12 @@ pub struct CopiedKey {
     pub value: Value,
     /// Its mode.
     pub interp: Interp,
+    /// Its Bézier handle towards the previous key (M20).
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub in_handle: Option<Handle>,
+    /// Its Bézier handle towards the next key (M20).
+    #[serde(default, rename = "out", skip_serializing_if = "Option::is_none")]
+    pub out_handle: Option<Handle>,
 }
 
 /// First line of copied keys on the clipboard, so other text is never pasted as keys.
@@ -415,6 +551,8 @@ impl CopiedKeys {
                     offset: k.time - earliest,
                     value: k.value,
                     interp: k.interp,
+                    in_handle: k.in_handle,
+                    out_handle: k.out_handle,
                 })
                 .collect(),
         })
@@ -453,6 +591,8 @@ impl CopiedKeys {
                     time,
                     value: c.value,
                     interp: c.interp,
+                    in_handle: c.in_handle,
+                    out_handle: c.out_handle,
                 },
             );
             pasted.push((c.property, time));
@@ -486,11 +626,29 @@ pub fn label(property: Property) -> (&'static str, &'static str) {
         Property::SkyIntensity => ("Sky", "Intensity"),
         Property::SkySeenIntensity => ("Sky", "Seen"),
         Property::SkyMapYaw => ("Sky", "Map yaw"),
+        Property::SkyMapPitch => ("Sky", "Map pitch"),
+        Property::SkyMapRoll => ("Sky", "Map roll"),
+        Property::SkyColor => ("Sky", "Colour"),
         Property::SkyTurbidity => ("Sky", "Haze"),
         Property::CloudHeight => ("Clouds", "Height"),
         Property::CloudOffsetX => ("Clouds", "Offset X"),
         Property::CloudOffsetZ => ("Clouds", "Offset Z"),
         Property::WeatherRain => ("Weather", "Rain"),
+        Property::NightMoon => ("Night", "Moon"),
+        Property::NightStars => ("Night", "Stars"),
+        Property::EngineSpp => ("Render", "Samples"),
+        Property::FogLayer(i, f) => ("Fog", LAYER_LABELS[usize::from(i).min(3)][f as usize]),
+        Property::GradientStop(i, f) => ("Sky", STOP_LABELS[usize::from(i).min(7)][f as usize]),
+        Property::Material(n, f) => (
+            n.as_str(),
+            match f {
+                MaterialField::Emission => "Emission",
+                MaterialField::Smoothness => "Smoothness",
+                MaterialField::Metalness => "Metalness",
+                MaterialField::Ior => "IOR",
+                MaterialField::Subsurface => "Subsurface",
+            },
+        ),
         Property::FogDensity => ("Fog", "Density"),
         Property::FogHeightFalloff => ("Fog", "Height falloff"),
         Property::FogBaseHeight => ("Fog", "Base height"),
@@ -527,6 +685,41 @@ pub fn label(property: Property) -> (&'static str, &'static str) {
     }
 }
 
+/// Names of the fog layers' rows (M20).
+const LAYER_LABELS: [[&str; 3]; 4] = [
+    ["Layer 1 height", "Layer 1 thickness", "Layer 1 density"],
+    ["Layer 2 height", "Layer 2 thickness", "Layer 2 density"],
+    ["Layer 3 height", "Layer 3 thickness", "Layer 3 density"],
+    ["Layer 4 height", "Layer 4 thickness", "Layer 4 density"],
+];
+
+/// Names of the gradient stops' rows (M20).
+const STOP_LABELS: [[&str; 2]; 8] = [
+    ["Stop 1", "Stop 1 colour"],
+    ["Stop 2", "Stop 2 colour"],
+    ["Stop 3", "Stop 3 colour"],
+    ["Stop 4", "Stop 4 colour"],
+    ["Stop 5", "Stop 5 colour"],
+    ["Stop 6", "Stop 6 colour"],
+    ["Stop 7", "Stop 7 colour"],
+    ["Stop 8", "Stop 8 colour"],
+];
+
+/// Whether the property's value is a colour (vec3, linear RGB 0–1): its row gets a colour
+/// button.
+pub fn is_colour(property: Property) -> bool {
+    matches!(
+        property,
+        Property::FogColor
+            | Property::WaterColor
+            | Property::PostSunColor
+            | Property::PostSkyColor
+            | Property::PostBlockColor
+            | Property::SkyColor
+            | Property::GradientStop(_, StopField::Color)
+    )
+}
+
 /// Drag speed and allowed range of a property's value field.
 pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
     let any = f64::MIN..=f64::MAX;
@@ -554,6 +747,30 @@ pub fn field_range(property: Property) -> (f64, std::ops::RangeInclusive<f64>) {
         Property::SunSeenIntensity => (0.01, 0.0..=f64::MAX),
         Property::SkySeenIntensity => (0.01, 0.0..=f64::MAX),
         Property::SkyMapYaw => (0.5, any),
+        Property::SkyMapPitch => (0.5, -90.0..=90.0),
+        Property::SkyMapRoll => (0.5, -180.0..=180.0),
+        Property::SkyColor => (0.005, 0.0..=1.0),
+        Property::NightMoon | Property::NightStars => (0.01, 0.0..=f64::MAX),
+        Property::EngineSpp => (
+            1.0,
+            f64::from(crate::pt_panel::SPP_RANGE.0)..=f64::from(crate::pt_panel::SPP_RANGE.1),
+        ),
+        Property::FogLayer(_, LayerField::Height) => (0.5, any),
+        Property::FogLayer(_, LayerField::Thickness) => (
+            0.05,
+            f64::from(aktis_scene::MIN_FOG_LAYER_THICKNESS)..=f64::MAX,
+        ),
+        Property::FogLayer(_, LayerField::Density) => (0.001, 0.0..=f64::MAX),
+        Property::GradientStop(_, StopField::Elevation) => (0.5, -90.0..=90.0),
+        Property::GradientStop(_, StopField::Color) => (0.005, 0.0..=1.0),
+        Property::Material(_, MaterialField::Emission) => {
+            (0.01, 0.0..=f64::from(aktis_scene::material::MAX_EMISSION))
+        }
+        Property::Material(_, MaterialField::Ior) => (
+            0.005,
+            f64::from(aktis_scene::material::MIN_IOR)..=f64::from(aktis_scene::material::MAX_IOR),
+        ),
+        Property::Material(..) => (0.005, 0.0..=1.0),
         Property::SunTime => (0.05, 0.0..=24.0),
         Property::CloudHeight => (0.5, any),
         Property::CloudOffsetX => (0.5, any),

@@ -27,6 +27,7 @@ impl AktisApp {
         self.edit_shortcuts(ui.ctx());
         self.play_shortcut(ui.ctx());
         self.tick_playback(ui.ctx());
+        self.sync_animated_spp();
         egui::Panel::top("bar")
             .exact_size(header::BAR_HEIGHT)
             .frame(theme::bar_frame(egui::Margin::symmetric(12, 0)))

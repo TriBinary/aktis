@@ -8,6 +8,12 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 
 ## Status
 
+**M20 (in progress, round 1 built: tasks 1, 3, 4; [ADR 0044](../decisions/0044-bezier-key-handles.md)):**
+a graph editor as the Timeline tab's second view, `bezier` keys with editable handles,
+more keyed values (`engine.spp`, sky colour and map pitch/roll, gradient stops, moon and
+stars, fog layers, material override values), and the first load centred on the keyed
+camera. Animated block textures, props II and temporal denoising are `Planned` (tasks 2, 6, 5).
+
 **M9 (ADR 0022):** the timeline, playback, Orbit helper and render queue live in Video
 projects' Animate and Deliver pages since task 7 ([app.md → Video
 workspace](app.md#video-workspace-m9-task-7)), with a per-project `queue.toml` and output
@@ -62,14 +68,23 @@ track; everything else is a scalar track.
 | Clip (M18 task 3) | `clip.min`, `clip.max` (vec3, the corner blocks; rounded to whole blocks when used, so a moving box steps a block at a time); the On switch is not keyed. The dope sheet has a Clip group |
 | Props (M17 task 4) | Per prop: `props.<name>.position` (vec3), `.yaw` (wraps like the camera's yaw), `.head`, `.body`, `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 degrees, each component on its own). Renaming a prop renames its tracks; deleting it removes them. The dope sheet shows one group per prop, named after it, with rows Position, Yaw, Head, Body, Left arm, Right arm, Left leg, Right leg |
 | Light groups (M15) | `post.light_groups.sun.strength`, `.sun.color`, `.sky.strength`, `.sky.color`, `.block.strength`, `.block.color` (colours vec3, linear RGB); path tracer with Passes on |
+| Sky (M20) | `sky.color` (vec3, the Colour mode's colour), `sky.map.pitch`, `sky.map.roll` (wrap, −180…180°), `sky.gradient.<i>.elevation` and `.color` (vec3) per stop (index 0–7) |
+| Night (M20) | `night.moon`, `night.stars` (path tracer); the phase isn't keyed |
+| Fog layers (M20) | `fog.layers.<i>.height`, `.thickness`, `.density` per layer (index 0–3) |
+| Materials (M20) | `materials.<target>.<field>`, field `emission`, `smoothness`, `metalness`, `ior` or `subsurface`. The track drives the last override with that target (the one that wins), and only fields that override sets; `refractive` isn't keyed. Path tracer only |
+| Render (M20) | `engine.spp`: not a scene value. Rounded to a whole number (at least 1); jobs render each frame to the spp at that frame (clamped to the Samples range), and in a Video project the viewport's target follows the playhead while no job runs |
 
 Not keyframed, but driven by the timeline clock:
 
 - **Shader-pack time:** `frameTimeCounter` = timeline time in seconds, `frameTime` = 1/fps.
   `worldTime` still comes from the sun's position, as ADR 0016 says.
 
-Not animated in M7: engine settings (spp, bounces, denoise, shader pack and its options),
-the world, the selection, resource packs, and animated block textures (`.mcmeta`), which
+List entries (fog layers, gradient stops) are keyed by index: removing an entry leaves a
+track whose index no longer exists, which has no effect until an entry fills it again. A
+material track whose target no longer exists does nothing in the same way.
+
+Not animated: engine settings other than spp (bounces, denoise, shader pack and its
+options), switches and modes, resolution, the world, the selection, resource packs, and animated block textures (`.mcmeta`), which
 keep their first frame (`assets.md`).
 
 ### Data model
@@ -99,9 +114,20 @@ Interpolation modes (`Interp`):
 | `linear` | Straight line |
 | `smooth` (default) | Cubic Hermite with automatic tangents: Catmull-Rom slopes at inner keys, clamped to 3 × the smaller neighbouring slope (Fritsch–Carlson), so the curve never overshoots and is monotone where the keys are; slope 0 at a local peak or dip and at the first and last key (it starts and ends at rest, so two `smooth` keys move like `ease`) |
 | `ease` | Cubic ease in and out (zero slope at both keys) |
+| `bezier` (M20) | Cubic Bézier through this key's `out` handle and the next key's `in` handle |
 
-No editable Bézier handles in M7. Before the first key a track holds the first value; after
-the last key it holds the last.
+**Handles (M20, ADR 0044):** a key may store `in` and `out` handles, each an offset
+`(dt, dv)` from the key (seconds, value; vector tracks share `dt` and keep one `dv` per
+component). A `bezier` segment uses them; a missing handle stands for the `smooth` tangent
+a third of the segment long, so turning a `smooth`, `linear` or `ease` key into `bezier`
+(`Track::make_bezier`) doesn't change its curve. The `out` handle's `dt` is clamped to
+0…h and the next key's `in` to −h…0 (h = segment length); if together they exceed h, both
+shrink by the same factor, keeping their slopes, so time never runs backwards. The value is
+found by bisecting the curve's time. Other modes ignore stored handles; choosing one
+clears that segment's handles. The camera position has no handles (its path is spatial):
+`bezier` acts as `smooth` there.
+
+Before the first key a track holds the first value; after the last key it holds the last.
 
 **Angles** (`yaw`, `roll`, `sun.azimuth`, prop yaw) take the shorter way round: before interpolating,
 each key is unwrapped against the previous one (350° → 10° goes through 360°/0°); a
@@ -283,7 +309,11 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
 
 - **Path tracer:** the per-pixel seed mixes in `frame` so each frame has its own noise
   (built; frame 0 keeps the still seed).
-  Each frame accumulates to the job's spp from a reset. With Denoise on, OIDN runs per
+  Each frame accumulates to the job's spp from a reset (since M20 the spp at that frame
+  when `engine.spp` is keyed, `JobSpec::spp_at`). Material override values are resolved
+  per frame too: when a frame's overrides differ from the last frame's, the job pauses for
+  one step so the app can rebuild the material map before the frame traces
+  (`JobRunner::materials`). With Denoise on, OIDN runs per
   frame on the denoise worker while the next frame traces. No temporal denoising. Motion
   blur (M11 task 8, ADR 0025): with `[output] shutter_angle` above 0 (Video projects,
   default 180°), the app evaluates the timeline at `SHUTTER_SAMPLES` (8) times spread over
@@ -476,8 +506,7 @@ about 50 ms of GPU work (76 ms worst case above) without changing throughput.
 - Temporal denoising for the path tracer? (Default: later. Motion blur is built, M11.)
 - Motion blur moves only the camera: moving sun, fog or other animated values stay at the
   frame's value. (Default: keep it; snapshot more of the scene if renders need it.)
-- Graph editor (value curves) and Bézier handles? (Default: after M7, if `smooth`/`ease`
-  turn out to be too limited.)
+- ~~Graph editor (value curves) and Bézier handles?~~ Built in M20 task 1 (ADR 0044).
 - Is the bundled ffmpeg's bitrate mapping right (ADR 0024)? Compare VideoToolbox / Media
   Foundation at the mapped bitrate with x264 at the same CRF on real renders. (Default: keep
   0.1 bit per pixel at CRF 23 until a comparison says otherwise.)

@@ -68,6 +68,8 @@ fn flight(eye: Vec3, frames: u32) -> (Scene, Timeline) {
         time: t,
         value: v,
         interp: Interp::Smooth,
+        in_handle: None,
+        out_handle: None,
     };
     let pos = tl.track_mut(Property::CameraPosition);
     pos.set_key(key(0.0, Value::Vec3(eye)));

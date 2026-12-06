@@ -86,6 +86,8 @@ fn moving_timeline(base: glam::Vec3, frames: u32) -> Timeline {
             time: t,
             value: Value::Vec3(p),
             interp: Interp::Linear,
+            in_handle: None,
+            out_handle: None,
         });
     }
     tl
