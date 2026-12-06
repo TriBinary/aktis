@@ -24,6 +24,8 @@ mod special_item;
 mod text;
 mod tint;
 
+use std::collections::HashMap;
+
 use aktis_assets::{AlphaKind, Direction};
 use aktis_world::{AIR, BlockGrid, BlockId, Section};
 use glam::{IVec3, Vec3};
@@ -134,8 +136,65 @@ pub enum QuadKind {
     Block,
     /// A water or lava face (the fluid of `state`, which may be waterlogged).
     Fluid,
-    /// A painting, item frame, framed item or display entity.
+    /// An entity (painting, item frame, display, mob, armor stand, player); `state` holds its
+    /// [`EntityType`] ([`QuadOrigin::entity_type`]).
     Entity,
+    /// Drawn by a block entity (sign text, banner, head, decorated pot, end portal or
+    /// gateway, M16); `state` is that block's state (M19 task 5).
+    BlockEntity,
+    /// A beacon beam (M16 task 7); `state` is the beacon's state (M19 task 5).
+    Beam,
+}
+
+/// An entity type id such as `minecraft:armor_stand`, interned for the process as a small
+/// handle so [`QuadOrigin`] stays 6 bytes (M19 task 5: shader packs pick `entityId` from it).
+/// Handle 0 is the empty name (an entity of unknown type).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct EntityType(u16);
+
+#[derive(Default)]
+struct EntityTypes {
+    names: Vec<&'static str>,
+    ids: HashMap<&'static str, u16>,
+}
+
+fn entity_types() -> &'static std::sync::Mutex<EntityTypes> {
+    static TYPES: std::sync::OnceLock<std::sync::Mutex<EntityTypes>> = std::sync::OnceLock::new();
+    TYPES.get_or_init(|| {
+        std::sync::Mutex::new(EntityTypes {
+            names: vec![""],
+            ids: HashMap::from([("", 0)]),
+        })
+    })
+}
+
+impl EntityType {
+    /// The handle of `id` (as written, e.g. `minecraft:pig`). Past 65535 distinct names
+    /// every new name gets handle 0.
+    pub fn new(id: &str) -> Self {
+        let mut t = entity_types().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&h) = t.ids.get(id) {
+            return Self(h);
+        }
+        let Ok(h) = u16::try_from(t.names.len()) else {
+            return Self(0);
+        };
+        let s: &'static str = Box::leak(id.to_owned().into_boxed_str());
+        t.names.push(s);
+        t.ids.insert(s, h);
+        Self(h)
+    }
+
+    /// The type id (empty for an unknown type).
+    pub fn as_str(self) -> &'static str {
+        let t = entity_types().lock().unwrap_or_else(|e| e.into_inner());
+        t.names.get(usize::from(self.0)).copied().unwrap_or("")
+    }
+
+    /// The raw handle (stored in [`QuadOrigin::state`] for entity quads).
+    pub fn raw(self) -> u16 {
+        self.0
+    }
 }
 
 /// Where a quad came from, one per quad (M5: the shader-pack engine needs the block for
@@ -145,13 +204,18 @@ pub struct QuadOrigin {
     /// Block position relative to the section's corner (`key × 16`); 0..16 for blocks, a
     /// little outside for entity quads that spill over a section edge.
     pub local: [i8; 3],
-    /// Block, fluid or entity.
+    /// Block, fluid, entity, block entity or beam.
     pub kind: QuadKind,
-    /// The block's state ([`AIR`] for entities).
+    /// The block's state; for [`QuadKind::Entity`] the [`EntityType`]'s raw handle.
     pub state: BlockId,
 }
 
 impl QuadOrigin {
+    /// The entity type of an entity quad; `None` for other kinds.
+    pub fn entity_type(&self) -> Option<EntityType> {
+        (self.kind == QuadKind::Entity).then_some(EntityType(self.state))
+    }
+
     /// World block position, given the section key.
     pub fn block_pos(&self, key: IVec3) -> IVec3 {
         key * 16

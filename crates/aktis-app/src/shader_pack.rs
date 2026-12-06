@@ -284,7 +284,8 @@ fn build(
         check()?;
         stage(BuildStage::Uploading);
         let ids = pack.block_ids();
-        let builder = geometry::SectionBuilder::new(&w.grid, &atlas, &ids);
+        let entity_ids = pack.entity_ids();
+        let builder = geometry::SectionBuilder::new(&w.grid, &atlas, &ids, &entity_ids);
         // A GPU that can't hold the vertices fails the build with a message instead of
         // ending the app (ADR 0020).
         let uploaded = aktis_render::catch_out_of_memory(&gpu.device, || {

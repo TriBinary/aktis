@@ -245,7 +245,13 @@ fn far_terrain_casts_shadows_with_dh_shadow() {
             .collect();
         renderer.upload_world(
             &gpu,
-            &geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default()),
+            &geometry::build(
+                &mesh,
+                &grid,
+                &atlas,
+                &BlockIdMap::default(),
+                &Default::default(),
+            ),
             &atlas,
         );
         let sel = grid.selection();

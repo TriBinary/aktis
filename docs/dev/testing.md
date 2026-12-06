@@ -465,7 +465,7 @@ M17 round 2 (task 4: pose editor and props, ADR 0037) added:
 | aktis-scene | `prop.rs`: `names_and_paths` (valid names, interned handles, track paths, `unique_prop_name`), `stands_start_in_their_default_pose`; `timeline/tests.rs`: `prop_tracks_animate_their_prop` (paths and kinds, keys on a prop's position and yaw taking the short way round, a missing prop changes nothing, the TOML round trip, rename and remove follow the prop) |
 | aktis-render | `mesh/tests.rs`: `props_mesh_with_their_pose_and_skin_file` (handmade jar: the default wide skin's 72 quads at the prop's feet, the stand drawn, `merged` counts every quad, a right arm at −90° reaches further south, a handmade skin file's texels used) |
 | aktis-pt | `props.rs`: `boxes_cover_each_prop_and_the_nearest_wins` (empty props get no box, the nearer prop wins, `t_max`, misses); GPU (`pt_gpu.rs`): `props_are_traced_and_match_the_preview` (a blue-skinned player prop: blue in the albedo view's centre, ≤ 1 % of pixels differ from the preview, moving the prop leaves the sky) |
-| aktis-sp | GPU (`engine_gpu.rs`): `props_are_drawn_in_the_terrain_passes` (a handmade terrain pack draws the blue prop through the engine's prop source; moving it away leaves the sky) |
+| aktis-sp | GPU (`engine_gpu.rs`): `props_are_drawn_as_entities` (a handmade pack draws the blue prop through the engine's prop source, with `gbuffers_entities` since M19 task 5; moving it away leaves the sky) |
 | aktis-app | `skins.rs`: `prop_skins_import_and_download_by_name` (copied into `skins/`, numbered on a clash, reused when the same, slim guessed, bad PNGs refused; download through the profile API and texture host only, bad names and unknown players refused); `focus.rs`: `place_stands_on_top_of_the_clicked_block`; project files: two props (one with a skin, one small stand without base plate) and a prop track round-trip, `[[props]]` and the `"props.<name>.head"` track key in the text, the scene through serde |
 
 M17 round 3 (task 6: special item renderers and copper golem statues) added:
@@ -559,6 +559,13 @@ M19 task 4 (`dh_shadow`) added:
 | Crate | Tests |
 |---|---|
 | aktis-sp | `tests/compile_rules.rs`: `the_detail_hole_test_is_injected` (the hole discard after the clip box and before `main`, its uniforms, none without `hole`). `tests/dh_shadow_gpu.rs` (GPU): `far_terrain_casts_shadows_with_dh_shadow`, a handmade pack and world: a detail stone floor, a far stone pillar and a far water pillar east of it in a 45° sun, a tall far column inside the detail area; the floor reads `shadowtex0`, `shadowtex1` and shadowcolor0 per row: water shadows only `shadowtex0`, stone both (its `dhMaterialId` in shadowcolor0), the inner column casts nothing; with `dhShadow.enabled = false` every row is lit; exact pixels. `tests/runner_gpu.rs` and `tests/pack_real.rs` pass the detail area to `upload_far` |
+
+M19 task 5a (entity and block-entity programs) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-render | `mesh/tests.rs`: entity quads carry their `EntityType` (`entity_quads_record_the_block_they_are_in`), sign text is a `BlockEntity` quad, beacon beams are `Beam` quads |
+| aktis-sp | `block_ids.rs`: `entity_ids_follow_file_order` (`entity.properties`: namespaces, first match, preprocessor, bad keys). `tests/entities_gpu.rs`: `quads_are_grouped_by_kind_and_id` (no GPU: a handmade mesh's terrain, entity, block-entity and beam quads land in the terrain passes or their (group, id), with their `mc_Entity`); `entities_and_block_entities_draw_with_their_programs_and_ids` (GPU): one quad per kind, each program writes its code, `entityId`, `blockEntityId` and `renderStage`, exact pixels; the final pass reads the shadow map's largest ids, so blended groups and beams cast none and `shadowEntities` / `shadowBlockEntities` = false turn the others off. Mutation checks: a shared uniform buffer for all draws, or no shadow group draws, fail it. `engine_gpu.rs` renamed `props_are_drawn_as_entities`; `runner_gpu.rs` lists the `gbuffers_block` fallbacks |
 
 ## Manual smoke test (per platform)
 

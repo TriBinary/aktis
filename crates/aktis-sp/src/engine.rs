@@ -109,7 +109,8 @@ impl ShaderPackEngine {
     }
 
     /// Brings the renderer's prop layer up to `props`: meshed by the prop source, turned
-    /// into pack vertices as entities (`mc_Entity` −1) with the world's light.
+    /// into pack vertices as entities (`mc_Entity` −1, `entityId` from the pack's
+    /// `entity.properties`) with the world's light.
     fn prepare_props(&mut self, gpu: &GpuContext, props: &[aktis_scene::Prop]) {
         let (Some(source), Some(renderer), Some(grid)) =
             (&mut self.prop_source, &mut self.renderer, &self.grid)
@@ -127,12 +128,14 @@ impl ShaderPackEngine {
             return;
         };
         let ids = crate::block_ids::BlockIdMap::default();
-        let builder = crate::geometry::SectionBuilder::new(grid, atlas, &ids);
+        let builder =
+            crate::geometry::SectionBuilder::new(grid, atlas, &ids, renderer.entity_ids());
         let sections: Vec<_> = meshes
             .props
             .iter()
             .flat_map(|m| m.sections.iter().map(|s| builder.section(s, m.origin)))
             .collect();
+        drop(builder);
         renderer.set_props(gpu, meshes.origin, &sections);
     }
 

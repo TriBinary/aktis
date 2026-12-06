@@ -190,7 +190,13 @@ fn a_handmade_pack_runs_every_stage() {
     let assets = MeshAssets::build(&stack, grid.states());
     let mesh = mesh_world(&grid, &assets);
     let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
-    let pack_mesh = geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default());
+    let pack_mesh = geometry::build(
+        &mesh,
+        &grid,
+        &atlas,
+        &BlockIdMap::default(),
+        &Default::default(),
+    );
 
     let files: BTreeMap<String, Vec<u8>> = PACK
         .iter()
@@ -204,8 +210,11 @@ fn a_handmade_pack_runs_every_stage() {
         [
             "gbuffers_terrain",
             "gbuffers_terrain",
+            // `gbuffers_block` and `gbuffers_block_translucent` fall back to it (M19 task 5).
+            "gbuffers_terrain",
             "deferred",
             "gbuffers_water",
+            "gbuffers_terrain",
             "composite",
             "composite1",
             "final"
@@ -358,7 +367,8 @@ fn a_handmade_pack_runs_every_stage() {
     // batches (a vertex buffer and a draw per quad), renders the same image.
     let mut streamed = ShaderPackRenderer::new(&gpu, &pack).unwrap();
     let mut upload = ShaderPackRenderer::begin_world(&gpu, mesh.origin).with_batch_quads(1);
-    let builder = geometry::SectionBuilder::new(&grid, &atlas, &BlockIdMap::default());
+    let entity_ids = Default::default();
+    let builder = geometry::SectionBuilder::new(&grid, &atlas, &BlockIdMap::default(), &entity_ids);
     for section in &mesh.sections {
         upload.push(&gpu, &builder.section(section, mesh.origin));
     }
@@ -425,7 +435,8 @@ fn packed_attributes_reach_the_pack_exactly() {
         let pack = ShaderPack::from_files("packed".into(), files, &Environment::default());
         let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
         assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
-        let pack_mesh = geometry::build(&mesh, &grid, &atlas, &pack.block_ids());
+        let pack_mesh =
+            geometry::build(&mesh, &grid, &atlas, &pack.block_ids(), &pack.entity_ids());
         renderer.upload_world(&gpu, &pack_mesh, &atlas);
 
         let mut scene = Scene::default();
@@ -863,7 +874,13 @@ fn distant_horizons_programs_draw_far_terrain() {
         assert_eq!(renderer.has_dh_programs(), distant_horizons);
         renderer.upload_world(
             &gpu,
-            &geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default()),
+            &geometry::build(
+                &mesh,
+                &grid,
+                &atlas,
+                &BlockIdMap::default(),
+                &Default::default(),
+            ),
             &atlas,
         );
         if renderer.has_dh_programs() {

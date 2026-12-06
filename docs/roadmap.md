@@ -2802,6 +2802,29 @@ Answers (maintainer, 2026-12-06, all defaults):
       `_entities`, `_block` for block entities (M16 decision 12: drawn as terrain until
       then) and entities and props (M17 decision 15: drawn as terrain with `mc_Entity` −1
       until then). *Verify:* fixture pack.
+      Follow-up answers (maintainer, 2026-12-06, defaults): (1) split into 5a entities and
+      block entities, 5b clouds, 5c weather, a review after each. (2) `QuadOrigin` records
+      the entity type (props: `minecraft:player` / `minecraft:armor_stand`). (3) Block
+      entities = what Aktis's block-entity mesher makes; chests and the like stay terrain.
+      (4) `blockEntityId` from `block.properties`; `mc_Entity` keeps the block id. (5) Beacon
+      beams → `gbuffers_beaconbeam`. (6) Blended entity quads → `gbuffers_entities_translucent`
+      after `gbuffers_water`. (7) Order: cutout terrain → entities (11) → block entities (12)
+      → depth copies, deferred → water → translucent entities → clouds (20) → weather (21).
+      (8) `shadow_entities` / `shadow_block`, `shadowEntities` / `shadowBlockEntities`
+      default true. (9) `clouds=off|fast|fancy` honoured. (10) Cloud mesh over the whole
+      cloud range, the game's alpha and face shading, `clouds.png` UVs, rebuilt on a cell
+      change, no shadow. (11) `[weather]` with `rain` 0–1 (track `weather.rain`), no
+      thunder, ADR. (12) `wetness` = `rain`. (13) Streaks within 10 blocks, snow below
+      temperature 0.15, `rain.png` / `snow.png` scrolled by `frameTimeCounter`, not in the
+      shadow pass. (14) Rain darkens `skyColor` / `fogColor` and fades sun, moon and stars;
+      preview and path tracer ignore it; an inspector "Weather" section with "Rain".
+      5a done (2026-12-06): `QuadKind::{BlockEntity, Beam}` and `EntityType`;
+      `EntityIdMap` (`entity.properties`); `PackSection::groups` by `DrawGroup` and id;
+      roles `entities`, `entities_translucent`, `block`, `block_translucent`,
+      `beaconbeam`, `shadow_entities`, `shadow_block`, one draw and uniform buffer per id;
+      props draw as entities. *Verified:* `tests/entities_gpu.rs` (exact pixels and shadow
+      ids; mutation checks), `entity_ids_follow_file_order`, mesher origin tests. Not yet
+      checked by eye with a real pack.
 - [ ] 6. **Moon phase sprite** (sp) *(M12 leftover; shader-packs.md "Sky")*: the
       `gbuffers_skytextured` moon quad shows `Scene::moon_phase`'s texture instead of always
       the full moon. *Verify:* handmade-pack GPU test: a new moon draws nothing, a quarter

@@ -104,7 +104,7 @@ fn shader_pack_renders_a_real_world() {
     };
     let pack = ShaderPack::open(Path::new(&pack_path), &env_).unwrap();
     let ids = pack.block_ids();
-    let pack_mesh = geometry::build(&mesh, &grid, &atlas, &ids);
+    let pack_mesh = geometry::build(&mesh, &grid, &atlas, &ids, &pack.entity_ids());
     let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
     renderer.upload_world(&gpu, &pack_mesh, &atlas);
     if let (Some(far), true) = (&far, renderer.has_dh_programs()) {

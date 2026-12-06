@@ -20,8 +20,10 @@ v10.1.8 renders with shadows and Complementary Reimagined r5.10 renders. The par
 Compute passes and images run (M19 task 2, ADR 0042; see "Compute passes and images").
 Raw and resource-location custom textures load (M19 task 3; see "Custom textures").
 `dh_shadow` draws far terrain into the shadow map (M19 task 4; see "Distant Horizons").
-Not yet: clouds/weather/hand/particles/entity programs (Aktis's
-few entities are drawn as terrain), shadow culling and `shadowEntities`. See "Compatibility
+Entities, props, block entities and beacon beams draw with `gbuffers_entities`,
+`gbuffers_block`, `gbuffers_beaconbeam` and their translucent and shadow programs (M19 task
+5a; see "Entities and block entities").
+Not yet: clouds/weather/hand/particles programs (M19 tasks 5b, 5c), shadow culling. See "Compatibility
 table" and "Performance". Pack options can be changed (M19 task 1, ADR 0041; see
 "Options"). `PackMesh::heap_bytes()` and
 `ShaderPackRenderer::world_gpu_bytes()` count the pack geometry's memory (M8 task 1:
@@ -35,8 +37,9 @@ task 8, see "Distant Horizons"; [far-terrain.md](far-terrain.md), ADR 0019).
 Water (M13): packs get the flowing-water and flowing-lava textures on sloped and side faces
 through the shared mesh; Aktis's waves, water plane, clarity and murk are not passed to
 packs (they draw their own water in `gbuffers_water`).
-Props (M17 task 4, ADR 0037): drawn after the world in every terrain and shadow pass as
-entity quads (`mc_Entity` −1); see "Engine" → Props.
+Props (M17 task 4, ADR 0037): entity quads (`mc_Entity` −1) drawn with the world's entities
+(`entityId` of `minecraft:player` / `minecraft:armor_stand` since M19 task 5); see "Engine"
+→ Props.
 Clip box (M18 task 3, ADR 0039): the compiler injects a discard into terrain, water, `dh_*`
 and shadow programs (rule 16 under "Compiling"); `aktis_ClipMin`/`aktis_ClipMax` are filled
 each frame.
@@ -216,9 +219,9 @@ section mesh as it goes (M8 task 2c).
 | Atlas | Layer l at column `l % columns`, row `l / columns`, `columns = ⌈√layers⌉`; size `columns × tile` by `rows × tile` (`atlasSize`); mip k = each layer's mip k in the same grid; `Rgba8Unorm` colour, sampled raw (gamma-encoded, like the game's GL textures; packs linearize themselves), `Rgba8Unorm` normal/specular (only with LabPBR maps); `AtlasError::TooLarge` past the device limit |
 | `PackVertex` (44 B) | Location 0 position (mesh-relative `Float32x3`), 1 colour (tint, the blended biome colour since M10; alpha = AO = 1), 2 atlas UV (`Unorm16x2`), 3 lightmap (block × 16, sky × 16 as `Float16x2`), 4 normal (`Snorm8x4`), 6 `mc_Entity` (id, render type −1 block / 1 fluid, stored + 1 as `Unorm16x2`, so −1..65534), 7 `mc_midTexCoord` (average of the quad's atlas UVs), 8 `at_tangent` (+u in the face plane, w handedness), 9 `at_midBlock` ((block centre − vertex) × 64 truncated and clamped to ±127, w −1, `Snorm8x4`). Nothing at 5 (`vaUV1`) or 10 (`at_velocity`). `PackVertex::attribute(location)` gives the wgpu attribute |
 | Packed inputs | `mc_Entity` and `at_midBlock` are whole numbers stored as normalised integers (M8 task 2c; 52 → 44 B). The patcher declares a pack's input as `aktis_raw_<name>` and defines the name as its decode (`compile::packed_input`): `round(raw × 65535) − 1` for `mc_Entity`'s first two components (z, w stay 0, 1), `round(raw × 127)` for `at_midBlock`. Packs see the same exact values as with float attributes, in legacy and core declarations of any float type. Iris passes both as integers too (shorts and bytes), so the ranges match |
-| Block ids | `block.<id>=entry…` after preprocessing; entry `name` / `ns:name` / `…:key=value[:…]` (values may list alternatives with commas); first matching entry wins; unlisted −1; tags (`%…`) skipped. Fluid faces use the `water`/`lava` id; entities −1; block-entity quads (sign text, banners, heads, decorated pots, end portals and gateways, M16) are terrain with their block's id until `gbuffers_block` (M19), and beacon beams translucent terrain with the beacon's id until `gbuffers_beaconbeam` (decision 12); chests, shulker boxes, bell bodies, lectern and enchanting-table books, conduit shells and torch and candle flames are ordinary block models |
+| Block ids | `block.<id>=entry…` after preprocessing; entry `name` / `ns:name` / `…:key=value[:…]` (values may list alternatives with commas); first matching entry wins; unlisted −1; tags (`%…`) skipped. Fluid faces use the `water`/`lava` id; entities −1; block-entity quads (sign text, banners, heads, decorated pots, end portals and gateways, M16) and beacon beams keep their block's id (they draw in their own groups since M19 task 5, see "Entities and block entities"); chests, shulker boxes, bell bodies, lectern and enchanting-table books, conduit shells and torch and candle flames are ordinary block models |
 | Lightmap | Flat: a face on its block's boundary takes the light of the block it faces, everything else its own block's (`BlockGrid::light`). No smooth lighting, no AO |
-| Passes | `solid` and `cutout` (→ `gbuffers_terrain`), `translucent` (→ `gbuffers_water`), same quad order as the mesh |
+| Passes | `solid` and `cutout` (→ `gbuffers_terrain`), `translucent` (→ `gbuffers_water`), same quad order as the mesh; entity, block-entity and beam quads go to `PackSection::groups` instead (M19 task 5) |
 
 Test save with BSL v10.1.8 (release, M5 Max): radius 4 → 463 k quads, 91.9 MiB of pack
 vertices in 48 ms, 98 % of quads with a block id; radius 8 → 1.38 M quads, 274 MiB in
@@ -286,10 +289,12 @@ images")
 3. Sky: `gbuffers_skybasic` (disc, then stars), `gbuffers_skytextured` (sun, then moon); no
    depth writes (see "Sky").
 4. `gbuffers_terrain_solid` (→ `gbuffers_terrain`…), then `gbuffers_terrain_cutout` with the
-   alpha test.
+   alpha test; then entities and props (`gbuffers_entities`) and block entities
+   (`gbuffers_block`), see "Entities and block entities".
 5. Copy depth → `depthtex0`, `depthtex1`.
 6. `deferred*`.
-7. `gbuffers_water`, blended.
+7. `gbuffers_water`, blended; then `gbuffers_entities_translucent`,
+   `gbuffers_block_translucent` and `gbuffers_beaconbeam`.
 8. Copy depth → `depthtex0`, `depthtex2`.
 9. `composite*`.
 10. `final`'s compute programs, then `final` → bottom-up final texture → flipped into the output (no final pass: colortex0
@@ -306,10 +311,10 @@ images")
 | Depth | One `Depth32Float` buffer; `depthtex0/1/2` are `R32Float` copies made at the points above (`shaders/depth_copy.wgsl`) |
 | Pipelines | Explicit bind-group layout per program (uniforms at 0, each used texture, then one sampler per kind (below); filterability from the bound format; over the device's textures or samplers per stage the program is skipped with an error), pack vertex buffer (`PackVertex::attribute` per input; integer inputs and inputs without data are errors), colour targets per output location → draw buffer, `Cw` front faces and back-face culling for gbuffers (the patch flips y), depth `LessEqual`, no depth for full-screen passes; `final` writes the 8-bit output |
 | World upload | Vertex buffers of up to 32 MiB per pass (solid, cutout, translucent), one draw each, sharing one quad index buffer sized for the largest. `WorldUpload` copies pushed sections into one staging list per pass and creates a buffer whenever a list fills, so at most one batch per pass waits on the CPU (M8 task 2c; before, the whole `PackMesh` plus a per-pass copy of it). The world drawn so far stays until `finish_world` |
-| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off. `blend.<program>.<buffer>` (M6 task 6) overrides it for one output buffer (`colortexN` or a legacy name; `shadowcolorN` in shadow programs); unknown buffer names are logged |
-| Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
+| Blending | `blend.<program>` (`off` or four GL factors); default: `gbuffers_water`, `gbuffers_entities_translucent`, `gbuffers_block_translucent` and `gbuffers_beaconbeam` = Iris's translucent blend (src alpha, one minus src alpha; alpha one, one minus src alpha), others off. `blend.<program>.<buffer>` (M6 task 6) overrides it for one output buffer (`colortexN` or a legacy name; `shadowcolorN` in shadow programs); unknown buffer names are logged |
+| Alpha test | Cutout terrain, entities, block entities (and their translucent and shadow programs): 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
 | Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` (a custom texture) or 256² repeatable noise; custom textures (see "Custom textures") replace a sampler's source in their stage; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise); nearest + repeat (custom textures without `blur`; non-filtering). Custom textures use the kind their `.mcmeta` gives. `program_bindings()` reports textures and samplers per program |
-| Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once |
+| Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, 11 entities, 12 block entities and beams, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once. Entity and block-entity draws get one uniform buffer per draw (`Program::group_uniforms`), since their `entityId` / `blockEntityId` differ and every buffer write lands before the frame's commands run |
 | Not supported yet | The sunset fan, mipmapped buffers, buffer scaling, `sampler3D`/integer samplers other than custom images and custom textures |
 
 Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
@@ -319,6 +324,39 @@ an atlas-bleeding bug: corner UVs on a tile edge sampled the neighbouring tile, 
 geometry now pulls atlas UVs 1/16 px into the tile, as the game shrinks its UVs. BSL
 v10.1.8: all 12 programs of its default pipeline build in 1.85 s, and frames run without
 wgpu validation errors (`pack_census.rs` → `runner_builds_the_pack`).
+
+## Entities and block entities (M19 task 5a, working)
+
+Entities, props and block entities draw with their own programs, as Iris draws them
+(re-implemented, no code copied). The mesher tags each quad (`QuadKind::Entity` with its
+`EntityType`, `BlockEntity`, `Beam`; [render-core.md](render-core.md)); `SectionBuilder`
+sorts them into `PackSection::groups` by `DrawGroup` and id, and the runner uploads all
+groups into one vertex buffer (`GpuGroups`) after the world.
+
+| Group (`DrawGroup`) | Quads | Program (fallback) | Id uniform | `renderStage` | Frame step |
+|---|---|---|---|---|---|
+| `Entities` | Opaque and cutout entity quads: paintings, item frames, displays, mobs, armor stands, players, props | `gbuffers_entities` (→ `gbuffers_textured_lit`…) | `entityId` | 11 ENTITIES | After cutout terrain |
+| `BlockEntities` | Opaque and cutout block-entity quads: sign text, banners, heads, decorated pots, end portals and gateways | `gbuffers_block` (→ `gbuffers_terrain`) | `blockEntityId` | 12 BLOCK_ENTITIES | After entities, before the depth copies |
+| `EntitiesTranslucent` | Blended entity quads (text-display backgrounds, translucent blocks in displays) | `gbuffers_entities_translucent` (→ `gbuffers_entities`) | `entityId` | 11 | After `gbuffers_water` |
+| `BlockEntitiesTranslucent` | Blended block-entity quads | `gbuffers_block_translucent` (→ `gbuffers_block`) | `blockEntityId` | 12 | After them |
+| `Beams` | Beacon beams | `gbuffers_beaconbeam` (→ `gbuffers_textured`…) | `blockEntityId` (the beacon's) | 12 | Last before the depth copy |
+
+| Piece | Rule |
+|---|---|
+| Ids | `entityId` from `entity.properties` (`entity.<id>=<type> …`, `name` or `ns:name`, first match wins, unlisted −1; `block_ids::EntityIdMap`, `ShaderPack::entity_ids`) by the entity's type id (`minecraft:pig`; props are `minecraft:player` / `minecraft:armor_stand`). `blockEntityId` from `block.properties` by the block's state. In a draw the other id is −1 |
+| Draws | One draw per (group, id), each with its own uniform buffer and bind group; the world's groups, then the props' |
+| Vertices | As terrain, except: entities have `mc_Entity` −1 and take their own block's light; block entities and beams keep their block's `mc_Entity` (as when they were terrain) |
+| Alpha test, blend | 0.1 for the entity and block programs and their shadow programs (Iris's), off for `gbuffers_beaconbeam`; the translucent ones and `gbuffers_beaconbeam` blend like `gbuffers_water`; `alphaTest.<program>` and `blend.<program>` override |
+| Shadow pass | `shadow_entities` (opaque entities and props) and `shadow_block` (opaque block entities) after cutout terrain, unless `shadowEntities` / `shadowBlockEntities` is `false` (default true, as Iris); blended groups and beams cast none |
+| Clip box | The entity and block programs get the clip-box test like terrain (rule 16) |
+| Without a program | A pack with no program on a group's fallback chain doesn't draw that group (the game would draw it with its own shaders) |
+
+Chests, shulker boxes, beds, bells and the lectern and enchanting-table books are ordinary
+block models in Aktis, so they stay terrain (open question). Checked by
+`tests/entities_gpu.rs`: one quad per kind, each program writes its code, ids and
+`renderStage`, and the image holds exactly those values; the final pass reads the shadow
+map's largest ids, so the test sees which groups cast and that the two properties turn them
+off. `quads_are_grouped_by_kind_and_id` checks the grouping without a GPU.
 
 ## Compute passes and images (M19 task 2, working)
 
@@ -490,8 +528,11 @@ Iris as the behavioural reference, re-implemented. When the pack has a `shadow` 
 
 1. Clear the shadow depth (1) and every shadowcolor that clears.
 2. Solid terrain with `shadow_solid`, cutout terrain with `shadow_cutout` (alpha test 0.1
-   unless `alphaTest.<program>`), both falling back to `shadow`. Then far land with
-   `dh_shadow` (M19 task 4, see "Distant Horizons").
+   unless `alphaTest.<program>`), both falling back to `shadow`. Then opaque and cutout
+   entities and props with `shadow_entities` and block entities with `shadow_block` (M19
+   task 5; both → `shadow`, alpha test 0.1), unless `shadowEntities` /
+   `shadowBlockEntities` is `false`. Then far land with `dh_shadow` (M19 task 4, see
+   "Distant Horizons").
 3. Copy depth → `shadowtex1` (no translucents).
 4. Translucent terrain with `shadow_water` (→ `shadow`), blended like `gbuffers_water`
    unless `blend.<program>`. Then far water with `dh_shadow`.
@@ -503,10 +544,10 @@ Iris as the behavioural reference, re-implemented. When the pack has a `shadow` 
 | Matrices | `shadowModelView`: looks along the light (the sun, the moon at night) from 100 blocks towards it; its centre is the middle of the `shadowIntervalSize` grid cell holding the camera (`uniforms::shadow_centre`), so texels stay put while the camera moves within a cell. `shadowProjection`: ortho ±`shadowDistance`, 0.05–256. Positions are camera-relative, as for terrain; `DrawKind::Shadow` gives `gl_ModelViewMatrix` = `shadowModelView`, `gl_ProjectionMatrix` = `shadowProjection`, `chunkOffset` as for terrain. `sunPathRotation` is ignored: the light is Aktis's sun (M6 decision) |
 | Targets (`ShadowTargets`) | Made once per pack at the shadow resolution: one `Depth32Float` buffer, `shadowtex0/1` as `R32Float` copies, `shadowcolor0–7` (only those a shadow program writes or another program samples) |
 | shadowcolor | Shadow programs write `gl_FragData[i]` / `DRAWBUFFERS` / `RENDERTARGETS` index i → shadowcolor i. `shadowcolorNFormat` (legacy `shadowcolor` = 0; pack format names as for colour buffers, default RGBA8), `shadowcolorNClear` (default true), `shadowcolorNClearColor` (default white). No ping-pong |
-| Drawing | Every pass of the loaded selection, entities included (they are part of the terrain mesh), both sides of every face (no culling, as the game draws shadows), depth `LessEqual` |
+| Drawing | Every pass of the loaded selection, both sides of every face (no culling, as the game draws shadows), depth `LessEqual`. Blended entity and block-entity quads and beacon beams cast no shadow (M19 task 5) |
 | Shadow programs' samplers | Atlas, normal/specular atlases, lightmap, noise as in the gbuffers; colour and depth buffers are black; `shadowtex`/`shadowcolor` are the stand-ins (the map is being drawn) |
 | Sampling (M6 task 4, ADR 0017) | Compares (`shadow2D`, `texture` on a `sampler2DShadow`) go through the patcher's manual compare. They use GL's 2×2 linear filter when `ShadowSettings::compare_filter` is on, which needs `shadowHardwareFiltering` (or `shadowHardwareFiltering0`) on and `shadowtex0Nearest` / `shadowtexNearest` / `shadow0MinMagNearest` off. One texel otherwise. The runner sets the filter constant on each pipeline stage that compares. One setting for both maps: a different one for `shadowtex1` is logged. Plain reads of `shadowtex0/1` are nearest (`R32Float`; `FLOAT32_FILTERABLE` isn't requested). `shadowcolorN` is linear when its format is filterable, nearest with `shadowcolorNNearest` (`shadowColorNNearest`, `shadowColorNMinMagNearest`) |
-| Not honoured yet | `shadowEntities` / `shadowBlockEntities` / `shadowPlayer` (both target packs set entities off; Aktis's few entities still cast shadows), `shadowTerrain` / `shadowTranslucent`, `shadow.culling` and `shadowDistanceRenderMul` (nothing is culled), `shadowcomp`, shadow mipmaps (`shadowtexNMipmap`, `shadowcolorNMipmap`; the level of `shadow2DLod` is ignored), per-map compare filtering |
+| Not honoured yet | `shadowPlayer` (players and player props follow `shadowEntities`), `shadowTerrain` / `shadowTranslucent`, `shadow.culling` and `shadowDistanceRenderMul` (nothing is culled), `shadowcomp`, shadow mipmaps (`shadowtexNMipmap`, `shadowcolorNMipmap`; the level of `shadow2DLod` is ignored), per-map compare filtering |
 
 Checked with a handmade pack (`tests/shadow_gpu.rs`, 320×240): a stone floor and floating
 stone, water and glass blocks under a 60° sun; the pack's terrain program reads
@@ -676,12 +717,14 @@ at the top or one folder down.
 
 **Props** (M17 task 4, ADR 0037): `set_prop_source` gives the engine a `PropSource`; each
 `render` meshes the scene's props when they changed and turns them into pack vertices with
-`SectionBuilder` (entity quads, `mc_Entity` −1, lit by the world's light at their block)
-against the uploaded atlas's layout (`Atlas::layout()`, kept by `finish_world` as
-`atlas_layout()`). `ShaderPackRenderer::set_props(gpu, origin, sections)` uploads them as a
-second `GpuWorld`; `world_pass` and `shadow_world_pass` draw it after the world with the
-same uniforms. A new renderer, world or source marks the props stale; `finish_world` and
-`clear_world` drop them. Checked by `props_are_drawn_in_the_terrain_passes`.
+`SectionBuilder` (entity quads, `mc_Entity` −1, lit by the world's light at their block,
+`entityId` from the renderer's `entity_ids()`) against the uploaded atlas's layout
+(`Atlas::layout()`, kept by `finish_world` as `atlas_layout()`).
+`ShaderPackRenderer::set_props(gpu, origin, sections)` uploads their entity groups as a
+second `GpuGroups`, drawn after the world's in the entity draws (M19 task 5; before, a
+second `GpuWorld` drawn in every terrain pass). A new renderer, world or source marks the
+props stale; `finish_world` and `clear_world` drop them. Checked by
+`props_are_drawn_as_entities`.
 
 Building happens off the UI thread in the app (`docs/subsystems/app.md` → "Shader packs"):
 `ShaderPackRenderer`, `ShaderPack` and the engine are `Send`, and wgpu creates pipelines and
@@ -788,9 +831,17 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 - A resource-location texture that didn't load when the pack was built (no world yet)
   waits for the next build; a kept pack only reloads the ones that loaded. (Default: keep;
   the app builds the pack with the world's stack.)
-- A program that runs several times a frame (none yet) would see only its last uniform
-  values, since uniforms are written before the frame's commands run. Compute programs
-  don't change that.
+- A program that runs several times a frame would see only its last uniform values, since
+  uniforms are written before the frame's commands run. Entity and block-entity draws
+  avoid it with a uniform buffer per draw (M19 task 5); no other program runs twice.
+- Chests, shulker boxes, beds, bells and the lectern and enchanting-table books are block
+  entities in the game but ordinary block models in Aktis, so they draw as terrain, not
+  with `gbuffers_block`. (Default: keep; move them if a pack treats them differently.)
+- Blended entity and block-entity quads and beacon beams cast no shadow (Iris draws
+  translucent entities into the shadow map too). (Default: keep until a pack shows it.)
+- A pack with no program on an entity group's fallback chain draws no entities there,
+  where the game would use its own shaders. (Default: keep; real packs have
+  `gbuffers_textured`/`gbuffers_basic`.)
 
 - Packs are written for a perspective camera: with an orthographic one (M11 task 5) the
   terrain is right, but sky, fog and effects that rebuild view rays or linear depth from
@@ -814,10 +865,9 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
   one setting covers both maps because compares often reach the map through a function
   parameter (ADR 0017). (Default: keep; pass the map's index where the call site names it
   if a pack needs it.)
-- The shadow pass draws the whole selection, entities included, and ignores
-  `shadowEntities`, `shadow.culling` and `shadowDistanceRenderMul`. (Default: fine at small
-  radii; cull to the shadow box and split entities out when big worlds (M8) or a pack
-  needs it.)
+- The shadow pass draws the whole selection and ignores `shadow.culling` and
+  `shadowDistanceRenderMul`. (Default: fine at small radii; cull to the shadow box when big
+  worlds (M8) or a pack needs it.)
 - `shadow_water` blends like `gbuffers_water` by default (as the game's translucent render
   type would). (Default: keep; check against Iris if coloured shadows look off.)
 - Options defined in the program files themselves (BSL's `#define FSH`, `#define OVERWORLD`)

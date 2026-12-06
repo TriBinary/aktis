@@ -32,6 +32,15 @@ uses [Semantic Versioning](https://semver.org/).
   distance (unless the pack sets `dhShadow.enabled = false`). The loaded area's own blocks
   cast the shadows there.
 
+- Shader packs draw entities and props with `gbuffers_entities`, block entities (sign
+  text, banners, heads, decorated pots, end portals and gateways) with `gbuffers_block`
+  and beacon beams with `gbuffers_beaconbeam`, plus their translucent versions, with
+  `entityId` from the pack's `entity.properties` and `blockEntityId` from its
+  `block.properties`. In the shadow pass they use `shadow_entities` and `shadow_block`,
+  and `shadowEntities = false` / `shadowBlockEntities = false` leave them out, so with BSL
+  and Complementary entities no longer cast shadows. Before, all of these were drawn as
+  terrain.
+
 - Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
   of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
   per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a

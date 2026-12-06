@@ -1336,11 +1336,8 @@ fn entity_quads_record_the_block_they_are_in() {
         })
         .collect();
     assert_eq!(origins.len(), stats.quads);
-    assert!(
-        origins
-            .iter()
-            .all(|(_, o)| o.kind == QuadKind::Entity && o.state == AIR)
-    );
+    assert!(origins.iter().all(|(_, o)| o.kind == QuadKind::Entity
+        && o.entity_type().map(EntityType::as_str) == Some("test")));
     // The painting spans blocks z 1..3 at x 5, y 3.
     assert!(
         origins
@@ -1551,7 +1548,11 @@ fn sign_text_floats_over_the_board_and_glows() {
         .flat_map(|s| s.cutout.origins.iter().map(move |o| (s.key, *o)))
         .next()
         .unwrap();
-    assert_eq!(origin.1.kind, QuadKind::Block);
+    assert_eq!(
+        origin.1.kind,
+        QuadKind::BlockEntity,
+        "a block-entity quad (M19 task 5)"
+    );
     assert_eq!(origin.1.block_pos(origin.0), pos);
 }
 
@@ -2097,6 +2098,13 @@ fn beacon_beams_reach_the_build_limit_and_glow() {
     blocks.push((IVec3::new(8, -16, 8), b("beacon")));
     let (mesh, stats, _) = mesh_block_entities_in(&pack, &blocks, vec![]);
     assert_eq!((stats.drawn, stats.skipped), (2, 2));
+    // The translucent quads here are all beam quads (M19 task 5).
+    assert!(
+        mesh.sections
+            .iter()
+            .flat_map(|s| s.translucent.origins.iter())
+            .all(|o| o.kind == QuadKind::Beam)
+    );
 
     let origin = mesh.origin.as_vec3();
     let beam: Vec<([Vec3; 4], [Vertex; 4])> = world_quads(&mesh)

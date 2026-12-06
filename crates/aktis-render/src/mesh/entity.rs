@@ -458,6 +458,7 @@ pub fn mesh_entities(
     let ea = &assets.entities;
     for (index, e) in entities.iter().enumerate() {
         let before = sink.quads;
+        sink.entity_type = super::EntityType::new(&e.id);
         let base = (e.pos - mesh.origin.as_dvec3()).as_vec3();
         match &e.kind {
             EntityKind::Painting(p) => {
@@ -636,10 +637,12 @@ pub(crate) struct Sink<'a> {
     origin: IVec3,
     out: HashMap<IVec3, SectionMesh>,
     pub(crate) quads: usize,
-    /// The block the next quads belong to (block entities, M16): their origin names it as
-    /// a block quad with its state. `None`: entity quads, attributed to the block holding
-    /// their centre.
-    pub(crate) owner: Option<(IVec3, aktis_world::BlockId)>,
+    /// The block the next quads belong to (block entities, M16): their origin names it with
+    /// its state and kind ([`super::QuadKind::BlockEntity`] or [`super::QuadKind::Beam`]).
+    /// `None`: entity quads, attributed to the block holding their centre.
+    pub(crate) owner: Option<(IVec3, aktis_world::BlockId, super::QuadKind)>,
+    /// The entity type of the next entity quads (M19 task 5).
+    pub(crate) entity_type: super::EntityType,
 }
 
 impl<'a> Sink<'a> {
@@ -650,6 +653,7 @@ impl<'a> Sink<'a> {
             out: HashMap::new(),
             quads: 0,
             owner: None,
+            entity_type: super::EntityType::new(""),
         }
     }
 
@@ -687,14 +691,18 @@ impl<'a> Sink<'a> {
         };
         let layer = u16::try_from(layer).unwrap_or(u16::MAX);
         let origin = match self.owner {
-            Some((block, state)) => super::origin(block - key * 16, super::QuadKind::Block, state),
+            Some((block, state, kind)) => super::origin(block - key * 16, kind, state),
             None => {
                 // A hair back against the normal, so a face on a block boundary counts
                 // towards the block it closes off (the top of a painting belongs to its own
                 // block).
                 let inside = centre - n.normalize() * 1e-3;
                 let block = (inside + self.origin.as_vec3()).floor().as_ivec3();
-                super::origin(block - key * 16, super::QuadKind::Entity, aktis_world::AIR)
+                super::origin(
+                    block - key * 16,
+                    super::QuadKind::Entity,
+                    self.entity_type.raw(),
+                )
             }
         };
         target.push_quad(

@@ -202,11 +202,14 @@ pictures of the grid's block entities, player heads taking their skins from `ski
   min corner) to keep `f32` precise far from 0,0.
 - **Quad origins (M5, ADR 0015):** `MeshData::origins` has one `QuadOrigin { local, kind,
   state }` per quad: the block position relative to the section corner (`i8`s;
-  `block_pos(key)` gives the world position), `QuadKind::{Block, Fluid, Entity}` and the
-  block state (`AIR` for entities). Fluid faces carry the state that holds the fluid
+  `block_pos(key)` gives the world position), `QuadKind::{Block, Fluid, Entity,
+  BlockEntity, Beam}` and the block state. Fluid faces carry the state that holds the fluid
   (waterlogged blocks included); an entity quad takes the block holding its centre, moved
-  1/1000 against its normal so boundary faces count towards their own block. 6 bytes per
-  quad; only the shader-pack engine reads them.
+  1/1000 against its normal so boundary faces count towards their own block, and its
+  `state` holds the entity's type instead (`EntityType`, the entity id such as
+  `minecraft:pig` interned for the process; `QuadOrigin::entity_type()`; M19 task 5).
+  Block-entity quads are `BlockEntity` and beacon beams `Beam`, with their block's state
+  (M19 task 5; `Block` before). 6 bytes per quad; only the shader-pack engine reads them.
 - **`Vertex` (16 bytes, `Pod`), ADR 0006:**
 
   | Bytes | Field | wgpu format | Meaning |
@@ -456,7 +459,7 @@ the world, one `WorldMesh` per prop, so a pose edit never touches the world mesh
 
 | Piece | Detail |
 |---|---|
-| `prop_entity(&Prop)` | The entity a prop draws as (id `aktis:prop`): a player with the prop's pose, `skin` (its file key, or none for the default) and `slim`; an armor stand with the pose, `ShowArms`, `NoBasePlate` and `Small`. Feet at `position`, turned by `yaw` |
+| `prop_entity(&Prop)` | The entity a prop draws as (id `minecraft:player` or `minecraft:armor_stand` since M19 task 5, so shader packs give it that `entityId`): a player with the prop's pose, `skin` (its file key, or none for the default) and `slim`; an armor stand with the pose, `ShowArms`, `NoBasePlate` and `Small`. Feet at `position`, turned by `yaw` |
 | `mesh_props(props, assets, origin)` | `PropMeshes { origin, props }`: each prop through its own entity sink; `merged()` joins them for one upload |
 | `PropSource` | An `Arc<MeshAssets>` and the world's mesh origin. `update(&scene.props)` returns new meshes only when the props differ from the last call; `invalidate()` forces the next |
 | `RenderEngine::set_prop_source` | Default: ignored. The preview, the path tracer and the shader-pack engine keep it and call `update` at the top of each `render`, so every render path (viewport, export, jobs, headless, timeline frames) draws props |
@@ -479,8 +482,9 @@ from `MeshAssets::build_for_grid` with the same grid: it draws sign text and ban
 on the CPU and packs them into the shared texture array (ADR 0034; see
 [assets.md → Textures](assets.md#textures)). Geometry is Aktis's own tables (ADR 0035).
 Quads go through the entity sink (sections, fixed-point vertices, light as for entities), but
-their `QuadOrigin` is `QuadKind::Block` with the block's state, so shader packs see them as
-that block (decision 12).
+their `QuadOrigin` is `QuadKind::BlockEntity` with the block's state (M19 task 5;
+`QuadKind::Block` before), so shader packs draw them with `gbuffers_block` and the block's
+id (decision 12).
 
 In 26.x the sign boards, beds, chiseled bookshelves and the frames, stands and tables of
 bells, lecterns and enchanting tables are ordinary block models; done so far: **sign text**
@@ -587,7 +591,7 @@ is checked when meshing:
 - Each layer is four outward faces, cut where the texture repeats, tinted with the
   segment's colour, unshaded, emitting at 15 and in the translucent pass (decision 12).
   Each block row is its own light block in the path tracer (`QuadOrigin` at that row, with
-  the beacon's state).
+  the beacon's state; `QuadKind::Beam` since M19 task 5, for `gbuffers_beaconbeam`).
 - A beacon without a beam counts as `skipped`. A beam from y 64 is about 3,600 quads.
 
 **End portals and gateways** (`mesh/portal.rs`, task 7). The game draws a starfield in

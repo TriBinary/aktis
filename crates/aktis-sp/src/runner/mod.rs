@@ -31,6 +31,8 @@ pub use targets::{
     pack_format,
 };
 
+use std::collections::BTreeMap;
+
 use aktis_render::mesh::quad_indices;
 use aktis_render::{GpuContext, RenderError};
 
@@ -41,7 +43,7 @@ use crate::atlas::Atlas;
 use crate::compile::{
     CompiledProgram, ProgramLayout, ProgramOptions, SHADOW_FILTER_CONSTANT, TextureSlot, WorkGroups,
 };
-use crate::geometry::{PackMesh, PackVertex};
+use crate::geometry::{DrawGroup, PackMesh, PackVertex};
 use crate::pack::ShaderPack;
 use crate::programs::{ProgramSource, Stage};
 use crate::uniforms::{CustomUniforms, DrawKind, FrameInputs, Uniforms, Value, frame, write_block};
@@ -211,6 +213,10 @@ struct Program {
     /// (fragment output location, colour buffer).
     outputs: Vec<(u32, usize)>,
     warned_missing: std::cell::Cell<bool>,
+    /// One uniform buffer per entity or block-entity group drawn this frame (M19 task 5):
+    /// the groups differ in `entityId` / `blockEntityId`, and every write lands before the
+    /// frame's commands run, so they can't share [`Self::uniform_buffer`].
+    group_uniforms: std::cell::RefCell<Vec<wgpu::Buffer>>,
 }
 
 impl Program {
@@ -233,6 +239,83 @@ struct GpuWorld {
     index: Option<wgpu::Buffer>,
 }
 
+/// Entity and block-entity quads on the GPU (M19 task 5): one vertex buffer, each
+/// (group, id) a contiguous run drawn with its own `entityId` / `blockEntityId`.
+#[derive(Debug, Default)]
+struct GpuGroups {
+    origin: glam::IVec3,
+    vertices: Option<wgpu::Buffer>,
+    /// Indices for the largest run.
+    index: Option<wgpu::Buffer>,
+    /// (group, id, first quad, quads), sorted by group then id.
+    draws: Vec<(DrawGroup, i32, u32, u32)>,
+}
+
+impl GpuGroups {
+    /// Uploads `groups` (positions relative to `origin`). Runs past the device's largest
+    /// buffer are left out with a warning.
+    fn upload(
+        gpu: &GpuContext,
+        origin: glam::IVec3,
+        groups: &BTreeMap<(DrawGroup, i32), Vec<PackVertex>>,
+    ) -> Self {
+        use wgpu::util::DeviceExt;
+        let max = gpu.device.limits().max_buffer_size / PackVertex::SIZE;
+        let mut all: Vec<PackVertex> = Vec::new();
+        let mut draws = Vec::new();
+        let mut largest = 0;
+        for (&(group, id), vertices) in groups {
+            if (all.len() + vertices.len()) as u64 > max {
+                log::warn!("shader pack: too many entity vertices; {group:?} {id} left out");
+                continue;
+            }
+            let quads = (vertices.len() / 4) as u32;
+            if quads == 0 {
+                continue;
+            }
+            draws.push((group, id, (all.len() / 4) as u32, quads));
+            largest = largest.max(quads);
+            all.extend_from_slice(&vertices[..quads as usize * 4]);
+        }
+        if all.is_empty() {
+            return Self {
+                origin,
+                ..Self::default()
+            };
+        }
+        let buffer = |label, contents: &[u8], usage| {
+            gpu.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage,
+                })
+        };
+        Self {
+            origin,
+            vertices: Some(buffer(
+                "shader-pack entity vertices",
+                bytemuck::cast_slice(&all),
+                wgpu::BufferUsages::VERTEX,
+            )),
+            index: Some(buffer(
+                "shader-pack entity indices",
+                bytemuck::cast_slice(&quad_indices(largest)),
+                wgpu::BufferUsages::INDEX,
+            )),
+            draws,
+        }
+    }
+
+    fn gpu_bytes(&self) -> u64 {
+        self.vertices
+            .iter()
+            .chain(self.index.iter())
+            .map(wgpu::Buffer::size)
+            .sum()
+    }
+}
+
 /// A world upload in progress ([`ShaderPackRenderer::begin_world`]): sections are copied
 /// into one staging list per pass, and each list goes to a vertex buffer whenever it holds
 /// a batch (32 MiB). At most one batch per pass is held on the CPU.
@@ -245,6 +328,8 @@ pub struct WorldUpload {
     batch_vertices: usize,
     /// Quads in the largest batch (sizes the index buffer).
     largest: usize,
+    /// Entity and block-entity quads by (group, id), uploaded at the end (M19 task 5).
+    groups: BTreeMap<(DrawGroup, i32), Vec<PackVertex>>,
 }
 
 impl WorldUpload {
@@ -257,6 +342,12 @@ impl WorldUpload {
     /// Adds a section's vertices, uploading every batch that fills up.
     pub fn push(&mut self, gpu: &GpuContext, section: &crate::geometry::PackSection) {
         self.push_lists(gpu, [&section.solid, &section.cutout, &section.translucent]);
+        for (key, vertices) in &section.groups {
+            self.groups
+                .entry(*key)
+                .or_default()
+                .extend_from_slice(vertices);
+        }
     }
 
     /// Adds vertices for the solid, cutout and translucent passes.
@@ -317,6 +408,17 @@ pub struct ShaderPackRenderer {
     terrain_solid: Option<Program>,
     terrain_cutout: Option<Program>,
     water: Option<Program>,
+    /// Entity and block-entity programs (M19 task 5).
+    entities: Option<Program>,
+    entities_translucent: Option<Program>,
+    block: Option<Program>,
+    block_translucent: Option<Program>,
+    beaconbeam: Option<Program>,
+    /// Their shadow programs (unless `shadowEntities` / `shadowBlockEntities` is false).
+    shadow_entities: Option<Program>,
+    shadow_block: Option<Program>,
+    /// The pack's `entity.properties`, for the prop layer's `entityId`.
+    entity_ids: crate::block_ids::EntityIdMap,
     /// Distant Horizons programs (M8 task 8; only compiled with `DISTANT_HORIZONS`).
     dh_terrain: Option<Program>,
     dh_water: Option<Program>,
@@ -364,9 +466,11 @@ pub struct ShaderPackRenderer {
     resources: Resources,
     targets: Option<Targets>,
     world: GpuWorld,
-    /// The prop layer (M17 task 4, ADR 0037): drawn after the world in every terrain and
-    /// shadow pass, with the world's mesh origin.
-    props: GpuWorld,
+    /// The world's entity and block-entity quads (M19 task 5).
+    groups: GpuGroups,
+    /// The prop layer (M17 task 4, ADR 0037): entity groups drawn after the world's, with
+    /// the world's mesh origin.
+    props: GpuGroups,
     /// The uploaded atlas's layout (no texels), for the prop layer's vertices.
     atlas_layout: Option<Atlas>,
     quad: wgpu::Buffer,
@@ -614,6 +718,57 @@ impl ShaderPackRenderer {
                 hole: false,
             },
         );
+        // Entities and block entities (M19 task 5): opaque and cutout quads with Iris's
+        // alpha test (0.1), blended ones blended like water; their shadow programs unless
+        // `shadowEntities` / `shadowBlockEntities` is false.
+        let shadow_on = |key: &str| {
+            props
+                .get(key)
+                .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"))
+        };
+        for (role, name, default, on) in [
+            ("entities", "gbuffers_entities", Some(0.1), true),
+            (
+                "entities_translucent",
+                "gbuffers_entities_translucent",
+                Some(0.1),
+                true,
+            ),
+            ("block", "gbuffers_block", Some(0.1), true),
+            (
+                "block_translucent",
+                "gbuffers_block_translucent",
+                Some(0.1),
+                true,
+            ),
+            ("beaconbeam", "gbuffers_beaconbeam", None, true),
+            (
+                "shadow_entities",
+                "shadow_entities",
+                Some(0.1),
+                shadow_on("shadowEntities"),
+            ),
+            (
+                "shadow_block",
+                "shadow_block",
+                Some(0.1),
+                shadow_on("shadowBlockEntities"),
+            ),
+        ] {
+            if !on {
+                continue;
+            }
+            let source = set.resolve(name);
+            compile(
+                role,
+                source,
+                ProgramOptions {
+                    alpha_test: source.and_then(|p| alpha(&p.name, default)),
+                    clip: true,
+                    hole: false,
+                },
+            );
+        }
         // Distant Horizons programs, when far terrain is drawn (`DISTANT_HORIZONS`, M8 task 8).
         if pack.macros().contains_key("DISTANT_HORIZONS") {
             for (role, name) in [("dh_terrain", "dh_terrain"), ("dh_water", "dh_water")] {
@@ -822,6 +977,8 @@ impl ShaderPackRenderer {
         let shadow_solid = one(take(&mut programs, "shadow_solid"));
         let shadow_cutout = one(take(&mut programs, "shadow_cutout"));
         let shadow_water = one(take(&mut programs, "shadow_water"));
+        let shadow_entities = one(take(&mut programs, "shadow_entities"));
+        let shadow_block = one(take(&mut programs, "shadow_block"));
         let shadow_programs =
             shadow_solid.is_some() || shadow_cutout.is_some() || shadow_water.is_some();
         let setup = take(&mut programs, "setup");
@@ -844,6 +1001,11 @@ impl ShaderPackRenderer {
         let terrain_solid = one(take(&mut programs, "solid"));
         let terrain_cutout = one(take(&mut programs, "cutout"));
         let water = one(take(&mut programs, "water"));
+        let entities = one(take(&mut programs, "entities"));
+        let entities_translucent = one(take(&mut programs, "entities_translucent"));
+        let block = one(take(&mut programs, "block"));
+        let block_translucent = one(take(&mut programs, "block_translucent"));
+        let beaconbeam = one(take(&mut programs, "beaconbeam"));
         let dh_terrain = one(take(&mut programs, "dh_terrain"));
         let dh_water = one(take(&mut programs, "dh_water"));
         let dh_shadow = one(take(&mut programs, "dh_shadow"));
@@ -894,6 +1056,14 @@ impl ShaderPackRenderer {
             terrain_solid,
             terrain_cutout,
             water,
+            entities,
+            entities_translucent,
+            block,
+            block_translucent,
+            beaconbeam,
+            shadow_entities,
+            shadow_block,
+            entity_ids: pack.entity_ids(),
             dh_terrain,
             dh_water,
             dh_shadow,
@@ -925,7 +1095,8 @@ impl ShaderPackRenderer {
             resources: Resources::new(gpu, custom_textures),
             targets: None,
             world: GpuWorld::default(),
-            props: GpuWorld::default(),
+            groups: GpuGroups::default(),
+            props: GpuGroups::default(),
             atlas_layout: None,
             quad: buffer(
                 "full-screen quad",
@@ -972,6 +1143,8 @@ impl ShaderPackRenderer {
             .chain(self.begin.iter())
             .chain(self.shadow_solid.iter())
             .chain(self.shadow_cutout.iter())
+            .chain(self.shadow_entities.iter())
+            .chain(self.shadow_block.iter())
             .chain(self.dh_shadow.iter())
             .chain(self.shadow_water.iter())
             .chain(self.dh_shadow_water.iter())
@@ -984,9 +1157,14 @@ impl ShaderPackRenderer {
             .chain(self.dh_terrain.iter())
             .chain(self.terrain_solid.iter())
             .chain(self.terrain_cutout.iter())
+            .chain(self.entities.iter())
+            .chain(self.block.iter())
             .chain(self.deferred.iter())
             .chain(self.dh_water.iter())
             .chain(self.water.iter())
+            .chain(self.entities_translucent.iter())
+            .chain(self.block_translucent.iter())
+            .chain(self.beaconbeam.iter())
             .chain(self.composite.iter())
             .chain(self.final_computes.iter())
             .chain(self.final_pass.iter())
@@ -1061,7 +1239,8 @@ impl ShaderPackRenderer {
     /// [`Self::upload_world`].
     pub fn clear_world(&mut self) {
         self.world = GpuWorld::default();
-        self.props = GpuWorld::default();
+        self.groups = GpuGroups::default();
+        self.props = GpuGroups::default();
         self.clear_far();
     }
 
@@ -1079,26 +1258,19 @@ impl ShaderPackRenderer {
         origin: glam::IVec3,
         sections: &[crate::geometry::PackSection],
     ) {
-        use wgpu::util::DeviceExt;
-        let mut upload = Self::begin_world(gpu, origin);
+        // Props are entities: only their groups draw (M19 task 5).
+        let mut groups: BTreeMap<(DrawGroup, i32), Vec<PackVertex>> = BTreeMap::new();
         for s in sections {
-            upload.push(gpu, s);
+            for (key, vertices) in &s.groups {
+                groups.entry(*key).or_default().extend_from_slice(vertices);
+            }
         }
-        for pass in 0..3 {
-            upload.flush(gpu, pass);
-        }
-        let mut props = upload.world;
-        if upload.largest > 0 {
-            props.index = Some(
-                gpu.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("shader-pack prop indices"),
-                        contents: bytemuck::cast_slice(&quad_indices(upload.largest as u32)),
-                        usage: wgpu::BufferUsages::INDEX,
-                    }),
-            );
-        }
-        self.props = props;
+        self.props = GpuGroups::upload(gpu, origin, &groups);
+    }
+
+    /// The pack's `entity.properties` (M19 task 5): builds the prop layer's vertices.
+    pub fn entity_ids(&self) -> &crate::block_ids::EntityIdMap {
+        &self.entity_ids
     }
 
     /// Whether the pack's Distant Horizons programs built (it was compiled with
@@ -1174,7 +1346,8 @@ impl ShaderPackRenderer {
             .flatten()
             .map(|(b, _)| b.size())
             .chain(self.world.index.as_ref().map(wgpu::Buffer::size))
-            .sum()
+            .sum::<u64>()
+            + self.groups.gpu_bytes()
     }
 
     /// Uploads the world's pack vertices and its atlas (all at once; the app streams them
@@ -1200,6 +1373,7 @@ impl ShaderPackRenderer {
             staging: Default::default(),
             batch_vertices: ((max / (PackVertex::SIZE * 4)).max(1) * 4) as usize,
             largest: 0,
+            groups: BTreeMap::new(),
         }
     }
 
@@ -1221,8 +1395,9 @@ impl ShaderPackRenderer {
                     }),
             );
         }
+        self.groups = GpuGroups::upload(gpu, world.origin, &upload.groups);
         self.world = world;
-        self.props = GpuWorld::default();
+        self.props = GpuGroups::default();
         self.atlas_layout = Some(atlas.layout());
         self.resources.set_atlas(atlas.upload(gpu), atlas.size());
     }
@@ -1307,6 +1482,7 @@ impl ShaderPackRenderer {
             quad: &self.quad,
             quad_index: &self.quad_index,
             world: &self.world,
+            groups: &self.groups,
             props: &self.props,
             far: &self.far,
         };
@@ -1420,6 +1596,15 @@ impl ShaderPackRenderer {
         if let Some(p) = &self.terrain_cutout {
             ctx.world_pass(&mut encoder, p, 1, &flipped);
         }
+        // 4b. entities and props, then block entities (M19 task 5)
+        for (program, group) in [
+            (&self.entities, DrawGroup::Entities),
+            (&self.block, DrawGroup::BlockEntities),
+        ] {
+            if let Some(p) = program {
+                ctx.group_pass(&mut encoder, p, group, &flipped, false);
+            }
+        }
         // 5. depth before translucents: depthtex0 (so far) and depthtex1
         copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 1]);
         // 6. deferred
@@ -1452,6 +1637,16 @@ impl ShaderPackRenderer {
         }
         if let Some(p) = &self.water {
             ctx.world_pass(&mut encoder, p, 2, &flipped);
+        }
+        // 7b. blended entities and block entities, beacon beams (M19 task 5)
+        for (program, group) in [
+            (&self.entities_translucent, DrawGroup::EntitiesTranslucent),
+            (&self.block_translucent, DrawGroup::BlockEntitiesTranslucent),
+            (&self.beaconbeam, DrawGroup::Beams),
+        ] {
+            if let Some(p) = program {
+                ctx.group_pass(&mut encoder, p, group, &flipped, false);
+            }
         }
         // 8. full depth: depthtex0 and depthtex2 (no hand)
         copy_depth(&mut encoder, gpu, &self.depth_copy, targets, &[0, 2]);
@@ -1556,6 +1751,7 @@ impl ShaderPackRenderer {
             quad: &self.quad,
             quad_index: &self.quad_index,
             world: &self.world,
+            groups: &self.groups,
             props: &self.props,
             far: &self.far,
         };
@@ -1564,6 +1760,16 @@ impl ShaderPackRenderer {
         }
         if let Some(p) = &self.shadow_cutout {
             ctx.shadow_world_pass(encoder, p, 1);
+        }
+        // Opaque and cutout entities and block entities (M19 task 5); blended ones and
+        // beacon beams cast no shadow.
+        for (program, group) in [
+            (&self.shadow_entities, DrawGroup::Entities),
+            (&self.shadow_block, DrawGroup::BlockEntities),
+        ] {
+            if let Some(p) = program {
+                ctx.group_pass(encoder, p, group, &[false; BUFFERS], true);
+            }
         }
         // Far land and water with `dh_shadow` (M19 task 4), after the detail terrain of
         // the same kind, so shadowtex1 holds the far land and shadowtex0 the far water too.
@@ -1697,10 +1903,18 @@ const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
 
 fn phase_of(role: &str) -> Phase {
     match role {
-        "solid" | "cutout" | "water" | "dh_terrain" | "dh_water" => Phase::Gbuffers,
-        "shadow_solid" | "shadow_cutout" | "shadow_water" | "dh_shadow" | "dh_shadow_water" => {
-            Phase::Shadow
-        }
+        "solid"
+        | "cutout"
+        | "water"
+        | "dh_terrain"
+        | "dh_water"
+        | "entities"
+        | "entities_translucent"
+        | "block"
+        | "block_translucent"
+        | "beaconbeam" => Phase::Gbuffers,
+        "shadow_solid" | "shadow_cutout" | "shadow_water" | "dh_shadow" | "dh_shadow_water"
+        | "shadow_entities" | "shadow_block" => Phase::Shadow,
         "sky" | "stars" | "sun" | "moon" => Phase::Sky,
         "shadowcomp" => Phase::ShadowComp,
         _ => Phase::FullScreen,
@@ -2263,7 +2477,13 @@ fn build_program(
             // Translucent geometry blends as in the game, in the shadow pass too.
             None if matches!(
                 role,
-                "water" | "shadow_water" | "dh_water" | "dh_shadow_water"
+                "water"
+                    | "shadow_water"
+                    | "dh_water"
+                    | "dh_shadow_water"
+                    | "entities_translucent"
+                    | "block_translucent"
+                    | "beaconbeam"
             ) =>
             {
                 Some(TRANSLUCENT_BLEND)
@@ -2364,6 +2584,8 @@ fn build_program(
         "solid" | "shadow_solid" | "dh_terrain" | "dh_shadow" => 8,
         "cutout" | "shadow_cutout" => 10,
         "water" | "shadow_water" | "dh_water" | "dh_shadow_water" => 17,
+        "entities" | "entities_translucent" | "shadow_entities" => 11,
+        "block" | "block_translucent" | "beaconbeam" | "shadow_block" => 12,
         "sky" => 1,
         "sun" => 4,
         "moon" => 5,
@@ -2384,6 +2606,7 @@ fn build_program(
         samplers,
         outputs,
         warned_missing: std::cell::Cell::new(false),
+        group_uniforms: Default::default(),
     })
 }
 
@@ -2567,7 +2790,8 @@ struct PassContext<'a> {
     quad: &'a wgpu::Buffer,
     quad_index: &'a wgpu::Buffer,
     world: &'a GpuWorld,
-    props: &'a GpuWorld,
+    groups: &'a GpuGroups,
+    props: &'a GpuGroups,
     far: &'a GpuWorld,
 }
 
@@ -2586,6 +2810,50 @@ impl PassContext<'_> {
         self.gpu.queue.write_buffer(buffer, 0, &block.bytes);
     }
 
+    /// Writes the uniform blocks of `p`'s entity or block-entity draws (M19 task 5), one
+    /// buffer per draw with its `entityId` or `blockEntityId`; `None` per draw when the
+    /// program has no uniform block.
+    fn upload_group_uniforms(
+        &self,
+        p: &Program,
+        kind: DrawKind,
+        draws: &[(DrawGroup, i32)],
+    ) -> Vec<Option<wgpu::Buffer>> {
+        let Some(main) = &p.uniform_buffer else {
+            return vec![None; draws.len()];
+        };
+        let mut pool = p.group_uniforms.borrow_mut();
+        while pool.len() < draws.len() {
+            pool.push(self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(&p.name),
+                size: main.size(),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let mut values = self.base.with_draw(kind);
+        values.set("renderStage", Value::Int(p.render_stage));
+        draws
+            .iter()
+            .zip(pool.iter())
+            .map(|(&(group, id), buffer)| {
+                let (entity, block_entity) = if group.is_entity() {
+                    (id, -1)
+                } else {
+                    (-1, id)
+                };
+                values.set("entityId", Value::Int(entity));
+                values.set("blockEntityId", Value::Int(block_entity));
+                let block = write_block(&p.layout, &values);
+                if !block.missing.is_empty() && !p.warned_missing.replace(true) {
+                    log::warn!("{}: no value for {:?} (left at 0)", p.name, block.missing);
+                }
+                self.gpu.queue.write_buffer(buffer, 0, &block.bytes);
+                Some(buffer.clone())
+            })
+            .collect()
+    }
+
     /// The bind group of a pass: `writes[i]` = the side of buffer i the pass writes.
     fn bind_group(
         &self,
@@ -2593,8 +2861,19 @@ impl PassContext<'_> {
         flipped: &[bool; BUFFERS],
         writes: &[Option<usize>; BUFFERS],
     ) -> wgpu::BindGroup {
+        self.bind_group_with(p, flipped, writes, p.uniform_buffer.as_ref())
+    }
+
+    /// [`Self::bind_group`] with `uniforms` as the uniform block.
+    fn bind_group_with(
+        &self,
+        p: &Program,
+        flipped: &[bool; BUFFERS],
+        writes: &[Option<usize>; BUFFERS],
+        uniforms: Option<&wgpu::Buffer>,
+    ) -> wgpu::BindGroup {
         let mut entries = Vec::new();
-        if let Some(b) = &p.uniform_buffer {
+        if let Some(b) = uniforms {
             entries.push(wgpu::BindGroupEntry {
                 binding: 0,
                 resource: b.as_entire_binding(),
@@ -2930,8 +3209,7 @@ impl PassContext<'_> {
         rp.draw(0..vertices.len() as u32, 0..1);
     }
 
-    /// Draws one pass of the world and then the props (`pass` 0 solid, 1 cutout, 2
-    /// translucent).
+    /// Draws one pass of the world (`pass` 0 solid, 1 cutout, 2 translucent).
     fn world_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -2939,11 +3217,124 @@ impl PassContext<'_> {
         pass: usize,
         flipped: &[bool; BUFFERS],
     ) {
-        for world in [self.world, self.props] {
-            let kind = DrawKind::Terrain {
-                mesh_origin: world.origin,
+        let kind = DrawKind::Terrain {
+            mesh_origin: self.world.origin,
+        };
+        let world = self.world;
+        self.draw_world(encoder, p, world, pass, flipped, &self.targets.depth, kind);
+    }
+
+    /// The world's and then the props' draws of `group` (M19 task 5): (layer, id, first
+    /// quad, quads).
+    fn group_draws(&self, group: DrawGroup) -> Vec<(&GpuGroups, i32, u32, u32)> {
+        [self.groups, self.props]
+            .into_iter()
+            .flat_map(|g| {
+                g.draws
+                    .iter()
+                    .filter(move |d| d.0 == group)
+                    .map(move |&(_, id, first, quads)| (g, id, first, quads))
+            })
+            .collect()
+    }
+
+    /// Draws the entity or block-entity quads of `group` into the gbuffers, or with
+    /// `shadow` into the shadow map, one draw per id with its own uniforms (M19 task 5).
+    fn group_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        p: &Program,
+        group: DrawGroup,
+        flipped: &[bool; BUFFERS],
+        shadow: bool,
+    ) {
+        let draws = self.group_draws(group);
+        if draws.is_empty() {
+            return;
+        }
+        let shadow_targets = match (shadow, self.shadow) {
+            (true, None) => return,
+            (true, s) => s,
+            (false, _) => None,
+        };
+        // Every layer shares the world's mesh origin.
+        let origin = draws[0].0.origin;
+        let kind = if shadow {
+            DrawKind::Shadow {
+                mesh_origin: origin,
+            }
+        } else {
+            DrawKind::Terrain {
+                mesh_origin: origin,
+            }
+        };
+        let ids: Vec<(DrawGroup, i32)> = draws.iter().map(|d| (group, d.1)).collect();
+        let uniforms = self.upload_group_uniforms(p, kind, &ids);
+        let flipped = if shadow { &[false; BUFFERS] } else { flipped };
+        self.copy_conflicts(encoder, p, flipped);
+        let mut writes = [None; BUFFERS];
+        if !shadow {
+            for &(_, b) in &p.outputs {
+                writes[b] = Some(usize::from(flipped[b]));
+            }
+        }
+        let binds: Vec<wgpu::BindGroup> = uniforms
+            .iter()
+            .map(|u| self.bind_group_with(p, flipped, &writes, u.as_ref()))
+            .collect();
+        let (attachments, depth) = match shadow_targets {
+            Some(st) => {
+                let max = p
+                    .outputs
+                    .iter()
+                    .map(|(l, _)| *l as usize + 1)
+                    .max()
+                    .unwrap_or(0);
+                let mut a = vec![None; max];
+                for &(loc, b) in &p.outputs {
+                    if let Some(c) = &st.colors[b] {
+                        a[loc as usize] = Some(wgpu::RenderPassColorAttachment {
+                            view: &c.views[0],
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        });
+                    }
+                }
+                (a, &st.depth)
+            }
+            None => (
+                self.attachments(p, |b| usize::from(flipped[b])),
+                &self.targets.depth,
+            ),
+        };
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(&p.name),
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(p.render_pipeline());
+        for ((layer, _, first, quads), bind) in draws.iter().zip(&binds) {
+            let (Some(vertices), Some(index)) = (&layer.vertices, &layer.index) else {
+                continue;
             };
-            self.draw_world(encoder, p, world, pass, flipped, &self.targets.depth, kind);
+            rp.set_bind_group(0, bind, &[]);
+            rp.set_vertex_buffer(0, vertices.slice(..));
+            rp.set_index_buffer(index.slice(..), wgpu::IndexFormat::Uint32);
+            rp.draw_indexed(0..quads * 6, (first * 4) as i32, 0..1);
         }
     }
 
@@ -3013,12 +3404,9 @@ impl PassContext<'_> {
         }
     }
 
-    /// Draws one terrain pass of the world and then the props into the shadow map with a
-    /// shadow program.
+    /// Draws one terrain pass of the world into the shadow map with a shadow program.
     fn shadow_world_pass(&self, encoder: &mut wgpu::CommandEncoder, p: &Program, pass: usize) {
-        for world in [self.world, self.props] {
-            self.shadow_draw(encoder, p, world, pass);
-        }
+        self.shadow_draw(encoder, p, self.world, pass);
     }
 
     fn shadow_draw(

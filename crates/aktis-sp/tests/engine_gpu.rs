@@ -263,9 +263,10 @@ fn frame_clock_drives_time_and_previous_matrices() {
 }
 
 /// Props (M17 task 4, ADR 0037): the engine meshes the scene's props with its prop source
-/// and draws them in the terrain passes; moving the prop away leaves the sky.
+/// and draws them with `gbuffers_entities` (M19 task 5); moving the prop away leaves the
+/// sky.
 #[test]
-fn props_are_drawn_in_the_terrain_passes() {
+fn props_are_drawn_as_entities() {
     use aktis_render::mesh::{MeshAssets, PropSource, mesh_world};
     use aktis_scene::{Prop, PropKind};
     use aktis_sp::atlas::Atlas;
@@ -284,6 +285,8 @@ fn props_are_drawn_in_the_terrain_passes() {
     let files: BTreeMap<String, Vec<u8>> = [
         ("gbuffers_terrain.vsh", VSH),
         ("gbuffers_terrain.fsh", FSH),
+        ("gbuffers_entities.vsh", VSH),
+        ("gbuffers_entities.fsh", FSH),
         (
             "final.vsh",
             "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_Position = ftransform(); texcoord = gl_MultiTexCoord0.xy; }\n",
@@ -316,7 +319,13 @@ fn props_are_drawn_in_the_terrain_passes() {
     let assets = Arc::new(MeshAssets::build_for_grid(&stack, &grid, &[], &skins, 64));
     let mesh = mesh_world(&grid, &assets);
     let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
-    let pack_mesh = aktis_sp::geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default());
+    let pack_mesh = aktis_sp::geometry::build(
+        &mesh,
+        &grid,
+        &atlas,
+        &BlockIdMap::default(),
+        &Default::default(),
+    );
     let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
     assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
     renderer.upload_world(&gpu, &pack_mesh, &atlas);

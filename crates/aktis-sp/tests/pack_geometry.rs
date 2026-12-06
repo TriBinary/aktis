@@ -171,7 +171,7 @@ fn pack_vertices_carry_ids_light_and_atlas_coordinates() {
     let mesh = mesh_world(&grid, &assets);
     let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
     let ids = BlockIdMap::parse(IDS, &Default::default());
-    let pm = build(&mesh, &grid, &atlas, &ids);
+    let pm = build(&mesh, &grid, &atlas, &ids, &Default::default());
     assert_eq!(pm.origin, IVec3::new(-2, 0, -2));
     // Same vertex counts as the mesh, pass by pass.
     for (p, m) in pm.sections.iter().zip(&mesh.sections) {

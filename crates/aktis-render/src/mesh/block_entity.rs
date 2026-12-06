@@ -27,7 +27,7 @@ use super::text::{
     HANGING_LAYOUT, SIGN_LAYOUT, TEXT_MARGIN, TextLayout, draw_sign_text, supersampling,
     text_image_size,
 };
-use super::{MeshAssets, WorldMesh};
+use super::{MeshAssets, QuadKind, WorldMesh};
 
 /// The four sign shapes; each has its own board and text size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -610,7 +610,7 @@ pub fn mesh_block_entities(
     for e in grid.block_entities() {
         let before = sink.quads;
         let state = grid.state(e.pos);
-        sink.owner = Some((e.pos, grid.get(e.pos)));
+        sink.owner = Some((e.pos, grid.get(e.pos), QuadKind::BlockEntity));
         let base = (e.pos - mesh.origin).as_vec3();
         match &e.kind {
             BlockEntityKind::Sign(sign) => {
@@ -661,7 +661,7 @@ pub fn mesh_block_entities(
                 for (glow, rect) in [(false, rects[0]), (true, rects[1])] {
                     for (corners, uv, row) in beacon::segment_quads(seg, glow) {
                         // Each block row of the beam is its own light block.
-                        sink.owner = Some((IVec3::new(pos.x, row, pos.z), id));
+                        sink.owner = Some((IVec3::new(pos.x, row, pos.z), id, QuadKind::Beam));
                         sink.quad(
                             corners.map(|c| column + c),
                             uv.map(|t| rect_uv(&rect, t)),
@@ -680,7 +680,7 @@ pub fn mesh_block_entities(
     for &(pos, kind) in &be.portals {
         let before = sink.quads;
         if let Some(rect) = be.portal_pictures[kind as usize] {
-            sink.owner = Some((pos, grid.get(pos)));
+            sink.owner = Some((pos, grid.get(pos), QuadKind::BlockEntity));
             let base = (pos - mesh.origin).as_vec3();
             let uv = uv_rect(rect.uv[0], rect.uv[1], rect.uv[2], rect.uv[3]);
             for (dir, corners) in portal::faces(kind) {

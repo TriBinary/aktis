@@ -63,7 +63,8 @@ fn pose(p: PropPose) -> Pose {
     }
 }
 
-/// A prop as the entity the mesher draws. A player's skin file is looked up in the meshing
+/// A prop as the entity the mesher draws (id `minecraft:player` or `minecraft:armor_stand`,
+/// M19 task 5). A player's skin file is looked up in the meshing
 /// assets' skins under the prop's `skin` path (see `aktis_assets::Skins::insert_prop_skin`).
 pub fn prop_entity(p: &Prop) -> Entity {
     let kind = match p.kind {
@@ -84,8 +85,12 @@ pub fn prop_entity(p: &Prop) -> Entity {
             equipment: Default::default(),
         }),
     };
+    let id = match p.kind {
+        PropKind::Player => "minecraft:player",
+        PropKind::ArmorStand => "minecraft:armor_stand",
+    };
     Entity {
-        id: "aktis:prop".into(),
+        id: id.into(),
         pos: p.position.as_dvec3(),
         rotation: [p.yaw, 0.0],
         kind,
@@ -107,6 +112,7 @@ pub fn mesh_props(props: &[Prop], assets: &MeshAssets, origin: IVec3) -> PropMes
                 stats: Default::default(),
             };
             let mut sink = Sink::new(assets, origin);
+            sink.entity_type = super::EntityType::new(&e.id);
             let base: Vec3 = (e.pos - origin.as_dvec3()).as_vec3();
             super::living::draw(&mut sink, &assets.entities, &e, base);
             sink.merge_into(&mut mesh);
