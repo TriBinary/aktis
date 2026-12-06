@@ -1139,6 +1139,9 @@ detail area too) goes up as far pack vertices after the world. When only the wor
 the compiled pack is handed to the worker and reused (geometry only; Ready then reports 0 s
 compiling), unless the world's far terrain switches `DISTANT_HORIZONS` on or off or the
 option values changed (M19 task 1: always compiled again).
+The pack's resource-location custom textures (M19 task 3) are read from the world's asset
+stack (`PackWorld::stack`, kept from the load as `LoadedWorld::stack`) when the pack is
+built; a reused pack reads them again from the new world's stack.
 A new change drops the running build (it stops at the next step; compiling, once started,
 finishes). A failed build isn't retried until the pack or world changes or Reload. Leaving
 the engine frees the pack's world geometry (`ShaderPacks::release_world`: a running build

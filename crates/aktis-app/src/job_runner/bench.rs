@@ -209,6 +209,7 @@ fn m7_frame_times() {
         entities: Arc::clone(&w.shown_entities),
         assets: Arc::new(w.assets),
         celestial: w.celestial,
+        stack: Arc::clone(&w.stack),
         render_distance: (radius as f32 + 0.5) * 16.0,
         far: None,
     });

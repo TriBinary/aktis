@@ -572,6 +572,7 @@ impl Stage {
             entities: Arc::clone(&w.shown_entities),
             assets: Arc::new(w.assets),
             celestial: w.celestial,
+            stack: Arc::clone(&w.stack),
             render_distance: (w.radius as f32 + 0.5) * 16.0,
             far: w.far.clone(),
         });

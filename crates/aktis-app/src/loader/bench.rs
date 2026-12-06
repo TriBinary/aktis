@@ -251,7 +251,8 @@ fn m8_big_world() {
         aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
     );
     let celestial = CelestialTextures::load(&stack);
-    drop(stack);
+    // Kept with the world, as the app keeps it for shader packs (M19 task 3).
+    let stack = Arc::new(stack);
     let texture_bytes = assets.textures().bytes();
     t.row(&gpu, "Assets (texture array)", Some(texture_bytes));
 
@@ -296,6 +297,7 @@ fn m8_big_world() {
         entities: Arc::new(entities),
         assets: Arc::new(assets),
         celestial,
+        stack,
         render_distance: (radius as f32 + 0.5) * 16.0,
         far: None,
     });

@@ -20,6 +20,7 @@
 
 mod custom;
 pub mod images;
+mod raw;
 mod resources;
 pub mod shadow;
 mod targets;
@@ -508,6 +509,17 @@ impl ShaderPackRenderer {
     /// Compiles the overworld programs of `pack` and builds their pipelines. Programs that
     /// fail are skipped and listed in [`Self::errors`]; the frame runs without them.
     pub fn new(gpu: &GpuContext, pack: &ShaderPack) -> Result<Self, CompileError> {
+        Self::with_assets(gpu, pack, None)
+    }
+
+    /// Like [`Self::new`], with the world's asset stack for custom textures given as
+    /// resource locations (M19 task 3); without one they keep their samplers' usual
+    /// sources.
+    pub fn with_assets(
+        gpu: &GpuContext,
+        pack: &ShaderPack,
+        assets: Option<&aktis_assets::AssetStack>,
+    ) -> Result<Self, CompileError> {
         let compiler = ProgramCompiler::new()?;
         let set = pack.programs("minecraft:overworld");
         let props = pack.properties();
@@ -752,7 +764,7 @@ impl ShaderPackRenderer {
                 .map(|(s, &u)| u && can_store(s.format))
                 .collect(),
         };
-        let custom_textures = CustomTextures::load(gpu, pack);
+        let custom_textures = CustomTextures::load(gpu, pack, assets);
         let mut programs: Vec<(&'static str, Program)> = Vec::new();
         for (role, p) in compiled {
             let input = BuildInput {
@@ -982,6 +994,17 @@ impl ShaderPackRenderer {
     /// A view of [`Self::output`].
     pub fn output_view(&self) -> Option<&wgpu::TextureView> {
         self.targets.as_ref().map(|t| &t.output.1)
+    }
+
+    /// Reads the custom textures given as resource locations again from another world's
+    /// asset stack (a pack kept across world loads). Ones that didn't load when the pack was
+    /// built need a new build ([`Self::with_assets`]).
+    pub fn reload_resource_textures(
+        &mut self,
+        gpu: &GpuContext,
+        assets: &aktis_assets::AssetStack,
+    ) {
+        self.resources.custom.reload_resources(gpu, assets);
     }
 
     /// Takes the sun and moon textures ([`crate::sky::CelestialTextures::load`] reads them
@@ -1741,6 +1764,17 @@ fn build_program(
     let device = &gpu.device;
     let phase = phase_of(role);
     let compute = p.stage(Stage::Compute).is_some();
+    // Format and dimension of a custom image's or custom texture's texture.
+    let texture_of = |s: Source| -> Option<(wgpu::TextureFormat, wgpu::TextureDimension)> {
+        match s {
+            Source::Image(i) => Some((images[i].format, images[i].size.extent((1, 1)).0)),
+            Source::Custom(i) => customs.0[i]
+                .tex
+                .as_ref()
+                .map(|t| (t.texture.format(), t.texture.dimension())),
+            _ => None,
+        }
+    };
     let name = p.name.clone();
     let err = |m: String| format!("{name}: {m}");
     let features = device.features();
@@ -1751,15 +1785,17 @@ fn build_program(
         Source::Depth(_) | Source::DhDepth(_) | Source::ShadowTex(_) => {
             features.contains(wgpu::Features::FLOAT32_FILTERABLE)
         }
-        Source::Image(i) => matches!(
-            images[i].format.sample_type(None, Some(features)),
-            Some(wgpu::TextureSampleType::Float { filterable: true })
+        Source::Image(_) | Source::Custom(_) => matches!(
+            texture_of(s).map(|(f, _)| f.sample_type(None, Some(features))),
+            Some(Some(wgpu::TextureSampleType::Float { filterable: true }))
         ),
         _ => true,
     };
 
-    // A custom texture replaces the sampler's usual source in its stage.
+    // A custom texture replaces the sampler's usual source in its stage; the block atlas
+    // by resource location binds the atlas (M19 task 3).
     let source_of = |t: &TextureSlot| match customs.find(role, &t.name) {
+        Some(i) if customs.0[i].tex.is_none() => Source::Atlas,
         Some(i) => Source::Custom(i),
         None => sampled_source(&t.name, phase, watershadow, images),
     };
@@ -1767,9 +1803,10 @@ fn build_program(
         if t.is_image() {
             continue;
         }
-        // Custom images may be 1D, 3D or integer (M19 task 2); other sources are 2D.
-        let image = matches!(source_of(t), Source::Image(_));
-        if !image && !t.ty.starts_with("sampler2D") {
+        // Custom images and textures may be 1D, 3D or integer (M19 tasks 2, 3); other
+        // sources are 2D.
+        let free = matches!(source_of(t), Source::Image(_) | Source::Custom(_));
+        if !free && !t.ty.starts_with("sampler2D") {
             return Err(err(format!("{} {} isn't supported yet", t.ty, t.name)));
         }
     }
@@ -1904,11 +1941,12 @@ fn build_program(
     for t in p.layout.textures.iter().filter(|t| !t.is_image()) {
         let source = source_of(t);
         let (sample_type, view_dimension) = match source {
-            Source::Image(i) => {
+            Source::Image(_) | Source::Custom(_) => {
                 let info = p
                     .sampled(t.texture_binding)
                     .ok_or_else(|| err(format!("{} isn't a sampled texture", t.name)))?;
-                let format = images[i].format;
+                let (format, dimension) =
+                    texture_of(source).ok_or_else(|| err(format!("{} has no texture", t.name)))?;
                 let sample_type = match (info.kind, format.sample_type(None, Some(features))) {
                     (
                         Some(naga::ScalarKind::Float),
@@ -1918,12 +1956,12 @@ fn build_program(
                     | (Some(naga::ScalarKind::Sint), Some(f @ wgpu::TextureSampleType::Sint)) => f,
                     _ => {
                         return Err(err(format!(
-                            "{} {} doesn't fit its image's format {format:?}",
+                            "{} {} doesn't fit its texture's format {format:?}",
                             t.ty, t.name
                         )));
                     }
                 };
-                let dim = match (info.dim, info.arrayed, images[i].size.extent((1, 1)).0) {
+                let dim = match (info.dim, info.arrayed, dimension) {
                     (naga::ImageDimension::D1, false, wgpu::TextureDimension::D1) => {
                         wgpu::TextureViewDimension::D1
                     }
@@ -1935,7 +1973,7 @@ fn build_program(
                     }
                     _ => {
                         return Err(err(format!(
-                            "{} {} doesn't fit its image's size",
+                            "{} {} doesn't fit its texture's dimension {dimension:?}",
                             t.ty, t.name
                         )));
                     }
@@ -2507,7 +2545,10 @@ impl PassContext<'_> {
                 Source::AtlasSpecular => &r.atlas_specular.view,
                 Source::Lightmap => &r.lightmap.view,
                 Source::Noise => &r.noise.view,
-                Source::Custom(i) => &r.custom.0[i].tex.view,
+                Source::Custom(i) => match &r.custom.0[i].tex {
+                    Some(t) => &t.view,
+                    None => &r.atlas.view,
+                },
                 // Inside the shadow pass the shadow map is being drawn: stand-ins.
                 Source::ShadowTex(i) => match self.shadow {
                     Some(s) if phase_of(p.role) != Phase::Shadow => &s.copies[i].1,

@@ -78,6 +78,9 @@ pub struct PackWorld {
     pub assets: Arc<MeshAssets>,
     /// Sun and moon textures from the world's jar and resource packs.
     pub celestial: CelestialTextures,
+    /// The world's jar, mods and resource packs, for custom textures given as resource
+    /// locations (M19 task 3).
+    pub stack: Arc<aktis_assets::AssetStack>,
     /// View distance in blocks (`far`): the selection's radius plus half a chunk.
     pub render_distance: f32,
     /// Far terrain around the selection (M8 task 6; drawn by the preview so far).
@@ -244,7 +247,9 @@ fn build(
                 .with_option_values(&key.options);
             check()?;
             stage(BuildStage::Compiling);
-            let renderer = ShaderPackRenderer::new(gpu, &pack).context("starting the compiler")?;
+            let assets = world.as_ref().map(|w| &*w.stack);
+            let renderer = ShaderPackRenderer::with_assets(gpu, &pack, assets)
+                .context("starting the compiler")?;
             log::info!(
                 "shader pack {}: {} programs in {:.2} s, {} problems",
                 pack.name(),
@@ -329,6 +334,9 @@ fn build(
             );
         }
         renderer.set_celestial(gpu, &w.celestial);
+        if reused {
+            renderer.reload_resource_textures(gpu, &w.stack);
+        }
         log::info!(
             "shader pack {}: world geometry in {:.2} s",
             pack.name(),

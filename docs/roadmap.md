@@ -2746,7 +2746,36 @@ Answers (maintainer, 2026-12-06, all defaults):
       image writes from vertex stages (BSL's and Complementary's voxelisation) stay an
       error in wgpu, so those packs' shadow program fails with coloured light on.
       Not yet checked by eye (smoke-test row 120).
-- [ ] 3. **Raw and resource-location custom textures** (sp). *Verify:* fixture pack.
+- [x] 3. **Raw and resource-location custom textures** (sp). *Verify:* fixture pack.
+      Follow-up answers (maintainer, 2026-12-06, defaults): (1) raw `TEXTURE_1D/2D/3D`
+      (`TEXTURE_RECTANGLE` as 2D), pixel formats `RED/RG/RGB/RGBA/BGR/BGRA` and their
+      `_INTEGER` forms, types `(UNSIGNED_)BYTE/SHORT/INT`, `HALF_FLOAT`, `FLOAT`, converted
+      on the CPU to the closest wgpu format (RGB → RGBA); packed types only where wgpu has
+      the format, else logged. (2) A file shorter than its size is skipped and logged, a
+      longer one uses its start (warned). (3) Raw textures take the `.mcmeta` rule; integer
+      formats are always nearest. (4) Sampler type from the shader's declaration
+      (`sampler1D`, `sampler3D`, `usampler`/`isampler`), matched to the texture; a mismatch
+      fails the program. (5) Resource locations read through the world's asset stack (jar,
+      mods, resource packs) at every pack build, `.mcmeta` from the stack, animated
+      textures' first frame. (6) `minecraft:textures/atlas/blocks.png` binds the block
+      atlas (mips, atlas sampler); other atlases are logged and keep the usual source.
+      (7) Missing resources are logged and keep the usual source; the next build after a
+      world load picks them up. (8) `texture.begin/setup/shadowcomp.*` apply to those
+      passes; compute programs match by their pass, `final`'s as composite (task 2
+      leftovers). (9) Handmade-pack GPU test with exact pixels; Complementary's
+      `textureAtlas` checked; no new ADR.
+      Done (2026-12-06): `runner::raw` parses raw lines and converts texels; `runner::custom`
+      reads `Origin::{Pack, Resource, BlockAtlas}`, the new stages, an animation's first
+      frame, and forces nearest for unfilterable formats; programs bind 1D/3D/integer
+      custom textures matched to their declarations; `ShaderPackRenderer::with_assets` and
+      `reload_resource_textures`; the app keeps the world's asset stack (`PackWorld::stack`)
+      and passes it at every build, reloading on a kept pack. *Verified:*
+      `tests/textures_gpu.rs` (exact pixels: raw 3D LUT, 1D `R32F`, `R8UI` through
+      `usampler2D`, an animated resource-pack PNG and a reload from another stack, the
+      atlas by location). Limit: Complementary's `textureAtlas` isn't exercised, because
+      the programs that read it need `IRIS_FEATURE_CUSTOM_IMAGES`, which Aktis doesn't
+      define yet (open question in shader-packs.md). Packed internal formats
+      (`R11F_G11F_B10F`, `RGB10_A2`) are logged and skipped.
 - [ ] 4. **`dh_shadow`** (sp): far terrain in the shadow pass. *Verify:* far terrain casts shadows.
 - [ ] 5. **Cloud, weather and entity programs** (sp): `gbuffers_clouds`, `_weather`,
       `_entities`, `_block` for block entities (M16 decision 12: drawn as terrain until

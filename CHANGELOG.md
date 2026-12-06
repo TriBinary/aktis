@@ -22,6 +22,12 @@ uses [Semantic Versioning](https://semver.org/).
   `shadowcolorimgN` images and `image.<name>` custom images (1D, 2D, 3D, screen-relative,
   cleared or kept). BSL's coloured-light volume builds. ADR 0042.
 
+- Shader-pack custom textures: raw files (`TEXTURE_1D/2D/3D` with a format and size, such
+  as colour LUTs), resource locations (`namespace:path`, from the world's jar, mods and
+  resource packs; animated textures use their first frame) and the block atlas
+  (`minecraft:textures/atlas/blocks.png`) load, as do `texture.setup/begin/shadowcomp`
+  lines. Programs may read them through `sampler1D`, `sampler3D` and integer samplers.
+
 - Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
   of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
   per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a

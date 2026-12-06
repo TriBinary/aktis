@@ -18,7 +18,8 @@ v10.1.8 renders with shadows and Complementary Reimagined r5.10 renders. The par
 - the engine drives it from the app ("Engine").
 
 Compute passes and images run (M19 task 2, ADR 0042; see "Compute passes and images").
-Not yet: raw and resource-location custom textures, `dh_shadow` (far terrain casts no shadow), clouds/weather/hand/particles/entity programs (Aktis's
+Raw and resource-location custom textures load (M19 task 3; see "Custom textures").
+Not yet: `dh_shadow` (far terrain casts no shadow), clouds/weather/hand/particles/entity programs (Aktis's
 few entities are drawn as terrain), shadow culling and `shadowEntities`. See "Compatibility
 table" and "Performance". Pack options can be changed (M19 task 1, ADR 0041; see
 "Options"). `PackMesh::heap_bytes()` and
@@ -308,7 +309,7 @@ images")
 | Alpha test | Cutout terrain: 0.1 unless `alphaTest.<program>` (`GREATER x`, `off`); other programs only with `alphaTest.<program>` |
 | Samplers | `gtexture`/`tex`/`texture`: atlas in gbuffers, colortex0 in full-screen passes; `normals`/`specular`: LabPBR atlases or defaults; `lightmap`: a generated 16×16 daylight lightmap; `noisetex`: `texture.noise` (a custom texture) or 256² repeatable noise; custom textures (see "Custom textures") replace a sampler's source in their stage; `depthtex*`; `shadowtex0`/`watershadow` and `shadowtex1`, `shadow` (= shadowtex0, or shadowtex1 when some program declares `watershadow`), `shadowcolor`/`shadowcolor0–7`: the shadow map (see "Shadow pass"), or stand-ins (1×1 depth 1 = nothing shadowed; white) without a shadow pass, inside it, or for a shadowcolor no program writes or samples; unknown names: black (logged). Sampler kinds, one shared sampler each (`SamplerKind`): atlas (nearest + linear mips, repeat; atlas and its normal/specular maps); nearest + clamp (depth, `shadowtex0/1`, shadow stand-ins, unfilterable buffers and shadowcolors, `shadowcolorNNearest`, sun/moon, black; non-filtering); linear + clamp (filterable buffers and shadowcolors, lightmap); linear + repeat (noise); nearest + repeat (custom textures without `blur`; non-filtering). Custom textures use the kind their `.mcmeta` gives. `program_bindings()` reports textures and samplers per program |
 | Uniforms | Per program and frame: `frame()` + custom uniforms + `with_draw` (terrain / shadow / full screen) + `renderStage` (8 solid, 10 cutout, 17 translucent, also in the shadow pass; 0 passes), written with `write_block`; missing names logged once |
-| Not supported yet | The sunset fan, raw and resource-location custom textures (logged), mipmapped buffers, buffer scaling, `sampler3D`/integer samplers other than custom images' sampler names |
+| Not supported yet | The sunset fan, mipmapped buffers, buffer scaling, `sampler3D`/integer samplers other than custom images and custom textures |
 
 Checked with a handmade pack (`tests/runner_gpu.rs`): exact pixel values through terrain →
 deferred (depth mask) → water blend → two composite flips of colortex0 → final, the image
@@ -403,19 +404,28 @@ the game's night fog).
 BSL builds its horizon from `fogColor` too, so its horizon is now paler. That is the game's
 value, and BSL's images change accordingly.
 
-## Custom textures (M6 task 6, working)
+## Custom textures (M6 task 6, M19 task 3, working)
 
-`runner::custom`, with Iris as the behavioural reference (re-implemented). Lines in
-`shaders.properties`:
+`runner::custom` and `runner::raw`, with Iris as the behavioural reference (re-implemented,
+no code copied). Lines in `shaders.properties`:
 
 | Line | Applies to |
 |---|---|
-| `texture.gbuffers.<name>` | Gbuffers programs, the sky programs and the shadow programs (as Iris) |
+| `texture.gbuffers.<name>` | Gbuffers programs, the sky and the shadow programs (as Iris) |
+| `texture.setup/begin/shadowcomp.<name>` | Those passes, compute and full-screen (M19 task 3) |
 | `texture.prepare.<name>`, `texture.deferred.<name>` | Those passes |
-| `texture.composite.<name>` | Composite passes and `final` (as Iris) |
-| `texture.begin/setup/shadowcomp.<name>` | Ignored (Aktis doesn't run those passes; logged) |
+| `texture.composite.<name>` | Composite passes and `final`, with their compute programs (as Iris) |
 | `customTexture.<name>` | Every program, as a new sampler name |
 | `texture.noise` | `noisetex` in every program |
+
+Values:
+
+| Value | Loads |
+|---|---|
+| `path.png` | A PNG below `shaders/` (a leading `/` is allowed), RGBA8, one mip |
+| `path <type> <internalFormat> <w> [h] [d] <pixelFormat> <pixelType>` | A raw file (M19 task 3): `TEXTURE_1D`, `TEXTURE_2D`/`TEXTURE_RECTANGLE` (2D), `TEXTURE_3D`; pixel formats `RED RG RGB RGBA BGR BGRA` and their `_INTEGER` forms; types `(UNSIGNED_)BYTE/SHORT/INT`, `HALF_FLOAT`, `FLOAT`. Texels are converted on the CPU to the internal format's wgpu format (`images::image_format`; RGB → RGBA, missing channels 0 and alpha 1; integer data is normalised unless the pixel format is `_INTEGER` or the format is integer) and uploaded in file order. Packed internal formats and packed pixel types are logged and skipped. A file shorter than its size is skipped, a longer one cut (both logged) |
+| `namespace:path` | A resource location (M19 task 3): `assets/<namespace>/<path>` from the world's asset stack (jar, mods, resource packs), PNG or raw. An animated texture's first frame (`animation` `width`/`height`, else a square as wide as the image) |
+| `minecraft:textures/atlas/blocks.png` | The block atlas, with its mips and the atlas sampler. Other atlases are logged and skipped |
 
 How a line is matched and loaded:
 
@@ -423,18 +433,33 @@ How a line is matched and loaded:
   Other names match exactly. The first matching line wins. A custom texture replaces the
   sampler's usual source, including a buffer the program could otherwise read. The buffer
   still exists, and other stages still read and write it.
-- **Files:** the value is a path below `shaders/` (a leading `/` is allowed). The PNG is
-  decoded to RGBA8 with one mip level.
-- **Sampling:** the PNG's `<file>.mcmeta` sets `texture.blur` (linear) and `texture.clamp`
-  (clamp to edge). Without them it is nearest and repeating, as Iris.
-- **Unsupported:** raw textures (`path TEXTURE_3D RGB8 …`) and resource locations
-  (`minecraft:textures/…`) are logged and skipped, and so are missing or undecodable files.
-  The engine's built-in noise is used when `texture.noise` doesn't load.
+- **Sampler types:** custom textures may be 1D, 2D or 3D and float or integer. The
+  declaration must fit (`sampler1D`, `sampler3D`, `usampler2D`, …), or the program fails
+  with an error.
+- **Sampling:** `<file>.mcmeta` (from the pack, or from the asset stack for resource
+  locations) sets `texture.blur` (linear) and `texture.clamp` (clamp to edge). Without them
+  it is nearest and repeating, as Iris. Unfilterable formats (integer, 32-bit float without
+  `FLOAT32_FILTERABLE`) are always nearest.
+- **Resource locations and worlds:** `ShaderPackRenderer::with_assets(gpu, pack, stack)`
+  loads them when the pack is built; the app passes the loaded world's stack (kept as
+  `PackWorld::stack`). A pack kept across a world load calls `reload_resource_textures`,
+  which reads the textures that loaded again. Ones that didn't load at build time (no world
+  yet, a missing mod texture) keep their samplers' usual sources until the next build.
+- **Missing:** missing or undecodable files are logged and skipped, and their samplers keep
+  their usual sources. The engine's built-in noise is used when `texture.noise` doesn't
+  load.
 
 Tests:
 
-- Unit tests: parsing (stages, the dropped forms), matching (stage, buffer aliases,
-  `final` in composite, shadow in gbuffers) and `.mcmeta` → sampler.
+- Unit tests: parsing (stages including `setup/begin/shadowcomp`, raw and resource
+  values, the atlas, dropped forms), matching (stage, buffer aliases, `final` and its
+  compute programs in composite, shadow in gbuffers), `.mcmeta` → sampler, animation first
+  frames, raw parsing and conversion (`runner/raw.rs`).
+- `textures_gpu.rs` handmade pack (M19 task 3): a raw 3D RGBA8 LUT through `sampler3D`, a
+  raw 1D `R32F` ramp, a raw `R8UI` texture through `usampler2D` (one byte too many, cut),
+  an animated PNG from a handmade resource pack by resource location (first frame, then
+  read again from another stack), the block atlas by location; and without a stack the
+  resource location keeps the usual source.
 - `runner_gpu.rs` handmade pack: a checker PNG replaces `colortex3` in `final` and wins
   over what `deferred` wrote there. `customTexture.lutTex` samples it too, nearest and
   repeating at coordinates past 1. A 2-texel ramp with blur and clamp is linear between its
@@ -745,6 +770,14 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
   coloured block light) can't write images there in wgpu, so the whole shadow program
   fails with that option on. (Default: leave it failing with its message; a later task
   could move the image writes to the fragment stage, where most of them can go.)
+- Iris's feature flags (`iris.features.required/optional` → `IRIS_FEATURE_CUSTOM_IMAGES`,
+  `IRIS_FEATURE_COMPUTE_SHADERS`, …) aren't defined, so packs that gate features on them
+  (Complementary's coloured lighting, and with it the reflections that read
+  `customTexture.textureAtlas`) leave them off even though compute and images now run.
+  (Default: define the flags Aktis supports in a later task.)
+- A resource-location texture that didn't load when the pack was built (no world yet)
+  waits for the next build; a kept pack only reloads the ones that loaded. (Default: keep;
+  the app builds the pack with the world's stack.)
 - A program that runs several times a frame (none yet) would see only its last uniform
   values, since uniforms are written before the frame's commands run. Compute programs
   don't change that.

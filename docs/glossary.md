@@ -135,7 +135,7 @@
 | **Image (shader pack)** | A texture a program writes (or reads) by pixel: `colorimgN` (a colour buffer), `shadowcolorimgN`, or a custom image declared as `image.<name>` in `shaders.properties` (M19, ADR 0042). |
 | **Profile (shader pack)** | A named set of option values a pack offers (`profile.LOW = …`), such as a quality level; "Custom" when the values match none. |
 | **Border fog** | A shader pack's fog that fades terrain into the sky near the render distance (`far`), so the edge of the loaded world doesn't show (Complementary's `DoBorderFog`). |
-| **Custom texture** | An image a shader pack names in `shaders.properties` (`texture.<stage>.<sampler>=path.png`, `customTexture.<name>`, `texture.noise`) that a sampler reads instead of its usual texture; filtering from the PNG's `.mcmeta`. |
+| **Custom texture** | An image a shader pack names in `shaders.properties` (`texture.<stage>.<sampler>=path.png`, `customTexture.<name>`, `texture.noise`) that a sampler reads instead of its usual texture; filtering from the file's `.mcmeta`. The value is a PNG in the pack, a raw file with its format and size, a resource location (`namespace:path`, from the world's assets) or the block atlas. |
 | **Custom uniform** | A value a pack computes from built-in inputs with an expression in `shaders.properties` (`uniform.float.timeAngle=…`). |
 | **Standard macros** | The `MC_*` / `IRIS_*` macros a pack's shaders and properties see (`aktis_sp::macros`). |
 | **Patcher** | The step that rewrites a pack's preprocessed legacy GLSL into core GLSL with explicit bindings and locations (`aktis_sp::compile`, ADR 0014). |

@@ -245,6 +245,9 @@ pub struct LoadedWorld {
     pub assets: MeshAssets,
     /// Sun and moon textures for shader packs (from the jar and resource packs).
     pub celestial: CelestialTextures,
+    /// The jar, mods and resource packs the world was loaded with: shader packs read
+    /// custom textures given as resource locations from it (M19 task 3).
+    pub stack: Arc<AssetStack>,
     /// The moon's phase textures for the path tracer (M12 task 10); `None` if not found.
     pub moon: Option<Arc<aktis_assets::MoonPhases>>,
     /// The cloud map for both engines (M12 task 8); `None` if not found.
@@ -515,6 +518,7 @@ fn load(
         quad_grid,
         assets,
         celestial,
+        stack: Arc::new(stack),
         moon,
         clouds,
         tags,
@@ -1092,6 +1096,7 @@ pub(crate) mod tests {
             entities: b.entities,
             assets: Arc::new(assets),
             celestial: CelestialTextures::load(&stack),
+            stack: Arc::new(stack),
             render_distance: 24.0,
             far: None,
         })

@@ -547,6 +547,13 @@ M19 task 2 (compute passes and images) added:
 | aktis-sp | `programs.rs`: `groups_files_and_resolves_fallbacks` (compute files kept apart, letters up to the first gap, `setup` without letters, `final.csh`, compute-only pass indices, `compute_base`), `disabled_programs_fall_back_or_drop_out` (a disabled letter is skipped). `compile/images.rs`: `group_counts` (relative and fixed groups, odd sizes, 1 × 1), `numbers_in_constructors`. `runner/images.rs`: `image_lines_parse` (3D integer, relative, 1D, bad format, missing scale), `formats_map`. `tests/compute_gpu.rs` (GPU): `compute_passes_and_images_run_in_order`, a handmade pack: `setup` fills a custom `r32ui` image that `begin` increments read-write (11, 12, 13, then 11 after a resize), `shadowcomp` writes shadowcolor0 after the shadow clear, `workGroupsRender = vec2(0.5)` covers exactly the lower-left quarter, a compute program samples colortex2 while writing `colorimg2` and reads the copy; exact pixels and program order. `tests/pack_census.rs`: compute programs are compiled and listed per group; `AKTIS_TEST_SP_OPTIONS=NAME=value,…` sets option values first (BSL's `MULTICOLORED_BLOCKLIGHT=true` builds its `shadowcomp`) |
 | aktis-app | Shader-pack builds ask for `aktis_sp::OPTIONAL_FEATURES` (checked by the GPU tests above and smoke-test row 120) |
 
+M19 task 3 (raw and resource-location custom textures) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-sp | `runner/raw.rs`: `lines_parse` (1D/2D/3D/rectangle, `_INTEGER` and BGR forms, bad sizes, packed formats rejected), `texels_convert` (RGB → RGBA, BGR swap, normalised and integer data, half floats, short and long files). `runner/custom.rs`: parsing of `setup/begin/shadowcomp` stages, raw and resource values, the block atlas and other atlases; `applies` for compute programs and `final`; `animated_textures_keep_their_first_frame`. `tests/textures_gpu.rs` (GPU): `raw_and_resource_location_textures_load`, a handmade pack and resource pack: raw 3D RGBA8 LUT through `sampler3D`, raw 1D `R32F` ramp, raw `R8UI` through `usampler2D` (file one byte long, cut), an animated PNG by resource location (first frame, then read again from another stack), the block atlas by location; without a stack the location keeps the usual source; exact pixels |
+| aktis-app | `loader.rs` and `shader_pack.rs` keep the world's asset stack for the pack (covered by the existing loader and shader-pack tests) |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It

@@ -60,6 +60,50 @@ pub fn texture_from_texels(
     Tex { texture, view }
 }
 
+/// Creates a 1D, 2D or 3D texture from tightly packed texels (`bpp` bytes each), one mip.
+pub fn texture_with(
+    gpu: &GpuContext,
+    label: &str,
+    format: wgpu::TextureFormat,
+    dimension: wgpu::TextureDimension,
+    size: [u32; 3],
+    texels: &[u8],
+    bpp: usize,
+) -> Tex {
+    let extent = wgpu::Extent3d {
+        width: size[0],
+        height: size[1],
+        depth_or_array_layers: size[2],
+    };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        texels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bpp as u32 * size[0]),
+            rows_per_image: Some(size[1]),
+        },
+        extent,
+    );
+    let view = texture.create_view(&Default::default());
+    Tex { texture, view }
+}
+
 /// The game's lightmap for a clear day, 16 × 16 (x = block light, y = sky light): what
 /// `lightmap` samples at `(lmcoord · 256 − 8) / 16`. Block light is warm, sky light white,
 /// both on the game's brightness curve (level / (4 − 3 · level) with gamma).
