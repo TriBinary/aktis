@@ -621,6 +621,12 @@ M21 task 1 (Image variants) added:
 |---|---|
 | aktis-app | `project_file/tests.rs`: `variants_change_only_sun_sky_and_fog` (`of`, `matches`, `apply` keeps camera and water; a variant with only a name and one sun value reads defaults), `render_variants_makes_one_job_per_variant` (one job per variant in order, "Gate · Dusk" labels, only sun, sky and fog differ from the base, none without variants); the Image round trip carries a variant and a Video project and job snapshots drop them. `history/tests.rs`: `variant_edits_are_steps`. Render variants in the app is checked by hand (smoke-test row 125) |
 
+M21 task 6 (Diorama preset) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-app | `iso.rs`: `diorama_sets_view_clip_and_background_and_frames_the_box` (orthographic NE view, lens kept, clip box at the area, transparent background; all eight corners of the area project inside a 16:9 canvas and fill more than 90 % of one side). The button is checked by hand (smoke-test row 128) |
+
 M21 task 4 (copy settings) added:
 
 | Crate | Tests |
@@ -780,5 +786,6 @@ cargo run --release
 | 125 | Image project, Path Tracer at 64 spp: Save variant; change sun altitude and fog, Save variant; on a saved view press Render variants; Undo the second variant's Update after changing it; save and reopen | Clicking a variant changes sun, sky and fog only and highlights it; the bar counts "1 / 2", "2 / 2"; the strip gets two renders labelled "View · Variant 1" and "View · Variant 2" with their lighting; Cancel during the first stops both; the variants come back after reopening |
 | 126 | Video project at 1280 × 720, 24 fps, ProRes, with an HDR sky map and a fog change: File › Save as Template… "Film" with World off; again with the same name (note shows); Home › New video › Start from › Templates › Film; Create | The dialog switches to Video at 1280 × 720, 24 fps; the new project has the sky map, fog, engine and ProRes output, no world, the default camera and no keys; the template folder appears once in `templates/` |
 | 127 | Image project open, another project with an HDR sky, ProRes Video output and 1024 spp: File › Copy Settings From…, pick it; tick only Sun and sky and Render; Copy; Undo; then copy into a Video project with Output ticked | Output is greyed for the Image project; sun, sky (with its image) and samples change, the camera and fog don't; Undo puts the sun and sky back but keeps the samples; the Video project gets the ProRes output |
+| 128 | Image project with a loaded world, Path Tracer: Inspector › Camera › Diorama; render; Undo | The camera turns to an isometric view of the whole loaded area, clipped at its edges, on a transparent background (checkerboard); the render's PNG has alpha; one Undo restores camera, clip box and sky |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

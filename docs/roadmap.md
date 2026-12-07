@@ -3089,8 +3089,15 @@ Answers (maintainer, 2026-12-07, all defaults):
       pass. Not checked by hand: smoke row 127 open.
 - [ ] 5. **Inspect a block** (app): click a block in the viewport to see its state and
       material, and jump to its material override (M14). *Verify:* CPU pick test.
-- [ ] 6. **Diorama preset** (app): orthographic camera (M11), clip box (M18) and transparent
+- [x] 6. **Diorama preset** (app): orthographic camera (M11), clip box (M18) and transparent
       background (M12) in one step. *Verify:* preset sets all three.
+      *Done:* 2026-12-07. `iso::diorama`; a Diorama button under Isometric in Inspector ›
+      Camera. Choices made while building (flagged): the view is centred on the loaded
+      area with Height fitted to show all of it on the canvas (5 % margin), the camera at
+      least half the area's diagonal + 16 blocks back; the Height slider now reaches 4096
+      blocks (`iso::MAX_ORTHO_HEIGHT`) so a big area fits; greyed without a world. Tests:
+      1 new (`diorama_sets_view_clip_and_background_and_frames_the_box`); 1 118 workspace
+      tests pass. Not checked by hand: smoke row 128 open.
 - [ ] 7. **Dockable panels and several open projects** (app). *Verify:* layout saved and restored.
 - [ ] 8. **`.aktis` as a macOS document package** (app, scripts). *Verify:* Finder shows one icon.
 - [ ] 9. **Translations** (app) *(app.md)*: English first, strings in one module, Chinese next.

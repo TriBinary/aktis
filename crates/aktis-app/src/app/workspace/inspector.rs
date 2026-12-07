@@ -198,6 +198,7 @@ impl AktisApp {
         let mut sky_pick: Option<Option<usize>> = None;
         let mut skybox_folder = false;
         let mut iso_pick = None;
+        let mut diorama = false;
         let mut panorama_canvas = false;
         let mut prop_actions = Vec::new();
         let mut keys = Keys {
@@ -288,7 +289,7 @@ impl AktisApp {
                                 ui,
                                 egui::Slider::new(
                                     &mut cam.ortho_height,
-                                    aktis_scene::MIN_ORTHO_HEIGHT..=1024.0,
+                                    aktis_scene::MIN_ORTHO_HEIGHT..=iso::MAX_ORTHO_HEIGHT,
                                 )
                                 .logarithmic(true),
                             )
@@ -316,6 +317,19 @@ impl AktisApp {
                             {
                                 iso_pick = Some(corner);
                             }
+                        }
+                    });
+                });
+                keys.spacer(ui, |ui| {
+                    theme::row(ui, "", |ui| {
+                        let loaded = self.session.world.is_some();
+                        if ui
+                            .add_enabled(loaded, egui::Button::new("Diorama").small())
+                            .on_hover_text("Isometric, clipped, no sky")
+                            .on_disabled_hover_text("No world")
+                            .clicked()
+                        {
+                            diorama = true;
                         }
                     });
                 });
@@ -772,6 +786,15 @@ impl AktisApp {
             let grid = self.session.world.as_ref().map(|w| &*w.blocks.grid);
             let target = iso::target(grid, &edit.camera);
             edit.camera = iso::preset(&edit.camera, corner, target);
+        }
+        // Diorama (M21 task 6): view, clip box and background in one edit (one undo step).
+        if diorama && let Some(world) = &self.session.world {
+            let (w, h) = self.canvas.size();
+            iso::diorama(
+                &mut edit,
+                *world.blocks.grid.selection(),
+                w as f32 / h as f32,
+            );
         }
         // Projection, shape and mask aren't keyed: they go to the base scene.
         if edit.camera.projection != shown_before.camera.projection {

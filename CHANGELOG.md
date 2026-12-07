@@ -8,6 +8,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Diorama preset: Inspector › Camera › Diorama sets an isometric view of the whole loaded
+  area, a clip box at its edges and a transparent background in one step. The
+  orthographic Height now goes up to 4096 blocks.
+
 - Copy settings: File › Copy Settings From… copies chosen groups of settings (camera, sun
   and sky, water, fog, materials, post, render, output) from another project into the open
   one. The scene groups are one undo step.
