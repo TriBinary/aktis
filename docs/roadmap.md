@@ -3107,7 +3107,18 @@ Answers (maintainer, 2026-12-07, all defaults):
       1 new (`diorama_sets_view_clip_and_background_and_frames_the_box`); 1 118 workspace
       tests pass. Not checked by hand: smoke row 128 open.
 - [ ] 7. **Dockable panels and several open projects** (app). *Verify:* layout saved and restored.
-- [ ] 8. **`.aktis` as a macOS document package** (app, scripts). *Verify:* Finder shows one icon.
+- [x] 8. **`.aktis` as a macOS document package** (app, scripts). *Verify:* Finder shows one icon.
+      *Done:* 2026-12-07. ADR 0047; `scripts/macos-info-plist.sh` (used by
+      `package-macos.sh`, checked with `plutil -lint`) exports
+      `io.github.tribinary.aktis.project` (conforms to `com.apple.package`) and claims it
+      as a document type; `project_dir::pick_project` makes Open…, Locate… and Copy
+      Settings' Open… file pickers for `aktis`/`toml` on macOS. Choices made while
+      building (flagged): the document icon is system-drawn from the app icon
+      (`CFBundleTypeIconSystemGenerated`, macOS 11+) instead of a new `.icns`; the picker
+      also takes `project.aktis.toml`, so unbundled builds still open projects; role
+      Editor, so a double-click starts Aktis on Home. Tests:
+      `a_picked_package_or_its_file_opens_the_folder`; 1 125 workspace tests pass. Not
+      checked by hand: smoke row 133 (Finder's one icon needs an installed app).
 - [ ] 9. **Translations** (app) *(app.md)*: English first, strings in one module, Chinese next.
       *Verify:* every UI string comes from the module.
 - [x] 10. **Pass viewer and pass PNGs** (pt, app) *(M15 leftover, batch B answer 8)*: show one

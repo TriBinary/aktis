@@ -50,11 +50,18 @@ The disk image holds `Aktis.app` and a link to `/Applications`:
 ```
 Aktis.app/Contents/
   Info.plist        io.github.tribinary.aktis, macOS 11.0+, version from the tag,
-                    CFBundleIconFile = Aktis
+                    CFBundleIconFile = Aktis; exports the `.aktis` project type
+                    as a document package (scripts/macos-info-plist.sh, ADR 0047)
   MacOS/            aktis, ffmpeg, the OIDN/TBB dylibs (found through @executable_path)
   Resources/        Aktis.icns, README, CHANGELOG, licences, licenses/oidn/,
                     licenses/fonts/, licenses/ffmpeg/
 ```
+
+`scripts/macos-info-plist.sh <version>` prints the `Info.plist`; the packaging script
+checks it with `plutil -lint`. Its exported type (`io.github.tribinary.aktis.project`,
+extension `aktis`, conforming to `com.apple.package`) makes Finder show project folders
+as one file with a document icon the system draws from the app icon
+(`CFBundleTypeIconSystemGenerated`). **Never change the type identifier.**
 
 The script signs the dylibs, ffmpeg and then the bundle **ad hoc** (`codesign --sign -`, no
 certificate), because Apple Silicon won't run unsigned code, and then builds a compressed

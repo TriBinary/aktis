@@ -269,7 +269,7 @@ impl AktisApp {
                     dialog = dialog.set_directory(dir);
                 }
                 let picked = if action == ReplaceProject::Open {
-                    dialog.set_title("Open project folder").pick_folder()
+                    project_dir::pick_project(dialog.set_title("Open project"))
                 } else {
                     dialog
                         .set_title("Open project file")
@@ -609,9 +609,9 @@ impl AktisApp {
                         }
                     });
                 if ui.button("Open…").clicked()
-                    && let Some(dir) = rfd::FileDialog::new()
-                        .set_title("Copy settings from")
-                        .pick_folder()
+                    && let Some(dir) = project_dir::pick_project(
+                        rfd::FileDialog::new().set_title("Copy settings from"),
+                    )
                 {
                     picked = Some(dir);
                 }

@@ -218,7 +218,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/workspace/deliver.rs` | Video › Deliver: output presets, format details, ffmpeg, destination, what a render covers, the frame at the playhead and the render queue |
 | `app/workspace/viewport.rs` | The viewport: engines at the canvas times the Preview scale, overlays, frame guide, composition guides and safe areas, Key camera, the job's view; `view_area_ui` (Viewport \| Map switch, M18) |
 | `app/workspace/video.rs` | Video parts: playback, the transport bar, Camera moves, the Orbit helper, the bottom panel, the render queue (adding jobs to the destination), jobs and encoding |
-| `project_dir.rs` | Project folders (M9): finding a picked project (`locate`: folder, its file, or a format-1 file), folder names, Save into a folder (refuses unrelated folders), a format-1 file's folder, the shown name, `thumbnail.png` (box-filtered to 512 px) |
+| `project_dir.rs` | Project folders (M9): picking one (`pick_project`: a file picker on macOS, where `.aktis` is a document package, ADR 0047), finding a picked project (`locate`: folder, its file, or a format-1 file), folder names, Save into a folder (refuses unrelated folders), a format-1 file's folder, the shown name, `thumbnail.png` (box-filtered to 512 px) |
 | `recent.rs` | The recent-projects list (`Recents`, up to 50, most recent first) and the Minecraft `Library` (install folders, resource and shader pack lists), both in `app.ron` |
 | `project_file.rs` | `ProjectFile`: the project file format (format 2: mode, canvas, views, variants (`Variant`, `variant_jobs`, `variant_label`); reading format 1; sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
 | `output.rs` | `Canvas` (`[canvas]`: sides clamped per mode, lock-aware resizing, swap, aspect label, fitting to the GPU limit, the preview size), `PreviewScale`, `OutputSettings` / `OutputFormat` (`[output]`) |
@@ -526,7 +526,7 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
 |---|---|---|
 | Home | — | Shows the Home screen (see "Home screen"); the project stays open, with its world, and Continue returns to it |
 | New… | Cmd/Ctrl-N | Opens the New Project dialog on the open project's mode (see "New Project dialog"); Home's New Image / New Video open it on that mode |
-| Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder") |
+| Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder"). On macOS (M21 task 8, ADR 0047) it's a file picker for `aktis` packages or the `project.aktis.toml` inside a folder (`project_dir::pick_project`), as are Home › Locate… and Copy Settings' Open… |
 | Open File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
 | Open Structure… | — | Picks a `.nbt`, `.schem` or `.litematic` file and makes it the open project's world, like choosing a save (M18 task 4, ADR 0040): it loads with the Project panel's instance (without one, a note asks for it) and the camera frames it. Not an undo step, as choosing a save isn't |
 | Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
@@ -1686,6 +1686,9 @@ project file, if any, joins the recents).
   accept; writing tiles straight to disk: M22 task 7.)
 - M15: the dump hash changes when a post setting is keyed on the timeline, so such dumps
   don't continue after a post edit. (Default: accept.)
+- M21 task 8 (ADR 0047): double-clicking a project in Finder starts Aktis on Home without
+  opening it (Apple "open document" events aren't handled). (Decided at M21: out of
+  scope.)
 - M21 task 11: a merge that finishes after its project was closed leaves its PNG and EXR
   in `renders/` without a history entry. (Default: accept.)
 - M21 task 3: templates can't be renamed or deleted in the app (use the file manager in

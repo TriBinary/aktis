@@ -415,7 +415,7 @@ impl AktisApp {
         let picked = if legacy {
             dialog.add_filter("Aktis project", &["toml"]).pick_file()
         } else {
-            dialog.pick_folder()
+            project_dir::pick_project(dialog)
         };
         let Some(picked) = picked else {
             return Ok(());

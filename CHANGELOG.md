@@ -8,6 +8,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- macOS: Finder shows an Aktis project folder as one file with a document icon, and the
+  project dialogs pick it as a file. Double-clicking a project starts Aktis but doesn't
+  open it yet.
+
 - Unicode text on signs and text displays: characters outside the font's bitmap pages
   (Chinese, Japanese, most symbols) now draw with the game's Unicode fallback font instead
   of a hollow box.

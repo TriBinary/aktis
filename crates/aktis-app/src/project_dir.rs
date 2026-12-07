@@ -36,6 +36,27 @@ impl Location {
     }
 }
 
+/// Extensions an open dialog accepts for a project where projects are picked as files
+/// ([`PICKS_FILES`]): the `.aktis` package, or the project file inside a folder the system
+/// doesn't show as a package (a build run without the app bundle).
+pub const PICK_EXTENSIONS: [&str; 2] = [FOLDER_EXTENSION, "toml"];
+
+/// Whether open dialogs pick a project as a file: on macOS, where the app bundle declares
+/// `.aktis` a document package (ADR 0047) and folder pickers can't choose packages.
+pub const PICKS_FILES: bool = cfg!(target_os = "macos");
+
+/// Shows `dialog` to pick a project: a file with [`PICK_EXTENSIONS`] on macOS, else a
+/// folder. [`locate`] takes either answer.
+pub fn pick_project(dialog: rfd::FileDialog) -> Option<PathBuf> {
+    if PICKS_FILES {
+        dialog
+            .add_filter("Aktis project", &PICK_EXTENSIONS)
+            .pick_file()
+    } else {
+        dialog.pick_folder()
+    }
+}
+
 /// Whether `dir` is a project folder (holds `project.aktis.toml`).
 pub fn is_project_folder(dir: &Path) -> bool {
     dir.join(FILE_NAME).is_file()
@@ -404,6 +425,22 @@ mod tests {
             Some(Path::new("/p/C.aktis"))
         );
         assert_eq!(root_of(Path::new("/p/flyover.aktis.toml")), None);
+    }
+
+    /// M21 task 8 (ADR 0047): the file picker used on macOS accepts a `.aktis` package and
+    /// the project file inside a plain folder, and both open the same project.
+    #[test]
+    fn a_picked_package_or_its_file_opens_the_folder() {
+        let ext = |p: &Path| p.extension().unwrap().to_str().unwrap().to_owned();
+        let dir = temp("pick");
+        let root = dir.join("Tower.aktis");
+        let file = save(&root, &ProjectFile::default()).unwrap();
+        for picked in [&root, &file] {
+            assert!(PICK_EXTENSIONS.contains(&ext(picked).as_str()));
+            assert_eq!(locate(picked).unwrap(), Location::Folder(root.clone()));
+        }
+        assert_eq!(PICKS_FILES, cfg!(target_os = "macos"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

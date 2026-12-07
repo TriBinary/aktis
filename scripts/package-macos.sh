@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the macOS release disk image: an `Aktis.app` bundle with the OIDN runtime and the
-# LGPL ffmpeg inside, ad-hoc signed, next to a link to /Applications (ADR 0021, ADR 0024).
+# LGPL ffmpeg inside, ad-hoc signed, next to a link to /Applications (ADR 0021,
+# ADR 0024); its Info.plist comes from scripts/macos-info-plist.sh (ADR 0047).
 #
 #   scripts/package-macos.sh <aktis-binary> <oidn-dir> <ffmpeg-dir> <version> <out.dmg>
 #
@@ -21,30 +22,9 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/Aktis.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
-# CFBundleVersion must be numbers and dots: drop a pre-release suffix such as `-beta.1`.
-short="${version%%-*}"
-cat > "$app/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleDisplayName</key><string>Aktis</string>
-  <key>CFBundleExecutable</key><string>aktis</string>
-  <key>CFBundleIconFile</key><string>Aktis</string>
-  <key>CFBundleIdentifier</key><string>io.github.tribinary.aktis</string>
-  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>Aktis</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>$short</string>
-  <key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-</dict>
-</plist>
-EOF
+# Bundle keys and the `.aktis` document package type (ADR 0047).
+"$root/scripts/macos-info-plist.sh" "$version" > "$app/Contents/Info.plist"
+plutil -lint "$app/Contents/Info.plist"
 
 # The binary's @executable_path rpath (crates/aktis-app/build.rs) finds the dylibs here.
 cp "$bin" "$app/Contents/MacOS/aktis"
