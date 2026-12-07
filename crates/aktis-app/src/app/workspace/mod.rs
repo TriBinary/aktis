@@ -3,6 +3,7 @@
 //! Image workspace (task 8).
 
 mod deliver;
+mod dock;
 mod file;
 mod header;
 mod image;
@@ -65,43 +66,14 @@ impl AktisApp {
         );
     }
 
-    /// Video › Animate.
+    /// Video › Animate: the transport bar under the docked panes (Project, Camera moves,
+    /// Inspector, Timeline, viewport; `dock.rs`).
     fn animate_ui(&mut self, ui: &mut egui::Ui) {
-        if self.timeline_panel.open {
-            egui::Panel::bottom("timeline")
-                .resizable(true)
-                .default_size(280.0)
-                .min_size(120.0)
-                .show(ui, |ui| self.bottom_panel_ui(ui));
-        } else {
-            egui::Panel::bottom("timeline_bar")
-                .resizable(false)
-                .show(ui, |ui| self.bottom_panel_ui(ui));
-        }
         egui::Panel::bottom("transport")
             .resizable(false)
             .show(ui, |ui| self.transport_ui(ui));
-        egui::Panel::left("project")
-            .default_size(theme::SIDE_WIDTH)
-            .frame(theme::side_frame())
-            .show(ui, |ui| {
-                let job = self.job_active();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
-                    theme::rule(ui);
-                    self.camera_moves_ui(ui);
-                });
-            });
-        egui::Panel::right("settings")
-            .default_size(theme::INSPECTOR_WIDTH)
-            .frame(theme::bar_frame(egui::Margin::ZERO))
-            .show(ui, |ui| {
-                self.inspector_ui(ui);
-            });
         self.pack_options_panel(ui);
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.view_area_ui(ui));
+        self.dock_ui(ui);
     }
 
     /// Right-drag look: hides and grabs the cursor for the drag and turns the camera by raw
@@ -305,6 +277,7 @@ impl AktisApp {
                     theme::set_reduce_motion(&ctx, self.reduce_motion);
                 }
             });
+            self.window_menu_ui(ui);
         });
     }
 

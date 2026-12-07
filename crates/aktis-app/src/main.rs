@@ -18,6 +18,7 @@ mod inspect;
 mod iso;
 mod job;
 mod job_runner;
+mod layout;
 mod lens;
 mod loader;
 mod map_view;

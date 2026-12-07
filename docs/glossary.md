@@ -35,6 +35,7 @@
 | **Colormap** | A 256×256 image (`textures/colormap/grass.png`, `foliage.png`, `dry_foliage.png`) looked up by a biome's temperature and downfall to colour grass and leaves. |
 | **Tint kind** | Which colour a tinted face takes: grass, foliage, dry foliage, water, or a fixed colour (`aktis_render::mesh::TintKind`). |
 | **Biome blend** | Averaging a tint over the biomes in a square around each block (radius 0–7, default 2) so biome edges fade (`aktis_render::mesh::BiomeTinting`). |
+| **Pane** | One dockable part of the workspace (Project, Views, Inspector, Renders or Timeline, viewport), shown as a tab (`layout::Pane`, ADR 0048). |
 | **Document package** | On macOS, a folder Finder shows as one file because an installed app declares its extension a package type; `.aktis` project folders are one (ADR 0047). |
 | **Unihex** | A font provider holding the game's Unicode fallback glyphs as hex text in a zip (`unifont.zip`); Aktis reads only the characters a world's text uses (`Font::load_for`, M21 task 12). |
 | **Unknown block** | A block state without a blockstate file or model (modded, or newer than the jar); marked with a magenta-black cube or hidden. |

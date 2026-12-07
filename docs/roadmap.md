@@ -3107,6 +3107,18 @@ Answers (maintainer, 2026-12-07, all defaults):
       1 new (`diorama_sets_view_clip_and_background_and_frames_the_box`); 1 118 workspace
       tests pass. Not checked by hand: smoke row 128 open.
 - [ ] 7. **Dockable panels and several open projects** (app). *Verify:* layout saved and restored.
+      *7a done:* 2026-12-07. ADR 0048; `egui_dock` 0.22; `layout.rs` (`Pane`, default
+      layouts, `Layouts` per mode with a version in `app.ron`) and
+      `app/workspace/dock.rs`; Window menu (pane checkboxes, Reset Layout). Choices made
+      while building (flagged): the Project panel and Views (Image: views and variants;
+      Video: camera moves) are separate panes; Deliver, the transport bar and the
+      shader-pack options panel stay fixed; no floating windows; a reopened pane goes to
+      its default side of the whole area; the bottom pane keeps its size when the Timeline
+      is collapsed. Tests: 5 in `layout.rs`; 1 130 workspace tests pass. Checked in the app
+      (a temporary bundle): panes and tabs draw, the Window menu lists the panes, the layout
+      was restored after a restart; this caught a wrong default split, now fixed and
+      tested, and the fixed default seen. Not checked by hand: smoke row 134. 7b
+      (several open projects) is next.
 - [x] 8. **`.aktis` as a macOS document package** (app, scripts). *Verify:* Finder shows one icon.
       *Done:* 2026-12-07. ADR 0047; `scripts/macos-info-plist.sh` (used by
       `package-macos.sh`, checked with `plutil -lint`) exports

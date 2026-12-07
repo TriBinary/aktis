@@ -28,6 +28,8 @@ wgpu = "30"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
 # monochrome_emoji_fonts: the symbols the UI draws (⏶ ⏷ ✕ ⚠ ▲ ▼); without it they are boxes.
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+# Dockable workspace panels (ADR 0048); 0.22 is the release for egui 0.37.
+egui_dock = { version = "0.22", features = ["serde"] }
 naga = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"

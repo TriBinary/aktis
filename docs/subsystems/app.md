@@ -204,7 +204,9 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `template.rs` | Project templates (M21 task 3): `dir` (`templates/` in the settings folder), `of` (what a template keeps), `save` (replacing one of the same name), `list` (by name), `copy_scene_files` (sky images into a template or a new project) |
 | `new_project.rs` | `NewProject`: per-mode presets, `take_template`, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
 | `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), Skins › Download (M16), each instance with its client jar and the resource and shader packs added to it (Forget) |
-| `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: the bar, notes, bottom panel, Project panel, Inspector, viewport), the File and Edit menus and project notes, fly camera, undo/redo |
+| `app/workspace/mod.rs` | The workspace (`workspace_ui`: the bar, notes, then the page: Image and Video › Animate dock their panes, `dock.rs`), the File, Edit and Window menus and project notes, fly camera, undo/redo |
+| `app/workspace/dock.rs` | The docked panes (M21 task 7a): `egui_dock`'s tab viewer drawing each `layout::Pane` for the mode, and the Window menu |
+| `layout.rs` | Workspace layout (M21 task 7a, ADR 0048): `Pane`, the default layout per mode, reopening a closed pane, checking a saved layout, `Layouts` (one per mode, versioned, in `app.ron`) |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
 | `app/workspace/header.rs` | The workspace bar: the ΑΚΤΙΣ mark (Home), File and Edit, name and `•`, mode, the canvas chip and its popover, Video's fps and length, the engine choice, and Render (Video: Animate / Deliver too) |
@@ -482,6 +484,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `mode`, `views` | The open project's mode and an Image project's views |
 | `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
 | `reduce_motion` | Edit › Reduce motion; missing = `false` |
+| `layouts` | M21 task 7a: the docked workspace's layout per mode (`image`, `video`; `egui_dock` trees) and `version`; missing or another version = the default layouts (see "Workspace layout") |
 | `autosave_era` | `true` from M9 task 9 on: the session's scene, timeline, canvas and output are no longer restored at start-up (the project file is). Missing in older state, whose untitled session is restored once |
 | `new_project_location` | Where the New Project dialog last created a project; missing = `~/Aktis Projects` |
 | `project.instance` / `world` | Chosen game folder and save folder |
@@ -1339,7 +1342,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 
 | Area | Content |
 |---|---|
-| Left | Project panel, then **Camera moves** with Orbit… (see "Orbit helper") |
+| Left | Project panel, then **Camera moves** with Orbit… (see "Orbit helper"), as two panes |
 | Centre | Viewport (canvas frame, guides, safe areas, the camera path in the preview) |
 | Transport bar (under the viewport) | \|◀ to the in point, ◀ previous key (any property, more than half a frame away), ▶/‖ Play (K), ▶ next key, ▶\| to the last frame before out, Loop, time, frame (drag to scrub). Greyed while a job runs |
 | Bottom | The Timeline (dope sheet; its header keeps fps, duration, in and out) |
@@ -1372,6 +1375,33 @@ animated yet it turns its stopwatch on with a key at the playhead
 | Centre | The frame at the playhead, with the transport bar under it |
 | Bottom | The render queue (see "Render queue"): Add animation (no dialog when there is a destination), Add still, Start, Cancel, Clear finished, the job list |
 
+### Workspace layout (M21 task 7a, ADR 0048)
+
+The Image workspace and Video › Animate are docked with `egui_dock` (`layout.rs`,
+`app/workspace/dock.rs`). The areas in the two tables above are the **default layout**;
+each is a pane with a tab:
+
+| Pane | Image | Video › Animate |
+|---|---|---|
+| Project | The Project panel | The Project panel |
+| Views | Views and Variants | Camera moves |
+| Inspector | The Inspector | The Inspector |
+| Bottom | Renders (the strip) | Timeline |
+| Viewport | The viewport, a render or a comparison | The viewport |
+
+- Drag a tab onto another pane's tabs to stack it, or to an edge to split. Every pane but
+  the viewport has a close button. No floating windows.
+- **Window** menu (bar, after Edit; greyed on Deliver): a checkbox per closable pane
+  (ticking reopens it on its default side: left for Project and Views, right for the
+  Inspector, bottom for the bottom pane) and **Reset Layout**.
+- One layout per mode is saved in `app.ron` (`layouts`, with a version): a saved layout
+  without the viewport, with a pane twice, with a floating window or of another version
+  is replaced by the default.
+- Not docked: the bar and notes, the Video transport bar (under the panes), the
+  shader-pack options panel (right edge) and the Deliver page.
+- The look is `theme::dock_style`: tab bars on the window background, panes on the panel
+  fill, 1 pt rules between them.
+
 ### Autosave and recovery (M9 task 9)
 
 | What | Does |
@@ -1395,7 +1425,7 @@ playback, render queue or Output section; the Inspector has no ◆.
 
 | Area | Content |
 |---|---|
-| Left | Project panel, then **Views**, then **Variants** (M21 task 1) |
+| Left | Project panel, then the **Views** pane: Views, then **Variants** (M21 task 1) |
 | Centre | The live viewport, a finished render, or two renders compared |
 | Right | The Inspector (see "Video workspace": Camera, Light, Render, Post) |
 | Bottom | The **Renders** strip |

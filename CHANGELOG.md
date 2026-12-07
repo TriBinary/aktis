@@ -8,6 +8,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Dockable panels: in the Image workspace and Video › Animate, the Project, Views (or
+  Camera moves), Inspector and Renders (or Timeline) panes can be moved, stacked and
+  closed. The layout is kept per mode; the new Window menu reopens panes and resets the
+  layout.
+
 - macOS: Finder shows an Aktis project folder as one file with a document icon, and the
   project dialogs pick it as a file. Double-clicking a project starts Aktis but doesn't
   open it yet.

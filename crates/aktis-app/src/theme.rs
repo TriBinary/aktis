@@ -705,10 +705,48 @@ pub fn no_widen<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     out
 }
 
-/// Width of the workspace's left panel (points).
-pub const SIDE_WIDTH: f32 = 264.0;
 /// Width of the Inspector (points).
 pub const INSPECTOR_WIDTH: f32 = 288.0;
+
+/// The docked workspace's look (M21 task 7a): tab bars on the window background, panel
+/// fill under the tabs, thin rules between panes.
+pub fn dock_style(style: &egui::Style) -> egui_dock::Style {
+    let mut s = egui_dock::Style::from_egui(style);
+    s.dock_area_padding = None;
+    s.main_surface_border_stroke = egui::Stroke::NONE;
+    s.tab_bar.bg_fill = BG;
+    s.tab_bar.hline_color = LINE;
+    s.tab_bar.corner_radius = egui::CornerRadius::ZERO;
+    s.separator.width = 1.0;
+    s.separator.color_idle = LINE;
+    s.separator.color_hovered = LINE_STRONG;
+    s.separator.color_dragged = DIM;
+    s.tab.tab_body.bg_fill = PANEL;
+    s.tab.tab_body.stroke = egui::Stroke::NONE;
+    s.tab.tab_body.inner_margin = Margin::ZERO;
+    s.tab.tab_body.corner_radius = egui::CornerRadius::ZERO;
+    s.tab.active.bg_fill = PANEL;
+    s.tab.active.text_color = INK;
+    s.tab.focused.bg_fill = PANEL;
+    s.tab.focused.text_color = INK;
+    s.tab.inactive.bg_fill = BG;
+    s.tab.inactive.text_color = DIM;
+    s.tab.hovered.bg_fill = RAISED;
+    s.tab.hovered.text_color = INK;
+    for t in [
+        &mut s.tab.active,
+        &mut s.tab.focused,
+        &mut s.tab.inactive,
+        &mut s.tab.hovered,
+    ] {
+        t.outline_color = Color32::TRANSPARENT;
+        t.corner_radius = egui::CornerRadius::ZERO;
+    }
+    s.buttons.close_tab_color = DIM;
+    s.buttons.close_tab_active_color = INK;
+    s.buttons.close_tab_bg_fill = RAISED;
+    s
+}
 
 /// The frame of a side panel: panel fill and a 12 point margin.
 pub fn side_frame() -> egui::Frame {

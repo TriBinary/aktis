@@ -244,40 +244,21 @@ impl AktisApp {
         if !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.image.showing = Showing::Live;
         }
-        egui::Panel::bottom("renders")
-            .resizable(true)
-            .default_size(150.0)
-            .min_size(90.0)
-            .frame(theme::bar_frame(egui::Margin::symmetric(12, 8)))
-            .show(ui, |ui| self.filmstrip_ui(ui));
-        egui::Panel::left("project")
-            .default_size(theme::SIDE_WIDTH)
-            .frame(theme::side_frame())
-            .show(ui, |ui| {
-                let job = self.job_active();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
-                    theme::rule(ui);
-                    self.views_ui(ui);
-                    theme::rule(ui);
-                    self.variants_ui(ui);
-                });
-            });
-        egui::Panel::right("settings")
-            .default_size(theme::INSPECTOR_WIDTH)
-            .frame(theme::bar_frame(egui::Margin::ZERO))
-            .show(ui, |ui| self.inspector_ui(ui));
         self.pack_options_panel(ui);
+        // Project, Views, Inspector, Renders and the viewport are docked (`dock.rs`).
+        self.dock_ui(ui);
+    }
+
+    /// The Image workspace's viewport pane: the engine, or a render or comparison picked in
+    /// the Renders strip.
+    pub(in crate::app) fn image_viewport_ui(&mut self, ui: &mut egui::Ui) {
         let showing = self.image.showing.clone();
-        let busy = self.engines_busy();
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| match showing {
-                _ if busy => self.view_area_ui(ui),
-                Showing::Live => self.view_area_ui(ui),
-                Showing::Render(file) => self.render_view_ui(ui, &file),
-                Showing::Compare { a, b, split } => self.compare_ui(ui, &a, &b, split),
-            });
+        match showing {
+            _ if self.engines_busy() => self.view_area_ui(ui),
+            Showing::Live => self.view_area_ui(ui),
+            Showing::Render(file) => self.render_view_ui(ui, &file),
+            Showing::Compare { a, b, split } => self.compare_ui(ui, &a, &b, split),
+        }
     }
 
     /// The header's right side: ▶ Render Image, or progress with Stop and Cancel.
@@ -718,7 +699,7 @@ impl AktisApp {
 
     /// Views: saved cameras with a picture each; click to go there. Saving, updating,
     /// renaming and deleting are undo steps (the views are in the history).
-    fn views_ui(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::app) fn views_ui(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Views");
         let ctx = ui.ctx().clone();
         let current = self.current_view();
@@ -806,7 +787,7 @@ impl AktisApp {
 
     /// Variants (M21 task 1): saved sun, sky and fog; click to use one; Render variants
     /// renders the current view once per variant. Edits are undo steps.
-    fn variants_ui(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::app) fn variants_ui(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Variants");
         let mut go = None;
         let mut update = None;
@@ -893,7 +874,7 @@ impl AktisApp {
     }
 
     /// The Renders strip: Live, Export…, then the renders newest first.
-    fn filmstrip_ui(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::app) fn filmstrip_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut action = None;
         let shown_file = match &self.image.showing {

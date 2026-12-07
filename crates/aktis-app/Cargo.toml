@@ -21,6 +21,7 @@ aktis-pt.workspace = true
 aktis-sp.workspace = true
 eframe.workspace = true
 egui.workspace = true
+egui_dock.workspace = true
 glam.workspace = true
 serde.workspace = true
 rfd.workspace = true

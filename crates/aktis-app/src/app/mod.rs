@@ -193,6 +193,8 @@ struct Saved {
     ffmpeg_path: Option<PathBuf>,
     /// Edit › Reduce motion: no UI animations.
     reduce_motion: bool,
+    /// The docked workspace's layout per mode (M21 task 7a).
+    layouts: crate::layout::Layouts,
 }
 
 impl Saved {
@@ -401,6 +403,8 @@ pub struct AktisApp {
     copy_settings: Option<crate::copy_settings::Dialog>,
     /// Edit › Reduce motion (saved): UI animations off.
     reduce_motion: bool,
+    /// The docked workspace's layout per mode (M21 task 7a, `crate::layout`).
+    layouts: crate::layout::Layouts,
     /// Where the last project was created (saved); `None` = `~/Aktis Projects`.
     new_project_location: Option<PathBuf>,
     scene: Scene,
@@ -628,6 +632,7 @@ impl AktisApp {
             save_template: None,
             copy_settings: None,
             reduce_motion: saved.reduce_motion,
+            layouts: saved.layouts,
             new_project_location: saved.new_project_location,
             session: Session {
                 render_state,
@@ -1017,6 +1022,7 @@ impl eframe::App for AktisApp {
             queue: self.queue.clone(),
             ffmpeg_path: self.ffmpeg_choice.clone(),
             reduce_motion: self.reduce_motion,
+            layouts: self.layouts.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }
