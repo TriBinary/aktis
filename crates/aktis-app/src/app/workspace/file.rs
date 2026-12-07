@@ -140,19 +140,16 @@ impl AktisApp {
             self.save_project();
         }
     }
-    /// New/Open: asks about unsaved changes first.
+    /// New/Open: since M21 task 7b the project opens in a new tab and the open one stays
+    /// (`tabs.rs`), so nothing is asked; not while a render runs.
     pub(in crate::app) fn request_replace(&mut self, action: ReplaceProject) {
         if self.job_active() {
             self.project_notes = vec![(false, "A render is running".to_owned())];
             return;
         }
-        if self.has_unsaved_changes() {
-            self.confirm = Some(action);
-        } else {
-            self.replace_project(action);
-        }
+        self.replace_project(action);
     }
-    /// The "Save changes?" dialog for a pending New/Open.
+    /// The "Save changes?" dialog for closing a project.
     pub(in crate::app) fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(action) = self.confirm.clone() else {
             return;
@@ -197,6 +194,21 @@ impl AktisApp {
         });
         match read {
             Ok((project, file)) => {
+                // Already open: bring its tab to the front.
+                match self.open_tab_of(&file) {
+                    Some(None) => {
+                        self.screen = Screen::Workspace;
+                        return;
+                    }
+                    Some(Some(i)) => {
+                        self.switch_project(i);
+                        return;
+                    }
+                    None => {}
+                }
+                if !self.make_room_for_project() {
+                    return;
+                }
                 self.apply_project(project, Some(file.clone()), true);
                 self.offer_recovery(Some(&file));
                 self.screen = Screen::Workspace;
@@ -280,12 +292,20 @@ impl AktisApp {
                     self.open_path(&path);
                 }
             }
+            ReplaceProject::Close => self.close_front_project(),
             ReplaceProject::Job(id) => match self.queue.get(id).map(|j| j.project()) {
-                Some(Ok(file)) => self.apply_project(file, None, true),
+                Some(Ok(file)) => {
+                    if self.make_room_for_project() {
+                        self.apply_project(file, None, true);
+                    }
+                }
                 Some(Err(e)) => self.project_notes = vec![(true, e)],
                 None => {}
             },
             ReplaceProject::Structure(path) => {
+                if !self.make_room_for_project() {
+                    return;
+                }
                 self.autosaver.reset();
                 self.reset_untitled();
                 self.mode = ProjectMode::Image;

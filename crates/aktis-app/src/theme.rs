@@ -708,6 +708,16 @@ pub fn no_widen<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// Width of the Inspector (points).
 pub const INSPECTOR_WIDTH: f32 = 288.0;
 
+/// `name` cut to `max` characters with an ellipsis (tab labels).
+pub fn short_name(name: &str, max: usize) -> String {
+    if name.chars().count() <= max {
+        return name.to_owned();
+    }
+    let mut s: String = name.chars().take(max.saturating_sub(1)).collect();
+    s.push('…');
+    s
+}
+
 /// The docked workspace's look (M21 task 7a): tab bars on the window background, panel
 /// fill under the tabs, thin rules between panes.
 pub fn dock_style(style: &egui::Style) -> egui_dock::Style {
@@ -756,6 +766,13 @@ pub fn side_frame() -> egui::Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_names_end_in_an_ellipsis() {
+        assert_eq!(short_name("Castle", 18), "Castle");
+        assert_eq!(short_name("A very long project name", 10), "A very lo…");
+        assert_eq!(short_name("Жёлтый замок", 6), "Жёлты…");
+    }
 
     /// Runs one frame at `time` seconds and returns what `f` returns.
     fn frame<R>(ctx: &egui::Context, time: f64, mut f: impl FnMut(&egui::Context) -> R) -> R {

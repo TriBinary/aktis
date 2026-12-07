@@ -3106,7 +3106,7 @@ Answers (maintainer, 2026-12-07, all defaults):
       blocks (`iso::MAX_ORTHO_HEIGHT`) so a big area fits; greyed without a world. Tests:
       1 new (`diorama_sets_view_clip_and_background_and_frames_the_box`); 1 118 workspace
       tests pass. Not checked by hand: smoke row 128 open.
-- [ ] 7. **Dockable panels and several open projects** (app). *Verify:* layout saved and restored.
+- [x] 7. **Dockable panels and several open projects** (app). *Verify:* layout saved and restored.
       *7a done:* 2026-12-07. ADR 0048; `egui_dock` 0.22; `layout.rs` (`Pane`, default
       layouts, `Layouts` per mode with a version in `app.ron`) and
       `app/workspace/dock.rs`; Window menu (pane checkboxes, Reset Layout). Choices made
@@ -3119,6 +3119,16 @@ Answers (maintainer, 2026-12-07, all defaults):
       was restored after a restart; this caught a wrong default split, now fixed and
       tested, and the fixed default seen. Not checked by hand: smoke row 134. 7b
       (several open projects) is next.
+      *7b done:* 2026-12-07. ADR 0049; `app/tabs.rs` (`Tabs`, `BackProject`, park and
+      restore around `apply_project`); tabs in the workspace bar from two projects; New and
+      Open no longer ask to save; ✕ asks for a project with changes; Quit asks for each.
+      Choices made while building (flagged): back tabs aren't restored after a restart;
+      back projects don't autosave on the timer (a saved one is autosaved once when it goes
+      to the back; untitled ones aren't); one project shows its name, not a tab; a new tab
+      opens right after the front one; at 8 a note asks to close one; an untitled project
+      without changes is replaced instead of kept; back projects free their full-size
+      render textures. Tests: 5 in `tabs.rs`, 1 in `theme.rs`. Not checked by hand: smoke
+      row 135.
 - [x] 8. **`.aktis` as a macOS document package** (app, scripts). *Verify:* Finder shows one icon.
       *Done:* 2026-12-07. ADR 0047; `scripts/macos-info-plist.sh` (used by
       `package-macos.sh`, checked with `plutil -lint`) exports

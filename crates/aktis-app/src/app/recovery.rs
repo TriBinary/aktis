@@ -123,9 +123,13 @@ impl AktisApp {
             && !self.allow_close
             && !self.queue_running
             && !self.quit_confirm
-            && self.has_unsaved_changes()
+            && (self.has_unsaved_changes() || self.any_back_unsaved())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // A back project with changes comes to the front to be asked about.
+            if !self.has_unsaved_changes() {
+                self.front_next_unsaved();
+            }
             self.quit_unsaved = true;
         }
         if !self.quit_unsaved {
@@ -162,6 +166,11 @@ impl AktisApp {
             }
             None => false,
         };
+        // Then each other open project with changes, one at a time.
+        if quit && self.front_next_unsaved() {
+            self.quit_unsaved = true;
+            return;
+        }
         if quit {
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

@@ -77,6 +77,14 @@ pub(in crate::app) struct ImageState {
     merging: Option<Merging>,
 }
 
+impl ImageState {
+    /// Frees the full-size render textures (they reload when shown); for a project going
+    /// to a back tab (M21 task 7b).
+    pub(in crate::app) fn drop_full_textures(&mut self) {
+        self.full.clear();
+    }
+}
+
 /// A Merge… running on its worker ([`crate::dumps::spawn_merge`]).
 pub(in crate::app) struct Merging {
     /// The project folder it saves into.

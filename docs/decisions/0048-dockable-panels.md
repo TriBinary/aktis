@@ -35,8 +35,8 @@ docking or use a crate.
   close the pane instead to free the space.
 - A new dependency (with `duplicate` and `paste`, both small proc-macro crates; `paste` is
   archived upstream). Upgrading egui needs the matching `egui_dock` release.
-- M21 task 7b (several open projects) builds on the same workspace and will extend this
-  record.
+- M21 task 7b (several open projects) builds on the same workspace: see
+  [0049](0049-several-open-projects.md). The layout is shared by all open projects.
 
 ## Alternatives considered
 

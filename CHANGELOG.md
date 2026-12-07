@@ -8,6 +8,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Several open projects: up to 8 projects stay open as tabs in the workspace bar. New and
+  Open add a tab instead of replacing the project; switching keeps each project's undo
+  history, render queue and renders. Only the front project keeps its world loaded.
+
 - Dockable panels: in the Image workspace and Video › Animate, the Project, Views (or
   Camera moves), Inspector and Renders (or Timeline) panes can be moved, stacked and
   closed. The layout is kept per mode; the new Window menu reopens panes and resets the

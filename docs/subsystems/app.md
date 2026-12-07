@@ -207,9 +207,10 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/workspace/mod.rs` | The workspace (`workspace_ui`: the bar, notes, then the page: Image and Video › Animate dock their panes, `dock.rs`), the File, Edit and Window menus and project notes, fly camera, undo/redo |
 | `app/workspace/dock.rs` | The docked panes (M21 task 7a): `egui_dock`'s tab viewer drawing each `layout::Pane` for the mode, and the Window menu |
 | `layout.rs` | Workspace layout (M21 task 7a, ADR 0048): `Pane`, the default layout per mode, reopening a closed pane, checking a saved layout, `Layouts` (one per mode, versioned, in `app.ron`) |
+| `app/tabs.rs` | Open projects (M21 task 7b, ADR 0049): `Tabs` (order, front, at most 8), `BackProject` (a project in a back tab), parking and restoring the front project, switching, closing, the tabs in the bar |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
-| `app/workspace/header.rs` | The workspace bar: the ΑΚΤΙΣ mark (Home), File and Edit, name and `•`, mode, the canvas chip and its popover, Video's fps and length, the engine choice, and Render (Video: Animate / Deliver too) |
+| `app/workspace/header.rs` | The workspace bar: the ΑΚΤΙΣ mark (Home), File and Edit, name and `•` (or the project tabs, `tabs.rs`), mode, the canvas chip and its popover, Video's fps and length, the engine choice, and Render (Video: Animate / Deliver too) |
 | `app/workspace/inspector.rs` | The Inspector (right panel): Camera, Light, Materials, Render, Post tabs; ◆ key toggles in Video projects |
 | `app/workspace/materials.rs` | Inspector › Materials (M14): the override list, Add with its search, Remove, the chosen override's fields |
 | `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
@@ -528,8 +529,8 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
 | Item | Shortcut | Does |
 |---|---|---|
 | Home | — | Shows the Home screen (see "Home screen"); the project stays open, with its world, and Continue returns to it |
-| New… | Cmd/Ctrl-N | Opens the New Project dialog on the open project's mode (see "New Project dialog"); Home's New Image / New Video open it on that mode |
-| Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and reads it (see below); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder"). On macOS (M21 task 8, ADR 0047) it's a file picker for `aktis` packages or the `project.aktis.toml` inside a folder (`project_dir::pick_project`), as are Home › Locate… and Copy Settings' Open… |
+| New… | Cmd/Ctrl-N | Opens the New Project dialog on the open project's mode (see "New Project dialog"); Home's New Image / New Video open it on that mode. Create opens the project in a new tab (see "Open projects") |
+| Open… | Cmd/Ctrl-O | Picks a project folder (`<Name>.aktis`) and opens it in a new tab, or switches to its tab when it's already open (see "Open projects"); a folder without `project.aktis.toml` is refused ("… is not an Aktis project folder"). On macOS (M21 task 8, ADR 0047) it's a file picker for `aktis` packages or the `project.aktis.toml` inside a folder (`project_dir::pick_project`), as are Home › Locate… and Copy Settings' Open… |
 | Open File… | — | Picks a `.toml` file: an older single-file project, or the `project.aktis.toml` inside a project folder (which opens that folder) |
 | Open Structure… | — | Picks a `.nbt`, `.schem` or `.litematic` file and makes it the open project's world, like choosing a save (M18 task 4, ADR 0040): it loads with the Project panel's instance (without one, a note asks for it) and the camera frames it. Not an undo step, as choosing a save isn't |
 | Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
@@ -1402,14 +1403,32 @@ each is a pane with a tab:
 - The look is `theme::dock_style`: tab bars on the window background, panes on the panel
   fill, 1 pt rules between them.
 
+### Open projects (M21 task 7b, ADR 0049)
+
+Up to 8 projects can be open (`app/tabs.rs`). With two or more the workspace bar shows a
+tab per project in place of the name: the name (shortened, `•` when unsaved) and ✕.
+
+| What | Does |
+|---|---|
+| New, Open, a recent project, a drop, a job's project, a structure opened from Home | Opens in a new tab right after the front one. An untitled project without changes is replaced instead. A project that's already open: its tab comes to the front |
+| 8 open | Opening another is refused with the note "8 projects are open: close one first" |
+| Click a tab | Switches: the project opens as Open opens it (its world loads unless it's the world on screen), with its undo history, `•`, render queue, renders, view and variant state, playhead, Video page and notes as they were |
+| ✕ | Closes the tab; with unsaved changes asks "Save changes to …?" first. Closing the last project shows Home with an empty untitled project |
+| While a render runs | Tabs are greyed; switching, closing and opening into a tab are refused ("A render is running") |
+| Back projects | Keep their state on the CPU; only the front project keeps its world and full-size render textures. A saved project with unsaved changes is autosaved once when it goes to the back; back projects don't autosave on the timer |
+| Restart | Only the last front project reopens (back tabs aren't saved) |
+
+The dock layout is per mode and shared by all open projects.
+
 ### Autosave and recovery (M9 task 9)
 
 | What | Does |
 |---|---|
 | Autosave | While the project has unsaved changes, every 30 s (from the first change, then from the last autosave; the same state isn't written twice) the project as Save would write it goes to `.autosave.toml` in its folder, or for an untitled project to `untitled.autosave.toml` in the app's settings folder (next to `app.ron`). An older single file has none until it's saved as a folder. Not while a recovery question is open. The render queue and render history save themselves (see "Render queue", "Image workspace") |
 | Save | Deletes the autosave (an untitled one too when it becomes a folder) |
-| Quit | With unsaved changes: "Save changes to … before quitting?" Save (Save As for an untitled project; cancelling it cancels the quit) / Don't Save (deletes the autosave) / Cancel. A running render queue asks "Stop rendering and quit?" first, then this |
-| New, Open, a recent project, a drop | "Save changes to …?" as before; Don't Save deletes the autosave |
+| Quit | With unsaved changes (in any open project, asked one project at a time): "Save changes to … before quitting?" Save (Save As for an untitled project; cancelling it cancels the quit) / Don't Save (deletes the autosave) / Cancel. A running render queue asks "Stop rendering and quit?" first, then this |
+| New, Open, a recent project, a drop | Don't ask: the open project stays in a tab (M21 task 7b, see "Open projects") |
+| ✕ on a project tab | With unsaved changes: "Save changes to …?" (a back project comes to the front first); Don't Save deletes the autosave |
 | Home | Doesn't ask: the project stays open behind Continue (task 4) |
 | Start-up | The last project opens from its file (its world loads; Home shows it as Continue), not from `app.ron`. An untitled session starts empty (the Project panel's world still reloads, with the camera placed afresh). State from before task 9 (`autosave_era` missing) restores an untitled session once, as before |
 | Recovery | When a project opens (start-up, Open, Home, a drop) and its autosave is newer than its file, or at start-up when an untitled autosave exists: "Recover unsaved changes?" — "Castle has changes autosaved 5 min ago that were never saved". **Recover** opens the autosaved state with the file as the baseline (so it shows `•`; Save keeps it); **Discard** deletes the autosave. Recover keeps the autosave until the next Save or Don't Save |
@@ -1671,6 +1690,12 @@ project file, if any, joins the recents).
 **Modules:** as planned, with autosave in its own `autosave.rs` and `app/recovery.rs` (see "Modules").
 
 ## Open questions
+
+- M21 task 7b: back tabs aren't restored after a restart, and untitled back projects
+  aren't autosaved (a saved one is autosaved once when it goes to the back). (Default:
+  accept; save the tabs' paths in `app.ron` if users ask.)
+- M21 task 7b: with one project open the bar shows its name, not a tab; a new tab opens
+  right after the front one. (Default: accept.)
 
 - Pack options: the Options row counts changes only once the pack has been built, and
   the panel shows the menu of the last build, so screens hidden by an option appear or go

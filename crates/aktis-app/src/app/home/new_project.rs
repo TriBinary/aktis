@@ -323,8 +323,14 @@ impl AktisApp {
         }
     }
 
-    /// Create: makes the project folder from the dialog's values and opens it.
+    /// Create: makes the project folder from the dialog's values and opens it (in a new tab
+    /// when a project is open, M21 task 7b).
     pub(in crate::app) fn create_project(&mut self, values: &NewProject) {
+        // Refused before anything is written when no tab is free.
+        if self.keeps_front() && self.tabs.is_full() {
+            self.make_room_for_project();
+            return;
+        }
         let base = values.start_from.as_ref().and_then(|p| {
             project_dir::locate(p)
                 .and_then(|l| ProjectFile::read(&l.file()))
@@ -387,6 +393,9 @@ impl AktisApp {
                     log::warn!("start from: {e:#}");
                 }
                 let no_world = file.world.save.is_none();
+                if !self.make_room_for_project() {
+                    return;
+                }
                 self.apply_project(file, Some(path), shown);
                 if no_world {
                     self.project_notes =

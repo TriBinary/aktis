@@ -56,6 +56,7 @@ mod home;
 mod live_reload;
 mod recovery;
 mod session;
+mod tabs;
 mod workspace;
 
 /// Which screen fills the window (ADR 0022).
@@ -123,6 +124,8 @@ enum ReplaceProject {
     OpenPath(PathBuf),
     /// Open a queued job's snapshot as an untitled project.
     Job(u64),
+    /// Close the front project (its tab's ×, M21 task 7b).
+    Close,
     /// A new untitled Image project on this structure file (dropped on Home, M18 task 4).
     Structure(PathBuf),
 }
@@ -405,6 +408,8 @@ pub struct AktisApp {
     reduce_motion: bool,
     /// The docked workspace's layout per mode (M21 task 7a, `crate::layout`).
     layouts: crate::layout::Layouts,
+    /// The open projects' tabs (M21 task 7b): the projects behind the front one.
+    tabs: tabs::Tabs<tabs::BackProject>,
     /// Where the last project was created (saved); `None` = `~/Aktis Projects`.
     new_project_location: Option<PathBuf>,
     scene: Scene,
@@ -633,6 +638,7 @@ impl AktisApp {
             copy_settings: None,
             reduce_motion: saved.reduce_motion,
             layouts: saved.layouts,
+            tabs: tabs::Tabs::default(),
             new_project_location: saved.new_project_location,
             session: Session {
                 render_state,

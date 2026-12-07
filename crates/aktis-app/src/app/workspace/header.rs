@@ -36,11 +36,16 @@ impl AktisApp {
             divider(ui);
             self.menus_ui(ui);
             divider(ui);
-            let name = project_dir::display_name(self.project_path.as_deref());
-            ui.label(theme::strong(name));
-            if self.has_unsaved_changes() {
-                ui.label(egui::RichText::new("•").color(theme::DIM))
-                    .on_hover_text("Unsaved");
+            if self.tabs.len() > 1 {
+                // Several open projects (M21 task 7b): one tab each.
+                self.project_tabs_ui(ui);
+            } else {
+                let name = project_dir::display_name(self.project_path.as_deref());
+                ui.label(theme::strong(name));
+                if self.has_unsaved_changes() {
+                    ui.label(egui::RichText::new("•").color(theme::DIM))
+                        .on_hover_text("Unsaved");
+                }
             }
             ui.weak(self.mode.label());
             let chip = ui.button(theme::num(format!(
