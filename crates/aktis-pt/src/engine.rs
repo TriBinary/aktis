@@ -345,6 +345,14 @@ struct LightKey {
 }
 
 /// Output texture, accumulation buffer and per-band offsets.
+/// Adaptive sampling's count in flight ([`PathTracer::start_count`]).
+struct PendingCount {
+    /// The accumulation it counts; a restart since makes it stale.
+    accumulation: u64,
+    /// The count, from its worker thread.
+    result: std::sync::mpsc::Receiver<aktis_render::Converged>,
+}
+
 struct Target {
     size: (u32, u32),
     /// Accumulation layers per pixel: 1, or [`PASS_LAYERS`] with passes (M15), and one more
@@ -447,6 +455,10 @@ pub struct PathTracer {
     depth_feature: bool,
     /// Adaptive sampling: the pixels done at the last count.
     converged: Option<aktis_render::Converged>,
+    /// Adaptive sampling: the count in flight (M21 task 11), at most one.
+    counting: Option<PendingCount>,
+    /// Adaptive sampling: a count is due and starts once the one in flight is in.
+    count_due: bool,
     /// The tile being rendered ([`Self::set_tile`], M15 task 9); `None`: the whole image.
     tile: Option<Tile>,
     /// The whole image's size at the last `render`.
@@ -919,6 +931,8 @@ impl PathTracer {
             image_size: (1, 1),
             max_tile_side: None,
             converged: None,
+            counting: None,
+            count_due: false,
         }
     }
 
@@ -1847,6 +1861,8 @@ impl PathTracer {
     fn restart(&mut self) {
         self.samples = 0;
         self.converged = None;
+        self.counting = None;
+        self.count_due = false;
         self.accumulation += 1;
         self.shown = Shown::Raw;
     }
@@ -1888,7 +1904,8 @@ impl PathTracer {
         }
     }
 
-    /// Counts the converged pixels (adaptive sampling) from a read-back of the accumulation.
+    /// Counts the converged pixels (adaptive sampling) from a read-back of the accumulation,
+    /// waiting for it (a loaded dump; passes count with [`Self::start_count`]).
     fn count_converged(&mut self, gpu: &GpuContext) -> Result<(), RenderError> {
         let threshold = self.noise_threshold();
         let Some(target) = self.target.as_ref().filter(|_| threshold > 0.0) else {
@@ -1903,6 +1920,90 @@ impl PathTracer {
             self.look.scale(),
         ));
         Ok(())
+    }
+
+    /// Starts adaptive sampling's count without waiting (M21 task 11): copies the
+    /// accumulation to a buffer that is mapped when the GPU gets there and counted on a
+    /// worker thread; [`Self::collect_count`] takes the result a pass or two later.
+    fn start_count(&mut self, gpu: &GpuContext) {
+        let threshold = self.noise_threshold();
+        let Some(target) = self.target.as_ref().filter(|_| threshold > 0.0) else {
+            return;
+        };
+        let size = target.accum.size();
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aktis path tracer count readback"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("aktis path tracer count readback"),
+            });
+        encoder.copy_buffer_to_buffer(&target.accum, 0, &buffer, 0, size);
+        gpu.queue.submit([encoder.finish()]);
+        let (tx, result) = std::sync::mpsc::channel();
+        let (layers, scale) = (target.layers, self.look.scale());
+        let mapped = buffer.clone();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            if let Err(e) = r {
+                log::warn!("adaptive sampling count: {e}");
+                return;
+            }
+            // Counting a large image takes milliseconds: not on the thread that polls.
+            let spawned = std::thread::Builder::new()
+                .name("aktis adaptive count".into())
+                .spawn(move || {
+                    let counted = mapped.get_mapped_range(..).map(|view| {
+                        crate::adaptive::count(
+                            bytemuck::cast_slice(&view),
+                            layers,
+                            threshold,
+                            scale,
+                        )
+                    });
+                    mapped.unmap();
+                    match counted {
+                        Ok(c) => {
+                            let _ = tx.send(c);
+                        }
+                        Err(e) => log::warn!("adaptive sampling count: {e}"),
+                    }
+                });
+            if let Err(e) = spawned {
+                log::warn!("adaptive sampling count: {e}");
+            }
+        });
+        self.counting = Some(PendingCount {
+            accumulation: self.accumulation,
+            result,
+        });
+    }
+
+    /// Takes a finished count without blocking (polls the device once), then starts a due
+    /// one when none is in flight.
+    fn collect_count(&mut self, gpu: &GpuContext) {
+        if self.counting.is_some() {
+            let _ = gpu.device.poll(wgpu::PollType::Poll);
+        }
+        if let Some(pending) = self.counting.as_ref() {
+            match pending.result.try_recv() {
+                Ok(c) => {
+                    if pending.accumulation == self.accumulation {
+                        self.converged = Some(c);
+                    }
+                    self.counting = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.counting = None,
+            }
+        }
+        if self.count_due && self.counting.is_none() {
+            self.count_due = false;
+            self.start_count(gpu);
+        }
     }
 
     fn ensure_target(
@@ -2594,14 +2695,16 @@ impl RenderEngine for PathTracer {
         let before = self.samples;
         self.samples = (self.samples + passes).min(self.target_samples());
         self.shown = Shown::Raw;
-        // Adaptive sampling: count the pixels done every CHECK_EVERY passes.
+        // Adaptive sampling: count the pixels done every CHECK_EVERY passes, from a
+        // read-back that doesn't block (M21 task 11): the count lags a pass or two.
         let every = crate::adaptive::CHECK_EVERY;
         if self.noise_threshold() > 0.0
             && self.samples >= crate::adaptive::MIN_SAMPLES
             && before / every != self.samples / every
         {
-            self.count_converged(gpu)?;
+            self.count_due = true;
         }
+        self.collect_count(gpu);
         Ok(())
     }
 

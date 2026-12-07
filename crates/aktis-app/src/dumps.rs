@@ -304,6 +304,57 @@ pub fn merge_tiles(dumps: Vec<Dump>) -> Result<Vec<Dump>, DumpError> {
     groups.into_iter().map(|(_, g)| Dump::merge(g)).collect()
 }
 
+/// What a finished Merge… made ([`merge_into`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Merged {
+    /// Samples per pixel of the merged image ([`samples`]).
+    pub spp: u32,
+    /// Its size in pixels.
+    pub size: (u32, u32),
+    /// The tonemapper of the dumps' project.
+    pub tonemapper: aktis_scene::Tonemapper,
+}
+
+/// Merge… (M15 task 6; on a worker since M21 task 11): reads and merges the dumps at `paths`
+/// ([`merge_files`]) and saves the result as the render `file` of the project at `root`: its
+/// PNG and EXR copy in `renders/`, denoised when the dumps' project denoises. Takes seconds
+/// for a large image, so the app runs it off the UI thread ([`spawn_merge`]).
+pub fn merge_into(paths: &[PathBuf], root: &Path, file: &str) -> Result<Merged, String> {
+    use crate::render_history::{self, RenderHistory};
+    let dumps = merge_files(paths)?;
+    let project = project_of(&dumps[0])?;
+    let dir = root.join(render_history::FOLDER);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    save_images(
+        &dumps,
+        &RenderHistory::path(root, file),
+        ImageFormat::Png,
+        Some(&render_history::float_copy(root, file)),
+        project.engine.denoise,
+    )?;
+    Ok(Merged {
+        spp: samples(&dumps),
+        size: image_size(&dumps).unwrap_or_default(),
+        tonemapper: project.scene.post.tonemapper,
+    })
+}
+
+/// Runs [`merge_into`] on a new thread; its result arrives on the returned channel.
+pub fn spawn_merge(
+    paths: Vec<PathBuf>,
+    root: PathBuf,
+    file: String,
+) -> std::sync::mpsc::Receiver<Result<Merged, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("aktis merge".into())
+        .spawn(move || {
+            let _ = tx.send(merge_into(&paths, &root, &file));
+        })
+        .expect("spawn the merge thread");
+    rx
+}
+
 /// Samples per pixel of merged dumps: the fewest of any tile.
 pub fn samples(dumps: &[Dump]) -> u32 {
     dumps.iter().map(Dump::samples).min().unwrap_or(0)
@@ -448,6 +499,65 @@ mod tests {
             image.rgba[3]
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// M21 task 11: Merge… runs on a worker and saves the render's PNG and EXR copy.
+    #[test]
+    fn a_merge_runs_on_a_worker_and_saves_the_render() {
+        use aktis_pt::dump::Accumulation;
+        let mut p = ProjectFile::default();
+        p.engine.denoise = false;
+        p.scene.post.tonemapper = aktis_scene::Tonemapper::Agx;
+        let project = p.to_toml().unwrap();
+        let dump = |samples: std::ops::Range<u32>| {
+            let n = (samples.end - samples.start) as f32;
+            Dump {
+                hash: 7,
+                frame: 0,
+                ranges: vec![samples.clone()],
+                project: project.clone(),
+                accumulation: Accumulation {
+                    tile: None,
+                    size: (3, 2),
+                    layers: 1,
+                    samples: samples.end - samples.start,
+                    accum: vec![[0.5 * n, 0.5 * n, 0.5 * n, n]; 6],
+                    features: [[0.5 * n, 0.5 * n, 0.5 * n, n], [0.0, 0.0, 1.0 * n, n]].repeat(6),
+                },
+            }
+        };
+        let root = std::env::temp_dir().join(format!("aktis-merge-worker-{}", std::process::id()));
+        let dir = root.join(FOLDER);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = vec![dir.join("a.dump"), dir.join("b.dump")];
+        dump(0..4).write(&paths[0]).unwrap();
+        dump(4..12).write(&paths[1]).unwrap();
+
+        let merged = spawn_merge(paths.clone(), root.clone(), "0003.png".into())
+            .recv()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            merged,
+            Merged {
+                spp: 12,
+                size: (3, 2),
+                tonemapper: aktis_scene::Tonemapper::Agx,
+            }
+        );
+        use crate::render_history::{RenderHistory, float_copy};
+        assert!(RenderHistory::path(&root, "0003.png").is_file());
+        assert_eq!(
+            export::read_exr(&float_copy(&root, "0003.png"))
+                .unwrap()
+                .size,
+            (3, 2)
+        );
+
+        // A failure comes back as the error, not a panic.
+        let missing = spawn_merge(vec![dir.join("gone.dump")], root.clone(), "0004.png".into());
+        assert!(missing.recv().unwrap().is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

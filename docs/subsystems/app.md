@@ -1452,7 +1452,11 @@ stopped path-traced render whose dump, or a tile's dump, exists; queues it again
 the same entry, which keeps its number and pin and adds up the seconds) and **Merge…** (picks
 dump files, sums them with `dumps::merge_files`, saves the image, denoised if the project
 says so, as a new render; tile dumps merge per tile and are pasted into one image,
-`dumps::merge_tiles`). **Export** (M15 task 1) is a menu of
+`dumps::merge_tiles`). Since M21 task 11 the merge runs on a worker thread
+(`dumps::spawn_merge` → `merge_into`), one at a time: the strip shows a spinner and
+"Merging", Merge… is greyed until it's done, and the render's number is taken when it
+starts, so renders can run meanwhile. The result is picked up every frame on any screen
+(`poll_merge`); a merge that ends after its project closed leaves its files unlisted. **Export** (M15 task 1) is a menu of
 formats: PNG, PNG 16-bit, JPEG, EXR; the chosen one saves the shown render anywhere
 (suggested "<project> 0004.png", the format's extension). Renders with an EXR convert from it
 (tonemapped with the curve they were made with, `RenderEntry::tonemapper`); older ones offer
@@ -1680,9 +1684,10 @@ project file, if any, joins the recents).
 - M15: a tiled frame is put together in RAM (16 B per pixel, twice with denoising, plus
   the pass layers: ~13 GB for a 16 384² frame with denoise and passes). (Default:
   accept; writing tiles straight to disk: M22 task 7.)
-- M15: Merge… reads, sums and denoises on the UI thread (seconds for a large image); the
-  hash changes when a post setting is keyed on the timeline, so such dumps don't continue
-  after a post edit. (Default: accept; a background merge: M21 task 11.)
+- M15: the dump hash changes when a post setting is keyed on the timeline, so such dumps
+  don't continue after a post edit. (Default: accept.)
+- M21 task 11: a merge that finishes after its project was closed leaves its PNG and EXR
+  in `renders/` without a history entry. (Default: accept.)
 - M21 task 3: templates can't be renamed or deleted in the app (use the file manager in
   the settings folder's `templates/`). (Default: accept; add a manage list if wanted.)
 - M21 task 1: a variant holds only sun, sky and fog, so a night variant uses the project's

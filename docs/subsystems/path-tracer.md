@@ -531,7 +531,7 @@ whose `x` sums the squared luminance; changing it restarts.
 |---|---|
 | Test | `adaptive_done` (shader) and `adaptive::converged` (CPU): a pixel with n ≥ 16 samples stops when the standard error of its mean luminance is below `noise` × max(mean, 0.01 / 2^EV). The floor lets dark pixels stop at a small absolute error |
 | Skip | A stopped pixel traces nothing; its sums stay, so the display is unchanged. The threshold is `frame.config3.z` (0 = off) |
-| Count | Every 16 passes the engine reads the accumulation back and counts the stopped pixels (`Progress::converged`); the render is done when every pixel stopped or spp is reached. `spp` is the most a pixel gets |
+| Count | Every 16 passes the engine copies the accumulation to a buffer that is mapped without waiting and counted on a worker thread (`start_count`, `collect_count`; M21 task 11), so the count (`Progress::converged`) lags a pass or two and the viewport doesn't hitch. One count is in flight at a time; a restart drops it. A loaded dump is counted at once; the render is done when every pixel stopped or spp is reached. `spp` is the most a pixel gets |
 | Result | The generated test scene, max 1024 spp, noise 0.02: average 76 spp; 98th-percentile pixel error 0.070 against 0.090 for a uniform render of the same total samples (`pt_gpu.rs`) |
 
 ### Tiled rendering (`tiles`, M15 task 9, Working)
@@ -643,10 +643,10 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
   hit-only at 2.5 blocks from the light, a little more than hit-only's estimated noise;
   against an analytic value at the centre both are within 0.6 %. (Default: accept; look again
   if a scene shows a visible difference.)
-- Adaptive sampling counts the stopped pixels with a blocking read-back every 16 passes,
-  which can make the viewport hitch on large images. Mean error is not lower than a uniform
-  render at equal samples; the worst pixels are. (Default: accept; an asynchronous count:
-  M21 task 11.)
+- Adaptive sampling's mean error is not lower than a uniform render at equal samples; the
+  worst pixels are. Its count lags a pass or two (M21 task 11), so a render can trace a few
+  passes past the point every pixel stopped; those passes skip every pixel. (Default:
+  accept.)
 - Tiles render one after the other, so adaptive sampling's "% done" and the progress are
   per tile, and Stop leaves later tiles empty. Each tile is denoised on its own with a
   64 px margin; seams are not measured against a whole-image denoise. (Default: accept.)

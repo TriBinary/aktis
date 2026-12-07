@@ -419,6 +419,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Merge… now runs in the background: the Renders strip shows a spinner while it works and
+  the app stays responsive. Adaptive sampling counts finished pixels without pausing the
+  viewport; the count may lag a pass or two.
+
 - New Project › Start from (a template or a project) now also takes the variants and
   output settings, and copies the sky images the scene names into the new project.
 

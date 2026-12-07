@@ -1037,6 +1037,7 @@ impl eframe::App for AktisApp {
         self.autosave_tick();
         // The queue runs whichever screen is shown: its job belongs to the session.
         self.step_queue(ui.ctx());
+        self.poll_merge(ui.ctx());
         self.new_project_ui(ui.ctx());
         self.confirm_ui(ui.ctx());
         self.save_template_ui(ui.ctx());

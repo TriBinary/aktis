@@ -5204,6 +5204,15 @@ fn adaptive_sampling_reaches_the_error_with_fewer_samples() {
     );
     assert!(got.iter().all(|p| p.1 >= adaptive::MIN_SAMPLES as f32));
     assert!(got.iter().any(|p| p.1 < 64.0), "some pixels stopped early");
+    // With a loose threshold every pixel is done early: the count (from a read-back that
+    // lags a pass or two, M21 task 11) ends the render before the target.
+    let (_, loose, _) = run(1024, Some(*adaptive::NOISE_RANGE.end()));
+    eprintln!(
+        "adaptive, loose: ended at {} / {} spp",
+        loose.samples, loose.target
+    );
+    assert!(loose.converged.expect("counted").all());
+    assert!(loose.samples < 1024, "the count ended the render");
     assert!(
         total < 1024.0 * pixels as f64 * 0.75,
         "fewer samples in all"

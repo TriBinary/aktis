@@ -73,6 +73,20 @@ pub(in crate::app) struct ImageState {
     pictures: ViewPictures,
     /// Their textures, by picture name (names never change, so entries stay valid).
     view_textures: HashMap<String, Option<egui::TextureHandle>>,
+    /// Merge… running on its worker (M21 task 11), one at a time.
+    merging: Option<Merging>,
+}
+
+/// A Merge… running on its worker ([`crate::dumps::spawn_merge`]).
+pub(in crate::app) struct Merging {
+    /// The project folder it saves into.
+    root: PathBuf,
+    /// The render file it makes (reserved when it started).
+    file: String,
+    /// Dumps picked.
+    count: usize,
+    started: Instant,
+    result: std::sync::mpsc::Receiver<Result<crate::dumps::Merged, String>>,
 }
 
 /// Decodes a PNG into a texture, shrunk to `max_side` when given.
@@ -488,7 +502,7 @@ impl AktisApp {
     }
 
     /// Merge…: sums the render dumps picked (of one image, from other runs or machines) into
-    /// a new render.
+    /// a new render, on a worker ([`Self::poll_merge`] takes the result).
     fn merge_dumps(&mut self) {
         let Some(root) = self.project_root() else {
             return;
@@ -501,54 +515,66 @@ impl AktisApp {
         else {
             return;
         };
-        let started = Instant::now();
-        let merged = crate::dumps::merge_files(&paths).and_then(|dumps| {
-            let project = crate::dumps::project_of(&dumps[0])?;
-            Ok((dumps, project))
+        let file = self.image.history.next_file();
+        self.image.merging = Some(Merging {
+            result: crate::dumps::spawn_merge(paths.clone(), root.clone(), file.clone()),
+            root,
+            file,
+            count: paths.len(),
+            started: Instant::now(),
         });
-        let (dumps, project) = match merged {
+    }
+
+    /// Takes a finished Merge… from its worker: adds the render to the history and shows it.
+    /// Runs every frame, whichever screen is shown.
+    pub(in crate::app) fn poll_merge(&mut self, ctx: &egui::Context) {
+        let Some(merging) = self.image.merging.as_ref() else {
+            return;
+        };
+        let result = match merging.result.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("the merge stopped".to_owned()),
+        };
+        let merging = self.image.merging.take().expect("checked above");
+        let merged = match result {
             Ok(m) => m,
             Err(e) => {
                 self.project_notes = vec![(true, format!("Can't merge: {e}"))];
                 return;
             }
         };
-        let dir = root.join(render_history::FOLDER);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.project_notes = vec![(true, format!("can't create {}: {e}", dir.display()))];
-            return;
-        }
-        let file = self.image.history.next_file();
-        let saved = crate::dumps::save_images(
-            &dumps,
-            &RenderHistory::path(&root, &file),
-            ImageFormat::Png,
-            Some(&render_history::float_copy(&root, &file)),
-            project.engine.denoise,
-        );
-        if let Err(e) = saved {
-            self.project_notes = vec![(true, format!("Can't merge: {e}"))];
+        // The project was closed or switched meanwhile: its files stay, unlisted.
+        if self.image.root.as_deref() != Some(merging.root.as_path()) {
+            log::warn!(
+                "merge into {} finished after its project closed",
+                merging.root.display()
+            );
             return;
         }
         log::info!(
-            "merged {} dump(s) into {file} at {} spp",
-            paths.len(),
-            crate::dumps::samples(&dumps)
+            "merged {} dump(s) into {} at {} spp",
+            merging.count,
+            merging.file,
+            merged.spp
         );
         let dropped = self.image.history.add(RenderEntry {
-            file: file.clone(),
+            file: merging.file.clone(),
             engine: EngineChoice::PathTracer,
-            spp: Some(crate::dumps::samples(&dumps)),
-            size: crate::dumps::image_size(&dumps).unwrap_or_default(),
-            seconds: started.elapsed().as_secs_f64(),
+            spp: Some(merged.spp),
+            size: merged.size,
+            seconds: merging.started.elapsed().as_secs_f64(),
             view: None,
             created: crate::recent::now(),
             pinned: false,
             partial: false,
-            tonemapper: Some(project.scene.post.tonemapper),
+            tonemapper: Some(merged.tonemapper),
         });
-        self.history_dropped(&root, &dropped);
-        self.image.showing = Showing::Render(file);
+        self.history_dropped(&merging.root, &dropped);
+        self.image.showing = Showing::Render(merging.file);
     }
 
     /// Deletes the renders the history dropped and saves the history.
@@ -902,6 +928,10 @@ impl AktisApp {
                     }
                 });
             });
+            if self.image.merging.is_some() {
+                ui.spinner();
+                ui.label(egui::RichText::new("Merging").color(theme::DIM));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.weak(format!(
                     "Last {} kept · right-click to compare",
@@ -971,7 +1001,11 @@ impl AktisApp {
                                 action = Some(StripAction::Continue(r.file.clone()));
                                 ui.close();
                             }
-                            if ui.add_enabled(!busy, egui::Button::new("Merge…")).clicked() {
+                            let merging = self.image.merging.is_some();
+                            if ui
+                                .add_enabled(!busy && !merging, egui::Button::new("Merge…"))
+                                .clicked()
+                            {
                                 action = Some(StripAction::Merge);
                                 ui.close();
                             }

@@ -3124,10 +3124,20 @@ Answers (maintainer, 2026-12-07, all defaults):
       `pass_pngs_are_the_exr_layers_tonemapped`), the light-groups GPU test checks each
       shown pass, redrawn and traced, against its EXR layer tonemapped; 1 122 workspace
       tests pass. Not checked by hand: smoke row 130 open.
-- [ ] 11. **Render work off the UI thread** (pt, app) *(M15 leftover; app.md, path-tracer.md
+- [x] 11. **Render work off the UI thread** (pt, app) *(M15 leftover; app.md, path-tracer.md
       "Adaptive sampling")*: Merge… reads, sums and denoises on a worker; adaptive sampling
       counts finished pixels from an asynchronous read-back. *Verify:* no UI frame over
       100 ms during a 4K merge; the count still ends the render.
+      *Done:* 2026-12-07. `dumps::merge_into` / `spawn_merge` run Merge… on a thread; the
+      Image workspace polls it every frame (`poll_merge`) and the strip shows a spinner
+      and "Merging". The path tracer's count copies the accumulation to a buffer mapped
+      without waiting and counts it on a worker (`start_count`, `collect_count`), one at a
+      time. Choices made while building (flagged): the merge's render number is taken when
+      it starts, so renders can run during a merge; a merge ending after its project closed
+      leaves its files unlisted; a loaded dump is still counted at once. Tests:
+      `a_merge_runs_on_a_worker_and_saves_the_render`, and the adaptive GPU test checks the
+      lagging count ends a loose-threshold render early (81 of 1 024 spp); 1 123 workspace
+      tests pass. Not checked by hand: smoke row 131 (the 100 ms frame check) open.
 - [ ] 12. **Unicode font fallback** (assets) *(M16 leftover, decision 8; assets.md "Fonts")*:
       the `unihex` provider, so sign and text display text outside the bitmap pages (Chinese
       among it) shows its glyphs instead of the placeholder box. *Verify:* a handmade
