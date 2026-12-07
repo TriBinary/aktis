@@ -3065,7 +3065,17 @@ Answers (maintainer, 2026-12-07, all defaults):
       save and undo, Save As and rename; `view_edits_are_steps`) plus the picture in the
       project round trip and `View::matches`; 1 109 workspace tests pass. The Views list
       not checked by hand: smoke row 124 open.
-- [ ] 3. **Project templates** (app). *Verify:* a new project from a template has its settings.
+- [x] 3. **Project templates** (app). *Verify:* a new project from a template has its settings.
+      *Done:* 2026-12-07. `template.rs`; File › Save as Template… (name, World); templates
+      in Start from above the recent projects. Choices made while building (flagged): a
+      template is a project folder `<Name>.aktis` in `templates/`, and a taken name
+      replaces it; besides the camera it drops props and the clip box (placement in a
+      world), keeps the frame rate and length (no keys) and the variants; picking a
+      template sets the dialog's mode, canvas, fps and length; Start from (templates and
+      projects) now also takes variants and output and copies the sky images the scene
+      names; no delete or rename in the app (open question). Tests: 3 new (template
+      contents, save/list/replace, a new project from a template); 1 115 workspace tests
+      pass. Not checked by hand: smoke row 126 open.
 - [ ] 4. **Copy settings between projects** (app) *(Chunky: SettingsExport)*: choose groups
       (camera, sky, water, fog, materials, output) to copy from another project. *Verify:* only
       the chosen groups change.

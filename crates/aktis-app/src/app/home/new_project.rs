@@ -245,6 +245,9 @@ impl AktisApp {
 
     fn start_from_ui(&mut self, ui: &mut egui::Ui, dialog: &mut NewProjectDialog) {
         let v = &mut dialog.values;
+        let templates = crate::template::dir()
+            .map(|d| crate::template::list(&d))
+            .unwrap_or_default();
         let entries: Vec<(PathBuf, String)> = self
             .recent
             .list
@@ -255,7 +258,7 @@ impl AktisApp {
         let label = v
             .start_from
             .as_ref()
-            .and_then(|p| entries.iter().find(|(e, _)| e == p))
+            .and_then(|p| templates.iter().chain(&entries).find(|(e, _)| e == p))
             .map_or("Blank", |(_, n)| n.as_str());
         let mut picked = None;
         ui.horizontal(|ui| {
@@ -270,6 +273,20 @@ impl AktisApp {
                     {
                         picked = Some(None);
                     }
+                    if !templates.is_empty() {
+                        ui.separator();
+                        ui.weak("Templates");
+                        for (path, name) in &templates {
+                            if ui
+                                .selectable_label(v.start_from.as_ref() == Some(path), name)
+                                .clicked()
+                            {
+                                picked = Some(Some(path.clone()));
+                            }
+                        }
+                        ui.separator();
+                        ui.weak("Projects");
+                    }
                     for (path, name) in &entries {
                         if ui
                             .selectable_label(v.start_from.as_ref() == Some(path), name)
@@ -280,7 +297,7 @@ impl AktisApp {
                     }
                 })
                 .response
-                .on_hover_text("World, packs, engine and lighting; not camera, timeline or views");
+                .on_hover_text("Not camera, keys or views");
         });
         if let Some(path) = picked {
             v.start_from = path.clone();
@@ -289,10 +306,16 @@ impl AktisApp {
                     .and_then(|l| ProjectFile::read(&l.file()))
                     .map_err(|e| format!("{e:#}"))
             });
-            // Its world becomes the dialog's choice.
+            // Its world becomes the dialog's choice; a template's canvas and mode too.
             if let Some(Ok(base)) = &dialog.base {
                 v.instance = base.world.game_folder.clone();
                 v.world = base.world.save.clone();
+                if templates
+                    .iter()
+                    .any(|(t, _)| Some(t) == v.start_from.as_ref())
+                {
+                    v.take_template(base);
+                }
             }
         }
         if let Some(Err(e)) = &dialog.base {
@@ -348,6 +371,21 @@ impl AktisApp {
         match project_dir::save(&values.target(), &file) {
             Ok(path) => {
                 log::info!("created project {}", path.display());
+                // The sky images the scene names come along from the base's folder.
+                let base_root =
+                    values
+                        .start_from
+                        .as_deref()
+                        .and_then(|p| match project_dir::locate(p) {
+                            Ok(project_dir::Location::Folder(root)) => Some(root),
+                            _ => None,
+                        });
+                if let Some(from) = base_root
+                    && let Err(e) =
+                        crate::template::copy_scene_files(&file, &from, &values.target())
+                {
+                    log::warn!("start from: {e:#}");
+                }
                 let no_world = file.world.save.is_none();
                 self.apply_project(file, Some(path), shown);
                 if no_world {

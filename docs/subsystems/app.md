@@ -60,7 +60,8 @@ ADR 0032); path-traced frames past the GPU's limits render in tiles (see "Render
 Tiled frames; ADR 0033).
 
 **Projects II (M21, in progress):** view pictures and undo for view edits (task 2), and
-lighting variants with Render variants (task 1, ADR 0046); see "Image workspace".
+lighting variants with Render variants (task 1, ADR 0046), see "Image workspace"; project
+templates (task 3, see "Templates").
 
 **Block entities (M16):** the loader meshes sign text, banners and heads; player-head skins
 come from the cache, or from Mojang when Home › Minecraft › Skins › Download is on (see
@@ -196,7 +197,8 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/session.rs` | `Session` methods: starting and polling loads, re-centring, uploading and freeing engine geometry, shader-pack builds, reading back the shown image |
 | `app/home/mod.rs` | The Home screen (see "Home screen"): the banner with Projects / Minecraft, the bar (New image / New video / Open / Open file, search, mode filter, sort, grid or list), the Continue card, recents as cards or rows with thumbnails (decoded with `image`, a few per frame, reloaded when `thumbnail.png` changes), each project's menu and its actions (Rename and Move to Trash dialogs, Locate…), dropping a project on the window; `HomePrefs` (saved) |
 | `app/home/new_project.rs` | The New Project dialog (see "New Project dialog") and Create; its values and rules are in `new_project.rs` |
-| `new_project.rs` | `NewProject`: per-mode presets, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
+| `template.rs` | Project templates (M21 task 3): `dir` (`templates/` in the settings folder), `of` (what a template keeps), `save` (replacing one of the same name), `list` (by name), `copy_scene_files` (sky images into a template or a new project) |
+| `new_project.rs` | `NewProject`: per-mode presets, `take_template`, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
 | `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), Skins › Download (M16), each instance with its client jar and the resource and shader packs added to it (Forget) |
 | `app/workspace/mod.rs` | The workspace layout (`workspace_ui`: the bar, notes, bottom panel, Project panel, Inspector, viewport), the File and Edit menus and project notes, fly camera, undo/redo |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
@@ -525,6 +527,7 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
 | Open Structure… | — | Picks a `.nbt`, `.schem` or `.litematic` file and makes it the open project's world, like choosing a save (M18 task 4, ADR 0040): it loads with the Project panel's instance (without one, a note asks for it) and the camera frames it. Not an undo step, as choosing a save isn't |
 | Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
 | Save As… | Shift-Cmd/Ctrl-S | Asks for a name and place, then writes the folder `<name>.aktis` there (a `.toml` or `.aktis.toml` ending is dropped). An existing project folder is overwritten (the dialog asks first); an existing folder that isn't empty and isn't a project folder is refused |
+| Save as Template… | — | Saves the open project's settings as a template (M21 task 3, see "Templates") |
 
 - **Writing a folder:** creates it if needed, writes `project.aktis.toml` (through a
   `.tmp` file), then `thumbnail.png` from the image the viewport shows for the selected
@@ -1484,7 +1487,7 @@ right.
 | Frame rate, duration | — | 24 / 25 / 30 / 60 fps (default 30); duration 0.5–3 600 s (default 10); the render range is the whole duration |
 | Name, location | "Untitled" ("Untitled 2" … when taken); the folder `<Name>.aktis` goes in the location (default `~/Aktis Projects`, created when needed; the last one used is remembered) | Same |
 | World (optional) | Instance (only versions with a client jar) and its worlds, starting at the Project panel's choice; "None: choose later" | Same |
-| Start from | Blank, or a recent project: its world, packs, engine settings and lighting (sun, sky, fog), not its camera, timeline or views; picking one fills the world pickers | Same |
+| Start from | Blank, a template (M21 task 3, listed first under "Templates"; picking one also sets the mode, canvas, frame rate and length) or a recent project (under "Projects"): its world, packs, engine settings, scene look, variants and output settings, not its camera, timeline or views; picking one fills the world pickers; the sky images its scene names are copied into the new folder | Same |
 
 Switching tabs keeps the size when it suits the other mode (Video needs even sides), else
 takes that mode's default. Create is greyed with the reason shown when the name is empty or
@@ -1503,6 +1506,21 @@ another world loads with the camera placed as for any new world. Without a world
 "New project without a world: choose one in the Project panel and press Load." shows.
 
 Saved: `new_project_location` in `app.ron`.
+
+### Templates (M21 task 3)
+
+File › **Save as Template…** opens a dialog: a name (the project's to start with; a taken
+name shows "Replaces the template" and Save replaces it), **World** (off: the template has
+no world or packs) and Save / Cancel. A template is a project folder `<Name>.aktis` in the
+settings folder's `templates/` (`template.rs`), made by `template::of`:
+
+| Kept | Not kept |
+|---|---|
+| Mode, canvas, frame rate and length, engine settings, output settings, the scene's sun, sky, fog, clouds, weather, night, water, block light, materials and post, variants; the world and packs with World on; sky images the scene names (copied into the template) | Camera, props, clip box, views, keys and in/out (the range is the whole length) |
+
+The New Project dialog's Start from lists templates by name above the recent projects (see
+"New Project dialog"). There are no built-in templates, and templates are removed in the
+file manager (none of the app's menus deletes one).
 
 ### Projects and workspaces (M9, design)
 
@@ -1612,6 +1630,8 @@ project file, if any, joins the recents).
 - M15: Merge… reads, sums and denoises on the UI thread (seconds for a large image); the
   hash changes when a post setting is keyed on the timeline, so such dumps don't continue
   after a post edit. (Default: accept; a background merge: M21 task 11.)
+- M21 task 3: templates can't be renamed or deleted in the app (use the file manager in
+  the settings folder's `templates/`). (Default: accept; add a manage list if wanted.)
 - M21 task 1: a variant holds only sun, sky and fog, so a night variant uses the project's
   moon and stars and clouds. (Decided at M21; add tables to `[[variants]]` if needed.)
 - M21 task 2: autosave writes only the project file, so a recovered project loses the

@@ -180,6 +180,7 @@
 | **Workspace** | The layout for the open project, one per mode (M9, Planned). |
 | **Preview scale** | The fraction of the canvas (25 / 50 / 100 %) the viewport's engines render at (M9 task 6); replaces Render size. |
 | **View** | A saved camera position in an Image project, shown in the left panel (M9 task 8), with a small picture (M21 task 2). |
+| **Template** | A project's settings saved under a name (File › Save as Template…, M21 task 3) as a project folder in the settings folder's `templates/`; the New Project dialog's Start from lists them. |
 | **Variant (Image)** | A saved sun, sky and fog in an Image project (`[[variants]]`, M21 task 1); Render variants renders the current view once per variant. Not the blockstate "variant". |
 | **Render history** | An Image project's last renders (20, plus pinned ones) in `renders/`, shown as the Renders strip with A/B compare (M9 task 8). |
 | **Deliver page** | The Video workspace's page for output presets, destination and the render queue (M9 task 7). |

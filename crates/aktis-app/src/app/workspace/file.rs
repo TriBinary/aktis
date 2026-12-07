@@ -555,6 +555,57 @@ impl AktisApp {
             }
         }
     }
+    /// The Save as template dialog: a name (a taken one replaces that template) and World.
+    pub(in crate::app) fn save_template_ui(&mut self, ctx: &egui::Context) {
+        let Some((name, world)) = &mut self.save_template else {
+            return;
+        };
+        let dir = crate::template::dir();
+        let mut answer = None;
+        let modal = theme::modal(ctx, egui::Id::unique("save_template")).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.heading("Save as template");
+            let edit = ui.add(egui::TextEdit::singleline(name).desired_width(320.0));
+            edit.request_focus();
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.checkbox(world, "World");
+            let taken = dir
+                .as_deref()
+                .is_some_and(|d| crate::template::path(d, name.trim()).is_dir());
+            if taken {
+                theme::warn(ui, "Replaces the template");
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let ok = !name.trim().is_empty() && dir.is_some();
+                if ui.add_enabled(ok, theme::primary("Save")).clicked() || (ok && enter) {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        let Some(save) = answer else { return };
+        let (name, world) = (name.trim().to_owned(), *world);
+        self.save_template = None;
+        let Some(dir) = dir.filter(|_| save) else {
+            return;
+        };
+        let template = crate::template::of(&self.project_snapshot(), world);
+        let from = self.project_root();
+        match crate::template::save(&dir, &name, &template, from.as_deref()) {
+            Ok(root) => log::info!("saved template {}", root.display()),
+            Err(e) => {
+                log::error!("save template failed: {e:#}");
+                self.project_notes.push((true, format!("{e:#}")));
+            }
+        }
+    }
+
     /// "flyover.aktis.toml • — Aktis" (• = unsaved changes).
     pub(in crate::app) fn update_title(&mut self, ctx: &egui::Context) {
         let name = project_dir::display_name(self.project_path.as_deref());

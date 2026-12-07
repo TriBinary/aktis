@@ -8,6 +8,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Project templates: File › Save as Template… saves a project's settings (mode, canvas,
+  frame rate, engine, lighting, materials, post, output and variants; the world when asked)
+  under a name, and the New Project dialog's Start from lists templates above the recent
+  projects. Picking a template sets the mode and canvas too.
+
 - Image variants: Image projects get a Variants list of saved sun, sky and fog settings.
   Clicking one applies it, and Render variants renders the current view once per variant
   into the Renders strip, labelled "View · Variant". Saved as `[[variants]]` in the project
@@ -396,6 +401,9 @@ uses [Semantic Versioning](https://semver.org/).
   instance's real data folder.
 
 ### Changed
+
+- New Project › Start from (a template or a project) now also takes the variants and
+  output settings, and copies the sky images the scene names into the new project.
 
 - `--world` also takes a structure file (`.nbt`, `.schem`, `.litematic`).
 - For contributors: the block light-level table moved from `aktis-render` to `aktis-world`

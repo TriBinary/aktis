@@ -395,6 +395,8 @@ pub struct AktisApp {
     home: home::HomeState,
     /// The New Project dialog while it's open.
     new_project: Option<home::NewProjectDialog>,
+    /// File › Save as template… while open (M21 task 3): the name typed and World.
+    save_template: Option<(String, bool)>,
     /// Edit › Reduce motion (saved): UI animations off.
     reduce_motion: bool,
     /// Where the last project was created (saved); `None` = `~/Aktis Projects`.
@@ -614,6 +616,7 @@ impl AktisApp {
             screen: Screen::default(),
             home: home::HomeState::new(saved.home),
             new_project: None,
+            save_template: None,
             reduce_motion: saved.reduce_motion,
             new_project_location: saved.new_project_location,
             session: Session {
@@ -1023,6 +1026,7 @@ impl eframe::App for AktisApp {
         self.step_queue(ui.ctx());
         self.new_project_ui(ui.ctx());
         self.confirm_ui(ui.ctx());
+        self.save_template_ui(ui.ctx());
         self.update_title(ui.ctx());
         self.file_shortcuts(ui.ctx());
         self.sync_queue_file();

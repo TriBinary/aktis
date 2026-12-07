@@ -102,7 +102,8 @@ pub struct NewProject {
     pub instance: Option<PathBuf>,
     /// Chosen save folder.
     pub world: Option<PathBuf>,
-    /// Project to take the world, packs, engine and lighting from; `None` = blank.
+    /// Project or template (M21 task 3) to take the world, packs, engine, lighting,
+    /// variants and output from; `None` = blank.
     pub start_from: Option<PathBuf>,
 }
 
@@ -173,6 +174,21 @@ impl NewProject {
         );
     }
 
+    /// Takes a template's mode, canvas, frame rate and length (picking it in Start from).
+    pub fn take_template(&mut self, template: &ProjectFile) {
+        self.mode = template.mode;
+        (self.width, self.height) = template.canvas.clamped_for(template.mode).size();
+        if template.mode == ProjectMode::Video {
+            if FPS_CHOICES.contains(&template.timeline.fps) {
+                self.fps = template.timeline.fps;
+            }
+            self.duration = template
+                .timeline
+                .duration
+                .clamp(DURATION_RANGE.0, DURATION_RANGE.1);
+        }
+    }
+
     /// Landscape ↔ portrait.
     pub fn swap(&mut self) {
         self.set_canvas(self.canvas().swapped());
@@ -203,8 +219,9 @@ impl NewProject {
         None
     }
 
-    /// The new project. `base` is the "Start from" project (its world, packs, engine and
-    /// lighting are taken; its camera, timeline and views aren't). `world` and `packs` are
+    /// The new project. `base` is the "Start from" project or template (its world, packs,
+    /// engine, lighting, variants and output are taken; its camera, timeline and views
+    /// aren't). `world` and `packs` are
     /// what the dialog's instance and world give (`None` = no world chosen); with a world
     /// chosen they win over `base`'s unless it's the same save, whose selection is kept.
     pub fn build(
@@ -231,6 +248,8 @@ impl NewProject {
                 camera: Scene::default().camera,
                 ..base.scene.clone()
             };
+            file.variants = base.variants.clone();
+            file.output = base.output.clone();
         }
         match world {
             Some((w, p)) if base.is_some_and(|b| b.world.save == w.save) => {

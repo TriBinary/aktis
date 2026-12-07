@@ -621,6 +621,12 @@ M21 task 1 (Image variants) added:
 |---|---|
 | aktis-app | `project_file/tests.rs`: `variants_change_only_sun_sky_and_fog` (`of`, `matches`, `apply` keeps camera and water; a variant with only a name and one sun value reads defaults), `render_variants_makes_one_job_per_variant` (one job per variant in order, "Gate · Dusk" labels, only sun, sky and fog differ from the base, none without variants); the Image round trip carries a variant and a Video project and job snapshots drop them. `history/tests.rs`: `variant_edits_are_steps`. Render variants in the app is checked by hand (smoke-test row 125) |
 
+M21 task 3 (project templates) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-app | `template/tests.rs`: `templates_keep_settings_not_placement` (mode, canvas, engine, output, lighting, fps and length kept; camera, props, clip, keys, views dropped; world only when asked; variants kept), `templates_save_list_and_replace` (only project folders, sorted by name ignoring case, the sky image copied and a `..` path not, a taken name replaces the template), `a_new_project_from_a_template_has_its_settings` (`take_template` sets mode, canvas, fps and length; `build` takes engine, output and lighting; sky images copied into the new folder). The dialog and the Start from list are checked by hand (smoke-test row 126) |
+
 M21 task 2 (view pictures, undo for views) added:
 
 | Crate | Tests |
@@ -766,5 +772,6 @@ cargo run --release
 | 123 | Video project, Path Tracer, Denoise on: render a slow 3 s camera pan at 16 spp twice into the queue, once with Render › Denoise › Temporal on; play both videos | The Temporal render shimmers visibly less on textured ground and sky; no smearing or trails behind block edges as the camera moves; the checkbox is gone in Image projects |
 | 124 | Image project: Save view twice from different places; ⋯ › Update on the first after moving; Rename and Delete one; Undo three times; Save; reopen. Save view in an untitled project, then Save | Each view shows a small picture of the viewport; Update changes picture and camera; Undo brings back the deleted view with its picture, the old name and the old picture; after reopening the pictures are there and `views/` holds only the pictures in use; the untitled project's picture is written on Save |
 | 125 | Image project, Path Tracer at 64 spp: Save variant; change sun altitude and fog, Save variant; on a saved view press Render variants; Undo the second variant's Update after changing it; save and reopen | Clicking a variant changes sun, sky and fog only and highlights it; the bar counts "1 / 2", "2 / 2"; the strip gets two renders labelled "View · Variant 1" and "View · Variant 2" with their lighting; Cancel during the first stops both; the variants come back after reopening |
+| 126 | Video project at 1280 × 720, 24 fps, ProRes, with an HDR sky map and a fog change: File › Save as Template… "Film" with World off; again with the same name (note shows); Home › New video › Start from › Templates › Film; Create | The dialog switches to Video at 1280 × 720, 24 fps; the new project has the sky map, fog, engine and ProRes output, no world, the default camera and no keys; the template folder appears once in `templates/` |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

@@ -258,6 +258,10 @@ impl AktisApp {
                 if item(ui, "Save As…", &SHORTCUT_SAVE_AS) {
                     self.save_project_as();
                 }
+                if ui.button("Save as Template…").clicked() {
+                    let name = project_dir::display_name(self.project_path.as_deref());
+                    self.save_template = Some((name, false));
+                }
             });
             ui.menu_button("Edit", |ui| {
                 let item = |ui: &mut egui::Ui,
