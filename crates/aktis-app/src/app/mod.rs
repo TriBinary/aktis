@@ -41,7 +41,8 @@ use crate::playback::{self, Playback};
 use crate::project::{PanelAction, ProjectPanel, ProjectSettings, SelectionSettings, Shown};
 use crate::project_dir;
 use crate::project_file::{
-    EngineChoice, EngineSection, PacksSection, ProjectFile, ProjectMode, View, WorldSection,
+    EngineChoice, EngineSection, PacksSection, ProjectFile, ProjectMode, Variant, View,
+    WorldSection,
 };
 use crate::pt_panel::{self, ProgressClock, SavedPtSettings};
 use crate::queue::{self, NewJob, QueueStatus, RenderQueue};
@@ -472,6 +473,8 @@ pub struct AktisApp {
     mode: ProjectMode,
     /// The open Image project's views (kept and saved; edited from M9 task 8).
     views: Vec<View>,
+    /// The open Image project's lighting variants (M21 task 1).
+    variants: Vec<Variant>,
     /// Recent projects (saved).
     recent: Recents,
     /// What the open project file holds (as last opened or saved), to tell whether there
@@ -593,6 +596,7 @@ impl AktisApp {
             &saved.timeline,
             saved_canvas.unwrap_or_default(),
             &saved.views,
+            &[],
         );
         let mut path_tracer = PathTracer::new(&gpu);
         path_tracer.settings = saved.path_tracer.to_settings();
@@ -667,6 +671,7 @@ impl AktisApp {
             project_path: saved.project_path,
             mode: saved.mode,
             views: saved.views,
+            variants: Vec::new(),
             recent: saved.recent,
             world_override: saved.world_override,
             project_notes: Vec::new(),

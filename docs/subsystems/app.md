@@ -59,8 +59,8 @@ and Merge… (see "Render dumps"), Render › Adaptive, and `aktis render` (see 
 ADR 0032); path-traced frames past the GPU's limits render in tiles (see "Render queue" →
 Tiled frames; ADR 0033).
 
-**Projects II (M21, in progress):** view pictures and undo for view edits (task 2, see
-"Image workspace").
+**Projects II (M21, in progress):** view pictures and undo for view edits (task 2), and
+lighting variants with Render variants (task 1, ADR 0046); see "Image workspace".
 
 **Block entities (M16):** the loader meshes sign text, banners and heads; player-head skins
 come from the cache, or from Mojang when Home › Minecraft › Skins › Download is on (see
@@ -206,7 +206,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/workspace/materials.rs` | Inspector › Materials (M14): the override list, Add with its search, Remove, the chosen override's fields |
 | `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
 | `app/recovery.rs` | The autosave tick, the quit question (Save / Don't Save / Cancel), the recovery question (Recover / Discard), an untitled reset at start-up |
-| `app/workspace/image.rs` | The Image workspace: Views, Render Image (a hidden still job into `renders/`, Stop and Cancel), the Renders strip, showing a render, A/B compare, Export… |
+| `app/workspace/image.rs` | The Image workspace: Views (with pictures), Variants and Render variants (a batch of still jobs), Render Image (a hidden still job into `renders/`, Stop and Cancel), the Renders strip, showing a render, A/B compare, Export… |
 | `view_pictures.rs` | View pictures (M21 task 2): `ViewPictures` (in memory until Save; `add` names `views/NNNN.png`, never reused; `get` reads from the project folder; `write` saves the named ones, copies them on Save As and deletes the others, keeping them for undo; `moved` after Home › Rename) |
 | `render_history.rs` | An Image project's renders: `renders/NNNN.png` and `renders/index.toml` (engine, spp, size, time, view, pinned, stopped, tonemapper), keep 20 unpinned, numbering, delete dropped files; companions (`NNNN.exr`, `NNNN_s<digits>.png`, `dumps/NNNN.dump`) go with their render; `can_export` / `export` in any format (M15) |
 | `app/workspace/deliver.rs` | Video › Deliver: output presets, format details, ffmpeg, destination, what a render covers, the frame at the playhead and the render queue |
@@ -214,7 +214,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/workspace/video.rs` | Video parts: playback, the transport bar, Camera moves, the Orbit helper, the bottom panel, the render queue (adding jobs to the destination), jobs and encoding |
 | `project_dir.rs` | Project folders (M9): finding a picked project (`locate`: folder, its file, or a format-1 file), folder names, Save into a folder (refuses unrelated folders), a format-1 file's folder, the shown name, `thumbnail.png` (box-filtered to 512 px) |
 | `recent.rs` | The recent-projects list (`Recents`, up to 50, most recent first) and the Minecraft `Library` (install folders, resource and shader pack lists), both in `app.ron` |
-| `project_file.rs` | `ProjectFile`: the project file format (format 2: mode, canvas, views; reading format 1; sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
+| `project_file.rs` | `ProjectFile`: the project file format (format 2: mode, canvas, views, variants (`Variant`, `variant_jobs`, `variant_label`); reading format 1; sections, clamping, compact writer, atomic write), its load request, `EngineChoice` |
 | `output.rs` | `Canvas` (`[canvas]`: sides clamped per mode, lock-aware resizing, swap, aspect label, fitting to the GPU limit, the preview size), `PreviewScale`, `OutputSettings` / `OutputFormat` (`[output]`) |
 | `animate.rs` | Rules between base scene, timeline and shown scene: auto-key routing, fly-camera override, Key camera, stopwatches, key navigation, labels and field ranges |
 | `playback.rs` | Play/pause and the wall-clock playhead, the engines' frame clock at the playhead, the camera-path overlay data |
@@ -223,7 +223,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `ffmpeg.rs` | Finding ffmpeg (bundled first), choosing an encoder it has, the argument list per preset, the encoder child process |
 | `queue.rs` | The render queue: jobs as project snapshots, order, status, saved form |
 | `job_runner.rs` | Runs one job through the viewport's engines, a slice per UI frame, with a PNG writer thread and the denoiser |
-| `history.rs` | Undo/redo: snapshots of the base scene, timeline, canvas and views, one step per finished edit |
+| `history.rs` | Undo/redo: snapshots of the base scene, timeline, canvas, views and variants, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
 | `skins.rs` | Player-head skins (M16 task 4) and drawn players' skins (M17): which skins a world's heads and players need, the skin cache, lookups and downloads (`gather`, `Http`), the Download switch (see "Player-head skins") |
@@ -674,7 +674,7 @@ An Edit menu next to File (M7 task 5c):
 
 - **What a step holds:** the base scene, the whole timeline (keys, stopwatches, modes,
   fps, duration, in/out), the canvas (M9 task 6) and an Image project's views with their
-  picture names (M21 task 2). Not the playhead (clamped to the
+  picture names (M21 task 2) and variants (M21 task 1). Not the playhead (clamped to the
   duration after a step), the selection (keys that are gone drop out of it), engine, output
   or world settings.
 - **When a step is made** (`history.rs`): once per frame the app compares the scene,
@@ -1382,7 +1382,7 @@ playback, render queue or Output section; the Inspector has no ◆.
 
 | Area | Content |
 |---|---|
-| Left | Project panel, then **Views** |
+| Left | Project panel, then **Views**, then **Variants** (M21 task 1) |
 | Centre | The live viewport, a finished render, or two renders compared |
 | Right | The Inspector (see "Video workspace": Camera, Light, Render, Post) |
 | Bottom | The **Renders** strip |
@@ -1406,6 +1406,19 @@ as `views/NNNN.png` (`[[views]] picture`, see scene.md) and deletes the folder's
 keeping a copy in memory so undo can bring a view back with its picture; Save As copies
 them into the new folder. A name is never reused while the project is open and a written
 file never changes, so a step only needs the name.
+
+**Variants** (M21 task 1, ADR 0046): saved sun, sky and fog (`[[variants]]`, see
+scene.md). **Save variant** adds "Variant 1", "Variant 2" … from the scene's sun, sky and
+fog; clicking a name copies them into the scene (and shows the live view); the variant the
+scene matches is highlighted; ⋯ holds **Update** (takes the scene's sun, sky and fog),
+**Rename** and **Delete**. Everything else (camera, moon and stars, clouds, water, post)
+stays the project's. **Render variants** (greyed without variants or while a job runs)
+renders the current camera once per variant, in the list's order, from one snapshot of the
+project (`project_file::variant_jobs`): each is an ordinary render whose label is
+"View · Variant" (the variant's name alone when the camera is on no view). The bar shows
+"2 / 3 · 120 / 256 spp"; a finished render starts the next; Stop keeps the current one and
+Cancel discards it, and both end the batch, as a failure does. Variant edits are undo steps
+and unsaved changes.
 
 **Render** renders the canvas with the bar's engine: the path tracer to the
 Render tab's samples (with denoise as set there), the preview and shader packs one frame.
@@ -1599,6 +1612,8 @@ project file, if any, joins the recents).
 - M15: Merge… reads, sums and denoises on the UI thread (seconds for a large image); the
   hash changes when a post setting is keyed on the timeline, so such dumps don't continue
   after a post edit. (Default: accept; a background merge: M21 task 11.)
+- M21 task 1: a variant holds only sun, sky and fog, so a night variant uses the project's
+  moon and stars and clouds. (Decided at M21; add tables to `[[variants]]` if needed.)
 - M21 task 2: autosave writes only the project file, so a recovered project loses the
   pictures of views saved since the last Save (the views come back without them).
   (Default: accept.)

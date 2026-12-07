@@ -1,6 +1,7 @@
 //! Project files (`project.aktis.toml` in a project folder, or a format-1
 //! `<name>.aktis.toml`): everything a render needs (mode, canvas, world, packs, engine,
-//! scene, and the timeline and output of a Video project or the views of an Image project)
+//! scene, and the timeline and output of a Video project or the views and variants of an
+//! Image project)
 //! in one TOML file. Format: `docs/subsystems/scene.md` → "Project file" and "Project
 //! format 2"; behaviour: `docs/subsystems/app.md` → "Project files".
 
@@ -150,6 +151,77 @@ impl View {
 impl Default for View {
     fn default() -> Self {
         Self::of(String::new(), &aktis_scene::Camera::default())
+    }
+}
+
+/// `[[variants]]`: an Image project's lighting variant (M21 task 1, ADR 0046): the sun,
+/// sky and fog to render the same view with, for example at another time of day.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Variant {
+    /// Name shown in the list and in its renders' labels.
+    pub name: String,
+    /// `[variants.sun]`, as the scene's `[sun]`.
+    pub sun: aktis_scene::Sun,
+    /// `[variants.sky]`, as the scene's `[sky]`.
+    pub sky: aktis_scene::Sky,
+    /// `[variants.fog]`, as the scene's `[fog]`.
+    pub fog: aktis_scene::Fog,
+}
+
+impl Variant {
+    /// A variant named `name` of `scene`'s sun, sky and fog.
+    pub fn of(name: String, scene: &aktis_scene::Scene) -> Self {
+        Self {
+            name,
+            sun: scene.sun.clone(),
+            sky: scene.sky.clone(),
+            fog: scene.fog.clone(),
+        }
+    }
+
+    /// Gives `scene` this variant's sun, sky and fog (everything else is kept).
+    pub fn apply(&self, scene: &mut aktis_scene::Scene) {
+        scene.sun = self.sun.clone();
+        scene.sky = self.sky.clone();
+        scene.fog = self.fog.clone();
+    }
+
+    /// Whether `scene` has this variant's sun, sky and fog.
+    pub fn matches(&self, scene: &aktis_scene::Scene) -> bool {
+        self.sun == scene.sun && self.sky == scene.sky && self.fog == scene.fog
+    }
+}
+
+/// The label of a render of `variant` from the view called `view`: "Gate · Dusk", or the
+/// variant's name alone off any view.
+pub fn variant_label(view: Option<&str>, variant: &Variant) -> String {
+    match view {
+        Some(view) => format!("{view} · {}", variant.name),
+        None => variant.name.clone(),
+    }
+}
+
+/// One render job per variant (Render variants): `base` with each variant's sun, sky and
+/// fog, labelled with [`variant_label`], in the list's order.
+pub fn variant_jobs(
+    base: &ProjectFile,
+    variants: &[Variant],
+    view: Option<&str>,
+) -> Vec<(String, ProjectFile)> {
+    variants
+        .iter()
+        .map(|v| {
+            let mut project = base.clone();
+            v.apply(&mut project.scene);
+            (variant_label(view, v), project)
+        })
+        .collect()
+}
+
+impl Default for Variant {
+    fn default() -> Self {
+        Self::of(String::new(), &aktis_scene::Scene::default())
     }
 }
 
@@ -426,6 +498,8 @@ pub struct ProjectFile {
     pub output: OutputSettings,
     /// `[[views]]` (Image projects; empty in Video projects).
     pub views: Vec<View>,
+    /// `[[variants]]` (M21 task 1; Image projects; empty in Video projects).
+    pub variants: Vec<Variant>,
 }
 
 /// Reading form: the scene tables sit at the top level.
@@ -435,6 +509,7 @@ struct RawFile {
     project: RawHeader,
     canvas: Option<Canvas>,
     views: Vec<View>,
+    variants: Vec<Variant>,
     world: WorldSection,
     packs: PacksSection,
     engine: EngineSection,
@@ -462,10 +537,13 @@ struct VideoTail<'a> {
     output: &'a OutputSettings,
 }
 
-/// Writing form of an Image project's views.
+/// Writing form of an Image project's views and variants.
 #[derive(Serialize)]
 struct ImageTail<'a> {
+    #[serde(skip_serializing_if = "<[View]>::is_empty")]
     views: &'a [View],
+    #[serde(skip_serializing_if = "<[Variant]>::is_empty")]
+    variants: &'a [Variant],
 }
 
 /// Whether any track of `timeline` has a key.
@@ -496,6 +574,7 @@ impl ProjectFile {
     pub fn for_job(mut self) -> Self {
         self.mode = ProjectMode::Video;
         self.views.clear();
+        self.variants.clear();
         self
     }
 
@@ -560,9 +639,19 @@ impl ProjectFile {
             _ => from_output,
         }
         .clamped_for(mode);
-        let (timeline, output, views) = match mode {
-            ProjectMode::Video => (raw.timeline, raw.output.settings.clamped(), Vec::new()),
-            ProjectMode::Image => (Timeline::default(), OutputSettings::default(), raw.views),
+        let (timeline, output, views, variants) = match mode {
+            ProjectMode::Video => (
+                raw.timeline,
+                raw.output.settings.clamped(),
+                Vec::new(),
+                Vec::new(),
+            ),
+            ProjectMode::Image => (
+                Timeline::default(),
+                OutputSettings::default(),
+                raw.views,
+                raw.variants,
+            ),
         };
         Ok(Self {
             header: Header { format: FORMAT },
@@ -582,6 +671,7 @@ impl ProjectFile {
             canvas,
             output,
             views,
+            variants,
         })
     }
 
@@ -590,7 +680,10 @@ impl ProjectFile {
     /// this form, so what a project's mode doesn't keep never counts as a change.
     pub fn normalized(mut self) -> Self {
         match self.mode {
-            ProjectMode::Video => self.views.clear(),
+            ProjectMode::Video => {
+                self.views.clear();
+                self.variants.clear();
+            }
             ProjectMode::Image => {
                 self.timeline = Timeline::default();
                 self.output = OutputSettings::default();
@@ -627,9 +720,14 @@ impl ProjectFile {
                     tail.trim_end()
                 )
             }
-            ProjectMode::Image if self.views.is_empty() => head.trim_end().to_owned(),
+            ProjectMode::Image if self.views.is_empty() && self.variants.is_empty() => {
+                head.trim_end().to_owned()
+            }
             ProjectMode::Image => {
-                let tail = toml::to_string_pretty(&ImageTail { views: &self.views })?;
+                let tail = toml::to_string_pretty(&ImageTail {
+                    views: &self.views,
+                    variants: &self.variants,
+                })?;
                 format!("{}\n\n{}", head.trim_end(), tail.trim_end())
             }
         };

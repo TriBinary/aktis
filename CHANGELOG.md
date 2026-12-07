@@ -8,6 +8,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Image variants: Image projects get a Variants list of saved sun, sky and fog settings.
+  Clicking one applies it, and Render variants renders the current view once per variant
+  into the Renders strip, labelled "View · Variant". Saved as `[[variants]]` in the project
+  file (format 2 still; older builds ignore it). ADR 0046.
+
 - View pictures: each saved view in an Image project shows a small picture of the
   viewport, taken when the view is saved and retaken by ⋯ › Update (which also moves the
   view to the camera). Pictures are saved as `views/NNNN.png` in the project folder and

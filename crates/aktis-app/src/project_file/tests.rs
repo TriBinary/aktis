@@ -153,6 +153,7 @@ fn full() -> ProjectFile {
             shutter_angle: 90,
         },
         views: Vec::new(),
+        variants: Vec::new(),
     }
 }
 
@@ -187,6 +188,10 @@ fn image() -> ProjectFile {
             ..View::default()
         },
     ];
+    let mut dusk = Variant::of("Dusk".to_owned(), &f.scene);
+    dusk.sun.altitude = 4.0;
+    dusk.fog.density = 0.02;
+    f.variants = vec![dusk];
     f
 }
 
@@ -252,6 +257,10 @@ fn image_projects_round_trip_and_keep_only_stills() {
     assert!(text.contains("width = 2481"), "odd sides stay: {text}");
     assert!(text.contains("[[views]]"), "{text}");
     assert!(
+        text.contains("[[variants]]") && text.contains("[variants.sun]"),
+        "{text}"
+    );
+    assert!(
         !text.contains("[timeline]") && !text.contains("[output]"),
         "{text}"
     );
@@ -264,9 +273,10 @@ fn image_projects_round_trip_and_keep_only_stills() {
         ProjectFile::from_toml(&busy.to_toml().unwrap()).unwrap(),
         file
     );
-    // And a Video project drops views.
+    // And a Video project drops views and variants.
     let mut video = full();
     video.views = image().views;
+    video.variants = image().variants;
     assert_eq!(video.normalized(), full());
 }
 
@@ -375,7 +385,38 @@ fn job_snapshots_stay_video() {
     let job = busy.clone().for_job();
     let back = ProjectFile::from_job_toml(&job.to_toml().unwrap()).unwrap();
     assert_eq!(back.timeline, busy.timeline);
-    assert!(back.views.is_empty());
+    assert!(back.views.is_empty() && back.variants.is_empty());
+}
+
+#[test]
+fn variants_change_only_sun_sky_and_fog() {
+    let mut scene = aktis_scene::Scene::default();
+    scene.sun.altitude = 60.0;
+    scene.water.wave_height = 0.5;
+    let noon = Variant::of("Noon".to_owned(), &scene);
+    assert!(noon.matches(&scene));
+    let mut night = scene.clone();
+    night.sun.altitude = -20.0;
+    night.fog.density = 0.05;
+    night.camera.fov_y = 30.0;
+    night.water.wave_height = 0.1;
+    assert!(!noon.matches(&night));
+    noon.apply(&mut night);
+    assert!(noon.matches(&night));
+    assert_eq!(night.camera.fov_y, 30.0, "the camera stays");
+    assert_eq!(
+        night.water.wave_height, 0.1,
+        "water isn't part of a variant"
+    );
+
+    // A variant with only a name reads the default sun, sky and fog.
+    let f = ProjectFile::from_toml(
+        "[project]\nformat = 2\nmode = \"image\"\n[[variants]]\nname = \"Plain\"\n[variants.sun]\naltitude = 10.0\n",
+    )
+    .unwrap();
+    assert_eq!(f.variants[0].name, "Plain");
+    assert_eq!(f.variants[0].sun.altitude, 10.0);
+    assert_eq!(f.variants[0].fog, aktis_scene::Fog::default());
 }
 
 #[test]
@@ -693,4 +734,26 @@ fn mods_come_from_the_game_folder_unless_switched_off() {
     assert!(f.to_toml().unwrap().contains("mods = false"));
     assert!(f.request().unwrap().mods.is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn render_variants_makes_one_job_per_variant() {
+    let base = image();
+    let mut night = Variant::of("Night".to_owned(), &base.scene);
+    night.sun.altitude = -30.0;
+    let variants = vec![base.variants[0].clone(), night];
+    let jobs = variant_jobs(&base, &variants, Some("Gate"));
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].0, "Gate · Dusk");
+    assert_eq!(jobs[1].0, "Gate · Night");
+    for ((_, job), v) in jobs.iter().zip(&variants) {
+        assert!(v.matches(&job.scene));
+        let mut back = job.clone();
+        back.scene.sun = base.scene.sun.clone();
+        back.scene.sky = base.scene.sky.clone();
+        back.scene.fog = base.scene.fog.clone();
+        assert_eq!(back, base, "only sun, sky and fog differ");
+    }
+    assert_eq!(variant_label(None, &variants[1]), "Night");
+    assert!(variant_jobs(&base, &[], None).is_empty());
 }

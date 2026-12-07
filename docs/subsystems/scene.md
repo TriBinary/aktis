@@ -547,6 +547,14 @@ aperture_shape = "circle"        # M11; missing = circle
 aperture_mask = ""               # M11; missing = none
 picture = "views/0001.png"       # M21 task 2; missing = no picture; only views/NNNN.png names are read
 
+[[variants]]                     # Image only (M21 task 1, ADR 0046): lighting variants
+name = "Dusk"
+[variants.sun]                   # as [sun]; missing fields take the defaults
+altitude = 4.0
+[variants.sky]                   # as [sky]
+[variants.fog]                   # as [fog]
+density = 0.02
+
 # Video only: [timeline] as in format 1, and [output] without width/height
 ```
 
@@ -555,6 +563,7 @@ picture = "views/0001.png"       # M21 task 2; missing = no picture; only views/
 | `[world]`, `[packs]`, `[engine]`, scene tables | ✓ | ✓ |
 | `[canvas]` | ✓ | ✓ |
 | `[[views]]` | ✓ | ignored |
+| `[[variants]]` (M21) | ✓ | ignored |
 | `[timeline]`, `[output]` | ignored, not written | ✓ |
 
 Reading format 1 (migration):
@@ -572,7 +581,8 @@ A missing or unknown `mode` in a format-2 file reads as `video` with a warning; 
 16–16 384; Video canvases are then rounded up to even, Image canvases keep odd sides.
 `[[views]]` fields missing in a view take the default camera's values. Sections are written
 in this order: `[project]`, `[canvas]`, `[world]`, `[packs]`, `[engine]`, the scene tables,
-then `[timeline]` and `[output]` (Video) or `[[views]]` (Image, only when there are any).
+then `[timeline]` and `[output]` (Video) or `[[views]]` and `[[variants]]` (Image, each
+only when there are any). Render-queue snapshots drop variants.
 
 ### Render dumps (M15 task 6, ADR 0032)
 

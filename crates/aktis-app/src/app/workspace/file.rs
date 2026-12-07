@@ -35,6 +35,7 @@ impl AktisApp {
             canvas: self.canvas,
             output: self.output.clone(),
             views: self.views.clone(),
+            variants: self.variants.clone(),
         }
         .normalized()
     }
@@ -349,13 +350,19 @@ impl AktisApp {
         self.autosaver.reset();
         self.mode = file.mode;
         self.views = file.views.clone();
+        self.variants = file.variants.clone();
         self.scene = file.scene.clone();
         self.timeline = file.timeline.clone();
         self.canvas = file.canvas;
         self.camera_override = CameraOverride::default();
         self.playhead = animate::snap(&self.timeline, self.timeline.in_point);
-        self.history
-            .reset(&self.scene, &self.timeline, self.canvas, &self.views);
+        self.history.reset(
+            &self.scene,
+            &self.timeline,
+            self.canvas,
+            &self.views,
+            &self.variants,
+        );
         self.reset_view_pictures(
             path.as_deref()
                 .and_then(project_dir::root_of)

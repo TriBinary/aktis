@@ -60,6 +60,7 @@ impl AktisApp {
             &self.timeline,
             self.canvas,
             &self.views,
+            &self.variants,
             settled,
         );
     }
@@ -203,6 +204,7 @@ impl AktisApp {
                 &mut self.timeline,
                 &mut self.canvas,
                 &mut self.views,
+                &mut self.variants,
             )
         } else {
             self.history.undo(
@@ -210,6 +212,7 @@ impl AktisApp {
                 &mut self.timeline,
                 &mut self.canvas,
                 &mut self.views,
+                &mut self.variants,
             )
         };
         if changed {
@@ -267,12 +270,20 @@ impl AktisApp {
                     )
                     .clicked()
                 };
-                let can_undo =
-                    self.history
-                        .can_undo(&self.scene, &self.timeline, self.canvas, &self.views);
-                let can_redo =
-                    self.history
-                        .can_redo(&self.scene, &self.timeline, self.canvas, &self.views);
+                let can_undo = self.history.can_undo(
+                    &self.scene,
+                    &self.timeline,
+                    self.canvas,
+                    &self.views,
+                    &self.variants,
+                );
+                let can_redo = self.history.can_redo(
+                    &self.scene,
+                    &self.timeline,
+                    self.canvas,
+                    &self.views,
+                    &self.variants,
+                );
                 if item(ui, can_undo, "Undo", &SHORTCUT_UNDO) {
                     self.undo_redo(false);
                 }

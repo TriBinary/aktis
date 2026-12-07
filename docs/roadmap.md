@@ -3042,7 +3042,18 @@ Answers (maintainer, 2026-12-07, all defaults):
     into the texture; `ttf` stays skipped.
 16. ADRs for variants (1), docking and several projects (7) and the macOS package (8).
 
-- [ ] 1. **Image variants** (app). *Verify:* one render per variant.
+- [x] 1. **Image variants** (app). *Verify:* one render per variant.
+      *Done:* 2026-12-07. ADR 0046; `Variant`, `variant_jobs` and `variant_label` in
+      `project_file.rs`, `[[variants]]` with full `sun`/`sky`/`fog` tables; Variants in the
+      Image workspace's left panel (Save variant, click to use, ⋯ Update / Rename /
+      Delete, Render variants); variants in the undo history. Choices made while building
+      (flagged): a variant is a full copy of the three tables, not per-value overrides;
+      using one copies it into the scene; Render variants takes one snapshot and runs the
+      renders one after another, the bar counting "2 / 3"; Stop, Cancel or a failure end
+      the batch; the label goes where a render keeps its view name. Tests: 3 new
+      (`variants_change_only_sun_sky_and_fog`, `render_variants_makes_one_job_per_variant`,
+      `variant_edits_are_steps`) plus variants in the Image round trip; 1 112 workspace
+      tests pass. Not checked by hand: smoke row 125 open.
 - [x] 2. **A picture per view and undo for view edits** (app). *Verify:* unit tests.
       *Done:* 2026-12-07. `view_pictures.rs`; `[[views]] picture = "views/NNNN.png"`; views
       in the undo history. Choices made while building (flagged): pictures stay in memory

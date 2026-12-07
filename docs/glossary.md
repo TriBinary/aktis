@@ -179,7 +179,8 @@
 | **Canvas** | A project's image size in pixels (`[canvas]`, M9), changed from the header's canvas chip; replaces the output resolution. Video canvases have even sides. |
 | **Workspace** | The layout for the open project, one per mode (M9, Planned). |
 | **Preview scale** | The fraction of the canvas (25 / 50 / 100 %) the viewport's engines render at (M9 task 6); replaces Render size. |
-| **View** | A saved camera position in an Image project, shown in the left panel (M9 task 8). |
+| **View** | A saved camera position in an Image project, shown in the left panel (M9 task 8), with a small picture (M21 task 2). |
+| **Variant (Image)** | A saved sun, sky and fog in an Image project (`[[variants]]`, M21 task 1); Render variants renders the current view once per variant. Not the blockstate "variant". |
 | **Render history** | An Image project's last renders (20, plus pinned ones) in `renders/`, shown as the Renders strip with A/B compare (M9 task 8). |
 | **Deliver page** | The Video workspace's page for output presets, destination and the render queue (M9 task 7). |
 | **Animate page** | The Video workspace's page for the viewport, transport bar and timeline (M9 task 7). |

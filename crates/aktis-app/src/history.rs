@@ -1,5 +1,5 @@
 //! Undo/redo for the base scene, the timeline (M7 task 5c), the canvas (M9 task 6) and an
-//! Image project's views (M21 task 2).
+//! Image project's views (M21 task 2) and variants (M21 task 1).
 //! Behaviour:
 //! `docs/subsystems/app.md` → "Undo and redo".
 //!
@@ -15,7 +15,7 @@ use aktis_scene::timeline::Timeline;
 use aktis_scene::{Camera, Scene};
 
 use crate::output::Canvas;
-use crate::project_file::View;
+use crate::project_file::{Variant, View};
 
 /// Most steps kept; the oldest is dropped past this.
 pub const LIMIT: usize = 100;
@@ -27,6 +27,7 @@ struct Snapshot {
     timeline: Timeline,
     canvas: Canvas,
     views: Vec<View>,
+    variants: Vec<Variant>,
 }
 
 /// Undo and redo stacks plus the last recorded state.
@@ -42,7 +43,13 @@ pub struct History {
 
 impl History {
     /// An empty history starting at this state.
-    pub fn new(scene: &Scene, timeline: &Timeline, canvas: Canvas, views: &[View]) -> Self {
+    pub fn new(
+        scene: &Scene,
+        timeline: &Timeline,
+        canvas: Canvas,
+        views: &[View],
+        variants: &[Variant],
+    ) -> Self {
         Self {
             undo: VecDeque::new(),
             redo: Vec::new(),
@@ -51,13 +58,21 @@ impl History {
                 timeline: timeline.clone(),
                 canvas,
                 views: views.to_vec(),
+                variants: variants.to_vec(),
             },
         }
     }
 
     /// Forgets every step (New, Open) and starts at this state.
-    pub fn reset(&mut self, scene: &Scene, timeline: &Timeline, canvas: Canvas, views: &[View]) {
-        *self = Self::new(scene, timeline, canvas, views);
+    pub fn reset(
+        &mut self,
+        scene: &Scene,
+        timeline: &Timeline,
+        canvas: Canvas,
+        views: &[View],
+        variants: &[Variant],
+    ) {
+        *self = Self::new(scene, timeline, canvas, views, variants);
     }
 
     /// Called once per frame: when `settled` and the state differs from the recorded one,
@@ -68,9 +83,10 @@ impl History {
         timeline: &Timeline,
         canvas: Canvas,
         views: &[View],
+        variants: &[Variant],
         settled: bool,
     ) {
-        if settled && !self.is_recorded(scene, timeline, canvas, views) {
+        if settled && !self.is_recorded(scene, timeline, canvas, views, variants) {
             let before = std::mem::replace(
                 &mut self.recorded,
                 Snapshot {
@@ -78,6 +94,7 @@ impl History {
                     timeline: timeline.clone(),
                     canvas,
                     views: views.to_vec(),
+                    variants: variants.to_vec(),
                 },
             );
             self.undo.push_back(before);
@@ -104,8 +121,9 @@ impl History {
         timeline: &Timeline,
         canvas: Canvas,
         views: &[View],
+        variants: &[Variant],
     ) -> bool {
-        !self.undo.is_empty() || !self.is_recorded(scene, timeline, canvas, views)
+        !self.undo.is_empty() || !self.is_recorded(scene, timeline, canvas, views, variants)
     }
 
     /// Whether Redo would do something.
@@ -115,8 +133,9 @@ impl History {
         timeline: &Timeline,
         canvas: Canvas,
         views: &[View],
+        variants: &[Variant],
     ) -> bool {
-        !self.redo.is_empty() && self.is_recorded(scene, timeline, canvas, views)
+        !self.redo.is_empty() && self.is_recorded(scene, timeline, canvas, views, variants)
     }
 
     /// Goes back one step: an edit not yet recorded is recorded first, so it is the one
@@ -127,14 +146,15 @@ impl History {
         timeline: &mut Timeline,
         canvas: &mut Canvas,
         views: &mut Vec<View>,
+        variants: &mut Vec<Variant>,
     ) -> bool {
-        self.observe(scene, timeline, *canvas, views, true);
+        self.observe(scene, timeline, *canvas, views, variants, true);
         let Some(before) = self.undo.pop_back() else {
             return false;
         };
         let now = std::mem::replace(&mut self.recorded, before);
         self.redo.push(now);
-        self.restore(scene, timeline, canvas, views);
+        self.restore(scene, timeline, canvas, views, variants);
         true
     }
 
@@ -146,14 +166,15 @@ impl History {
         timeline: &mut Timeline,
         canvas: &mut Canvas,
         views: &mut Vec<View>,
+        variants: &mut Vec<Variant>,
     ) -> bool {
-        self.observe(scene, timeline, *canvas, views, true);
+        self.observe(scene, timeline, *canvas, views, variants, true);
         let Some(after) = self.redo.pop() else {
             return false;
         };
         let now = std::mem::replace(&mut self.recorded, after);
         self.undo.push_back(now);
-        self.restore(scene, timeline, canvas, views);
+        self.restore(scene, timeline, canvas, views, variants);
         true
     }
 
@@ -169,11 +190,13 @@ impl History {
         timeline: &Timeline,
         canvas: Canvas,
         views: &[View],
+        variants: &[Variant],
     ) -> bool {
         self.recorded.scene == *scene
             && self.recorded.timeline == *timeline
             && self.recorded.canvas == canvas
             && self.recorded.views == views
+            && self.recorded.variants == variants
     }
 
     fn restore(
@@ -182,11 +205,13 @@ impl History {
         timeline: &mut Timeline,
         canvas: &mut Canvas,
         views: &mut Vec<View>,
+        variants: &mut Vec<Variant>,
     ) {
         *scene = self.recorded.scene.clone();
         *timeline = self.recorded.timeline.clone();
         *canvas = self.recorded.canvas;
         views.clone_from(&self.recorded.views);
+        variants.clone_from(&self.recorded.variants);
     }
 }
 

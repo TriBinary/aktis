@@ -53,14 +53,20 @@ impl AktisApp {
         self.world_override = None;
         self.mode = ProjectMode::Video;
         self.views.clear();
+        self.variants.clear();
         self.scene = Scene::default();
         self.timeline = Timeline::default();
         self.output = OutputSettings::default();
         self.canvas = Canvas::default();
         self.playhead = 0.0;
         self.camera_override = CameraOverride::default();
-        self.history
-            .reset(&self.scene, &self.timeline, self.canvas, &self.views);
+        self.history.reset(
+            &self.scene,
+            &self.timeline,
+            self.canvas,
+            &self.views,
+            &self.variants,
+        );
         self.reset_view_pictures(None);
     }
 

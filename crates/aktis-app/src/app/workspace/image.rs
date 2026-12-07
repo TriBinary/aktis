@@ -2,14 +2,15 @@
 //! ▶ Render Image (the canvas to the Render tab's sample count, in the background through a
 //! still job), the Renders filmstrip (`render_history.rs`), showing a render, comparing two
 //! with a split slider, Export…, and from render dumps (M15 task 6) Continue and Merge….
-//! Views have pictures since M21 task 2 (`view_pictures.rs`).
+//! Views have pictures since M21 task 2 (`view_pictures.rs`); lighting variants and
+//! Render variants since M21 task 1.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use super::viewport::overlay_text;
 use super::*;
-use crate::project_file::View;
+use crate::project_file::{self, Variant, View};
 use crate::queue::NewJob;
 use crate::render_history::{self, RenderEntry, RenderHistory};
 use crate::view_pictures::ViewPictures;
@@ -62,6 +63,12 @@ pub(in crate::app) struct ImageState {
     full: HashMap<String, Option<egui::TextureHandle>>,
     /// A view being renamed: its index and the name typed.
     rename: Option<(usize, String)>,
+    /// A variant being renamed: its index and the name typed.
+    variant_rename: Option<(usize, String)>,
+    /// Render variants: the renders still to start after the running one, with labels.
+    batch: VecDeque<(String, ProjectFile)>,
+    /// Render variants: how many renders the batch has in all (0 = no batch).
+    batch_total: usize,
     /// The views' pictures (M21 task 2).
     pictures: ViewPictures,
     /// Their textures, by picture name (names never change, so entries stay valid).
@@ -238,6 +245,8 @@ impl AktisApp {
                     ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
                     theme::rule(ui);
                     self.views_ui(ui);
+                    theme::rule(ui);
+                    self.variants_ui(ui);
                 });
             });
         egui::Panel::right("settings")
@@ -299,6 +308,10 @@ impl AktisApp {
         } else if self.session.job.is_none() {
             text = "Preparing".to_owned();
         }
+        if self.image.batch_total > 1 {
+            let at = self.image.batch_total - self.image.batch.len();
+            text = format!("{at} / {} · {text}", self.image.batch_total);
+        }
         ui.label(theme::num(text).color(theme::DIM));
         ui.spinner();
     }
@@ -309,6 +322,32 @@ impl AktisApp {
         if self.project_root().is_none() && !self.save_project() {
             return;
         }
+        self.image.batch.clear();
+        self.image.batch_total = 0;
+        let project = self.job_snapshot();
+        let view = self.current_view();
+        self.start_still(project, view);
+    }
+
+    /// Render variants: one render of the current view per variant, one after another (an
+    /// untitled project is saved first).
+    fn render_variants(&mut self) {
+        if self.project_root().is_none() && !self.save_project() {
+            return;
+        }
+        let view = self.current_view();
+        let mut jobs: VecDeque<_> =
+            project_file::variant_jobs(&self.job_snapshot(), &self.variants, view.as_deref())
+                .into();
+        self.image.batch_total = jobs.len();
+        if let Some((label, project)) = jobs.pop_front() {
+            self.image.batch = jobs;
+            self.start_still(project, Some(label));
+        }
+    }
+
+    /// Queues a still of `project` into `renders/`, labelled `label`, and starts it.
+    fn start_still(&mut self, project: ProjectFile, label: Option<String>) {
         let Some(root) = self.project_root() else {
             return;
         };
@@ -319,8 +358,7 @@ impl AktisApp {
             return;
         }
         let file = self.image.history.next_file();
-        let project = self.job_snapshot();
-        let view = self.current_view();
+        let view = label;
         let added = self.queue.add(
             &project,
             NewJob {
@@ -348,7 +386,10 @@ impl AktisApp {
                 });
                 self.start_queue();
             }
-            Err(e) => self.project_notes = vec![(true, e)],
+            Err(e) => {
+                self.image.batch.clear();
+                self.project_notes = vec![(true, e)];
+            }
         }
     }
 
@@ -577,7 +618,24 @@ impl AktisApp {
         if id.is_some_and(|id| id != render.job) {
             return;
         }
-        let render = self.image.render.take().expect("checked");
+        self.record_image_render(status);
+        // Render variants goes on after a finished render; Stop, Cancel or a failure end it.
+        match self.image.batch.pop_front() {
+            Some((label, project)) if *status == JobStatus::Done => {
+                self.start_still(project, Some(label));
+            }
+            _ => {
+                self.image.batch.clear();
+                self.image.batch_total = 0;
+            }
+        }
+    }
+
+    /// Adds the ended render to the history (when kept) and shows it.
+    fn record_image_render(&mut self, status: &JobStatus) {
+        let Some(render) = self.image.render.take() else {
+            return;
+        };
         self.queue.remove(render.job);
         let Some(root) = self.project_root() else {
             return;
@@ -717,6 +775,94 @@ impl AktisApp {
         if let Some(i) = delete {
             self.views.remove(i);
             self.image.rename = None;
+        }
+    }
+
+    /// Variants (M21 task 1): saved sun, sky and fog; click to use one; Render variants
+    /// renders the current view once per variant. Edits are undo steps.
+    fn variants_ui(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Variants");
+        let mut go = None;
+        let mut update = None;
+        let mut delete = None;
+        let mut rename_done = None;
+        for (i, v) in self.variants.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if let Some((at, name)) = &mut self.image.variant_rename
+                    && *at == i
+                {
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(160.0));
+                    r.request_focus();
+                    if r.lost_focus() {
+                        rename_done = Some((i, name.trim().to_owned()));
+                    }
+                    return;
+                }
+                if ui
+                    .selectable_label(v.matches(&self.scene), &v.name)
+                    .clicked()
+                {
+                    go = Some(i);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button(egui::RichText::new("⋯").color(theme::DIM), |ui| {
+                        if ui.button("Update").clicked() {
+                            update = Some(i);
+                            ui.close();
+                        }
+                        if ui.button("Rename").clicked() {
+                            self.image.variant_rename = Some((i, v.name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Delete").clicked() {
+                            delete = Some(i);
+                            ui.close();
+                        }
+                    });
+                });
+            });
+        }
+        if self.variants.is_empty() {
+            ui.weak("None");
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Save variant").clicked() {
+                let n = (1..)
+                    .find(|n| {
+                        !self
+                            .variants
+                            .iter()
+                            .any(|v| v.name == format!("Variant {n}"))
+                    })
+                    .expect("a free number");
+                self.variants
+                    .push(Variant::of(format!("Variant {n}"), &self.scene));
+            }
+            let can = !self.variants.is_empty() && !self.job_active();
+            if ui
+                .add_enabled(can, egui::Button::new("Render variants"))
+                .clicked()
+            {
+                self.render_variants();
+            }
+        });
+        if let Some(i) = go {
+            self.variants[i].apply(&mut self.scene);
+            self.image.showing = Showing::Live;
+        }
+        if let Some(i) = update {
+            let name = self.variants[i].name.clone();
+            self.variants[i] = Variant::of(name, &self.scene);
+        }
+        if let Some((i, name)) = rename_done {
+            if !name.is_empty() {
+                self.variants[i].name = name;
+            }
+            self.image.variant_rename = None;
+        }
+        if let Some(i) = delete {
+            self.variants.remove(i);
+            self.image.variant_rename = None;
         }
     }
 
