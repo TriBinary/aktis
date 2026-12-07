@@ -14,6 +14,7 @@ mod focus;
 mod gizmo;
 mod headless;
 mod history;
+mod inspect;
 mod iso;
 mod job;
 mod job_runner;

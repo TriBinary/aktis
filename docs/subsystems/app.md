@@ -62,7 +62,8 @@ Tiled frames; ADR 0033).
 **Projects II (M21, in progress):** view pictures and undo for view edits (task 2), and
 lighting variants with Render variants (task 1, ADR 0046), see "Image workspace"; project
 templates (task 3, see "Templates"); copying settings from another project (task 4, see
-"Copy settings"); the Camera tab's Diorama preset (task 6, see "Video workspace").
+"Copy settings"); the Camera tab's Diorama preset (task 6, see "Video workspace"); inspecting a block (task
+5, see "Inspect a block").
 
 **Block entities (M16):** the loader meshes sign text, banners and heads; player-head skins
 come from the cache, or from Mojang when Home › Minecraft › Skins › Download is on (see
@@ -198,6 +199,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/session.rs` | `Session` methods: starting and polling loads, re-centring, uploading and freeing engine geometry, shader-pack builds, reading back the shown image |
 | `app/home/mod.rs` | The Home screen (see "Home screen"): the banner with Projects / Minecraft, the bar (New image / New video / Open / Open file, search, mode filter, sort, grid or list), the Continue card, recents as cards or rows with thumbnails (decoded with `image`, a few per frame, reloaded when `thumbnail.png` changes), each project's menu and its actions (Rename and Move to Trash dialogs, Locate…), dropping a project on the window; `HomePrefs` (saved) |
 | `app/home/new_project.rs` | The New Project dialog (see "New Project dialog") and Create; its values and rules are in `new_project.rs` |
+| `inspect.rs` | Inspect a block (M21 task 5): `pick_block` (the block under a pixel), `info` (id, properties, biome), `override_for` (the winning override), `edit_target` (open or add one) |
 | `copy_settings.rs` | Copy settings (M21 task 4): `Group` (label, which modes it applies to, ticked at first), `copy` (only the chosen groups; Render keeps the shader pack), `Dialog` (the dialog's picks) |
 | `template.rs` | Project templates (M21 task 3): `dir` (`templates/` in the settings folder), `of` (what a template keeps), `save` (replacing one of the same name), `list` (by name), `copy_scene_files` (sky images into a template or a new project) |
 | `new_project.rs` | `NewProject`: per-mode presets, `take_template`, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
@@ -1524,6 +1526,26 @@ settings folder's `templates/` (`template.rs`), made by `template::of`:
 The New Project dialog's Start from lists templates by name above the recent projects (see
 "New Project dialog"). There are no built-in templates, and templates are removed in the
 file manager (none of the app's menus deletes one).
+
+### Inspect a block (M21 task 5)
+
+Inspector › Materials › **Inspect** (greyed without a world; on like the Camera tab's Pick,
+and turning one on turns the other off): the cursor is a crosshair and "Click a block"
+shows; the next click on the viewport image picks the first visible block under it along
+the pinhole ray (`inspect::pick_block`, as Pick does); a click on the sky keeps picking, Esc
+cancels. The picked block's card stays at the viewport's bottom left until ✕:
+
+| Line | Shows |
+|---|---|
+| Title | Block id (`minecraft:oak_stairs`) |
+| Position | `x, y, z` |
+| One row per property | `facing` `north` … (sorted by key) |
+| Biome | The biome at the block ("Desert"), or None where the save had none |
+| Material | The override that applies (a block beats a tag, a tag a group, the later of equals wins, as the path tracer resolves it; `inspect::override_for`), or None |
+
+**Edit material** opens the Materials tab with that override chosen; without one it first
+adds a block override for the id (an undo step), or notes "Material overrides are full" at
+the limit. The card is a snapshot: it isn't updated when the world reloads.
 
 ### Copy settings (M21 task 4)
 

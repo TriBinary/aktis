@@ -338,6 +338,7 @@ impl AktisApp {
         }
 
         self.focus_pick_ui(ui, &response, image_rect, size);
+        self.inspect_pick_ui(ui, &response, image_rect, size);
         self.prop_place_ui(ui, &response, image_rect, size);
         self.gizmo_ui(ui, &response, image_rect, size);
 
@@ -428,6 +429,7 @@ impl AktisApp {
             );
         }
         self.key_camera_ui(ui, rect);
+        self.inspected_ui(ui, rect);
     }
     /// Click to focus (M11 task 2): while the Camera tab's Pick is on, a click on the image
     /// sets the focus distance from the block under it (keyed when its stopwatch is on);
@@ -485,6 +487,131 @@ impl AktisApp {
         );
         self.focus_pick = false;
     }
+    /// Inspect (M21 task 5): while Materials › Inspect is on, a click on the image shows the
+    /// block under it; Esc cancels, a click on the sky keeps picking.
+    fn inspect_pick_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        image_rect: egui::Rect,
+        size: (u32, u32),
+    ) {
+        if !self.inspect_pick {
+            return;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.inspect_pick = false;
+            return;
+        }
+        if response.hover_pos().is_some_and(|p| image_rect.contains(p)) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        overlay_text(
+            &ui.painter_at(response.rect),
+            response.rect.center_bottom() - egui::vec2(0.0, 12.0),
+            egui::Align2::CENTER_BOTTOM,
+            "Click a block",
+            egui::Color32::WHITE,
+        );
+        let Some(pos) = response
+            .clicked()
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            .filter(|p| image_rect.contains(*p))
+        else {
+            return;
+        };
+        let Some(w) = &self.session.world else {
+            return;
+        };
+        let rel = (pos - image_rect.min) / image_rect.size();
+        let pixel = glam::Vec2::new(rel.x * size.0 as f32, rel.y * size.1 as f32);
+        let camera = self.shown_scene().camera;
+        if let Some(block) = crate::inspect::pick_block(&w.blocks.grid, &camera, size, pixel) {
+            self.inspected = Some(crate::inspect::info(&w.blocks.grid, block));
+            self.inspect_pick = false;
+        }
+    }
+
+    /// The inspected block's card (bottom left of the viewport): id, position, properties,
+    /// biome and material, with Edit material and Close.
+    fn inspected_ui(&mut self, ui: &mut egui::Ui, viewport: egui::Rect) {
+        let Some(info) = self.inspected.clone() else {
+            return;
+        };
+        let tags = self.session.world.as_ref().map(|w| Arc::clone(&w.tags));
+        let shown = self.shown_scene();
+        let material = tags
+            .as_deref()
+            .and_then(|t| crate::inspect::override_for(&info.name, &shown.materials, t));
+        let area = egui::Rect::from_min_size(
+            viewport.left_bottom() + egui::vec2(12.0, -200.0),
+            egui::vec2(280.0, 188.0),
+        );
+        let (mut edit_material, mut close) = (false, false);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(area)
+                .layout(egui::Layout::bottom_up(egui::Align::Min)),
+            |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(260.0);
+                    ui.horizontal(|ui| {
+                        ui.label(theme::strong(&info.name));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            close = ui.small_button("✕").on_hover_text("Close").clicked();
+                        });
+                    });
+                    let p = info.position;
+                    ui.label(theme::num(format!("{}, {}, {}", p.x, p.y, p.z)).color(theme::DIM));
+                    for (k, v) in &info.properties {
+                        theme::row(ui, k, |ui| ui.label(theme::num(v)));
+                    }
+                    theme::row(ui, "Biome", |ui| {
+                        ui.label(
+                            info.biome
+                                .as_deref()
+                                .map_or("None".to_owned(), crate::map_view::biome_label),
+                        )
+                    });
+                    theme::row(ui, "Material", |ui| {
+                        ui.label(
+                            material.map_or("None".to_owned(), |i| {
+                                shown.materials[i].target.to_string()
+                            }),
+                        )
+                    });
+                    edit_material = ui
+                        .add_enabled(tags.is_some(), egui::Button::new("Edit material"))
+                        .clicked();
+                });
+            },
+        );
+        if close {
+            self.inspected = None;
+        }
+        if edit_material && let Some(tags) = tags {
+            let mut after = shown.clone();
+            let Some(i) = crate::inspect::edit_target(&info.name, &mut after.materials, &tags)
+            else {
+                self.project_notes
+                    .push((false, "Material overrides are full".to_owned()));
+                return;
+            };
+            if after.materials != shown.materials {
+                animate::route_edit(
+                    &mut self.timeline,
+                    &mut self.scene,
+                    &shown,
+                    &after,
+                    self.playhead,
+                );
+            }
+            self.inspector_tab = super::InspectorTab::Materials;
+            self.materials_state.select(i);
+        }
+    }
+
     /// Props › Place (M17 task 4): while on, a click on the image stands the prop on top of
     /// the block under it (keyed when its position track is on); Esc cancels, the sky
     /// changes nothing.
@@ -558,6 +685,7 @@ impl AktisApp {
         use crate::gizmo::{self, Handle};
         if self.inspector_tab != super::InspectorTab::Props
             || self.focus_pick
+            || self.inspect_pick
             || self.props_state.place.is_some()
         {
             self.props_state.drag = None;

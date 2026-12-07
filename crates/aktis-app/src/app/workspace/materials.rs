@@ -19,6 +19,13 @@ pub(in crate::app) struct MaterialsState {
     selected: Option<usize>,
 }
 
+impl MaterialsState {
+    /// Opens override `i` (Inspect's Edit material, M21 task 5).
+    pub(in crate::app) fn select(&mut self, i: usize) {
+        self.selected = Some(i);
+    }
+}
+
 /// What the search can add: the world's block ids, tag ids (without `#`).
 pub(in crate::app) struct Candidates<'a> {
     pub blocks: Vec<&'a str>,

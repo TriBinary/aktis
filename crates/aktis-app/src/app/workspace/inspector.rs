@@ -402,6 +402,7 @@ impl AktisApp {
                     });
                     if pick.inner.clicked() {
                         self.focus_pick = !self.focus_pick;
+                        self.inspect_pick &= !self.focus_pick;
                     }
                 });
                 let cam = &mut edit.camera;
@@ -772,6 +773,22 @@ impl AktisApp {
                 };
                 ui.add_space(4.0);
                 ui.weak("Path tracer only.");
+                // Inspect (M21 task 5): the next click in the viewport shows a block.
+                let has_world = world.is_some();
+                if !has_world {
+                    self.inspect_pick = false;
+                }
+                let pick = theme::row(ui, "Block", |ui| {
+                    ui.add_enabled(
+                        has_world,
+                        egui::Button::selectable(self.inspect_pick, "Inspect"),
+                    )
+                    .on_hover_text("Click a block in the viewport")
+                });
+                if pick.inner.clicked() {
+                    self.inspect_pick = !self.inspect_pick;
+                    self.focus_pick &= !self.inspect_pick;
+                }
                 super::materials::materials_ui(
                     ui,
                     &mut edit.materials,

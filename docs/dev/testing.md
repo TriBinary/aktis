@@ -621,6 +621,12 @@ M21 task 1 (Image variants) added:
 |---|---|
 | aktis-app | `project_file/tests.rs`: `variants_change_only_sun_sky_and_fog` (`of`, `matches`, `apply` keeps camera and water; a variant with only a name and one sun value reads defaults), `render_variants_makes_one_job_per_variant` (one job per variant in order, "Gate · Dusk" labels, only sun, sky and fog differ from the base, none without variants); the Image round trip carries a variant and a Video project and job snapshots drop them. `history/tests.rs`: `variant_edits_are_steps`. Render variants in the app is checked by hand (smoke-test row 125) |
 
+M21 task 5 (Inspect a block) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-app | `inspect/tests.rs`: `the_centre_pixel_picks_the_block_ahead` (CPU pick of the block ahead, its id, sorted properties and biome; the sky picks nothing; no biome outside loaded biome sections), `the_winning_override_opens_or_one_is_added` (tag, then a later block override wins; a block override added when none applies; nothing added to a full list). The card and the button are checked by hand (smoke-test row 129) |
+
 M21 task 6 (Diorama preset) added:
 
 | Crate | Tests |
@@ -787,5 +793,6 @@ cargo run --release
 | 126 | Video project at 1280 × 720, 24 fps, ProRes, with an HDR sky map and a fog change: File › Save as Template… "Film" with World off; again with the same name (note shows); Home › New video › Start from › Templates › Film; Create | The dialog switches to Video at 1280 × 720, 24 fps; the new project has the sky map, fog, engine and ProRes output, no world, the default camera and no keys; the template folder appears once in `templates/` |
 | 127 | Image project open, another project with an HDR sky, ProRes Video output and 1024 spp: File › Copy Settings From…, pick it; tick only Sun and sky and Render; Copy; Undo; then copy into a Video project with Output ticked | Output is greyed for the Image project; sun, sky (with its image) and samples change, the camera and fog don't; Undo puts the sun and sky back but keeps the samples; the Video project gets the ProRes output |
 | 128 | Image project with a loaded world, Path Tracer: Inspector › Camera › Diorama; render; Undo | The camera turns to an isometric view of the whole loaded area, clipped at its edges, on a transparent background (checkerboard); the render's PNG has alpha; one Undo restores camera, clip box and sky |
+| 129 | Loaded world: Inspector › Materials › Inspect; click the sky, then stairs; Edit material; Undo; Inspect glass in a new project (default overrides) and Edit material | The sky changes nothing; the card shows `minecraft:…_stairs`, its position, facing/half/shape/waterlogged, the biome and Material None; Edit material adds and opens a `…_stairs` override; Undo removes it; glass shows `group:glass` and opens it without adding |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

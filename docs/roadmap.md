@@ -3087,8 +3087,16 @@ Answers (maintainer, 2026-12-07, all defaults):
       options; Output only Video to Video; the scene groups are one undo step, Render and
       Output aren't undone (like other engine settings). Tests: 2 new; 1 117 workspace tests
       pass. Not checked by hand: smoke row 127 open.
-- [ ] 5. **Inspect a block** (app): click a block in the viewport to see its state and
+- [x] 5. **Inspect a block** (app): click a block in the viewport to see its state and
       material, and jump to its material override (M14). *Verify:* CPU pick test.
+      *Done:* 2026-12-07. `inspect.rs`; Inspector › Materials › Inspect and a card at the
+      viewport's bottom left. Choices made while building (flagged): the button sits in the
+      Materials tab (where Edit material leads); the card shows id, position, properties,
+      biome and the winning override (resolved as the path tracer does) and stays until ✕;
+      Edit material adds a block override when none applies (an undo step), or notes that
+      the list is full. Tests: 2 new (`the_centre_pixel_picks_the_block_ahead`,
+      `the_winning_override_opens_or_one_is_added`); 1 120 workspace tests pass. Not
+      checked by hand: smoke row 129 open.
 - [x] 6. **Diorama preset** (app): orthographic camera (M11), clip box (M18) and transparent
       background (M12) in one step. *Verify:* preset sets all three.
       *Done:* 2026-12-07. `iso::diorama`; a Diorama button under Isometric in Inspector ›

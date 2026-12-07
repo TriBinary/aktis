@@ -8,6 +8,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Inspect a block: Inspector › Materials › Inspect, then a click in the viewport, shows the
+  block's id, position, state, biome and the material override that applies; Edit material
+  opens that override, adding one for the block if none applies.
+
 - Diorama preset: Inspector › Camera › Diorama sets an isometric view of the whole loaded
   area, a clip box at its edges and a transparent background in one step. The
   orthographic Height now goes up to 4096 blocks.

@@ -442,6 +442,10 @@ pub struct AktisApp {
     map: crate::map_view::MapView,
     /// The Camera tab's focus Pick is on: the next click in the viewport sets the focus.
     focus_pick: bool,
+    /// Materials › Inspect is on (M21 task 5): the next click in the viewport inspects.
+    inspect_pick: bool,
+    /// The block Inspect last showed, until closed.
+    inspected: Option<crate::inspect::BlockInfo>,
     /// The aperture image the path tracer holds (resolved path; `None`: none).
     aperture_mask_loaded: Option<PathBuf>,
     /// The image sky the engines hold: its file (or six skybox faces) and projection
@@ -661,6 +665,8 @@ impl AktisApp {
             view_area: ViewArea::Viewport,
             map: crate::map_view::MapView::default(),
             focus_pick: false,
+            inspect_pick: false,
+            inspected: None,
             aperture_mask_loaded: None,
             sky_map_loaded: None,
             export_status: None,
