@@ -180,6 +180,7 @@ fn image() -> ProjectFile {
             shift_y: 0.3,
             aperture_shape: aktis_scene::ApertureShape::Star,
             aperture_mask: String::new(),
+            picture: "views/0001.png".to_owned(),
         },
         View {
             name: "Tower".to_owned(),
@@ -278,8 +279,12 @@ fn views_keep_the_lens_and_older_views_are_pinhole() {
     };
     camera.projection = aktis_scene::Projection::Orthographic;
     camera.ortho_height = 40.0;
-    let view = View::of("A".to_owned(), &camera);
-    assert!(view.matches(&camera));
+    let mut view = View::of("A".to_owned(), &camera);
+    view.picture = "views/0001.png".to_owned();
+    assert!(
+        view.matches(&camera),
+        "the picture isn't part of the camera"
+    );
     camera.aperture = 0.0;
     camera.projection = aktis_scene::Projection::Perspective;
     assert!(!view.matches(&camera), "the lens is part of the view");

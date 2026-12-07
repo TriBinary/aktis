@@ -37,6 +37,7 @@ mod skins;
 mod sky_map;
 mod theme;
 mod timeline_panel;
+mod view_pictures;
 mod viewport;
 mod world_look;
 

@@ -8,6 +8,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- View pictures: each saved view in an Image project shows a small picture of the
+  viewport, taken when the view is saved and retaken by ⋯ › Update (which also moves the
+  view to the camera). Pictures are saved as `views/NNNN.png` in the project folder and
+  named by the view's new `picture` field. Saving, updating, renaming and deleting views
+  are now undo steps.
+
 - Graph editor: the Timeline tab's Dope sheet / Graph switch shows keyed tracks as value
   curves (one per component for colours and vectors). Keys drag in time and value, and a
   new Bézier key mode has handles to drag (aligned; Alt moves one side). Keys store the

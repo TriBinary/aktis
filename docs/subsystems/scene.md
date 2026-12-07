@@ -512,6 +512,7 @@ Castle.aktis/
   lens/                # aperture images (M11), copied in by the Camera tab's Image › Choose…
   skins/               # prop skins (M17), copied in by Props › Skin › Choose… or Download
   renders/             # Image only: NNNN.png + index.toml (the Renders strip)
+  views/               # Image only: NNNN.png, a picture per view (M21 task 2; written on save)
   exports/             # Video only: default output destination (created when a job is added)
   queue.toml           # Video only: the render queue (written when it changes)
   .autosave.toml       # recovery copy while there are unsaved changes (deleted on Save)
@@ -544,6 +545,7 @@ shift_x = 0.0                    # M11; missing = 0
 shift_y = 0.0
 aperture_shape = "circle"        # M11; missing = circle
 aperture_mask = ""               # M11; missing = none
+picture = "views/0001.png"       # M21 task 2; missing = no picture; only views/NNNN.png names are read
 
 # Video only: [timeline] as in format 1, and [output] without width/height
 ```

@@ -354,7 +354,13 @@ impl AktisApp {
         self.canvas = file.canvas;
         self.camera_override = CameraOverride::default();
         self.playhead = animate::snap(&self.timeline, self.timeline.in_point);
-        self.history.reset(&self.scene, &self.timeline, self.canvas);
+        self.history
+            .reset(&self.scene, &self.timeline, self.canvas, &self.views);
+        self.reset_view_pictures(
+            path.as_deref()
+                .and_then(project_dir::root_of)
+                .map(Path::to_owned),
+        );
         self.playback.pause();
         self.output = file.output.clone();
         self.engine = file.engine.kind;
@@ -523,6 +529,7 @@ impl AktisApp {
                 self.discard_autosave();
                 crate::autosave::remove(&root.join(project_dir::AUTOSAVE));
                 self.project_notes.retain(|(error, _)| !error);
+                self.write_view_pictures(&root);
                 if let Some((w, h, rgba)) = self.shown_pixels()
                     && let Err(e) = project_dir::write_thumbnail(&root, w, h, &rgba)
                 {

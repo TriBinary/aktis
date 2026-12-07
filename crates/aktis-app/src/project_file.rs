@@ -91,6 +91,10 @@ pub struct View {
     pub aperture_shape: aktis_scene::ApertureShape,
     /// Aperture image, as in `scene.camera.aperture_mask` (M11; missing = none).
     pub aperture_mask: String,
+    /// The view's picture in the project folder, `views/NNNN.png` (M21 task 2; missing =
+    /// none). Not part of the camera: [`View::matches`] ignores it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub picture: String,
 }
 
 impl View {
@@ -112,6 +116,7 @@ impl View {
             shift_y: camera.shift_y,
             aperture_shape: camera.aperture_shape,
             aperture_mask: camera.aperture_mask.clone(),
+            picture: String::new(),
         }
     }
 
@@ -135,7 +140,10 @@ impl View {
 
     /// Whether `camera` is on this view.
     pub fn matches(&self, camera: &aktis_scene::Camera) -> bool {
-        *self == Self::of(self.name.clone(), camera)
+        Self {
+            picture: self.picture.clone(),
+            ..Self::of(self.name.clone(), camera)
+        } == *self
     }
 }
 

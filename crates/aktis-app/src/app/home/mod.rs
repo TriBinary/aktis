@@ -472,7 +472,11 @@ impl AktisApp {
             self.recent.replace(&old, read_entry(&new, opened)?);
             // The open project keeps working under its new name.
             if self.open_recent_path().as_deref() == Some(old.as_path()) {
+                let old_root = self.project_root();
                 self.project_path = Some(project_dir::locate(&new)?.file());
+                if let (Some(from), Some(to)) = (old_root, self.project_root()) {
+                    self.view_pictures_moved(&from, &to);
+                }
             }
             Ok(())
         });

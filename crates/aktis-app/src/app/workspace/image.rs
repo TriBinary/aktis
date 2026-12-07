@@ -2,6 +2,7 @@
 //! ▶ Render Image (the canvas to the Render tab's sample count, in the background through a
 //! still job), the Renders filmstrip (`render_history.rs`), showing a render, comparing two
 //! with a split slider, Export…, and from render dumps (M15 task 6) Continue and Merge….
+//! Views have pictures since M21 task 2 (`view_pictures.rs`).
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -11,10 +12,13 @@ use super::*;
 use crate::project_file::View;
 use crate::queue::NewJob;
 use crate::render_history::{self, RenderEntry, RenderHistory};
+use crate::view_pictures::ViewPictures;
 use aktis_render::export::ImageFormat;
 
 /// Longest side of a filmstrip thumbnail in pixels.
 const THUMB_SIDE: u32 = 192;
+/// Size of a view's picture in the Views list (points, 16:9).
+const VIEW_PICTURE: egui::Vec2 = egui::vec2(48.0, 27.0);
 
 /// What the viewport area shows in an Image project.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -58,6 +62,10 @@ pub(in crate::app) struct ImageState {
     full: HashMap<String, Option<egui::TextureHandle>>,
     /// A view being renamed: its index and the name typed.
     rename: Option<(usize, String)>,
+    /// The views' pictures (M21 task 2).
+    pictures: ViewPictures,
+    /// Their textures, by picture name (names never change, so entries stay valid).
+    view_textures: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 /// Decodes a PNG into a texture, shrunk to `max_side` when given.
@@ -86,6 +94,41 @@ fn load_texture(
     ))
 }
 
+/// A view's picture (or an empty box), outlined, white for the view the camera is on;
+/// clickable.
+fn view_picture_ui(
+    ui: &mut egui::Ui,
+    name: &str,
+    texture: Option<egui::TextureHandle>,
+    on: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(VIEW_PICTURE, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    match texture {
+        Some(t) => {
+            let size = t.size_vec2();
+            let fit = (VIEW_PICTURE.x / size.x).min(VIEW_PICTURE.y / size.y);
+            let inner = egui::Rect::from_center_size(rect.center(), size * fit);
+            ui.painter().rect_filled(rect, 0.0, theme::FIELD);
+            egui::Image::new(&t).paint_at(ui, inner);
+        }
+        None => theme::placeholder(ui, rect),
+    }
+    let hover = theme::fade(ui.ctx(), response.id.with("hover"), response.hovered());
+    let color = if on {
+        theme::INK
+    } else {
+        theme::LINE.lerp_to_gamma(theme::INK, hover)
+    };
+    ui.painter().rect_stroke(
+        rect,
+        0.0,
+        egui::Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+    theme::clickable(ui, response)
+}
+
 /// Something the filmstrip asks for.
 enum StripAction {
     Show(String),
@@ -103,6 +146,55 @@ impl AktisApp {
             .as_deref()
             .and_then(project_dir::root_of)
             .map(Path::to_owned)
+    }
+
+    /// Starts the view pictures over for a project opened from `source` (New, Open,
+    /// untitled; `None` = no folder).
+    pub(in crate::app) fn reset_view_pictures(&mut self, source: Option<PathBuf>) {
+        self.image.pictures.reset(source);
+        self.image.view_textures.clear();
+    }
+
+    /// The open project's folder was renamed from `from` to `to`.
+    pub(in crate::app) fn view_pictures_moved(&mut self, from: &Path, to: &Path) {
+        self.image.pictures.moved(from, to);
+    }
+
+    /// Writes the views' pictures into the project folder `root` (Save, Save As).
+    pub(in crate::app) fn write_view_pictures(&mut self, root: &Path) {
+        if let Err(e) = self.image.pictures.write(root, &self.views) {
+            log::warn!("view pictures: {e:#}");
+            self.project_notes.push((true, format!("{e:#}")));
+        }
+    }
+
+    /// A picture of the viewport for a view, or none while a render holds the engines.
+    fn take_view_picture(&mut self) -> String {
+        match self.shown_pixels() {
+            Some((w, h, rgba)) => self.image.pictures.add(&self.views, w, h, &rgba),
+            None => String::new(),
+        }
+    }
+
+    /// The texture of the view picture `name`, made the first time it's drawn.
+    fn view_texture(&mut self, ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(t) = self.image.view_textures.get(name) {
+            return t.clone();
+        }
+        let texture = self.image.pictures.get(name).map(|p| {
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [p.width as usize, p.height as usize],
+                &p.rgba,
+            );
+            ctx.load_texture(format!("view:{name}"), color, egui::TextureOptions::LINEAR)
+        });
+        self.image
+            .view_textures
+            .insert(name.to_owned(), texture.clone());
+        texture
     }
 
     /// Reads the render history when the project folder changed.
@@ -540,43 +632,56 @@ impl AktisApp {
             .map(|v| v.name.clone())
     }
 
-    /// Views: saved cameras; click to go there.
+    /// Views: saved cameras with a picture each; click to go there. Saving, updating,
+    /// renaming and deleting are undo steps (the views are in the history).
     fn views_ui(&mut self, ui: &mut egui::Ui) {
         theme::section(ui, "Views");
+        let ctx = ui.ctx().clone();
         let current = self.current_view();
         let mut go = None;
+        let mut update = None;
         let mut delete = None;
         let mut rename_done = None;
-        for (i, v) in self.views.iter().enumerate() {
+        let textures: Vec<_> = (0..self.views.len())
+            .map(|i| {
+                let picture = self.views[i].picture.clone();
+                self.view_texture(&ctx, &picture)
+            })
+            .collect();
+        for (i, (v, texture)) in self.views.iter().zip(textures).enumerate() {
             ui.horizontal(|ui| {
+                let on = current.as_deref() == Some(v.name.as_str());
+                if view_picture_ui(ui, &v.name, texture, on).clicked() {
+                    go = Some(i);
+                }
                 if let Some((at, name)) = &mut self.image.rename
                     && *at == i
                 {
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(120.0));
+                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(110.0));
                     r.request_focus();
                     if r.lost_focus() {
                         rename_done = Some((i, name.trim().to_owned()));
                     }
                     return;
                 }
-                let on = current.as_deref() == Some(v.name.as_str());
                 if ui.selectable_label(on, &v.name).clicked() {
                     go = Some(i);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button(egui::RichText::new("✕").color(theme::DIM))
-                        .on_hover_text("Delete")
-                        .clicked()
-                    {
-                        delete = Some(i);
-                    }
-                    if ui
-                        .small_button(egui::RichText::new("Rename").color(theme::DIM))
-                        .clicked()
-                    {
-                        self.image.rename = Some((i, v.name.clone()));
-                    }
+                    ui.menu_button(egui::RichText::new("⋯").color(theme::DIM), |ui| {
+                        if ui.button("Update").clicked() {
+                            update = Some(i);
+                            ui.close();
+                        }
+                        if ui.button("Rename").clicked() {
+                            self.image.rename = Some((i, v.name.clone()));
+                            ui.close();
+                        }
+                        if ui.button("Delete").clicked() {
+                            delete = Some(i);
+                            ui.close();
+                        }
+                    });
                 });
             });
         }
@@ -584,15 +689,24 @@ impl AktisApp {
             ui.weak("None");
         }
         if ui.button("Save view").clicked() {
-            let c = &self.scene.camera;
             let n = (1..)
                 .find(|n| !self.views.iter().any(|v| v.name == format!("View {n}")))
                 .expect("a free number");
-            self.views.push(View::of(format!("View {n}"), c));
+            let picture = self.take_view_picture();
+            let mut view = View::of(format!("View {n}"), &self.scene.camera);
+            view.picture = picture;
+            self.views.push(view);
         }
         if let Some(i) = go {
             self.views[i].apply(&mut self.scene.camera);
             self.image.showing = Showing::Live;
+        }
+        if let Some(i) = update {
+            let picture = self.take_view_picture();
+            let name = self.views[i].name.clone();
+            let mut view = View::of(name, &self.scene.camera);
+            view.picture = picture;
+            self.views[i] = view;
         }
         if let Some((i, name)) = rename_done {
             if !name.is_empty() {

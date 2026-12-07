@@ -59,7 +59,9 @@ impl AktisApp {
         self.canvas = Canvas::default();
         self.playhead = 0.0;
         self.camera_override = CameraOverride::default();
-        self.history.reset(&self.scene, &self.timeline, self.canvas);
+        self.history
+            .reset(&self.scene, &self.timeline, self.canvas, &self.views);
+        self.reset_view_pictures(None);
     }
 
     /// Offers the autosave of the project whose file is `file` (`None` = untitled) when it's

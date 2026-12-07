@@ -592,6 +592,7 @@ impl AktisApp {
             &saved.scene,
             &saved.timeline,
             saved_canvas.unwrap_or_default(),
+            &saved.views,
         );
         let mut path_tracer = PathTracer::new(&gpu);
         path_tracer.settings = saved.path_tracer.to_settings();

@@ -26,7 +26,7 @@ finishes.
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Done |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Done |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Done |
-| M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Planned |
+| M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | In progress |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Planned |
 | M23 | Platforms & signing | Windows smoke tests M3–M20, signed and notarized builds | Planned |
 | M24 | Shader-pack compatibility III | Photon, Sildur's Vibrant and Complementary Unbound, Iris feature flags, image writes from vertex stages | Planned |
@@ -2992,7 +2992,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M21: Projects II (planned)
+### M21: Projects II (in progress)
 
 Goal: workspace comfort. Items from M9 and [app.md](subsystems/app.md#open-questions).
 
@@ -3001,8 +3001,59 @@ Decisions:
    sun, sky and fog only]
 2. Dockable panels: `egui_dock` or Aktis's own. [Ask; needs a dependency check]
 
+Answers (maintainer, 2026-12-07, all defaults):
+1. Variants override sun, sky and fog only; `[[variants]]` in Image projects (Video ignores
+   them); Render variants renders the current view once per variant, labelled
+   "View · Variant" in the Renders strip. No views × variants grid, no post settings.
+2. `egui_dock` 0.22 (MIT, egui 0.37, Rust 1.95; 0.23 needs egui 0.38), with an ADR.
+3. Order 2, 1, 3, 4, 6, 5, 10, 11, 12, 8, 7, 9; the agent stops after each task with its
+   commit message.
+4. View pictures: taken from the viewport image when a view is saved, stored as
+   `views/<id>.png`; Update retakes picture and camera. Save, Rename, Delete and Update are
+   undo steps.
+5. Templates: File › Save as template… keeps mode, canvas, engine, lighting, materials,
+   post and output, not camera, views or timeline; the world only with a check. Stored in
+   the settings folder's `templates/`; listed in the New Project dialog's Start from. No
+   built-in templates.
+6. Copy settings: File › Copy settings from… (a recent project or a folder) with groups
+   camera, sky (sun and sky), water, fog, materials, post, render and output (Video only);
+   one undo step.
+7. Inspect a block: an **Inspect** button like Pick; the next click shows position, state,
+   properties, biome and material; Edit material opens Materials, adding an override if
+   needed.
+8. Diorama: a Camera-tab button setting the NE isometric orthographic view, a clip box equal
+   to the loaded area and a transparent background, as one undo step.
+9. Several open projects: tabs in the bar, up to 8; only the front project keeps its world
+   (switching reloads unless it's the same world); back tabs keep scene, timeline, history
+   and queue; no switching while a render runs.
+10. Docking: Project panel, Views / Library, Inspector, bottom panel and viewport (not
+    closable); one layout per mode in `app.ron`, Reset layout. Task 7 splits into 7a
+    (docking) and 7b (several projects).
+11. macOS package: exported UTI and document type in `Info.plist`, a document icon from the
+    app icon; Open… picks `.aktis` packages as files on macOS. Finder double-click opening
+    is out of scope (needs Apple events).
+12. Translations: own module (`Lang`, per-language tables), no dependency; English only in
+    M21; Chinese (needs a CJK font) is a follow-up.
+13. Pass viewer: a Show choice in Render › Passes (passes and light groups, through the
+    scene's tonemapper); a Pass PNGs switch writes `NNNN_<pass>.png` / `<frame>_<pass>.png`.
+14. Merge… on a worker with a spinner in the strip, one at a time; adaptive sampling's count
+    from a non-blocking read-back that may lag a pass or two.
+15. `unihex` with zipped `.hex` and `size_overrides`; only the glyphs the world's text uses go
+    into the texture; `ttf` stays skipped.
+16. ADRs for variants (1), docking and several projects (7) and the macOS package (8).
+
 - [ ] 1. **Image variants** (app). *Verify:* one render per variant.
-- [ ] 2. **A picture per view and undo for view edits** (app). *Verify:* unit tests.
+- [x] 2. **A picture per view and undo for view edits** (app). *Verify:* unit tests.
+      *Done:* 2026-12-07. `view_pictures.rs`; `[[views]] picture = "views/NNNN.png"`; views
+      in the undo history. Choices made while building (flagged): pictures stay in memory
+      until Save (an untitled project has no folder), which writes the named ones, copies
+      them on Save As and deletes the rest while keeping them for undo; names are never
+      reused while the project is open; rows get a ⋯ menu (Update, Rename, Delete); no
+      picture while a render holds the engines; autosave doesn't write pictures (open
+      question in app.md). Tests: 5 new (`view_pictures` names, shrinking and numbering,
+      save and undo, Save As and rename; `view_edits_are_steps`) plus the picture in the
+      project round trip and `View::matches`; 1 109 workspace tests pass. The Views list
+      not checked by hand: smoke row 124 open.
 - [ ] 3. **Project templates** (app). *Verify:* a new project from a template has its settings.
 - [ ] 4. **Copy settings between projects** (app) *(Chunky: SettingsExport)*: choose groups
       (camera, sky, water, fog, materials, output) to copy from another project. *Verify:* only

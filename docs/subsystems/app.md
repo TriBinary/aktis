@@ -59,6 +59,9 @@ and Merge… (see "Render dumps"), Render › Adaptive, and `aktis render` (see 
 ADR 0032); path-traced frames past the GPU's limits render in tiles (see "Render queue" →
 Tiled frames; ADR 0033).
 
+**Projects II (M21, in progress):** view pictures and undo for view edits (task 2, see
+"Image workspace").
+
 **Block entities (M16):** the loader meshes sign text, banners and heads; player-head skins
 come from the cache, or from Mojang when Home › Minecraft › Skins › Download is on (see
 "Player-head skins"; ADR 0036).
@@ -204,6 +207,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
 | `app/recovery.rs` | The autosave tick, the quit question (Save / Don't Save / Cancel), the recovery question (Recover / Discard), an untitled reset at start-up |
 | `app/workspace/image.rs` | The Image workspace: Views, Render Image (a hidden still job into `renders/`, Stop and Cancel), the Renders strip, showing a render, A/B compare, Export… |
+| `view_pictures.rs` | View pictures (M21 task 2): `ViewPictures` (in memory until Save; `add` names `views/NNNN.png`, never reused; `get` reads from the project folder; `write` saves the named ones, copies them on Save As and deletes the others, keeping them for undo; `moved` after Home › Rename) |
 | `render_history.rs` | An Image project's renders: `renders/NNNN.png` and `renders/index.toml` (engine, spp, size, time, view, pinned, stopped, tonemapper), keep 20 unpinned, numbering, delete dropped files; companions (`NNNN.exr`, `NNNN_s<digits>.png`, `dumps/NNNN.dump`) go with their render; `can_export` / `export` in any format (M15) |
 | `app/workspace/deliver.rs` | Video › Deliver: output presets, format details, ffmpeg, destination, what a render covers, the frame at the playhead and the render queue |
 | `app/workspace/viewport.rs` | The viewport: engines at the canvas times the Preview scale, overlays, frame guide, composition guides and safe areas, Key camera, the job's view; `view_area_ui` (Viewport \| Map switch, M18) |
@@ -219,7 +223,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `ffmpeg.rs` | Finding ffmpeg (bundled first), choosing an encoder it has, the argument list per preset, the encoder child process |
 | `queue.rs` | The render queue: jobs as project snapshots, order, status, saved form |
 | `job_runner.rs` | Runs one job through the viewport's engines, a slice per UI frame, with a PNG writer thread and the denoiser |
-| `history.rs` | Undo/redo: snapshots of the base scene and timeline, one step per finished edit |
+| `history.rs` | Undo/redo: snapshots of the base scene, timeline, canvas and views, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
 | `skins.rs` | Player-head skins (M16 task 4) and drawn players' skins (M17): which skins a world's heads and players need, the skin cache, lookups and downloads (`gather`, `Http`), the Download switch (see "Player-head skins") |
@@ -669,7 +673,8 @@ An Edit menu next to File (M7 task 5c):
 | Reduce motion | | A check: turns the UI's animations off (see "Motion") |
 
 - **What a step holds:** the base scene, the whole timeline (keys, stopwatches, modes,
-  fps, duration, in/out) and the canvas (M9 task 6). Not the playhead (clamped to the
+  fps, duration, in/out), the canvas (M9 task 6) and an Image project's views with their
+  picture names (M21 task 2). Not the playhead (clamped to the
   duration after a step), the selection (keys that are gone drop out of it), engine, output
   or world settings.
 - **When a step is made** (`history.rs`): once per frame the app compares the scene,
@@ -1388,8 +1393,19 @@ project.
 **Save view** adds "View 1", "View 2" … from the current camera; clicking a name moves the
 camera there (and shows the live view); **Rename** edits the name in place (Enter or a click
 elsewhere ends it); **Delete** removes it. The view the camera is exactly on is highlighted and its
-name goes into renders made from it. Views are part of the project's unsaved changes (not of
-undo). Planned: a small picture per view.
+name goes into renders made from it. Views are part of the project's unsaved changes and,
+since M21 task 2, of undo (Save view, Update, Rename and Delete are steps).
+
+**View pictures** (M21 task 2, `view_pictures.rs`): each row starts with a 48 × 27 pt
+picture (an empty box without one; outlined white for the view the camera is on; a click
+goes there, like the name). Save view takes it from the image the viewport shows for the
+bar's engine, shrunk to 256 px on the longest side; ⋯ › **Update** moves the view to the
+camera and retakes it (⋯ also holds Rename and Delete). No picture is taken while a render
+holds the engines. Pictures stay in memory until Save, which writes the ones the views name
+as `views/NNNN.png` (`[[views]] picture`, see scene.md) and deletes the folder's others,
+keeping a copy in memory so undo can bring a view back with its picture; Save As copies
+them into the new folder. A name is never reused while the project is open and a written
+file never changes, so a step only needs the name.
 
 **Render** renders the canvas with the bar's engine: the path tracer to the
 Render tab's samples (with denoise as set there), the preview and shader packs one frame.
@@ -1583,5 +1599,8 @@ project file, if any, joins the recents).
 - M15: Merge… reads, sums and denoises on the UI thread (seconds for a large image); the
   hash changes when a post setting is keyed on the timeline, so such dumps don't continue
   after a post edit. (Default: accept; a background merge: M21 task 11.)
+- M21 task 2: autosave writes only the project file, so a recovered project loses the
+  pictures of views saved since the last Save (the views come back without them).
+  (Default: accept.)
 - M9: on macOS the `.aktis` folder could be a document package (one icon in Finder),
   which needs a UTI in the app's `Info.plist`. (Default: plain folder first.)
