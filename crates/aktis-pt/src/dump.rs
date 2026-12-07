@@ -31,7 +31,7 @@ use thiserror::Error;
 
 use crate::Features;
 use crate::denoise::{DenoiseInput, Stamp};
-use crate::passes::Passes;
+use crate::passes::{Passes, Show};
 use crate::tiles::{Placement, Rect, Tile};
 
 /// The first eight bytes of a dump.
@@ -137,10 +137,16 @@ impl Accumulation {
     /// The denoiser's input (and the saved images' source): the mean colour, with pass
     /// layers mixed by `look`'s light groups; the features; the passes.
     pub fn denoise_input(&self, look: &Look, stamp: Stamp) -> DenoiseInput {
+        self.denoise_input_shown(look, Show::Image, stamp)
+    }
+
+    /// [`Self::denoise_input`] with the colour `show` picks (M21 task 10): with pass layers,
+    /// one pass alone instead of the image.
+    pub fn denoise_input_shown(&self, look: &Look, show: Show, stamp: Stamp) -> DenoiseInput {
         let passes = (self.layers >= crate::passes::PASS_LAYERS)
             .then(|| Passes::from_sums_layers(self.size, &self.accum, self.layers));
         let color = match &passes {
-            Some(p) if look.mixes() => p.mixed(look.groups),
+            Some(p) if look.mixes() || show != Show::Image => p.shown(show, look.groups),
             _ => self
                 .accum
                 .iter()

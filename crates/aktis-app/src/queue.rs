@@ -175,6 +175,7 @@ pub fn spec_from(
         // The format of the frames: the image sequence's, else PNG (for ffmpeg).
         output: FrameOutput {
             format: p.output.format.frames(),
+            pass_pngs: p.engine.pass_pngs,
             ..FrameOutput::default()
         },
         dumps: None,

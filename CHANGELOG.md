@@ -8,6 +8,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Pass viewer: with Passes on, Render › Show draws one light pass (sun, sky, block light or
+  emission) instead of the image, through the exposure and tonemapper, without losing
+  samples. Render › Pass PNGs makes renders also write each light pass as a PNG beside the
+  frame (`0001_sun.png`…).
+
 - Inspect a block: Inspector › Materials › Inspect, then a click in the viewport, shows the
   block's id, position, state, biome and the material override that applies; Edit material
   opens that override, adding one for the block if none applies.

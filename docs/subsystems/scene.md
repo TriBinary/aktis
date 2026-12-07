@@ -354,6 +354,7 @@ passes = false                   # M15: path tracer render passes and light grou
 adaptive = false                 # M15: adaptive sampling (pixels stop at the noise below)
 noise = 0.02                     # M15: its noise threshold, relative standard error (0.005–0.2)
 dump_every = 10                  # M15: minutes between render dumps (0 = only on Stop and quit; ≤ 1440)
+pass_pngs = false                # M21: with passes, renders also write NNNN_sun.png, _sky, _block, _emission
 shader_pack = ""                 # path; used with kind = "ShaderPack"
 
 [engine.shader_options."BSL_v10.1.8.zip"]   # M19: per pack file name, only non-default values (ADR 0041)

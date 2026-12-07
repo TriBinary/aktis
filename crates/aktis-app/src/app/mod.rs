@@ -465,6 +465,9 @@ pub struct AktisApp {
     /// Path-traced renders: dump the accumulation every this many minutes (0 = only on Stop
     /// and quit; M15 task 6, `[engine] dump_every`).
     dump_every: u32,
+    /// Path tracer with passes: renders also write pass PNGs (M21 task 10, `[engine]
+    /// pass_pngs`).
+    pass_pngs: bool,
     /// The texture of a tiled render's picture ([`crate::job_runner::Overview`]) and its
     /// version.
     job_overview: Option<(u64, egui::TextureHandle)>,
@@ -675,6 +678,7 @@ impl AktisApp {
             denoise_settings: saved.denoise,
             snapshot_every: 0,
             dump_every: crate::dumps::DEFAULT_EVERY_MINUTES,
+            pass_pngs: false,
             job_overview: None,
             timeline: saved.timeline,
             output: saved.output,

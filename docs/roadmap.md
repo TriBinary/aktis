@@ -3110,9 +3110,20 @@ Answers (maintainer, 2026-12-07, all defaults):
 - [ ] 8. **`.aktis` as a macOS document package** (app, scripts). *Verify:* Finder shows one icon.
 - [ ] 9. **Translations** (app) *(app.md)*: English first, strings in one module, Chinese next.
       *Verify:* every UI string comes from the module.
-- [ ] 10. **Pass viewer and pass PNGs** (pt, app) *(M15 leftover, batch B answer 8)*: show one
+- [x] 10. **Pass viewer and pass PNGs** (pt, app) *(M15 leftover, batch B answer 8)*: show one
       render pass or light group in the viewport, and save passes as separate PNGs when
       asked. *Verify:* the shown pass equals its EXR layer tonemapped.
+      *Done:* 2026-12-07. `aktis_pt::passes::Show` and `PathTracerSettings::show`: the mix
+      uniform has a fourth (emission) weight, a shown pass is one layer at weight 1 in the
+      trace and display shaders, so denoise, stamps and read-back follow it; Render › Show
+      (with Passes on) and Render › Pass PNGs (`[engine] pass_pngs`, `FrameOutput`).
+      Choices made while building (flagged): Show offers the four light passes and Image
+      (albedo and normal keep their AOV views); Show isn't saved and renders always write
+      the image; Pass PNGs are the raw (not denoised) passes; Merge… doesn't write them.
+      Tests: 2 new (`pass_pngs_are_named_after_the_frame`,
+      `pass_pngs_are_the_exr_layers_tonemapped`), the light-groups GPU test checks each
+      shown pass, redrawn and traced, against its EXR layer tonemapped; 1 122 workspace
+      tests pass. Not checked by hand: smoke row 130 open.
 - [ ] 11. **Render work off the UI thread** (pt, app) *(M15 leftover; app.md, path-tracer.md
       "Adaptive sampling")*: Merge… reads, sums and denoises on a worker; adaptive sampling
       counts finished pixels from an asynchronous read-back. *Verify:* no UI frame over

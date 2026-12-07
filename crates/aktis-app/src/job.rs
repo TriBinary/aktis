@@ -68,6 +68,9 @@ pub struct FrameOutput {
     /// Path tracer: save a PNG every this many samples while a frame renders (0 = none;
     /// M15 task 5), named [`snapshot_path`].
     pub snapshot_every: u32,
+    /// Path tracer with passes: also write each light pass as a tonemapped PNG next to the
+    /// frame, named [`pass_png_path`] (M21 task 10, `[engine] pass_pngs`).
+    pub pass_pngs: bool,
 }
 
 /// Everything a job renders, copied when it starts: later edits don't change it.
@@ -164,6 +167,12 @@ impl JobSpec {
             .filter(|p| *p != path)
     }
 
+    /// Whether frames also write pass PNGs ([`FrameOutput::pass_pngs`]): the path tracer
+    /// with passes on.
+    pub fn writes_pass_pngs(&self) -> bool {
+        self.output.pass_pngs && self.engine == EngineChoice::PathTracer && self.pt.lighting.passes
+    }
+
     /// The dump of `frame` (path tracer with a [`Self::dumps`] plan).
     pub fn dump_path(&self, frame: u32) -> Option<PathBuf> {
         self.tile_dump_path(frame, None)
@@ -209,6 +218,16 @@ pub fn snapshot_path(path: &Path, samples: u32) -> PathBuf {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     path.with_file_name(format!("{stem}_s{samples:04}.png"))
+}
+
+/// A light pass of the frame at `path` (M21 task 10): `0004.png` → `0004_sun.png`, always
+/// a PNG; `pass` is the EXR layer name ([`aktis_pt::passes::Show::name`]).
+pub fn pass_png_path(path: &Path, pass: &str) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{stem}_{pass}.png"))
 }
 
 /// The samples at which a frame of `target` samples saves a snapshot every `every`: the

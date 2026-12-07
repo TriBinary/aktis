@@ -461,6 +461,45 @@ fn exr_frames_hold_the_pass_layers() {
     assert!(sky.rgba.iter().any(|p| p[2] > 0.0));
 }
 
+/// M21 task 10: Pass PNGs are the EXR copy's light layers tonemapped, and the render
+/// writes the image whatever the viewport shows (its Show comes back afterwards).
+#[test]
+fn pass_pngs_are_the_exr_layers_tonemapped() {
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("pass_pngs");
+    let mut engines = Engines::new(&gpu);
+    engines.pt.settings.show = aktis_pt::passes::Show::Sun;
+    let timeline = moving_timeline(glam::Vec3::new(0.0, 80.0, 0.0), 1);
+    let mut scene = Scene::default();
+    scene.camera.exposure = 0.5;
+    let mut s = spec(EngineChoice::PathTracer, scene, timeline, (20, 12), &t.0);
+    s.kind = JobKind::Still;
+    s.frames = 0..1;
+    s.target = JobTarget::File(t.0.join("0001.png"));
+    s.output.exr_copy = true;
+    s.output.pass_pngs = true;
+    s.pt.lighting.passes = true;
+    s.pt.denoise = false;
+    let mut job = JobRunner::start(s, &mut engines.borrow());
+    run(&mut job, &gpu, &mut engines, 500);
+    assert_eq!(*job.status(), JobStatus::Done);
+    assert_eq!(engines.pt.settings.show, aktis_pt::passes::Show::Sun);
+    let exr = t.0.join("0001.exr");
+    let tonemapper = Some(aktis_scene::Tonemapper::Aces);
+    let png = |name: &str| ::image::open(t.0.join(name)).unwrap().to_rgba8().into_raw();
+    let copy = export::read_exr(&exr).unwrap();
+    assert_eq!(
+        png("0001.png"),
+        copy.to_srgb8(tonemapper),
+        "the image, not the sun"
+    );
+    for show in aktis_pt::passes::Show::PASSES {
+        let layer = export::read_exr_channels(&exr, show.name(), export::ExrLayer::RGB).unwrap();
+        let file = format!("0001_{}.png", show.name());
+        assert_eq!(png(&file), layer.to_srgb8(tonemapper), "{file}");
+    }
+}
+
 /// M15 task 5: a 256-spp frame with a snapshot every 64 samples saves three (64, 128, 192;
 /// the finished frame is the file itself).
 #[test]

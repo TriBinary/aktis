@@ -486,7 +486,7 @@ So 256 spp take ~2 s of GPU time at 1280×720. Until M15 the app added one sampl
 so on a 60 Hz display 256 spp took ~4.3 s; with the frame budget (below) the viewport traces
 as many passes per frame as fit in 12 ms.
 
-### Render passes and light groups (`passes`, M15 tasks 3–4, Working)
+### Render passes and light groups (`passes`, M15 tasks 3–4, M21 task 10, Working)
 
 With `PathTracerSettings::passes` (Render › Passes) in the path view, the accumulation holds
 `PASS_LAYERS` = 5 `vec4<f32>` per pixel (ADR 0031); changing it restarts the accumulation.
@@ -503,8 +503,9 @@ With `PathTracerSettings::passes` (Render › Passes) in the path view, the accu
 |---|---|
 | Shader | Every `radiance +=` in `path_radiance` goes through `to_sun`, `to_sky`, `to_block` or `to_block_seen`, which add to private group sums; a miss splits the disk/moon (sun) from the sky. New radiance terms must do the same, or the groups stop adding up. Each group is cleaned like the radiance (NaN dropped, clamped to 10⁶); a sample whose radiance is NaN drops its groups too |
 | Depth | `distance(camera ray origin, first scattering point)` (surface, cloud or fog event: where the features are recorded); `Passes::depth` = sum / hits, `NO_DEPTH` (1e10) where no sample hit |
-| Mix | `frame.passes` (x = layers, y = mixing) and `frame.mix` (the three weights from `Look::groups`): with any weight ≠ 1 the trace and display passes show Σ weight × group / count, else the beauty layer, so at weight 1 the image is the passes-off image bit for bit |
-| CPU | `aktis_pt::passes`: `Passes::from_sums`, `mixed(weights)`, `exr_layers(scale, features)` (`sun`, `sky`, `block`, `emission` RGB × 2^EV, `albedo` RGB, `normal` XYZ, `depth` Z; unmixed), `mix` (one pixel), `exr_refs` |
+| Mix | `frame.passes` (x = layers, y = mixing) and `frame.mix` (four weights: sun, sky, block, emission; `Show::weights`): with any light-group weight ≠ 1, or a pass shown, the trace and display passes show Σ weight × layer / count, else the beauty layer, so at weight 1 the image is the passes-off image bit for bit |
+| Show | `PathTracerSettings::show` (M21 task 10): `Show::Image` (the mix) or `Sun`, `Sky`, `Block`, `Emission`, one layer at weight 1, through the scene's exposure and tonemapper. Changing it only redraws (`apply_post` compares it with the Show last drawn, `drawn_show`); it is part of `Stamp::mix`, so a denoised image of another pass is stale; `denoise_input` returns the shown colour (`Accumulation::denoise_input_shown`). Render jobs set it to `Image` and put it back afterwards |
+| CPU | `aktis_pt::passes`: `Passes::from_sums`, `mixed(weights)`, `shown(show, groups)`, `exr_layers(scale, features)` (`sun`, `sky`, `block`, `emission` RGB × 2^EV, `albedo` RGB, `normal` XYZ, `depth` Z; unmixed), `mix` (one pixel), `exr_refs` |
 | Memory | 80 B per pixel instead of 16 (166 MiB at 1920×1080, 663 MiB at 3840×2160); `DeviceLimit` past the storage-buffer limit. Speed with passes on not measured yet |
 
 ### Render dumps (`dump`, M15 task 6, Working)

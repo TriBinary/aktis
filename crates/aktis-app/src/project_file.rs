@@ -445,6 +445,9 @@ pub struct EngineSection {
     /// Path tracer: dump the accumulation of a render in progress every this many minutes
     /// (0 = only on Stop and quit; M15 task 6).
     pub dump_every: u32,
+    /// Path tracer with passes: also write each light pass as a PNG next to a render's
+    /// frames (`0001_sun.png`; M21 task 10).
+    pub pass_pngs: bool,
     /// Shader pack (zip or folder); `None` = none chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader_pack: Option<PathBuf>,
@@ -469,6 +472,7 @@ impl Default for EngineSection {
             lighting: crate::pt_panel::Lighting::of(&pt),
             snapshot_every: 0,
             dump_every: crate::dumps::DEFAULT_EVERY_MINUTES,
+            pass_pngs: false,
             shader_pack: None,
             shader_options: BTreeMap::new(),
         }

@@ -12,9 +12,10 @@ struct Display {
     // x = exposure scale (2^EV).
     params: vec4<f32>,
     // x = layers per pixel in `image` (1, or the path tracer's pass layers, M15); y = 1: mix
-    // the light-group layers with `mix` (sun, sky, block light weights in xyz).
+    // the pass layers with `mix` (sun, sky, block light, emission weights in xyz; one layer
+    // at 1 to show that pass alone, M21 task 10).
     passes: vec4<u32>,
-    mix: array<vec4<f32>, 3>,
+    mix: array<vec4<f32>, 4>,
 }
 
 @group(0) @binding(0) var<uniform> display: Display;
@@ -41,7 +42,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var mean = v.rgb / max(v.a, 1.0);
     if display.passes.x > 1u && display.passes.y != 0u {
         mean = (display.mix[0].xyz * image[base + 1u].rgb + display.mix[1].xyz
-            * image[base + 2u].rgb + display.mix[2].xyz * image[base + 3u].rgb) / max(v.a, 1.0);
+            * image[base + 2u].rgb + display.mix[2].xyz * image[base + 3u].rgb
+            + display.mix[3].xyz * image[base + 4u].rgb) / max(v.a, 1.0);
     }
     var alpha = 1.0;
     if display.size.z != 0u {

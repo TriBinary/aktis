@@ -100,7 +100,7 @@
 | **Tonemapper** | Curve mapping unbounded radiance to 0–1 display values: ACES fit (default, a filmic shoulder), AgX, Hable, Reinhard or none; `[post] tonemapper` (M15). |
 | **EXR copy** | `renders/NNNN.exr` beside a path-traced Image render: its radiance before the tonemapper, so later exports can use any format (M15). |
 | **Progress snapshot** | An 8-bit PNG of an Image render saved every N samples while it runs (`renders/NNNN_s0064.png`, M15). |
-| **Render pass** | An extra image the path tracer accumulates beside the beauty with Passes on: sun, sky and block light, emission, depth (plus albedo and normal from the features); saved as EXR layers (M15). |
+| **Render pass** | An extra image the path tracer accumulates beside the beauty with Passes on: sun, sky and block light, emission, depth (plus albedo and normal from the features); saved as EXR layers (M15), shown alone with Render › Show and written as PNGs with Pass PNGs (M21). |
 | **Light group** | The light from one source (sun and moon, sky, glowing blocks), accumulated separately so the finished image can be remixed with a strength and colour per group (`[post.light_groups]`, M15). |
 | **Frame budget** | GPU time the viewport may spend on path-tracer passes per displayed frame (12 ms, M15). |
 | **Nishita sky** | Physically based sky (Nishita et al. 1993): sunlight scattered once by air (Rayleigh), aerosols (Mie) and absorbed by ozone, integrated through a spherical atmosphere. Shown as "Physical"; gives real twilight. Baked into a lookup table (M12). |

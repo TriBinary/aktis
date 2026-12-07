@@ -5,6 +5,7 @@
 use crate::theme;
 use std::time::Duration;
 
+use aktis_pt::passes::Show;
 use aktis_pt::{LightMode, PathTracerSettings, PtView, SunMode};
 use aktis_render::Progress;
 use serde::{Deserialize, Serialize};
@@ -275,6 +276,17 @@ pub fn view_label(view: PtView) -> &'static str {
     }
 }
 
+/// The label of a [`Show`] choice (M21 task 10).
+pub fn show_label(show: Show) -> &'static str {
+    match show {
+        Show::Image => "Image",
+        Show::Sun => "Sun",
+        Show::Sky => "Sky",
+        Show::Block => "Block light",
+        Show::Emission => "Emission",
+    }
+}
+
 /// Hover text of the PBR checkbox: what it does, or why it is disabled.
 pub fn pbr_hover_text(has_maps: bool) -> &'static str {
     if has_maps {
@@ -447,6 +459,17 @@ fn lighting_ui(ui: &mut egui::Ui, settings: &mut PathTracerSettings, path: bool)
         theme::row(ui, "Passes", |ui| {
             theme::segmented(ui, &mut settings.passes, &[(true, "On"), (false, "Off")])
         });
+        if settings.passes {
+            theme::row(ui, "Show", |ui| {
+                egui::ComboBox::from_id_salt("pt_show")
+                    .selected_text(show_label(settings.show))
+                    .show_ui(ui, |ui| {
+                        for show in Show::ALL {
+                            ui.selectable_value(&mut settings.show, show, show_label(show));
+                        }
+                    })
+            });
+        }
         theme::row(ui, "Adaptive", |ui| {
             theme::segmented(ui, &mut settings.adaptive, &[(true, "On"), (false, "Off")])
         });

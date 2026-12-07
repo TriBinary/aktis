@@ -35,7 +35,7 @@ use crate::far::FarField;
 use crate::lens::{LensMask, MASK_SIZE};
 use crate::lights::{Emitter, LightSet};
 use crate::materials::{GpuMaterial, MaterialMap};
-use crate::passes::PASS_LAYERS;
+use crate::passes::{PASS_LAYERS, Show};
 use crate::sky::{SkyCache, SkyModel};
 use crate::timer::{PassTimer, next_pass_count};
 use crate::{LightMode, PathTracerSettings, PtView};
@@ -156,7 +156,7 @@ struct DisplayUniform {
     size: [u32; 4],
     params: [f32; 4],
     passes: [u32; 4],
-    mix: [[f32; 4]; 3],
+    mix: [[f32; 4]; 4],
 }
 
 /// What the output texture shows.
@@ -219,7 +219,7 @@ struct FrameUniform {
     config3: [f32; 4],
     shutter: [[f32; 4]; 4 * SHUTTER_SAMPLES],
     passes: [u32; 4],
-    mix: [[f32; 4]; 3],
+    mix: [[f32; 4]; 4],
     tile: [u32; 4],
     /// Clip box ([`aktis_render::preview::clip_uniform`]).
     clip_min: [f32; 4],
@@ -423,6 +423,8 @@ pub struct PathTracer {
     transparent: bool,
     /// Exposure and tonemapper the output texture was last drawn with (M15).
     look: Look,
+    /// The [`PathTracerSettings::show`] it was last drawn with (M21 task 10).
+    drawn_show: Show,
     /// GPU time per frame for passes (`None`: one pass per `render`; M15 task 8).
     frame_budget: Option<std::time::Duration>,
     /// Passes the next `render` traces under the budget.
@@ -899,6 +901,7 @@ impl PathTracer {
             sky_cache: SkyCache::default(),
             transparent: false,
             look: Look::default(),
+            drawn_show: Show::Image,
             frame_budget: None,
             passes_per_frame: 1,
             pass_time: None,
@@ -1462,7 +1465,7 @@ impl PathTracer {
     pub fn denoise_input(&self, gpu: &GpuContext) -> Result<Option<DenoiseInput>, RenderError> {
         Ok(self
             .read_accumulation(gpu)?
-            .map(|acc| acc.denoise_input(&self.look, self.stamp())))
+            .map(|acc| acc.denoise_input_shown(&self.look, self.drawn_show, self.stamp())))
     }
 
     /// Reads the path view's raw sums back to the CPU (blocks until the GPU is done), for a
@@ -1634,6 +1637,7 @@ impl PathTracer {
             look,
         );
         self.look = look;
+        self.drawn_show = self.settings.show;
         self.shown = Shown::Denoised;
         Ok(true)
     }
@@ -1649,6 +1653,7 @@ impl PathTracer {
             self.display(gpu, target, &target.accum, target.layers, look);
         }
         self.look = look;
+        self.drawn_show = self.settings.show;
         self.shown = Shown::Raw;
     }
 
@@ -1665,16 +1670,19 @@ impl PathTracer {
             .is_some_and(|t| t.layers >= PASS_LAYERS)
     }
 
-    /// Identifies the light-group mix the shown colour uses: 0 without passes or with every
-    /// weight 1 (part of [`Stamp`], so a denoised image of another mix is stale).
+    /// Identifies the light-group mix (or the pass, [`PathTracerSettings::show`]) the shown
+    /// colour uses: 0 without passes or for the image with every weight 1 (part of
+    /// [`Stamp`], so a denoised image of another mix is stale).
     fn mix_key(&self) -> u64 {
-        if !self.has_passes() || !self.look.mixes() {
+        let layers = self.target.as_ref().map_or(0, |t| t.layers);
+        let (mixing, weights) = mix_uniform(self.look, self.drawn_show, layers);
+        if mixing == 0 {
             return 0;
         }
         // FNV-1a over the weights' bits.
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for w in self.look.groups {
-            for x in w.to_array() {
+        for w in weights {
+            for x in w {
                 h = (h ^ u64::from(x.to_bits())).wrapping_mul(0x0100_0000_01b3);
             }
         }
@@ -1726,7 +1734,8 @@ impl PathTracer {
     }
 
     /// Tonemaps `image` (`layers` `vec4` per pixel, the first rgb sum and count; with pass
-    /// layers mixed by `look`'s light groups) into the output texture.
+    /// layers mixed by `look`'s light groups, or the pass [`PathTracerSettings::show`]
+    /// picks) into the output texture.
     fn display(
         &self,
         gpu: &GpuContext,
@@ -1735,6 +1744,7 @@ impl PathTracer {
         layers: u32,
         look: Look,
     ) {
+        let (mixing, mix) = mix_uniform(look, self.settings.show, layers);
         let uniform = DisplayUniform {
             size: [
                 target.size.0,
@@ -1743,13 +1753,8 @@ impl PathTracer {
                 look.tonemapper.code(),
             ],
             params: [look.scale(), 0.0, 0.0, 0.0],
-            passes: [
-                layers,
-                u32::from(layers >= PASS_LAYERS && look.mixes()),
-                0,
-                0,
-            ],
-            mix: mix_uniform(look),
+            passes: [layers, mixing, 0, 0],
+            mix,
         };
         let uniform = gpu
             .device
@@ -2042,9 +2047,14 @@ fn water_layer(grid: &QuadGrid, textures: &TextureArray, texture: &str) -> u32 {
     if used { layer + 1 } else { 0 }
 }
 
-/// The light-group weights as the shaders' `mix` uniform.
-fn mix_uniform(look: Look) -> [[f32; 4]; 3] {
-    look.groups.map(|w| w.extend(0.0).to_array())
+/// The shaders' `passes.y` flag (1: weigh the pass layers) and `mix` uniform (the sun,
+/// sky, block and emission weights, [`Show::weights`]) for `look` and `show` with `layers`
+/// accumulation layers: no weighing without passes, nor for the image with every light
+/// group at 1.
+fn mix_uniform(look: Look, show: Show, layers: u32) -> (u32, [[f32; 4]; 4]) {
+    let mixing = layers >= PASS_LAYERS && (look.mixes() || show != Show::Image);
+    let weights = show.weights(look.groups).map(|w| w.extend(0.0).to_array());
+    (u32::from(mixing), weights)
 }
 
 /// The display pass (`shaders/display.wgsl`) and its bind group layout.
@@ -2223,6 +2233,7 @@ impl RenderEngine for PathTracer {
         let model = SkyModel::with_cache(input.scene, &mut self.sky_cache);
         self.transparent = input.scene.sky.transparent;
         self.look = Look::of(input.scene);
+        self.drawn_show = self.settings.show;
         let sky_mode = self.prepare_sky(gpu, &model);
         if let Some(moon) = &model.moon {
             self.prepare_moon(gpu, moon.phase);
@@ -2240,7 +2251,7 @@ impl RenderEngine for PathTracer {
         }
         let target = self.target.as_ref().expect("target just created");
         let world = self.world.as_ref().unwrap_or(&self.empty);
-        let mixing = target.layers >= PASS_LAYERS && self.look.mixes();
+        let (mixing, mix) = mix_uniform(self.look, self.drawn_show, target.layers);
 
         let rig = CameraRig::new(&input.scene.camera, world.origin, image);
         let (shutter_count, shutter) = shutter_uniform(input.shutter, world.origin, image);
@@ -2282,11 +2293,11 @@ impl RenderEngine for PathTracer {
             params: [scene.camera.exposure.exp2(), world.light_power, 0.0, 0.0],
             passes: [
                 target.layers,
-                u32::from(mixing),
+                mixing,
                 self.seed_offset,
                 u32::from(target.records_depth),
             ],
-            mix: mix_uniform(self.look),
+            mix,
             tile: [tile.x, tile.y, image.0, image.1],
             clip_min: clip.0,
             clip_max: clip.1,
@@ -2612,13 +2623,18 @@ impl RenderEngine for PathTracer {
     /// from the one it was drawn with: raw or denoised, as shown (M15).
     fn apply_post(&mut self, gpu: &GpuContext, scene: &aktis_scene::Scene) {
         let look = Look::of(scene);
-        if look == self.look || self.settings.view != PtView::Path || self.samples == 0 {
+        let show = self.settings.show;
+        if (look == self.look && show == self.drawn_show)
+            || self.settings.view != PtView::Path
+            || self.samples == 0
+        {
             return;
         }
         if let Some(target) = self.target.as_ref() {
-            // A denoised image holds the old light-group mix: show the raw image until the
-            // denoiser has the new one (the stamp changes with the mix).
-            let mix_changed = target.layers >= PASS_LAYERS && look.groups != self.look.groups;
+            // A denoised image holds the old light-group mix or pass: show the raw image
+            // until the denoiser has the new one (the stamp changes with the mix).
+            let mix_changed = target.layers >= PASS_LAYERS
+                && (look.groups != self.look.groups || show != self.drawn_show);
             if mix_changed {
                 self.shown = Shown::Raw;
             }
@@ -2629,6 +2645,7 @@ impl RenderEngine for PathTracer {
             self.display(gpu, target, image, layers, look);
         }
         self.look = look;
+        self.drawn_show = show;
     }
 
     fn progress(&self) -> Option<Progress> {

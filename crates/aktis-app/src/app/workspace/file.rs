@@ -27,6 +27,7 @@ impl AktisApp {
                 lighting: crate::pt_panel::Lighting::of(pt),
                 snapshot_every: self.snapshot_every,
                 dump_every: self.dump_every,
+                pass_pngs: self.pass_pngs,
                 shader_pack: self.chosen_shader_pack(),
                 shader_options: self.shader_options.clone(),
             },
@@ -547,7 +548,7 @@ impl AktisApp {
         }
     }
     /// Takes `engine`'s render settings (engine, samples, bounces, PBR, lighting, denoise,
-    /// snapshots, dumps); the shader pack and its options are left alone.
+    /// snapshots, dumps, pass PNGs); the shader pack and its options are left alone.
     pub(in crate::app) fn apply_render_settings(&mut self, engine: &EngineSection) {
         self.engine = engine.kind;
         let pt = &mut self.session.path_tracer.settings;
@@ -559,6 +560,7 @@ impl AktisApp {
         self.denoise_settings.temporal = engine.temporal_denoise;
         self.snapshot_every = engine.snapshot_every;
         self.dump_every = engine.dump_every;
+        self.pass_pngs = engine.pass_pngs;
     }
 
     /// File › Copy Settings From… (M21 task 4): pick a project, tick groups, Copy. The

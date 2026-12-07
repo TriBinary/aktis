@@ -142,6 +142,31 @@ fn snapshots_fall_on_multiples_below_the_target() {
     );
 }
 
+/// M21 task 10: pass PNGs sit next to the frame, and only the path tracer with passes
+/// writes them.
+#[test]
+fn pass_pngs_are_named_after_the_frame() {
+    assert_eq!(
+        pass_png_path(Path::new("renders/0004.exr"), "sun"),
+        Path::new("renders/0004_sun.png")
+    );
+    assert_eq!(
+        pass_png_path(Path::new("out/shot_0012.png"), "emission"),
+        Path::new("out/shot_0012_emission.png")
+    );
+    let mut s = spec(0..1, JobTarget::File("/out/shot.png".into()));
+    s.output.pass_pngs = true;
+    s.pt.lighting.passes = true;
+    assert!(!s.writes_pass_pngs(), "the preview has no passes");
+    s.engine = EngineChoice::PathTracer;
+    assert!(s.writes_pass_pngs());
+    s.pt.lighting.passes = false;
+    assert!(!s.writes_pass_pngs(), "passes off");
+    s.pt.lighting.passes = true;
+    s.output.pass_pngs = false;
+    assert!(!s.writes_pass_pngs());
+}
+
 #[test]
 fn animated_spp_and_materials_follow_the_frame() {
     use aktis_scene::timeline::{Interp, Key, Property, Value};

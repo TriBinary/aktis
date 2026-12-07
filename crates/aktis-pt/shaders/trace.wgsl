@@ -143,11 +143,12 @@ struct Frame {
     shutter: array<vec4<f32>, 32>,
     // Render passes (M15 tasks 3–4): x = accumulation layers per pixel (1, or PASS_LAYERS
     // with passes: beauty, sun + depth sum, sky + hit count, block light, emission); y = 1:
-    // show the light groups mixed by `mix` (sun, sky, block light weights in xyz); z = seed
+    // weigh the pass layers by `mix` (sun, sky, block light, emission weights in xyz; one
+    // layer at 1 shows that pass alone, M21 task 10); z = seed
     // offset added to the sample index (M15 task 6); w = 1: record the depth feature
     // (`depth_feature`, M20 task 5).
     passes: vec4<u32>,
-    mix: array<vec4<f32>, 3>,
+    mix: array<vec4<f32>, 4>,
     // Tiled rendering (M15 task 9): xy = the tile's top-left pixel in the whole image, zw =
     // the whole image's size. `size.xy` is the tile's (the output texture and the
     // accumulation); the camera and the pixels' seeds use the whole image, so a tile traces
@@ -3531,7 +3532,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         accum[base + 4u] = emission_sum;
         if frame.passes.y != 0u {
             mean = (frame.mix[0].xyz * sun_sum.rgb + frame.mix[1].xyz * sky_sum.rgb
-                + frame.mix[2].xyz * block_sum.rgb) / sum.a;
+                + frame.mix[2].xyz * block_sum.rgb + frame.mix[3].xyz * emission_sum.rgb)
+                / sum.a;
         }
     }
     // Mean colour; with a transparent background it is premultiplied by the coverage, so

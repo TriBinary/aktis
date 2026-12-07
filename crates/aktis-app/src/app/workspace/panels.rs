@@ -326,6 +326,11 @@ impl AktisApp {
                     .on_hover_text("Saves a PNG every N samples while rendering; 0 is off")
                 });
             }
+            if self.session.path_tracer.settings.passes {
+                theme::row(ui, "Pass PNGs", |ui| {
+                    theme::segmented(ui, &mut self.pass_pngs, &[(true, "On"), (false, "Off")])
+                });
+            }
             theme::row(ui, "Dump every", |ui| {
                 ui.add(
                     egui::DragValue::new(&mut self.dump_every)

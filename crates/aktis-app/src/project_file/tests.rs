@@ -128,6 +128,7 @@ fn full() -> ProjectFile {
             },
             snapshot_every: 64,
             dump_every: 5,
+            pass_pngs: true,
             shader_pack: Some(PathBuf::from("/games/26.3/minecraft/shaderpacks/BSL.zip")),
             shader_options: [
                 (

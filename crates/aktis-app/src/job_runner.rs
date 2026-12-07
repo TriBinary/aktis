@@ -102,6 +102,8 @@ enum WriteTask {
         tonemapper: Tonemapper,
         /// Also write the frame as an EXR here ([`crate::job::FrameOutput::exr_copy`]).
         exr_copy: Option<PathBuf>,
+        /// Also write the light passes as PNGs ([`crate::job::pass_png_path`], M21 task 10).
+        pass_pngs: bool,
     },
     /// A progress snapshot (M15 task 5): a PNG; a failure is logged, the job goes on.
     Snapshot {
@@ -113,6 +115,20 @@ enum WriteTask {
     Dump { path: PathBuf, dump: Box<Dump> },
     /// A finished frame's dump goes (after any dump of it queued before).
     RemoveDump(PathBuf),
+}
+
+/// Writes the light passes among `passes` (the EXR layers, exposure applied) as PNGs next
+/// to the frame at `path`, through `tonemapper` (M21 task 10): the colours the path view
+/// shows for that pass.
+fn write_pass_pngs(path: &Path, passes: &PassLayers, tonemapper: Tonemapper) -> Result<(), String> {
+    for show in aktis_pt::passes::Show::PASSES {
+        if let Some((name, _, image)) = passes.iter().find(|(n, ..)| *n == show.name()) {
+            write_atomic(&crate::job::pass_png_path(path, name), |part| {
+                export::save_hdr(part, ImageFormat::Png, image, Some(tonemapper), &[])
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// The writer thread's answer for a frame: the frame written, or the frame and the error.
@@ -141,6 +157,7 @@ fn write_task(task: WriteTask) -> Option<WriteResult> {
             passes,
             tonemapper,
             exr_copy,
+            pass_pngs,
         } => {
             let extra: Vec<ExrLayer<'_>> = noisy
                 .as_ref()
@@ -161,6 +178,12 @@ fn write_task(task: WriteTask) -> Option<WriteResult> {
                     export::save_hdr(part, ImageFormat::Exr, &image, None, &extra)
                 }),
                 None => Ok(()),
+            })
+            .and_then(|()| {
+                if !pass_pngs {
+                    return Ok(());
+                }
+                write_pass_pngs(&path, &passes, tonemapper)
             });
             Some(result.map(|()| frame).map_err(|e| (frame, e)))
         }
@@ -425,6 +448,8 @@ impl JobRunner {
             s.max_bounces = spec.pt.bounces;
             s.pbr = spec.pt.pbr;
             spec.pt.lighting.apply(s);
+            // Renders write the image; the viewport's Show is put back afterwards.
+            s.show = aktis_pt::passes::Show::Image;
         }
         let temporal = spec.wants_temporal().then_some(Temporal {
             pass: None,
@@ -821,6 +846,7 @@ impl JobRunner {
             passes,
             tonemapper: look.tonemapper,
             exr_copy: self.spec.exr_copy_path(frame),
+            pass_pngs: self.spec.writes_pass_pngs(),
         })?;
         let count = self.tiles.as_ref().map_or(0, |p| p.tiles.len());
         if self.spec.dumps.as_ref().is_some_and(|p| !p.keep) {
@@ -1033,7 +1059,12 @@ impl JobRunner {
         let exr_copy = self.spec.exr_copy_path(cur.frame);
         let pt = self.spec.engine == EngineChoice::PathTracer;
         let denoise = pt && self.spec.pt.denoise && denoise::AVAILABLE;
-        if pt && (denoise || format.wants_radiance() || exr_copy.is_some()) {
+        if pt
+            && (denoise
+                || format.wants_radiance()
+                || exr_copy.is_some()
+                || self.spec.writes_pass_pngs())
+        {
             let input = engines
                 .pt
                 .denoise_input(gpu)
@@ -1080,6 +1111,7 @@ impl JobRunner {
                     passes,
                     tonemapper: look.tonemapper,
                     exr_copy,
+                    pass_pngs: self.spec.writes_pass_pngs(),
                 })?;
             }
         } else {
@@ -1163,6 +1195,7 @@ impl JobRunner {
                 passes,
                 tonemapper: look.tonemapper,
                 exr_copy: self.spec.exr_copy_path(frame),
+                pass_pngs: self.spec.writes_pass_pngs(),
             })?;
         }
         self.collect_written()

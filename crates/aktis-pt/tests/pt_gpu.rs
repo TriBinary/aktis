@@ -1110,6 +1110,62 @@ fn light_groups_add_up_to_the_beauty_and_remix_without_samples() {
         &next,
         "next pass",
     );
+
+    // Show (M21 task 10): each pass alone, whatever the groups, equals its EXR layer
+    // tonemapped; the samples stay, the stamp changes with the pass.
+    scene.camera.exposure = 1.0;
+    let look = Look::of(&scene);
+    let samples = pt.progress().unwrap().samples;
+    let mut keys = vec![pt.stamp().mix];
+    for show in aktis_pt::passes::Show::PASSES {
+        pt.settings.show = show;
+        pt.apply_post(&gpu, &scene);
+        assert_eq!(pt.progress().unwrap().samples, samples);
+        assert_eq!(pt.stamp().accumulation, stamp.accumulation);
+        keys.push(pt.stamp().mix);
+        let input = pt.denoise_input(&gpu).unwrap().unwrap();
+        let passes = input.passes.as_ref().unwrap();
+        assert_eq!(
+            input.color,
+            passes.shown(show, look.groups),
+            "{show:?} colour"
+        );
+        let layers = input.pass_layers(look.scale());
+        let (_, _, layer) = layers.iter().find(|(n, ..)| *n == show.name()).unwrap();
+        let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+        for (i, px) in layer.rgba.iter().enumerate() {
+            let c = look.encode_exposed(Vec3::new(px[0], px[1], px[2])) * 255.0;
+            let want = [c.x, c.y, c.z].map(|v| v.round() as u8);
+            let got = [rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2], 255];
+            assert!(
+                near3(got, want, 1),
+                "{show:?} pixel {i}: {got:?}, want {want:?}"
+            );
+        }
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), 5, "a stamp per pass and the mix");
+    // A traced pass keeps showing the pass (the trace shader's own weighing).
+    passes(&gpu, &mut pt, &scene, size, 1);
+    let input = pt.denoise_input(&gpu).unwrap().unwrap();
+    let layers = input.pass_layers(look.scale());
+    let (_, _, layer) = layers.iter().find(|(n, ..)| *n == "emission").unwrap();
+    let rgba = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+    for (i, px) in layer.rgba.iter().enumerate() {
+        let c = look.encode_exposed(Vec3::new(px[0], px[1], px[2])) * 255.0;
+        let want = [c.x, c.y, c.z].map(|v| v.round() as u8);
+        let got = [rgba[4 * i], rgba[4 * i + 1], rgba[4 * i + 2], 255];
+        assert!(
+            near3(got, want, 1),
+            "traced emission pixel {i}: {got:?}, want {want:?}"
+        );
+    }
+    // Back to the image: the mix again.
+    pt.settings.show = aktis_pt::passes::Show::Image;
+    pt.apply_post(&gpu, &scene);
+    let back = pt.denoise_input(&gpu).unwrap().unwrap();
+    assert_eq!(back.color, back.passes.as_ref().unwrap().mixed(look.groups));
 }
 
 #[test]

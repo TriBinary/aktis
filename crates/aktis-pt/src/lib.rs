@@ -158,6 +158,9 @@ pub struct PathTracerSettings {
     /// depth as layers (see [`passes`]), so the light groups can be mixed afterwards and
     /// saved as EXR layers. Off by default: 5× the accumulation memory.
     pub passes: bool,
+    /// What the path view shows with [`Self::passes`] on (M21 task 10): the image or one
+    /// light pass. Only redraws the samples; ignored without passes.
+    pub show: passes::Show,
     /// Adaptive sampling (M15 task 7, [`adaptive`]): pixels stop getting samples once their
     /// noise is below [`Self::noise`]; [`Self::target_spp`] is then the most a pixel gets.
     pub adaptive: bool,
@@ -178,6 +181,7 @@ impl Default for PathTracerSettings {
             sun_mode: SunMode::Fast,
             transmissivity_cap: 1.0,
             passes: false,
+            show: passes::Show::Image,
             adaptive: false,
             noise: adaptive::DEFAULT_NOISE,
         }

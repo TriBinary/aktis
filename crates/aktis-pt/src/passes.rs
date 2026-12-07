@@ -10,7 +10,8 @@
 //! | 4 emission | glow seen at the first hit (part of block) | 0 |
 //!
 //! Sun + sky + block = beauty (the same samples split by light source). [`Passes`] holds
-//! their means on the CPU, [`mix`] is the display's light-group mix.
+//! their means on the CPU, [`mix`] is the display's light-group mix. [`Show`] picks what the
+//! path view shows: the mixed image or one layer alone (M21 task 10).
 
 use aktis_render::export::{ExrLayer, HdrImage};
 use glam::Vec3;
@@ -100,6 +101,22 @@ impl Passes {
             .collect()
     }
 
+    /// The colour [`Show`] picks: the light groups mixed by `groups`, or one layer alone
+    /// (the display's colour with that choice).
+    pub fn shown(&self, show: Show, groups: [Vec3; 3]) -> Vec<[f32; 3]> {
+        let w = show.weights(groups);
+        (0..self.sun.len())
+            .map(|i| {
+                let layers = [self.sun[i], self.sky[i], self.block[i], self.emission[i]];
+                let mut out = Vec3::ZERO;
+                for (l, w) in layers.iter().zip(w) {
+                    out += Vec3::from(*l) * w;
+                }
+                out.to_array()
+            })
+            .collect()
+    }
+
     /// The EXR layers of the passes (`sun`, `sky`, `block`, `emission` as RGB × `scale`,
     /// `albedo` RGB, `normal` XYZ and `depth` Z from `features`), unmixed, for
     /// [`aktis_render::export::write_exr`] next to the beauty.
@@ -127,6 +144,68 @@ impl Passes {
                 },
             ),
         ]
+    }
+}
+
+/// What the path view shows with passes on (M21 task 10,
+/// [`crate::PathTracerSettings::show`]): the image (light groups mixed) or one layer
+/// alone, through the same exposure and tonemapper. Albedo and normal have their own
+/// views ([`crate::PtView::AlbedoAov`], [`crate::PtView::NormalAov`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Show {
+    /// The beauty, light groups mixed.
+    #[default]
+    Image,
+    /// Layer 1, sun and moon light.
+    Sun,
+    /// Layer 2, sky light.
+    Sky,
+    /// Layer 3, block light.
+    Block,
+    /// Layer 4, emission seen at the first hit.
+    Emission,
+}
+
+impl Show {
+    /// Every choice, image first.
+    pub const ALL: [Show; 5] = [
+        Show::Image,
+        Show::Sun,
+        Show::Sky,
+        Show::Block,
+        Show::Emission,
+    ];
+
+    /// The four light passes, in layer order.
+    pub const PASSES: [Show; 4] = [Show::Sun, Show::Sky, Show::Block, Show::Emission];
+
+    /// The layer's EXR name (`"sun"`…; `"image"` for the image), also used in pass PNG
+    /// file names.
+    pub fn name(self) -> &'static str {
+        match self {
+            Show::Image => "image",
+            Show::Sun => "sun",
+            Show::Sky => "sky",
+            Show::Block => "block",
+            Show::Emission => "emission",
+        }
+    }
+
+    /// The weights of the sun, sky, block and emission layers: `groups` and 0 for the
+    /// image, else 1 on the chosen layer.
+    pub fn weights(self, groups: [Vec3; 3]) -> [Vec3; 4] {
+        let one = |i: usize| {
+            let mut w = [Vec3::ZERO; 4];
+            w[i] = Vec3::ONE;
+            w
+        };
+        match self {
+            Show::Image => [groups[0], groups[1], groups[2], Vec3::ZERO],
+            Show::Sun => one(0),
+            Show::Sky => one(1),
+            Show::Block => one(2),
+            Show::Emission => one(3),
+        }
     }
 }
 
@@ -169,5 +248,11 @@ mod tests {
         assert_eq!(p.mixed([Vec3::ONE; 3]), [[2.0, 1.0, 1.0], [2.0, 2.0, 2.0]]);
         let w = [Vec3::ZERO, Vec3::new(2.0, 1.0, 0.0), Vec3::ONE];
         assert_eq!(p.mixed(w)[0], [1.5, 1.0, 0.5]);
+        // Show: the image is the mix; a pass is its layer alone, whatever the groups.
+        assert_eq!(p.shown(Show::Image, w), p.mixed(w));
+        assert_eq!(p.shown(Show::Sun, w), p.sun);
+        assert_eq!(p.shown(Show::Sky, w), p.sky);
+        assert_eq!(p.shown(Show::Block, w), p.block);
+        assert_eq!(p.shown(Show::Emission, w), p.emission);
     }
 }
