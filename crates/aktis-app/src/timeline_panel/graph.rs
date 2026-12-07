@@ -10,6 +10,7 @@ use super::{
     shade_outside, theme,
 };
 use crate::animate::Side;
+use crate::strings::tr;
 use aktis_scene::timeline::{Interp, Track};
 use egui::{Color32, pos2};
 
@@ -436,11 +437,11 @@ fn mode_menu(ui: &mut egui::Ui, state: &PanelState, timeline: &mut Timeline) {
         .iter()
         .all(|k| k.0 == Property::CameraPosition);
     for (interp, name) in [
-        (Interp::Step, "Step"),
-        (Interp::Linear, "Linear"),
-        (Interp::Smooth, "Smooth"),
-        (Interp::Ease, "Ease in and out"),
-        (Interp::Bezier, "Bézier"),
+        (Interp::Step, tr().step),
+        (Interp::Linear, tr().linear),
+        (Interp::Smooth, tr().smooth),
+        (Interp::Ease, tr().ease_in_and_out),
+        (Interp::Bezier, tr().bezier),
     ] {
         if interp == Interp::Bezier && position {
             continue;
@@ -510,7 +511,7 @@ fn paint(
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
-            "No keys",
+            tr().no_keys,
             egui::FontId::proportional(13.0),
             weak,
         );

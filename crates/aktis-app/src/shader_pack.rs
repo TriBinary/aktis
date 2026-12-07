@@ -3,6 +3,7 @@
 //! geometry, uploading), and the Render panel section. See `docs/subsystems/app.md` →
 //! "Shader packs".
 
+use crate::strings::{fill, tr};
 use crate::theme;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -134,10 +135,10 @@ pub enum BuildStage {
 impl BuildStage {
     fn label(self) -> &'static str {
         match self {
-            Self::Reading => "Reading",
-            Self::Compiling => "Compiling",
-            Self::Geometry => "Building geometry for",
-            Self::Uploading => "Uploading",
+            Self::Reading => tr().reading,
+            Self::Compiling => tr().compiling,
+            Self::Geometry => tr().building_geometry_for,
+            Self::Uploading => tr().uploading,
         }
     }
 }
@@ -661,24 +662,24 @@ pub fn ui(
 ) -> PanelAction {
     let mut action = PanelAction::default();
     if let Some(p) = override_pack {
-        theme::row(ui, "Pack", |ui| {
+        theme::row(ui, tr().pack, |ui| {
             ui.label(pack_name(p))
-                .on_hover_text(format!("{}\nFrom command line", p.display()))
+                .on_hover_text(fill(tr().path_from_command_line, &[("path", &p.display())]))
         });
     } else {
         let available = choice.available(found.as_deref().unwrap_or_default());
         let current = choice
             .selected
             .as_deref()
-            .map_or_else(|| "None".to_owned(), pack_name);
+            .map_or_else(|| tr().none.to_owned(), pack_name);
         let mut forget = None;
-        theme::row(ui, "Pack", |ui| {
+        theme::row(ui, tr().pack, |ui| {
             egui::ComboBox::from_id_salt("shader_pack")
                 .selected_text(current)
                 .width(ui.available_width())
                 .truncate()
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut choice.selected, None, "None");
+                    ui.selectable_value(&mut choice.selected, None, tr().none);
                     for p in &available {
                         ui.horizontal(|ui| {
                             ui.selectable_value(
@@ -688,7 +689,7 @@ pub fn ui(
                             )
                             .on_hover_text(p.display().to_string());
                             if choice.added.contains(p)
-                                && ui.small_button("✕").on_hover_text("Forget").clicked()
+                                && ui.small_button("✕").on_hover_text(tr().forget).clicked()
                             {
                                 forget = Some(p.clone());
                             }
@@ -702,22 +703,22 @@ pub fn ui(
         if available.is_empty() {
             theme::row(ui, "", |ui| {
                 ui.weak(if found.is_some() {
-                    "No packs in shaderpacks/"
+                    tr().no_packs_in_shaderpacks
                 } else {
-                    "No instance"
+                    tr().no_instance
                 })
             });
         }
         theme::row(ui, "", |ui| {
-            ui.menu_button("Add", |ui| {
-                let picked = if ui.button("Zip file…").clicked() {
+            ui.menu_button(tr().add, |ui| {
+                let picked = if ui.button(tr().zip_file_dots).clicked() {
                     rfd::FileDialog::new()
-                        .set_title("Shader pack")
-                        .add_filter("Shader pack", &["zip"])
+                        .set_title(tr().shader_pack)
+                        .add_filter(tr().shader_pack, &["zip"])
                         .pick_file()
-                } else if ui.button("Folder…").clicked() {
+                } else if ui.button(tr().folder_dots).clicked() {
                     rfd::FileDialog::new()
-                        .set_title("Shader pack folder")
+                        .set_title(tr().shader_pack_folder)
                         .pick_folder()
                 } else {
                     None
@@ -727,13 +728,13 @@ pub fn ui(
                     ui.close();
                 }
             });
-            if ui.button("Rescan").clicked() {
+            if ui.button(tr().rescan).clicked() {
                 *found = None;
             }
             let has_pack = choice.selected.is_some();
             if ui
-                .add_enabled(has_pack, egui::Button::new("Reload"))
-                .on_hover_text("Compile again")
+                .add_enabled(has_pack, egui::Button::new(tr().reload))
+                .on_hover_text(tr().compile_again)
                 .clicked()
             {
                 action.reload = true;
@@ -741,19 +742,19 @@ pub fn ui(
         });
     }
     if override_pack.is_some()
-        && theme::row(ui, "", |ui| ui.button("Reload"))
+        && theme::row(ui, "", |ui| ui.button(tr().reload))
             .inner
-            .on_hover_text("Compile again")
+            .on_hover_text(tr().compile_again)
             .clicked()
     {
         action.reload = true;
     }
     if let Some(o) = options {
-        theme::row(ui, "Options", |ui| {
+        theme::row(ui, tr().options, |ui| {
             let text = match o.changed {
-                0 => "Defaults".to_owned(),
-                1 => "1 changed".to_owned(),
-                n => format!("{n} changed"),
+                0 => tr().defaults.to_owned(),
+                1 => tr().n_1_changed.to_owned(),
+                n => fill(tr().changed, &[("n", &n)]),
             };
             if ui.selectable_label(o.open, text).clicked() {
                 action.toggle_options = true;
@@ -775,20 +776,23 @@ pub fn ui(
             far,
             ..
         } => {
-            let mut s = format!("{programs} programs");
+            let mut s = fill(tr().programs, &[("programs", &programs)]);
             if *compile_seconds > 0.0 {
                 s.push_str(&format!(" · {compile_seconds:.1} s"));
             }
             if *world_seconds > 0.0 {
-                s.push_str(&format!(" · world {world_seconds:.1} s"));
+                s.push_str(&fill(
+                    tr().sp_world_s,
+                    &[("world_seconds", &format!("{:.1}", world_seconds))],
+                ));
             }
             ui.weak(s);
             match far {
                 Some(true) => {
-                    ui.weak("Far terrain: Distant Horizons");
+                    ui.weak(tr().far_terrain_distant_horizons);
                 }
                 Some(false) => {
-                    theme::warn(ui, "No far terrain: no Distant Horizons programs");
+                    theme::warn(ui, tr().no_far_terrain_no_distant_horizons);
                 }
                 None => {}
             }
@@ -799,7 +803,8 @@ pub fn ui(
     }
     if !errors.is_empty() {
         egui::CollapsingHeader::new(
-            egui::RichText::new(format!("Problems ({})", errors.len())).color(theme::WARN),
+            egui::RichText::new(fill(tr().problems, &[("errors", &errors.len())]))
+                .color(theme::WARN),
         )
         .id_salt("shader pack problems")
         .show(ui, |ui| {

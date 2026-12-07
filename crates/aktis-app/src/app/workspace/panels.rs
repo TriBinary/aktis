@@ -1,5 +1,6 @@
 //! The side panels: Project (left) and the render, scene and output settings (right).
 
+use crate::strings::{fill, tr};
 use aktis_scene::timeline::Property;
 
 use super::*;
@@ -68,7 +69,7 @@ impl AktisApp {
                 let Some((pack, menu)) = self.session.shader_packs.built_pack(&path) else {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.weak("Building");
+                        ui.weak(tr().building);
                     });
                     return;
                 };
@@ -133,41 +134,51 @@ impl AktisApp {
 
         if let Some(w) = &self.session.world {
             theme::rule(ui);
-            ui.collapsing(egui::RichText::new("Loaded").color(theme::DIM), |ui| {
+            ui.collapsing(egui::RichText::new(tr().loaded).color(theme::DIM), |ui| {
                 let info = |ui: &mut egui::Ui, label: &str, value: String| {
                     theme::row(ui, label, |ui| ui.label(value)).inner
                 };
-                info(ui, "Name", w.name.clone());
+                info(ui, tr().name, w.name.clone());
                 let c = w.blocks.center;
                 if let Some(s) = &w.blocks.structure {
                     info(
                         ui,
-                        "Size",
+                        tr().size,
                         format!("{} × {} × {}", s.size.x, s.size.y, s.size.z),
                     );
                 } else if w.request.chunks.is_none()
                     && (w.request.center.is_none() || w.auto_centre)
                 {
-                    info(ui, "Centre", format!("{}, {} (follows)", c.x, c.z))
-                        .on_hover_text("Reloads around the camera when it moves far");
+                    info(
+                        ui,
+                        tr().centre,
+                        fill(tr().follows, &[("x", &c.x), ("z", &c.z)]),
+                    )
+                    .on_hover_text(tr().reloads_around_the_camera_when_it);
                 } else {
-                    info(ui, "Centre", format!("{}, {}", c.x, c.z));
+                    info(ui, tr().centre, format!("{}, {}", c.x, c.z));
                 }
                 let radius = match &w.request.chunks {
-                    Some(set) => info(ui, "Chunks", format!("{}", set.len())),
-                    None => info(ui, "Radius", format!("{} chunks", w.radius)),
+                    Some(set) => info(ui, tr().chunks, format!("{}", set.len())),
+                    None => info(
+                        ui,
+                        tr().radius,
+                        fill(tr().chunks_2, &[("radius", &w.radius)]),
+                    ),
                 };
                 if let Some(f) = &w.fitted {
-                    radius.on_hover_text(format!(
-                        "{} chunks · peak {} of {}",
-                        f.chunks,
-                        crate::budget::gb_label(f.estimate),
-                        crate::budget::gb_label(f.budget)
+                    radius.on_hover_text(fill(
+                        tr().chunks_peak_of,
+                        &[
+                            ("chunks", &f.chunks),
+                            ("peak", &(crate::budget::gb_label(f.estimate))),
+                            ("budget", &(crate::budget::gb_label(f.budget))),
+                        ],
                     ));
                 }
                 info(
                     ui,
-                    "Quads",
+                    tr().quads,
                     match w.quads {
                         Some(q) => format!("{:.2} M", q as f64 / 1e6),
                         None => "—".to_owned(),
@@ -175,40 +186,50 @@ impl AktisApp {
                 );
                 info(
                     ui,
-                    "Preview",
+                    tr().preview,
                     match w.preview {
-                        Some((draws, mib)) => format!("{mib:.0} MiB · {draws} draws"),
+                        Some((draws, mib)) => fill(
+                            tr().mib_draws,
+                            &[("mib", &format!("{:.0}", mib)), ("draws", &draws)],
+                        ),
                         None => "—".to_owned(),
                     },
                 );
                 if let Some(far) = &w.pack_world.far {
                     info(
                         ui,
-                        "Far",
+                        tr().far,
                         match w.far_quads {
-                            Some(q) => {
-                                format!("{} · {:.2} M quads", far.area().far_radius, q as f64 / 1e6)
-                            }
+                            Some(q) => fill(
+                                tr().m_quads,
+                                &[
+                                    ("far", &far.area().far_radius),
+                                    ("millions", &format!("{:.2}", q as f64 / 1e6)),
+                                ],
+                            ),
                             None => format!("{}", far.area().far_radius),
                         },
                     )
-                    .on_hover_text(format!(
-                        "{:.2} M columns. Not drawn by shader packs",
-                        far.column_count() as f64 / 1e6
+                    .on_hover_text(fill(
+                        tr().m_columns_not_drawn_by_shader,
+                        &[(
+                            "millions",
+                            &format!("{:.2}", far.column_count() as f64 / 1e6),
+                        )],
                     ));
                 }
                 info(
                     ui,
-                    "Path tracer",
+                    tr().path_tracer,
                     match (w.pt_mib, w.pt_failed) {
-                        (Some(mib), _) => format!("{mib:.0} MiB"),
+                        (Some(mib), _) => fill(tr().mib_2, &[("mib", &format!("{:.0}", mib))]),
                         (None, true) => "unavailable".to_owned(),
                         (None, false) => "—".to_owned(),
                     },
                 );
                 info(
                     ui,
-                    "Shader pack",
+                    tr().shader_pack,
                     match self
                         .session
                         .shader_packs
@@ -217,36 +238,42 @@ impl AktisApp {
                         .map(|r| r.world_gpu_bytes())
                         .filter(|&b| b > 0)
                     {
-                        Some(b) => format!("{:.0} MiB", b as f64 / 1048576.0),
+                        Some(b) => fill(
+                            tr().mib_n,
+                            &[("mib", &format!("{:.0}", b as f64 / 1048576.0))],
+                        ),
                         None => "—".to_owned(),
                     },
                 );
                 info(
                     ui,
-                    "Packs",
+                    tr().packs,
                     match w.packs {
                         0 => "vanilla".to_owned(),
                         n => n.to_string(),
                     },
                 );
                 if !w.mods.is_empty() {
-                    info(ui, "Mods", w.mods.len().to_string()).on_hover_text(mod_names(&w.mods));
+                    info(ui, tr().mods, w.mods.len().to_string()).on_hover_text(mod_names(&w.mods));
                 }
-                info(ui, "Textures", w.textures.label());
+                info(ui, tr().textures, w.textures.label());
                 let unknown = w.pack_world.assets.unknown_blocks();
                 if !unknown.is_empty() {
                     let shown = match w.pack_world.assets.unknown_mode() {
                         aktis_render::mesh::UnknownBlocks::Mark => "marked",
                         aktis_render::mesh::UnknownBlocks::Hide => "hidden",
                     };
-                    info(ui, "Unknown", format!("{} · {shown}", unknown.len()))
+                    info(ui, tr().unknown, format!("{} · {shown}", unknown.len()))
                         .on_hover_text(unknown.join("\n"));
                 }
                 info(
                     ui,
-                    "Load time",
+                    tr().load_time,
                     if w.reused {
-                        format!("{:.1} s (reused)", w.load_seconds)
+                        fill(
+                            tr().s_reused,
+                            &[("load_seconds", &format!("{:.1}", w.load_seconds))],
+                        )
                     } else {
                         format!("{:.1} s", w.load_seconds)
                     },
@@ -259,7 +286,7 @@ impl AktisApp {
                 theme::warn(ui, warning);
             }
             if !w.from_panel {
-                ui.weak("From command line");
+                ui.weak(tr().from_command_line);
             }
         }
     }
@@ -309,35 +336,39 @@ impl AktisApp {
                 );
             }
             if self.mode == ProjectMode::Video {
-                theme::row(ui, "Shutter", |ui| {
+                theme::row(ui, tr().shutter, |ui| {
                     theme::slider(
                         ui,
                         egui::Slider::new(&mut self.output.shutter_angle, 0..=360).suffix("°"),
                     )
-                    .on_hover_text("Motion blur: 180° is like film, 0 is off")
+                    .on_hover_text(tr().motion_blur_180_deg_is_like)
                 });
             } else {
-                theme::row(ui, "Snapshots", |ui| {
+                theme::row(ui, tr().snapshots, |ui| {
                     ui.add(
                         egui::DragValue::new(&mut self.snapshot_every)
                             .range(0..=pt_panel::SPP_RANGE.1)
-                            .suffix(" spp"),
+                            .suffix(tr().sp_spp_2),
                     )
-                    .on_hover_text("Saves a PNG every N samples while rendering; 0 is off")
+                    .on_hover_text(tr().saves_a_png_every_n_samples)
                 });
             }
             if self.session.path_tracer.settings.passes {
-                theme::row(ui, "Pass PNGs", |ui| {
-                    theme::segmented(ui, &mut self.pass_pngs, &[(true, "On"), (false, "Off")])
+                theme::row(ui, tr().pass_pngs, |ui| {
+                    theme::segmented(
+                        ui,
+                        &mut self.pass_pngs,
+                        &[(true, tr().on), (false, tr().off)],
+                    )
                 });
             }
-            theme::row(ui, "Dump every", |ui| {
+            theme::row(ui, tr().dump_every, |ui| {
                 ui.add(
                     egui::DragValue::new(&mut self.dump_every)
                         .range(0..=crate::dumps::MAX_EVERY_MINUTES)
-                        .suffix(" min"),
+                        .suffix(tr().sp_min),
                 )
-                .on_hover_text("Saves the render to continue later; 0: only on Stop")
+                .on_hover_text(tr().saves_the_render_to_continue_later)
             });
             if action.restart {
                 self.session.path_tracer.reset();
@@ -370,17 +401,17 @@ impl AktisApp {
     /// The Viewport section: Preview scale and guides (a Video project's output settings are
     /// on Deliver).
     pub(in crate::app) fn output_ui(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Viewport");
+        theme::section(ui, tr().viewport);
         let options: Vec<(PreviewScale, &str)> =
             PreviewScale::ALL.iter().map(|s| (*s, s.label())).collect();
-        let changed = theme::row(ui, "Scale", |ui| {
+        let changed = theme::row(ui, tr().scale, |ui| {
             theme::segmented(ui, &mut self.preview_scale, &options)
         })
         .inner;
         if changed {
             self.session.viewport.invalidate();
         }
-        theme::row(ui, "Guides", |ui| {
+        theme::row(ui, tr().guides, |ui| {
             egui::ComboBox::from_id_salt("guides")
                 .selected_text(self.guides.composition.label())
                 .show_ui(ui, |ui| {
@@ -391,7 +422,7 @@ impl AktisApp {
         });
         if self.mode == ProjectMode::Video {
             theme::row(ui, "", |ui| {
-                ui.checkbox(&mut self.guides.safe_areas, "Safe areas")
+                ui.checkbox(&mut self.guides.safe_areas, tr().safe_areas)
             });
         }
     }
@@ -414,8 +445,11 @@ impl AktisApp {
                 .warm_up()
                 .is_some_and(|w| !w.is_done());
         let clicked = ui
-            .add_enabled(output.is_some() && !warming, egui::Button::new("Save PNG"))
-            .on_hover_text("The image shown, at the viewport's size")
+            .add_enabled(
+                output.is_some() && !warming,
+                egui::Button::new(tr().save_png),
+            )
+            .on_hover_text(tr().the_image_shown_at_the_viewport)
             .clicked();
         if clicked && let Some(out) = output {
             // Save PNG saves what is shown: with "Denoised" selected, denoise first if needed.
@@ -437,8 +471,8 @@ impl AktisApp {
                 _ => default_image_name(world, samples, denoised),
             };
             let picked = rfd::FileDialog::new()
-                .set_title("Save image")
-                .add_filter("PNG image", &["png"])
+                .set_title(tr().save_image)
+                .add_filter(tr().png_image, &["png"])
                 .set_file_name(name)
                 .save_file();
             if let Some(path) = picked {
@@ -477,7 +511,7 @@ impl AktisApp {
         }
         match &self.export_status {
             Some(Ok(path)) => {
-                ui.weak(format!("Saved {}", path.display()));
+                ui.weak(fill(tr().saved, &[("path", &path.display())]));
             }
             Some(Err(e)) => {
                 theme::error(ui, e);
@@ -497,7 +531,7 @@ pub(in crate::app) fn fog_ui(
 ) {
     ui.horizontal(|ui| {
         key(ui, Property::FogDensity);
-        theme::row(ui, "Density", |ui| {
+        theme::row(ui, tr().density, |ui| {
             theme::slider(
                 ui,
                 egui::Slider::new(&mut fog.density, 0.0..=0.5)
@@ -510,7 +544,7 @@ pub(in crate::app) fn fog_ui(
     ui.add_enabled_ui(fog.density > 0.0, |ui| {
         ui.horizontal(|ui| {
             key(ui, Property::FogHeightFalloff);
-            theme::row(ui, "Falloff", |ui| {
+            theme::row(ui, tr().falloff, |ui| {
                 theme::slider(
                     ui,
                     egui::Slider::new(&mut fog.height_falloff, 0.01..=1.0).logarithmic(true),
@@ -520,7 +554,7 @@ pub(in crate::app) fn fog_ui(
         });
         ui.horizontal(|ui| {
             key(ui, Property::FogBaseHeight);
-            theme::row(ui, "Base height", |ui| {
+            theme::row(ui, tr().base_height, |ui| {
                 theme::slider(ui, egui::Slider::new(&mut fog.base_height, -64.0..=320.0))
             });
         });
@@ -529,7 +563,7 @@ pub(in crate::app) fn fog_ui(
     ui.add_enabled_ui(fog.density > 0.0 || !fog.layers.is_empty(), |ui| {
         ui.horizontal(|ui| {
             key(ui, Property::FogColor);
-            theme::row(ui, "Colour", |ui| {
+            theme::row(ui, tr().colour, |ui| {
                 let mut c = fog.color.to_array();
                 if ui.color_edit_button_rgb(&mut c).changed() {
                     fog.color = Vec3::from(c);
@@ -538,9 +572,9 @@ pub(in crate::app) fn fog_ui(
         });
         ui.horizontal(|ui| {
             key(ui, Property::FogAnisotropy);
-            theme::row(ui, "Forward", |ui| {
+            theme::row(ui, tr().forward, |ui| {
                 theme::slider(ui, egui::Slider::new(&mut fog.anisotropy, -0.9..=0.9))
-                    .on_hover_text("Glow around the sun. Path tracer only")
+                    .on_hover_text(tr().glow_around_the_sun_path_tracer)
             });
         });
     });
@@ -560,27 +594,27 @@ fn fog_layers_ui(ui: &mut egui::Ui, layers: &mut Vec<aktis_scene::FogLayer>, key
     for (i, layer) in layers.iter_mut().enumerate() {
         ui.horizontal(|ui| {
             gap(ui);
-            theme::row(ui, &format!("Layer {}", i + 1), |ui| {
+            theme::row(ui, &fill(tr().layer_n, &[("i", &(i + 1))]), |ui| {
                 ui.add(
                     egui::DragValue::new(&mut layer.height)
                         .range(-64.0..=320.0)
                         .speed(0.5),
                 )
-                .on_hover_text("Height");
+                .on_hover_text(tr().height);
                 ui.add(
                     egui::DragValue::new(&mut layer.thickness)
                         .range(aktis_scene::MIN_FOG_LAYER_THICKNESS..=64.0)
                         .speed(0.1),
                 )
-                .on_hover_text("Thickness");
+                .on_hover_text(tr().thickness);
                 ui.add(
                     egui::DragValue::new(&mut layer.density)
                         .range(0.0..=1.0)
                         .speed(0.001)
                         .max_decimals(3),
                 )
-                .on_hover_text("Density");
-                if ui.button("−").on_hover_text("Remove").clicked() {
+                .on_hover_text(tr().density);
+                if ui.button("−").on_hover_text(tr().remove).clicked() {
                     remove = Some(i);
                 }
             });
@@ -593,7 +627,7 @@ fn fog_layers_ui(ui: &mut egui::Ui, layers: &mut Vec<aktis_scene::FogLayer>, key
         ui.horizontal(|ui| {
             gap(ui);
             theme::row(ui, "", |ui| {
-                if ui.button("Add layer").clicked() {
+                if ui.button(tr().add_layer).clicked() {
                     layers.push(aktis_scene::FogLayer::default());
                 }
             });

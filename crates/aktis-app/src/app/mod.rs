@@ -4,6 +4,7 @@
 //! project files, and the Video workspace's timeline, queue and encoding). See
 //! `docs/subsystems/app.md` → "Modules".
 
+use crate::strings::{fill, tr};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,8 +83,8 @@ enum VideoPage {
 impl VideoPage {
     fn label(self) -> &'static str {
         match self {
-            Self::Animate => "Animate",
-            Self::Deliver => "Deliver",
+            Self::Animate => tr().animate,
+            Self::Deliver => tr().deliver,
         }
     }
 }
@@ -198,6 +199,8 @@ struct Saved {
     reduce_motion: bool,
     /// The docked workspace's layout per mode (M21 task 7a).
     layouts: crate::layout::Layouts,
+    /// The UI's language (M21 task 9); missing = English.
+    lang: crate::strings::Lang,
 }
 
 impl Saved {
@@ -294,22 +297,27 @@ impl TextureInfo {
     /// "1250 × 128 px · 104 MiB", plus LabPBR map counts and "(37 scaled down from up to
     /// 512 px)" when they apply. Memory includes the PBR maps.
     fn label(&self) -> String {
-        let mut s = format!(
-            "{} × {} px · {:.0} MiB",
-            self.layers,
-            self.size,
-            self.bytes as f64 / 1048576.0
+        let mut s = fill(
+            tr().px_mib,
+            &[
+                ("layers", &self.layers),
+                ("size", &self.size),
+                ("bytes", &format!("{:.0}", self.bytes as f64 / 1048576.0)),
+            ],
         );
         if self.pbr != (0, 0) {
-            s.push_str(&format!(
-                ", LabPBR: {} normal, {} specular maps",
-                self.pbr.0, self.pbr.1
+            s.push_str(&fill(
+                tr().labpbr_normal_specular_maps,
+                &[("normal", &self.pbr.0), ("specular", &self.pbr.1)],
             ));
         }
         if self.downscaled > 0 {
-            s.push_str(&format!(
-                " ({} scaled down from up to {} px)",
-                self.downscaled, self.natural_size
+            s.push_str(&fill(
+                tr().sp_scaled_down_from_up_to_px,
+                &[
+                    ("downscaled", &self.downscaled),
+                    ("natural_size", &self.natural_size),
+                ],
             ));
         }
         s
@@ -347,7 +355,13 @@ impl FrameRate {
 
     fn label(&self) -> String {
         match self.avg_dt {
-            Some(dt) if dt > 0.0 => format!("{:.0} FPS ({:.1} ms)", 1.0 / dt, dt * 1000.0),
+            Some(dt) if dt > 0.0 => fill(
+                tr().fps_ms,
+                &[
+                    ("fps", &format!("{:.0}", 1.0 / dt)),
+                    ("ms", &format!("{:.1}", dt * 1000.0)),
+                ],
+            ),
             _ => "idle".to_owned(),
         }
     }
@@ -607,6 +621,7 @@ impl AktisApp {
             .storage
             .and_then(|s| eframe::get_value(s, STORAGE_KEY))
             .unwrap_or_default();
+        crate::strings::set_lang(saved.lang);
         crate::skins::set_downloads(saved.seed_library());
         let preview = PreviewRenderer::new(&gpu);
         let saved_canvas = saved.canvas;
@@ -769,7 +784,10 @@ impl AktisApp {
                     log::warn!("last project: {e:#}");
                     app.project_notes.push((
                         false,
-                        format!("Project file unreadable ({e:#}). Save writes it again"),
+                        fill(
+                            tr().project_file_unreadable_save_writes_it,
+                            &[("e", &format!("{:#}", e))],
+                        ),
                     ));
                 }
             }
@@ -838,14 +856,14 @@ impl AktisApp {
         let mut answer = None;
         let modal = theme::modal(ctx, egui::Id::unique("quit_while_rendering")).show(ctx, |ui| {
             ui.set_max_width(380.0);
-            ui.heading("Stop rendering and quit?");
-            ui.weak("The job resumes on the next Start");
+            ui.heading(tr().stop_rendering_and_quit);
+            ui.weak(tr().the_job_resumes_on_the_next);
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary("Quit")).clicked() {
+                if ui.add(theme::primary(tr().quit)).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     answer = Some(false);
                 }
             });
@@ -1029,6 +1047,7 @@ impl eframe::App for AktisApp {
             ffmpeg_path: self.ffmpeg_choice.clone(),
             reduce_motion: self.reduce_motion,
             layouts: self.layouts.clone(),
+            lang: crate::strings::lang(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
     }

@@ -9,6 +9,7 @@ mod new_project;
 
 pub(in crate::app) use new_project::NewProjectDialog;
 
+use crate::strings::{fill, tr};
 use std::collections::HashMap;
 use std::time::SystemTime;
 
@@ -152,10 +153,10 @@ impl AktisApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Max), |ui| {
                 ui.spacing_mut().item_spacing.x = 24.0;
                 let home = &mut self.home;
-                if theme::nav_tab(ui, home.page == Page::Library, "Minecraft").clicked() {
+                if theme::nav_tab(ui, home.page == Page::Library, tr().minecraft).clicked() {
                     home.page = Page::Library;
                 }
-                if theme::nav_tab(ui, home.page == Page::Projects, "Projects").clicked() {
+                if theme::nav_tab(ui, home.page == Page::Projects, tr().projects).clicked() {
                     home.page = Page::Projects;
                 }
             });
@@ -178,16 +179,16 @@ impl AktisApp {
     fn projects_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.add(theme::primary("New image")).clicked() {
+            if ui.add(theme::primary(tr().new_image)).clicked() {
                 self.open_new_project(ProjectMode::Image);
             }
-            if ui.button("New video").clicked() {
+            if ui.button(tr().new_video).clicked() {
                 self.open_new_project(ProjectMode::Video);
             }
-            if ui.button("Open").clicked() {
+            if ui.button(tr().open).clicked() {
                 self.request_replace(ReplaceProject::Open);
             }
-            if ui.button("Open file").clicked() {
+            if ui.button(tr().open_file).clicked() {
                 self.request_replace(ReplaceProject::OpenFile);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -195,30 +196,30 @@ impl AktisApp {
                 theme::segmented(
                     ui,
                     &mut home.view,
-                    &[(HomeView::Grid, "Grid"), (HomeView::List, "List")],
+                    &[(HomeView::Grid, tr().grid), (HomeView::List, tr().list)],
                 );
                 egui::ComboBox::from_id_salt("home_sort")
                     .width(96.0)
                     .selected_text(match home.filter.sort {
-                        Sort::LastOpened => "Recent",
-                        Sort::Name => "Name",
+                        Sort::LastOpened => tr().recent,
+                        Sort::Name => tr().name,
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut home.filter.sort, Sort::LastOpened, "Recent");
-                        ui.selectable_value(&mut home.filter.sort, Sort::Name, "Name");
+                        ui.selectable_value(&mut home.filter.sort, Sort::LastOpened, tr().recent);
+                        ui.selectable_value(&mut home.filter.sort, Sort::Name, tr().name);
                     });
                 theme::segmented(
                     ui,
                     &mut home.filter.mode,
                     &[
-                        (None, "All"),
-                        (Some(ProjectMode::Image), "Image"),
-                        (Some(ProjectMode::Video), "Video"),
+                        (None, tr().all),
+                        (Some(ProjectMode::Image), tr().image),
+                        (Some(ProjectMode::Video), tr().video),
                     ],
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut home.filter.query)
-                        .hint_text("Search")
+                        .hint_text(tr().search)
                         .desired_width(200.0),
                 );
             });
@@ -233,7 +234,7 @@ impl AktisApp {
                     self.continue_ui(ui);
                 }
                 ui.add_space(14.0);
-                ui.label(egui::RichText::new("Recent").color(theme::DIM));
+                ui.label(egui::RichText::new(tr().recent).color(theme::DIM));
                 ui.add_space(8.0);
                 self.load_thumbnails(ui.ctx());
                 let open = self.open_recent_path();
@@ -241,9 +242,9 @@ impl AktisApp {
                 let entries = self.recent.visible(&self.home.filter);
                 if entries.is_empty() {
                     ui.weak(if self.recent.list.is_empty() {
-                        "No projects"
+                        tr().no_projects
                     } else {
-                        "No matches"
+                        tr().no_matches
                     });
                 }
                 let thumbs = &self.home.thumbs;
@@ -313,15 +314,15 @@ impl AktisApp {
                 if let Some(w) = &self.session.world {
                     detail.push_str(&format!(" · {}", w.name));
                 } else if self.session.load.is_some() {
-                    detail.push_str(" · loading");
+                    detail.push_str(tr().sp_loading);
                 }
                 if self.has_unsaved_changes() {
-                    detail.push_str(" · unsaved");
+                    detail.push_str(tr().sp_unsaved);
                 }
                 ui.weak(detail);
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                go |= ui.add(theme::primary("Continue")).clicked();
+                go |= ui.add(theme::primary(tr().continue_label)).clicked();
             });
         });
         ui.add_space(10.0);
@@ -405,7 +406,7 @@ impl AktisApp {
 
     /// Locate…: asks where a missing project went and points its entry there.
     fn locate(&mut self, old: &Path) -> anyhow::Result<()> {
-        let mut dialog = rfd::FileDialog::new().set_title("Locate project");
+        let mut dialog = rfd::FileDialog::new().set_title(tr().locate_project);
         if let Some(dir) = old.ancestors().skip(1).find(|d| d.is_dir()) {
             dialog = dialog.set_directory(dir);
         }
@@ -413,7 +414,7 @@ impl AktisApp {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("toml"));
         let picked = if legacy {
-            dialog.add_filter("Aktis project", &["toml"]).pick_file()
+            dialog.add_filter(tr().aktis_project, &["toml"]).pick_file()
         } else {
             project_dir::pick_project(dialog)
         };
@@ -439,16 +440,16 @@ impl AktisApp {
         let mut answer = None;
         let modal = theme::modal(ctx, egui::Id::unique("rename_project")).show(ctx, |ui| {
             ui.set_max_width(360.0);
-            ui.heading("Rename");
+            ui.heading(tr().rename);
             let edit = ui.add(egui::TextEdit::singleline(name).desired_width(320.0));
             edit.request_focus();
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary("Rename")).clicked() || enter {
+                if ui.add(theme::primary(tr().rename)).clicked() || enter {
                     answer = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     answer = Some(false);
                 }
             });
@@ -493,21 +494,24 @@ impl AktisApp {
         };
         let name = project_dir::stem(&path);
         let bin = if cfg!(windows) {
-            "Recycle Bin"
+            tr().recycle_bin
         } else {
-            "Trash"
+            tr().trash
         };
         let mut answer = None;
         let modal = theme::modal(ctx, egui::Id::unique("trash_project")).show(ctx, |ui| {
             ui.set_max_width(380.0);
-            ui.heading(format!("Move {name} to the {bin}?"));
+            ui.heading(fill(tr().move_to_the, &[("name", &name), ("bin", &bin)]));
             ui.weak(path.display().to_string());
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary(format!("Move to {bin}"))).clicked() {
+                if ui
+                    .add(theme::primary(fill(tr().move_to, &[("bin", &bin)])))
+                    .clicked()
+                {
                     answer = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     answer = Some(false);
                 }
             });
@@ -562,7 +566,7 @@ impl AktisApp {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Drop to open",
+                tr().drop_to_open,
                 egui::FontId::proportional(20.0),
                 theme::INK,
             );
@@ -588,7 +592,14 @@ fn summary(e: &RecentProject) -> String {
     let mut s = format!("{} · {} × {}", e.mode.label(), e.canvas.0, e.canvas.1);
     if let (Some(fps), Some(d)) = (e.fps, e.duration) {
         let secs = d.round() as u64;
-        s.push_str(&format!(" · {fps} fps · {}:{:02}", secs / 60, secs % 60));
+        s.push_str(&fill(
+            tr().sp_fps_and_length,
+            &[
+                ("fps", &fps),
+                ("min", &(secs / 60)),
+                ("sec", &format!("{:02}", secs % 60)),
+            ],
+        ));
     }
     s
 }
@@ -603,27 +614,37 @@ fn menu_ui(ui: &mut egui::Ui, e: &RecentProject, is_open: bool, actions: &mut Ve
         }
     };
     let bin = if cfg!(windows) {
-        "Move to Recycle Bin…"
+        tr().move_to_recycle_bin_dots
     } else {
-        "Move to Trash…"
+        tr().move_to_trash_dots
     };
-    item(ui, exists, "Open", CardAction::Open(e.path.clone()));
-    item(ui, exists, "Reveal", CardAction::Reveal(e.path.clone()));
+    item(ui, exists, tr().open, CardAction::Open(e.path.clone()));
+    item(ui, exists, tr().reveal, CardAction::Reveal(e.path.clone()));
     item(
         ui,
         exists,
-        "Duplicate",
+        tr().duplicate,
         CardAction::Duplicate(e.path.clone()),
     );
-    item(ui, exists, "Rename…", CardAction::Rename(e.path.clone()));
+    item(
+        ui,
+        exists,
+        tr().rename_dots,
+        CardAction::Rename(e.path.clone()),
+    );
     if !exists {
-        item(ui, true, "Locate…", CardAction::Locate(e.path.clone()));
+        item(
+            ui,
+            true,
+            tr().locate_dots,
+            CardAction::Locate(e.path.clone()),
+        );
     }
     ui.separator();
     item(
         ui,
         true,
-        "Remove from recent",
+        tr().remove_from_recent,
         CardAction::Remove(e.path.clone()),
     );
     if ui
@@ -720,8 +741,8 @@ fn card_ui(
             ui.weak(summary(e));
         } else {
             ui.horizontal(|ui| {
-                theme::warn(ui, "Missing");
-                if ui.small_button("Locate").clicked() {
+                theme::warn(ui, tr().missing);
+                if ui.small_button(tr().locate).clicked() {
                     actions.push(CardAction::Locate(e.path.clone()));
                 }
             });
@@ -771,7 +792,7 @@ fn row_ui(
         } else {
             recent::ago(e.opened, now)
         });
-    } else if ui.small_button("Locate").clicked() {
+    } else if ui.small_button(tr().locate).clicked() {
         actions.push(CardAction::Locate(e.path.clone()));
     }
     ui.menu_button(egui::RichText::new("⋯").color(theme::DIM), |ui| {

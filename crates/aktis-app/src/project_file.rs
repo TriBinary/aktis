@@ -5,6 +5,7 @@
 //! in one TOML file. Format: `docs/subsystems/scene.md` → "Project file" and "Project
 //! format 2"; behaviour: `docs/subsystems/app.md` → "Project files".
 
+use crate::strings::{fill, tr};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -43,8 +44,8 @@ impl ProjectMode {
     /// "Image" or "Video".
     pub fn label(self) -> &'static str {
         match self {
-            Self::Image => "Image",
-            Self::Video => "Video",
+            Self::Image => tr().image,
+            Self::Video => tr().video,
         }
     }
 
@@ -762,15 +763,19 @@ impl ProjectFile {
         let mut missing = Vec::new();
         match &self.world.jar {
             Some(jar) if jar.is_file() => {}
-            Some(jar) => missing.push(format!("Client jar not found: {}", jar.display())),
-            None => missing.push("The project names no client jar.".to_owned()),
+            Some(jar) => missing.push(fill(tr().client_jar_not_found, &[("jar", &jar.display())])),
+            None => missing.push(tr().the_project_names_no_client_jar.to_owned()),
         }
         match (&self.world.structure, &self.world.save) {
             (Some(file), _) if file.is_file() => {}
-            (Some(file), _) => missing.push(format!("Structure not found: {}", file.display())),
+            (Some(file), _) => {
+                missing.push(fill(tr().structure_not_found, &[("file", &file.display())]))
+            }
             (None, Some(save)) if save.join("level.dat").is_file() => {}
-            (None, Some(save)) => missing.push(format!("World not found: {}", save.display())),
-            (None, None) => missing.push("The project names no world.".to_owned()),
+            (None, Some(save)) => {
+                missing.push(fill(tr().world_not_found, &[("world", &save.display())]))
+            }
+            (None, None) => missing.push(tr().the_project_names_no_world.to_owned()),
         }
         if !missing.is_empty() {
             return Err(missing);
@@ -837,7 +842,7 @@ fn compact_chunks(text: &str, chunks: Option<&ChunkSet>) -> String {
 /// The file name shown in the title bar: `flyover.aktis.toml`, or "Untitled".
 pub fn display_name(path: Option<&Path>) -> String {
     path.and_then(Path::file_name).map_or_else(
-        || "Untitled".to_owned(),
+        || tr().untitled.to_owned(),
         |n| n.to_string_lossy().into_owned(),
     )
 }

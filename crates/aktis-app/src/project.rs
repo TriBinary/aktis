@@ -1,6 +1,7 @@
 //! Project panel: pick a Minecraft instance and a world, set the selection, and load it.
 //! Choices are saved with eframe's storage (see `docs/subsystems/app.md` → "Project panel").
 
+use crate::strings::{fill, tr};
 use crate::theme;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -469,7 +470,7 @@ impl ProjectPanel {
                 }
                 self.rescan();
             }
-            Ok(_) => self.message = Some(format!("No instances in {}", dir.display())),
+            Ok(_) => self.message = Some(fill(tr().no_instances_in, &[("dir", &dir.display())])),
             Err(e) => self.message = Some(e.to_string()),
         }
     }
@@ -504,12 +505,12 @@ impl ProjectPanel {
     ) -> Option<PanelAction> {
         let mut action = None;
 
-        theme::section(ui, "World");
+        theme::section(ui, tr().world);
         let current = self
             .chosen_instance()
-            .map_or_else(|| "Choose".to_owned(), instance_label);
+            .map_or_else(|| tr().choose.to_owned(), instance_label);
         let mut picked = None;
-        theme::row(ui, "Instance", |ui| {
+        theme::row(ui, tr().instance, |ui| {
             egui::ComboBox::from_id_salt("instance")
                 .selected_text(current)
                 .width(ui.available_width())
@@ -521,13 +522,13 @@ impl ProjectPanel {
                             inst.has_client_jar(),
                             egui::Button::selectable(selected, instance_label(inst)),
                         );
-                        let resp = resp.on_disabled_hover_text("No client jar");
+                        let resp = resp.on_disabled_hover_text(tr().no_client_jar);
                         if resp.clicked() {
                             picked = Some(inst.game_dir.clone());
                         }
                     }
                     if self.instances.is_empty() {
-                        ui.weak("None found");
+                        ui.weak(tr().none_found);
                     }
                 });
         });
@@ -540,16 +541,16 @@ impl ProjectPanel {
         }
         theme::row(ui, "", |ui| {
             if ui
-                .small_button("Add folder")
-                .on_hover_text("A launcher folder or one instance")
+                .small_button(tr().add_folder)
+                .on_hover_text(tr().a_launcher_folder_or_one_instance)
                 .clicked()
                 && let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Choose a Minecraft or Prism Launcher folder")
+                    .set_title(tr().choose_a_minecraft_or_prism_launcher)
                     .pick_folder()
             {
                 self.add_folder(dir);
             }
-            if ui.small_button("Rescan").clicked() {
+            if ui.small_button(tr().rescan).clicked() {
                 self.rescan();
             }
         });
@@ -561,10 +562,10 @@ impl ProjectPanel {
             .settings
             .world
             .as_deref()
-            .map_or_else(|| "Choose".to_owned(), folder_name);
+            .map_or_else(|| tr().choose.to_owned(), folder_name);
         let mut picked = None;
         let enabled = self.chosen_instance().is_some();
-        theme::row(ui, "Save", |ui| {
+        theme::row(ui, tr().save, |ui| {
             ui.add_enabled_ui(enabled, |ui| {
                 egui::ComboBox::from_id_salt("world")
                     .selected_text(current)
@@ -578,7 +579,7 @@ impl ProjectPanel {
                             }
                         }
                         if self.saves.is_empty() {
-                            ui.weak("No saves");
+                            ui.weak(tr().no_saves);
                         }
                     });
             });
@@ -594,10 +595,10 @@ impl ProjectPanel {
         // A structure file (M18 task 4) is the world in place of the save.
         if let Some(file) = self.settings.structure.clone() {
             let mut clear = false;
-            theme::row(ui, "Structure", |ui| {
+            theme::row(ui, tr().structure, |ui| {
                 ui.label(file_label(&file))
                     .on_hover_text(file.display().to_string());
-                clear = ui.small_button("Clear").clicked();
+                clear = ui.small_button(tr().clear).clicked();
             });
             let info = shown
                 .filter(|s| s.request.world == file)
@@ -613,7 +614,7 @@ impl ProjectPanel {
                     ))
                 });
             } else if !file.is_file() {
-                theme::warn(ui, "File not found");
+                theme::warn(ui, tr().file_not_found);
             }
             if clear {
                 self.settings.structure = None;
@@ -647,10 +648,10 @@ impl ProjectPanel {
         };
 
         if open_in_game {
-            theme::warn(ui, "Open in Minecraft");
+            theme::warn(ui, tr().open_in_minecraft);
         }
         if pre_flattening {
-            theme::warn(ui, "Made before 1.13: not supported");
+            theme::warn(ui, tr().made_before_1_13_not_supported);
         }
         if let Some(instance) = self.chosen_instance().cloned() {
             theme::rule(ui);
@@ -664,7 +665,7 @@ impl ProjectPanel {
                             .or(self.settings.world.as_ref())
             });
             let mut chosen = None;
-            egui::CollapsingHeader::new(egui::RichText::new("Resource packs").color(theme::DIM))
+            egui::CollapsingHeader::new(egui::RichText::new(tr().resource_packs).color(theme::DIM))
                 .id_salt("resource_packs")
                 .default_open(true)
                 .show(ui, |ui| {
@@ -683,15 +684,15 @@ impl ProjectPanel {
                     chosen = Some((packs, size));
                 });
             if !instance.mods.is_empty() {
-                theme::row(ui, "Mods", |ui| {
+                theme::row(ui, tr().mods, |ui| {
                     ui.checkbox(&mut self.settings.mods, "")
-                        .on_hover_text(format!("{} mod jars", instance.mods.len()))
+                        .on_hover_text(fill(tr().mod_jars, &[("mods", &instance.mods.len())]))
                 });
             }
             look_ui(ui, &mut self.settings.look);
-            theme::row(ui, "Live reload", |ui| {
+            theme::row(ui, tr().live_reload_2, |ui| {
                 ui.checkbox(&mut self.settings.watch, "")
-                    .on_hover_text("Reads chunks again when the game saves them")
+                    .on_hover_text(tr().reads_chunks_again_when_the_game)
             });
             if let Some(s) = this_world {
                 let (packs, max_texture_size) = chosen.unwrap_or_else(|| {
@@ -714,7 +715,7 @@ impl ProjectPanel {
                 let pending = &wanted != s.request;
                 theme::row(ui, "", |ui| {
                     if ui
-                        .add_enabled(pending && !loading, egui::Button::new("Apply"))
+                        .add_enabled(pending && !loading, egui::Button::new(tr().apply))
                         .clicked()
                     {
                         action = Some(PanelAction::Apply(wanted));
@@ -723,11 +724,11 @@ impl ProjectPanel {
             }
         }
         theme::rule(ui);
-        theme::section(ui, "Area");
+        theme::section(ui, tr().area);
         if self.settings.structure.is_some() {
-            theme::row(ui, "Floor", |ui| {
+            theme::row(ui, tr().floor, |ui| {
                 ui.checkbox(&mut self.settings.floor, "")
-                    .on_hover_text("Grass under the structure")
+                    .on_hover_text(tr().grass_under_the_structure)
             });
             budget_ui(ui, &mut self.settings.selection.memory_budget_gb);
         } else {
@@ -736,9 +737,9 @@ impl ProjectPanel {
                 // A chunk set from the map (M18 task 2) replaces Centre and Radius.
                 let n = set.len();
                 let mut clear = false;
-                theme::row(ui, "Chunks", |ui| {
+                theme::row(ui, tr().chunks, |ui| {
                     ui.label(format!("{n}"));
-                    clear = ui.small_button("Clear").clicked();
+                    clear = ui.small_button(tr().clear).clicked();
                 });
                 if clear {
                     sel.chunks = None;
@@ -747,8 +748,12 @@ impl ProjectPanel {
             let has_set = sel.chunks.is_some();
             ui.add_enabled_ui(!has_set, |ui| {
                 let mut custom = sel.center.is_some();
-                theme::row(ui, "Centre", |ui| {
-                    if theme::segmented(ui, &mut custom, &[(false, "Spawn"), (true, "Custom")]) {
+                theme::row(ui, tr().centre, |ui| {
+                    if theme::segmented(
+                        ui,
+                        &mut custom,
+                        &[(false, tr().spawn), (true, tr().custom)],
+                    ) {
                         sel.center = if custom {
                             let s = spawn.unwrap_or_default();
                             Some((s.x, s.z))
@@ -764,7 +769,7 @@ impl ProjectPanel {
                             ui.add(egui::DragValue::new(z).speed(4));
                         });
                         theme::row(ui, "", |ui| {
-                            if ui.small_button("From camera").clicked() {
+                            if ui.small_button(tr().from_camera).clicked() {
                                 sel.center =
                                     Some((camera.x.floor() as i32, camera.z.floor() as i32));
                             }
@@ -776,24 +781,24 @@ impl ProjectPanel {
                         }
                     }
                 }
-                theme::row(ui, "Radius", |ui| {
+                theme::row(ui, tr().radius, |ui| {
                     ui.add(
                         egui::DragValue::new(&mut sel.radius)
                             .range(0..=MAX_RADIUS)
-                            .suffix(" chunks"),
+                            .suffix(tr().sp_chunks),
                     )
-                    .on_hover_text("Full detail")
+                    .on_hover_text(tr().full_detail)
                 });
             });
-            theme::row(ui, "Far", |ui| {
+            theme::row(ui, tr().far, |ui| {
                 ui.add(
                     egui::DragValue::new(&mut sel.far_radius)
                         .range(0..=MAX_FAR_RADIUS)
-                        .suffix(" chunks"),
+                        .suffix(tr().sp_chunks),
                 )
                 .on_hover_text("Coarse terrain beyond the radius. 0 = off")
             });
-            theme::row(ui, "Height", |ui| {
+            theme::row(ui, tr().height, |ui| {
                 ui.add(egui::DragValue::new(&mut sel.min_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
                 ui.weak("to");
                 ui.add(egui::DragValue::new(&mut sel.max_y).range(WORLD_MIN_Y..=WORLD_MAX_Y));
@@ -809,22 +814,22 @@ impl ProjectPanel {
                     set_estimate_ui(ui, set, saved, center, sel.far_radius, rings, budget);
                 }
                 (_, Some(Err(e))) => {
-                    ui.weak(format!("{} chunks", sel.chunk_count()));
-                    theme::warn(ui, format!("Can't count chunks: {e}"));
+                    ui.weak(fill(tr().chunks_4, &[("chunk_count", &sel.chunk_count())]));
+                    theme::warn(ui, fill(tr().can_t_count_chunks, &[("e", &e)]));
                 }
                 (Some(Ok(rings)), None) => estimate_ui(ui, &sel, rings, budget),
                 (Some(Err(e)), _) => {
-                    ui.weak(format!("{} chunks", sel.chunk_count()));
-                    theme::warn(ui, format!("Can't count chunks: {e}"));
+                    ui.weak(fill(tr().chunks_4, &[("chunk_count", &sel.chunk_count())]));
+                    theme::warn(ui, fill(tr().can_t_count_chunks, &[("e", &e)]));
                 }
                 _ => {
-                    ui.weak(format!("{} chunks", sel.chunk_count()));
+                    ui.weak(fill(tr().chunks_4, &[("chunk_count", &sel.chunk_count())]));
                 }
             }
         }
         ui.add_space(6.0);
         if loading {
-            if ui.button("Cancel").clicked() {
+            if ui.button(tr().cancel).clicked() {
                 action = Some(PanelAction::Cancel);
             }
         } else {
@@ -833,9 +838,9 @@ impl ProjectPanel {
             if ui
                 .add_enabled(
                     request.is_some(),
-                    theme::primary("Load").min_size(egui::vec2(width, 26.0)),
+                    theme::primary(tr().load).min_size(egui::vec2(width, 26.0)),
                 )
-                .on_disabled_hover_text("Choose an instance and a save or structure")
+                .on_disabled_hover_text(tr().choose_an_instance_and_a_save_2)
                 .clicked()
             {
                 action = request.map(PanelAction::Load);
@@ -855,13 +860,16 @@ fn file_label(path: &Path) -> String {
 
 /// Memory budget: Auto (half of the RAM) or a number of GB.
 fn budget_ui(ui: &mut egui::Ui, gb: &mut u32) {
-    theme::row(ui, "Memory", |ui| {
+    theme::row(ui, tr().memory, |ui| {
         let mut custom = *gb > 0;
-        let auto = format!(
-            "Auto {}",
-            budget::gb_label(budget::budget_bytes(0, budget::total_ram()))
+        let auto = fill(
+            tr().auto_2,
+            &[(
+                "total_ram",
+                &(budget::gb_label(budget::budget_bytes(0, budget::total_ram()))),
+            )],
         );
-        if theme::segmented(ui, &mut custom, &[(false, &auto), (true, "Custom")]) {
+        if theme::segmented(ui, &mut custom, &[(false, &auto), (true, tr().custom)]) {
             *gb = if custom {
                 // Start from the Auto value, rounded down.
                 (budget::budget_bytes(0, budget::total_ram()) / 1_000_000_000).max(1) as u32
@@ -871,13 +879,13 @@ fn budget_ui(ui: &mut egui::Ui, gb: &mut u32) {
         }
     })
     .response
-    .on_hover_text("Larger loads shrink the radius to fit");
+    .on_hover_text(tr().larger_loads_shrink_the_radius_to);
     if *gb > 0 {
         theme::row(ui, "", |ui| {
             ui.add(
                 egui::DragValue::new(gb)
                     .range(1..=budget::MAX_BUDGET_GB)
-                    .suffix(" GB"),
+                    .suffix(tr().sp_gb),
             )
         });
     }
@@ -888,19 +896,28 @@ fn estimate_ui(ui: &mut egui::Ui, sel: &SelectionSettings, rings: &[u64], budget
     let saved = budget::detail_chunks(rings, sel.radius);
     let far = budget.far(rings, sel.radius, sel.far_radius);
     let far_text = if far > 0 {
-        format!(" (far terrain {})", budget::gb_label(far))
+        fill(tr().sp_far_terrain, &[("memory", &(budget::gb_label(far)))])
     } else {
         String::new()
     };
     theme::row(ui, "", |ui| {
-        ui.weak(format!(
-            "{} chunks · ≈ {}",
-            sel.chunk_count(),
-            budget::gb_label(budget.total(rings, sel.radius, sel.far_radius)),
+        ui.weak(fill(
+            tr().chunks_about_2,
+            &[
+                ("chunk_count", &sel.chunk_count()),
+                (
+                    "total",
+                    &(budget::gb_label(budget.total(rings, sel.radius, sel.far_radius))),
+                ),
+            ],
         ))
-        .on_hover_text(format!(
-            "{saved} saved chunks · peak{far_text} of {} budget",
-            budget::gb_label(budget.bytes)
+        .on_hover_text(fill(
+            tr().saved_chunks_peak_of_budget,
+            &[
+                ("saved", &saved),
+                ("far_text", &far_text),
+                ("budget", &(budget::gb_label(budget.bytes))),
+            ],
         ))
     });
     let fits = budget.fit(rings, sel.radius, sel.far_radius);
@@ -908,9 +925,16 @@ fn estimate_ui(ui: &mut egui::Ui, sel: &SelectionSettings, rings: &[u64], budget
         let chunks = budget::detail_chunks(rings, fits);
         theme::warn(
             ui,
-            format!(
-                "Over budget: loads radius {fits} ({chunks} chunks, ≈ {})",
-                budget::gb_label(budget.total(rings, fits, sel.far_radius))
+            fill(
+                tr().over_budget_loads_radius_chunks_about,
+                &[
+                    ("fits", &fits),
+                    ("chunks", &chunks),
+                    (
+                        "total",
+                        &(budget::gb_label(budget.total(rings, fits, sel.far_radius))),
+                    ),
+                ],
             ),
         );
     }
@@ -930,21 +954,29 @@ fn set_estimate_ui(
     let far = budget.far_around(rings, set, center, far_radius);
     let total = budget.estimate(saved) + far;
     theme::row(ui, "", |ui| {
-        ui.weak(format!(
-            "{} chunks · ≈ {}",
-            set.len(),
-            budget::gb_label(total)
+        ui.weak(fill(
+            tr().chunks_about,
+            &[
+                ("chunks", &set.len()),
+                ("memory", &(budget::gb_label(total))),
+            ],
         ))
-        .on_hover_text(format!(
-            "{saved} saved chunks · peak (far terrain {}) of {} budget",
-            budget::gb_label(far),
-            budget::gb_label(budget.bytes)
+        .on_hover_text(fill(
+            tr().saved_chunks_peak_far_terrain_of,
+            &[
+                ("saved", &saved),
+                ("far", &(budget::gb_label(far))),
+                ("budget", &(budget::gb_label(budget.bytes))),
+            ],
         ))
     });
     if total > budget.bytes {
         theme::warn(
             ui,
-            format!("Over the {} budget", budget::gb_label(budget.bytes)),
+            fill(
+                tr().over_the_budget,
+                &[("budget", &(budget::gb_label(budget.bytes)))],
+            ),
         );
     }
 }
@@ -953,58 +985,58 @@ fn set_estimate_ui(
 /// Returns the clamped size.
 fn texture_size_ui(ui: &mut egui::Ui, size: &mut u32, layers: Option<u32>) -> u32 {
     *size = clamp_texture_size_cap(*size);
-    theme::row(ui, "Textures", |ui| {
+    theme::row(ui, tr().textures, |ui| {
         egui::ComboBox::from_id_salt("max_texture_size")
-            .selected_text(format!("{size} px"))
+            .selected_text(fill(tr().px_2, &[("size", &size)]))
             .show_ui(ui, |ui| {
                 let mut s = MIN_TEXTURE_SIZE_CAP;
                 while s <= MAX_TEXTURE_SIZE_CAP {
-                    ui.selectable_value(size, s, format!("{s} px"));
+                    ui.selectable_value(size, s, fill(tr().px_n, &[("size", &s)]));
                     s *= 2;
                 }
             });
     })
     .response
-    .on_hover_text("Larger textures are scaled down to this");
+    .on_hover_text(tr().larger_textures_are_scaled_down_to);
     if let Some(layers) = layers {
         let mib = texture_array_bytes(layers, *size) as f64 / f64::from(1 << 20);
         theme::row(ui, "", |ui| {
-            ui.weak(format!("≤ {mib:.0} MiB per map"))
-                .on_hover_text(format!("{layers} layers"))
+            ui.weak(fill(tr().mib_per_map, &[("mib", &format!("{:.0}", mib))]))
+                .on_hover_text(fill(tr().layers, &[("layers", &layers)]))
         });
     }
     if *size > LARGE_TEXTURE_SIZE {
-        theme::warn(ui, "Uses a lot of GPU memory");
+        theme::warn(ui, tr().uses_a_lot_of_gpu_memory);
     }
     *size
 }
 
 /// The World section's look controls: biome blend radius, unknown blocks and entities.
 fn look_ui(ui: &mut egui::Ui, look: &mut WorldLook) {
-    theme::row(ui, "Biome blend", |ui| {
+    theme::row(ui, tr().biome_blend, |ui| {
         ui.add(
             egui::DragValue::new(&mut look.biome_blend)
                 .range(0..=aktis_render::mesh::BiomeTinting::MAX_RADIUS)
-                .suffix(" blocks"),
+                .suffix(tr().sp_blocks),
         )
     });
-    theme::row(ui, "Unknown", |ui| {
+    theme::row(ui, tr().unknown, |ui| {
         theme::segmented(
             ui,
             &mut look.unknown_blocks,
             &[
-                (UnknownBlocksChoice::Mark, "Mark"),
-                (UnknownBlocksChoice::Hide, "Hide"),
+                (UnknownBlocksChoice::Mark, tr().mark),
+                (UnknownBlocksChoice::Hide, tr().hide),
             ],
         )
     })
     .response
-    .on_hover_text("Blocks without a model");
-    theme::row(ui, "Mobs", |ui| ui.checkbox(&mut look.mobs, ""));
-    theme::row(ui, "Armor stands", |ui| {
+    .on_hover_text(tr().blocks_without_a_model);
+    theme::row(ui, tr().mobs, |ui| ui.checkbox(&mut look.mobs, ""));
+    theme::row(ui, tr().armor_stands, |ui| {
         ui.checkbox(&mut look.armor_stands, "")
     });
-    theme::row(ui, "Players", |ui| ui.checkbox(&mut look.players, ""));
+    theme::row(ui, tr().players, |ui| ui.checkbox(&mut look.players, ""));
 }
 
 /// "26.3 (Minecraft)" or "Fabric · 1.21.4 (Prism)".

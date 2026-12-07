@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::history::History;
+use crate::strings::{fill, tr};
 
 /// Most projects open at once.
 pub(in crate::app) const MAX_PROJECTS: usize = 8;
@@ -205,7 +206,10 @@ impl AktisApp {
         if self.tabs.is_full() {
             self.project_notes = vec![(
                 false,
-                format!("{MAX_PROJECTS} projects are open: close one first"),
+                fill(
+                    tr().projects_are_open_close_one_first,
+                    &[("max_projects", &MAX_PROJECTS)],
+                ),
             )];
             return false;
         }
@@ -230,7 +234,7 @@ impl AktisApp {
             return;
         }
         if self.job_active() {
-            self.project_notes = vec![(false, "A render is running".to_owned())];
+            self.project_notes = vec![(false, tr().a_render_is_running.to_owned())];
             return;
         }
         let parked = self.park();
@@ -243,7 +247,7 @@ impl AktisApp {
     /// Open used to.
     pub(in crate::app) fn request_close_project(&mut self, i: usize) {
         if self.job_active() {
-            self.project_notes = vec![(false, "A render is running".to_owned())];
+            self.project_notes = vec![(false, tr().a_render_is_running.to_owned())];
             return;
         }
         if i != self.tabs.front() {
@@ -337,13 +341,13 @@ impl AktisApp {
                 let tab = ui
                     .add_enabled(!job || on, egui::Button::selectable(on, text))
                     .on_hover_text(&name)
-                    .on_disabled_hover_text("A render is running");
+                    .on_disabled_hover_text(tr().a_render_is_running);
                 if tab.clicked() && !on {
                     action = Some((i, false));
                 }
                 let close = ui
                     .add_enabled(!job, egui::Button::new("✕").frame(false).small())
-                    .on_hover_text("Close");
+                    .on_hover_text(tr().close);
                 if close.clicked() {
                     action = Some((i, true));
                 }

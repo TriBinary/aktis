@@ -3,6 +3,7 @@
 //! list per preset, and running it as a child process on a worker thread.
 //! Behaviour: `docs/subsystems/app.md` → "Video encoding".
 
+use crate::strings::tr;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -41,10 +42,10 @@ pub fn unavailable(
     transparent: bool,
 ) -> Option<&'static str> {
     match ffmpeg {
-        _ if transparent && !format.keeps_alpha() => Some("No transparency"),
+        _ if transparent && !format.keeps_alpha() => Some(tr().no_transparency),
         _ if !format.is_video() => None,
-        Err(_) => Some("Needs ffmpeg"),
-        Ok(f) if f.codec(format).is_none() => Some("Not in this ffmpeg"),
+        Err(_) => Some(tr().needs_ffmpeg),
+        Ok(f) if f.codec(format).is_none() => Some(tr().not_in_this_ffmpeg),
         Ok(_) => None,
     }
 }
@@ -265,11 +266,11 @@ pub fn find(chosen: Option<&Path>) -> Result<Ffmpeg, String> {
 /// or a deleted file), for the Output section.
 pub fn install_hint() -> &'static str {
     if cfg!(target_os = "macos") {
-        "Install it with Homebrew (brew install ffmpeg) or choose the executable."
+        tr().install_it_with_homebrew_brew_install
     } else if cfg!(windows) {
-        "Install it with winget (winget install ffmpeg) or choose ffmpeg.exe."
+        tr().install_it_with_winget_winget_install
     } else {
-        "Install it with your package manager or choose the executable."
+        tr().install_it_with_your_package_manager
     }
 }
 

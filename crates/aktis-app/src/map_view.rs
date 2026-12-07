@@ -13,6 +13,7 @@
 //! them, and a middle drag pans. The set is outlined chunk by chunk with the far square
 //! around its bounding box's centre.
 
+use crate::strings::{fill, tr};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -199,11 +200,16 @@ fn run(
     };
     let world = match World::open(&source.world) {
         Ok(w) => w,
-        Err(e) => return send(Message::Failed(format!("Can't open the save: {e}"))),
+        Err(e) => {
+            return send(Message::Failed(fill(
+                tr().can_t_open_the_save,
+                &[("e", &e)],
+            )));
+        }
     };
     let regions = match world.map_regions(Dimension::Overworld) {
         Ok(r) => r,
-        Err(e) => return send(Message::Failed(format!("Can't list regions: {e}"))),
+        Err(e) => return send(Message::Failed(fill(tr().can_t_list_regions, &[("e", &e)]))),
     };
     let spawn = world.info().spawn.map_or((0, 0), |s| (s.x, s.z));
     let everywhere = aktis_world::Selection::new(
@@ -222,7 +228,12 @@ fn run(
     });
     let (stack, _) = match AssetStack::open_with_mods(&source.jar, &source.mods, &source.packs) {
         Ok(s) => s,
-        Err(e) => return send(Message::Failed(format!("Can't open the client jar: {e}"))),
+        Err(e) => {
+            return send(Message::Failed(fill(
+                tr().can_t_open_the_client_jar,
+                &[("e", &e)],
+            )));
+        }
     };
     let colors = BiomeColors::load(&stack, &BiomeColors::datapacks(&source.world));
     let mut states = BlockStates::default();
@@ -472,7 +483,7 @@ impl MapView {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Choose an instance and a save",
+                tr().choose_an_instance_and_a_save,
                 egui::FontId::proportional(13.0),
                 theme::DIM,
             );

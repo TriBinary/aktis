@@ -3,6 +3,7 @@
 //! optional world, and "Start from" another project. The dialog itself is
 //! `app/home/new_project.rs`; see `docs/subsystems/app.md` → "New Project dialog".
 
+use crate::strings::{fill, tr};
 use std::path::{Path, PathBuf};
 
 use aktis_scene::timeline::{DEFAULT_DURATION, DEFAULT_FPS, FPS_CHOICES, Timeline};
@@ -33,44 +34,48 @@ const fn preset(label: &'static str, width: u32, height: u32) -> Preset {
 }
 
 /// Image canvases offered (anything else is Custom).
-pub const IMAGE_PRESETS: [Preset; 9] = [
-    preset("Wallpaper HD", 1920, 1080),
-    preset("Wallpaper QHD", 2560, 1440),
-    preset("Wallpaper 4K", 3840, 2160),
-    preset("Ultrawide", 3440, 1440),
-    preset("Phone", 1170, 2532),
-    preset("Square", 2048, 2048),
-    preset("Portrait", 1080, 1350),
-    preset("Poster A4 (300 dpi)", 2480, 3508),
-    preset("Thumbnail", 1280, 720),
-];
+pub fn image_presets() -> [Preset; 9] {
+    [
+        preset(tr().wallpaper_hd, 1920, 1080),
+        preset(tr().wallpaper_qhd, 2560, 1440),
+        preset(tr().wallpaper_4k, 3840, 2160),
+        preset(tr().ultrawide, 3440, 1440),
+        preset(tr().phone, 1170, 2532),
+        preset(tr().square, 2048, 2048),
+        preset(tr().portrait, 1080, 1350),
+        preset(tr().poster_a4_300_dpi, 2480, 3508),
+        preset(tr().thumbnail, 1280, 720),
+    ]
+}
 
 /// Video canvases offered (anything else is Custom).
-pub const VIDEO_PRESETS: [Preset; 6] = [
-    preset("720p", 1280, 720),
-    preset("1080p", 1920, 1080),
-    preset("1440p", 2560, 1440),
-    preset("4K", 3840, 2160),
-    preset("Vertical", 1080, 1920),
-    preset("Square", 1080, 1080),
-];
+pub fn video_presets() -> [Preset; 6] {
+    [
+        preset("720p", 1280, 720),
+        preset("1080p", 1920, 1080),
+        preset("1440p", 2560, 1440),
+        preset("4K", 3840, 2160),
+        preset(tr().vertical, 1080, 1920),
+        preset(tr().square, 1080, 1080),
+    ]
+}
 
 /// Shortest and longest duration offered, in seconds.
 pub const DURATION_RANGE: (f64, f64) = (0.5, 3600.0);
 
 /// The presets of `mode`.
-pub fn presets(mode: ProjectMode) -> &'static [Preset] {
+pub fn presets(mode: ProjectMode) -> Vec<Preset> {
     match mode {
-        ProjectMode::Image => &IMAGE_PRESETS,
-        ProjectMode::Video => &VIDEO_PRESETS,
+        ProjectMode::Image => image_presets().to_vec(),
+        ProjectMode::Video => video_presets().to_vec(),
     }
 }
 
 /// The default canvas of `mode` (1920 × 1080 for both).
 pub fn default_canvas(mode: ProjectMode) -> (u32, u32) {
     match mode {
-        ProjectMode::Image => (IMAGE_PRESETS[0].width, IMAGE_PRESETS[0].height),
-        ProjectMode::Video => (VIDEO_PRESETS[1].width, VIDEO_PRESETS[1].height),
+        ProjectMode::Image => (image_presets()[0].width, image_presets()[0].height),
+        ProjectMode::Video => (video_presets()[1].width, video_presets()[1].height),
     }
 }
 
@@ -112,7 +117,7 @@ impl NewProject {
     pub fn new(mode: ProjectMode, location: PathBuf) -> Self {
         let (width, height) = default_canvas(mode);
         Self {
-            name: free_name(&location, "Untitled"),
+            name: free_name(&location, tr().untitled),
             mode,
             location,
             width,
@@ -207,14 +212,14 @@ impl NewProject {
     /// Why Create can't go ahead yet, if anything stops it.
     pub fn problem(&self) -> Option<String> {
         if self.name.trim().is_empty() {
-            return Some("Give the project a name.".to_owned());
+            return Some(tr().give_the_project_a_name.to_owned());
         }
         if self.location.as_os_str().is_empty() {
-            return Some("Choose where to save it.".to_owned());
+            return Some(tr().choose_where_to_save_it.to_owned());
         }
         let target = self.target();
         if target.exists() {
-            return Some(format!("{} already exists.", target.display()));
+            return Some(fill(tr().already_exists, &[("target", &target.display())]));
         }
         None
     }
@@ -374,7 +379,7 @@ mod tests {
         assert_eq!(d.height, 2160, "locked: height follows");
         d.set_height(1080);
         assert_eq!(d.width, 1001);
-        d.set_preset(IMAGE_PRESETS[7]);
+        d.set_preset(image_presets()[7]);
         assert_eq!(
             d.aspect_label(),
             "0.71:1",
@@ -382,7 +387,7 @@ mod tests {
         );
         d.swap();
         assert_eq!((d.width, d.height), (3508, 2480));
-        d.set_preset(IMAGE_PRESETS[3]);
+        d.set_preset(image_presets()[3]);
         assert_eq!(
             d.aspect_label(),
             "2.39:1",

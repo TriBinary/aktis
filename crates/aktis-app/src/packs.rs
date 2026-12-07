@@ -2,6 +2,7 @@
 //! which order, and the pack details shown next to them. See `docs/subsystems/app.md` →
 //! "Resource packs".
 
+use crate::strings::tr;
 use crate::theme;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -99,7 +100,7 @@ impl PackInfo {
                 broken: false,
             },
             Ok(None) => Self {
-                description: "No pack.mcmeta".to_owned(),
+                description: tr().no_pack_mcmeta.to_owned(),
                 compatibility: Compatibility::Unknown,
                 broken: false,
             },
@@ -107,7 +108,7 @@ impl PackInfo {
                 description: if path.exists() {
                     e.to_string()
                 } else {
-                    "Missing".to_owned()
+                    tr().missing.to_owned()
                 },
                 compatibility: Compatibility::Unknown,
                 broken: true,
@@ -119,8 +120,8 @@ impl PackInfo {
     fn hover(&self, path: &Path) -> String {
         let mut s = format!("{}\n{}", self.description, path.display());
         match self.compatibility {
-            Compatibility::TooOld => s.push_str("\nMade for an older game version"),
-            Compatibility::TooNew => s.push_str("\nMade for a newer game version"),
+            Compatibility::TooOld => s.push_str(tr().nmade_for_an_older_game_version),
+            Compatibility::TooNew => s.push_str(tr().nmade_for_a_newer_game_version),
             _ => {}
         }
         s
@@ -200,9 +201,9 @@ pub fn ui(
     cache.refresh(instance);
     let warn = theme::WARN;
 
-    ui.label(egui::RichText::new("On (top wins)").color(theme::DIM));
+    ui.label(egui::RichText::new(tr().on_top_wins).color(theme::DIM));
     if choice.enabled.is_empty() {
-        ui.weak("Vanilla");
+        ui.weak(tr().vanilla);
     }
     let mut op: Option<Op> = None;
     let count = choice.enabled.len();
@@ -221,7 +222,7 @@ pub fn ui(
             {
                 op = Some(Op::Down(i));
             }
-            if ui.small_button("−").on_hover_text("Disable").clicked() {
+            if ui.small_button("−").on_hover_text(tr().disable).clicked() {
                 op = Some(Op::Disable(path.clone()));
             }
             pack_label(ui, path, &info, warn);
@@ -229,18 +230,19 @@ pub fn ui(
     }
 
     ui.add_space(4.0);
-    ui.label(egui::RichText::new("Available").color(theme::DIM));
+    ui.label(egui::RichText::new(tr().available).color(theme::DIM));
     let available = choice.available(&cache.found);
     if available.is_empty() {
-        ui.weak("None");
+        ui.weak(tr().none);
     }
     for path in &available {
         let info = cache.info(path).clone();
         ui.horizontal(|ui| {
-            if ui.small_button("+").on_hover_text("Turn on").clicked() {
+            if ui.small_button("+").on_hover_text(tr().turn_on).clicked() {
                 op = Some(Op::Enable(path.clone()));
             }
-            if choice.added.contains(path) && ui.small_button("✕").on_hover_text("Forget").clicked()
+            if choice.added.contains(path)
+                && ui.small_button("✕").on_hover_text(tr().forget).clicked()
             {
                 op = Some(Op::Forget(path.clone()));
             }
@@ -249,15 +251,15 @@ pub fn ui(
     }
 
     ui.horizontal(|ui| {
-        ui.menu_button("Add", |ui| {
-            let picked = if ui.button("Zip file…").clicked() {
+        ui.menu_button(tr().add, |ui| {
+            let picked = if ui.button(tr().zip_file_dots).clicked() {
                 rfd::FileDialog::new()
-                    .set_title("Resource pack")
-                    .add_filter("Resource pack", &["zip"])
+                    .set_title(tr().resource_pack)
+                    .add_filter(tr().resource_pack, &["zip"])
                     .pick_file()
-            } else if ui.button("Folder…").clicked() {
+            } else if ui.button(tr().folder_dots).clicked() {
                 rfd::FileDialog::new()
-                    .set_title("Resource pack folder")
+                    .set_title(tr().resource_pack_folder)
                     .pick_folder()
             } else {
                 None
@@ -267,7 +269,7 @@ pub fn ui(
                 ui.close();
             }
         });
-        if ui.button("Rescan").clicked() {
+        if ui.button(tr().rescan).clicked() {
             cache.clear();
         }
     });

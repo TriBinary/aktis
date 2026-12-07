@@ -2,6 +2,7 @@
 //! by every screen (ADR 0022).
 
 use super::*;
+use crate::strings::{fill, tr};
 
 impl AktisApp {
     /// Starts a background load. `camera` is kept instead of the default placement; `reuse`
@@ -357,7 +358,7 @@ impl AktisApp {
                     {
                         log::error!("far terrain upload failed: {e}");
                         self.session.preview.clear_far();
-                        self.error = Some(format!("Can't show the far terrain: {e}"));
+                        self.error = Some(fill(tr().can_t_show_the_far_terrain, &[("e", &e)]));
                     }
                     let stats = self.session.preview.stats();
                     w.preview = Some((stats.draws, stats.gpu_bytes as f64 / 1048576.0));
@@ -367,7 +368,7 @@ impl AktisApp {
                 Err(e) => {
                     log::error!("upload failed: {e}");
                     self.session.preview.clear_world();
-                    self.error = Some(format!("Can't show this world: {e}"));
+                    self.error = Some(fill(tr().can_t_show_this_world, &[("e", &e)]));
                 }
             }
         }
@@ -396,8 +397,7 @@ impl AktisApp {
                     {
                         log::error!("path tracer far terrain upload failed: {e}");
                         self.session.path_tracer.clear_far();
-                        self.error =
-                            Some(format!("The path tracer can't show the far terrain: {e}"));
+                        self.error = Some(fill(tr().the_path_tracer_can_t_show, &[("e", &e)]));
                     }
                     w.pt_mib = Some(self.session.path_tracer.stats().gpu_bytes as f64 / 1048576.0);
                     w.resident.path_tracer = true;
@@ -406,7 +406,7 @@ impl AktisApp {
                     log::error!("path tracer upload failed: {e}");
                     self.session.path_tracer.clear_world();
                     w.pt_failed = true;
-                    self.error = Some("Too large for the path tracer (see log)".to_owned());
+                    self.error = Some(tr().too_large_for_the_path_tracer.to_owned());
                 }
             }
         }

@@ -2,6 +2,7 @@
 //! as `queue.toml` in the project folder (M9 task 7; an untitled project's with the app). Running them is the app's job ([`crate::job_runner`] per job, world and
 //! shader-pack switching in `app.rs`). Behaviour: `docs/subsystems/app.md` → "Render queue".
 
+use crate::strings::tr;
 use serde::{Deserialize, Serialize};
 
 use crate::job::{FrameOutput, JobKind, JobSpec, JobTarget, PtJobSettings};
@@ -53,15 +54,15 @@ impl QueueStatus {
     /// Label for the job row.
     pub fn label(&self) -> &str {
         match self {
-            Self::Queued => "Queued",
-            Self::Preparing => "Loading",
-            Self::Rendering => "Rendering",
-            Self::Paused => "Paused",
-            Self::Encoding => "Encoding",
-            Self::Done => "Done",
-            Self::Failed(_) => "Failed",
-            Self::Cancelled => "Cancelled",
-            Self::Interrupted => "Interrupted",
+            Self::Queued => tr().queued,
+            Self::Preparing => tr().loading,
+            Self::Rendering => tr().rendering,
+            Self::Paused => tr().paused,
+            Self::Encoding => tr().encoding,
+            Self::Done => tr().done,
+            Self::Failed(_) => tr().failed,
+            Self::Cancelled => tr().cancelled,
+            Self::Interrupted => tr().interrupted,
         }
     }
 }
@@ -390,9 +391,9 @@ pub fn needs_load(wanted: &LoadRequest, shown: Option<&LoadRequest>) -> bool {
 /// Engine label for the list.
 pub fn engine_label(engine: EngineChoice) -> &'static str {
     match engine {
-        EngineChoice::Preview => "Preview",
-        EngineChoice::PathTracer => "Path tracer",
-        EngineChoice::ShaderPack => "Shader pack",
+        EngineChoice::Preview => tr().preview,
+        EngineChoice::PathTracer => tr().path_tracer,
+        EngineChoice::ShaderPack => tr().shader_pack,
     }
 }
 

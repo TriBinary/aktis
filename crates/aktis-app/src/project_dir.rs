@@ -2,6 +2,7 @@
 //! (later) renders, exports, queue and autosave live. Layout: `docs/subsystems/scene.md` →
 //! "Project format 2"; behaviour: `docs/subsystems/app.md` → "Project files".
 
+use crate::strings::{fill, tr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -50,7 +51,7 @@ pub const PICKS_FILES: bool = cfg!(target_os = "macos");
 pub fn pick_project(dialog: rfd::FileDialog) -> Option<PathBuf> {
     if PICKS_FILES {
         dialog
-            .add_filter("Aktis project", &PICK_EXTENSIONS)
+            .add_filter(tr().aktis_project, &PICK_EXTENSIONS)
             .pick_file()
     } else {
         dialog.pick_folder()
@@ -102,7 +103,7 @@ pub fn safe_name(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_matches('.').trim();
     if trimmed.is_empty() {
-        "Untitled".to_owned()
+        tr().untitled.to_owned()
     } else {
         trimmed.to_owned()
     }
@@ -166,7 +167,7 @@ fn strip_toml(name: &str) -> String {
 /// ("Castle"), a format-1 file's name ("flyover.aktis.toml"), or "Untitled".
 pub fn display_name(file: Option<&Path>) -> String {
     let Some(file) = file else {
-        return "Untitled".to_owned();
+        return tr().untitled.to_owned();
     };
     if let Some(name) = root_of(file).and_then(Path::file_name) {
         let name = name.to_string_lossy();
@@ -295,7 +296,7 @@ pub fn stem(path: &Path) -> String {
 /// Returns the copy's path.
 pub fn duplicate(path: &Path) -> anyhow::Result<PathBuf> {
     let parent = path.parent().unwrap_or(Path::new("."));
-    let name = format!("{} copy", stem(path));
+    let name = fill(tr().name_copy, &[("name", &(stem(path)))]);
     if path.is_dir() {
         let to = free_path(parent, &name, folder_path);
         copy_dir(path, &to).with_context(|| format!("can't copy to {}", to.display()))?;

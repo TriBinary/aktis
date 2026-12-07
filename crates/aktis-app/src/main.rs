@@ -38,6 +38,7 @@ mod render_history;
 mod shader_pack;
 mod skins;
 mod sky_map;
+mod strings;
 mod template;
 mod theme;
 mod timeline_panel;

@@ -6,6 +6,7 @@
 
 mod graph;
 
+use crate::strings::{fill, tr};
 use crate::theme;
 use aktis_scene::Scene;
 use aktis_scene::timeline::{FPS_CHOICES, Interp, Property, Timeline, Value};
@@ -22,20 +23,22 @@ const LEFT_W: f32 = 480.0;
 /// Width of a property name.
 const NAME_W: f32 = 112.0;
 /// Fixed groups in UI order; material targets and props follow with a group each.
-const GROUPS: [&str; 12] = [
-    "Camera",
-    "Sun",
-    "Sky",
-    "Clouds",
-    "Weather",
-    "Night",
-    "Fog",
-    "Water",
-    "Block light",
-    "Clip",
-    "Light groups",
-    "Render",
-];
+fn groups() -> [&'static str; 12] {
+    [
+        tr().camera,
+        tr().sun,
+        tr().sky,
+        tr().clouds,
+        tr().weather,
+        tr().night,
+        tr().fog,
+        tr().water,
+        tr().block_light,
+        tr().clip,
+        tr().light_groups,
+        tr().render,
+    ]
+}
 /// Key colour on an enabled track.
 const KEY_COLOR: Color32 = theme::WARN;
 /// Playhead colour.
@@ -126,17 +129,17 @@ impl Default for PanelState {
             open: true,
             tab: Tab::Timeline,
             collapsed: [
-                "Sun",
-                "Sky",
-                "Clouds",
-                "Weather",
-                "Night",
-                "Fog",
-                "Water",
-                "Block light",
-                "Clip",
-                "Light groups",
-                "Render",
+                tr().sun,
+                tr().sky,
+                tr().clouds,
+                tr().weather,
+                tr().night,
+                tr().fog,
+                tr().water,
+                tr().block_light,
+                tr().clip,
+                tr().light_groups,
+                tr().render,
             ]
             .map(String::from)
             .to_vec(),
@@ -195,15 +198,22 @@ impl TimeAxis {
 pub fn tab_bar(ui: &mut egui::Ui, state: &mut PanelState, with_queue: bool) {
     ui.horizontal(|ui| {
         if icon(ui, Icon::Disclosure(state.open), true)
-            .on_hover_text(if state.open { "Collapse" } else { "Expand" })
+            .on_hover_text(if state.open {
+                tr().collapse
+            } else {
+                tr().expand
+            })
             .clicked()
         {
             state.open = !state.open;
         }
         let tabs: &[(Tab, &str)] = if with_queue {
-            &[(Tab::Timeline, "Timeline"), (Tab::Queue, "Render queue")]
+            &[
+                (Tab::Timeline, tr().timeline),
+                (Tab::Queue, tr().render_queue),
+            ]
         } else {
-            &[(Tab::Timeline, "Timeline")]
+            &[(Tab::Timeline, tr().timeline)]
         };
         ui.spacing_mut().item_spacing.x = 16.0;
         for &(tab, name) in tabs {
@@ -265,11 +275,11 @@ fn header(
         }
         let mut fps = timeline.fps;
         egui::ComboBox::from_id_salt("timeline_fps")
-            .selected_text(format!("{fps} fps"))
+            .selected_text(fill(tr().fps, &[("fps", &fps)]))
             .width(70.0)
             .show_ui(ui, |ui| {
                 for f in FPS_CHOICES {
-                    ui.selectable_value(&mut fps, f, format!("{f} fps"));
+                    ui.selectable_value(&mut fps, f, fill(tr().fps_n, &[("fps", &f)]));
                 }
             });
         if fps != timeline.fps {
@@ -278,7 +288,7 @@ fn header(
             *playhead = animate::snap(timeline, *playhead);
         }
         let step = 1.0 / f64::from(timeline.fps);
-        ui.weak("Duration");
+        ui.weak(tr().duration);
         let old_duration = timeline.duration;
         ui.add(
             egui::DragValue::new(&mut timeline.duration)
@@ -290,7 +300,7 @@ fn header(
         if timeline.duration != old_duration && timeline.out_point == old_duration {
             timeline.out_point = timeline.duration;
         }
-        ui.weak("In");
+        ui.weak(tr().in_label);
         ui.add(
             egui::DragValue::new(&mut timeline.in_point)
                 .range(0.0..=timeline.out_point)
@@ -298,7 +308,7 @@ fn header(
                 .suffix(" s")
                 .max_decimals(3),
         );
-        ui.weak("Out");
+        ui.weak(tr().out);
         ui.add(
             egui::DragValue::new(&mut timeline.out_point)
                 .range(timeline.in_point..=timeline.duration)
@@ -311,15 +321,18 @@ fn header(
         *playhead = playhead.clamp(0.0, timeline.duration);
         let orbit = !transport && {
             ui.separator();
-            ui.button("Orbit…")
-                .on_hover_text("Circle around a point")
+            ui.button(tr().orbit_dots)
+                .on_hover_text(tr().circle_around_a_point)
                 .clicked()
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             theme::segmented(
                 ui,
                 &mut state.sheet,
-                &[(Sheet::DopeSheet, "Dope sheet"), (Sheet::Graph, "Graph")],
+                &[
+                    (Sheet::DopeSheet, tr().dope_sheet),
+                    (Sheet::Graph, tr().graph),
+                ],
             );
         });
         orbit
@@ -336,8 +349,8 @@ fn play_controls(
     playback: &mut Playback,
 ) {
     play_controls_core(ui, timeline, playhead, playback);
-    ui.toggle_value(&mut state.looping, "Loop")
-        .on_hover_text("Play backwards");
+    ui.toggle_value(&mut state.looping, tr().loop_label)
+        .on_hover_text(tr().play_backwards);
     ui.separator();
     ui.monospace(animate::format_time(*playhead, timeline.fps));
     let last = timeline.frame_at(timeline.duration);
@@ -346,7 +359,7 @@ fn play_controls(
         .add(
             egui::DragValue::new(&mut frame)
                 .range(0..=last)
-                .prefix("frame "),
+                .prefix(tr().frame_2),
         )
         .changed()
     {
@@ -373,14 +386,14 @@ pub fn transport(
             .last()
             .map_or(timeline.out_point, |f| timeline.frame_time(f));
         if icon(ui, Icon::ToStart, true)
-            .on_hover_text("To in")
+            .on_hover_text(tr().to_in)
             .clicked()
         {
             *playhead = start;
         }
         let prev = animate::previous_any_key(timeline, *playhead);
         if icon(ui, Icon::Previous, prev.is_some())
-            .on_hover_text("Previous key")
+            .on_hover_text(tr().previous_key)
             .clicked()
             && let Some(t) = prev
         {
@@ -389,21 +402,21 @@ pub fn transport(
         play_controls_core(ui, timeline, playhead, playback);
         let next = animate::next_any_key(timeline, *playhead);
         if icon(ui, Icon::Next, next.is_some())
-            .on_hover_text("Next key")
+            .on_hover_text(tr().next_key)
             .clicked()
             && let Some(t) = next
         {
             *playhead = t.clamp(0.0, timeline.duration);
         }
         if icon(ui, Icon::ToEnd, true)
-            .on_hover_text("To out")
+            .on_hover_text(tr().to_out)
             .clicked()
         {
             *playhead = end;
         }
         ui.separator();
-        ui.toggle_value(&mut state.looping, "Loop")
-            .on_hover_text("Play backwards");
+        ui.toggle_value(&mut state.looping, tr().loop_label)
+            .on_hover_text(tr().play_backwards);
         ui.separator();
         ui.monospace(animate::format_time(*playhead, timeline.fps));
         let last = timeline.frame_at(timeline.duration);
@@ -412,7 +425,7 @@ pub fn transport(
             .add(
                 egui::DragValue::new(&mut frame)
                     .range(0..=last)
-                    .prefix("frame "),
+                    .prefix(tr().frame_2),
             )
             .changed()
         {
@@ -432,7 +445,7 @@ fn play_controls_core(
     let playing = playback.is_playing();
     let can_play = playing || !timeline.frame_range().is_empty();
     if icon(ui, Icon::Play(playing), can_play)
-        .on_hover_text(if playing { "Pause (K)" } else { "Play (K)" })
+        .on_hover_text(if playing { tr().pause_k } else { tr().play_k })
         .clicked()
     {
         *playhead = playback.toggle(timeline, *playhead);
@@ -456,7 +469,7 @@ fn row_groups(timeline: &Timeline, shown: &Scene) -> Vec<(&'static str, Vec<Prop
         _ => 0,
     };
     let mut groups: Vec<(u8, &'static str, Vec<Property>)> =
-        GROUPS.iter().map(|&g| (0, g, Vec::new())).collect();
+        groups().iter().map(|&g| (0, g, Vec::new())).collect();
     for p in every {
         let (k, name) = (kind(p), animate::label(p).0);
         match groups.iter_mut().find(|(gk, g, _)| *gk == k && *g == name) {
@@ -692,7 +705,11 @@ fn property_controls(
     let has_keys = timeline.track(p).is_some_and(|t| !t.keys.is_empty());
     let spp_value = Value::Scalar(spp.value as f32);
     if stopwatch(ui, on)
-        .on_hover_text(if on { "Stop animating" } else { "Animate" })
+        .on_hover_text(if on {
+            tr().stop_animating
+        } else {
+            tr().animate
+        })
         .clicked()
     {
         if !on && p == Property::EngineSpp {
@@ -734,7 +751,7 @@ fn property_controls(
                         state.graph_props = vec![p];
                     }
                 }
-                response.on_hover_text("Show in the graph (Shift: add)");
+                response.on_hover_text(tr().show_in_the_graph_shift_add);
             } else {
                 ui.add(label);
             }
@@ -750,14 +767,14 @@ fn property_controls(
         }
     })
     .response
-    .on_disabled_hover_text("Set by Look at");
+    .on_disabled_hover_text(tr().set_by_look_at);
 
     // ◀ ◆ ▶ at the right edge of the column.
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.add_space(6.0);
         let next = animate::next_key(timeline, p, *playhead);
         if icon(ui, Icon::Next, next.is_some())
-            .on_hover_text("Next key")
+            .on_hover_text(tr().next_key)
             .clicked()
             && let Some(t) = next
         {
@@ -765,7 +782,7 @@ fn property_controls(
         }
         let here = animate::key_here(timeline, p, *playhead).is_some();
         if icon(ui, Icon::Key(here), on)
-            .on_hover_text(if here { "Remove key" } else { "Add key" })
+            .on_hover_text(if here { tr().remove_key } else { tr().add_key })
             .clicked()
         {
             if p == Property::EngineSpp {
@@ -781,7 +798,7 @@ fn property_controls(
         }
         let prev = animate::previous_key(timeline, p, *playhead);
         if icon(ui, Icon::Previous, prev.is_some())
-            .on_hover_text("Previous key")
+            .on_hover_text(tr().previous_key)
             .clicked()
             && let Some(t) = prev
         {
@@ -923,18 +940,20 @@ fn confirm_off(
     let mut close = false;
     let modal = theme::modal(ctx, egui::Id::unique("stopwatch_off")).show(ctx, |ui| {
         ui.set_max_width(340.0);
-        ui.heading(format!(
-            "Delete {n} key{} of {group} › {name}?",
-            if n == 1 { "" } else { "s" }
-        ));
-        ui.weak("The value at the playhead stays");
+        let text = if n == 1 {
+            tr().delete_one_key_of
+        } else {
+            tr().delete_keys_of
+        };
+        ui.heading(fill(text, &[("n", &n), ("group", &group), ("name", &name)]));
+        ui.weak(tr().the_value_at_the_playhead_stays);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.add(theme::primary("Delete keys")).clicked() {
+            if ui.add(theme::primary(tr().delete_keys)).clicked() {
                 stopwatch_off(timeline, base, p, shown, spp);
                 close = true;
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(tr().cancel).clicked() {
                 close = true;
             }
         });
@@ -1088,11 +1107,11 @@ fn key_menu(ui: &mut egui::Ui, state: &mut PanelState, timeline: &mut Timeline, 
     ui.add_enabled_ui(!mark.constant_speed, |ui| {
         let position = mark.keys.iter().all(|k| k.0 == Property::CameraPosition);
         for (interp, name) in [
-            (Interp::Step, "Step"),
-            (Interp::Linear, "Linear"),
-            (Interp::Smooth, "Smooth"),
-            (Interp::Ease, "Ease in and out"),
-            (Interp::Bezier, "Bézier"),
+            (Interp::Step, tr().step),
+            (Interp::Linear, tr().linear),
+            (Interp::Smooth, tr().smooth),
+            (Interp::Ease, tr().ease_in_and_out),
+            (Interp::Bezier, tr().bezier),
         ] {
             // The position path has no handles.
             if interp == Interp::Bezier && position {
@@ -1106,13 +1125,13 @@ fn key_menu(ui: &mut egui::Ui, state: &mut PanelState, timeline: &mut Timeline, 
         }
     })
     .response
-    .on_disabled_hover_text("Off with Constant speed");
+    .on_disabled_hover_text(tr().off_with_constant_speed);
     if mark.keys.iter().any(|k| k.0 == Property::CameraPosition) {
         ui.separator();
         let track = timeline.track_mut(Property::CameraPosition);
         if ui
-            .checkbox(&mut track.constant_speed, "Constant speed")
-            .on_hover_text("Even speed along the whole path")
+            .checkbox(&mut track.constant_speed, tr().constant_speed)
+            .on_hover_text(tr().even_speed_along_the_whole_path)
             .changed()
         {
             ui.close();
@@ -1212,7 +1231,8 @@ fn split(row: Rect) -> (Rect, Rect) {
 /// A round stopwatch toggle: filled when on.
 fn stopwatch(ui: &mut egui::Ui, on: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, "Stopwatch"));
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tr().stopwatch));
     let response = theme::clickable(ui, response);
     let c = rect.center();
     let color = if on {
@@ -1261,15 +1281,15 @@ impl Icon {
     /// What the button does, for screen readers.
     fn name(self) -> &'static str {
         match self {
-            Self::Previous => "Previous key",
-            Self::Next => "Next key",
-            Self::Key(_) => "Key",
-            Self::Disclosure(true) => "Collapse",
-            Self::Disclosure(false) => "Expand",
-            Self::Play(true) => "Pause",
-            Self::Play(false) => "Play",
-            Self::ToStart => "To start",
-            Self::ToEnd => "To end",
+            Self::Previous => tr().previous_key,
+            Self::Next => tr().next_key,
+            Self::Key(_) => tr().key,
+            Self::Disclosure(true) => tr().collapse,
+            Self::Disclosure(false) => tr().expand,
+            Self::Play(true) => tr().pause,
+            Self::Play(false) => tr().play,
+            Self::ToStart => tr().to_start,
+            Self::ToEnd => tr().to_end,
         }
     }
 }

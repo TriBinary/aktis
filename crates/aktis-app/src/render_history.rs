@@ -4,6 +4,7 @@
 //! as `NNNN_s0064.png` (M15). The last [`KEEP`] are kept; pinned ones never drop. See
 //! `docs/subsystems/app.md` → "Image workspace".
 
+use crate::strings::{fill, tr};
 use std::path::{Path, PathBuf};
 
 use aktis_render::export::{self, ImageFormat};
@@ -225,7 +226,7 @@ pub fn export(
     to: &Path,
 ) -> anyhow::Result<()> {
     let png = RenderHistory::path(root, &entry.file);
-    let fail = || format!("can't export to {}", to.display());
+    let fail = || fill(tr().can_t_export_to, &[("path", &to.display())]);
     match format {
         ImageFormat::Png => {
             std::fs::copy(&png, to).with_context(fail)?;

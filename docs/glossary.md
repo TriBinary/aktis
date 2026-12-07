@@ -15,6 +15,7 @@
 | **Asset stack** | Ordered list of sources (jar at the bottom, packs above); the top wins. |
 | **Asset path** | Zip-style path of a file inside a jar or pack, e.g. `assets/minecraft/blockstates/stone.json`. |
 | **Blockstate** | JSON mapping a block's property values to models (`assets/<ns>/blockstates`). |
+| **Strings table** | The UI's text for one language: `strings::Strings`, one field per string; English is `strings/en.rs`, read with `tr()` (M21 task 9). |
 | **Variant / multipart** | The two blockstate forms: pick one model by matching properties, or add one model per matching condition. |
 | **Block model** | JSON describing cuboid elements and texture faces (`assets/<ns>/models`). |
 | **Item definition** | `assets/<ns>/items/<id>.json` (1.21.4+): a tree of nodes (model, composite, condition, select, range dispatch, special) choosing an item's model(s) (`aktis_assets::ItemDefinition`). |

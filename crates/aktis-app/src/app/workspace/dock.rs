@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::layout::{self, Pane};
+use crate::strings::tr;
 
 /// Draws the panes for the dock: the app, and the mode the layout belongs to.
 struct Panes<'a> {
@@ -107,7 +108,7 @@ impl AktisApp {
     pub(in crate::app) fn window_menu_ui(&mut self, ui: &mut egui::Ui) {
         let docked = self.mode == ProjectMode::Image || self.video_page == VideoPage::Animate;
         ui.add_enabled_ui(docked, |ui| {
-            ui.menu_button("Window", |ui| {
+            ui.menu_button(tr().window, |ui| {
                 let mode = self.mode;
                 for pane in Pane::ALL.into_iter().filter(|p| p.closable()) {
                     let mut open = self.layouts.with(mode, |s| layout::is_open(s, pane));
@@ -122,7 +123,7 @@ impl AktisApp {
                     }
                 }
                 ui.separator();
-                if ui.button("Reset Layout").clicked() {
+                if ui.button(tr().reset_layout).clicked() {
                     self.layouts.reset(mode);
                     ui.close();
                 }

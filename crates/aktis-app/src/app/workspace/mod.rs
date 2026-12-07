@@ -19,6 +19,7 @@ pub(in crate::app) use inspector::props::PropsState;
 pub(in crate::app) use materials::MaterialsState;
 
 use super::*;
+use crate::strings::tr;
 
 impl AktisApp {
     /// The workspace: the bar (and notes under it), then the page. Video › Animate: timeline, transport
@@ -202,43 +203,43 @@ impl AktisApp {
         // whole row of the workspace bar.
         ui.scope(|ui| {
             ui.visuals_mut().button_frame = false;
-            ui.menu_button("File", |ui| {
+            ui.menu_button(tr().file, |ui| {
                 let item = |ui: &mut egui::Ui, label: &str, shortcut: &egui::KeyboardShortcut| {
                     ui.add(egui::Button::new(label).shortcut_text(ctx.format_shortcut(shortcut)))
                         .clicked()
                 };
-                if ui.button("Home").clicked() {
+                if ui.button(tr().home).clicked() {
                     self.screen = Screen::Home;
                 }
                 ui.separator();
-                if item(ui, "New…", &SHORTCUT_NEW) {
+                if item(ui, tr().new_dots, &SHORTCUT_NEW) {
                     self.open_new_project(self.mode);
                 }
-                if item(ui, "Open…", &SHORTCUT_OPEN) {
+                if item(ui, tr().open_dots, &SHORTCUT_OPEN) {
                     self.request_replace(ReplaceProject::Open);
                 }
-                if ui.button("Open File…").clicked() {
+                if ui.button(tr().open_file_dots).clicked() {
                     self.request_replace(ReplaceProject::OpenFile);
                 }
-                if ui.button("Open Structure…").clicked() {
+                if ui.button(tr().open_structure_dots).clicked() {
                     self.choose_structure();
                 }
                 ui.separator();
-                if item(ui, "Save", &SHORTCUT_SAVE) {
+                if item(ui, tr().save, &SHORTCUT_SAVE) {
                     self.save_project();
                 }
-                if item(ui, "Save As…", &SHORTCUT_SAVE_AS) {
+                if item(ui, tr().save_as_dots, &SHORTCUT_SAVE_AS) {
                     self.save_project_as();
                 }
-                if ui.button("Copy Settings From…").clicked() {
+                if ui.button(tr().copy_settings_from_dots).clicked() {
                     self.copy_settings = Some(crate::copy_settings::Dialog::default());
                 }
-                if ui.button("Save as Template…").clicked() {
+                if ui.button(tr().save_as_template_dots).clicked() {
                     let name = project_dir::display_name(self.project_path.as_deref());
                     self.save_template = Some((name, false));
                 }
             });
-            ui.menu_button("Edit", |ui| {
+            ui.menu_button(tr().edit, |ui| {
                 let item = |ui: &mut egui::Ui,
                             enabled: bool,
                             label: &str,
@@ -263,15 +264,15 @@ impl AktisApp {
                     &self.views,
                     &self.variants,
                 );
-                if item(ui, can_undo, "Undo", &SHORTCUT_UNDO) {
+                if item(ui, can_undo, tr().undo, &SHORTCUT_UNDO) {
                     self.undo_redo(false);
                 }
-                if item(ui, can_redo, "Redo", &SHORTCUT_REDO) {
+                if item(ui, can_redo, tr().redo, &SHORTCUT_REDO) {
                     self.undo_redo(true);
                 }
                 ui.separator();
                 if ui
-                    .checkbox(&mut self.reduce_motion, "Reduce motion")
+                    .checkbox(&mut self.reduce_motion, tr().reduce_motion)
                     .changed()
                 {
                     theme::set_reduce_motion(&ctx, self.reduce_motion);
@@ -296,7 +297,7 @@ impl AktisApp {
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    dismiss = ui.small_button("Dismiss").clicked();
+                    dismiss = ui.small_button(tr().dismiss).clicked();
                 });
             });
         }

@@ -1,6 +1,7 @@
 //! Project files from the workspace: snapshots, unsaved changes, New/Open/Save, the title.
 
 use super::*;
+use crate::strings::{fill, tr};
 
 impl AktisApp {
     /// The current state as a project file: the open project's world when it couldn't be
@@ -144,7 +145,7 @@ impl AktisApp {
     /// (`tabs.rs`), so nothing is asked; not while a render runs.
     pub(in crate::app) fn request_replace(&mut self, action: ReplaceProject) {
         if self.job_active() {
-            self.project_notes = vec![(false, "A render is running".to_owned())];
+            self.project_notes = vec![(false, tr().a_render_is_running.to_owned())];
             return;
         }
         self.replace_project(action);
@@ -158,16 +159,16 @@ impl AktisApp {
         let mut answer = None;
         let modal = theme::modal(ctx, egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
             ui.set_max_width(360.0);
-            ui.heading(format!("Save changes to {name}?"));
+            ui.heading(fill(tr().save_changes_to, &[("name", &name)]));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary("Save")).clicked() {
+                if ui.add(theme::primary(tr().save)).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Don't Save").clicked() {
+                if ui.button(tr().don_t_save).clicked() {
                     answer = Some(false);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     self.confirm = None;
                 }
             });
@@ -232,8 +233,13 @@ impl AktisApp {
             Ok(queue) => queue.unwrap_or_default(),
             Err(e) => {
                 log::warn!("{e:#}");
-                self.project_notes
-                    .push((true, format!("The render queue couldn't be read: {e:#}")));
+                self.project_notes.push((
+                    true,
+                    fill(
+                        tr().the_render_queue_couldn_t_be,
+                        &[("e", &format!("{:#}", e))],
+                    ),
+                ));
                 RenderQueue::default()
             }
         };
@@ -281,11 +287,11 @@ impl AktisApp {
                     dialog = dialog.set_directory(dir);
                 }
                 let picked = if action == ReplaceProject::Open {
-                    project_dir::pick_project(dialog.set_title("Open project"))
+                    project_dir::pick_project(dialog.set_title(tr().open_project))
                 } else {
                     dialog
-                        .set_title("Open project file")
-                        .add_filter("Aktis project", &["toml"])
+                        .set_title(tr().open_project_file)
+                        .add_filter(tr().aktis_project, &["toml"])
                         .pick_file()
                 };
                 if let Some(path) = picked {
@@ -325,10 +331,8 @@ impl AktisApp {
         match self.project.settings.request(self.project.instances()) {
             Some(request) => self.start_load(request, true, None, None),
             None => {
-                self.project_notes = vec![(
-                    false,
-                    "Choose an instance in the Project panel to load the structure".to_owned(),
-                )];
+                self.project_notes =
+                    vec![(false, tr().choose_an_instance_in_the_project.to_owned())];
             }
         }
     }
@@ -336,8 +340,8 @@ impl AktisApp {
     /// File › Open Structure…: picks a structure file and opens it.
     pub(in crate::app) fn choose_structure(&mut self) {
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Open structure")
-            .add_filter("Structure", &["nbt", "schem", "litematic"]);
+            .set_title(tr().open_structure)
+            .add_filter(tr().structure, &["nbt", "schem", "litematic"]);
         if let Some(dir) = self
             .project
             .settings
@@ -410,9 +414,9 @@ impl AktisApp {
         if let Some(dir) = &file.world.game_folder
             && !self.project.has_instance(dir)
         {
-            notes.push(format!(
-                "Minecraft instance not found in the Project panel: {} (add its folder there to choose other worlds).",
-                dir.display()
+            notes.push(fill(
+                tr().minecraft_instance_not_found_in_the,
+                &[("dir", &dir.display())],
             ));
         }
         self.project.set_choices(
@@ -433,7 +437,10 @@ impl AktisApp {
         if let Some(pack) = &file.engine.shader_pack
             && !pack.exists()
         {
-            notes.push(format!("Shader pack not found: {}", pack.display()));
+            notes.push(fill(
+                tr().shader_pack_not_found,
+                &[("pack", &pack.display())],
+            ));
         }
         let choice = self.shader_pack_choices.entry(key.clone()).or_default();
         choice.selected = file.engine.shader_pack.clone();
@@ -461,7 +468,7 @@ impl AktisApp {
             }
             Err(missing) => {
                 notes.extend(missing);
-                notes.push("Opened without its world: choose one and press Load".to_owned());
+                notes.push(tr().opened_without_its_world_choose_one.to_owned());
                 self.world_override = Some((file.world.clone(), file.packs.clone()));
             }
         }
@@ -492,10 +499,9 @@ impl AktisApp {
                     if written {
                         self.project_notes.push((
                             false,
-                            format!(
-                                "Saved to {}. Old file kept: {}",
-                                root.display(),
-                                path.display()
+                            fill(
+                                tr().saved_to_old_file_kept,
+                                &[("root", &root.display()), ("path", &path.display())],
                             ),
                         ));
                     }
@@ -527,7 +533,7 @@ impl AktisApp {
             }
         };
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Save project folder")
+            .set_title(tr().save_project_folder)
             .set_file_name(name);
         if let Some(dir) = self.project_dir_parent() {
             dialog = dialog.set_directory(dir);
@@ -603,10 +609,10 @@ impl AktisApp {
         let mut answer = None;
         let modal = theme::modal(ctx, egui::Id::unique("copy_settings")).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.heading("Copy settings");
+            ui.heading(tr().copy_settings);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let label = dialog.source.as_ref().map_or("Choose".to_owned(), |p| {
+                let label = dialog.source.as_ref().map_or(tr().choose.to_owned(), |p| {
                     entries
                         .iter()
                         .find(|(e, _)| e == p)
@@ -625,12 +631,12 @@ impl AktisApp {
                             }
                         }
                         if entries.is_empty() {
-                            ui.weak("No projects");
+                            ui.weak(tr().no_projects);
                         }
                     });
-                if ui.button("Open…").clicked()
+                if ui.button(tr().open_dots).clicked()
                     && let Some(dir) = project_dir::pick_project(
-                        rfd::FileDialog::new().set_title("Copy settings from"),
+                        rfd::FileDialog::new().set_title(tr().copy_settings_from),
                     )
                 {
                     picked = Some(dir);
@@ -648,16 +654,16 @@ impl AktisApp {
                 for (i, g) in Group::ALL.into_iter().enumerate() {
                     let applies = source_mode.is_none_or(|m| g.applies(self.mode, m));
                     ui.add_enabled(applies, egui::Checkbox::new(&mut dialog.on[i], g.label()))
-                        .on_disabled_hover_text("Video to video");
+                        .on_disabled_hover_text(tr().video_to_video);
                 }
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = !dialog.chosen(self.mode).is_empty();
-                if ui.add_enabled(ok, theme::primary("Copy")).clicked() {
+                if ui.add_enabled(ok, theme::primary(tr().copy)).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     answer = Some(false);
                 }
             });
@@ -717,7 +723,7 @@ impl AktisApp {
                 }
                 None if crate::template::names_files(&file) => self
                     .project_notes
-                    .push((false, "Save the project to keep its sky image".to_owned())),
+                    .push((false, tr().save_the_project_to_keep_its.to_owned())),
                 None => {}
             }
         }
@@ -734,24 +740,24 @@ impl AktisApp {
         let mut answer = None;
         let modal = theme::modal(ctx, egui::Id::unique("save_template")).show(ctx, |ui| {
             ui.set_max_width(360.0);
-            ui.heading("Save as template");
+            ui.heading(tr().save_as_template);
             let edit = ui.add(egui::TextEdit::singleline(name).desired_width(320.0));
             edit.request_focus();
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.checkbox(world, "World");
+            ui.checkbox(world, tr().world);
             let taken = dir
                 .as_deref()
                 .is_some_and(|d| crate::template::path(d, name.trim()).is_dir());
             if taken {
-                theme::warn(ui, "Replaces the template");
+                theme::warn(ui, tr().replaces_the_template);
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = !name.trim().is_empty() && dir.is_some();
-                if ui.add_enabled(ok, theme::primary("Save")).clicked() || (ok && enter) {
+                if ui.add_enabled(ok, theme::primary(tr().save)).clicked() || (ok && enter) {
                     answer = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     answer = Some(false);
                 }
             });
@@ -784,7 +790,7 @@ impl AktisApp {
         } else {
             ""
         };
-        let title = format!("{name}{dot} — Aktis");
+        let title = fill(tr().window_title, &[("name", &name), ("dot", &dot)]);
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;

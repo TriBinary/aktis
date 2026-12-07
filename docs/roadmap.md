@@ -26,7 +26,7 @@ finishes.
 | M18 | Selection & imports | 2D chunk map, free-shape selections, clip box, structure files, more launchers and older worlds | Done |
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Done |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Done |
-| M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | In progress |
+| M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Done |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Planned |
 | M23 | Platforms & signing | Windows smoke tests M3–M20, signed and notarized builds | Planned |
 | M24 | Shader-pack compatibility III | Photon, Sildur's Vibrant and Complementary Unbound, Iris feature flags, image writes from vertex stages | Planned |
@@ -2992,7 +2992,7 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M21: Projects II (in progress)
+### M21: Projects II (done)
 
 Goal: workspace comfort. Items from M9 and [app.md](subsystems/app.md#open-questions).
 
@@ -3141,8 +3141,16 @@ Answers (maintainer, 2026-12-07, all defaults):
       Editor, so a double-click starts Aktis on Home. Tests:
       `a_picked_package_or_its_file_opens_the_folder`; 1 125 workspace tests pass. Not
       checked by hand: smoke row 133 (Finder's one icon needs an installed app).
-- [ ] 9. **Translations** (app) *(app.md)*: English first, strings in one module, Chinese next.
+- [x] 9. **Translations** (app) *(app.md)*: English first, strings in one module, Chinese next.
       *Verify:* every UI string comes from the module.
+      *Done:* 2026-12-07. `crates/aktis-app/src/strings/` (`Lang`, `tr()`, `fill`, the
+      `strings!` macro) and `en.rs` with 840 strings; `lang` in `app.ron`. Moved with a
+      one-off script (literals to `tr()`, `format!` text to `fill` with named
+      placeholders), then by hand: six `const` tables became functions, two glued plurals
+      became two strings each, unclear placeholder names renamed. Out of the table
+      (flagged): log lines, command-line text, error chains, file names and keys. Tests: 5
+      in `strings/tests.rs`, including the source check; 1 141 workspace tests pass. Not
+      checked by hand in the app (the text is unchanged).
 - [x] 10. **Pass viewer and pass PNGs** (pt, app) *(M15 leftover, batch B answer 8)*: show one
       render pass or light group in the viewport, and save passes as separate PNGs when
       asked. *Verify:* the shown pass equals its EXR layer tonemapped.

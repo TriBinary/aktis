@@ -180,6 +180,30 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 - Numbers with units, in the monospace face (`1920 × 1080`, `412 spp`, `8 chunks`).
 - Empty states are one or two words: "No projects", "None", "No renders".
 
+**Where the text lives (M21 task 9).** Every string the app shows comes from
+`crate::strings` (`strings/`), never a literal in UI code:
+
+| Piece | Does |
+|---|---|
+| `strings/en.rs` | The English table: `strings! { save: "Save", … }`, one line per string, grouped by the file that first uses it. The macro defines `Strings` (one `&'static str` field per line) and `EN` |
+| `tr()` | The current language's table: `ui.button(tr().save)` |
+| `fill(template, &[("name", &value)])` | Fills `{name}` placeholders (`{{`/`}}` for braces): `fill(tr().save_changes_to, &[("name", &name)])`. Format numbers first (`&format!("{x:.1}")`) |
+| `Lang` | The UI's language, saved in `app.ron` (`lang`); only `En` so far, no picker yet |
+
+- **Adding text:** add a line to `en.rs` (field named after the words; reuse a field with
+  the same English text) and read it with `tr()`. Placeholders are plain lowercase names.
+- **Plurals:** one field per form (`one_frame_already_there`, `frames_already_there`), not
+  an `s` glued on.
+- **Another language** is a `const` of type `Strings` in its own file plus a `Lang`
+  variant; it doesn't compile until every field is filled. Chinese also needs a CJK font
+  (roadmap M21 decision 12).
+- **Not in the table:** log lines, `--help` and other command-line text (`cli.rs`,
+  `headless.rs`), error chains (`anyhow` contexts, `map_err` messages, the library crates'
+  errors, shown as they are), file names and keys, and names that never change (fonts,
+  `Aktis`).
+- `strings::tests::every_ui_string_comes_from_the_table` reads the app's sources and fails
+  on a UI-looking literal outside the table (rules and a short allowlist in the test).
+
 ### Modules
 
 | Module | Does |
@@ -207,6 +231,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/workspace/mod.rs` | The workspace (`workspace_ui`: the bar, notes, then the page: Image and Video › Animate dock their panes, `dock.rs`), the File, Edit and Window menus and project notes, fly camera, undo/redo |
 | `app/workspace/dock.rs` | The docked panes (M21 task 7a): `egui_dock`'s tab viewer drawing each `layout::Pane` for the mode, and the Window menu |
 | `layout.rs` | Workspace layout (M21 task 7a, ADR 0048): `Pane`, the default layout per mode, reopening a closed pane, checking a saved layout, `Layouts` (one per mode, versioned, in `app.ron`) |
+| `strings/` | UI text (M21 task 9, see "UI text"): `Lang`, `tr()`, `fill`, and the English table `en.rs` |
 | `app/tabs.rs` | Open projects (M21 task 7b, ADR 0049): `Tabs` (order, front, at most 8), `BackProject` (a project in a back tab), parking and restoring the front project, switching, closing, the tabs in the bar |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
@@ -485,6 +510,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `mode`, `views` | The open project's mode and an Image project's views |
 | `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
 | `reduce_motion` | Edit › Reduce motion; missing = `false` |
+| `lang` | M21 task 9: the UI's language (`En`); missing = English |
 | `layouts` | M21 task 7a: the docked workspace's layout per mode (`image`, `video`; `egui_dock` trees) and `version`; missing or another version = the default layouts (see "Workspace layout") |
 | `autosave_era` | `true` from M9 task 9 on: the session's scene, timeline, canvas and output are no longer restored at start-up (the project file is). Missing in older state, whose untitled session is restored once |
 | `new_project_location` | Where the New Project dialog last created a project; missing = `~/Aktis Projects` |
@@ -1690,6 +1716,10 @@ project file, if any, joins the recents).
 **Modules:** as planned, with autosave in its own `autosave.rs` and `app/recovery.rs` (see "Modules").
 
 ## Open questions
+
+- M21 task 9: one field per English text, so a word used in two senses ("Still" the frame,
+  "Still" the water) shares one translation; error chains stay in English. (Default:
+  accept; split a field when a translation needs it.)
 
 - M21 task 7b: back tabs aren't restored after a restart, and untitled back projects
   aren't autosaved (a saved one is autosaved once when it goes to the back). (Default:

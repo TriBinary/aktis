@@ -8,6 +8,7 @@
 //! `docs/subsystems/far-terrain.md` → "Measurements"); re-measure them when meshing or an
 //! engine's data changes.
 
+use crate::strings::{fill, tr};
 use std::sync::OnceLock;
 
 use crate::project_file::EngineChoice;
@@ -186,9 +187,9 @@ pub fn far_columns(rings: &[u64], detail_radius: i32, far_radius: i32) -> u64 {
 pub fn gb_label(bytes: u64) -> String {
     let gb = bytes as f64 / 1e9;
     if gb >= 10.0 {
-        format!("{gb:.0} GB")
+        fill(tr().gb, &[("gb", &format!("{:.0}", gb))])
     } else {
-        format!("{gb:.1} GB")
+        fill(tr().gb, &[("gb", &format!("{:.1}", gb))])
     }
 }
 
@@ -225,17 +226,21 @@ impl Fitted {
     /// still doesn't fit, "Needs ≈ 40 GB, over the 32 GB memory budget"; `None` otherwise.
     pub fn message(&self) -> Option<String> {
         if self.lowered() {
-            Some(format!(
-                "Detail radius lowered from {} to {} to fit the {} memory budget.",
-                self.requested,
-                self.radius,
-                gb_label(self.budget)
+            Some(fill(
+                tr().detail_radius_lowered_from_to_to,
+                &[
+                    ("requested", &self.requested),
+                    ("radius", &self.radius),
+                    ("budget", &(gb_label(self.budget))),
+                ],
             ))
         } else if self.over() {
-            Some(format!(
-                "Needs ≈ {}, over the {} memory budget.",
-                gb_label(self.estimate),
-                gb_label(self.budget)
+            Some(fill(
+                tr().needs_about_over_the_memory_budget,
+                &[
+                    ("need", &(gb_label(self.estimate))),
+                    ("budget", &(gb_label(self.budget))),
+                ],
             ))
         } else {
             None

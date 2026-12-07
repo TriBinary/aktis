@@ -7,6 +7,7 @@ use aktis_scene::{
 };
 
 use crate::iso;
+use crate::strings::{fill, tr};
 use aktis_scene::timeline::Property;
 
 use super::panels::fog_ui;
@@ -45,12 +46,12 @@ impl InspectorTab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Camera => "Camera",
-            Self::Light => "Light",
-            Self::Props => "Props",
-            Self::Materials => "Materials",
-            Self::Render => "Render",
-            Self::Post => "Post",
+            Self::Camera => tr().camera,
+            Self::Light => tr().light,
+            Self::Props => tr().props,
+            Self::Materials => tr().materials,
+            Self::Render => tr().render,
+            Self::Post => tr().post,
         }
     }
 }
@@ -72,9 +73,9 @@ impl Keys<'_> {
         let on = self.timeline.track(p).is_some_and(|t| t.enabled);
         let here = on && animate::key_here(self.timeline, p, self.playhead).is_some();
         let hover = match (on, here) {
-            (true, true) => "Remove key",
-            (true, false) => "Add key",
-            (false, _) => "Animate",
+            (true, true) => tr().remove_key,
+            (true, false) => tr().add_key,
+            (false, _) => tr().animate,
         };
         if icon(ui, Icon::Key(here), true)
             .on_hover_text(hover)
@@ -125,8 +126,8 @@ fn player_ui(
     let saved = cache.as_ref().and_then(|(_, p)| p.as_ref());
     let overworld = aktis_world::Dimension::Overworld.id();
     let (enabled, hover) = match saved {
-        None => (false, "No saved player"),
-        Some(p) if p.dimension != overworld => (false, "Player is in another dimension"),
+        None => (false, tr().no_saved_player),
+        Some(p) if p.dimension != overworld => (false, tr().player_is_in_another_dimension),
         Some(_) => (true, ""),
     };
     let mut clicked = false;
@@ -136,7 +137,7 @@ fn player_ui(
         }
         theme::row(ui, "", |ui| {
             clicked = ui
-                .add_enabled(enabled, egui::Button::new("To player").small())
+                .add_enabled(enabled, egui::Button::new(tr().to_player).small())
                 .on_disabled_hover_text(hover)
                 .clicked();
         });
@@ -175,7 +176,7 @@ impl AktisApp {
                         if self.inspector_tab == InspectorTab::Render {
                             if job {
                                 ui.add_space(6.0);
-                                ui.weak("Rendering");
+                                ui.weak(tr().rendering);
                             }
                             ui.add_enabled_ui(!job, |ui| self.render_settings_ui(ui));
                             theme::rule(ui);
@@ -213,7 +214,7 @@ impl AktisApp {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraPosition);
-                    theme::row(ui, "Position", |ui| {
+                    theme::row(ui, tr().position, |ui| {
                         ui.label(theme::num(format!(
                             "{:.1}  {:.1}  {:.1}",
                             cam.position.x, cam.position.y, cam.position.z
@@ -222,19 +223,19 @@ impl AktisApp {
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraYaw);
-                    theme::row(ui, "Yaw", |ui| {
+                    theme::row(ui, tr().yaw, |ui| {
                         ui.label(theme::num(format!("{:.1}°", cam.yaw)))
                     });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraPitch);
-                    theme::row(ui, "Pitch", |ui| {
+                    theme::row(ui, tr().pitch, |ui| {
                         ui.label(theme::num(format!("{:.1}°", cam.pitch)))
                     });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraRoll);
-                    theme::row(ui, "Roll", |ui| {
+                    theme::row(ui, tr().roll, |ui| {
                         theme::slider(
                             ui,
                             egui::Slider::new(&mut cam.roll, -180.0..=180.0).suffix("°"),
@@ -242,7 +243,7 @@ impl AktisApp {
                     });
                 });
                 keys.spacer(ui, |ui| {
-                    theme::row(ui, "Projection", |ui| {
+                    theme::row(ui, tr().projection, |ui| {
                         egui::ComboBox::from_id_salt("projection")
                             .selected_text(projection_label(cam.projection))
                             .show_ui(ui, |ui| {
@@ -255,17 +256,17 @@ impl AktisApp {
                                 }
                             })
                             .response
-                            .on_hover_text("Fisheye, panoramas and VR: path tracer only")
+                            .on_hover_text(tr().fisheye_panoramas_and_vr_path_tracer)
                     });
                 });
                 if let Some(ratio) = cam.projection.canvas_ratio() {
                     keys.spacer(ui, |ui| {
                         theme::row(ui, "", |ui| {
                             if self.canvas.has_ratio(ratio) {
-                                ui.weak(format!("Canvas set to {ratio}:1"));
+                                ui.weak(fill(tr().canvas_set_to_1, &[("ratio", &ratio)]));
                             } else {
-                                theme::warn(ui, format!("Canvas isn't {ratio}:1"));
-                                if ui.small_button("Fix").clicked() {
+                                theme::warn(ui, fill(tr().canvas_isn_t_1, &[("ratio", &ratio)]));
+                                if ui.small_button(tr().fix).clicked() {
                                     panorama_canvas = true;
                                 }
                             }
@@ -275,16 +276,16 @@ impl AktisApp {
                 if cam.projection.is_stereo() {
                     ui.horizontal(|ui| {
                         keys.button(ui, Property::CameraEyeSeparation);
-                        theme::row(ui, "Eye gap", |ui| {
+                        theme::row(ui, tr().eye_gap, |ui| {
                             theme::slider(ui, egui::Slider::new(&mut cam.eye_separation, 0.0..=1.0))
-                                .on_hover_text("Distance between the eyes in blocks")
+                                .on_hover_text(tr().distance_between_the_eyes_in_blocks)
                         });
                     });
                 }
                 if cam.projection == Projection::Orthographic {
                     ui.horizontal(|ui| {
                         keys.button(ui, Property::CameraOrthoHeight);
-                        theme::row(ui, "Height", |ui| {
+                        theme::row(ui, tr().height, |ui| {
                             theme::slider(
                                 ui,
                                 egui::Slider::new(
@@ -293,13 +294,13 @@ impl AktisApp {
                                 )
                                 .logarithmic(true),
                             )
-                            .on_hover_text("View height in blocks")
+                            .on_hover_text(tr().view_height_in_blocks)
                         });
                     });
                 } else if let Some(max) = fov_max(cam.projection) {
                     ui.horizontal(|ui| {
                         keys.button(ui, Property::CameraFovY);
-                        theme::row(ui, "FOV", |ui| {
+                        theme::row(ui, tr().fov, |ui| {
                             theme::slider(
                                 ui,
                                 egui::Slider::new(&mut cam.fov_y, 30.0..=max).suffix("°"),
@@ -308,11 +309,11 @@ impl AktisApp {
                     });
                 }
                 keys.spacer(ui, |ui| {
-                    theme::row(ui, "Isometric", |ui| {
+                    theme::row(ui, tr().isometric, |ui| {
                         for corner in iso::Corner::ALL {
                             if ui
                                 .small_button(corner.label())
-                                .on_hover_text("Orthographic view from this corner")
+                                .on_hover_text(tr().orthographic_view_from_this_corner)
                                 .clicked()
                             {
                                 iso_pick = Some(corner);
@@ -324,9 +325,9 @@ impl AktisApp {
                     theme::row(ui, "", |ui| {
                         let loaded = self.session.world.is_some();
                         if ui
-                            .add_enabled(loaded, egui::Button::new("Diorama").small())
-                            .on_hover_text("Isometric, clipped, no sky")
-                            .on_disabled_hover_text("No world")
+                            .add_enabled(loaded, egui::Button::new(tr().diorama).small())
+                            .on_hover_text(tr().isometric_clipped_no_sky)
+                            .on_disabled_hover_text(tr().no_world)
                             .clicked()
                         {
                             diorama = true;
@@ -334,15 +335,14 @@ impl AktisApp {
                     });
                 });
                 for (property, label, value) in [
-                    (Property::CameraShiftX, "Shift X", &mut cam.shift_x),
-                    (Property::CameraShiftY, "Shift Y", &mut cam.shift_y),
+                    (Property::CameraShiftX, tr().shift_x, &mut cam.shift_x),
+                    (Property::CameraShiftY, tr().shift_y, &mut cam.shift_y),
                 ] {
                     ui.horizontal(|ui| {
                         keys.button(ui, property);
                         theme::row(ui, label, |ui| {
-                            theme::slider(ui, egui::Slider::new(value, -1.0..=1.0)).on_hover_text(
-                                "Moves the frame in image heights; lines stay straight",
-                            )
+                            theme::slider(ui, egui::Slider::new(value, -1.0..=1.0))
+                                .on_hover_text(tr().moves_the_frame_in_image_heights)
                         });
                     });
                 }
@@ -358,7 +358,7 @@ impl AktisApp {
                     cam.pitch = player.pitch.clamp(-89.9, 89.9);
                 }
                 keys.spacer(ui, |ui| {
-                    theme::row(ui, "Fly speed", |ui| {
+                    theme::row(ui, tr().fly_speed, |ui| {
                         theme::slider(
                             ui,
                             egui::Slider::new(&mut self.fly.speed, 0.5..=500.0).logarithmic(true),
@@ -366,20 +366,18 @@ impl AktisApp {
                     });
                 });
                 theme::rule(ui);
-                theme::section(ui, "Lens");
+                theme::section(ui, tr().lens);
                 let cam = &mut edit.camera;
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraAperture);
-                    theme::row(ui, "Aperture", |ui| {
+                    theme::row(ui, tr().aperture, |ui| {
                         theme::slider(ui, egui::Slider::new(&mut cam.aperture, 0.0..=2.0))
-                            .on_hover_text(
-                                "Lens radius in blocks; 0 is all sharp. Path tracer only",
-                            )
+                            .on_hover_text(tr().lens_radius_in_blocks_0_is)
                     });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraFocusDistance);
-                    theme::row(ui, "Focus", |ui| {
+                    theme::row(ui, tr().focus, |ui| {
                         theme::slider(
                             ui,
                             egui::Slider::new(
@@ -388,7 +386,7 @@ impl AktisApp {
                             )
                             .logarithmic(true),
                         )
-                        .on_hover_text("Distance in focus, in blocks. Path tracer only")
+                        .on_hover_text(tr().distance_in_focus_in_blocks_path)
                     });
                 });
                 let has_world = self.session.world.is_some();
@@ -397,8 +395,11 @@ impl AktisApp {
                 }
                 keys.spacer(ui, |ui| {
                     let pick = theme::row(ui, "", |ui| {
-                        ui.add_enabled(has_world, egui::Button::selectable(self.focus_pick, "Pick"))
-                            .on_hover_text("Click a block in the viewport to focus on it")
+                        ui.add_enabled(
+                            has_world,
+                            egui::Button::selectable(self.focus_pick, tr().pick),
+                        )
+                        .on_hover_text(tr().click_a_block_in_the_viewport_2)
                     });
                     if pick.inner.clicked() {
                         self.focus_pick = !self.focus_pick;
@@ -407,7 +408,7 @@ impl AktisApp {
                 });
                 let cam = &mut edit.camera;
                 keys.spacer(ui, |ui| {
-                    theme::row(ui, "Shape", |ui| {
+                    theme::row(ui, tr().shape, |ui| {
                         egui::ComboBox::from_id_salt("aperture_shape")
                             .selected_text(shape_label(cam.aperture_shape))
                             .show_ui(ui, |ui| {
@@ -416,50 +417,50 @@ impl AktisApp {
                                 }
                             })
                             .response
-                            .on_hover_text("Shape of the blur of bright points. Path tracer only")
+                            .on_hover_text(tr().shape_of_the_blur_of_bright)
                     });
                 });
                 if cam.aperture_shape == ApertureShape::Mask {
                     keys.spacer(ui, |ui| {
-                        theme::row(ui, "Image", |ui| {
+                        theme::row(ui, tr().image, |ui| {
                             let name = std::path::Path::new(&cam.aperture_mask)
                                 .file_name()
-                                .map_or("None".into(), |n| n.to_string_lossy().into_owned());
+                                .map_or(tr().none.into(), |n| n.to_string_lossy().into_owned());
                             ui.label(name);
-                            if ui.button("Choose…").clicked() {
+                            if ui.button(tr().choose_dots).clicked() {
                                 lens_pick = true;
                             }
                         });
                     });
                 }
                 theme::rule(ui);
-                ui.collapsing(egui::RichText::new("Controls").color(theme::DIM), |ui| {
+                ui.collapsing(egui::RichText::new(tr().controls).color(theme::DIM), |ui| {
                     for (key, what) in [
-                        ("W A S D", "Move"),
-                        ("Space / Shift", "Up / down"),
-                        ("Ctrl", "Faster"),
-                        ("Right-drag", "Look"),
-                        ("Scroll", "Speed"),
+                        ("W A S D", tr().move_label),
+                        (tr().space_shift, tr().up_down),
+                        (tr().ctrl, tr().faster),
+                        (tr().right_drag, tr().look),
+                        (tr().scroll, tr().speed),
                     ] {
                         theme::row(ui, key, |ui| ui.label(what));
                     }
                 });
             }
             InspectorTab::Light => {
-                theme::section(ui, "Sun");
+                theme::section(ui, tr().sun);
                 keys.spacer(ui, |ui| {
-                    theme::row(ui, "Position", |ui| {
+                    theme::row(ui, tr().position, |ui| {
                         theme::segmented(
                             ui,
                             &mut edit.sun.mode,
-                            &[(SunMode::Manual, "Manual"), (SunMode::Time, "Time")],
+                            &[(SunMode::Manual, tr().manual), (SunMode::Time, tr().time)],
                         )
                     });
                 });
                 if edit.sun.mode == SunMode::Manual {
                     ui.horizontal(|ui| {
                         keys.button(ui, Property::SunAltitude);
-                        theme::row(ui, "Altitude", |ui| {
+                        theme::row(ui, tr().altitude, |ui| {
                             theme::slider(
                                 ui,
                                 egui::Slider::new(&mut edit.sun.altitude, -10.0..=90.0).suffix("°"),
@@ -468,7 +469,7 @@ impl AktisApp {
                     });
                     ui.horizontal(|ui| {
                         keys.button(ui, Property::SunAzimuth);
-                        theme::row(ui, "Azimuth", |ui| {
+                        theme::row(ui, tr().azimuth, |ui| {
                             theme::slider(
                                 ui,
                                 egui::Slider::new(&mut edit.sun.azimuth, 0.0..=360.0).suffix("°"),
@@ -480,41 +481,41 @@ impl AktisApp {
                 }
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SunAngularDiameter);
-                    theme::row(ui, "Size", |ui| {
+                    theme::row(ui, tr().size, |ui| {
                         theme::slider(
                             ui,
                             egui::Slider::new(&mut edit.sun.angular_diameter, 0.0..=10.0)
                                 .suffix("°"),
                         )
-                        .on_hover_text("0.53° is the real sun. Path tracer only")
+                        .on_hover_text(tr().n_0_53_deg_is_the_real)
                     });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SunIntensity);
-                    theme::row(ui, "Intensity", |ui| {
+                    theme::row(ui, tr().intensity, |ui| {
                         theme::slider(ui, egui::Slider::new(&mut edit.sun.intensity, 0.0..=4.0))
                     });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SunSeenIntensity);
-                    theme::row(ui, "Seen", |ui| {
+                    theme::row(ui, tr().seen, |ui| {
                         theme::slider(
                             ui,
                             egui::Slider::new(&mut edit.sun.seen_intensity, 0.0..=4.0),
                         )
-                        .on_hover_text("How bright the disc looks. Path tracer only")
+                        .on_hover_text(tr().how_bright_the_disc_looks_path)
                     });
                 });
                 keys.spacer(ui, |ui| {
-                    theme::row(ui, "Disc", |ui| {
+                    theme::row(ui, tr().disc, |ui| {
                         ui.checkbox(&mut edit.sun.draw_disc, "")
-                            .on_hover_text("Hidden, the sun still lights the scene")
+                            .on_hover_text(tr().hidden_the_sun_still_lights_the)
                     });
                 });
                 theme::rule(ui);
-                theme::section(ui, "Sky");
+                theme::section(ui, tr().sky);
                 keys.spacer(ui, |ui| {
-                    theme::row(ui, "Model", |ui| {
+                    theme::row(ui, tr().model, |ui| {
                         egui::ComboBox::from_id_salt("sky_model")
                             .selected_text(sky_label(edit.sky.model))
                             .show_ui(ui, |ui| {
@@ -529,17 +530,17 @@ impl AktisApp {
                     SkyKind::Preetham | SkyKind::Nishita => {
                         ui.horizontal(|ui| {
                             keys.button(ui, Property::SkyTurbidity);
-                            theme::row(ui, "Haze", |ui| {
+                            theme::row(ui, tr().haze, |ui| {
                                 theme::slider(
                                     ui,
                                     egui::Slider::new(&mut edit.sky.turbidity, 1.7..=10.0),
                                 )
-                                .on_hover_text("2 clear, 6 hazy")
+                                .on_hover_text(tr().n_2_clear_6_hazy)
                             });
                         });
                     }
                     SkyKind::Solid => keys.spacer(ui, |ui| {
-                        theme::row(ui, "Colour", |ui| {
+                        theme::row(ui, tr().colour, |ui| {
                             let mut c = edit.sky.color.to_array();
                             if ui.color_edit_button_rgb(&mut c).changed() {
                                 edit.sky.color = glam::Vec3::from(c);
@@ -555,46 +556,53 @@ impl AktisApp {
                                 theme::row(ui, label, |ui| {
                                     let name = std::path::Path::new(path)
                                         .file_name()
-                                        .map_or("None".into(), |n| {
+                                        .map_or(tr().none.into(), |n| {
                                             n.to_string_lossy().into_owned()
                                         });
                                     ui.label(name);
-                                    clicked = ui.button("Choose…").clicked();
+                                    clicked = ui.button(tr().choose_dots).clicked();
                                 });
                             });
                             clicked
                         };
                         if edit.sky.model == SkyKind::Hdri {
-                            if file_row(ui, "Image", &map.path) {
+                            if file_row(ui, tr().image, &map.path) {
                                 sky_pick = Some(None);
                             }
                             keys.spacer(ui, |ui| {
-                                theme::row(ui, "Projection", |ui| {
+                                theme::row(ui, tr().projection, |ui| {
                                     theme::segmented(
                                         ui,
                                         &mut map.projection,
                                         &[
-                                            (MapProjection::Equirectangular, "Panorama"),
-                                            (MapProjection::Angular, "Probe"),
+                                            (MapProjection::Equirectangular, tr().panorama),
+                                            (MapProjection::Angular, tr().probe),
                                         ],
                                     )
                                 });
                             });
                         } else {
                             keys.spacer(ui, |ui| {
-                                theme::row(ui, "Folder", |ui| {
+                                theme::row(ui, tr().folder, |ui| {
                                     if ui
-                                        .button("Choose…")
-                                        .on_hover_text("px…nz or right…back images")
+                                        .button(tr().choose_dots)
+                                        .on_hover_text(tr().px_nz_or_right_back_images)
                                         .clicked()
                                     {
                                         skybox_folder = true;
                                     }
                                 });
                             });
-                            for (i, label) in ["East", "West", "Up", "Down", "South", "North"]
-                                .into_iter()
-                                .enumerate()
+                            for (i, label) in [
+                                tr().east,
+                                tr().west,
+                                tr().up,
+                                tr().down,
+                                tr().south,
+                                tr().north,
+                            ]
+                            .into_iter()
+                            .enumerate()
                             {
                                 if file_row(ui, label, &map.faces[i]) {
                                     sky_pick = Some(Some(i));
@@ -603,7 +611,7 @@ impl AktisApp {
                         }
                         ui.horizontal(|ui| {
                             keys.button(ui, Property::SkyMapYaw);
-                            theme::row(ui, "Yaw", |ui| {
+                            theme::row(ui, tr().yaw, |ui| {
                                 theme::slider(
                                     ui,
                                     egui::Slider::new(&mut map.yaw, 0.0..=360.0).suffix("°"),
@@ -611,7 +619,7 @@ impl AktisApp {
                             });
                         });
                         keys.spacer(ui, |ui| {
-                            theme::row(ui, "Pitch", |ui| {
+                            theme::row(ui, tr().pitch, |ui| {
                                 theme::slider(
                                     ui,
                                     egui::Slider::new(&mut map.pitch, -90.0..=90.0).suffix("°"),
@@ -619,7 +627,7 @@ impl AktisApp {
                             });
                         });
                         keys.spacer(ui, |ui| {
-                            theme::row(ui, "Roll", |ui| {
+                            theme::row(ui, tr().roll, |ui| {
                                 theme::slider(
                                     ui,
                                     egui::Slider::new(&mut map.roll, -180.0..=180.0).suffix("°"),
@@ -627,62 +635,61 @@ impl AktisApp {
                             });
                         });
                         keys.spacer(ui, |ui| {
-                            theme::row(ui, "Mirror", |ui| ui.checkbox(&mut map.mirror, ""));
+                            theme::row(ui, tr().mirror, |ui| ui.checkbox(&mut map.mirror, ""));
                         });
                     }
                 }
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SkyIntensity);
-                    theme::row(ui, "Intensity", |ui| {
+                    theme::row(ui, tr().intensity, |ui| {
                         theme::slider(ui, egui::Slider::new(&mut edit.sky.intensity, 0.0..=4.0))
                     });
                 });
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::SkySeenIntensity);
-                    theme::row(ui, "Seen", |ui| {
+                    theme::row(ui, tr().seen, |ui| {
                         theme::slider(
                             ui,
                             egui::Slider::new(&mut edit.sky.seen_intensity, 0.0..=4.0),
                         )
-                        .on_hover_text("How bright the sky looks behind the world")
+                        .on_hover_text(tr().how_bright_the_sky_looks_behind)
                     });
                 });
                 keys.spacer(ui, |ui| {
-                    theme::row(ui, "Transparent", |ui| {
-                        ui.checkbox(&mut edit.sky.transparent, "").on_hover_text(
-                            "No sky behind the world; it still lights. PNG and ProRes",
-                        )
+                    theme::row(ui, tr().transparent, |ui| {
+                        ui.checkbox(&mut edit.sky.transparent, "")
+                            .on_hover_text(tr().no_sky_behind_the_world_it)
                     });
                 });
                 theme::rule(ui);
-                theme::section(ui, "Clouds");
+                theme::section(ui, tr().clouds);
                 clouds_ui(ui, &mut edit.clouds, &mut keys);
                 theme::rule(ui);
-                theme::section(ui, "Weather");
+                theme::section(ui, tr().weather);
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::WeatherRain);
-                    theme::row(ui, "Rain", |ui| {
+                    theme::row(ui, tr().rain, |ui| {
                         theme::slider(ui, egui::Slider::new(&mut edit.weather.rain, 0.0..=1.0))
                     });
                 });
-                ui.weak("Shader packs only.");
+                ui.weak(tr().shader_packs_only);
                 theme::rule(ui);
-                theme::section(ui, "Night");
+                theme::section(ui, tr().night);
                 night_ui(ui, &mut edit, &mut keys);
                 theme::rule(ui);
-                theme::section(ui, "Block light");
+                theme::section(ui, tr().block_light);
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::BlockLightStrength);
-                    theme::row(ui, "Strength", |ui| {
+                    theme::row(ui, tr().strength, |ui| {
                         theme::slider(
                             ui,
                             egui::Slider::new(&mut edit.block_light.strength, 0.0..=4.0),
                         )
-                        .on_hover_text("Path tracer only")
+                        .on_hover_text(tr().path_tracer_only_2)
                     });
                 });
                 theme::rule(ui);
-                theme::section(ui, "Clip");
+                theme::section(ui, tr().clip);
                 let loaded = self
                     .session
                     .world
@@ -690,7 +697,7 @@ impl AktisApp {
                     .map(|w| *w.blocks.grid.selection());
                 clip_ui(ui, &mut edit.clip, loaded, &mut keys);
                 theme::rule(ui);
-                theme::section(ui, "Fog");
+                theme::section(ui, tr().fog);
                 let key_width = if keys.video { KEY_SIZE } else { 0.0 };
                 fog_ui(
                     ui,
@@ -699,25 +706,25 @@ impl AktisApp {
                     key_width,
                 );
                 theme::rule(ui);
-                theme::section(ui, "Water");
+                theme::section(ui, tr().water);
                 water_ui(ui, &mut edit.water, &mut keys);
             }
             InspectorTab::Post => {
-                theme::section(ui, "Exposure");
+                theme::section(ui, tr().exposure);
                 ui.horizontal(|ui| {
                     keys.button(ui, Property::CameraExposure);
-                    theme::row(ui, "EV", |ui| {
+                    theme::row(ui, tr().ev, |ui| {
                         theme::slider(
                             ui,
                             egui::Slider::new(&mut edit.camera.exposure, -6.0..=6.0).step_by(0.1),
                         )
-                        .on_hover_text("Stops before tonemapping. Not in the preview")
+                        .on_hover_text(tr().stops_before_tonemapping_not_in_the)
                     });
                 });
                 theme::rule(ui);
-                theme::section(ui, "Tonemapping");
+                theme::section(ui, tr().tonemapping);
                 keys.spacer(ui, |ui| {
-                    theme::row(ui, "Curve", |ui| {
+                    theme::row(ui, tr().curve, |ui| {
                         egui::ComboBox::from_id_salt("tonemapper")
                             .selected_text(edit.post.tonemapper.label())
                             .show_ui(ui, |ui| {
@@ -726,12 +733,12 @@ impl AktisApp {
                                 }
                             })
                             .response
-                            .on_hover_text("Path tracer and preview sky")
+                            .on_hover_text(tr().path_tracer_and_preview_sky)
                     });
                 });
                 if passes {
                     theme::rule(ui);
-                    theme::section(ui, "Light groups");
+                    theme::section(ui, tr().light_groups);
                     light_groups_ui(ui, &mut edit.post.light_groups, &mut keys);
                 }
             }
@@ -772,18 +779,18 @@ impl AktisApp {
                     tags: world.map(|w| w.tags.ids()).unwrap_or_default(),
                 };
                 ui.add_space(4.0);
-                ui.weak("Path tracer only.");
+                ui.weak(tr().path_tracer_only);
                 // Inspect (M21 task 5): the next click in the viewport shows a block.
                 let has_world = world.is_some();
                 if !has_world {
                     self.inspect_pick = false;
                 }
-                let pick = theme::row(ui, "Block", |ui| {
+                let pick = theme::row(ui, tr().block, |ui| {
                     ui.add_enabled(
                         has_world,
-                        egui::Button::selectable(self.inspect_pick, "Inspect"),
+                        egui::Button::selectable(self.inspect_pick, tr().inspect),
                     )
-                    .on_hover_text("Click a block in the viewport")
+                    .on_hover_text(tr().click_a_block_in_the_viewport)
                 });
                 if pick.inner.clicked() {
                     self.inspect_pick = !self.inspect_pick;
@@ -863,9 +870,9 @@ impl AktisApp {
 /// so they drift).
 fn clouds_ui(ui: &mut egui::Ui, clouds: &mut aktis_scene::Clouds, keys: &mut Keys<'_>) {
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Clouds", |ui| {
+        theme::row(ui, tr().clouds, |ui| {
             ui.checkbox(&mut clouds.enabled, "")
-                .on_hover_text("The pack's clouds.png as boxes")
+                .on_hover_text(tr().the_pack_s_clouds_png_as_boxes)
         });
     });
     if !clouds.enabled {
@@ -873,27 +880,31 @@ fn clouds_ui(ui: &mut egui::Ui, clouds: &mut aktis_scene::Clouds, keys: &mut Key
     }
     ui.horizontal(|ui| {
         keys.button(ui, Property::CloudHeight);
-        theme::row(ui, "Height", |ui| {
+        theme::row(ui, tr().height, |ui| {
             theme::slider(ui, egui::Slider::new(&mut clouds.height, -64.0..=512.0))
         });
     });
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Size", |ui| {
+        theme::row(ui, tr().size, |ui| {
             theme::slider(
                 ui,
                 egui::Slider::new(&mut clouds.size, aktis_scene::MIN_CLOUD_SIZE..=48.0),
             )
-            .on_hover_text("Blocks per texel; 12 in the game")
+            .on_hover_text(tr().blocks_per_texel_12_in_the)
         });
     });
     for (property, label, value) in [
-        (Property::CloudOffsetX, "Offset X", &mut clouds.offset_x),
-        (Property::CloudOffsetZ, "Offset Z", &mut clouds.offset_z),
+        (Property::CloudOffsetX, tr().offset_x, &mut clouds.offset_x),
+        (Property::CloudOffsetZ, tr().offset_z, &mut clouds.offset_z),
     ] {
         ui.horizontal(|ui| {
             keys.button(ui, property);
             theme::row(ui, label, |ui| {
-                ui.add(egui::DragValue::new(value).speed(0.5).suffix(" blocks"))
+                ui.add(
+                    egui::DragValue::new(value)
+                        .speed(0.5)
+                        .suffix(tr().sp_blocks),
+                )
             });
         });
     }
@@ -903,10 +914,10 @@ fn clouds_ui(ui: &mut egui::Ui, clouds: &mut aktis_scene::Clouds, keys: &mut Key
 /// each keyable. Shown with the path tracer's Passes on.
 fn light_groups_ui(ui: &mut egui::Ui, groups: &mut aktis_scene::LightGroups, keys: &mut Keys) {
     let rows = [
-        ("Sun", Property::PostSunStrength, Property::PostSunColor),
-        ("Sky", Property::PostSkyStrength, Property::PostSkyColor),
+        (tr().sun, Property::PostSunStrength, Property::PostSunColor),
+        (tr().sky, Property::PostSkyStrength, Property::PostSkyColor),
         (
-            "Block light",
+            tr().block_light,
             Property::PostBlockStrength,
             Property::PostBlockColor,
         ),
@@ -928,7 +939,7 @@ fn light_groups_ui(ui: &mut egui::Ui, groups: &mut aktis_scene::LightGroups, key
         });
         ui.horizontal(|ui| {
             keys.button(ui, color);
-            theme::row(ui, "Colour", |ui| {
+            theme::row(ui, tr().colour, |ui| {
                 let mut c = group.color.to_array();
                 let r = ui.color_edit_button_rgb(&mut c);
                 if r.changed() {
@@ -945,14 +956,14 @@ fn light_groups_ui(ui: &mut egui::Ui, groups: &mut aktis_scene::LightGroups, key
 fn water_ui(ui: &mut egui::Ui, water: &mut aktis_scene::Water, keys: &mut Keys<'_>) {
     use aktis_scene::{WaterColorMode, WaveMode};
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Waves", |ui| {
+        theme::row(ui, tr().waves, |ui| {
             theme::segmented(
                 ui,
                 &mut water.waves,
                 &[
-                    (WaveMode::Noise, "Noise"),
-                    (WaveMode::Tiled, "Tiled"),
-                    (WaveMode::Still, "Still"),
+                    (WaveMode::Noise, tr().noise),
+                    (WaveMode::Tiled, tr().tiled),
+                    (WaveMode::Still, tr().still),
                 ],
             )
         });
@@ -960,32 +971,32 @@ fn water_ui(ui: &mut egui::Ui, water: &mut aktis_scene::Water, keys: &mut Keys<'
     if water.waves != WaveMode::Still {
         ui.horizontal(|ui| {
             keys.button(ui, Property::WaterWaveHeight);
-            theme::row(ui, "Height", |ui| {
+            theme::row(ui, tr().height, |ui| {
                 theme::slider(
                     ui,
-                    egui::Slider::new(&mut water.wave_height, 0.0..=0.5).suffix(" blocks"),
+                    egui::Slider::new(&mut water.wave_height, 0.0..=0.5).suffix(tr().sp_blocks),
                 )
             });
         });
         ui.horizontal(|ui| {
             keys.button(ui, Property::WaterWaveFrequency);
-            theme::row(ui, "Frequency", |ui| {
+            theme::row(ui, tr().frequency, |ui| {
                 theme::slider(
                     ui,
                     egui::Slider::new(&mut water.wave_frequency, 0.05..=2.0).logarithmic(true),
                 )
-                .on_hover_text("Waves per block")
+                .on_hover_text(tr().waves_per_block)
             });
         });
     }
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Colour", |ui| {
+        theme::row(ui, tr().colour, |ui| {
             theme::segmented(
                 ui,
                 &mut water.color_mode,
                 &[
-                    (WaterColorMode::Biome, "Biome"),
-                    (WaterColorMode::Custom, "Custom"),
+                    (WaterColorMode::Biome, tr().biome),
+                    (WaterColorMode::Custom, tr().custom),
                 ],
             )
         });
@@ -993,7 +1004,7 @@ fn water_ui(ui: &mut egui::Ui, water: &mut aktis_scene::Water, keys: &mut Keys<'
     if water.color_mode == WaterColorMode::Custom {
         ui.horizontal(|ui| {
             keys.button(ui, Property::WaterColor);
-            theme::row(ui, "Custom", |ui| {
+            theme::row(ui, tr().custom, |ui| {
                 let mut c = water.color.to_array();
                 let r = ui.color_edit_button_rgb(&mut c);
                 if r.changed() {
@@ -1005,38 +1016,38 @@ fn water_ui(ui: &mut egui::Ui, water: &mut aktis_scene::Water, keys: &mut Keys<'
     }
     ui.horizontal(|ui| {
         keys.button(ui, Property::WaterClarity);
-        theme::row(ui, "Clarity", |ui| {
+        theme::row(ui, tr().clarity, |ui| {
             theme::slider(
                 ui,
                 egui::Slider::new(&mut water.clarity, 0.5..=64.0)
                     .logarithmic(true)
-                    .suffix(" blocks"),
+                    .suffix(tr().sp_blocks),
             )
-            .on_hover_text("Depth that takes on the water colour. Path tracer only")
+            .on_hover_text(tr().depth_that_takes_on_the_water)
         });
     });
     ui.horizontal(|ui| {
         keys.button(ui, Property::WaterMurk);
-        theme::row(ui, "Murk", |ui| {
+        theme::row(ui, tr().murk, |ui| {
             theme::slider(
                 ui,
                 egui::Slider::new(&mut water.murk, 0.0..=0.5)
                     .logarithmic(true)
                     .smallest_positive(0.001),
             )
-            .on_hover_text("Scattering per block. Path tracer only")
+            .on_hover_text(tr().scattering_per_block_path_tracer_only)
         });
     });
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Plane", |ui| {
+        theme::row(ui, tr().plane, |ui| {
             ui.checkbox(&mut water.plane.enabled, "")
-                .on_hover_text("Endless water to the horizon")
+                .on_hover_text(tr().endless_water_to_the_horizon)
         });
     });
     if water.plane.enabled {
         ui.horizontal(|ui| {
             keys.button(ui, Property::WaterPlaneHeight);
-            theme::row(ui, "Level", |ui| {
+            theme::row(ui, tr().level, |ui| {
                 ui.add(
                     egui::DragValue::new(&mut water.plane.height)
                         .range(-64.0..=320.0)
@@ -1046,9 +1057,9 @@ fn water_ui(ui: &mut egui::Ui, water: &mut aktis_scene::Water, keys: &mut Keys<'
             });
         });
         keys.spacer(ui, |ui| {
-            theme::row(ui, "Outside", |ui| {
+            theme::row(ui, tr().outside, |ui| {
                 ui.checkbox(&mut water.plane.outside_only, "")
-                    .on_hover_text("Only where no terrain is loaded")
+                    .on_hover_text(tr().only_where_no_terrain_is_loaded)
             });
         });
     }
@@ -1062,7 +1073,7 @@ fn clip_ui(
     keys: &mut Keys<'_>,
 ) {
     keys.spacer(ui, |ui| {
-        theme::row(ui, "On", |ui| {
+        theme::row(ui, tr().on, |ui| {
             let r = ui.checkbox(&mut clip.enabled, "");
             if r.changed()
                 && clip.enabled
@@ -1077,7 +1088,7 @@ fn clip_ui(
     if !clip.enabled {
         return;
     }
-    for (property, name) in [(Property::ClipMin, "Min"), (Property::ClipMax, "Max")] {
+    for (property, name) in [(Property::ClipMin, tr().min), (Property::ClipMax, tr().max)] {
         let corner = if property == Property::ClipMin {
             &mut clip.min
         } else {
@@ -1097,8 +1108,8 @@ fn clip_ui(
         keys.spacer(ui, |ui| {
             theme::row(ui, "", |ui| {
                 if ui
-                    .small_button("Fit")
-                    .on_hover_text("The loaded area")
+                    .small_button(tr().fit)
+                    .on_hover_text(tr().the_loaded_area)
                     .clicked()
                 {
                     fit_clip(clip, s);
@@ -1115,44 +1126,47 @@ fn fit_clip(clip: &mut aktis_scene::Clip, s: aktis_world::Selection) {
 }
 
 /// Names of the moon phases, 0–7 (Minecraft's numbering, as `aktis_scene::Night::phase`).
-const MOON_PHASE_NAMES: [&str; 8] = [
-    "Full",
-    "Waning gibbous",
-    "Last quarter",
-    "Waning crescent",
-    "New",
-    "Waxing crescent",
-    "First quarter",
-    "Waxing gibbous",
-];
+fn moon_phase_names() -> [&'static str; 8] {
+    [
+        tr().full,
+        tr().waning_gibbous,
+        tr().last_quarter,
+        tr().waning_crescent,
+        tr().new,
+        tr().waxing_crescent,
+        tr().first_quarter,
+        tr().waxing_gibbous,
+    ]
+}
 
 /// Light › Night (M12 task 10): moon brightness, its phase (set, or from the date with a
 /// sun from time) and the stars. Path tracer only, not keyable.
 fn night_ui(ui: &mut egui::Ui, scene: &mut Scene, keys: &mut Keys<'_>) {
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Moon", |ui| {
+        theme::row(ui, tr().moon, |ui| {
             theme::slider(ui, egui::Slider::new(&mut scene.night.moon, 0.0..=4.0))
-                .on_hover_text("Lights the scene once the sun has set. Path tracer only")
+                .on_hover_text(tr().lights_the_scene_once_the_sun)
         });
     });
     if scene.sun.mode == SunMode::Manual {
         keys.spacer(ui, |ui| {
-            theme::row(ui, "Phase", |ui| {
+            theme::row(ui, tr().phase, |ui| {
                 theme::slider(
                     ui,
-                    egui::Slider::new(&mut scene.night.phase, 0..=7)
-                        .custom_formatter(|v, _| MOON_PHASE_NAMES[(v as usize).min(7)].to_owned()),
+                    egui::Slider::new(&mut scene.night.phase, 0..=7).custom_formatter(|v, _| {
+                        moon_phase_names()[(v as usize).min(7)].to_owned()
+                    }),
                 )
             });
         });
     } else {
-        let phase = MOON_PHASE_NAMES[usize::from(scene.moon_phase())];
+        let phase = moon_phase_names()[usize::from(scene.moon_phase())];
         keys.spacer(ui, |ui| {
-            theme::row(ui, "Phase", |ui| ui.label(theme::num(phase)));
+            theme::row(ui, tr().phase, |ui| ui.label(theme::num(phase)));
         });
     }
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Stars", |ui| {
+        theme::row(ui, tr().stars, |ui| {
             theme::slider(ui, egui::Slider::new(&mut scene.night.stars, 0.0..=4.0))
         });
     });
@@ -1162,25 +1176,25 @@ fn night_ui(ui: &mut egui::Ui, scene: &mut Scene, keys: &mut Keys<'_>) {
 /// they give (read only).
 fn sun_time_ui(ui: &mut egui::Ui, sun: &mut Sun, keys: &mut Keys<'_>) {
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Latitude", |ui| {
+        theme::row(ui, tr().latitude, |ui| {
             theme::slider(
                 ui,
                 egui::Slider::new(&mut sun.latitude, -90.0..=90.0).suffix("°"),
             )
-            .on_hover_text("North positive")
+            .on_hover_text(tr().north_positive)
         });
     });
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Longitude", |ui| {
+        theme::row(ui, tr().longitude, |ui| {
             theme::slider(
                 ui,
                 egui::Slider::new(&mut sun.longitude, -180.0..=180.0).suffix("°"),
             )
-            .on_hover_text("East positive; sets the time zone")
+            .on_hover_text(tr().east_positive_sets_the_time_zone)
         });
     });
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Date", |ui| {
+        theme::row(ui, tr().date, |ui| {
             let (mut y, mut m, mut d) = aktis_scene::solar::parse_date(&sun.date)
                 .or_else(|| aktis_scene::solar::parse_date(aktis_scene::DEFAULT_DATE))
                 .expect("the default date parses");
@@ -1201,7 +1215,7 @@ fn sun_time_ui(ui: &mut egui::Ui, sun: &mut Sun, keys: &mut Keys<'_>) {
     });
     ui.horizontal(|ui| {
         keys.button(ui, Property::SunTime);
-        theme::row(ui, "Time", |ui| {
+        theme::row(ui, tr().time, |ui| {
             theme::slider(
                 ui,
                 egui::Slider::new(&mut sun.time, 0.0..=24.0)
@@ -1218,12 +1232,12 @@ fn sun_time_ui(ui: &mut egui::Ui, sun: &mut Sun, keys: &mut Keys<'_>) {
     });
     let (azimuth, altitude) = sun.position();
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Altitude", |ui| {
+        theme::row(ui, tr().altitude, |ui| {
             ui.label(theme::num(format!("{altitude:.1}°")))
         });
     });
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Azimuth", |ui| {
+        theme::row(ui, tr().azimuth, |ui| {
             ui.label(theme::num(format!("{azimuth:.1}°")))
         });
     });
@@ -1232,12 +1246,12 @@ fn sun_time_ui(ui: &mut egui::Ui, sun: &mut Sun, keys: &mut Keys<'_>) {
 /// The Sky › Model menu's name for a sky model.
 fn sky_label(kind: SkyKind) -> &'static str {
     match kind {
-        SkyKind::Nishita => "Physical",
-        SkyKind::Preetham => "Preetham",
-        SkyKind::Solid => "Colour",
-        SkyKind::Gradient => "Gradient",
-        SkyKind::Hdri => "HDRI",
-        SkyKind::Skybox => "Skybox",
+        SkyKind::Nishita => tr().physical,
+        SkyKind::Preetham => tr().preetham,
+        SkyKind::Solid => tr().colour,
+        SkyKind::Gradient => tr().gradient,
+        SkyKind::Hdri => tr().hdri,
+        SkyKind::Skybox => tr().skybox,
     }
 }
 
@@ -1257,7 +1271,7 @@ fn gradient_ui(ui: &mut egui::Ui, gradient: &mut Vec<GradientStop>, keys: &Keys<
     }
     .gradient_stops();
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Gradient", |ui| {
+        theme::row(ui, tr().gradient, |ui| {
             let width = ui.available_width().max(40.0);
             let (rect, response) =
                 ui.allocate_exact_size(egui::vec2(width, 14.0), egui::Sense::hover());
@@ -1283,14 +1297,14 @@ fn gradient_ui(ui: &mut egui::Ui, gradient: &mut Vec<GradientStop>, keys: &Keys<
                 egui::Stroke::new(1.0, theme::LINE),
                 egui::StrokeKind::Inside,
             );
-            response.on_hover_text("Down to up")
+            response.on_hover_text(tr().down_to_up)
         });
     });
     let mut remove = None;
     let can_remove = stops.len() > aktis_scene::MIN_GRADIENT_STOPS;
     for (i, stop) in stops.iter_mut().enumerate() {
         keys.spacer(ui, |ui| {
-            theme::row(ui, &format!("Stop {}", i + 1), |ui| {
+            theme::row(ui, &fill(tr().stop_n, &[("i", &(i + 1))]), |ui| {
                 ui.add(
                     egui::DragValue::new(&mut stop.elevation)
                         .range(-90.0..=90.0)
@@ -1303,7 +1317,7 @@ fn gradient_ui(ui: &mut egui::Ui, gradient: &mut Vec<GradientStop>, keys: &Keys<
                 }
                 if ui
                     .add_enabled(can_remove, egui::Button::new("−"))
-                    .on_hover_text("Remove")
+                    .on_hover_text(tr().remove)
                     .clicked()
                 {
                     remove = Some(i);
@@ -1317,7 +1331,7 @@ fn gradient_ui(ui: &mut egui::Ui, gradient: &mut Vec<GradientStop>, keys: &Keys<
     if stops.len() < aktis_scene::MAX_GRADIENT_STOPS {
         keys.spacer(ui, |ui| {
             theme::row(ui, "", |ui| {
-                if ui.button("Add stop").clicked() {
+                if ui.button(tr().add_stop).clicked() {
                     // Halfway into the widest gap, coloured as the sky is there.
                     let (a, b) = shown
                         .windows(2)
@@ -1337,15 +1351,15 @@ fn gradient_ui(ui: &mut egui::Ui, gradient: &mut Vec<GradientStop>, keys: &Keys<
 /// The Projection menu's name for a projection.
 fn projection_label(projection: Projection) -> &'static str {
     match projection {
-        Projection::Perspective => "Perspective",
-        Projection::Orthographic => "Orthographic",
-        Projection::Fisheye => "Fisheye",
-        Projection::Stereographic => "Stereographic",
+        Projection::Perspective => tr().perspective,
+        Projection::Orthographic => tr().orthographic,
+        Projection::Fisheye => tr().fisheye,
+        Projection::Stereographic => tr().stereographic,
         Projection::Equirectangular => "360°",
-        Projection::PanoramicSlot => "Panoramic",
-        Projection::OdsLeft => "VR left",
-        Projection::OdsRight => "VR right",
-        Projection::OdsStacked => "VR both",
+        Projection::PanoramicSlot => tr().panoramic,
+        Projection::OdsLeft => tr().vr_left,
+        Projection::OdsRight => tr().vr_right,
+        Projection::OdsStacked => tr().vr_both,
     }
 }
 
@@ -1368,12 +1382,12 @@ fn fov_max(projection: Projection) -> Option<f32> {
 /// The Shape menu's name for an aperture shape.
 fn shape_label(shape: ApertureShape) -> &'static str {
     match shape {
-        ApertureShape::Circle => "Circle",
-        ApertureShape::Hexagon => "Hexagon",
-        ApertureShape::Pentagon => "Pentagon",
-        ApertureShape::Star => "Star",
-        ApertureShape::Gaussian => "Soft",
-        ApertureShape::Mask => "Image",
+        ApertureShape::Circle => tr().circle,
+        ApertureShape::Hexagon => tr().hexagon,
+        ApertureShape::Pentagon => tr().pentagon,
+        ApertureShape::Star => tr().star,
+        ApertureShape::Gaussian => tr().soft,
+        ApertureShape::Mask => tr().image,
     }
 }
 
@@ -1382,8 +1396,8 @@ impl AktisApp {
     /// project first) and makes it the aperture mask.
     fn choose_aperture_mask(&mut self) {
         let Some(picked) = rfd::FileDialog::new()
-            .set_title("Aperture image")
-            .add_filter("PNG image", &["png"])
+            .set_title(tr().aperture_image)
+            .add_filter(tr().png_image, &["png"])
             .pick_file()
         else {
             return;
@@ -1396,7 +1410,7 @@ impl AktisApp {
         };
         match crate::lens::import(&root, &picked) {
             Ok(rel) => self.scene.camera.aperture_mask = rel,
-            Err(e) => self.project_notes = vec![(true, format!("Aperture image: {e}"))],
+            Err(e) => self.project_notes = vec![(true, fill(tr().aperture_image_2, &[("e", &e)]))],
         }
     }
 
@@ -1414,7 +1428,7 @@ impl AktisApp {
             Ok(m) => Some(m),
             Err(e) => {
                 log::warn!("aperture image: {e}");
-                self.project_notes = vec![(true, format!("Aperture image: {e}"))];
+                self.project_notes = vec![(true, fill(tr().aperture_image_2, &[("e", &e)]))];
                 None
             }
         });
@@ -1426,7 +1440,7 @@ impl AktisApp {
     /// project's `sky/` folder (saving an untitled project first) and sets them.
     fn choose_skybox_folder(&mut self) {
         let Some(folder) = rfd::FileDialog::new()
-            .set_title("Skybox folder")
+            .set_title(tr().skybox_folder)
             .pick_folder()
         else {
             return;
@@ -1434,7 +1448,7 @@ impl AktisApp {
         let faces = match crate::sky_map::find_faces(&folder) {
             Ok(f) => f,
             Err(e) => {
-                self.project_notes = vec![(true, format!("Skybox: {e}"))];
+                self.project_notes = vec![(true, fill(tr().skybox_2, &[("e", &e)]))];
                 return;
             }
         };
@@ -1449,7 +1463,7 @@ impl AktisApp {
             match crate::sky_map::import(&root, face) {
                 Ok(rel) => imported.push(rel),
                 Err(e) => {
-                    self.project_notes = vec![(true, format!("Skybox: {e}"))];
+                    self.project_notes = vec![(true, fill(tr().skybox_2, &[("e", &e)]))];
                     return;
                 }
             }
@@ -1462,8 +1476,8 @@ impl AktisApp {
     /// sky (`face` = `None`) or as skybox face `face`.
     fn choose_sky_map(&mut self, face: Option<usize>) {
         let Some(picked) = rfd::FileDialog::new()
-            .set_title("Sky image")
-            .add_filter("HDR, EXR or PNG", &crate::sky_map::EXTENSIONS)
+            .set_title(tr().sky_image)
+            .add_filter(tr().hdr_exr_or_png, &crate::sky_map::EXTENSIONS)
             .pick_file()
         else {
             return;
@@ -1477,7 +1491,7 @@ impl AktisApp {
         match (crate::sky_map::import(&root, &picked), face) {
             (Ok(rel), Some(i)) => self.scene.sky.map.faces[i] = rel,
             (Ok(rel), None) => self.scene.sky.map.path = rel,
-            (Err(e), _) => self.project_notes = vec![(true, format!("Sky image: {e}"))],
+            (Err(e), _) => self.project_notes = vec![(true, fill(tr().sky_image_2, &[("e", &e)]))],
         }
     }
 
@@ -1515,7 +1529,7 @@ impl AktisApp {
                 Ok(m) => Some(m),
                 Err(e) => {
                     log::warn!("sky image: {e}");
-                    self.project_notes = vec![(true, format!("Sky image: {e}"))];
+                    self.project_notes = vec![(true, fill(tr().sky_image_2, &[("e", &e)]))];
                     None
                 }
             }

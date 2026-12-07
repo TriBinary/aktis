@@ -2,6 +2,7 @@
 //! format, quality, destination; M7), plus the viewport's Preview scale. See
 //! `docs/subsystems/app.md` → "Canvas" and `docs/subsystems/animation.md` → "Output".
 
+use crate::strings::tr;
 use std::path::{Path, PathBuf};
 
 use aktis_render::export::ImageFormat;
@@ -237,13 +238,13 @@ impl OutputFormat {
     /// Menu label.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Png => "PNG sequence",
-            Self::Png16 => "PNG 16-bit sequence",
-            Self::Jpeg => "JPEG sequence",
-            Self::Exr => "EXR sequence",
-            Self::Mp4H264 => "MP4 H.264",
-            Self::Mp4H265 => "MP4 H.265",
-            Self::MovProres => "MOV ProRes 422 HQ",
+            Self::Png => tr().png_sequence,
+            Self::Png16 => tr().png_16_bit_sequence,
+            Self::Jpeg => tr().jpeg_sequence,
+            Self::Exr => tr().exr_sequence,
+            Self::Mp4H264 => tr().mp4_h_264,
+            Self::Mp4H265 => tr().mp4_h_265,
+            Self::MovProres => tr().mov_prores_422_hq,
         }
     }
 
@@ -338,44 +339,46 @@ pub struct OutputPreset {
 }
 
 /// The Deliver page's presets (anything else is Custom).
-pub const OUTPUT_PRESETS: [OutputPreset; 6] = [
-    OutputPreset {
-        label: "Web",
-        format: OutputFormat::Mp4H264,
-        quality: 18,
-        hint: "H.264 · CRF 18",
-    },
-    OutputPreset {
-        label: "Small",
-        format: OutputFormat::Mp4H264,
-        quality: 28,
-        hint: "H.264 · CRF 28",
-    },
-    OutputPreset {
-        label: "Archive",
-        format: OutputFormat::Mp4H265,
-        quality: 22,
-        hint: "H.265 · CRF 22",
-    },
-    OutputPreset {
-        label: "Edit",
-        format: OutputFormat::MovProres,
-        quality: 18,
-        hint: "ProRes 422 HQ",
-    },
-    OutputPreset {
-        label: "Frames",
-        format: OutputFormat::Png,
-        quality: 18,
-        hint: "Numbered PNG files",
-    },
-    OutputPreset {
-        label: "EXR",
-        format: OutputFormat::Exr,
-        quality: 18,
-        hint: "Linear float files",
-    },
-];
+pub fn output_presets() -> [OutputPreset; 6] {
+    [
+        OutputPreset {
+            label: tr().web,
+            format: OutputFormat::Mp4H264,
+            quality: 18,
+            hint: tr().h_264_crf_18,
+        },
+        OutputPreset {
+            label: tr().small,
+            format: OutputFormat::Mp4H264,
+            quality: 28,
+            hint: tr().h_264_crf_28,
+        },
+        OutputPreset {
+            label: tr().archive,
+            format: OutputFormat::Mp4H265,
+            quality: 22,
+            hint: tr().h_265_crf_22,
+        },
+        OutputPreset {
+            label: tr().edit,
+            format: OutputFormat::MovProres,
+            quality: 18,
+            hint: tr().prores_422_hq,
+        },
+        OutputPreset {
+            label: tr().frames,
+            format: OutputFormat::Png,
+            quality: 18,
+            hint: tr().numbered_png_files,
+        },
+        OutputPreset {
+            label: tr().exr,
+            format: OutputFormat::Exr,
+            quality: 18,
+            hint: tr().linear_float_files,
+        },
+    ]
+}
 
 impl OutputPreset {
     /// Whether `output` uses this preset's format and (where it has one) quality.
@@ -482,18 +485,21 @@ mod tests {
     #[test]
     fn presets_and_destinations() {
         let web = OutputSettings::default();
-        assert!(OUTPUT_PRESETS[0].matches(&web), "the default is Web");
+        assert!(output_presets()[0].matches(&web), "the default is Web");
         let prores = OutputSettings {
             format: OutputFormat::MovProres,
             quality: 3,
             ..OutputSettings::default()
         };
-        assert!(OUTPUT_PRESETS[3].matches(&prores), "ProRes ignores quality");
+        assert!(
+            output_presets()[3].matches(&prores),
+            "ProRes ignores quality"
+        );
         let custom = OutputSettings {
             quality: 20,
             ..OutputSettings::default()
         };
-        assert!(OUTPUT_PRESETS.iter().all(|p| !p.matches(&custom)));
+        assert!(output_presets().iter().all(|p| !p.matches(&custom)));
 
         let root = Path::new("/p/Castle.aktis");
         let d = |chosen: Option<&str>, root: Option<&Path>, f| {

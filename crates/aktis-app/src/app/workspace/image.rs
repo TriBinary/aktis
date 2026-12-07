@@ -5,6 +5,7 @@
 //! Views have pictures since M21 task 2 (`view_pictures.rs`); lighting variants and
 //! Render variants since M21 task 1.
 
+use crate::strings::{fill, tr};
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
@@ -273,12 +274,12 @@ impl AktisApp {
     pub(in crate::app) fn render_image_controls(&mut self, ui: &mut egui::Ui) {
         if self.image.render.is_none() {
             let busy = self.job_active();
-            if ui.add_enabled(!busy, theme::primary("Render")).clicked() {
+            if ui.add_enabled(!busy, theme::primary(tr().render)).clicked() {
                 self.render_image();
             }
             return;
         }
-        if ui.button("Cancel").on_hover_text("Discard").clicked() {
+        if ui.button(tr().cancel).on_hover_text(tr().discard).clicked() {
             self.discard_render();
             return;
         }
@@ -289,27 +290,30 @@ impl AktisApp {
             .is_some_and(|r| r.engine == EngineChoice::PathTracer);
         if pt
             && ui
-                .button("Stop")
-                .on_hover_text("Keep what's done")
+                .button(tr().stop)
+                .on_hover_text(tr().keep_what_s_done)
                 .clicked()
         {
             self.stop_render();
             return;
         }
-        let mut text = "Rendering".to_owned();
+        let mut text = tr().rendering.to_owned();
         if pt
             && self.session.job.is_some()
             && let Some(p) = self.session.path_tracer.progress()
         {
-            text = format!("{} / {} spp", p.samples, p.target);
+            text = fill(tr().spp, &[("samples", &p.samples), ("target", &p.target)]);
             if let Some(c) = p.converged {
                 text += &format!(" · {}", crate::pt_panel::done_text(c));
             }
             if let Some((tile, count)) = self.session.job.as_ref().and_then(|j| j.tile_progress()) {
-                text = format!("Tile {tile} / {count} · {text}");
+                text = fill(
+                    tr().tile,
+                    &[("tile", &tile), ("count", &count), ("text", &text)],
+                );
             }
         } else if self.session.job.is_none() {
-            text = "Preparing".to_owned();
+            text = tr().preparing.to_owned();
         }
         if self.image.batch_total > 1 {
             let at = self.image.batch_total - self.image.batch.len();
@@ -357,7 +361,10 @@ impl AktisApp {
         self.sync_image_history();
         let dir = root.join(render_history::FOLDER);
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.project_notes = vec![(true, format!("can't create {}: {e}", dir.display()))];
+            self.project_notes = vec![(
+                true,
+                fill(tr().can_t_create, &[("dir", &dir.display()), ("e", &e)]),
+            )];
             return;
         }
         let file = self.image.history.next_file();
@@ -453,7 +460,7 @@ impl AktisApp {
         {
             Ok(p) => p,
             Err(e) => {
-                self.project_notes = vec![(true, format!("Can't continue: {e}"))];
+                self.project_notes = vec![(true, fill(tr().can_t_continue, &[("e", &e)]))];
                 return;
             }
         };
@@ -497,8 +504,8 @@ impl AktisApp {
             return;
         };
         let Some(paths) = rfd::FileDialog::new()
-            .set_title("Merge render dumps")
-            .add_filter("Render dump", &[aktis_pt::dump::EXTENSION])
+            .set_title(tr().merge_render_dumps)
+            .add_filter(tr().render_dump, &[aktis_pt::dump::EXTENSION])
             .set_directory(root.join(crate::dumps::FOLDER))
             .pick_files()
         else {
@@ -532,7 +539,7 @@ impl AktisApp {
         let merged = match result {
             Ok(m) => m,
             Err(e) => {
-                self.project_notes = vec![(true, format!("Can't merge: {e}"))];
+                self.project_notes = vec![(true, fill(tr().can_t_merge, &[("e", &e)]))];
                 return;
             }
         };
@@ -659,7 +666,7 @@ impl AktisApp {
             JobStatus::Done => true,
             JobStatus::Cancelled => render.partial,
             JobStatus::Failed(e) => {
-                self.project_notes = vec![(true, format!("Render failed: {e}"))];
+                self.project_notes = vec![(true, fill(tr().render_failed, &[("e", &e)]))];
                 false
             }
             _ => false,
@@ -708,7 +715,7 @@ impl AktisApp {
     /// Views: saved cameras with a picture each; click to go there. Saving, updating,
     /// renaming and deleting are undo steps (the views are in the history).
     pub(in crate::app) fn views_ui(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Views");
+        theme::section(ui, tr().views);
         let ctx = ui.ctx().clone();
         let current = self.current_view();
         let mut go = None;
@@ -742,15 +749,15 @@ impl AktisApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.menu_button(egui::RichText::new("⋯").color(theme::DIM), |ui| {
-                        if ui.button("Update").clicked() {
+                        if ui.button(tr().update).clicked() {
                             update = Some(i);
                             ui.close();
                         }
-                        if ui.button("Rename").clicked() {
+                        if ui.button(tr().rename).clicked() {
                             self.image.rename = Some((i, v.name.clone()));
                             ui.close();
                         }
-                        if ui.button("Delete").clicked() {
+                        if ui.button(tr().delete).clicked() {
                             delete = Some(i);
                             ui.close();
                         }
@@ -759,14 +766,14 @@ impl AktisApp {
             });
         }
         if self.views.is_empty() {
-            ui.weak("None");
+            ui.weak(tr().none);
         }
-        if ui.button("Save view").clicked() {
+        if ui.button(tr().save_view).clicked() {
             let n = (1..)
                 .find(|n| !self.views.iter().any(|v| v.name == format!("View {n}")))
                 .expect("a free number");
             let picture = self.take_view_picture();
-            let mut view = View::of(format!("View {n}"), &self.scene.camera);
+            let mut view = View::of(fill(tr().view_n, &[("n", &n)]), &self.scene.camera);
             view.picture = picture;
             self.views.push(view);
         }
@@ -796,7 +803,7 @@ impl AktisApp {
     /// Variants (M21 task 1): saved sun, sky and fog; click to use one; Render variants
     /// renders the current view once per variant. Edits are undo steps.
     pub(in crate::app) fn variants_ui(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Variants");
+        theme::section(ui, tr().variants);
         let mut go = None;
         let mut update = None;
         let mut delete = None;
@@ -821,15 +828,15 @@ impl AktisApp {
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.menu_button(egui::RichText::new("⋯").color(theme::DIM), |ui| {
-                        if ui.button("Update").clicked() {
+                        if ui.button(tr().update).clicked() {
                             update = Some(i);
                             ui.close();
                         }
-                        if ui.button("Rename").clicked() {
+                        if ui.button(tr().rename).clicked() {
                             self.image.variant_rename = Some((i, v.name.clone()));
                             ui.close();
                         }
-                        if ui.button("Delete").clicked() {
+                        if ui.button(tr().delete).clicked() {
                             delete = Some(i);
                             ui.close();
                         }
@@ -838,10 +845,10 @@ impl AktisApp {
             });
         }
         if self.variants.is_empty() {
-            ui.weak("None");
+            ui.weak(tr().none);
         }
         ui.horizontal(|ui| {
-            if ui.button("Save variant").clicked() {
+            if ui.button(tr().save_variant).clicked() {
                 let n = (1..)
                     .find(|n| {
                         !self
@@ -851,11 +858,11 @@ impl AktisApp {
                     })
                     .expect("a free number");
                 self.variants
-                    .push(Variant::of(format!("Variant {n}"), &self.scene));
+                    .push(Variant::of(fill(tr().variant_n, &[("n", &n)]), &self.scene));
             }
             let can = !self.variants.is_empty() && !self.job_active();
             if ui
-                .add_enabled(can, egui::Button::new("Render variants"))
+                .add_enabled(can, egui::Button::new(tr().render_variants))
                 .clicked()
             {
                 self.render_variants();
@@ -891,17 +898,17 @@ impl AktisApp {
             Showing::Live => None,
         };
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Renders").color(theme::DIM));
+            ui.label(egui::RichText::new(tr().renders).color(theme::DIM));
             if ui
-                .selectable_label(self.image.showing == Showing::Live, "Live")
-                .on_hover_text("Esc")
+                .selectable_label(self.image.showing == Showing::Live, tr().live)
+                .on_hover_text(tr().esc)
                 .clicked()
             {
                 self.image.showing = Showing::Live;
             }
             let root = self.image.root.clone();
             ui.add_enabled_ui(shown_file.is_some(), |ui| {
-                ui.menu_button("Export", |ui| {
+                ui.menu_button(tr().export, |ui| {
                     let (Some(f), Some(root)) = (&shown_file, &root) else {
                         return;
                     };
@@ -909,7 +916,7 @@ impl AktisApp {
                         let can = render_history::can_export(root, f, format);
                         let item = ui
                             .add_enabled(can, egui::Button::new(format.label()))
-                            .on_disabled_hover_text("Needs a path-traced render");
+                            .on_disabled_hover_text(tr().needs_a_path_traced_render);
                         if item.clicked() {
                             ui.close();
                             self.export_render(f, format);
@@ -919,22 +926,22 @@ impl AktisApp {
             });
             if self.image.merging.is_some() {
                 ui.spinner();
-                ui.label(egui::RichText::new("Merging").color(theme::DIM));
+                ui.label(egui::RichText::new(tr().merging).color(theme::DIM));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.weak(format!(
-                    "Last {} kept · right-click to compare",
-                    render_history::KEEP
+                ui.weak(fill(
+                    tr().last_kept_right_click_to_compare,
+                    &[("keep", &(render_history::KEEP))],
                 ));
             });
         });
         ui.add_space(4.0);
         let Some(root) = self.image.root.clone() else {
-            ui.weak("Save the project to keep renders");
+            ui.weak(tr().save_the_project_to_keep_renders);
             return;
         };
         if self.image.history.renders.is_empty() {
-            ui.weak("No renders");
+            ui.weak(tr().no_renders);
             return;
         }
         let busy = self.job_active();
@@ -972,7 +979,7 @@ impl AktisApp {
                             if ui
                                 .add_enabled(
                                     shown_file.is_some() && !selected,
-                                    egui::Button::new("Compare"),
+                                    egui::Button::new(tr().compare),
                                 )
                                 .clicked()
                             {
@@ -984,7 +991,7 @@ impl AktisApp {
                                 && !render_history::dump_files(&root, &r.file).is_empty();
                             if stopped
                                 && ui
-                                    .add_enabled(!busy, egui::Button::new("Continue"))
+                                    .add_enabled(!busy, egui::Button::new(tr().continue_label))
                                     .clicked()
                             {
                                 action = Some(StripAction::Continue(r.file.clone()));
@@ -992,18 +999,18 @@ impl AktisApp {
                             }
                             let merging = self.image.merging.is_some();
                             if ui
-                                .add_enabled(!busy && !merging, egui::Button::new("Merge…"))
+                                .add_enabled(!busy && !merging, egui::Button::new(tr().merge_dots))
                                 .clicked()
                             {
                                 action = Some(StripAction::Merge);
                                 ui.close();
                             }
-                            let pin = if r.pinned { "Unpin" } else { "Pin" };
+                            let pin = if r.pinned { tr().unpin } else { tr().pin };
                             if ui.button(pin).clicked() {
                                 action = Some(StripAction::Pin(r.file.clone(), !r.pinned));
                                 ui.close();
                             }
-                            if ui.button("Move to Trash").clicked() {
+                            if ui.button(tr().move_to_trash).clicked() {
                                 action = Some(StripAction::Delete(r.file.clone()));
                                 ui.close();
                             }
@@ -1014,10 +1021,10 @@ impl AktisApp {
                                 r.file.trim_end_matches(".png").trim_start_matches('0')
                             );
                             if let Some(spp) = r.spp {
-                                text.push_str(&format!(" · {spp} spp"));
+                                text.push_str(&fill(tr().sp_spp, &[("spp", &spp)]));
                             }
                             if r.pinned {
-                                text.push_str(" · pinned");
+                                text.push_str(tr().sp_pinned);
                             }
                             ui.small(text);
                         });
@@ -1105,7 +1112,7 @@ impl AktisApp {
             &ui.painter_at(rect),
             rect.left_top() + egui::vec2(8.0, 8.0),
             egui::Align2::LEFT_TOP,
-            &format!("{label}  ·  Esc: live view"),
+            &fill(tr().esc_live_view, &[("label", &label)]),
             egui::Color32::WHITE,
         );
     }
@@ -1153,7 +1160,7 @@ impl AktisApp {
             &painter,
             frame.right_top() + egui::vec2(-8.0, 8.0),
             egui::Align2::RIGHT_TOP,
-            &format!("B {}  ·  drag to compare, Esc: live", name(b)),
+            &fill(tr().b_drag_to_compare_esc_live, &[("name", &(name(b)))]),
             egui::Color32::WHITE,
         );
         if response.hovered() {
@@ -1179,7 +1186,7 @@ impl AktisApp {
             file.trim_end_matches(".png")
         );
         let Some(to) = rfd::FileDialog::new()
-            .set_title("Export render")
+            .set_title(tr().export_render)
             .add_filter(format.label(), &[ext])
             .set_file_name(name)
             .save_file()
@@ -1202,10 +1209,10 @@ fn entry_label(r: &RenderEntry) -> String {
         queue::engine_label(r.engine)
     );
     if let Some(spp) = r.spp {
-        s.push_str(&format!(" · {spp} spp"));
+        s.push_str(&fill(tr().sp_spp, &[("spp", &spp)]));
     }
     if r.partial {
-        s.push_str(" (stopped)");
+        s.push_str(tr().sp_stopped);
     }
     s.push_str(&format!(
         " · {} × {} · {}",

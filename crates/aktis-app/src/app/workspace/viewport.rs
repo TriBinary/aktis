@@ -2,6 +2,7 @@
 //! composition guides and safe areas, Key camera.
 
 use super::*;
+use crate::strings::{fill, tr};
 
 impl AktisApp {
     /// The viewport while a job holds the engines: its frame, fitted, and its progress. The
@@ -96,11 +97,13 @@ impl AktisApp {
             ui.painter().image(id, image_rect, uv, egui::Color32::WHITE);
             paint_frame_guide(ui.painter(), rect, size);
         }
-        let mut text = format!(
-            "Render job · {} · frame {} / {}",
-            job.status().label(),
-            (job.done() + 1).min(job.total()),
-            job.total()
+        let mut text = fill(
+            tr().render_job_frame,
+            &[
+                ("status", &job.status().label()),
+                ("frame", &((job.done() + 1).min(job.total()))),
+                ("total", &job.total()),
+            ],
         );
         if let Some(p) = self
             .session
@@ -109,9 +112,12 @@ impl AktisApp {
             .filter(|_| job.spec().engine == EngineChoice::PathTracer)
         {
             if let Some((tile, count)) = job.tile_progress() {
-                text.push_str(&format!(" · tile {tile} / {count}"));
+                text.push_str(&fill(tr().sp_tile, &[("tile", &tile), ("count", &count)]));
             }
-            text.push_str(&format!(" · {} / {} spp", p.samples, p.target));
+            text.push_str(&fill(
+                tr().sp_spp_3,
+                &[("samples", &p.samples), ("target", &p.target)],
+            ));
             if let Some(c) = p.converged {
                 text.push_str(&format!(" · {}", crate::pt_panel::done_text(c)));
             }
@@ -154,7 +160,10 @@ impl AktisApp {
                 theme::segmented(
                     ui,
                     &mut self.view_area,
-                    &[(ViewArea::Viewport, "Viewport"), (ViewArea::Map, "Map")],
+                    &[
+                        (ViewArea::Viewport, tr().viewport),
+                        (ViewArea::Map, tr().map),
+                    ],
                 );
                 if self.view_area == ViewArea::Map {
                     ui.add_space(8.0);
@@ -162,8 +171,11 @@ impl AktisApp {
                     // Radius (or Clear in the Project panel), M18 task 2.
                     let sel = &mut self.project.settings.selection;
                     let mut chunks = sel.chunks.is_some();
-                    let changed =
-                        theme::segmented(ui, &mut chunks, &[(false, "Radius"), (true, "Chunks")]);
+                    let changed = theme::segmented(
+                        ui,
+                        &mut chunks,
+                        &[(false, tr().radius), (true, tr().chunks)],
+                    );
                     if changed {
                         let spawn = self.map.spawn().unwrap_or_default();
                         sel.chunks = chunks.then(|| {
@@ -175,8 +187,8 @@ impl AktisApp {
                         ui,
                         &mut self.map.layer,
                         &[
-                            (aktis_render::map::MapLayer::Surface, "Surface"),
-                            (aktis_render::map::MapLayer::Biomes, "Biomes"),
+                            (aktis_render::map::MapLayer::Surface, tr().surface),
+                            (aktis_render::map::MapLayer::Biomes, tr().biomes),
                         ],
                     );
                 }
@@ -333,7 +345,7 @@ impl AktisApp {
             }
             Err(e) => {
                 log::error!("render failed: {e}");
-                self.error = Some(format!("Render failed: {e}"));
+                self.error = Some(fill(tr().render_failed, &[("e", &e)]));
             }
         }
 
@@ -359,24 +371,38 @@ impl AktisApp {
                             self.session.shader_packs.built_name().unwrap_or_default()
                         );
                         if let Some(w) = shown_warm_up.filter(|w| !w.is_done()) {
-                            s.push_str(&format!(" · warm-up {} / {}", w.samples, w.target));
+                            s.push_str(&fill(
+                                tr().sp_warm_up,
+                                &[("samples", &w.samples), ("target", &w.target)],
+                            ));
                         }
                         s
                     }
-                    (Source::Active, Some(p)) if p.target > 1 => format!(
-                        "{} {} / {} spp{}{}{}",
-                        self.session.path_tracer.name(),
-                        p.samples,
-                        p.target,
-                        p.converged
-                            .map(|c| format!(" · {}", crate::pt_panel::done_text(c)))
-                            .unwrap_or_default(),
-                        if self.pt_paused { " (paused)" } else { "" },
-                        if self.session.path_tracer.showing_denoised() {
-                            " · denoised"
-                        } else {
-                            ""
-                        }
+                    (Source::Active, Some(p)) if p.target > 1 => fill(
+                        tr().engine_samples_spp,
+                        &[
+                            ("engine", &self.session.path_tracer.name()),
+                            ("samples", &p.samples),
+                            ("target", &p.target),
+                            (
+                                "done",
+                                &(p.converged
+                                    .map(|c| format!(" · {}", crate::pt_panel::done_text(c)))
+                                    .unwrap_or_default())
+                            ),
+                            (
+                                "paused",
+                                &(if self.pt_paused { tr().sp_paused } else { "" })
+                            ),
+                            (
+                                "denoised",
+                                &(if self.session.path_tracer.showing_denoised() {
+                                    tr().sp_denoised
+                                } else {
+                                    ""
+                                })
+                            )
+                        ]
                     ),
                     (Source::Active, _) => self.session.path_tracer.name().to_owned(),
                     (Source::Preview, _) => self.session.preview.name().to_owned(),
@@ -389,15 +415,19 @@ impl AktisApp {
             Some((e.clone(), theme::ERROR))
         } else if let Some(pending) = &self.session.load {
             let text = match pending.task.stage() {
-                LoadStage::Chunks(done, total) => format!("Chunks {done} / {total}"),
-                LoadStage::FarTerrain(done, total) => format!("Far terrain {done} / {total}"),
-                LoadStage::Assets => "Models and textures".to_owned(),
-                LoadStage::Meshing => "Meshing".to_owned(),
-                LoadStage::Grid => "Path tracer".to_owned(),
+                LoadStage::Chunks(done, total) => {
+                    fill(tr().chunks_3, &[("done", &done), ("total", &total)])
+                }
+                LoadStage::FarTerrain(done, total) => {
+                    fill(tr().far_terrain, &[("done", &done), ("total", &total)])
+                }
+                LoadStage::Assets => tr().models_and_textures.to_owned(),
+                LoadStage::Meshing => tr().meshing.to_owned(),
+                LoadStage::Grid => tr().path_tracer.to_owned(),
             };
             Some((text, theme::INK))
         } else if self.session.mesh_task.is_some() {
-            Some(("Building geometry".to_owned(), theme::INK))
+            Some((tr().building_geometry.to_owned(), theme::INK))
         } else if self.engine == EngineChoice::ShaderPack
             && !self.session.shader_packs.engine.is_ready()
         {
@@ -407,15 +437,15 @@ impl AktisApp {
                         .chosen_shader_pack()
                         .map(|p| crate::packs::pack_name(&p))
                         .unwrap_or_default();
-                    Some((format!("Preparing {name}"), theme::INK))
+                    Some((fill(tr().preparing_2, &[("name", &name)]), theme::INK))
                 }
-                shader_pack::Status::NoPack => Some(("No shader pack".to_owned(), theme::DIM)),
+                shader_pack::Status::NoPack => Some((tr().no_shader_pack.to_owned(), theme::DIM)),
                 shader_pack::Status::Failed(_) => {
-                    Some(("Shader pack failed: see Render".to_owned(), theme::ERROR))
+                    Some((tr().shader_pack_failed_see_render.to_owned(), theme::ERROR))
                 }
             }
         } else if self.session.world.is_none() {
-            Some(("No world".to_owned(), theme::DIM))
+            Some((tr().no_world.to_owned(), theme::DIM))
         } else {
             None
         };
@@ -456,7 +486,7 @@ impl AktisApp {
             &ui.painter_at(response.rect),
             response.rect.center_bottom() - egui::vec2(0.0, 12.0),
             egui::Align2::CENTER_BOTTOM,
-            "Click to focus",
+            tr().click_to_focus,
             egui::Color32::WHITE,
         );
         let Some(pos) = response
@@ -510,7 +540,7 @@ impl AktisApp {
             &ui.painter_at(response.rect),
             response.rect.center_bottom() - egui::vec2(0.0, 12.0),
             egui::Align2::CENTER_BOTTOM,
-            "Click a block",
+            tr().click_a_block,
             egui::Color32::WHITE,
         );
         let Some(pos) = response
@@ -559,7 +589,7 @@ impl AktisApp {
                     ui.horizontal(|ui| {
                         ui.label(theme::strong(&info.name));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close = ui.small_button("✕").on_hover_text("Close").clicked();
+                            close = ui.small_button("✕").on_hover_text(tr().close).clicked();
                         });
                     });
                     let p = info.position;
@@ -567,22 +597,20 @@ impl AktisApp {
                     for (k, v) in &info.properties {
                         theme::row(ui, k, |ui| ui.label(theme::num(v)));
                     }
-                    theme::row(ui, "Biome", |ui| {
+                    theme::row(ui, tr().biome, |ui| {
                         ui.label(
                             info.biome
                                 .as_deref()
-                                .map_or("None".to_owned(), crate::map_view::biome_label),
+                                .map_or(tr().none.to_owned(), crate::map_view::biome_label),
                         )
                     });
-                    theme::row(ui, "Material", |ui| {
-                        ui.label(
-                            material.map_or("None".to_owned(), |i| {
-                                shown.materials[i].target.to_string()
-                            }),
-                        )
+                    theme::row(ui, tr().material, |ui| {
+                        ui.label(material.map_or(tr().none.to_owned(), |i| {
+                            shown.materials[i].target.to_string()
+                        }))
                     });
                     edit_material = ui
-                        .add_enabled(tags.is_some(), egui::Button::new("Edit material"))
+                        .add_enabled(tags.is_some(), egui::Button::new(tr().edit_material))
                         .clicked();
                 });
             },
@@ -595,7 +623,7 @@ impl AktisApp {
             let Some(i) = crate::inspect::edit_target(&info.name, &mut after.materials, &tags)
             else {
                 self.project_notes
-                    .push((false, "Material overrides are full".to_owned()));
+                    .push((false, tr().material_overrides_are_full.to_owned()));
                 return;
             };
             if after.materials != shown.materials {
@@ -636,7 +664,7 @@ impl AktisApp {
             &ui.painter_at(response.rect),
             response.rect.center_bottom() - egui::vec2(0.0, 12.0),
             egui::Align2::CENTER_BOTTOM,
-            &format!("Click to place {name}"),
+            &fill(tr().click_to_place, &[("name", &name)]),
             egui::Color32::WHITE,
         );
         let Some(pos) = response
@@ -809,10 +837,10 @@ impl AktisApp {
             |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Camera not keyed");
+                        ui.label(tr().camera_not_keyed);
                         clicked = ui
-                            .add(theme::primary("Key camera"))
-                            .on_hover_text("Keys at the playhead")
+                            .add(theme::primary(tr().key_camera))
+                            .on_hover_text(tr().keys_at_the_playhead)
                             .clicked();
                     });
                 });

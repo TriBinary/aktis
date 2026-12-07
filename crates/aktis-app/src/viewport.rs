@@ -2,6 +2,7 @@
 //! at the panel's pixel size and shows its output texture in egui (registered with
 //! egui-wgpu as a native texture).
 
+use crate::strings::tr;
 use aktis_render::path_overlay::PathOverlay;
 use aktis_render::{
     EngineOutput, FrameClock, FrameInput, GpuContext, Progress, RenderEngine, RenderError,
@@ -387,10 +388,10 @@ impl Composition {
     /// Menu label.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Off => "Off",
-            Self::Thirds => "Rule of thirds",
-            Self::Golden => "Golden ratio",
-            Self::Centre => "Centre cross",
+            Self::Off => tr().off,
+            Self::Thirds => tr().rule_of_thirds,
+            Self::Golden => tr().golden_ratio,
+            Self::Centre => tr().centre_cross,
         }
     }
 

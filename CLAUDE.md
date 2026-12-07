@@ -149,6 +149,8 @@ engines never depend on each other.
 - UI text stays plain and short: labels of one or two words, no explanatory lines under
   controls, tooltips only when a label can't say it, notes as one short sentence. See
   `docs/subsystems/app.md` → "UI text".
+- UI text comes from `crate::strings`: add the string to `strings/en.rs` and read it with
+  `tr()` (`fill` for placeholders); a test fails on UI text written as a literal elsewhere.
 
 ## 8. Git setup (for context only; never run write commands)
 

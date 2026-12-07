@@ -4,6 +4,7 @@
 //! projects the Animate / Deliver pages and Render.
 
 use super::*;
+use crate::strings::{fill, tr};
 
 /// The bar's height (points).
 pub(in crate::app) const BAR_HEIGHT: f32 = 38.0;
@@ -26,8 +27,8 @@ impl AktisApp {
                 )
                 .sense(egui::Sense::click()),
             );
-            mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, "Home"));
-            let mark = theme::clickable(ui, mark).on_hover_text("Home");
+            mark.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, tr().home));
+            let mark = theme::clickable(ui, mark).on_hover_text(tr().home);
             ui.ctx()
                 .data_mut(|d| d.insert_temp(hover_id, mark.hovered()));
             if mark.clicked() {
@@ -44,7 +45,7 @@ impl AktisApp {
                 ui.label(theme::strong(name));
                 if self.has_unsaved_changes() {
                     ui.label(egui::RichText::new("•").color(theme::DIM))
-                        .on_hover_text("Unsaved");
+                        .on_hover_text(tr().unsaved);
                 }
             }
             ui.weak(self.mode.label());
@@ -61,11 +62,13 @@ impl AktisApp {
             if self.mode == ProjectMode::Video {
                 let secs = self.timeline.duration.round() as u64;
                 ui.label(
-                    theme::num(format!(
-                        "{} fps · {}:{:02}",
-                        self.timeline.fps,
-                        secs / 60,
-                        secs % 60
+                    theme::num(fill(
+                        tr().fps_and_length,
+                        &[
+                            ("fps", &self.timeline.fps),
+                            ("min", &(secs / 60)),
+                            ("sec", &format!("{:02}", secs % 60)),
+                        ],
                     ))
                     .color(theme::DIM),
                 );
@@ -75,7 +78,7 @@ impl AktisApp {
                 if self.mode == ProjectMode::Image {
                     self.render_image_controls(ui);
                 } else {
-                    if ui.add(theme::primary("Render")).clicked() {
+                    if ui.add(theme::primary(tr().render)).clicked() {
                         self.video_page = VideoPage::Deliver;
                     }
                     theme::segmented(
@@ -99,9 +102,9 @@ impl AktisApp {
             ui,
             &mut self.engine,
             &[
-                (EngineChoice::Preview, "Preview"),
-                (EngineChoice::PathTracer, "Path tracer"),
-                (EngineChoice::ShaderPack, "Shader pack"),
+                (EngineChoice::Preview, tr().preview),
+                (EngineChoice::PathTracer, tr().path_tracer),
+                (EngineChoice::ShaderPack, tr().shader_pack),
             ],
         );
         if changed {
@@ -114,7 +117,7 @@ impl AktisApp {
     fn canvas_popup_ui(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(260.0);
         let before = self.canvas;
-        ui.label(egui::RichText::new("Canvas").color(theme::DIM));
+        ui.label(egui::RichText::new(tr().canvas).color(theme::DIM));
         for p in crate::new_project::presets(self.mode) {
             let selected = self.canvas.size() == (p.width, p.height);
             let text = format!("{}  {} × {}", p.label, p.width, p.height);
@@ -126,7 +129,11 @@ impl AktisApp {
         ui.horizontal(|ui| {
             let mut w = self.canvas.width;
             if ui
-                .add(egui::DragValue::new(&mut w).range(16..=16384).suffix(" px"))
+                .add(
+                    egui::DragValue::new(&mut w)
+                        .range(16..=16384)
+                        .suffix(tr().sp_px),
+                )
                 .changed()
             {
                 self.canvas = self.canvas.with_width(w, self.canvas_lock, self.mode);
@@ -134,13 +141,17 @@ impl AktisApp {
             ui.weak("×");
             let mut h = self.canvas.height;
             if ui
-                .add(egui::DragValue::new(&mut h).range(16..=16384).suffix(" px"))
+                .add(
+                    egui::DragValue::new(&mut h)
+                        .range(16..=16384)
+                        .suffix(tr().sp_px),
+                )
                 .changed()
             {
                 self.canvas = self.canvas.with_height(h, self.canvas_lock, self.mode);
             }
-            ui.toggle_value(&mut self.canvas_lock, "Lock");
-            if ui.small_button("Swap").clicked() {
+            ui.toggle_value(&mut self.canvas_lock, tr().lock);
+            if ui.small_button(tr().swap).clicked() {
                 self.canvas = self.canvas.swapped();
             }
         });
@@ -151,7 +162,10 @@ impl AktisApp {
         if fitted != self.canvas.size() && self.engine != EngineChoice::PathTracer {
             theme::warn(
                 ui,
-                format!("Over the GPU limit: renders at {} × {}", fitted.0, fitted.1),
+                fill(
+                    tr().over_the_gpu_limit_renders_at,
+                    &[("width", &fitted.0), ("height", &fitted.1)],
+                ),
             );
         }
         if self.canvas != before {

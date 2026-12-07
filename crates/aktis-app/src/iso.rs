@@ -2,6 +2,7 @@
 //! of the four compass corners, so the three block axes appear at 120° to each other. The
 //! Diorama preset (M21 task 6) adds a clip box and a transparent background.
 
+use crate::strings::tr;
 use aktis_scene::{Camera, Clip, Projection, Scene};
 use aktis_world::{BlockGrid, Selection};
 use glam::Vec3;
@@ -40,10 +41,10 @@ impl Corner {
     /// Short button label.
     pub fn label(self) -> &'static str {
         match self {
-            Corner::NorthEast => "NE",
-            Corner::NorthWest => "NW",
-            Corner::SouthEast => "SE",
-            Corner::SouthWest => "SW",
+            Corner::NorthEast => tr().ne,
+            Corner::NorthWest => tr().nw,
+            Corner::SouthEast => tr().se,
+            Corner::SouthWest => tr().sw,
         }
     }
 

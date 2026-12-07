@@ -6,21 +6,22 @@
 
 use super::*;
 use crate::project::instance_label;
+use crate::strings::{fill, tr};
 
 impl AktisApp {
     pub(super) fn library_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui
-                .button("Add folder")
-                .on_hover_text("A launcher folder or one instance")
+                .button(tr().add_folder)
+                .on_hover_text(tr().a_launcher_folder_or_one_instance)
                 .clicked()
                 && let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Add a Minecraft folder")
+                    .set_title(tr().add_a_minecraft_folder)
                     .pick_folder()
             {
                 self.project.add_folder(dir);
             }
-            if ui.button("Rescan").clicked() {
+            if ui.button(tr().rescan).clicked() {
                 self.project.rescan();
                 self.shader_packs_found = None;
             }
@@ -31,11 +32,11 @@ impl AktisApp {
 
         let extra = self.project.settings.extra_dirs.clone();
         if !extra.is_empty() {
-            theme::section(ui, "Folders");
+            theme::section(ui, tr().folders);
             for dir in &extra {
                 ui.horizontal(|ui| {
                     ui.label(dir.display().to_string());
-                    if ui.small_button("Remove").clicked() {
+                    if ui.small_button(tr().remove).clicked() {
                         self.project.remove_folder(dir);
                         self.shader_packs_found = None;
                     }
@@ -43,20 +44,20 @@ impl AktisApp {
             }
         }
 
-        theme::section(ui, "Skins");
+        theme::section(ui, tr().skins);
         let mut download = crate::skins::downloads();
         if ui
-            .checkbox(&mut download, "Download")
-            .on_hover_text("Fetch player-head skins from Mojang on the next load")
+            .checkbox(&mut download, tr().download)
+            .on_hover_text(tr().fetch_player_head_skins_from_mojang)
             .changed()
         {
             crate::skins::set_downloads(download);
         }
 
-        theme::section(ui, "Instances");
+        theme::section(ui, tr().instances);
         let instances = self.project.instances().to_vec();
         if instances.is_empty() {
-            ui.weak("None found");
+            ui.weak(tr().none_found);
         }
         let mut forget_pack = None;
         let mut forget_shader = None;
@@ -66,7 +67,7 @@ impl AktisApp {
                 .show(ui, |ui| {
                     ui.weak(i.game_dir.display().to_string());
                     if !i.has_client_jar() {
-                        theme::warn(ui, "No client jar: launch this version once");
+                        theme::warn(ui, tr().no_client_jar_launch_this_version);
                     }
                     let added = self
                         .project
@@ -75,7 +76,7 @@ impl AktisApp {
                         .get(&i.game_dir)
                         .map(|c| c.added.clone())
                         .unwrap_or_default();
-                    pack_list(ui, "Resource packs", &added, |pack| {
+                    pack_list(ui, tr().resource_packs, &added, |pack| {
                         forget_pack = Some((i.game_dir.clone(), pack.to_owned()));
                     });
                     let shaders = self
@@ -83,7 +84,7 @@ impl AktisApp {
                         .get(&i.game_dir)
                         .map(|c| c.added.clone())
                         .unwrap_or_default();
-                    pack_list(ui, "Shader packs", &shaders, |pack| {
+                    pack_list(ui, tr().shader_packs, &shaders, |pack| {
                         forget_shader = Some((i.game_dir.clone(), pack.to_owned()));
                     });
                 });
@@ -115,9 +116,9 @@ fn pack_list(ui: &mut egui::Ui, heading: &str, packs: &[PathBuf], mut forget: im
             if pack.exists() {
                 ui.label(text);
             } else {
-                theme::warn(ui, format!("{text} (missing)"));
+                theme::warn(ui, fill(tr().text_missing, &[("text", &text)]));
             }
-            if ui.small_button("Forget").clicked() {
+            if ui.small_button(tr().forget).clicked() {
                 forget(pack);
             }
         });

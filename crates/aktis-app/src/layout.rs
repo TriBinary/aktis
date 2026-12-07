@@ -3,6 +3,7 @@
 //! (`egui_dock`). Drawing the panes is in `app/workspace/dock.rs`. Behaviour:
 //! `docs/subsystems/app.md` → "Workspace layout".
 
+use crate::strings::tr;
 use egui_dock::{DockState, NodeIndex};
 use serde::{Deserialize, Serialize};
 
@@ -41,13 +42,13 @@ impl Pane {
     /// Its tab title in `mode`.
     pub fn title(self, mode: ProjectMode) -> &'static str {
         match (self, mode) {
-            (Self::Project, _) => "Project",
-            (Self::Views, ProjectMode::Image) => "Views",
-            (Self::Views, ProjectMode::Video) => "Camera moves",
-            (Self::Inspector, _) => "Inspector",
-            (Self::Bottom, ProjectMode::Image) => "Renders",
-            (Self::Bottom, ProjectMode::Video) => "Timeline",
-            (Self::Viewport, _) => "Viewport",
+            (Self::Project, _) => tr().project,
+            (Self::Views, ProjectMode::Image) => tr().views,
+            (Self::Views, ProjectMode::Video) => tr().camera_moves,
+            (Self::Inspector, _) => tr().inspector,
+            (Self::Bottom, ProjectMode::Image) => tr().renders,
+            (Self::Bottom, ProjectMode::Video) => tr().timeline,
+            (Self::Viewport, _) => tr().viewport,
         }
     }
 }

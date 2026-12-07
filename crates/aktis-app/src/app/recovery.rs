@@ -1,6 +1,7 @@
 //! Autosave, the quit prompt and recovery in the app (M9 task 9, ADR 0022). The timing and
 //! files are `crate::autosave`.
 
+use crate::strings::{fill, tr};
 use std::time::{Instant, SystemTime};
 
 use super::*;
@@ -89,14 +90,14 @@ impl AktisApp {
         let mut answer = None;
         theme::modal(ctx, egui::Id::unique("recover_autosave")).show(ctx, |ui| {
             ui.set_max_width(400.0);
-            ui.heading("Recover unsaved changes?");
-            ui.weak(format!("{name} · autosaved {when}"));
+            ui.heading(tr().recover_unsaved_changes);
+            ui.weak(fill(tr().autosaved, &[("name", &name), ("when", &when)]));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary("Recover")).clicked() {
+                if ui.add(theme::primary(tr().recover)).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Discard").clicked() {
+                if ui.button(tr().discard).clicked() {
                     answer = Some(false);
                 }
             });
@@ -139,16 +140,16 @@ impl AktisApp {
         let mut answer = None;
         let modal = theme::modal(ctx, egui::Id::unique("quit_unsaved")).show(ctx, |ui| {
             ui.set_max_width(380.0);
-            ui.heading(format!("Save changes to {name}?"));
+            ui.heading(fill(tr().save_changes_to, &[("name", &name)]));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(theme::primary("Save")).clicked() {
+                if ui.add(theme::primary(tr().save)).clicked() {
                     answer = Some(Some(true));
                 }
-                if ui.button("Don't Save").clicked() {
+                if ui.button(tr().don_t_save).clicked() {
                     answer = Some(Some(false));
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     answer = Some(None);
                 }
             });

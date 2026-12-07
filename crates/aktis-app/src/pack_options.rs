@@ -2,6 +2,7 @@
 //! from `shaders.properties`, labelled from its lang file. Edits go into the project's
 //! option values for the pack; the app rebuilds the pack 0.5 s after the last edit.
 
+use crate::strings::tr;
 use aktis_sp::menu::{MenuItem, OptionMenu};
 use aktis_sp::options::OptionSet;
 use aktis_sp::{OptionValues, ShaderPack};
@@ -73,14 +74,14 @@ pub fn ui(
     state.path = valid_path(menu, &state.path);
 
     ui.horizontal(|ui| {
-        ui.label(theme::strong("Pack options"));
+        ui.label(theme::strong(tr().pack_options));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.small_button("✕").on_hover_text("Close").clicked() {
+            if ui.small_button("✕").on_hover_text(tr().close).clicked() {
                 action.close = true;
             }
             if ui
-                .add_enabled(!values.is_empty(), egui::Button::new("Reset").small())
-                .on_hover_text("Pack defaults")
+                .add_enabled(!values.is_empty(), egui::Button::new(tr().reset).small())
+                .on_hover_text(tr().pack_defaults)
                 .clicked()
             {
                 values.clear();
@@ -94,7 +95,7 @@ pub fn ui(
     // Breadcrumb: Main › Lighting › Shadows.
     if !state.path.is_empty() {
         ui.horizontal_wrapped(|ui| {
-            if ui.link("Main").clicked() {
+            if ui.link(tr().main).clicked() {
                 state.path.clear();
             }
             let mut cut = None;
@@ -149,7 +150,7 @@ pub fn ui(
                 }
             }
             if items.is_empty() {
-                ui.weak("No options");
+                ui.weak(tr().no_options);
             }
         });
     });
@@ -164,8 +165,8 @@ fn profile_row(
     action: &mut PanelAction,
 ) {
     let current = menu.current_profile(options, values);
-    let text = current.map_or_else(|| "Custom".to_owned(), |p| menu.lang.profile(p));
-    theme::row(ui, "Profile", |ui| {
+    let text = current.map_or_else(|| tr().custom.to_owned(), |p| menu.lang.profile(p));
+    theme::row(ui, tr().profile, |ui| {
         egui::ComboBox::from_id_salt("pack_profile")
             .selected_text(text)
             .width(ui.available_width())

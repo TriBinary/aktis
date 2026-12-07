@@ -4,6 +4,7 @@
 //!
 //! Only builds with the `denoise` feature show the controls ([`denoise::AVAILABLE`]).
 
+use crate::strings::{fill, tr};
 use crate::theme;
 use std::time::Duration;
 
@@ -267,32 +268,32 @@ pub fn ui(
         return action;
     }
     theme::rule(ui);
-    theme::section(ui, "Denoise");
+    theme::section(ui, tr().denoise);
     theme::row(ui, "", |ui| {
-        ui.checkbox(&mut settings.enabled, "On")
-            .on_hover_text("Intel Open Image Denoise, on the CPU");
+        ui.checkbox(&mut settings.enabled, tr().on)
+            .on_hover_text(tr().intel_open_image_denoise_on_the);
     });
     ui.add_enabled_ui(settings.enabled, |ui| {
         theme::row(ui, "", |ui| {
-            ui.checkbox(&mut settings.auto, "When finished")
+            ui.checkbox(&mut settings.auto, tr().when_finished)
         });
         if video {
             theme::row(ui, "", |ui| {
-                ui.checkbox(&mut settings.temporal, "Temporal")
-                    .on_hover_text("Blends each rendered frame with the one before");
+                ui.checkbox(&mut settings.temporal, tr().temporal)
+                    .on_hover_text(tr().blends_each_rendered_frame_with_the);
             });
         }
-        theme::row(ui, "Show", |ui| {
+        theme::row(ui, tr().show, |ui| {
             theme::segmented(
                 ui,
                 &mut settings.show_denoised,
-                &[(true, "Denoised"), (false, "Raw")],
+                &[(true, tr().denoised), (false, tr().raw)],
             )
         });
         theme::row(ui, "", |ui| {
             action.now = ui
-                .add_enabled(can_now, egui::Button::new("Denoise now"))
-                .on_disabled_hover_text("When finished or paused")
+                .add_enabled(can_now, egui::Button::new(tr().denoise_now))
+                .on_disabled_hover_text(tr().when_finished_or_paused)
                 .clicked();
             match status {
                 DenoiseStatus::Idle => {}
@@ -301,14 +302,18 @@ pub fn ui(
                 }
                 DenoiseStatus::Done(t) => {
                     ui.label(
-                        theme::num(format!("{:.0} ms", t.as_secs_f64() * 1e3)).color(theme::DIM),
+                        theme::num(fill(
+                            tr().ms_n,
+                            &[("ms", &format!("{:.0}", t.as_secs_f64() * 1e3))],
+                        ))
+                        .color(theme::DIM),
                     );
                 }
                 DenoiseStatus::Failed(_) => {}
             }
         });
         if let DenoiseStatus::Failed(e) = status {
-            theme::error(ui, format!("Denoise failed: {e}"));
+            theme::error(ui, fill(tr().denoise_failed, &[("e", &e)]));
         }
     });
     action

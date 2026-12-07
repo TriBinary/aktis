@@ -2,6 +2,7 @@
 //! frames go, and its progress. The GPU work is in [`crate::job_runner`]. Behaviour:
 //! `docs/subsystems/app.md` → "Render jobs".
 
+use crate::strings::{fill, tr};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -273,12 +274,12 @@ impl JobStatus {
     /// Short label for the job row.
     pub fn label(&self) -> &str {
         match self {
-            Self::Rendering => "Rendering",
-            Self::Pausing => "Pausing…",
-            Self::Paused => "Paused",
-            Self::Done => "Done",
-            Self::Failed(_) => "Failed",
-            Self::Cancelled => "Cancelled",
+            Self::Rendering => tr().rendering,
+            Self::Pausing => tr().pausing_dots,
+            Self::Paused => tr().paused,
+            Self::Done => tr().done,
+            Self::Failed(_) => tr().failed,
+            Self::Cancelled => tr().cancelled,
         }
     }
 }
@@ -306,7 +307,14 @@ pub fn format_duration(d: Duration) -> String {
 /// The log line for a finished frame: `frame 37/300 · 4.1 s` (n counts from 1 within the
 /// job).
 pub fn frame_log_line(n: u32, total: u32, seconds: f64) -> String {
-    format!("frame {n}/{total} · {seconds:.1} s")
+    fill(
+        tr().frame_s,
+        &[
+            ("n", &n),
+            ("total", &total),
+            ("seconds", &format!("{:.1}", seconds)),
+        ],
+    )
 }
 
 #[cfg(test)]

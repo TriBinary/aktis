@@ -21,6 +21,7 @@
 //! when the last tile is in. A finished tile is dumped at once (with a dump plan), so a
 //! resume skips it; snapshots are off.
 
+use crate::strings::{fill, tr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -251,7 +252,7 @@ fn write_atomic(
     let mut part = path.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
-    let fail = |e: String| format!("can't write {}: {e}", path.display());
+    let fail = |e: String| fill(tr().can_t_write, &[("path", &path.display()), ("e", &e)]);
     write(&part).map_err(|e| fail(e.to_string()))?;
     std::fs::rename(&part, path).map_err(|e| fail(e.to_string()))
 }

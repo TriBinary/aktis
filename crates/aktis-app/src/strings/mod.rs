@@ -1,0 +1,106 @@
+//! UI text (M21 task 9): every string the app shows comes from a table here, one per
+//! language.
+//!
+//! `strings!` in `en.rs` lists each string once, with its English text, and defines
+//! [`Strings`] (one `&'static str` field per string) and the English table [`EN`]. Another
+//! language is a `const` of type [`Strings`] in its own file; the compiler then refuses it
+//! until every field is filled. Code reads the current table with [`tr`] (`tr().save`) and
+//! fills placeholders such as `{name}` with [`fill`].
+
+use std::fmt::{Display, Write as _};
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+/// Defines [`Strings`] and [`EN`] from `name: "English text",` lines.
+macro_rules! strings {
+    ($($name:ident: $en:expr,)*) => {
+        /// The UI text of one language: one field per string, named after its English text.
+        #[allow(missing_docs)]
+        pub(crate) struct Strings {
+            $(pub(crate) $name: &'static str,)*
+        }
+
+        /// The English table.
+        pub(crate) const EN: Strings = Strings {
+            $($name: $en,)*
+        };
+    };
+}
+
+mod en;
+
+pub(crate) use en::{EN, Strings};
+
+/// A language the UI can be shown in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lang {
+    /// English (the reference table).
+    #[default]
+    En,
+}
+
+impl Lang {
+    /// Every language, in menu order.
+    pub const ALL: [Lang; 1] = [Lang::En];
+
+    /// Its table.
+    pub(crate) fn strings(self) -> &'static Strings {
+        match self {
+            Lang::En => &EN,
+        }
+    }
+}
+
+/// The language in use, as `Lang::ALL`'s index.
+static LANG: AtomicU8 = AtomicU8::new(0);
+
+/// Sets the language the UI is shown in.
+pub fn set_lang(lang: Lang) {
+    let i = Lang::ALL.iter().position(|l| *l == lang).unwrap_or(0);
+    LANG.store(i as u8, Ordering::Relaxed);
+}
+
+/// The language the UI is shown in.
+pub fn lang() -> Lang {
+    Lang::ALL
+        .get(usize::from(LANG.load(Ordering::Relaxed)))
+        .copied()
+        .unwrap_or_default()
+}
+
+/// The current language's table.
+pub(crate) fn tr() -> &'static Strings {
+    lang().strings()
+}
+
+/// `template` with each `{name}` replaced by its value from `args`; `{{` and `}}` stand for
+/// braces. A placeholder without a value is left as it is.
+pub(crate) fn fill(template: &str, args: &[(&str, &dyn Display)]) -> String {
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut rest = template;
+    while let Some(i) = rest.find(['{', '}']) {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        if tail.starts_with("{{") || tail.starts_with("}}") {
+            out.push_str(&tail[..1]);
+            rest = &tail[2..];
+            continue;
+        }
+        if tail.starts_with('{')
+            && let Some(end) = tail.find('}')
+            && let Some((_, value)) = args.iter().find(|(name, _)| *name == &tail[1..end])
+        {
+            let _ = write!(out, "{value}");
+            rest = &tail[end + 1..];
+            continue;
+        }
+        out.push_str(&tail[..1]);
+        rest = &tail[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests;

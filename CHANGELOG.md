@@ -436,6 +436,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- All UI text now comes from one table (`crates/aktis-app/src/strings/`), ready for
+  translations; English is the only language so far. A test fails on UI text written
+  elsewhere.
+
 - Merge… now runs in the background: the Renders strip shows a spinner while it works and
   the app stays responsive. Adaptive sampling counts finished pixels without pausing the
   viewport; the count may lag a pass or two.

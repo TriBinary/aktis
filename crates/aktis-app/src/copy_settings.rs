@@ -3,6 +3,7 @@
 //! settings from another project. Behaviour: `docs/subsystems/app.md` → "Copy settings".
 
 use crate::project_file::{ProjectFile, ProjectMode};
+use crate::strings::tr;
 
 /// A group of settings that can be copied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,14 +43,14 @@ impl Group {
     /// The dialog's label.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Camera => "Camera",
-            Self::Sky => "Sun and sky",
-            Self::Water => "Water",
-            Self::Fog => "Fog",
-            Self::Materials => "Materials",
-            Self::Post => "Post",
-            Self::Render => "Render",
-            Self::Output => "Output",
+            Self::Camera => tr().camera,
+            Self::Sky => tr().sun_and_sky,
+            Self::Water => tr().water,
+            Self::Fog => tr().fog,
+            Self::Materials => tr().materials,
+            Self::Post => tr().post,
+            Self::Render => tr().render,
+            Self::Output => tr().output,
         }
     }
 

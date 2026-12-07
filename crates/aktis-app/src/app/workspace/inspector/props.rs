@@ -4,6 +4,7 @@
 //! items. Place drops the prop on the next block clicked in the viewport. See
 //! `docs/subsystems/app.md` → "Props".
 
+use crate::strings::{fill, tr};
 use aktis_assets::DyeColor;
 use aktis_scene::prop::{MAX_PROPS, unique_prop_name, valid_prop_name};
 use aktis_scene::{DyeRgb, EquipmentSlot, Prop, PropField, PropKind, PropName, SkinModel};
@@ -30,27 +31,27 @@ pub(in crate::app) struct PropsState {
 /// A kind's label (and a new prop's name).
 pub(in crate::app) fn kind_label(k: PropKind) -> &'static str {
     match k {
-        PropKind::Player => "Player",
-        PropKind::ArmorStand => "Armor stand",
-        PropKind::Cow => "Cow",
-        PropKind::Mooshroom => "Mooshroom",
-        PropKind::Pig => "Pig",
-        PropKind::Sheep => "Sheep",
-        PropKind::Chicken => "Chicken",
-        PropKind::Squid => "Squid",
-        PropKind::GlowSquid => "Glow squid",
+        PropKind::Player => tr().player,
+        PropKind::ArmorStand => tr().armor_stand,
+        PropKind::Cow => tr().cow,
+        PropKind::Mooshroom => tr().mooshroom,
+        PropKind::Pig => tr().pig,
+        PropKind::Sheep => tr().sheep,
+        PropKind::Chicken => tr().chicken,
+        PropKind::Squid => tr().squid,
+        PropKind::GlowSquid => tr().glow_squid,
     }
 }
 
 /// A slot's label.
 fn slot_label(s: EquipmentSlot) -> &'static str {
     match s {
-        EquipmentSlot::Head => "Head",
-        EquipmentSlot::Chest => "Chest",
-        EquipmentSlot::Legs => "Legs",
-        EquipmentSlot::Feet => "Feet",
-        EquipmentSlot::Mainhand => "Main hand",
-        EquipmentSlot::Offhand => "Off hand",
+        EquipmentSlot::Head => tr().head,
+        EquipmentSlot::Chest => tr().chest,
+        EquipmentSlot::Legs => tr().legs,
+        EquipmentSlot::Feet => tr().feet,
+        EquipmentSlot::Mainhand => tr().main_hand,
+        EquipmentSlot::Offhand => tr().off_hand,
     }
 }
 
@@ -82,7 +83,7 @@ fn item_picker(
     let search_id = ui.make_persistent_id(("item search", &salt));
     let mut search: String = ui.data_mut(|d| d.get_temp(search_id).unwrap_or_default());
     let shown = if value.is_empty() {
-        "None".to_owned()
+        tr().none.to_owned()
     } else {
         value.strip_prefix("minecraft:").unwrap_or(value).to_owned()
     };
@@ -94,11 +95,11 @@ fn item_picker(
         .show_ui(ui, |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut search)
-                    .hint_text("Search")
+                    .hint_text(tr().search)
                     .desired_width(f32::INFINITY),
             )
             .request_focus();
-            if ui.selectable_label(value.is_empty(), "None").clicked() {
+            if ui.selectable_label(value.is_empty(), tr().none).clicked() {
                 value.clear();
                 changed = true;
             }
@@ -143,14 +144,14 @@ pub(super) enum PropAction {
 /// A part's label.
 fn field_label(f: PropField) -> &'static str {
     match f {
-        PropField::Position => "Position",
-        PropField::Yaw => "Yaw",
-        PropField::Head => "Head",
-        PropField::Body => "Body",
-        PropField::LeftArm => "Left arm",
-        PropField::RightArm => "Right arm",
-        PropField::LeftLeg => "Left leg",
-        PropField::RightLeg => "Right leg",
+        PropField::Position => tr().position,
+        PropField::Yaw => tr().yaw,
+        PropField::Head => tr().head,
+        PropField::Body => tr().body,
+        PropField::LeftArm => tr().left_arm,
+        PropField::RightArm => tr().right_arm,
+        PropField::LeftLeg => tr().left_leg,
+        PropField::RightLeg => tr().right_leg,
     }
 }
 
@@ -182,7 +183,7 @@ pub(super) fn props_ui(
     let mut actions = Vec::new();
     ui.add_space(8.0);
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Add", |ui| {
+        theme::row(ui, tr().add, |ui| {
             let room = edit.props.len() < MAX_PROPS;
             for kind in [PropKind::Player, PropKind::ArmorStand] {
                 if ui
@@ -193,7 +194,7 @@ pub(super) fn props_ui(
                 }
             }
             ui.add_enabled_ui(room, |ui| {
-                ui.menu_button("Mob", |ui| {
+                ui.menu_button(tr().mob, |ui| {
                     for kind in PropKind::ALL.into_iter().filter(|k| k.is_mob()) {
                         if ui.button(kind_label(kind)).clicked() {
                             actions.push(PropAction::Add(kind));
@@ -206,7 +207,7 @@ pub(super) fn props_ui(
     });
     if edit.props.is_empty() {
         ui.add_space(4.0);
-        ui.weak("No props.");
+        ui.weak(tr().no_props);
         return actions;
     }
     ui.add_space(4.0);
@@ -236,7 +237,7 @@ pub(super) fn props_ui(
     let taken = *text != prop.name && names.contains(text);
     let ok = valid_prop_name(text) && !taken;
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Name", |ui| {
+        theme::row(ui, tr().name, |ui| {
             let r = ui.text_edit_singleline(text);
             if r.lost_focus() {
                 if ok && *text != prop.name {
@@ -253,9 +254,9 @@ pub(super) fn props_ui(
                 theme::warn(
                     ui,
                     if taken {
-                        "Name taken"
+                        tr().name_taken
                     } else {
-                        "Not a valid name"
+                        tr().not_a_valid_name
                     },
                 )
             });
@@ -264,7 +265,7 @@ pub(super) fn props_ui(
 
     ui.horizontal(|ui| {
         keys.button(ui, Property::Prop(handle, PropField::Position));
-        theme::row(ui, "Position", |ui| {
+        theme::row(ui, tr().position, |ui| {
             vec3_drags(ui, &mut prop.position, 0.05, "")
         });
     });
@@ -275,8 +276,8 @@ pub(super) fn props_ui(
         theme::row(ui, "", |ui| {
             let on = state.place.as_deref() == Some(prop.name.as_str());
             if ui
-                .add_enabled(has_world, egui::Button::selectable(on, "Place"))
-                .on_hover_text("Click a block in the viewport to stand it there")
+                .add_enabled(has_world, egui::Button::selectable(on, tr().place))
+                .on_hover_text(tr().click_a_block_in_the_viewport_3)
                 .clicked()
             {
                 state.place = if on { None } else { Some(prop.name.clone()) };
@@ -285,7 +286,7 @@ pub(super) fn props_ui(
     });
     ui.horizontal(|ui| {
         keys.button(ui, Property::Prop(handle, PropField::Yaw));
-        theme::row(ui, "Yaw", |ui| {
+        theme::row(ui, tr().yaw, |ui| {
             ui.add(egui::DragValue::new(&mut prop.yaw).speed(0.5).suffix("°"))
         });
     });
@@ -301,15 +302,15 @@ pub(super) fn props_ui(
     match prop.kind {
         PropKind::Player => {
             keys.spacer(ui, |ui| {
-                theme::row(ui, "Skin", |ui| {
+                theme::row(ui, tr().skin, |ui| {
                     let name = std::path::Path::new(&prop.skin)
                         .file_name()
-                        .map_or("Default".into(), |n| n.to_string_lossy().into_owned());
+                        .map_or(tr().default.into(), |n| n.to_string_lossy().into_owned());
                     ui.label(name);
-                    if ui.button("Choose…").clicked() {
+                    if ui.button(tr().choose_dots).clicked() {
                         actions.push(PropAction::ChooseSkin(prop.name.clone()));
                     }
-                    if !prop.skin.is_empty() && ui.button("Default").clicked() {
+                    if !prop.skin.is_empty() && ui.button(tr().default).clicked() {
                         prop.skin.clear();
                         prop.model = SkinModel::Classic;
                     }
@@ -317,11 +318,11 @@ pub(super) fn props_ui(
             });
             let busy = state.download.is_some();
             keys.spacer(ui, |ui| {
-                theme::row(ui, "Download", |ui| {
+                theme::row(ui, tr().download, |ui| {
                     let w = (ui.available_width() - 30.0).max(60.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut state.player_name)
-                            .hint_text("Player name")
+                            .hint_text(tr().player_name)
                             .desired_width(w),
                     );
                     if busy {
@@ -329,9 +330,9 @@ pub(super) fn props_ui(
                     } else if ui
                         .add_enabled(
                             !state.player_name.trim().is_empty(),
-                            egui::Button::new("Get"),
+                            egui::Button::new(tr().get),
                         )
-                        .on_hover_text("Download this player's skin from Mojang")
+                        .on_hover_text(tr().download_this_player_s_skin_from)
                         .clicked()
                     {
                         actions.push(PropAction::Download(
@@ -342,20 +343,23 @@ pub(super) fn props_ui(
                 });
             });
             keys.spacer(ui, |ui| {
-                theme::row(ui, "Model", |ui| {
+                theme::row(ui, tr().model, |ui| {
                     theme::segmented(
                         ui,
                         &mut prop.model,
-                        &[(SkinModel::Classic, "Classic"), (SkinModel::Slim, "Slim")],
+                        &[
+                            (SkinModel::Classic, tr().classic),
+                            (SkinModel::Slim, tr().slim),
+                        ],
                     )
                 });
             });
         }
         PropKind::ArmorStand => {
             for (label, v) in [
-                ("Arms", &mut prop.arms),
-                ("Base plate", &mut prop.base_plate),
-                ("Small", &mut prop.small),
+                (tr().arms, &mut prop.arms),
+                (tr().base_plate, &mut prop.base_plate),
+                (tr().small, &mut prop.small),
             ] {
                 keys.spacer(ui, |ui| {
                     theme::row(ui, label, |ui| ui.checkbox(v, ""));
@@ -366,7 +370,7 @@ pub(super) fn props_ui(
     }
     if !prop.kind.is_mob() {
         theme::rule(ui);
-        theme::section(ui, "Equipment");
+        theme::section(ui, tr().equipment);
         for slot in EquipmentSlot::ALL {
             keys.spacer(ui, |ui| {
                 theme::row(ui, slot_label(slot), |ui| {
@@ -374,7 +378,7 @@ pub(super) fn props_ui(
                     let value = prop.equipment.item_mut(slot);
                     if items.is_empty() {
                         // No world: the id can still be typed.
-                        ui.add(egui::TextEdit::singleline(value).hint_text("Item id"));
+                        ui.add(egui::TextEdit::singleline(value).hint_text(tr().item_id));
                     } else {
                         item_picker(ui, ("prop item", name, slot), value, items);
                     }
@@ -385,7 +389,7 @@ pub(super) fn props_ui(
                 keys.spacer(ui, |ui| {
                     theme::row(ui, "", |ui| {
                         let mut on = dye.is_some();
-                        if ui.checkbox(&mut on, "Dye").changed() {
+                        if ui.checkbox(&mut on, tr().dye).changed() {
                             *dye = on.then_some(DyeRgb([0xA0, 0x65, 0x40]));
                         }
                         if let Some(d) = dye {
@@ -399,7 +403,7 @@ pub(super) fn props_ui(
     theme::rule(ui);
     keys.spacer(ui, |ui| {
         theme::row(ui, "", |ui| {
-            if ui.button("Delete").clicked() {
+            if ui.button(tr().delete).clicked() {
                 actions.push(PropAction::Delete(prop.name.clone()));
             }
         });
@@ -412,7 +416,7 @@ fn mob_options(ui: &mut egui::Ui, prop: &mut Prop, kind: PropKind, keys: &mut Ke
     let variants = kind.variants();
     if !variants.is_empty() {
         keys.spacer(ui, |ui| {
-            theme::row(ui, "Variant", |ui| {
+            theme::row(ui, tr().variant_2, |ui| {
                 let mut v = variants
                     .iter()
                     .position(|v| *v == prop.variant)
@@ -431,7 +435,7 @@ fn mob_options(ui: &mut egui::Ui, prop: &mut Prop, kind: PropKind, keys: &mut Ke
     }
     if kind == PropKind::Sheep {
         keys.spacer(ui, |ui| {
-            theme::row(ui, "Wool", |ui| {
+            theme::row(ui, tr().wool, |ui| {
                 let current = DyeColor::from_name(&prop.color).unwrap_or(DyeColor::White);
                 egui::ComboBox::from_id_salt(("prop wool", &prop.name))
                     .selected_text(pretty(current.name()))
@@ -452,11 +456,11 @@ fn mob_options(ui: &mut egui::Ui, prop: &mut Prop, kind: PropKind, keys: &mut Ke
             });
         });
         keys.spacer(ui, |ui| {
-            theme::row(ui, "Sheared", |ui| ui.checkbox(&mut prop.sheared, ""));
+            theme::row(ui, tr().sheared, |ui| ui.checkbox(&mut prop.sheared, ""));
         });
     }
     keys.spacer(ui, |ui| {
-        theme::row(ui, "Baby", |ui| ui.checkbox(&mut prop.baby, ""));
+        theme::row(ui, tr().baby, |ui| ui.checkbox(&mut prop.baby, ""));
     });
 }
 
@@ -520,8 +524,8 @@ impl AktisApp {
     /// project first) and gives it to the prop, guessing Classic or Slim from its arms.
     fn choose_prop_skin(&mut self, name: &str) {
         let Some(picked) = rfd::FileDialog::new()
-            .set_title("Player skin")
-            .add_filter("PNG image", &["png"])
+            .set_title(tr().player_skin)
+            .add_filter(tr().png_image, &["png"])
             .pick_file()
         else {
             return;
@@ -555,7 +559,7 @@ impl AktisApp {
                     };
                 }
             }
-            Err(e) => self.project_notes = vec![(true, format!("Skin: {e}"))],
+            Err(e) => self.project_notes = vec![(true, fill(tr().skin_2, &[("e", &e)]))],
         }
     }
 

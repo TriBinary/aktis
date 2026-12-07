@@ -2,6 +2,7 @@
 //! The Home screen (task 4) shows the list; it's cached here so Home doesn't read every
 //! project file. See `docs/subsystems/app.md` → "Saved state".
 
+use crate::strings::{fill, tr};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -167,11 +168,11 @@ pub fn ago(then: u64, now: u64) -> String {
     let secs = now.saturating_sub(then);
     let days = now / 86_400 - then.min(now) / 86_400;
     match secs {
-        0..60 => "just now".to_owned(),
-        60..3600 => format!("{} min ago", secs / 60),
-        _ if days == 0 => format!("{} h ago", secs / 3600),
-        _ if days == 1 => "Yesterday".to_owned(),
-        _ if days < 7 => format!("{days} days ago"),
+        0..60 => tr().just_now.to_owned(),
+        60..3600 => fill(tr().min_ago, &[("minutes", &(secs / 60))]),
+        _ if days == 0 => fill(tr().h_ago, &[("hours", &(secs / 3600))]),
+        _ if days == 1 => tr().yesterday.to_owned(),
+        _ if days < 7 => fill(tr().days_ago, &[("days", &days)]),
         _ => {
             let (y, m, d) = civil_date(then / 86_400);
             format!("{y:04}-{m:02}-{d:02}")

@@ -6,6 +6,7 @@
 //! A structure file (M18 task 4) is watched by its modification time instead: when it
 //! changes, the whole file is loaded again, keeping the camera.
 
+use crate::strings::{fill, tr};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -89,7 +90,9 @@ impl AktisApp {
             match result {
                 Ok(Ok((grid, chunks))) if !busy => self.rebuild_from(grid, chunks),
                 Ok(Ok(_)) => {} // A load or job started meanwhile: the next poll retries.
-                Ok(Err(e)) => self.error = Some(format!("Live reload: {e:#}")),
+                Ok(Err(e)) => {
+                    self.error = Some(fill(tr().live_reload, &[("e", &format!("{:#}", e))]))
+                }
                 Err(_) => log::error!("live reload: worker panicked"),
             }
             return;

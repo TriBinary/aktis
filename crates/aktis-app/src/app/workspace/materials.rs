@@ -2,6 +2,7 @@
 //! Add (a search over the loaded world's blocks, then block tags, then groups) and Remove,
 //! and the chosen override's fields. Path tracer only; not keyed.
 
+use crate::strings::tr;
 use aktis_scene::material::{GLASS_IOR, MAX_EMISSION, MAX_IOR, MAX_MATERIALS, MIN_IOR};
 use aktis_scene::{MaterialGroup, MaterialOverride, MaterialTarget};
 
@@ -88,9 +89,9 @@ pub(in crate::app) fn materials_ui(
     candidates: &Candidates<'_>,
 ) {
     state.selected = state.selected.filter(|&i| i < materials.len());
-    theme::section(ui, "Overrides");
+    theme::section(ui, tr().overrides);
     if materials.is_empty() {
-        ui.weak("None");
+        ui.weak(tr().none);
     }
     let mut remove = None;
     for (i, o) in materials.iter().enumerate() {
@@ -102,7 +103,7 @@ pub(in crate::app) fn materials_ui(
                 state.selected = (state.selected != Some(i)).then_some(i);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("−").on_hover_text("Remove").clicked() {
+                if ui.button("−").on_hover_text(tr().remove).clicked() {
                     remove = Some(i);
                 }
             });
@@ -119,10 +120,10 @@ pub(in crate::app) fn materials_ui(
 
     if materials.len() < MAX_MATERIALS {
         theme::rule(ui);
-        theme::section(ui, "Add");
+        theme::section(ui, tr().add);
         let response = ui.add(
             egui::TextEdit::singleline(&mut state.query)
-                .hint_text("Block, #tag or group")
+                .hint_text(tr().block_tag_or_group)
                 .desired_width(f32::INFINITY),
         );
         let results = search(&state.query, candidates, materials);
@@ -151,20 +152,20 @@ pub(in crate::app) fn materials_ui(
     };
     theme::rule(ui);
     theme::section(ui, &o.target.to_string());
-    optional(ui, "Emission", &mut o.emission, 0.0..=MAX_EMISSION, 1.0);
-    optional(ui, "Smoothness", &mut o.smoothness, 0.0..=1.0, 0.5);
-    optional(ui, "Metalness", &mut o.metalness, 0.0..=1.0, 1.0);
-    optional(ui, "IOR", &mut o.ior, MIN_IOR..=MAX_IOR, GLASS_IOR);
-    theme::row(ui, "Refractive", |ui| {
+    optional(ui, tr().emission, &mut o.emission, 0.0..=MAX_EMISSION, 1.0);
+    optional(ui, tr().smoothness, &mut o.smoothness, 0.0..=1.0, 0.5);
+    optional(ui, tr().metalness, &mut o.metalness, 0.0..=1.0, 1.0);
+    optional(ui, tr().ior, &mut o.ior, MIN_IOR..=MAX_IOR, GLASS_IOR);
+    theme::row(ui, tr().refractive, |ui| {
         let mut on = o.refractive.is_some();
         if ui.checkbox(&mut on, "").changed() {
             o.refractive = on.then_some(true);
         }
         if let Some(r) = &mut o.refractive {
-            theme::segmented(ui, r, &[(true, "On"), (false, "Off")]);
+            theme::segmented(ui, r, &[(true, tr().on), (false, tr().off)]);
         }
     });
-    optional(ui, "Subsurface", &mut o.subsurface, 0.0..=1.0, 0.4);
+    optional(ui, tr().subsurface, &mut o.subsurface, 0.0..=1.0, 0.4);
 }
 
 #[cfg(test)]
