@@ -500,7 +500,8 @@ and **flames** over torches and candles (models per block state). Campfires need
 their fire is in the 26.x block models.
 
 **Sign text.** One image per sign side with text, drawn with the pack's default font
-(`aktis_assets::Font`):
+(`aktis_assets::Font`, loaded with `Font::load_for` and the characters of every sign side,
+or of every text display, so the `unihex` Unicode fallback reads only those; M21 task 12):
 
 | | Standing / wall sign | Hanging / wall hanging sign |
 |---|---|---|

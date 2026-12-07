@@ -381,17 +381,22 @@ impl PreparedBlockEntities {
         if signs.is_empty() {
             return;
         }
-        let font = match Font::load(stack, &Font::default_id()) {
+        let sides: Vec<&SignText> = signs
+            .iter()
+            .flat_map(|(_, _, s)| [&s.front, &s.back])
+            .collect();
+        // Only the characters used are read from the Unicode fallback (`unihex`).
+        let chars = sides
+            .iter()
+            .flat_map(|s| s.lines.iter().flatten())
+            .flat_map(|span| span.text.chars());
+        let font = match Font::load_for(stack, &Font::default_id(), chars) {
             Ok(f) => f,
             Err(e) => {
                 log::warn!("font minecraft:default: {e}; sign text is not drawn");
                 return;
             }
         };
-        let sides: Vec<&SignText> = signs
-            .iter()
-            .flat_map(|(_, _, s)| [&s.front, &s.back])
-            .collect();
         let k = supersampling(&font, &sides);
         for (pos, kind, sign) in signs {
             let mut draw = |side: &SignText| {

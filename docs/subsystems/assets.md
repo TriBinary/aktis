@@ -17,7 +17,7 @@ variants (`PaintingVariant`), the block
 texture array (`TextureArray`) with LabPBR normal/specular maps aligned to its layers, and
 biome colours (`BiomeColors`, M10 task 2), the moon's phase textures (`MoonPhases`, M12 task
 10), the cloud map (`CloudMap`, M12 task 8) and block tags (`BlockTags`, M14 task 1, for
-material overrides). M16: bitmap fonts (`Font`), the 16 dye colours (`DyeColor`), banner
+material overrides). M16: bitmap fonts (`Font`; M21 task 12: the `unihex` fallback), the 16 dye colours (`DyeColor`), banner
 patterns (`banner_pattern_texture`, `compose_banner`; M17: `shield_pattern_texture`, the
 same under `textures/entity/shield/`) and generated images packed into the
 texture array (`TextureArray::build_with_images`, ADR 0034), player skins (`Skins`,
@@ -448,10 +448,23 @@ has a character wins.
 | `bitmap` | `file` (a texture under `textures/`), `ascent`, `height` (default 8), `chars` (rows of code points; `\0` and space are gaps). Glyph width = the rightmost non-transparent column + 1; scale = `height` / cell height; advance = floor(0.5 + width × scale) + 1; top = 7 − ascent |
 | `space` | `advances`: characters with an advance and no bitmap |
 | `reference` | Another font's providers, nested up to 8 deep |
-| `unihex`, `ttf` | Skipped (logged); characters only they have show the missing glyph |
+| `unihex` | M21 task 12, see below |
+| `ttf` | Skipped (logged); characters only it has show the missing glyph |
 
 - A provider's `filter` is honoured for the default options (`uniform` off, `jp` off).
 - The missing glyph is the game's placeholder: a 5×8 hollow box, advance 6.
+- `unihex` (the game's Unicode fallback, M21 task 12): `hex_file` names a zip
+  (`minecraft:font/unifont.zip` → `assets/minecraft/font/unifont.zip`) whose `.hex` files
+  hold lines `<code point>:<hex digits>`, 16 rows of 8, 12, 16 or 24 columns (32, 48, 64
+  or 96 digits), leftmost column in the highest bit. A glyph spans its leftmost to
+  rightmost set column, or `left..=right` from a `size_overrides` entry
+  (`from`, `to`, `left`, `right`) covering it; it draws 16 texels tall at scale 0.5
+  (8 font px, top 0) and advances span ÷ 2 + 1 font px; an empty glyph has no picture
+  and advances 1. The first definition of a character in the zip wins.
+- The fallback holds ~57 000 glyphs, so `Font::load` reads none of them;
+  `Font::load_for(stack, id, chars)` reads only the characters given that no earlier
+  provider has (the renderer passes the world's sign and text display text) and packs
+  them into one extra page. Lines of other characters are skipped after their code point.
 - `Font::texel(bitmap, x, y)` reads a glyph's pixels from its page; `width(text)` sums
   advances.
 
@@ -589,9 +602,10 @@ includes the maps.
 - Packs in older LabPBR versions (F0 stored as √F0 before 1.3) or other PBR formats (old
   SEUS/"specular" layouts) are read as 1.3. (Default: 1.3 only.)
 - Height (POM), porosity and SSS are loaded but not used. (Default: out of scope for M3.)
-- Fonts: `unihex` (the game's Unicode fallback) and `ttf` providers aren't read, so
-  characters outside the bitmap pages show the placeholder box. (Decided M16: `unihex`
-  later, roadmap M21 task 12.)
+- Fonts: `ttf` providers aren't read, so characters only they cover show the placeholder
+  box. (Decided M16 and M21: skipped.) The `unihex` advance (span ÷ 2 + 1) and "first
+  definition wins" aren't checked against the game. (Default: accept; compare with a
+  screenshot if text spacing looks off.)
 - Item branches read only the components listed under "Item models" (no trims or bundle
   contents) and no game state. (Decided M16.)
 - The display transform rotation order (`Rx · Ry · Rz`, Z applied first) follows the game's

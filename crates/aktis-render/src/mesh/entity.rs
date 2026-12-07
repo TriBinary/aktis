@@ -214,7 +214,12 @@ impl EntityAssets {
         if texts.is_empty() {
             return;
         }
-        let font = match Font::load(builder.stack, &Font::default_id()) {
+        // Only the characters used are read from the Unicode fallback (`unihex`).
+        let chars = texts
+            .iter()
+            .flat_map(|(_, t)| t.text.iter())
+            .flat_map(|span| span.text.chars());
+        let font = match Font::load_for(builder.stack, &Font::default_id(), chars) {
             Ok(f) => f,
             Err(e) => {
                 log::warn!("font minecraft:default: {e}; text displays are not drawn");

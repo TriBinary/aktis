@@ -8,6 +8,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Unicode text on signs and text displays: characters outside the font's bitmap pages
+  (Chinese, Japanese, most symbols) now draw with the game's Unicode fallback font instead
+  of a hollow box.
+
 - Pass viewer: with Passes on, Render › Show draws one light pass (sun, sky, block light or
   emission) instead of the image, through the exposure and tonemapper, without losing
   samples. Render › Pass PNGs makes renders also write each light pass as a PNG beside the

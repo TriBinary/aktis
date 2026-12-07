@@ -1,15 +1,19 @@
 //! Fonts (M16): `assets/<ns>/font/<id>.json` from the stack, for drawing sign text.
 //!
 //! Providers are read in order and the first one that has a character wins, as in the game.
-//! Supported: `bitmap` (a grid of glyphs in one PNG), `space` (advances only) and
-//! `reference` (another font file, followed up to 8 levels). `unihex`, `ttf` and other
-//! types are skipped (logged), so characters only they cover draw as the missing-glyph box.
-//! A provider's `filter` is honoured for the default options (`uniform` and `jp` off).
+//! Supported: `bitmap` (a grid of glyphs in one PNG), `space` (advances only), `reference`
+//! (another font file, followed up to 8 levels) and `unihex` (M21 task 12: the game's
+//! Unicode fallback, `.hex` files in a zip). `unihex` holds tens of thousands of glyphs, so
+//! only the characters asked for ([`Font::load_for`]) are read, into one extra page. `ttf`
+//! and other types are skipped (logged), so characters only they cover draw as the
+//! missing-glyph box. A provider's `filter` is honoured for the default options (`uniform`
+//! and `jp` off).
 //!
 //! Units are font pixels: the vanilla font is 8 px tall with its baseline 7 px below the
 //! top of a line.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
 
 use serde_json::Value;
 
@@ -18,6 +22,10 @@ use crate::{AssetError, AssetStack, ResourceLocation};
 
 /// How deep `reference` providers are followed.
 const MAX_DEPTH: u32 = 8;
+/// Rows of a `unihex` glyph (texels); they draw 8 font px tall.
+const HEX_ROWS: u32 = 16;
+/// Glyphs per row of the page `unihex` glyphs are packed into.
+const HEX_PAGE_COLUMNS: u32 = 16;
 
 /// One character's metrics and picture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,9 +69,24 @@ impl Font {
 
     /// Loads font `id` (`assets/<ns>/font/<path>.json`) from the stack. Unreadable providers
     /// and pages are logged and skipped; only a missing or unparsable top file is an error.
+    /// `unihex` providers read nothing here: use [`Self::load_for`] for text outside the
+    /// bitmap pages.
     pub fn load(stack: &AssetStack, id: &ResourceLocation) -> Result<Self, AssetError> {
+        Self::load_for(stack, id, std::iter::empty())
+    }
+
+    /// [`Self::load`], with `unihex` providers reading the glyphs of `chars` that no earlier
+    /// provider has (the characters the world's text uses), packed into one page.
+    pub fn load_for(
+        stack: &AssetStack,
+        id: &ResourceLocation,
+        chars: impl IntoIterator<Item = char>,
+    ) -> Result<Self, AssetError> {
         let mut font = Self::empty();
-        font.add_file(stack, id, 0, true)?;
+        let wanted: HashSet<char> = chars.into_iter().collect();
+        let mut hex = HexGlyphs::default();
+        font.add_file(stack, id, 0, true, &wanted, &mut hex)?;
+        font.add_hex_page(hex);
         Ok(font)
     }
 
@@ -140,6 +163,8 @@ impl Font {
         id: &ResourceLocation,
         depth: u32,
         top: bool,
+        wanted: &HashSet<char>,
+        hex: &mut HexGlyphs,
     ) -> Result<(), AssetError> {
         let path = id.asset_path("font", "json");
         let bytes = match stack.read_asset(id, "font", "json") {
@@ -182,7 +207,7 @@ impl Font {
                         log::warn!("font {id}: references nested too deep at {r}");
                         continue;
                     }
-                    self.add_file(stack, &r, depth + 1, false)?;
+                    self.add_file(stack, &r, depth + 1, false, wanted, hex)?;
                 }
                 "space" => {
                     if let Some(Value::Object(adv)) = p.get("advances") {
@@ -190,6 +215,7 @@ impl Font {
                             let mut chars = k.chars();
                             if let (Some(c), None, Some(a)) =
                                 (chars.next(), chars.next(), a.as_f64())
+                                && !hex.has(c)
                             {
                                 self.glyphs.entry(c).or_insert(Glyph {
                                     advance: a as f32,
@@ -200,8 +226,21 @@ impl Font {
                     }
                 }
                 "bitmap" => {
-                    if let Err(e) = self.add_bitmap(stack, p) {
+                    if let Err(e) = self.add_bitmap(stack, p, hex) {
                         log::warn!("font {id}: bitmap provider skipped: {e}");
+                    }
+                }
+                "unihex" => {
+                    let open: Vec<char> = wanted
+                        .iter()
+                        .copied()
+                        .filter(|c| !self.glyphs.contains_key(c) && !hex.has(*c))
+                        .collect();
+                    if open.is_empty() {
+                        continue;
+                    }
+                    if let Err(e) = read_unihex(stack, p, &open, hex) {
+                        log::warn!("font {id}: unihex provider skipped: {e}");
                     }
                 }
                 other => log::debug!("font {id}: `{other}` provider not supported, skipped"),
@@ -210,7 +249,7 @@ impl Font {
         Ok(())
     }
 
-    fn add_bitmap(&mut self, stack: &AssetStack, p: &Value) -> Result<(), String> {
+    fn add_bitmap(&mut self, stack: &AssetStack, p: &Value, hex: &HexGlyphs) -> Result<(), String> {
         let file = p.get("file").and_then(Value::as_str).ok_or("no `file`")?;
         // `file` names the PNG with its extension, under `textures/`.
         let file = file.strip_suffix(".png").unwrap_or(file);
@@ -240,7 +279,7 @@ impl Font {
         let index = self.pages.len();
         for (r, row) in rows.iter().enumerate() {
             for (c, &ch_) in row.iter().enumerate() {
-                if ch_ == '\0' || self.glyphs.contains_key(&ch_) {
+                if ch_ == '\0' || self.glyphs.contains_key(&ch_) || hex.has(ch_) {
                     continue;
                 }
                 let (x, y) = (c as u32 * cw, r as u32 * ch);
@@ -271,6 +310,234 @@ impl Font {
         self.pages.push(page);
         Ok(())
     }
+}
+
+impl Font {
+    /// Packs the `unihex` glyphs read into one page, white on transparent, and adds them.
+    fn add_hex_page(&mut self, hex: HexGlyphs) {
+        if hex.glyphs.is_empty() {
+            return;
+        }
+        let cell = hex
+            .glyphs
+            .values()
+            .map(|g| g.right + 1 - g.left)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let drawn: Vec<(char, &HexGlyph)> = hex
+            .glyphs
+            .iter()
+            .filter(|(_, g)| g.right >= g.left)
+            .map(|(c, g)| (*c, g))
+            .collect();
+        let rows = (drawn.len() as u32).div_ceil(HEX_PAGE_COLUMNS).max(1);
+        let mut page = RgbaImage::new(cell * HEX_PAGE_COLUMNS, rows * HEX_ROWS);
+        let index = self.pages.len();
+        for (i, (c, g)) in drawn.iter().enumerate() {
+            let (x, y) = (
+                (i as u32 % HEX_PAGE_COLUMNS) * cell,
+                (i as u32 / HEX_PAGE_COLUMNS) * HEX_ROWS,
+            );
+            let width = g.right + 1 - g.left;
+            for row in 0..HEX_ROWS {
+                for col in 0..width {
+                    if g.bit(g.left + col, row) {
+                        page.set(i64::from(x + col), i64::from(y + row), [255; 4]);
+                    }
+                }
+            }
+            self.glyphs.insert(
+                *c,
+                Glyph {
+                    advance: g.advance(),
+                    bitmap: Some(GlyphBitmap {
+                        page: index,
+                        x,
+                        y,
+                        width,
+                        height: HEX_ROWS,
+                        scale: 0.5,
+                        top: 0.0,
+                    }),
+                },
+            );
+        }
+        for (c, g) in &hex.glyphs {
+            if g.right < g.left {
+                self.glyphs.insert(
+                    *c,
+                    Glyph {
+                        advance: g.advance(),
+                        bitmap: None,
+                    },
+                );
+            }
+        }
+        self.pages.push(page);
+    }
+}
+
+/// `unihex` glyphs read while loading, by character (added after all providers, as one page).
+#[derive(Default)]
+struct HexGlyphs {
+    glyphs: BTreeMap<char, HexGlyph>,
+}
+
+impl HexGlyphs {
+    fn has(&self, c: char) -> bool {
+        self.glyphs.contains_key(&c)
+    }
+}
+
+/// One `unihex` glyph: 16 rows of `width` bits (8, 12, 16 or 24), leftmost bit first, and
+/// the columns it spans.
+#[derive(Debug, Clone, PartialEq)]
+struct HexGlyph {
+    width: u32,
+    rows: [u32; HEX_ROWS as usize],
+    /// First column drawn.
+    left: u32,
+    /// Last column drawn (below `left` for an empty glyph).
+    right: u32,
+}
+
+impl HexGlyph {
+    fn bit(&self, x: u32, y: u32) -> bool {
+        x < self.width && (self.rows[y as usize] >> (self.width - 1 - x)) & 1 == 1
+    }
+
+    /// Font px the pen moves: half a pixel per texel column spanned, plus the gap.
+    fn advance(&self) -> f32 {
+        let span = (self.right + 1).saturating_sub(self.left);
+        span as f32 / 2.0 + 1.0
+    }
+}
+
+/// Parses one `.hex` line, `<code point>:<hex digits>`: 32, 48, 64 or 96 digits for 16 rows
+/// of 8, 12, 16 or 24 columns. `None` for anything else.
+fn parse_hex_line(line: &str) -> Option<(char, HexGlyph)> {
+    let (cp, data) = line.trim().split_once(':')?;
+    let c = char::from_u32(u32::from_str_radix(cp, 16).ok()?)?;
+    let width = match data.len() {
+        32 => 8,
+        48 => 12,
+        64 => 16,
+        96 => 24,
+        _ => return None,
+    };
+    let digits = width as usize / 4;
+    let mut rows = [0; HEX_ROWS as usize];
+    for (i, row) in rows.iter_mut().enumerate() {
+        *row = u32::from_str_radix(data.get(i * digits..(i + 1) * digits)?, 16).ok()?;
+    }
+    let used = |x: u32| rows.iter().any(|r| (r >> (width - 1 - x)) & 1 == 1);
+    let (left, right) = match (
+        (0..width).find(|&x| used(x)),
+        (0..width).rfind(|&x| used(x)),
+    ) {
+        (Some(l), Some(r)) => (l, r),
+        _ => (1, 0),
+    };
+    Some((
+        c,
+        HexGlyph {
+            width,
+            rows,
+            left,
+            right,
+        },
+    ))
+}
+
+/// A `size_overrides` entry: characters `from..=to` span columns `left..=right`.
+struct SizeOverride {
+    from: char,
+    to: char,
+    left: u32,
+    right: u32,
+}
+
+fn size_overrides(p: &Value) -> Vec<SizeOverride> {
+    let one = |c: &Value| {
+        let mut chars = c.as_str()?.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Some(c),
+            _ => None,
+        }
+    };
+    p.get("size_overrides")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|o| {
+                    Some(SizeOverride {
+                        from: one(o.get("from")?)?,
+                        to: one(o.get("to")?)?,
+                        left: u32::try_from(o.get("left")?.as_u64()?).ok()?,
+                        right: u32::try_from(o.get("right")?.as_u64()?).ok()?,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Reads a `unihex` provider: `hex_file` (`<ns>:<path>`, a zip under `assets/<ns>/`) and
+/// its `.hex` files; keeps the glyphs of `open` it has (the first definition wins), with
+/// `size_overrides` setting their columns.
+fn read_unihex(
+    stack: &AssetStack,
+    p: &Value,
+    open: &[char],
+    hex: &mut HexGlyphs,
+) -> Result<(), String> {
+    let file = p
+        .get("hex_file")
+        .and_then(Value::as_str)
+        .ok_or("no `hex_file`")?;
+    let loc = ResourceLocation::parse(file).map_err(|e| e.to_string())?;
+    let path = format!("assets/{}/{}", loc.namespace(), loc.path());
+    let bytes = stack.read(&path).map_err(|e| e.to_string())?;
+    let mut zip =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("{path}: {e}"))?;
+    let overrides = size_overrides(p);
+    let open: HashSet<char> = open.iter().copied().collect();
+    let mut found = BTreeMap::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| format!("{path}: {e}"))?;
+        let name = entry.name().map(|n| n.into_owned()).unwrap_or_default();
+        if !name.ends_with(".hex") {
+            continue;
+        }
+        let mut text = String::new();
+        if let Err(e) = entry.read_to_string(&mut text) {
+            log::warn!("{path}: {name}: {e}; skipped");
+            continue;
+        }
+        for line in text.lines() {
+            // Only the code point is parsed for the characters not asked for.
+            let Some(c) = line
+                .split_once(':')
+                .and_then(|(cp, _)| u32::from_str_radix(cp.trim(), 16).ok())
+                .and_then(char::from_u32)
+            else {
+                continue;
+            };
+            if !open.contains(&c) || found.contains_key(&c) {
+                continue;
+            }
+            if let Some((c, mut g)) = parse_hex_line(line) {
+                if let Some(o) = overrides.iter().find(|o| (o.from..=o.to).contains(&c)) {
+                    g.left = o.left;
+                    g.right = o.right.min(g.width - 1);
+                }
+                found.insert(c, g);
+            }
+        }
+    }
+    hex.glyphs.extend(found);
+    Ok(())
 }
 
 /// Whether a provider's `filter` holds for the default options (all off).
@@ -363,6 +630,105 @@ mod tests {
         assert_eq!(font.glyph_or_missing('X').advance, 6.0);
         assert_eq!(font.width("A B"), 4.0 + 4.0 + 9.0);
         assert_eq!(font.len(), 4);
+    }
+
+    /// Writes `files` (name, text) into a zip at `path` under the pack.
+    fn write_zip(root: &Path, path: &str, files: &[(&str, String)]) {
+        use std::io::Write;
+        let p = root.join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(p).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, text) in files {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// 16 rows of `width` bits as one `.hex` line.
+    fn hex_line(cp: u32, width: usize, rows: [u32; 16]) -> String {
+        let digits = width / 4;
+        let data: String = rows.iter().map(|r| format!("{r:0digits$X}")).collect();
+        format!("{cp:04X}:{data}")
+    }
+
+    /// M21 task 12: a handmade `unihex` zip fills in the characters the bitmap pages lack,
+    /// only those asked for, with `size_overrides` and the first provider still winning.
+    #[test]
+    fn unihex_glyphs_come_from_a_zipped_hex_file() {
+        let (p, stack) = pack("unihex");
+        let mut zhong = [0x0180; 16];
+        zhong[8] = 0x3FFC;
+        let mut e_acute = [0; 16];
+        e_acute[0] = 0x80;
+        e_acute[15] = 0x01;
+        let mut comma = [0; 16];
+        comma[0] = 0x8000;
+        let text = [
+            hex_line(0x41, 8, [0xFF; 16]),
+            hex_line(0x4E2D, 16, zhong),
+            hex_line(0xE9, 8, e_acute),
+            hex_line(0x3001, 16, comma),
+            hex_line(0x3000, 16, [0; 16]),
+            hex_line(0x2603, 8, [0xFF; 16]),
+            "zz:not a glyph".to_owned(),
+        ]
+        .join("\n");
+        write_zip(
+            &p.0,
+            "assets/test/font/uni.zip",
+            &[("readme.txt", "x".into()), ("glyphs.hex", text)],
+        );
+        write(
+            &p.0,
+            "assets/test/font/uni.json",
+            r#"{"providers":[
+                {"type":"reference","id":"test:inner"},
+                {"type":"unihex","hex_file":"test:font/uni.zip",
+                 "size_overrides":[{"from":"、","to":"ヿ","left":0,"right":15}]}
+            ]}"#
+            .as_bytes(),
+        );
+        let id = ResourceLocation::parse("test:uni").unwrap();
+        let font = Font::load_for(&stack, &id, "A中é、\u{3000}".chars()).unwrap();
+
+        // The bitmap page has `A`: the earlier provider wins.
+        assert_eq!(font.glyph('A').unwrap().advance, 4.0);
+        // 中 spans columns 2..=13: 12 texels at half a font px, plus the gap.
+        let g = font.glyph('中').unwrap();
+        assert_eq!(g.advance, 7.0);
+        let b = g.bitmap.unwrap();
+        assert_eq!((b.width, b.height, b.scale, b.top), (12, 16, 0.5, 0.0));
+        assert_eq!(font.texel(&b, 5, 0), [255; 4], "column 7, the stroke");
+        assert_eq!(font.texel(&b, 0, 0), [0; 4]);
+        assert_eq!(font.texel(&b, 0, 8), [255; 4], "the bar, from column 2");
+        assert_eq!(font.texel(&b, 11, 8), [255; 4]);
+        let e = font.glyph('é').unwrap();
+        assert_eq!((e.advance, e.bitmap.unwrap().width), (5.0, 8));
+        // The override spans all 16 columns, empty ones included.
+        let c = font.glyph('、').unwrap();
+        assert_eq!((c.advance, c.bitmap.unwrap().width), (9.0, 16));
+        // An empty glyph: no picture, advance 1.
+        assert_eq!(
+            *font.glyph('\u{3000}').unwrap(),
+            Glyph {
+                advance: 1.0,
+                bitmap: None
+            }
+        );
+        // Characters not asked for aren't read; `load` reads none.
+        assert!(font.glyph('☃').is_none());
+        assert!(Font::load(&stack, &id).unwrap().glyph('中').is_none());
+        // A missing zip is skipped.
+        let main = ResourceLocation::parse("test:main").unwrap();
+        assert!(
+            Font::load_for(&stack, &main, "中".chars())
+                .unwrap()
+                .glyph('中')
+                .is_none()
+        );
     }
 
     #[test]

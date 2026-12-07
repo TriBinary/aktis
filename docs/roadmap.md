@@ -3138,10 +3138,18 @@ Answers (maintainer, 2026-12-07, all defaults):
       `a_merge_runs_on_a_worker_and_saves_the_render`, and the adaptive GPU test checks the
       lagging count ends a loose-threshold render early (81 of 1 024 spp); 1 123 workspace
       tests pass. Not checked by hand: smoke row 131 (the 100 ms frame check) open.
-- [ ] 12. **Unicode font fallback** (assets) *(M16 leftover, decision 8; assets.md "Fonts")*:
+- [x] 12. **Unicode font fallback** (assets) *(M16 leftover, decision 8; assets.md "Fonts")*:
       the `unihex` provider, so sign and text display text outside the bitmap pages (Chinese
       among it) shows its glyphs instead of the placeholder box. *Verify:* a handmade
       `.hex` file draws its glyph.
+      *Done:* 2026-12-07. `unihex` in `font.rs`: zipped `.hex` files, `size_overrides`;
+      `Font::load_for` reads only the characters the world's signs and text displays use
+      and packs them into one page (scale 0.5, so such signs get 2× supersampling); `ttf`
+      stays skipped. Choices made while building (flagged): advance = span ÷ 2 + 1 font px;
+      an empty glyph advances 1; the first definition in the zip wins; `Font::load` reads
+      no `unihex` glyphs. Tests: `unihex_glyphs_come_from_a_zipped_hex_file`, and
+      `stack_real.rs` loads 中 from a real jar (opt-in, not run here: no jar on this
+      machine); 1 124 workspace tests pass. Not checked by hand: smoke row 132 open.
 
 ### M22: Big worlds II (planned)
 
