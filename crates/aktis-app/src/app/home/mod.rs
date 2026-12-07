@@ -170,7 +170,7 @@ impl AktisApp {
     }
 
     /// The recent-projects path of the open project, if it has one.
-    fn open_recent_path(&self) -> Option<PathBuf> {
+    pub(in crate::app) fn open_recent_path(&self) -> Option<PathBuf> {
         let file = self.project_path.as_deref()?;
         Some(project_dir::root_of(file).unwrap_or(file).to_owned())
     }

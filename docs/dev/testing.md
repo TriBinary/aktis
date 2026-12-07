@@ -621,6 +621,12 @@ M21 task 1 (Image variants) added:
 |---|---|
 | aktis-app | `project_file/tests.rs`: `variants_change_only_sun_sky_and_fog` (`of`, `matches`, `apply` keeps camera and water; a variant with only a name and one sun value reads defaults), `render_variants_makes_one_job_per_variant` (one job per variant in order, "Gate · Dusk" labels, only sun, sky and fog differ from the base, none without variants); the Image round trip carries a variant and a Video project and job snapshots drop them. `history/tests.rs`: `variant_edits_are_steps`. Render variants in the app is checked by hand (smoke-test row 125) |
 
+M21 task 4 (copy settings) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-app | `copy_settings/tests.rs`: `only_the_chosen_groups_change` (each group alone changes something, and copying it back restores the project exactly; clip box and world never copied), `render_keeps_the_shader_pack_and_output_needs_two_videos` (Render keeps the target's shader pack; Output only Video to Video; Camera and Output start unticked). The dialog is checked by hand (smoke-test row 127) |
+
 M21 task 3 (project templates) added:
 
 | Crate | Tests |
@@ -773,5 +779,6 @@ cargo run --release
 | 124 | Image project: Save view twice from different places; ⋯ › Update on the first after moving; Rename and Delete one; Undo three times; Save; reopen. Save view in an untitled project, then Save | Each view shows a small picture of the viewport; Update changes picture and camera; Undo brings back the deleted view with its picture, the old name and the old picture; after reopening the pictures are there and `views/` holds only the pictures in use; the untitled project's picture is written on Save |
 | 125 | Image project, Path Tracer at 64 spp: Save variant; change sun altitude and fog, Save variant; on a saved view press Render variants; Undo the second variant's Update after changing it; save and reopen | Clicking a variant changes sun, sky and fog only and highlights it; the bar counts "1 / 2", "2 / 2"; the strip gets two renders labelled "View · Variant 1" and "View · Variant 2" with their lighting; Cancel during the first stops both; the variants come back after reopening |
 | 126 | Video project at 1280 × 720, 24 fps, ProRes, with an HDR sky map and a fog change: File › Save as Template… "Film" with World off; again with the same name (note shows); Home › New video › Start from › Templates › Film; Create | The dialog switches to Video at 1280 × 720, 24 fps; the new project has the sky map, fog, engine and ProRes output, no world, the default camera and no keys; the template folder appears once in `templates/` |
+| 127 | Image project open, another project with an HDR sky, ProRes Video output and 1024 spp: File › Copy Settings From…, pick it; tick only Sun and sky and Render; Copy; Undo; then copy into a Video project with Output ticked | Output is greyed for the Image project; sun, sky (with its image) and samples change, the camera and fog don't; Undo puts the sun and sky back but keeps the samples; the Video project gets the ProRes output |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

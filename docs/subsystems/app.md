@@ -61,7 +61,8 @@ Tiled frames; ADR 0033).
 
 **Projects II (M21, in progress):** view pictures and undo for view edits (task 2), and
 lighting variants with Render variants (task 1, ADR 0046), see "Image workspace"; project
-templates (task 3, see "Templates").
+templates (task 3, see "Templates"); copying settings from another project (task 4, see
+"Copy settings").
 
 **Block entities (M16):** the loader meshes sign text, banners and heads; player-head skins
 come from the cache, or from Mojang when Home › Minecraft › Skins › Download is on (see
@@ -197,6 +198,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `app/session.rs` | `Session` methods: starting and polling loads, re-centring, uploading and freeing engine geometry, shader-pack builds, reading back the shown image |
 | `app/home/mod.rs` | The Home screen (see "Home screen"): the banner with Projects / Minecraft, the bar (New image / New video / Open / Open file, search, mode filter, sort, grid or list), the Continue card, recents as cards or rows with thumbnails (decoded with `image`, a few per frame, reloaded when `thumbnail.png` changes), each project's menu and its actions (Rename and Move to Trash dialogs, Locate…), dropping a project on the window; `HomePrefs` (saved) |
 | `app/home/new_project.rs` | The New Project dialog (see "New Project dialog") and Create; its values and rules are in `new_project.rs` |
+| `copy_settings.rs` | Copy settings (M21 task 4): `Group` (label, which modes it applies to, ticked at first), `copy` (only the chosen groups; Render keeps the shader pack), `Dialog` (the dialog's picks) |
 | `template.rs` | Project templates (M21 task 3): `dir` (`templates/` in the settings folder), `of` (what a template keeps), `save` (replacing one of the same name), `list` (by name), `copy_scene_files` (sky images into a template or a new project) |
 | `new_project.rs` | `NewProject`: per-mode presets, `take_template`, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
 | `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), Skins › Download (M16), each instance with its client jar and the resource and shader packs added to it (Forget) |
@@ -527,6 +529,7 @@ folder layout are in [scene.md → Project file](scene.md#project-file) and
 | Open Structure… | — | Picks a `.nbt`, `.schem` or `.litematic` file and makes it the open project's world, like choosing a save (M18 task 4, ADR 0040): it loads with the Project panel's instance (without one, a note asks for it) and the camera frames it. Not an undo step, as choosing a save isn't |
 | Save | Cmd/Ctrl-S | Writes the open project folder; Save As when untitled. An older single file `name.aktis.toml` is saved as the folder `name.aktis/` beside it (`name 2.aktis/` … when that name is taken by another folder) and the file is left alone; a note says so |
 | Save As… | Shift-Cmd/Ctrl-S | Asks for a name and place, then writes the folder `<name>.aktis` there (a `.toml` or `.aktis.toml` ending is dropped). An existing project folder is overwritten (the dialog asks first); an existing folder that isn't empty and isn't a project folder is refused |
+| Copy Settings From… | — | Copies chosen groups of settings from another project (M21 task 4, see "Copy settings") |
 | Save as Template… | — | Saves the open project's settings as a template (M21 task 3, see "Templates") |
 
 - **Writing a folder:** creates it if needed, writes `project.aktis.toml` (through a
@@ -1521,6 +1524,29 @@ settings folder's `templates/` (`template.rs`), made by `template::of`:
 The New Project dialog's Start from lists templates by name above the recent projects (see
 "New Project dialog"). There are no built-in templates, and templates are removed in the
 file manager (none of the app's menus deletes one).
+
+### Copy settings (M21 task 4)
+
+File › **Copy Settings From…** (`copy_settings.rs`; behaviour studied in Chunky's
+`SettingsExport`, re-implemented): pick a recent project (the open one isn't listed) or
+**Open…** a project folder, tick groups, **Copy**. Copy is greyed until a project reads and
+a group is ticked; a project that doesn't read shows why.
+
+| Group | Copies | Ticked at first |
+|---|---|---|
+| Camera | `[camera]`: placement and lens (the fly camera's override is dropped) | No |
+| Sun and sky | `[sun]`, `[sky]`; a relative sky image is copied into the open project's folder (an untitled project gets a note to save) | Yes |
+| Water | `[water]` | Yes |
+| Fog | `[fog]` | Yes |
+| Materials | `[[materials]]` | Yes |
+| Post | `[post]` | Yes |
+| Render | `[engine]` but the shader pack and its options (they belong to the instance) | Yes |
+| Output | `[output]`; only from a Video project to a Video project (greyed otherwise) | No |
+
+Only the chosen groups change; world, packs, clip box, props, keys, views and variants are
+never copied. The scene groups are one undo step; Render and Output aren't undo steps, as
+other engine and output settings aren't. In a Video project a keyed value keeps following
+its keys (Copy changes the base scene).
 
 ### Projects and workspaces (M9, design)
 

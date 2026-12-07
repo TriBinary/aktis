@@ -397,6 +397,8 @@ pub struct AktisApp {
     new_project: Option<home::NewProjectDialog>,
     /// File › Save as template… while open (M21 task 3): the name typed and World.
     save_template: Option<(String, bool)>,
+    /// File › Copy Settings From… while open (M21 task 4).
+    copy_settings: Option<crate::copy_settings::Dialog>,
     /// Edit › Reduce motion (saved): UI animations off.
     reduce_motion: bool,
     /// Where the last project was created (saved); `None` = `~/Aktis Projects`.
@@ -617,6 +619,7 @@ impl AktisApp {
             home: home::HomeState::new(saved.home),
             new_project: None,
             save_template: None,
+            copy_settings: None,
             reduce_motion: saved.reduce_motion,
             new_project_location: saved.new_project_location,
             session: Session {
@@ -1027,6 +1030,7 @@ impl eframe::App for AktisApp {
         self.new_project_ui(ui.ctx());
         self.confirm_ui(ui.ctx());
         self.save_template_ui(ui.ctx());
+        self.copy_settings_ui(ui.ctx());
         self.update_title(ui.ctx());
         self.file_shortcuts(ui.ctx());
         self.sync_queue_file();

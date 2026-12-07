@@ -8,6 +8,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Copy settings: File › Copy Settings From… copies chosen groups of settings (camera, sun
+  and sky, water, fog, materials, post, render, output) from another project into the open
+  one. The scene groups are one undo step.
+
 - Project templates: File › Save as Template… saves a project's settings (mode, canvas,
   frame rate, engine, lighting, materials, post, output and variants; the world when asked)
   under a name, and the New Project dialog's Start from lists templates above the recent

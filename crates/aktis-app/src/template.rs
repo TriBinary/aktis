@@ -103,6 +103,11 @@ fn scene_files(project: &ProjectFile) -> impl Iterator<Item = &str> {
         })
 }
 
+/// Whether `project`'s scene names files inside its project folder (a relative sky image).
+pub fn names_files(project: &ProjectFile) -> bool {
+    scene_files(project).next().is_some()
+}
+
 /// Copies the files `project`'s scene names from the project folder `from` into `to`
 /// (Save as template, and a new project made from a template or another project). Files
 /// missing in `from` are skipped.

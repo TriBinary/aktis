@@ -3076,9 +3076,17 @@ Answers (maintainer, 2026-12-07, all defaults):
       names; no delete or rename in the app (open question). Tests: 3 new (template
       contents, save/list/replace, a new project from a template); 1 115 workspace tests
       pass. Not checked by hand: smoke row 126 open.
-- [ ] 4. **Copy settings between projects** (app) *(Chunky: SettingsExport)*: choose groups
+- [x] 4. **Copy settings between projects** (app) *(Chunky: SettingsExport)*: choose groups
       (camera, sky, water, fog, materials, output) to copy from another project. *Verify:* only
       the chosen groups change.
+      *Done:* 2026-12-07. `copy_settings.rs`; File › Copy Settings From… (a recent project
+      or Open… a folder, eight groups with Post and Render added). Choices made while
+      building (flagged): Camera and Output start unticked, the rest ticked; Sun and sky is
+      `[sun]` and `[sky]` only (not night, clouds or weather) and copies a relative sky
+      image into the project folder; Render is `[engine]` without the shader pack and its
+      options; Output only Video to Video; the scene groups are one undo step, Render and
+      Output aren't undone (like other engine settings). Tests: 2 new; 1 117 workspace tests
+      pass. Not checked by hand: smoke row 127 open.
 - [ ] 5. **Inspect a block** (app): click a block in the viewport to see its state and
       material, and jump to its material override (M14). *Verify:* CPU pick test.
 - [ ] 6. **Diorama preset** (app): orthographic camera (M11), clip box (M18) and transparent

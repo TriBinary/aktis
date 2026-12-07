@@ -370,22 +370,13 @@ impl AktisApp {
         );
         self.playback.pause();
         self.output = file.output.clone();
-        self.engine = file.engine.kind;
+        self.apply_render_settings(&file.engine);
         self.shader_pack_override = None;
-        let pt = &mut self.session.path_tracer.settings;
-        pt.target_spp = file.engine.spp;
-        pt.max_bounces = file.engine.bounces;
-        pt.pbr = file.engine.pbr;
-        file.engine.lighting.apply(pt);
-        self.denoise_settings.enabled = file.engine.denoise;
-        self.denoise_settings.temporal = file.engine.temporal_denoise;
-        self.snapshot_every = file.engine.snapshot_every;
         self.shader_options = file.engine.shader_options.clone();
         self.shader_options_applied = self.shader_options.clone();
         self.shader_options_edited = None;
         self.shader_options_seeded.clear();
         self.pack_options.path.clear();
-        self.dump_every = file.engine.dump_every;
         self.session.viewport.invalidate();
 
         // Project panel: the instance by game folder, else by jar.
@@ -555,6 +546,163 @@ impl AktisApp {
             }
         }
     }
+    /// Takes `engine`'s render settings (engine, samples, bounces, PBR, lighting, denoise,
+    /// snapshots, dumps); the shader pack and its options are left alone.
+    pub(in crate::app) fn apply_render_settings(&mut self, engine: &EngineSection) {
+        self.engine = engine.kind;
+        let pt = &mut self.session.path_tracer.settings;
+        pt.target_spp = engine.spp;
+        pt.max_bounces = engine.bounces;
+        pt.pbr = engine.pbr;
+        engine.lighting.apply(pt);
+        self.denoise_settings.enabled = engine.denoise;
+        self.denoise_settings.temporal = engine.temporal_denoise;
+        self.snapshot_every = engine.snapshot_every;
+        self.dump_every = engine.dump_every;
+    }
+
+    /// File › Copy Settings From… (M21 task 4): pick a project, tick groups, Copy. The
+    /// scene's groups are one undo step; Render and Output, like other engine settings,
+    /// aren't undone.
+    pub(in crate::app) fn copy_settings_ui(&mut self, ctx: &egui::Context) {
+        use crate::copy_settings::Group;
+        let Some(mut dialog) = self.copy_settings.take() else {
+            return;
+        };
+        let open = self.open_recent_path();
+        let entries: Vec<(PathBuf, String)> = self
+            .recent
+            .list
+            .iter()
+            .filter(|e| e.exists() && Some(&e.path) != open.as_ref())
+            .map(|e| (e.path.clone(), e.name.clone()))
+            .collect();
+        let mut picked = None;
+        let mut answer = None;
+        let modal = theme::modal(ctx, egui::Id::unique("copy_settings")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading("Copy settings");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let label = dialog.source.as_ref().map_or("Choose".to_owned(), |p| {
+                    entries
+                        .iter()
+                        .find(|(e, _)| e == p)
+                        .map_or_else(|| project_dir::display_name(Some(p)), |(_, n)| n.clone())
+                });
+                egui::ComboBox::from_id_salt("copy_settings_source")
+                    .selected_text(label)
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for (path, name) in &entries {
+                            if ui
+                                .selectable_label(dialog.source.as_ref() == Some(path), name)
+                                .clicked()
+                            {
+                                picked = Some(path.clone());
+                            }
+                        }
+                        if entries.is_empty() {
+                            ui.weak("No projects");
+                        }
+                    });
+                if ui.button("Open…").clicked()
+                    && let Some(dir) = rfd::FileDialog::new()
+                        .set_title("Copy settings from")
+                        .pick_folder()
+                {
+                    picked = Some(dir);
+                }
+            });
+            if let Some(Err(e)) = &dialog.read {
+                theme::warn(ui, e.as_str());
+            }
+            let source_mode = match &dialog.read {
+                Some(Ok(p)) => Some(p.mode),
+                _ => None,
+            };
+            ui.add_space(4.0);
+            ui.add_enabled_ui(source_mode.is_some(), |ui| {
+                for (i, g) in Group::ALL.into_iter().enumerate() {
+                    let applies = source_mode.is_none_or(|m| g.applies(self.mode, m));
+                    ui.add_enabled(applies, egui::Checkbox::new(&mut dialog.on[i], g.label()))
+                        .on_disabled_hover_text("Video to video");
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let ok = !dialog.chosen(self.mode).is_empty();
+                if ui.add_enabled(ok, theme::primary("Copy")).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if let Some(path) = picked {
+            dialog.read = Some(
+                project_dir::locate(&path)
+                    .and_then(|l| ProjectFile::read(&l.file()))
+                    .map_err(|e| format!("{e:#}")),
+            );
+            dialog.source = Some(path);
+        }
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        match answer {
+            None => self.copy_settings = Some(dialog),
+            Some(false) => {}
+            Some(true) => {
+                let groups = dialog.chosen(self.mode);
+                if let (Some(Ok(source)), Some(path)) = (&dialog.read, &dialog.source) {
+                    self.copy_settings_from(source, path, &groups);
+                }
+            }
+        }
+    }
+
+    /// Copies `groups` from `source` (read from `path`) into the open project.
+    fn copy_settings_from(
+        &mut self,
+        source: &ProjectFile,
+        path: &Path,
+        groups: &[crate::copy_settings::Group],
+    ) {
+        use crate::copy_settings::Group;
+        let mut file = self.project_snapshot();
+        crate::copy_settings::copy(&mut file, source, groups);
+        self.scene = file.scene.clone();
+        if groups.contains(&Group::Camera) {
+            self.camera_override = CameraOverride::default();
+        }
+        if groups.contains(&Group::Render) {
+            self.apply_render_settings(&file.engine);
+        }
+        if groups.contains(&Group::Output) {
+            self.output = file.output.clone();
+        }
+        // The sky images the copied sky names come along.
+        if groups.contains(&Group::Sky)
+            && let Ok(project_dir::Location::Folder(from)) = project_dir::locate(path)
+        {
+            match self.project_root() {
+                Some(to) => {
+                    if let Err(e) = crate::template::copy_scene_files(&file, &from, &to) {
+                        self.project_notes.push((true, format!("{e:#}")));
+                    }
+                }
+                None if crate::template::names_files(&file) => self
+                    .project_notes
+                    .push((false, "Save the project to keep its sky image".to_owned())),
+                None => {}
+            }
+        }
+        log::info!("copied {groups:?} from {}", path.display());
+        self.session.viewport.invalidate();
+    }
+
     /// The Save as template dialog: a name (a taken one replaces that template) and World.
     pub(in crate::app) fn save_template_ui(&mut self, ctx: &egui::Context) {
         let Some((name, world)) = &mut self.save_template else {

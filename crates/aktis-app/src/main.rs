@@ -5,6 +5,7 @@ mod app;
 mod autosave;
 mod budget;
 mod cli;
+mod copy_settings;
 mod denoising;
 mod dumps;
 mod ffmpeg;
