@@ -28,7 +28,7 @@ finishes.
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Done |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Done |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Planned |
-| M23 | Platforms & signing | Windows smoke tests M3–M20, signed and notarized builds | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M21, signed and notarized builds, Finder opening projects, Chinese UI | Planned |
 | M24 | Shader-pack compatibility III | Photon, Sildur's Vibrant and Complementary Unbound, Iris feature flags, image writes from vertex stages | Planned |
 
 ## Releases
@@ -38,7 +38,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M21–M24)" at the end of this file.
+What's planned next is under "Planned milestones (M22–M24)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -2970,29 +2970,7 @@ documented where they are:
   aren't reprojected), tiled frames aren't blended, a resumed job restarts the history,
   and the pass's cost on large frames isn't measured.
 
-## Planned milestones (M21–M24)
-
-Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
-and the subsystem docs' open questions, plus features studied in
-[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
-but each one stands on its own and can be started in any order.
-
-Rules for building them:
-
-- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
-  default an agent would pick. Ask them, together with anything new, before writing code. Write
-  the answers into the milestone, the way M2–M14 record theirs.
-- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
-  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
-  code or assets (for example its aperture-mask images or built-in water normal map).
-- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
-  brackets.
-- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
-  file-format or engine-architecture choices.
-- New scene and project fields are optional and fall back to defaults, so older projects still
-  open ([scene.md → File format](subsystems/scene.md#file-format)).
-
-### M21: Projects II (done)
+## M21: Projects II (done)
 
 Goal: workspace comfort. Items from M9 and [app.md](subsystems/app.md#open-questions).
 
@@ -3192,6 +3170,44 @@ Answers (maintainer, 2026-12-07, all defaults):
       `stack_real.rs` loads 中 from a real jar (opt-in, not run here: no jar on this
       machine); 1 124 workspace tests pass. Not checked by hand: smoke row 132 open.
 
+M21 closed on 2026-12-07 (maintainer): reviewed and smoke-tested on macOS (rows 124–135).
+Leftovers: the Windows (DX12/Vulkan) smoke test (rows 124–132, 134–135; row 133 is macOS
+only) and Finder opening a double-clicked project (answer 11, ADR 0047), both M23 tasks 1
+and 4; the Chinese UI (answer 12), M23 task 5. Accepted limits stay documented where they
+are:
+- `app.md`: a variant holds only sun, sky and fog; autosave doesn't write view pictures;
+  templates can't be renamed or deleted in the app; a merge finishing after its project
+  closed leaves its files unlisted; back tabs aren't restored after a restart and untitled
+  back projects aren't autosaved; one field per English text, and error chains, log lines
+  and command-line text stay in English.
+- `path-tracer.md`: adaptive sampling's count lags a pass or two.
+- `assets.md`: `unihex` advances and "first definition wins" aren't checked against the
+  game; `ttf` providers stay skipped.
+- ADR 0048: no floating panes; the bottom pane keeps its size when the Timeline is
+  collapsed.
+
+## Planned milestones (M22–M24)
+
+Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
+and the subsystem docs' open questions, plus features studied in
+[Chunky](https://github.com/chunky-dev/chunky) (2026-12-03). Milestones are in suggested order,
+but each one stands on its own and can be started in any order.
+
+Rules for building them:
+
+- **Clarify first** (CLAUDE.md §2). Each milestone lists its **Decisions**: questions with the
+  default an agent would pick. Ask them, together with anything new, before writing code. Write
+  the answers into the milestone, the way M2–M14 record theirs.
+- **Chunky is GPL-3.0** (CLAUDE.md rule 6). Read it only to understand behaviour; re-implement
+  from that understanding and name the Chunky class you read in the subsystem doc. Never copy its
+  code or assets (for example its aperture-mask images or built-in water normal map).
+- Tasks marked *(Chunky)* come from Chunky; the others come from the milestone or doc in
+  brackets.
+- Every task updates its subsystem doc, `CHANGELOG.md` and this file. Make an ADR for
+  file-format or engine-architecture choices.
+- New scene and project fields are optional and fall back to defaults, so older projects still
+  open ([scene.md → File format](subsystems/scene.md#file-format)).
+
 ### M22: Big worlds II (planned)
 
 Goal: bigger and smoother worlds. Items from [far-terrain.md](subsystems/far-terrain.md#open-questions).
@@ -3226,12 +3242,21 @@ Goal: bigger and smoother worlds. Items from [far-terrain.md](subsystems/far-ter
 ### M23: Platforms & signing (planned)
 
 Goal: the Windows build checked by hand and both platforms signed. Needs the maintainer
-(hardware and certificates), so an agent can only prepare it. See
+(hardware, certificates and a translator), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M20 rows (DX12 and Vulkan).
+- [ ] 1. **Windows smoke tests** for M3–M21 rows (DX12 and Vulkan; M21: rows 124–132,
+      134–135).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow.
 - [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
+- [ ] 4. **Finder opens projects** (app) *(M21 leftover, answer 11; ADR 0047, app.md)*:
+      handle macOS "open document" events, so a double-clicked `.aktis` package opens in
+      Aktis (in a new tab when it's already running). *Verify:* with the installed app,
+      a double-click opens the project.
+- [ ] 5. **Chinese UI** (app) *(M21 leftover, answer 12; app.md "UI text")*: a Chinese
+      table (`Lang` variant, every `Strings` field filled), a language choice, and a UI
+      font with CJK glyphs (licence checked, both platforms). *Verify:* the table
+      compiles and the UI shows Chinese without missing glyphs.
 
 ### M24: Shader-pack compatibility III (planned)
 

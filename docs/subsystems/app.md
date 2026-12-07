@@ -59,11 +59,15 @@ and Merge… (see "Render dumps"), Render › Adaptive, and `aktis render` (see 
 ADR 0032); path-traced frames past the GPU's limits render in tiles (see "Render queue" →
 Tiled frames; ADR 0033).
 
-**Projects II (M21, in progress):** view pictures and undo for view edits (task 2), and
-lighting variants with Render variants (task 1, ADR 0046), see "Image workspace"; project
-templates (task 3, see "Templates"); copying settings from another project (task 4, see
-"Copy settings"); the Camera tab's Diorama preset (task 6, see "Video workspace"); inspecting a block (task
-5, see "Inspect a block").
+**Projects II (M21, done 2026-12-07; ADRs 0046–0049):** view pictures and undo for view
+edits (task 2), and lighting variants with Render variants (task 1), see "Image
+workspace"; project templates (task 3, see "Templates"); copying settings from another
+project (task 4, see "Copy settings"); the Camera tab's Diorama preset (task 6, see "Video
+workspace"); inspecting a block (task 5, see "Inspect a block"); a pass viewer and pass
+PNGs (task 10); Merge… and the adaptive count off the UI thread (task 11); `.aktis` as a
+macOS document package (task 8, see "Project files"); docked panes (task 7a, see
+"Workspace layout") and several open projects (task 7b, see "Open projects"); all UI text
+from one table (task 9, see "UI text").
 
 **Block entities (M16):** the loader meshes sign text, banners and heads; player-head skins
 come from the cache, or from Mojang when Home › Minecraft › Skins › Download is on (see
@@ -1758,8 +1762,8 @@ project file, if any, joins the recents).
   a big radius takes seconds.)
 - Raw mouse motion units differ by platform (macOS vs Windows raw input), so look speed may
   feel different on each. (Default: tune with a sensitivity setting if it does.)
-- Translations (English + Chinese)? (Default: English first, keep strings in one module so
-  i18n can be added later.)
+- Translations: English in one table since M21 task 9 (see "UI text"); Chinese is M23
+  task 5.
 - M9: the render queue becomes per project (saved as `queue.toml` in the project folder)
   and runs only while that project is open. (Default: accept; a global queue across
   projects can come later if needed.)
@@ -1772,8 +1776,7 @@ project file, if any, joins the recents).
 - M15: the dump hash changes when a post setting is keyed on the timeline, so such dumps
   don't continue after a post edit. (Default: accept.)
 - M21 task 8 (ADR 0047): double-clicking a project in Finder starts Aktis on Home without
-  opening it (Apple "open document" events aren't handled). (Decided at M21: out of
-  scope.)
+  opening it (Apple "open document" events aren't handled). (Moved to M23 task 4.)
 - M21 task 11: a merge that finishes after its project was closed leaves its PNG and EXR
   in `renders/` without a history entry. (Default: accept.)
 - M21 task 3: templates can't be renamed or deleted in the app (use the file manager in
@@ -1783,5 +1786,3 @@ project file, if any, joins the recents).
 - M21 task 2: autosave writes only the project file, so a recovered project loses the
   pictures of views saved since the last Save (the views come back without them).
   (Default: accept.)
-- M9: on macOS the `.aktis` folder could be a document package (one icon in Finder),
-  which needs a UTI in the app's `Info.plist`. (Default: plain folder first.)
