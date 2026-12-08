@@ -633,6 +633,54 @@ impl GridLayout {
                 + self.list_alloc.capacity())
     }
 
+    /// Moves the grid to chunk columns `lo` .. `lo + n` (a moved selection, M22 task 1),
+    /// keeping its height: the chunks in both keep their ranges and bricks, those left
+    /// outside give theirs back, and new ones start empty.
+    fn move_box(&mut self, lo: IVec2, n: UVec2) {
+        let old = std::mem::take(&mut self.slots);
+        let old_bricks = std::mem::take(&mut self.bricks);
+        let (old_min, old_n, old_dims) = (self.chunk_min, self.chunks, self.dims);
+        self.chunk_min = lo;
+        self.chunks = n;
+        self.dims = UVec3::new(n.x * 2, old_dims.y, n.y * 2);
+        self.grid_min.x = lo.x * 16 - self.origin.x;
+        self.grid_min.z = lo.y * 16 - self.origin.z;
+        self.slots = vec![ChunkSlots::default(); (n.x * n.y) as usize];
+        self.bricks = vec![EMPTY_BRICK; self.dims.element_product() as usize];
+        let (mut kept, mut freed) = (0, 0);
+        for (i, s) in old.into_iter().enumerate() {
+            let i = i as u32;
+            let c = old_min + IVec2::new((i % old_n.x) as i32, (i / old_n.x) as i32);
+            let Some(j) = self.chunk_index(c) else {
+                self.quad_alloc
+                    .free(u64::from(s.quads.0), u64::from(s.quads.1));
+                let (from, len) = (s.quads.0 as usize, s.quads.1 as usize);
+                self.infos[from..from + len].fill(QuadInfo::default());
+                self.brick_alloc
+                    .free(u64::from(s.brick_data.0), u64::from(s.brick_data.1));
+                self.list_alloc
+                    .free(u64::from(s.lists.0), u64::from(s.lists.1));
+                freed += 1;
+                continue;
+            };
+            self.slots[j] = s;
+            kept += 1;
+            // Its 2 × 2 columns of bricks.
+            let (a, b) = (c - old_min, c - lo);
+            for bz in 0..2 {
+                for by in 0..old_dims.y {
+                    for bx in 0..2 {
+                        let from = UVec3::new(a.x as u32 * 2 + bx, by, a.y as u32 * 2 + bz);
+                        let to = UVec3::new(b.x as u32 * 2 + bx, by, b.y as u32 * 2 + bz);
+                        let index = |p: UVec3, d: UVec3| (p.x + d.x * (p.y + d.y * p.z)) as usize;
+                        self.bricks[index(to, self.dims)] = old_bricks[index(from, old_dims)];
+                    }
+                }
+            }
+        }
+        log::info!("quad grid: moved to chunk {lo}, {kept} chunk columns kept, {freed} freed");
+    }
+
     /// Re-derives the quads of chunk columns `chunks` from `mesh` (the same mesh with those
     /// chunks re-meshed, [`WorldMesh::replace_chunks`]) and the bricks of every chunk
     /// within one of them; returns what to write to the GPU pools. On an error nothing
@@ -645,11 +693,33 @@ impl GridLayout {
         let start = Instant::now();
         let mut changed: Vec<IVec2> = chunks.iter().copied().collect();
         changed.sort_by_key(|c| (c.y, c.x));
+        // A moved selection (M22 task 1) moves the box first; changed chunks left outside
+        // it must be empty.
+        let to_chunk = |p: IVec3| IVec2::new(p.x.div_euclid(16), p.z.div_euclid(16));
+        // The box as `QuadGrid::build` sizes it: the meshed chunks and the selection's,
+        // plus the ring.
+        let moved = mesh.selection.map(|sel| {
+            let (lo, hi) = mesh
+                .chunks()
+                .fold((to_chunk(sel.min), to_chunk(sel.max)), |(a, b), (c, _)| {
+                    (a.min(c), b.max(c))
+                });
+            (lo - 1, (hi - lo + 3).as_uvec2())
+        });
+        let moved = moved.filter(|&(lo, n)| (lo, n) != (self.chunk_min, self.chunks));
+        let inside = |c: IVec2| match moved {
+            Some((lo, n)) => {
+                let l = c - lo;
+                l.x >= 0 && l.y >= 0 && (l.x as u32) < n.x && (l.y as u32) < n.y
+            }
+            None => self.chunk_index(c).is_some(),
+        };
         for &c in &changed {
-            if self.chunk_index(c).is_none() {
+            if !inside(c) && !mesh.chunk(c).is_empty() {
                 return Err(UpdateError::Outside(c));
             }
         }
+        changed.retain(|&c| inside(c));
         let new: Vec<ChunkQuads> = changed
             .par_iter()
             .map(|&c| chunk_quads(mesh.chunk(c), self.origin))
@@ -664,6 +734,9 @@ impl GridLayout {
         };
         if !new.iter().all(|n| n.quads.iter().all(fits)) {
             return Err(UpdateError::Height);
+        }
+        if let Some((lo, n)) = moved {
+            self.move_box(lo, n);
         }
         let mut patch = GridPatch::default();
         // New quad ranges.

@@ -254,8 +254,17 @@ pub(crate) fn load(
     dir: &Path,
     selection: &Selection,
 ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
+    load_in(dir, selection, selection.chunks())
+}
+
+/// [`load`] reading only the entity chunks `chunks` (an area that moves, M22 task 1).
+pub(crate) fn load_in(
+    dir: &Path,
+    selection: &Selection,
+    chunks: impl IntoIterator<Item = (i32, i32)>,
+) -> Result<(Vec<Entity>, EntityStats), WorldError> {
     let mut by_region: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
-    for (cx, cz) in selection.chunks() {
+    for (cx, cz) in chunks {
         by_region
             .entry((cx.div_euclid(32), cz.div_euclid(32)))
             .or_default()

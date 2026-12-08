@@ -466,17 +466,21 @@ pub fn mesh_chunks(
         entities,
         assets,
         assets.cave_mask().as_deref(),
+        grid.selection().min,
         chunks,
     )
 }
 
-/// [`mesh_chunks`] with cave mask `mask` in place of the one set in `assets`: a live
-/// reload meshes with its new mask before the main thread swaps it in (M22 task 5).
+/// [`mesh_chunks`] with cave mask `mask` in place of the one set in `assets`, and with
+/// [`WorldMesh::origin`] `origin` in place of the selection's minimum corner: a live
+/// reload meshes with its new mask before the main thread swaps it in (M22 task 5), and
+/// a moved area keeps the origin of the mesh it patches (M22 task 1).
 pub fn mesh_chunks_masked(
     grid: &BlockGrid,
     entities: &[Entity],
     assets: &MeshAssets,
     mask: Option<&CaveMask>,
+    origin: IVec3,
     chunks: &HashSet<IVec2>,
 ) -> WorldMesh {
     let mut keys: Vec<IVec3> = grid
@@ -490,7 +494,7 @@ pub fn mesh_chunks_masked(
         .map(|&key| mesh_section(grid, assets, mask, key))
         .collect();
     let mut mesh = WorldMesh {
-        origin: grid.selection().min,
+        origin,
         selection: Some(*grid.selection()),
         ..WorldMesh::default()
     };

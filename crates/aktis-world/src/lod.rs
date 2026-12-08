@@ -304,20 +304,42 @@ pub struct FarStats {
 /// column, `floor` the highest block that isn't one; plants count as tops (the heightmap
 /// would skip them). Ids are the grid's.
 pub fn grid_columns(grid: &crate::BlockGrid) -> Vec<(i32, i32, Vec<Column>)> {
-    let sel = grid.selection();
-    let states = grid.states();
-    let air: Vec<bool> = states.iter().map(|(_, s)| is_air(&s.name)).collect();
-    let fluid: Vec<bool> = states.iter().map(|(_, s)| is_fluid(&s.name)).collect();
-    let (y0, y1) = (sel.min.y, sel.max.y);
-    let mut out = Vec::new();
-    for (cx, cz) in sel.chunks() {
-        // Whole chunks only.
+    let scan = GridScan::new(grid);
+    grid.selection()
+        .chunks()
+        .filter_map(|(cx, cz)| Some((cx, cz, scan.chunk(cx, cz)?)))
+        .collect()
+}
+
+/// Scans a grid's whole chunks into level-0 columns ([`grid_columns`]).
+struct GridScan<'a> {
+    grid: &'a crate::BlockGrid,
+    air: Vec<bool>,
+    fluid: Vec<bool>,
+}
+
+impl<'a> GridScan<'a> {
+    fn new(grid: &'a crate::BlockGrid) -> Self {
+        let states = grid.states();
+        Self {
+            grid,
+            air: states.iter().map(|(_, s)| is_air(&s.name)).collect(),
+            fluid: states.iter().map(|(_, s)| is_fluid(&s.name)).collect(),
+        }
+    }
+
+    /// Chunk `(cx, cz)`'s 256 columns; `None` unless the selection holds it whole.
+    fn chunk(&self, cx: i32, cz: i32) -> Option<Vec<Column>> {
+        let grid = self.grid;
+        let sel = grid.selection();
+        let (air, fluid) = (&self.air, &self.fluid);
+        let (y0, y1) = (sel.min.y, sel.max.y);
         if cx * 16 < sel.min.x
             || cx * 16 + 15 > sel.max.x
             || cz * 16 < sel.min.z
             || cz * 16 + 15 > sel.max.z
         {
-            continue;
+            return None;
         }
         let mut cols = Vec::with_capacity(256);
         for i in 0..256 {
@@ -371,9 +393,8 @@ pub fn grid_columns(grid: &crate::BlockGrid) -> Vec<(i32, i32, Vec<Column>)> {
             }
             cols.push(column);
         }
-        out.push((cx, cz, cols));
+        Some(cols)
     }
-    out
 }
 
 /// One chunk's columns with block states local to the chunk.
@@ -402,14 +423,22 @@ impl ParsedFar {
             .map(|s| states.intern(s))
             .collect::<Result<_, _>>()?;
         let biome_ids: Vec<BiomeId> = self.biomes.iter().map(|n| biomes.intern(n)).collect();
-        Ok(self.columns.into_iter().map(move |c| Column {
-            state: ids[usize::from(c.state)],
-            floor_state: ids[usize::from(c.floor_state)],
-            biome: biome_ids
-                .get(usize::from(c.biome))
-                .copied()
-                .unwrap_or(PLAINS),
-            ..c
+        // An empty column stays `Column::EMPTY`, whatever the palette holds, so a column
+        // read from disk equals one scanned from blocks.
+        Ok(self.columns.into_iter().map(move |c| {
+            if c.is_empty() {
+                Column::EMPTY
+            } else {
+                Column {
+                    state: ids[usize::from(c.state)],
+                    floor_state: ids[usize::from(c.floor_state)],
+                    biome: biome_ids
+                        .get(usize::from(c.biome))
+                        .copied()
+                        .unwrap_or(PLAINS),
+                    ..c
+                }
+            }
         }))
     }
 }
@@ -546,6 +575,95 @@ pub(crate) fn reload(
     let mut out = FarTerrain::from_chunks(far.area, kept.chain(read_again));
     out.detail = far.detail.clone();
     Ok(out)
+}
+
+/// `far` moved to `area` (an area that moves, M22 task 1, decision 4): a chunk that keeps
+/// its level or gets a coarser one comes from the columns in hand; a chunk the old detail
+/// area held comes from `detail`'s blocks ([`grid_columns`]); only the rest is read. New
+/// block states and biomes are interned into `states` and `biomes`. Returns the far
+/// terrain and how many chunks were read.
+pub(crate) fn moved(
+    region_dir: Option<&Path>,
+    far: &FarTerrain,
+    area: FarArea,
+    detail: &crate::BlockGrid,
+    states: &mut BlockStates,
+    biomes: &mut Biomes,
+) -> Result<(FarTerrain, usize), WorldError> {
+    let scan = GridScan::new(detail);
+    let mut chunks: Vec<(i32, i32, u8, Vec<Column>)> = Vec::new();
+    let mut to_read: BTreeMap<(i32, i32), Vec<ChunkAt>> = BTreeMap::new();
+    let (x0, z0, r) = (area.center.0, area.center.1, area.far_radius);
+    for cz in z0 - r..=z0 + r {
+        for cx in x0 - r..=x0 + r {
+            let Some(level) = area.level(cx, cz) else {
+                continue;
+            };
+            if far.area.level(cx, cz).is_some_and(|old| old <= level) {
+                // Read before at this level or a finer one: what it holds stands (a gap
+                // stays a gap).
+                if let Some((c, cols)) = far.get(cx, cz) {
+                    chunks.push((cx, cz, level, coarsen(cols, c.level, level)));
+                }
+                continue;
+            }
+            if far.in_detail(cx, cz)
+                && let Some(cols) = scan.chunk(cx, cz)
+            {
+                if cols.iter().any(|c| !c.is_empty()) {
+                    chunks.push((cx, cz, level, downsample(&cols, level)));
+                }
+                continue;
+            }
+            to_read
+                .entry((cx.div_euclid(32), cz.div_euclid(32)))
+                .or_default()
+                .push((cx, cz, level));
+        }
+    }
+    let read = to_read.values().map(Vec::len).sum();
+    if let Some(dir) = region_dir {
+        let regions: Vec<_> = to_read.into_iter().collect();
+        let parsed: Vec<Vec<FarRead>> = regions
+            .par_iter()
+            .map(|(r, asked)| read_region(dir, *r, asked))
+            .collect::<Result<_, _>>()?;
+        for got in parsed {
+            for chunk in got {
+                if let FarRead::Parsed(p) = chunk {
+                    let (cx, cz, level) = (p.cx, p.cz, p.level);
+                    chunks.push((cx, cz, level, p.intern(states, biomes)?.collect()));
+                }
+            }
+        }
+    }
+    Ok((FarTerrain::from_chunks(area, chunks), read))
+}
+
+/// Columns of level `from` (`side(from)²`) taken to the coarser level `to`, keeping the
+/// highest of each block like [`downsample`] (ties may pick another column than a fresh
+/// read, which sees every column).
+fn coarsen(cols: &[Column], from: u8, to: u8) -> Vec<Column> {
+    if to <= from {
+        return cols.to_vec();
+    }
+    let (n_in, n, step) = (side(from), side(to), 1usize << (to - from));
+    let mut out = Vec::with_capacity(n * n);
+    for bz in 0..n {
+        for bx in 0..n {
+            let mut best = Column::EMPTY;
+            for z in bz * step..(bz + 1) * step {
+                for x in bx * step..(bx + 1) * step {
+                    let c = cols[z * n_in + x];
+                    if best.is_empty() || (!c.is_empty() && c.top > best.top) {
+                        best = c;
+                    }
+                }
+            }
+            out.push(best);
+        }
+    }
+    out
 }
 
 /// Reads and parses one region's far chunks, one after another (regions run in parallel).
@@ -1394,6 +1512,56 @@ pub(crate) mod tests {
         // Chunks not asked for are kept as they were.
         let kept = reload(&dir, &far, &[(2, 0)], &mut states, &mut biomes).unwrap();
         assert_eq!(kept, far);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn moved_far_terrain_matches_a_fresh_load_and_reads_only_new_chunks() {
+        let dir = handmade_region("move");
+        let fresh = |area: &FarArea, states: &mut BlockStates, biomes: &mut Biomes| {
+            load(&dir, area, None, states, biomes, |_, _| {}).unwrap().0
+        };
+        // The detail chunk (0, 0), loaded whole, becomes far: scanned from the blocks.
+        let detail = crate::load::load(
+            &dir,
+            &crate::Selection::new(glam::IVec3::new(0, -64, 0), glam::IVec3::new(15, 319, 15)),
+            None,
+            |_, _| {},
+        )
+        .unwrap()
+        .0;
+        // Far ids join the detail grid's tables, as in the loader.
+        let mut states = detail.states().clone();
+        let mut biomes = detail.biome_map().biomes().clone();
+        let a = FarArea {
+            center: (0, 0),
+            detail_radius: 0,
+            far_radius: 4,
+        };
+        let far = fresh(&a, &mut states, &mut biomes);
+        assert!(far.get(0, 0).is_none() && far.get(1, 0).is_some());
+        // Moved one chunk east: (0, 0) leaves the detail area, x = 5 enters.
+        let b = FarArea {
+            center: (1, 0),
+            ..a
+        };
+        let (m, read) = moved(Some(&dir), &far, b, &detail, &mut states, &mut biomes).unwrap();
+        assert_eq!(read, 9, "only the entering column");
+        assert_eq!(m, fresh(&b, &mut states, &mut biomes));
+        // Far enough west that level-0 chunks turn level 1: coarsened in hand.
+        let c = FarArea {
+            center: (-17, 0),
+            detail_radius: -1,
+            far_radius: 20,
+        };
+        let whole = FarArea {
+            detail_radius: -1,
+            ..a
+        };
+        let far = fresh(&whole, &mut states, &mut biomes);
+        let (m, _) = moved(Some(&dir), &far, c, &detail, &mut states, &mut biomes).unwrap();
+        assert_eq!(m.get(1, 0).map(|(c, _)| c.level), Some(1));
+        assert_eq!(m, fresh(&c, &mut states, &mut biomes));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

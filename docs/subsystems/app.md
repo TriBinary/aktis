@@ -220,6 +220,7 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `loader.rs` | `LoadTask`: opens the world, with a `Budget` lowers the radius to fit it (`fit`: saved chunks from region headers), reads the far terrain beyond the detail radius into the grid's block-state table and, for the preview, meshes it (`build_far_mesh`; M8 task 6), reads the selection's blocks and drawable entities (a failed entity read only loses entities, logged), builds `MeshAssets` and, only for the engines in use (`Residency`), meshes blocks and entities and builds the quad grid on a worker thread, or rebuilds from reused blocks (`Reuse`, see "Apply"); progress over a channel; per-stage times in the log; dropping it cancels. `MeshTask` builds an engine's geometry later from the kept world; `residency_plan` decides what to free and build (see "Engine geometry") |
 | `world_look.rs` | `WorldLook` (biome blend, unknown blocks) and `UnknownBlocksChoice` (M10, see "World look") |
 | `app/live_reload.rs` | Live reload of the shown world (M10 task 7, see "Live reload") |
+| `app/move_area.rs` | Re-centring that keeps the overlap (M22 task 1, see "Re-centring"): the move worker and swapping its result in |
 | `project.rs` | `ProjectPanel`: instance/world pickers, selection fields, memory budget and estimate, Load/Cancel; `ProjectSettings` (saved) |
 | `budget.rs` | Memory budget (M8 task 3, ADR 0020): system RAM (`sysinfo`), budget bytes (Auto = 50 %), per-chunk peak costs per engine, the estimate and the largest radius that fits (`Budget::fit_radius`), `Fitted` (what a load did) |
 | `packs.rs` | Resource Packs section: `PackChoice` (saved per instance), `PacksCache` (pack details), the lists and Apply |
@@ -454,7 +455,8 @@ built (`MeshTask`, shader-pack build) and nothing else holds the kept world:
 Otherwise, or when the path tracer's pools can't grow, the world is rebuilt from the new
 blocks like Apply (`start_load` with `Reuse`, camera kept, a re-centred world keeps
 following the camera). The world version doesn't change on a patch. Tests:
-`a_saved_chunk_is_patched_like_a_fresh_mesh`, `unsafe_patches_rebuild_the_world`.
+`a_saved_chunk_is_patched_like_a_fresh_mesh`, `unsafe_patches_rebuild_the_world`. Live
+reload waits while a move (see "Re-centring") runs, and a move waits for a reload.
 
 ### Player-head skins (M16 task 4, ADR 0036)
 
@@ -1091,16 +1093,37 @@ memory…", a path tracer is marked unavailable (the preview still works), and a
 build fails with "the GPU can't hold this world's shader-pack geometry" instead of the app
 ending on wgpu's uncaptured-error panic.
 
-### Re-centring (M8 task 9)
+### Re-centring (M8 task 9; keeps the overlap since M22 task 1)
 
-`maybe_recentre` runs each frame after `poll_load`: when the shown camera is more than half
-the detail radius (at least 2 chunks) from the loaded centre (`loader::recentre_target`),
-it starts a load of the same request centred on the camera, keeping the camera
-(`PendingLoad::recentre`); the old world stays until the new one is installed. It waits while
-a load runs, during playback, while the render queue or a job runs, and does nothing when
-the Project panel's Centre is custom (worlds loaded with Spawn, or already re-centred
-(`WorldInfo::auto_centre`), follow the camera). A failed re-centring load records its chunk
-(`recentre_failed`) and isn't retried there. Details and timings:
+`maybe_recentre` runs each frame after `poll_load` and `poll_move`: when the shown camera is
+more than half the detail radius (at least 2 chunks) from the loaded centre
+(`loader::recentre_target`), it starts a move to the camera (`start_move`); the old world
+stays on screen meanwhile. It waits while a load, a move or a live reload runs, during
+playback, while the render queue or a job runs, and does nothing when the Project panel's
+Centre is custom (worlds loaded with Spawn, or already re-centred
+(`WorldInfo::auto_centre`), follow the camera).
+
+The move worker (`move_area::move_world`) moves the blocks (`World::move_area`), the far
+terrain (`World::move_far`) and the entities (kept ones still inside, the entering chunks',
+every player again), builds the assets for the moved blocks with the same stack
+(`loader::mesh_assets`, also used by loads), and meshes the entering chunks, the chunks
+whose cave view changed and those next to a leaving chunk, with the ring round them
+(`mesh_chunks_masked`, round the kept origin), while a scoped thread builds the far
+geometry again whole. `poll_move` then swaps it in (`apply_move`) as live reload does: the
+new grid, entities, assets and far terrain into the kept world, `replace_chunks` with the
+leaving chunks emptied, the mesh's selection moved, then each resident engine's
+`update_world` and far upload, the prop sources, and material overrides resolved again. The
+world version doesn't change; live reload starts watching the new area.
+
+It rebuilds the world from the moved blocks instead (`start_load` with `Reuse`, no chunks
+read, camera kept) when the new texture array differs (`TextureArray::same_layers`: a new
+block texture, sign text, banner or head), when the selection's corner is more than
+`MAX_ORIGIN_DRIFT` (4 096) blocks from the mesh origin, when engine geometry is being built
+or something else holds the kept mesh, or when the path tracer can't patch. A failed move
+records its chunk (`recentre_failed`) and isn't retried there; a move started before a load
+or another world is dropped. Tests: `a_moved_area_meshes_like_a_fresh_load` (only the
+entering column read, the patched mesh equal to a fresh load's, a new block state without a
+rebuild, the origin limit). Timings:
 [far-terrain.md → Re-centring](far-terrain.md#re-centring-task-9-working).
 
 ### GPU device

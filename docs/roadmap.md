@@ -3263,8 +3263,31 @@ Answers (maintainer, 2026-12-08, all defaults). Amended in task 3 (maintainer,
 2026-12-08): decision 8 seeds a side only where no far terrain covers it, since far boxes
 hide what the cut shows (measured 47 % fewer quads at radius 8, against 10 % with the sides).
 
-- [ ] 1. **Re-centring that keeps the overlap** (world, render, pt, sp). *Verify:* chunks in
+- [x] 1. **Re-centring that keeps the overlap** (world, render, pt, sp). *Verify:* chunks in
       both areas aren't re-read.
+      *Done:* 2026-12-08. A move worker (`app/move_area.rs`) moves the blocks
+      (`World::move_area`: only entering chunks read), the far terrain (`World::move_far`)
+      and the entities, builds the assets for the moved blocks with the same stack, and
+      meshes the entering, leaving-adjacent and cave-changed chunks with their ring round
+      the kept origin; the far geometry is rebuilt whole beside it. Every resident engine
+      swaps the chunks in (the path tracer's box moves); a changed texture array, an
+      origin drift past 4 096 blocks or busy engines rebuild from the moved blocks instead.
+      Flight across `Test` (detail 8, far 128): 85 instead of 289 detail chunks read, the
+      worker 0.33–0.47 s instead of 0.49–0.60 s, no whole-world rebuild on the main thread;
+      two of eight moves rebuilt for new textures. Not verified: flying by hand in the app.
+      Answers (maintainer, 2026-12-08, all defaults): the overlap keeps its
+      blocks, mesh and per-chunk engine ranges; entering chunks are read and meshed with
+      their ring, leaving ones freed; the mesh origin stays and moves (with a rebuild from
+      the kept blocks) past 4 096 blocks; new block states and biomes are added to the
+      assets in place, and a texture the array lacks (new sign text, banners, heads too)
+      rebuilds engine geometry from the merged blocks without re-reading chunks; entities
+      are read for entering chunks only, players whole; the path tracer's grid box moves,
+      edge bricks, the coarse table and the light set rebuilt; far terrain reads only
+      entering or finer chunks, coarser levels from columns in hand, chunks leaving the
+      detail area from its blocks, engine far geometry rebuilt whole; the cave mask rebuilt
+      whole with changed chunks re-meshed; anything that can't patch rebuilds engine
+      geometry from the merged blocks; the trigger stays `max(D/2, 2)` until task 2; a
+      moved-equals-fresh test, the flight measured before and after, one commit message.
 - [ ] 2. **Chunk streaming** around the camera. *Verify:* memory stays inside the budget on a
       long camera path.
 - [x] 3. **Hiding unseen cave faces** (render). *Verify:* fewer quads, same image from the

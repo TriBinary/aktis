@@ -93,9 +93,9 @@ pub struct PackWorld {
 
 impl PackWorld {
     /// A prop source for this world (M17 task 4): meshes the scene's props with its assets,
-    /// relative to its mesh origin.
+    /// relative to its mesh origin (which stays put when the selection moves, M22 task 1).
     pub fn prop_source(&self) -> aktis_render::mesh::PropSource {
-        aktis_render::mesh::PropSource::new(Arc::clone(&self.assets), self.grid.selection().min)
+        aktis_render::mesh::PropSource::new(Arc::clone(&self.assets), self.mesh.origin)
     }
 }
 
@@ -641,6 +641,9 @@ impl ShaderPacks {
         }
         self.engine
             .set_world(Some(Arc::clone(&w.grid)), w.render_distance);
+        // A moved selection (M22 task 1) brings new assets.
+        self.engine.set_biomes(w.assets.biomes().cloned());
+        self.engine.set_prop_source(Some(w.prop_source()));
     }
 
     /// Compiles the chosen pack again on the next [`Self::sync`] (after editing its files).

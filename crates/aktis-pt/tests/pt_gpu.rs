@@ -5595,3 +5595,77 @@ fn updating_changed_chunks_traces_like_a_fresh_upload() {
         }
     }
 }
+
+/// A moved selection (M22 task 1): the grid's box moves with it (a coarse array of
+/// another size and corner), the kept chunks keep their pools, and the image matches an
+/// upload of the moved area's mesh bit for bit.
+#[test]
+fn a_moved_selection_traces_like_a_fresh_upload() {
+    use aktis_render::mesh::mesh_chunks_masked;
+    use std::collections::HashSet;
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.path().to_path_buf()))
+        .unwrap();
+    // The same blocks wherever a selection covers them.
+    let blocks = |min: IVec3| {
+        let mut grid = BlockGrid::new(Selection::new(min, min + IVec3::new(63, 15, 63)));
+        let stone = grid
+            .states_mut()
+            .intern(BlockState::new("minecraft:stone"))
+            .unwrap();
+        for x in min.x..min.x + 64 {
+            for z in min.z..min.z + 64 {
+                grid.set(IVec3::new(x, 64, z), stone);
+                if (x.rem_euclid(7) * 7 + z.rem_euclid(5) * 3) % 11 == 0 {
+                    grid.set(IVec3::new(x, 65 + x.rem_euclid(3), z), stone);
+                }
+            }
+        }
+        grid
+    };
+    let (a, b) = (IVec3::new(-32, 64, -32), IVec3::new(0, 64, -32));
+    let old = blocks(a);
+    let assets = MeshAssets::build(&stack, old.states());
+    let mut kept = mesh_world(&old, &assets);
+    let mut patched = path_tracer(&gpu, &kept, &assets);
+    // Chunk columns -2 and -1 leave, 2 and 3 enter (z -2..=1).
+    let moved = blocks(b);
+    let column = |x: i32| (-3..=2).map(move |z| glam::IVec2::new(x, z));
+    let remesh: HashSet<glam::IVec2> = [-1, 0, 1, 2, 3]
+        .into_iter()
+        .flat_map(column)
+        .filter(|c| (0..=3).contains(&c.x) && (-2..=1).contains(&c.y))
+        .collect();
+    let part = mesh_chunks_masked(&moved, &[], &assets, None, kept.origin, &remesh);
+    let mut chunks = remesh;
+    chunks.extend(
+        [-2, -1]
+            .into_iter()
+            .flat_map(column)
+            .filter(|c| (-2..=1).contains(&c.y)),
+    );
+    kept.replace_chunks(&chunks, part);
+    kept.selection = Some(*moved.selection());
+    patched
+        .update_world(&gpu, &kept, &chunks, assets.textures())
+        .unwrap();
+    // The fresh upload keeps the old origin too: section vertices don't depend on it.
+    let mut fresh_mesh = mesh_world(&moved, &assets);
+    fresh_mesh.origin = kept.origin;
+    let mut fresh = path_tracer(&gpu, &fresh_mesh, &assets);
+    assert_eq!(patched.stats().quads, fresh.stats().quads);
+    let mut scene = Scene::default();
+    scene.camera.position = Vec3::new(40.0, 80.0, -40.0);
+    scene.camera.yaw = 20.0;
+    scene.camera.pitch = 35.0;
+    scene.camera.fov_y = 80.0;
+    passes(&gpu, &mut patched, &scene, (96, 64), 4);
+    passes(&gpu, &mut fresh, &scene, (96, 64), 4);
+    let a = readback::read_rgba8(&gpu, patched.output_texture().unwrap()).unwrap();
+    let b = readback::read_rgba8(&gpu, fresh.output_texture().unwrap()).unwrap();
+    let off = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+    assert_eq!(off, 0, "{off} bytes differ");
+}

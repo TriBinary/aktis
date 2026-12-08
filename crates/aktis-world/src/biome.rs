@@ -173,6 +173,20 @@ impl BiomeMap {
         self.sections.insert(key, BiomeSection::Uniform(id));
     }
 
+    /// A copy with the same name table holding only the chunk columns `keep` accepts (an
+    /// area that moves, M22 task 1).
+    pub(crate) fn filtered(&self, keep: impl Fn(i32, i32) -> bool) -> Self {
+        Self {
+            biomes: self.biomes.clone(),
+            sections: self
+                .sections
+                .iter()
+                .filter(|(k, _)| keep(k.x, k.z))
+                .map(|(&k, v)| (k, v.clone()))
+                .collect(),
+        }
+    }
+
     /// Forgets the biomes of a chunk column (before it is read again).
     pub(crate) fn remove_column(&mut self, cx: i32, cz: i32) {
         self.sections.retain(|k, _| (k.x, k.z) != (cx, cz));

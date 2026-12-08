@@ -131,6 +131,18 @@ impl LightData {
         self.chunks.insert((cx, cz), chunk);
     }
 
+    /// A copy holding only the chunks `keep` accepts (an area that moves, M22 task 1).
+    pub(crate) fn filtered(&self, keep: impl Fn(i32, i32) -> bool) -> Self {
+        Self {
+            chunks: self
+                .chunks
+                .iter()
+                .filter(|&(&(cx, cz), _)| keep(cx, cz))
+                .map(|(&k, v)| (k, v.clone()))
+                .collect(),
+        }
+    }
+
     /// Forgets a chunk's light (before it is read again).
     pub(crate) fn remove_chunk(&mut self, cx: i32, cz: i32) {
         self.chunks.remove(&(cx, cz));

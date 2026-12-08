@@ -3186,14 +3186,18 @@ fn changed_cave_views_are_found_by_chunk() {
     assert!(sealed.changed_chunks(&sealed.clone()).is_empty());
     assert_eq!(sealed.changed_chunks(&seen), [IVec2::new(0, 0)]);
     assert_eq!(seen.changed_chunks(&sealed), [IVec2::new(0, 0)]);
-    // A mask over other sections differs everywhere.
+    // Masks over other areas match by section: (0, 0) sees the same cells in both, (1, 0)
+    // only one has (M22 task 1).
     let small = Selection::new(IVec3::ZERO, IVec3::new(15, 15, 15));
     let (_, small_assets, small_grid) = mesh_in(&pack, small, &cave_blocks());
     let other = CaveMask::build(&small_grid, &small_assets, CaveSides::ALL, None);
-    assert_eq!(
-        sealed.changed_chunks(&other),
-        [IVec2::new(0, 0), IVec2::new(1, 0)]
-    );
+    assert_eq!(sealed.changed_chunks(&other), [IVec2::new(1, 0)]);
+    assert!(other.changed_chunks(&sealed).is_empty());
+    // A different height changes every chunk.
+    let low = Selection::new(IVec3::ZERO, IVec3::new(15, 7, 15));
+    let (_, low_assets, low_grid) = mesh_in(&pack, low, &cave_blocks());
+    let low = CaveMask::build(&low_grid, &low_assets, CaveSides::ALL, None);
+    assert_eq!(other.changed_chunks(&low), [IVec2::new(0, 0)]);
 }
 
 #[test]

@@ -215,6 +215,17 @@ pub enum WorldError {
     Io(#[from] std::io::Error),
 }
 
+/// A grid moved to another selection ([`World::move_area`], M22 task 1).
+#[derive(Debug)]
+pub struct MovedArea {
+    /// The moved grid.
+    pub grid: BlockGrid,
+    /// The chunks the new selection added, read from the save (sorted).
+    pub entering: Vec<(i32, i32)>,
+    /// What reading them found.
+    pub stats: LoadStats,
+}
+
 /// Handle to an opened Minecraft save folder.
 #[derive(Debug)]
 pub struct World {
@@ -289,6 +300,49 @@ impl World {
         }
     }
 
+    /// `far` moved to `area` around the detail grid `detail` it had (M22 task 1): chunks
+    /// keeping or coarsening their level come from its columns, chunks the old detail area
+    /// held from `detail`'s blocks, and only the rest is read. New ids are interned into
+    /// `states` and `biomes`. Returns the far terrain and how many chunks were read.
+    pub fn move_far(
+        &self,
+        dim: Dimension,
+        far: &lod::FarTerrain,
+        area: lod::FarArea,
+        detail: &BlockGrid,
+        states: &mut BlockStates,
+        biomes: &mut Biomes,
+    ) -> Result<(lod::FarTerrain, usize), WorldError> {
+        let dir = self.region_dir(dim);
+        lod::moved(dir.as_deref(), far, area, detail, states, biomes)
+    }
+
+    /// `grid` moved to `selection` (M22 task 1): the chunks both cover keep what they have
+    /// ([`BlockGrid::moved`]) and only the chunks `selection` adds are read.
+    pub fn move_area(
+        &self,
+        dim: Dimension,
+        grid: &BlockGrid,
+        selection: Selection,
+    ) -> Result<MovedArea, WorldError> {
+        let old = grid
+            .selection()
+            .chunks()
+            .collect::<std::collections::HashSet<_>>();
+        let entering: Vec<(i32, i32)> = {
+            let mut e: Vec<_> = selection.chunks().filter(|c| !old.contains(c)).collect();
+            e.sort_unstable();
+            e
+        };
+        let mut moved = grid.moved(selection);
+        let stats = self.reload_chunks(dim, &mut moved, &entering)?;
+        Ok(MovedArea {
+            grid: moved,
+            entering,
+            stats,
+        })
+    }
+
     /// Region folder of `dim`, if it exists (new layout preferred).
     pub fn region_dir(&self, dim: Dimension) -> Option<PathBuf> {
         dim.region_dirs(&self.root).into_iter().find(|d| d.is_dir())
@@ -320,9 +374,37 @@ impl World {
         let dir = self
             .entity_dir(dim)
             .or_else(|| self.region_dir(dim).filter(|_| in_chunks));
+        self.entities_from(dir, |dir| entities::load(dir, selection))
+    }
+
+    /// [`Self::load_entities`] reading only the entity chunks `chunks` (the chunks an area
+    /// that moves takes in, M22 task 1); entities outside `selection` are left out.
+    pub fn load_entities_in(
+        &self,
+        dim: Dimension,
+        selection: &Selection,
+        chunks: &[(i32, i32)],
+    ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
+        let in_chunks = self
+            .info
+            .data_version
+            .is_none_or(|v| v < legacy::ENTITY_FILES);
+        let dir = self
+            .entity_dir(dim)
+            .or_else(|| self.region_dir(dim).filter(|_| in_chunks));
+        self.entities_from(dir, |dir| {
+            entities::load_in(dir, selection, chunks.iter().copied())
+        })
+    }
+
+    fn entities_from(
+        &self,
+        dir: Option<PathBuf>,
+        read: impl FnOnce(&Path) -> Result<(Vec<Entity>, EntityStats), WorldError>,
+    ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
         match dir {
             Some(dir) => {
-                let (mut entities, mut stats) = entities::load(&dir, selection)?;
+                let (mut entities, mut stats) = read(&dir)?;
                 stats.maps = maps::attach(&self.root, &mut entities);
                 self.resolve_paintings(&mut entities);
                 Ok((entities, stats))

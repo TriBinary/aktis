@@ -490,49 +490,19 @@ fn load(
         .with_context(|| format!("opening client jar {}", req.jar.display()))?;
     let mods_used: Vec<PathBuf> = stack.mods().map(Path::to_path_buf).collect();
     let packs_used = stack.by_priority().count() - 1 - mods_used.len();
-    // Player-head skins (M16 task 4): cached, or downloaded when the user allows it.
-    let mut skins = crate::skins::gather(
-        &grid,
-        &shown_entities,
-        crate::skins::downloads(),
-        crate::skins::cache_dir().as_deref(),
-        &crate::skins::Http::new(),
-    );
-    // Prop skins (M17 task 4), from the project's skins/ folder.
-    for (key, file) in &prop_assets.skins {
-        match std::fs::read(file)
-            .map_err(anyhow::Error::from)
-            .and_then(|png| Ok(aktis_assets::decode_skin(&png)?))
-        {
-            Ok(img) => skins.insert_prop_skin(key, img),
-            Err(e) => log::warn!("prop skin {}: {e:#}", file.display()),
-        }
-    }
-    let mut assets = MeshAssets::build_with_prop_items(
+    let datapacks = BiomeColors::datapacks(&req.world);
+    // Block tags for material overrides (M14), from the jar, the mods and the datapacks.
+    let tags = Arc::new(BlockTags::load(&stack, &datapacks));
+    let far_area = far.as_deref().map(FarTerrain::area).copied();
+    let assets = mesh_assets(
+        req,
         &stack,
         &grid,
         &shown_entities,
-        &skins,
-        &prop_assets.items,
-        req.max_texture_size,
+        prop_assets,
+        far_area,
+        seed,
     );
-    assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
-    // Biome colours from the jar, the mods (M18 task 6) and the save's datapacks (M10).
-    let datapacks = BiomeColors::datapacks(&req.world);
-    let colors = BiomeColors::load(&stack, &datapacks);
-    // Block tags for material overrides (M14), read the same way.
-    let tags = Arc::new(BlockTags::load(&stack, &datapacks));
-    assets.set_biomes(Some(BiomeTinting::new(
-        &colors,
-        grid.biome_map().biomes(),
-        req.look.biome_blend,
-    )));
-    // Hide caves (M22 task 3): after the unknown-block choice, which changes what closes a
-    // cell. Kept with the assets, so later meshes (shader packs, engine switches) agree.
-    if req.look.hide_caves {
-        let sides = cave_sides(grid.selection(), far.as_deref().map(FarTerrain::area));
-        assets.set_cave_mask(Some(Arc::new(CaveMask::build(&grid, &assets, sides, seed))));
-    }
     if !assets.unknown_blocks().is_empty() {
         log::warn!(
             "{} block states have no model: {:?}",
@@ -607,6 +577,61 @@ fn load(
         pack_warnings: warnings.iter().map(ToString::to_string).collect(),
         seconds: start.elapsed().as_secs_f32(),
     })
+}
+
+/// Builds the block assets of `grid` for `req` (skins, prop items, unknown blocks, biome
+/// colours and the cave mask), as a load does: a moved selection (M22 task 1) builds them
+/// again for its new blocks with the same stack.
+pub(crate) fn mesh_assets(
+    req: &LoadRequest,
+    stack: &AssetStack,
+    grid: &BlockGrid,
+    shown_entities: &[Entity],
+    prop_assets: &PropAssets,
+    far: Option<FarArea>,
+    seed: Option<IVec3>,
+) -> MeshAssets {
+    // Player-head skins (M16 task 4): cached, or downloaded when the user allows it.
+    let mut skins = crate::skins::gather(
+        grid,
+        shown_entities,
+        crate::skins::downloads(),
+        crate::skins::cache_dir().as_deref(),
+        &crate::skins::Http::new(),
+    );
+    // Prop skins (M17 task 4), from the project's skins/ folder.
+    for (key, file) in &prop_assets.skins {
+        match std::fs::read(file)
+            .map_err(anyhow::Error::from)
+            .and_then(|png| Ok(aktis_assets::decode_skin(&png)?))
+        {
+            Ok(img) => skins.insert_prop_skin(key, img),
+            Err(e) => log::warn!("prop skin {}: {e:#}", file.display()),
+        }
+    }
+    let mut assets = MeshAssets::build_with_prop_items(
+        stack,
+        grid,
+        shown_entities,
+        &skins,
+        &prop_assets.items,
+        req.max_texture_size,
+    );
+    assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
+    // Biome colours from the jar, the mods (M18 task 6) and the save's datapacks (M10).
+    let colors = BiomeColors::load(stack, &BiomeColors::datapacks(&req.world));
+    assets.set_biomes(Some(BiomeTinting::new(
+        &colors,
+        grid.biome_map().biomes(),
+        req.look.biome_blend,
+    )));
+    // Hide caves (M22 task 3): after the unknown-block choice, which changes what closes a
+    // cell. Kept with the assets, so later meshes (shader packs, engine switches) agree.
+    if req.look.hide_caves {
+        let sides = cave_sides(grid.selection(), far.as_ref());
+        assets.set_cave_mask(Some(Arc::new(CaveMask::build(grid, &assets, sides, seed))));
+    }
+    assets
 }
 
 /// The centre a load should use instead of the spawn (M20 task 4): the keyed camera's block
@@ -1303,7 +1328,7 @@ pub(crate) mod tests {
         })
     }
 
-    fn run_wanting(
+    pub(crate) fn run_wanting(
         req: LoadRequest,
         reuse: Option<Reuse>,
         wanted: Residency,
@@ -1834,83 +1859,5 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(all.chunks, f.chunks);
-    }
-
-    /// Opt-in (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`; `AKTIS_TEST_RADIUS` default 8,
-    /// `AKTIS_TEST_FAR` default 64): flies a camera 640 blocks east of spawn in 8-block steps
-    /// and re-centres as the app does (M8 task 9): each time `recentre_target` fires, a full
-    /// load around the camera (preview geometry and far terrain). Every new detail area must
-    /// contain the camera with half a radius of slack; prints the load times.
-    #[test]
-    fn real_world_recentring_flight() {
-        let (Ok(jar), Ok(world)) = (
-            std::env::var("AKTIS_TEST_CLIENT_JAR"),
-            std::env::var("AKTIS_TEST_WORLD"),
-        ) else {
-            eprintln!("AKTIS_TEST_CLIENT_JAR / AKTIS_TEST_WORLD not set; skipping");
-            return;
-        };
-        let env_i32 = |n: &str, d: i32| {
-            std::env::var(n)
-                .ok()
-                .and_then(|r| r.parse().ok())
-                .unwrap_or(d)
-        };
-        let req = LoadRequest {
-            mods: Vec::new(),
-            jar: jar.into(),
-            packs: Vec::new(),
-            max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
-            world: world.into(),
-            radius: env_i32("AKTIS_TEST_RADIUS", 8),
-            far_radius: env_i32("AKTIS_TEST_FAR", 64),
-            center: None,
-            min_y: -64,
-            max_y: 319,
-            memory_budget_gb: 0,
-            look: Default::default(),
-            chunks: None,
-            structure: None,
-        };
-        let preview_only = Residency {
-            preview: true,
-            path_tracer: false,
-        };
-        let t = Instant::now();
-        let mut w = run_wanting(req.clone(), None, preview_only).unwrap();
-        eprintln!(
-            "first load {:.2} s around {}",
-            t.elapsed().as_secs_f32(),
-            w.center
-        );
-        let start = w.center.as_vec3();
-        let mut loads = 0;
-        for step in 1..=80 {
-            let camera = start + glam::Vec3::new(step as f32 * 8.0, 40.0, 0.0);
-            let Some(target) = recentre_target(camera, w.center, w.radius) else {
-                continue;
-            };
-            let t = Instant::now();
-            w = run_wanting(
-                LoadRequest {
-                    center: Some(target),
-                    ..req.clone()
-                },
-                None,
-                preview_only,
-            )
-            .unwrap();
-            loads += 1;
-            let far = w.far.as_ref().map_or(0, |f| f.column_count());
-            eprintln!(
-                "camera x {:.0}: re-centred on {target:?} in {:.2} s ({} quads, {far} far columns)",
-                camera.x,
-                t.elapsed().as_secs_f32(),
-                w.mesh.as_ref().map_or(0, |m| m.stats.quads)
-            );
-            assert_eq!((w.center.x, w.center.z), target);
-            assert!(recentre_target(camera, w.center, w.radius).is_none());
-        }
-        assert!(loads >= 2, "the flight should re-centre more than once");
     }
 }

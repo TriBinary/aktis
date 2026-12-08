@@ -50,6 +50,7 @@ its entities (see "Structure files"). The block light-level table lives here sin
 | Biomes | Working (M10) | 4×4×4 cells per section into a `BiomeMap`; see "Biomes" below. Colours are `aktis-assets`' and `aktis-render`'s job. |
 | Player | Working (M10, M17) | `World::player()`: `level.dat` `Data.Player`, else the newest player file (`players/data/*.dat` on 26.x saves, `playerdata/*.dat` before) → `Player { position, yaw, pitch, dimension }`. Before M17 only `playerdata/` was searched, so "To player" found nothing on 26.x saves without `Data.Player`. |
 | Live reload | Working (M10) | `RegionWatcher`, `World::reload_chunks`, `session_locked`; see "Live reload" below. |
+| Moving the selection | Working (M22 task 1) | `BlockGrid::moved`, `World::move_area`, `World::move_far`, `World::load_entities_in`; see "Live reload" below. |
 | Block entities | Working (M16) | Signs, banners, heads, decorated pots with the NBT their look needs; see "Block entities" below. |
 | Entities | Working (M4, M16, M17) | See "Entities" below: paintings (also inline and datapack variants), item frames, glow item frames, block, item and text displays, item components and framed maps' pictures; cows, mooshrooms, pigs, sheep, chickens, squid and glow squid, armor stands, and players. |
 | Selection | Working | Inclusive block box; `Selection::around(center, radius_chunks, min_y, max_y)` for whole chunks; the app will let users drag it on a map later. |
@@ -312,6 +313,27 @@ damage 14 shows as unknown), note-block instruments, vine tops, stems' attachmen
   are ignored, and a chunk now missing or not fully generated is dropped. New ids are
   interned into `states` and `biomes` (the app compares their lengths). Test:
   `reloading_far_chunks_matches_a_fresh_load`.
+
+Moving the selection (M22 task 1, re-centring that keeps the overlap):
+
+- `BlockGrid::moved(selection)`: a grid over `selection` keeping the sections, light, biomes
+  and block entities of the chunks both selections cover. The states and biome tables are
+  copied whole, so every id stays valid.
+- `World::move_area(dim, &grid, selection)` → `MovedArea { grid, entering, stats }`:
+  `moved` plus `reload_chunks` of the chunks the new selection adds (`entering`, sorted).
+  Test: `a_moved_grid_reads_only_entering_chunks_and_matches_a_fresh_load` (7 of 16 chunks
+  read, the same blocks, light, biomes and block entities as a fresh load).
+- `World::load_entities_in(dim, &selection, &chunks)`: the entities of those chunks only.
+- `World::move_far(dim, &far, area, &detail, states, biomes)` → `(FarTerrain, read)`
+  (`lod::moved`): far terrain for `area` from `far`, the old detail grid and the save. Per
+  chunk of the new area: a level at least as coarse as before comes from the columns in
+  hand (`coarsen`, the highest column per block); a chunk leaving the detail area is
+  scanned from `detail`'s blocks; the rest (entering, or wanting a finer level) is read.
+  Test: `moved_far_terrain_matches_a_fresh_load_and_reads_only_new_chunks`. A column from
+  blocks is cut at the selection's height and counts plants as tops, as the region scan
+  doesn't; accepted.
+- Empty far columns are always `Column::EMPTY`, whatever the palette held, so a column read
+  from the save equals one scanned from blocks.
 - `session_locked(root)`: the game holds a lock on `session.lock` while the world is open.
   Aktis takes a shared lock with `File::try_lock_shared` and drops it at once; `WouldBlock`
   means open. macOS (`flock`) and Windows (`LockFileEx`) both see the game's lock (Java

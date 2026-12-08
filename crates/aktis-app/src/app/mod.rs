@@ -55,6 +55,7 @@ use aktis_render::catch_out_of_memory;
 
 mod home;
 mod live_reload;
+mod move_area;
 mod recovery;
 mod session;
 mod tabs;
@@ -571,6 +572,8 @@ pub struct AktisApp {
     queue_running: bool,
     /// The chunk a re-centring load failed at (not retried until the camera moves on).
     recentre_failed: Option<(i32, i32)>,
+    /// Re-centring that keeps the overlap (M22 task 1), while it runs.
+    move_task: Option<move_area::MoveTask>,
     /// The queue's current job (preparing or rendering).
     queue_job: Option<u64>,
     /// The world load the queue started for its job.
@@ -742,6 +745,7 @@ impl AktisApp {
             queue_written_at: None,
             queue_running: false,
             recentre_failed: None,
+            move_task: None,
             queue_job: None,
             queue_loading: None,
             queue_pack: None,
@@ -1055,7 +1059,8 @@ impl eframe::App for AktisApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         theme::begin_frame(ui.ctx());
         self.poll_load();
-        self.maybe_recentre();
+        self.poll_move();
+        self.maybe_recentre(ui.ctx());
         self.maybe_reload_prop_assets();
         self.sync_prop_download();
         self.live_reload_tick(ui.ctx());

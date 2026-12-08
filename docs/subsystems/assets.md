@@ -399,6 +399,11 @@ one array with a cap: ADR 0009.
 Upload layout: `mip_data(level)` holds all layers back to back, `(size >> level)²` texels
 each, rows top to bottom; one `write_texture` per mip level.
 
+`same_layers(&other)` (M22 task 1): the same size, names, pixels, alpha kinds and LabPBR
+maps, so geometry built against one array draws right with the other uploaded. A moved
+selection keeps the engines' textures only when its new array passes; layers are sorted by
+name, so one new texture shifts the rest. Test: `same_layers_compares_names_and_pixels`.
+
 **Animated textures** (M20 task 2, `animation.rs`): `TextureArray::animations()` is an
 `Arc<TextureAnimations>` with one entry per animated layer and array (albedo, `_n`, `_s`):
 the play order and each used frame's mip chain, made exactly as the layer's own (same fit

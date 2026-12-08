@@ -338,10 +338,15 @@ estimated on the safe side.
 ### Re-centring (task 9, working)
 
 When the camera's chunk is more than `max(D / 2, 2)` chunks (Chebyshev) from the detail
-centre's chunk (`loader::recentre_target`), the app loads a new detail area around the
-camera in the background: the same request (radius, far radius, budget, packs) with the
-camera's block x, z as its centre, keeping the camera. The old world stays on screen until
-the new one is installed; the far terrain is read and meshed around the new centre. No
+centre's chunk (`loader::recentre_target`), the app moves the detail area to the camera's
+block x, z in the background, keeping the radius it loaded with and the camera. Since M22
+task 1 the move keeps the overlap: the chunks both areas cover keep their blocks and their
+geometry in every engine; only entering chunks are read, and leaving ones are freed. Far
+terrain reads only the chunks that enter the far square or want a finer level; coarser
+levels come from the columns in hand and chunks leaving the detail area from their blocks
+(`World::move_far`). The far geometry is built again whole. Details of the patch and when it
+falls back to a rebuild from the moved blocks: [app.md → Re-centring](app.md). The old world
+stays on screen until the move is swapped in. No
 re-centring while a load runs, while playing back, while the render queue or a job runs, or
 with a custom Centre in the Project panel (the user chose the area); worlds loaded with
 the Spawn centre, and worlds already re-centred, follow the camera. A failed re-centring load
@@ -349,10 +354,19 @@ isn't retried until the camera reaches another chunk. The Loaded box shows the a
 ("…, … (follows the camera)"). Render jobs keep their own fixed detail and far areas
 (deterministic): a camera path leaving the detail area sees far terrain.
 
-Flight east across `Test` (detail 8, far 128, preview geometry, release, M5 Max,
-2026-12-01; `real_world_recentring_flight`): a re-centre every 80 blocks (5 chunks), each a
-full load in 0.38–0.46 s, then the upload (preview ~20 ms; a shader pack rebuilds its world
-geometry, ~1 s). A smarter re-centre that keeps the overlapping blocks is an open question.
+Flight east across `Test` (detail 8, far 128, preview geometry, release, M5 Max;
+`real_world_recentring_flight`): a re-centre every 80 blocks (5 chunks).
+
+| | Before (full load, 2026-12-01) | M22 task 1 (2026-12-08) |
+|---|---|---|
+| Worker time | 0.38–0.46 s (0.49–0.60 s on 2026-12-08, Hide caves on) | 0.33–0.47 s |
+| Chunks read | 289 detail, all far chunks | 85 detail (the entering columns), ~3 300 far |
+| Re-meshed | every chunk | 208–374 columns (entering, leaving, the ring, and cave views that changed) |
+| Main thread | whole upload (preview ~20 ms; a shader pack rebuilds its world geometry, ~1 s; the path tracer its quad grid) | the swapped chunks only |
+
+Two of the eight moves rebuilt instead: their entering chunks brought block textures the
+array lacked (raw iron, sand…), so the engines' texture arrays changed (0.58–0.63 s, like a
+full load). The far geometry, built again whole on every move, is now the largest part.
 
 ### Settings
 
@@ -528,9 +542,11 @@ gigabytes, so a map can be shown far past what its blocks would fit in.
 - Far tops merged along x meet finer or differently merged neighbours at T-junctions, which
   can leave single-pixel cracks; none showed in the screenshots. (Default: split the merged
   tops along level and detail boundaries if they show.)
-- Re-centring reloads the whole detail area and far terrain (~0.45 s at detail 8 / far 128),
-  though most of it overlaps the old one. (Default: accept; reuse the overlap if flights
-  feel slow at large radii.)
+- ~~Re-centring reloads the whole detail area and far terrain, though most of it overlaps
+  the old one~~: answered in M22 task 1 (see "Re-centring"). Still open: a move whose
+  entering chunks bring a new texture rebuilds every engine's geometry, and the far
+  geometry is built again whole on every move. (Default: accept; grow the texture array in
+  place and patch far geometry by chunk if flights still stall at large radii.)
 - ~~A world opened without a centre loads around spawn even when the timeline puts the
   shown camera elsewhere, so re-centring loads it a second time right away~~: answered in
   M20 task 4. In Video projects with an enabled, keyed camera position, a load without a

@@ -273,6 +273,41 @@ impl BlockGrid {
 
     /// Forgets a chunk column's blocks, light, biomes and block entities (before it is read
     /// again).
+    /// This grid moved to `selection` (M22 task 1): the chunks of both selections keep
+    /// their blocks, light, biomes and block entities, the rest is left out, and the
+    /// block-state and biome tables are kept whole, so every id stays valid. Chunks only
+    /// `selection` covers are empty until read ([`crate::World::move_area`]).
+    pub fn moved(&self, selection: Selection) -> Self {
+        let old = self.selection;
+        let both = move |cx: i32, cz: i32| {
+            let inside = |s: &Selection| {
+                cx * 16 + 15 >= s.min.x
+                    && cx * 16 <= s.max.x
+                    && cz * 16 + 15 >= s.min.z
+                    && cz * 16 <= s.max.z
+            };
+            inside(&old) && inside(&selection)
+        };
+        Self {
+            selection,
+            states: self.states.clone(),
+            sections: self
+                .sections
+                .iter()
+                .filter(|(k, _)| both(k.x, k.z))
+                .map(|(&k, v)| (k, v.clone()))
+                .collect(),
+            light: self.light.filtered(both),
+            biomes: self.biomes.filtered(both),
+            block_entities: self
+                .block_entities
+                .iter()
+                .filter(|(_, e)| selection.contains(e.pos) && old.contains(e.pos))
+                .map(|(&k, v)| (k, v.clone()))
+                .collect(),
+        }
+    }
+
     pub(crate) fn clear_chunk(&mut self, cx: i32, cz: i32) {
         self.block_entities
             .retain(|_, e| (e.pos.x.div_euclid(16), e.pos.z.div_euclid(16)) != (cx, cz));

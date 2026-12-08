@@ -285,33 +285,42 @@ impl CaveMask {
         }
     }
 
-    /// The chunk columns where `self` and `other` see different cells, sorted: every
-    /// chunk of `self` when they cover different sections. A section with a changed
-    /// view also changes the faces of its neighbours' edge blocks, so a caller
-    /// re-meshes these chunks and the ring round them (M22 task 5).
+    /// The chunk columns of `self` where `self` and `other` see different cells, sorted.
+    /// Sections are matched by key, so the masks may cover different areas (a moved
+    /// selection, M22 task 1): a section `other` lacks, or that the two selections cut
+    /// differently, counts as changed, and every chunk does when their heights differ. A
+    /// section with a changed view also changes the faces of its neighbours' edge
+    /// blocks, so a caller re-meshes these chunks and the ring round them (M22 task 5).
     pub fn changed_chunks(&self, other: &CaveMask) -> Vec<IVec2> {
         let mut out = std::collections::BTreeSet::new();
-        let same_shape = self.min == other.min
-            && self.max == other.max
-            && self.key_min == other.key_min
-            && self.dims == other.dims;
+        let same_height = self.min.y == other.min.y && self.max.y == other.max.y;
+        let cut = |m: &CaveMask, key: IVec3| ((key * 16).max(m.min), (key * 16 + 15).min(m.max));
         for (i, &a) in self.nodes.iter().enumerate() {
-            let changed = !same_shape || {
-                let b = other.nodes[i];
-                let hidden = |n: u32| n == CLOSED || n == OPEN;
-                match (a, b) {
-                    _ if hidden(a) && hidden(b) => false,
-                    (REACHED, REACHED) => false,
-                    (REACHED, _) | (_, REACHED) => true,
-                    _ if hidden(a) || hidden(b) => true,
-                    _ => self.bits[a as usize] != other.bits[b as usize],
-                }
-            };
+            let i = i as i32;
+            let k = IVec3::new(
+                i % self.dims.x,
+                i / (self.dims.x * self.dims.z),
+                (i / self.dims.x) % self.dims.z,
+            );
+            let key = self.key_min + k;
+            let changed = !same_height
+                || cut(self, key) != cut(other, key)
+                || match other.node(key * 16) {
+                    None => true,
+                    Some(j) => {
+                        let b = other.nodes[j];
+                        let hidden = |n: u32| n == CLOSED || n == OPEN;
+                        match (a, b) {
+                            _ if hidden(a) && hidden(b) => false,
+                            (REACHED, REACHED) => false,
+                            (REACHED, _) | (_, REACHED) => true,
+                            _ if hidden(a) || hidden(b) => true,
+                            _ => self.bits[a as usize] != other.bits[b as usize],
+                        }
+                    }
+                };
             if changed {
-                let i = i as i32;
-                let x = i % self.dims.x;
-                let z = (i / self.dims.x) % self.dims.z;
-                out.insert((self.key_min.z + z, self.key_min.x + x));
+                out.insert((key.z, key.x));
             }
         }
         out.into_iter().map(|(z, x)| IVec2::new(x, z)).collect()

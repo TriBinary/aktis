@@ -202,7 +202,7 @@ fn reload(i: Input) -> anyhow::Result<Reloaded> {
         Some(m) => Some(&**m),
         None => current.as_deref(),
     };
-    let mesh = mesh_chunks_masked(&grid, &i.entities, &i.assets, mask_used, &chunks);
+    let mesh = mesh_chunks_masked(&grid, &i.entities, &i.assets, mask_used, i.origin, &chunks);
     // Far geometry: what far chunks changed, and the pack's (it covers the detail area).
     let (for_preview, for_pt, for_pack) = i.far_for;
     let terrain = far.as_ref().or(i.far.as_ref());
@@ -275,6 +275,13 @@ fn far_box(far: &FarTerrain) -> Option<Selection> {
     ))
 }
 
+impl LiveReload {
+    /// Whether a reload worker is running.
+    pub(super) fn reloading(&self) -> bool {
+        self.task.is_some()
+    }
+}
+
 impl AktisApp {
     /// Runs live reload for this frame (see the module docs).
     pub(in crate::app) fn live_reload_tick(&mut self, ctx: &egui::Context) {
@@ -329,7 +336,7 @@ impl AktisApp {
                 task: None,
             });
         }
-        let busy = self.session.load.is_some() || self.job_active();
+        let busy = self.session.load.is_some() || self.job_active() || self.moving();
         let live = self.live_reload.as_mut().expect("set above");
         if live.task.as_ref().is_some_and(JoinHandle::is_finished) {
             let result = live.task.take().expect("finished").join();
@@ -534,7 +541,7 @@ fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use fastnbt::Value;
     use std::io::Write;
@@ -554,7 +561,7 @@ mod tests {
 
     /// A save whose region `r.0.0` holds `chunks`, each one section at y 64–79 filled with
     /// one block.
-    fn write_save(save: &Path, chunks: &[((i32, i32), &str)]) {
+    pub(in crate::app) fn write_save(save: &Path, chunks: &[((i32, i32), &str)]) {
         std::fs::create_dir_all(save.join("region")).unwrap();
         let level = compound(vec![(
             "Data",
@@ -604,7 +611,7 @@ mod tests {
     }
 
     /// A client jar where stone and dirt are full cubes (no textures).
-    fn write_jar(jar: &Path) {
+    pub(in crate::app) fn write_jar(jar: &Path) {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(jar).unwrap());
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);

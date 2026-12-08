@@ -17,7 +17,7 @@ pub const DEFAULT_SPECULAR: [u8; 4] = [0, 0, 0, 255];
 
 /// Normal and specular arrays, laid out like the albedo array (all layers back to back per
 /// mip level).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PbrMaps {
     pub(crate) normal: Vec<Vec<u8>>,
     pub(crate) specular: Vec<Vec<u8>>,

@@ -301,6 +301,20 @@ impl TextureArray {
         self.mips.iter().map(|m| m.len() as u64).sum::<u64>() + maps
     }
 
+    /// Whether `other` holds the same layers: the same size, names, pixels, alpha and
+    /// LabPBR maps, so geometry built against one draws right with the other uploaded (a
+    /// moved selection keeps the engines' textures when its new assets match, M22 task 1).
+    /// Animations follow the layers, so they aren't compared.
+    pub fn same_layers(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.natural_size == other.natural_size
+            && self.downscaled == other.downscaled
+            && self.alpha == other.alpha
+            && self.index == other.index
+            && self.pbr == other.pbr
+            && self.mips == other.mips
+    }
+
     /// Edge length of mip level 0 in pixels (a power of two).
     pub fn size(&self) -> u32 {
         self.size
@@ -1023,6 +1037,30 @@ mod tests {
         let w = ((rects[0].uv[2] - rects[0].uv[0]) * 32.0).round() as u32;
         let h = ((rects[0].uv[3] - rects[0].uv[1]) * 32.0).round() as u32;
         assert_eq!((w, h), (24, 11));
+    }
+
+    #[test]
+    fn same_layers_compares_names_and_pixels() {
+        let pack = Pack::new("same-layers");
+        pack.png("block/red", 16, 16, |_, _| [255, 0, 0, 255]);
+        pack.png("block/blue", 16, 16, |_, _| [0, 0, 255, 255]);
+        let stack = pack.stack();
+        let red = |c: [u8; 4]| {
+            let images = [solid_image(8, 8, c)];
+            TextureArray::build_with_images(&stack, [loc("block/red")], &images, 128).0
+        };
+        let a = red([1, 2, 3, 255]);
+        assert!(a.same_layers(&red([1, 2, 3, 255])));
+        // Other generated pixels (sign text, say) or another texture differ.
+        assert!(!a.same_layers(&red([9, 2, 3, 255])));
+        let both = TextureArray::build_with_images(
+            &stack,
+            [loc("block/red"), loc("block/blue")],
+            &[solid_image(8, 8, [1, 2, 3, 255])],
+            128,
+        )
+        .0;
+        assert!(!a.same_layers(&both));
     }
 
     #[test]

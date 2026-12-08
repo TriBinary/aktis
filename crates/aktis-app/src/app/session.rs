@@ -91,7 +91,7 @@ impl AktisApp {
     /// detail area (and far terrain) around it in the background, keeping the camera; the
     /// old world stays on screen until the new one is in. Not while loading, playing back
     /// or rendering jobs, and not when the user chose the centre or a chunk set.
-    pub(in crate::app) fn maybe_recentre(&mut self) {
+    pub(in crate::app) fn maybe_recentre(&mut self, ctx: &egui::Context) {
         let Some(w) = &self.session.world else { return };
         // A chunk set is placed by hand and a structure is all there is: never re-centred
         // (M18 tasks 2 and 4).
@@ -100,6 +100,8 @@ impl AktisApp {
             && (w.request.center.is_none() || w.auto_centre);
         if !auto_centre
             || self.session.load.is_some()
+            || self.moving()
+            || self.live_reload.as_ref().is_some_and(|l| l.reloading())
             || self.queue_running
             || self.job_active()
             || self.playback.is_playing()
@@ -125,13 +127,8 @@ impl AktisApp {
             target.0,
             target.1
         );
-        let from_panel = w.from_panel;
-        let error = self.error.take();
-        self.start_load(request, from_panel, Some(camera), None);
-        self.error = error;
-        if let Some(l) = &mut self.session.load {
-            l.recentre = true;
-        }
+        // The overlap is kept (M22 task 1).
+        self.start_move(request, ctx);
     }
     /// Props use skin files or items the loaded world's assets lack (a skin was picked or
     /// downloaded, M17 task 4; an item picked, M20 task 6): reloads with the same blocks, keeping the camera. Not while

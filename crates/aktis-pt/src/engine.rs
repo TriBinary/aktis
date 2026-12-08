@@ -1219,6 +1219,7 @@ impl PathTracer {
         let patch = world.layout.update(mesh, chunks)?;
         let [quads, bricks, lists] = patch.capacity.map(u64::from);
         let rows = (quads as u32).div_ceil(QUAD_INFO_WIDTH);
+        let coarse = world.layout.bricks().len() as u64 * 4;
         let needs = [
             (
                 "path-tracer quads",
@@ -1232,6 +1233,7 @@ impl PathTracer {
                 u64::from(rows),
                 u64::from(limits.max_texture_dimension_2d),
             ),
+            ("path-tracer bricks", coarse, max),
         ];
         if let Some(&(what, needed, available)) = needs.iter().find(|(_, n, a)| n > a) {
             self.clear_world();
@@ -1275,11 +1277,23 @@ impl PathTracer {
             gpu.queue
                 .write_buffer(&world.lists, u64::from(*at) * 4, bytemuck::cast_slice(data));
         }
-        gpu.queue.write_buffer(
-            &world.bricks,
-            0,
-            bytemuck::cast_slice(world.layout.bricks()),
-        );
+        // A moved grid (M22 task 1) has a coarse array of another size and another box.
+        if world.bricks.size() != coarse {
+            world.bricks = pool_buffer(
+                &gpu.device,
+                "path-tracer bricks",
+                bytemuck::cast_slice(world.layout.bricks()),
+            );
+        } else {
+            gpu.queue.write_buffer(
+                &world.bricks,
+                0,
+                bytemuck::cast_slice(world.layout.bricks()),
+            );
+        }
+        let d = world.layout.dims();
+        world.grid_min = world.layout.grid_min();
+        world.dims = [d.x, d.y, d.z];
         if rows > world.quad_info.0.height() {
             world.quad_info = quad_info_texture(gpu, &vec![[0, 0]; quads as usize]);
         }

@@ -454,6 +454,13 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Re-centring keeps the overlap: when the camera leaves the middle of the detail area,
+  only the chunks entering it are read and swapped into every engine, and the rest stays
+  as it is. Far terrain reads only the chunks it lacks or needs finer. A re-centre takes
+  about a third less time in the background, and the path tracer and shader packs no
+  longer rebuild their whole world afterwards. When the new chunks bring a block texture
+  the world didn't have, the world is still rebuilt, without reading chunks again.
+
 - Live reload updates only what the game saved: changed chunks and the ring round them
   are re-meshed and swapped into every engine in place, so the rest of the world stays
   and nothing reloads. It also watches the far terrain's chunks and refreshes them. When

@@ -67,7 +67,11 @@ defaults).
 - Coplanar quads from two chunks can tie in another order than a fresh mesh would give.
   None were seen in the tests. Entity quads that spill more than one chunk are clipped.
 - The same pools carry re-centring that keeps the overlap and chunk streaming (M22 tasks 1
-  and 2): they only swap other chunks in and out.
+  and 2): they only swap other chunks in and out. Task 1 (2026-12-08) added what a moved
+  area needs on top: the mesh origin stays put (a rebuild past 4 096 blocks), the path
+  tracer's box moves with the selection (kept columns keep their slots), and the engines
+  keep their geometry only while the new assets' texture array has the same layers; else
+  the world is rebuilt from the moved blocks.
 
 ## Alternatives considered
 

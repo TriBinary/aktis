@@ -209,7 +209,10 @@ block entities within one chunk of them, and keeps only those columns' sections,
 `mesh_world` + `mesh_entities` + `mesh_block_entities` would. Quads of an entity more than a
 chunk from its column are lost. `mesh_chunks_masked` takes a cave mask in place of the
 assets' one: a live reload meshes with its new mask before swapping it in
-(`MeshAssets::replace_cave_mask`, behind a lock, so shared assets can take it). Test:
+(`MeshAssets::replace_cave_mask`, behind a lock, so shared assets can take it). It also
+takes the origin: a moved selection (M22 task 1) keeps the mesh's origin, so its parts are
+meshed round it, and the app sets `WorldMesh::selection` to the new selection after
+`replace_chunks`. Section vertices don't depend on the origin. Test:
 `re_meshing_changed_chunks_matches_a_fresh_mesh`.
 
 **Pools (`pool.rs`, M22 task 5).** `RangeAlloc` is a first-fit allocator over `0..capacity`
@@ -312,7 +315,7 @@ assets (preview, path tracer, shader packs) then agrees.
 | Fill | 6-connected through open cells; uniform and missing sections are one node, mixed ones keep a 4096-bit mask (512 bytes) |
 | Mesher | Skips a block in an unreached open cell, and a face towards an unreached cell; full opaque cubes are always meshed. Entities are kept. Counted in `MeshStats::hidden` |
 | Outside | Cells outside the selection count as seen |
-| Diff (M22 task 5) | `changed_chunks(&other)`: the columns whose sections see different cells (every column when the masks cover different sections). A live reload re-meshes them with their ring |
+| Diff (M22 task 5) | `changed_chunks(&other)`: the columns of `self` whose sections see different cells. Sections are matched by key (M22 task 1), so masks over different areas compare: a section the other lacks or cuts differently counts as changed, and every column does when the heights differ. A live reload or a move re-meshes them with their ring |
 
 Test save (radius 8, sides closed as under far terrain): 1.38 M → 0.73 M quads, 47 % fewer
 (below y 0: 536 k → 143 k); with the sides open 1.25 M (10 %). Radius 32, sides open: 12.5 %

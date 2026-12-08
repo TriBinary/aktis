@@ -1004,6 +1004,60 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(wide);
     }
 
+    /// The same blocks, light, biomes and block entities, by name, over `a`'s selection.
+    pub(crate) fn same_world(a: &BlockGrid, b: &BlockGrid) -> bool {
+        let sel = *a.selection();
+        if sel != *b.selection() {
+            return false;
+        }
+        let biome = |g: &BlockGrid, p| {
+            g.biome(p)
+                .map(|id| g.biome_map().biomes().name(id).to_owned())
+        };
+        for x in sel.min.x..=sel.max.x {
+            for z in sel.min.z..=sel.max.z {
+                for y in sel.min.y..=sel.max.y {
+                    let p = IVec3::new(x, y, z);
+                    if a.states().get(a.get(p)) != b.states().get(b.get(p))
+                        || a.light(p) != b.light(p)
+                        || biome(a, p) != biome(b, p)
+                        || a.block_entity(p) != b.block_entity(p)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn a_moved_grid_reads_only_entering_chunks_and_matches_a_fresh_load() {
+        let wide = make_wide_world("move");
+        let dir = wide.join("dimensions/minecraft/overworld/region");
+        let a = Selection::new(IVec3::new(-48, -16, -48), IVec3::new(15, 40, 15));
+        let b = Selection::new(IVec3::new(-32, -16, -32), IVec3::new(31, 40, 31));
+        let (old, _) = load(&dir, &a, None, |_, _| {}).unwrap();
+        let mut moved = old.moved(b);
+        let kept: Vec<_> = b.chunks().filter(|c| a.chunks().any(|o| o == *c)).collect();
+        assert_eq!(kept.len(), 9);
+        let entering: Vec<_> = b.chunks().filter(|c| !kept.contains(c)).collect();
+        let stats = reload(&dir, &mut moved, &entering).unwrap();
+        assert_eq!(
+            stats.loaded + stats.missing + stats.failed + stats.not_full,
+            7,
+            "only the 7 entering chunks are read"
+        );
+        let (fresh, _) = load(&dir, &b, None, |_, _| {}).unwrap();
+        assert!(same_world(&fresh, &moved));
+        // Ids of the old grid stay valid in the moved one.
+        assert!(moved.states().len() >= old.states().len());
+        for (id, state) in old.states().iter() {
+            assert_eq!(moved.states().get(id), state);
+        }
+        let _ = std::fs::remove_dir_all(wide);
+    }
+
     #[test]
     fn a_chunk_set_reads_only_its_chunks() {
         let wide = make_wide_world("set");
