@@ -20,6 +20,8 @@
 //!   non-water faces discarded), and the water plane: a full-screen pass after the far
 //!   water that intersects each pixel's ray with the plane and writes its depth.
 
+use std::collections::{BTreeMap, HashSet};
+
 use aktis_assets::TextureArray;
 use wgpu::util::DeviceExt;
 
@@ -28,6 +30,7 @@ use crate::fog::FogModel;
 use crate::lod::{FarMesh, FarVertex};
 use crate::mesh::{MeshData, Vertex, WorldMesh, quad_indices};
 use crate::path_overlay::{OverlayRenderer, PathOverlay};
+use crate::pool::RangeAlloc;
 use crate::sky::background::SkyBackground;
 use crate::water::{WAVES_WGSL, Waves};
 
@@ -102,7 +105,7 @@ struct SortedSection {
     /// Centre of the section, relative to the mesh origin.
     centre: glam::Vec3,
     /// Centre of each quad, relative to the mesh origin.
-    quad_centres: Vec<glam::Vec3>,
+    quad_centres: std::sync::Arc<[glam::Vec3]>,
 }
 
 /// The translucent pass's sort state.
@@ -132,11 +135,14 @@ pub fn back_to_front(centres: &[glam::Vec3], eye: glam::Vec3) -> Vec<u32> {
 fn sort_translucent(gpu: &GpuContext, world: &mut GpuWorld, eye: glam::Vec3) {
     let t = &mut world.translucency;
     let sections = &t.sections;
+    // Ties go by mesh order, so the order doesn't depend on earlier frames or on where
+    // reloads put the sections.
     t.order.sort_by(|&a, &b| {
-        let (a, b) = (&sections[a as usize], &sections[b as usize]);
-        b.centre
+        let (sa, sb) = (&sections[a as usize], &sections[b as usize]);
+        sb.centre
             .distance_squared(eye)
-            .total_cmp(&a.centre.distance_squared(eye))
+            .total_cmp(&sa.centre.distance_squared(eye))
+            .then(a.cmp(&b))
     });
     if t.sorted_eye.is_some_and(|e| e.distance(eye) <= RESORT_STEP) {
         return;
@@ -157,143 +163,331 @@ fn sort_translucent(gpu: &GpuContext, world: &mut GpuWorld, eye: glam::Vec3) {
     }
 }
 
-/// A mesh's vertex, instance and index buffers (the world's, or the props').
-fn gpu_mesh(device: &wgpu::Device, mesh: &WorldMesh) -> GpuWorld {
-    // Instances: one offset per section, shared by all passes.
-    let offsets: Vec<[f32; 3]> = mesh
-        .sections
-        .iter()
-        .map(|s| (s.key * 16 - mesh.origin).as_vec3().to_array())
-        .collect();
-    let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("aktis preview section offsets"),
-        contents: bytemuck::cast_slice(if offsets.is_empty() {
-            &[[0.0f32; 3]][..]
-        } else {
-            &offsets
-        }),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
+/// Where one chunk column's quads of a pass are: its page and range (in quads).
+#[derive(Debug, Clone, Copy)]
+struct Slot {
+    page: usize,
+    /// First quad.
+    first: u64,
+    /// Quads.
+    quads: u64,
+}
 
-    let cap = MAX_BATCH_BYTES.min(device.limits().max_buffer_size);
-    let pass_data = |i: usize| -> Vec<(u32, &MeshData)> {
-        mesh.sections
-            .iter()
-            .enumerate()
-            .map(|(n, s)| {
-                let data = match i {
-                    0 => &s.opaque,
-                    1 => &s.cutout,
-                    _ => &s.translucent,
-                };
-                (n as u32, data)
-            })
-            .filter(|(_, d)| !d.is_empty())
-            .collect()
-    };
-    let mut stats = PreviewStats::default();
-    let mut max_quads = 0u32;
-    let passes: [Vec<Batch>; 3] = std::array::from_fn(|i| {
-        let mut batches = Vec::new();
-        let mut verts: Vec<Vertex> = Vec::new();
-        let mut draws = Vec::new();
-        let flush =
-            |verts: &mut Vec<Vertex>, draws: &mut Vec<(u32, u32, u32)>, out: &mut Vec<Batch>| {
-                if draws.is_empty() {
-                    return;
-                }
-                out.push(Batch {
-                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("aktis preview vertices"),
-                        contents: bytemuck::cast_slice(verts),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                    draws: std::mem::take(draws),
-                    indices: None,
-                });
-                verts.clear();
-            };
-        for (instance, data) in pass_data(i) {
-            let bytes = std::mem::size_of_val(data.vertices.as_slice()) as u64;
-            if !verts.is_empty() && std::mem::size_of_val(verts.as_slice()) as u64 + bytes > cap {
-                flush(&mut verts, &mut draws, &mut batches);
-            }
-            let quads = data.quad_count() as u32;
-            draws.push((verts.len() as u32, quads, instance));
-            verts.extend_from_slice(&data.vertices);
-            max_quads = max_quads.max(quads);
-            stats.quads += u64::from(quads);
-            stats.gpu_bytes += bytes;
-        }
-        flush(&mut verts, &mut draws, &mut batches);
-        stats.draws += batches.iter().map(|b| b.draws.len() as u64).sum::<u64>();
-        batches
-    });
-    // Translucent batches get their own index buffers, sorted per section (M14 task 8).
-    let mut passes = passes;
-    let mut translucency = Translucency::default();
-    for (b, batch) in passes[2].iter_mut().enumerate() {
-        let mut data: Vec<u32> = Vec::new();
-        for &(first, quads, instance) in &batch.draws {
-            let section = &mesh.sections[instance as usize];
-            let offset = (section.key * 16 - mesh.origin).as_vec3();
-            let quad_centres = section
-                .translucent
-                .vertices
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|q| offset + q.iter().map(Vertex::local_position).sum::<glam::Vec3>() / 4.0)
-                .collect();
-            translucency.order.push(translucency.sections.len() as u32);
-            translucency.sections.push(SortedSection {
-                batch: b,
-                first,
-                quads,
-                instance,
-                index_offset: data.len() as u32,
-                centre: offset + glam::Vec3::splat(8.0),
-                quad_centres,
-            });
-            data.extend(quad_indices(quads));
-        }
-        stats.gpu_bytes += std::mem::size_of_val(data.as_slice()) as u64;
-        batch.indices = Some(
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("aktis preview translucent indices"),
-                contents: bytemuck::cast_slice(&data),
-                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            }),
-        );
-    }
-    let index_data = quad_indices(max_quads.max(1));
-    let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("aktis preview quad indices"),
-        contents: bytemuck::cast_slice(&index_data),
-        usage: wgpu::BufferUsages::INDEX,
-    });
-    stats.gpu_bytes += std::mem::size_of_val(index_data.as_slice()) as u64
-        + std::mem::size_of_val(offsets.as_slice()) as u64;
-    GpuWorld {
+/// One chunk column's geometry in the pools (M22, section-level engine geometry).
+struct ChunkGeometry {
+    /// Per pass, the chunk's range; `None` where it has no quads.
+    slots: [Option<Slot>; 3],
+    /// Its sections in mesh order: key and quads per pass (consecutive in each slot).
+    sections: Vec<(glam::IVec3, [u32; 3])>,
+    /// Centres of each section's translucent quads, relative to the mesh origin.
+    centres: Vec<std::sync::Arc<[glam::Vec3]>>,
+}
+
+/// Bytes of one vertex-buffer quad.
+const QUAD_BYTES: u64 = 4 * std::mem::size_of::<Vertex>() as u64;
+/// Bytes of one quad's indices in a translucent page.
+const INDEX_BYTES: u64 = 6 * 4;
+/// Smallest page added when a chunk fits in no page (quads).
+const MIN_PAGE_QUADS: u64 = 4096;
+/// Staged upload bytes after which a full upload submits, so staging memory stays bounded.
+const UPLOAD_FLUSH_BYTES: u64 = 64 << 20;
+
+/// A mesh's vertex, instance and index buffers (the world's, or the props'): pooled pages
+/// per pass with one range per chunk column, so [`GpuWorld::update`] rewrites only the
+/// chunks a live reload changed.
+fn gpu_mesh(gpu: &GpuContext, mesh: &WorldMesh) -> GpuWorld {
+    let cap = page_quads(&gpu.device);
+    let mut world = GpuWorld {
         origin: mesh.origin,
-        passes,
-        translucency,
-        instances,
-        indices,
-        stats,
+        passes: Default::default(),
+        allocs: Default::default(),
+        chunks: BTreeMap::new(),
+        translucency: Translucency::default(),
+        instances: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aktis preview section offsets"),
+            size: 12,
+            usage: wgpu::BufferUsages::VERTEX,
+            mapped_at_creation: false,
+        }),
+        indices: gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aktis preview quad indices"),
+            size: 24,
+            usage: wgpu::BufferUsages::INDEX,
+            mapped_at_creation: false,
+        }),
+        index_quads: 0,
+        stats: PreviewStats::default(),
+    };
+    // Pages for each pass's quads plus 1/16 room for reloads.
+    for pass in 0..3 {
+        let total: u64 = mesh
+            .sections
+            .iter()
+            .map(|s| pass_data(s, pass).quad_count() as u64)
+            .sum();
+        let mut left = total + total / 16;
+        while left > 0 {
+            let quads = left.min(cap);
+            world.add_page(&gpu.device, pass, quads);
+            left -= quads;
+        }
+    }
+    let mut staged = 0;
+    for (c, sections) in mesh.chunks() {
+        staged += world.place(gpu, c, sections, mesh.origin);
+        if staged > UPLOAD_FLUSH_BYTES {
+            gpu.queue.submit([]);
+            staged = 0;
+        }
+    }
+    world.rebuild(gpu);
+    world
+}
+
+/// Quads per pooled page: [`MAX_BATCH_BYTES`] or the device's largest buffer.
+fn page_quads(device: &wgpu::Device) -> u64 {
+    (MAX_BATCH_BYTES.min(device.limits().max_buffer_size) / QUAD_BYTES).max(1)
+}
+
+/// A section's quads of `pass` (0 opaque, 1 cutout, 2 translucent).
+fn pass_data(s: &crate::mesh::SectionMesh, pass: usize) -> &MeshData {
+    match pass {
+        0 => &s.opaque,
+        1 => &s.cutout,
+        _ => &s.translucent,
     }
 }
 
 /// Uploaded world geometry.
 struct GpuWorld {
     origin: glam::IVec3,
-    /// Batches per pass: opaque, cutout, translucent.
+    /// Pages per pass: opaque, cutout, translucent. Their draws are rebuilt from `chunks`.
     passes: [Vec<Batch>; 3],
+    /// Free and used ranges of each page (quads), parallel to `passes`.
+    allocs: [Vec<RangeAlloc>; 3],
+    /// Every chunk column's ranges, by (z, x) like the mesh.
+    chunks: BTreeMap<(i32, i32), ChunkGeometry>,
     /// The translucent pass's draws and their order (M14 task 8).
     translucency: Translucency,
     instances: wgpu::Buffer,
     indices: wgpu::Buffer,
+    /// Quads the shared index buffer covers.
+    index_quads: u32,
     stats: PreviewStats,
+}
+
+impl GpuWorld {
+    /// Adds an empty page of `quads` quads to `pass`.
+    fn add_page(&mut self, device: &wgpu::Device, pass: usize, quads: u64) {
+        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("aktis preview vertices"),
+            size: quads * QUAD_BYTES,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // Translucent pages: indices parallel to the vertices, sorted per section.
+        let indices = (pass == 2).then(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("aktis preview translucent indices"),
+                size: quads * INDEX_BYTES,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        self.passes[pass].push(Batch {
+            vertices,
+            draws: Vec::new(),
+            indices,
+        });
+        self.allocs[pass].push(RangeAlloc::new(quads));
+    }
+
+    /// Writes chunk `c`'s `sections` into free ranges (adding a page where none fits);
+    /// returns the bytes written. The chunk must not be placed already.
+    fn place(
+        &mut self,
+        gpu: &GpuContext,
+        c: glam::IVec2,
+        sections: &[crate::mesh::SectionMesh],
+        origin: glam::IVec3,
+    ) -> u64 {
+        let mut chunk = ChunkGeometry {
+            slots: [None; 3],
+            sections: sections
+                .iter()
+                .map(|s| {
+                    (
+                        s.key,
+                        [0, 1, 2].map(|p| pass_data(s, p).quad_count() as u32),
+                    )
+                })
+                .collect(),
+            centres: sections
+                .iter()
+                .map(|s| {
+                    let offset = (s.key * 16 - origin).as_vec3();
+                    s.translucent
+                        .vertices
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|q| {
+                            offset + q.iter().map(Vertex::local_position).sum::<glam::Vec3>() / 4.0
+                        })
+                        .collect()
+                })
+                .collect(),
+        };
+        let mut written = 0;
+        for pass in 0..3 {
+            let quads: u64 = chunk.sections.iter().map(|s| u64::from(s.1[pass])).sum();
+            if quads == 0 {
+                continue;
+            }
+            let found = self.allocs[pass]
+                .iter_mut()
+                .enumerate()
+                .find_map(|(page, a)| a.alloc(quads).map(|first| (page, first)));
+            let (page, first) = found.unwrap_or_else(|| {
+                let total: u64 = self.allocs[pass].iter().map(RangeAlloc::capacity).sum();
+                let size = (total / 16)
+                    .max(MIN_PAGE_QUADS)
+                    .min(page_quads(&gpu.device))
+                    .max(quads);
+                self.add_page(&gpu.device, pass, size);
+                let page = self.allocs[pass].len() - 1;
+                (page, self.allocs[pass][page].alloc(quads).expect("fits"))
+            });
+            let mut vertices: Vec<Vertex> = Vec::with_capacity(quads as usize * 4);
+            for s in sections {
+                vertices.extend_from_slice(&pass_data(s, pass).vertices);
+            }
+            let batch = &self.passes[pass][page];
+            gpu.queue.write_buffer(
+                &batch.vertices,
+                first * QUAD_BYTES,
+                bytemuck::cast_slice(&vertices),
+            );
+            written += quads * QUAD_BYTES;
+            if let Some(indices) = &batch.indices {
+                let data: Vec<u32> = chunk
+                    .sections
+                    .iter()
+                    .flat_map(|s| quad_indices(s.1[pass]))
+                    .collect();
+                gpu.queue
+                    .write_buffer(indices, first * INDEX_BYTES, bytemuck::cast_slice(&data));
+                written += quads * INDEX_BYTES;
+            }
+            chunk.slots[pass] = Some(Slot { page, first, quads });
+        }
+        self.chunks.insert((c.y, c.x), chunk);
+        written
+    }
+
+    /// Frees chunk `c`'s ranges.
+    fn remove(&mut self, c: glam::IVec2) {
+        if let Some(chunk) = self.chunks.remove(&(c.y, c.x)) {
+            for (pass, slot) in chunk.slots.iter().enumerate() {
+                if let Some(s) = slot {
+                    self.allocs[pass][s.page].free(s.first, s.quads);
+                }
+            }
+        }
+    }
+
+    /// Replaces the geometry of `chunks` with their sections in `mesh` (M22 task 5).
+    fn update(&mut self, gpu: &GpuContext, mesh: &WorldMesh, chunks: &HashSet<glam::IVec2>) {
+        for &c in chunks {
+            self.remove(c);
+        }
+        let mut sorted: Vec<glam::IVec2> = chunks.iter().copied().collect();
+        sorted.sort_by_key(|c| (c.y, c.x));
+        for c in sorted {
+            let sections = mesh.chunk(c);
+            if !sections.is_empty() {
+                self.place(gpu, c, sections, mesh.origin);
+            }
+        }
+        self.rebuild(gpu);
+    }
+
+    /// Rebuilds the draws, section offsets, translucent sort list, shared indices and
+    /// counters from the placed chunks, in mesh order.
+    fn rebuild(&mut self, gpu: &GpuContext) {
+        let device = &gpu.device;
+        for batch in self.passes.iter_mut().flatten() {
+            batch.draws.clear();
+        }
+        let mut translucency = Translucency::default();
+        let mut offsets: Vec<[f32; 3]> = Vec::new();
+        let mut stats = PreviewStats::default();
+        let mut max_quads = 0;
+        for chunk in self.chunks.values() {
+            let mut at = [0u64; 3];
+            for (i, &(key, quads)) in chunk.sections.iter().enumerate() {
+                let instance = offsets.len() as u32;
+                let offset = (key * 16 - self.origin).as_vec3();
+                offsets.push(offset.to_array());
+                for pass in 0..3 {
+                    let (q, Some(slot)) = (quads[pass], chunk.slots[pass]) else {
+                        continue;
+                    };
+                    if q == 0 {
+                        continue;
+                    }
+                    let first_quad = slot.first + at[pass];
+                    at[pass] += u64::from(q);
+                    let first = (first_quad * 4) as u32;
+                    self.passes[pass][slot.page]
+                        .draws
+                        .push((first, q, instance));
+                    stats.quads += u64::from(q);
+                    stats.draws += 1;
+                    max_quads = max_quads.max(q);
+                    if pass == 2 {
+                        translucency.order.push(translucency.sections.len() as u32);
+                        translucency.sections.push(SortedSection {
+                            batch: slot.page,
+                            first,
+                            quads: q,
+                            instance,
+                            index_offset: (first_quad * 6) as u32,
+                            centre: offset + glam::Vec3::splat(8.0),
+                            quad_centres: std::sync::Arc::clone(&chunk.centres[i]),
+                        });
+                    }
+                }
+            }
+        }
+        self.translucency = translucency;
+        self.instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("aktis preview section offsets"),
+            contents: bytemuck::cast_slice(if offsets.is_empty() {
+                &[[0.0f32; 3]][..]
+            } else {
+                &offsets
+            }),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        if max_quads > self.index_quads {
+            self.index_quads = max_quads;
+            self.indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("aktis preview quad indices"),
+                contents: bytemuck::cast_slice(&quad_indices(max_quads)),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+        }
+        stats.gpu_bytes = self
+            .passes
+            .iter()
+            .flatten()
+            .map(|b| b.vertices.size() + b.indices.as_ref().map_or(0, wgpu::Buffer::size))
+            .sum::<u64>()
+            + self.indices.size()
+            + self.instances.size();
+        self.stats = stats;
+    }
 }
 
 /// Uploaded far terrain.
@@ -734,24 +928,8 @@ impl PreviewRenderer {
                     .filter(|&l| l != aktis_assets::MISSING_LAYER)
                     .map_or(0, |l| l + 1)
             });
-        // The detail area: the sections' x, z bounds.
-        self.detail_box = mesh
-            .sections
-            .iter()
-            .map(|s| s.key * 16 - mesh.origin)
-            .fold(None, |b: Option<(glam::IVec3, glam::IVec3)>, k| {
-                Some(b.map_or((k, k), |(lo, hi)| (lo.min(k), hi.max(k))))
-            })
-            .map_or(NO_BOX, |(lo, hi)| {
-                [
-                    lo.x as f32,
-                    lo.z as f32,
-                    (hi.x + 16) as f32,
-                    (hi.z + 16) as f32,
-                ]
-            });
-
-        let mut world = gpu_mesh(device, mesh);
+        self.detail_box = detail_box(mesh);
+        let mut world = gpu_mesh(gpu, mesh);
         world.stats.gpu_bytes += texture_bytes;
         log::info!(
             "preview upload: {} quads in {} draws, {:.1} MiB on the GPU",
@@ -764,6 +942,30 @@ impl PreviewRenderer {
             src.invalidate();
         }
         Ok(())
+    }
+
+    /// Replaces the geometry of chunk columns `chunks` with their sections in `mesh` (a
+    /// live reload, M22 task 5): only their ranges in the pooled pages are rewritten. `mesh`
+    /// must be the uploaded world's mesh with those chunks re-meshed
+    /// ([`WorldMesh::replace_chunks`]). Without an uploaded world nothing happens.
+    pub fn update_world(
+        &mut self,
+        gpu: &GpuContext,
+        mesh: &WorldMesh,
+        chunks: &HashSet<glam::IVec2>,
+    ) {
+        let Some(world) = &mut self.world else {
+            return;
+        };
+        world.update(gpu, mesh, chunks);
+        world.stats.gpu_bytes += self.texture_bytes;
+        self.detail_box = detail_box(mesh);
+        log::info!(
+            "preview: {} chunks updated, {} quads in {} draws",
+            chunks.len(),
+            world.stats.quads,
+            world.stats.draws
+        );
     }
 
     /// Uploads far terrain (M8 task 6), replacing any previous far terrain. `origin` must be
@@ -999,7 +1201,7 @@ impl RenderEngine for PreviewRenderer {
             && let Some(meshes) = src.update(&input.scene.props)
         {
             let merged = meshes.merged();
-            self.props = (!merged.sections.is_empty()).then(|| gpu_mesh(&gpu.device, &merged));
+            self.props = (!merged.sections.is_empty()).then(|| gpu_mesh(gpu, &merged));
         }
         if let Some(world) = &mut self.world {
             sort_translucent(gpu, world, rig.eye);
@@ -1204,6 +1406,24 @@ impl RenderEngine for PreviewRenderer {
 }
 
 /// An `R8Uint` texture of `side × side` chunk flags ([`crate::lod::ChunkMask`]).
+/// The detail area for the shaders: the sections' x, z bounds relative to the origin.
+fn detail_box(mesh: &WorldMesh) -> [f32; 4] {
+    mesh.sections
+        .iter()
+        .map(|s| s.key * 16 - mesh.origin)
+        .fold(None, |b: Option<(glam::IVec3, glam::IVec3)>, k| {
+            Some(b.map_or((k, k), |(lo, hi)| (lo.min(k), hi.max(k))))
+        })
+        .map_or(NO_BOX, |(lo, hi)| {
+            [
+                lo.x as f32,
+                lo.z as f32,
+                (hi.x + 16) as f32,
+                (hi.z + 16) as f32,
+            ]
+        })
+}
+
 fn mask_texture(gpu: &GpuContext, side: u32, bytes: &[u8]) -> wgpu::TextureView {
     let texture = gpu.device.create_texture_with_data(
         &gpu.queue,

@@ -363,8 +363,8 @@ fn a_handmade_pack_runs_every_stage() {
         "{history:?}"
     );
 
-    // M8 task 2c: the same world streamed section by section, split into one-quad
-    // batches (a vertex buffer and a draw per quad), renders the same image.
+    // M8 task 2c: the same world streamed section by section, in one-quad pages (a chunk
+    // is never split, so each chunk gets a page of its own), renders the same image.
     let mut streamed = ShaderPackRenderer::new(&gpu, &pack).unwrap();
     let mut upload = ShaderPackRenderer::begin_world(&gpu, mesh.origin).with_batch_quads(1);
     let entity_ids = Default::default();
@@ -373,7 +373,8 @@ fn a_handmade_pack_runs_every_stage() {
         upload.push(&gpu, &builder.section(section, mesh.origin));
     }
     let quads = pack_mesh.vertex_count() as u64 / 4;
-    assert_eq!(upload.uploaded_bytes(), quads * 4 * PackVertex::SIZE);
+    // The world is one chunk: it waits on the CPU until it is complete.
+    assert!(upload.uploaded_bytes() <= quads * 4 * PackVertex::SIZE);
     streamed.finish_world(&gpu, upload, &atlas);
     let mut again = Vec::new();
     for f in 0..3 {
@@ -946,5 +947,128 @@ fn distant_horizons_programs_draw_far_terrain() {
     assert!(
         count(&without, [255, 0, 0]) > 0,
         "the detail block, no blue"
+    );
+}
+
+/// A live reload (M22 task 5): rewriting only the changed chunks' ranges renders exactly
+/// what a fresh upload of the new world renders, also when a chunk outgrows its page.
+#[test]
+fn updating_changed_chunks_renders_like_a_fresh_upload() {
+    use aktis_render::mesh::mesh_chunks;
+    use std::collections::HashSet;
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let rp = ResourcePack::new();
+    let mut stack = AssetStack::new();
+    stack.push(AssetSource::ResourcePack(rp.0.clone())).unwrap();
+    let mut grid = BlockGrid::new(Selection::new(
+        IVec3::new(-32, -4, -32),
+        IVec3::new(31, 11, 31),
+    ));
+    let [stone, water, glass] = [
+        BlockState::new("minecraft:stone"),
+        BlockState::new("minecraft:water").with("level", "0"),
+        BlockState::new("minecraft:glass"),
+    ]
+    .map(|s| grid.states_mut().intern(s).unwrap());
+    for x in -32..32 {
+        for z in -32..32 {
+            grid.set(IVec3::new(x, -1, z), stone);
+            if (x * 5 + z) % 9 == 0 {
+                grid.set(IVec3::new(x, 0, z), if x > 0 { glass } else { water });
+            }
+        }
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
+    let ids = BlockIdMap::default();
+    let entity_ids = Default::default();
+    let files: BTreeMap<String, Vec<u8>> = PACK
+        .iter()
+        .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
+        .collect();
+    let pack = ShaderPack::from_files("handmade".into(), files, &Environment::default());
+    let upload = |renderer: &mut ShaderPackRenderer,
+                  grid: &BlockGrid,
+                  mesh: &aktis_render::mesh::WorldMesh| {
+        let builder = geometry::SectionBuilder::new(grid, &atlas, &ids, &entity_ids);
+        let mut u = ShaderPackRenderer::begin_world(&gpu, mesh.origin);
+        for s in &mesh.sections {
+            u.push(&gpu, &builder.section(s, mesh.origin));
+        }
+        renderer.finish_world(&gpu, u, &atlas);
+    };
+    let mut kept = mesh_world(&grid, &assets);
+    let mut patched = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    upload(&mut patched, &grid, &kept);
+
+    // A glass and water wall in chunk (0, 0), more quads than the pages' room.
+    for x in 0..16 {
+        for y in 0..10 {
+            grid.set(IVec3::new(x, y, 6), if y % 2 == 0 { glass } else { water });
+        }
+    }
+    grid.set(IVec3::new(-20, -1, -20), water);
+    let chunks: HashSet<glam::IVec2> = [glam::IVec2::ZERO, glam::IVec2::new(-2, -2)]
+        .iter()
+        .flat_map(|&c| {
+            (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| c + glam::IVec2::new(dx, dz)))
+        })
+        .collect();
+    kept.replace_chunks(&chunks, mesh_chunks(&grid, &[], &assets, &chunks));
+    let builder = geometry::SectionBuilder::new(&grid, &atlas, &ids, &entity_ids);
+    let changed = chunks
+        .iter()
+        .map(|&c| {
+            let sections = kept
+                .chunk(c)
+                .iter()
+                .map(|s| builder.section(s, kept.origin))
+                .collect();
+            (c, sections)
+        })
+        .collect();
+    patched.update_world(&gpu, changed);
+    let mut fresh = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    upload(&mut fresh, &grid, &mesh_world(&grid, &assets));
+
+    let mut scene = Scene::default();
+    scene.camera.position = Vec3::new(8.0, 6.0, -10.0);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 25.0;
+    scene.camera.fov_y = 80.0;
+    let render = |r: &mut ShaderPackRenderer| {
+        let mut pixels = Vec::new();
+        for f in 0..3 {
+            let inputs = FrameInputs {
+                scene: &scene,
+                resolution: (W, H),
+                frame_counter: f,
+                frame_time_counter: 0.0,
+                frame_time: 1.0 / 60.0,
+                previous_camera: None,
+                render_distance: 64.0,
+                eye_light: Light::FALLBACK,
+                eye_in_water: false,
+                atlas_size: r.atlas_size(),
+                shadow_distance: r.shadow_distance(),
+                shadow_interval: r.shadow_interval(),
+                far_distance: 0.0,
+                far_uniform: None,
+                biome: None,
+            };
+            r.render(&gpu, &inputs).unwrap();
+            pixels = aktis_render::readback::read_rgba8(&gpu, r.output().unwrap()).unwrap();
+        }
+        pixels
+    };
+    let (a, b) = (render(&mut patched), render(&mut fresh));
+    let off = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+    assert_eq!(off, 0, "{off} bytes differ");
+    assert!(
+        patched.world_gpu_bytes() > fresh.world_gpu_bytes(),
+        "a page was added"
     );
 }

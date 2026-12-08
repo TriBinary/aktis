@@ -559,9 +559,9 @@ impl Stage {
         self.pt.set_cloud_map(gpu, w.clouds.clone());
         self.preview.set_cloud_map(gpu, w.clouds.clone());
         let textures = w.assets.textures();
+        let mesh = Arc::new(w.mesh.take().ok_or_else(|| fail("the world has no mesh"))?);
         match engine {
             EngineChoice::Preview => {
-                let mesh = w.mesh.take().ok_or_else(|| fail("the world has no mesh"))?;
                 self.preview
                     .upload_world(gpu, &mesh, textures)
                     .map_err(fail)?;
@@ -570,7 +570,6 @@ impl Stage {
                 }
             }
             EngineChoice::PathTracer => {
-                let mesh = w.mesh.take().ok_or_else(|| fail("the world has no mesh"))?;
                 let grid = w
                     .quad_grid
                     .take()
@@ -592,6 +591,7 @@ impl Stage {
             stack: Arc::clone(&w.stack),
             render_distance: (w.radius as f32 + 0.5) * 16.0,
             far: w.far.clone(),
+            mesh,
         });
         // Props are meshed by each engine (ADR 0037).
         self.preview.set_prop_source(Some(pack_world.prop_source()));

@@ -81,6 +81,7 @@ fn mesh(quads: &[TestQuad]) -> WorldMesh {
             ..MeshStats::default()
         },
         sections,
+        selection: None,
     }
 }
 
@@ -150,7 +151,10 @@ fn single_cube_layout() {
     assert_eq!((s.quads, s.degenerate, s.skewed), (6, 0, 0));
     // Each face is in the cube's cell and the neighbour across it: 7 cells, 12 entries.
     assert_eq!((s.cells, s.list_entries), (7, 12));
-    assert_eq!(grid.grid_min(), IVec3::splat(-1));
+    // Whole chunk columns plus a ring: x from chunk 61 (world 976), z from chunk −127
+    // (world −2032); y from the quads' lowest cell.
+    assert_eq!(grid.grid_min(), IVec3::new(976 - 1000, -1, -2032 + 2003));
+    assert_eq!(grid.dims(), UVec3::new(6, 1, 6));
     assert!(s.filled_bricks >= 1 && s.bytes > 0);
 }
 
@@ -575,4 +579,72 @@ fn triangle_bounds_and_intersection() {
     assert!(down(&q, 0.6, 0.6).is_none(), "beyond alpha + beta = 1");
     q.layer &= !TRIANGLE_BIT;
     assert!(down(&q, 0.6, 0.6).is_some(), "the parallelogram covers it");
+}
+
+/// A live reload (M22 task 5): patching the changed chunks gives the same hits as building
+/// the grid again, also when the pools must grow.
+#[test]
+fn updating_chunks_traces_like_a_fresh_build() {
+    let mut rng = Lcg(0xc4a7);
+    let scene = |rng: &mut Lcg, n: u16, base: u16, span: f32| {
+        let mut quads = Vec::new();
+        for i in 0..n {
+            let at = rng.vec(0.0, span).floor();
+            quads.extend(cuboid(at, at + Vec3::ONE, base + i * 8));
+        }
+        quads
+    };
+    let sorted = |mut m: WorldMesh| {
+        m.sections
+            .sort_by_key(|s| aktis_render::mesh::section_order(s.key));
+        m
+    };
+    // Cubes over 40 × 40 blocks (several chunks), then a denser patch in one chunk.
+    let before = scene(&mut rng, 400, 0, 40.0);
+    let mut grid = QuadGrid::build(&sorted(mesh(&before)));
+    let chunk_of = |p: Vec3| {
+        let w = ORIGIN.as_vec3() + p;
+        IVec2::new((w.x / 16.0).floor() as i32, (w.z / 16.0).floor() as i32)
+    };
+    let target = chunk_of(Vec3::new(12.0, 0.0, 10.0));
+    let mut after: Vec<TestQuad> = before
+        .into_iter()
+        .filter(|q| chunk_of(q.corners[0]) != target)
+        .collect();
+    let extra = scene(&mut rng, 300, 4000, 16.0);
+    after.extend(
+        extra
+            .into_iter()
+            .filter(|q| chunk_of(q.corners[0]) == target),
+    );
+    let new_mesh = sorted(mesh(&after));
+    let changed: std::collections::HashSet<IVec2> = [target].into();
+    grid.update(&new_mesh, &changed).unwrap();
+    let fresh = QuadGrid::build(&new_mesh);
+    assert_eq!(grid.stats().quads, fresh.stats().quads);
+    assert!(
+        grid.quads().len() > fresh.quads().len(),
+        "the quad pool grew"
+    );
+    for i in 0..4000 {
+        let origin = rng.vec(-4.0, 44.0);
+        let dir = rng.vec(-1.0, 1.0);
+        if dir.length_squared() < 1e-6 {
+            continue;
+        }
+        let r = ray(origin, dir);
+        let a = grid.trace(&r, 0.0, f32::INFINITY, Faces::Both, |_, _| true);
+        let b = fresh.trace(&r, 0.0, f32::INFINITY, Faces::Both, |_, _| true);
+        assert_eq!(
+            a.map(|h| (label(&grid, Some(h)), h.t.to_bits())),
+            b.map(|h| (label(&fresh, Some(h)), h.t.to_bits())),
+            "ray {i}"
+        );
+    }
+    // A chunk outside the grid can't be patched.
+    let far: std::collections::HashSet<IVec2> = [IVec2::new(500, 500)].into();
+    assert_eq!(
+        grid.update(&new_mesh, &far),
+        Err(UpdateError::Outside(IVec2::new(500, 500)))
+    );
 }

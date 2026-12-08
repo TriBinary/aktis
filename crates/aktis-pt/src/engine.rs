@@ -27,7 +27,9 @@ use aktis_scene::{ApertureShape, Projection, SkyKind};
 use glam::IVec3;
 use wgpu::util::DeviceExt;
 
-use crate::accel::{EMPTY_BRICK, PASS_TRANSLUCENT, Quad, QuadGrid, QuadInfo};
+use crate::accel::{
+    EMPTY_BRICK, GridLayout, PASS_TRANSLUCENT, Quad, QuadGrid, QuadInfo, RING, UpdateError,
+};
 use crate::color::{SKY_SRGB, srgb_to_linear};
 use crate::denoise::{DenoiseInput, DenoisedImage, Stamp};
 use crate::dump::Accumulation;
@@ -317,9 +319,10 @@ struct GpuWorld {
     has_pbr: bool,
     /// Which frame each animated texture shows (M20 task 2).
     animator: textures::TextureAnimator,
-    /// Where each quad came from (CPU copy, 16 bytes per quad): material overrides and the
-    /// light set are resolved from it without the mesh (M14).
-    infos: Vec<QuadInfo>,
+    /// Where each chunk's quads, bricks and lists are, and where each quad came from (16
+    /// bytes per quad slot): material overrides and the light set are resolved from it
+    /// without the mesh (M14), and a live reload patches the pools through it (M22 task 5).
+    layout: GridLayout,
     /// Mean LabPBR map emission per texture layer (empty without maps).
     layer_emission: Vec<f32>,
     /// Per-quad info texture (binding 21): material entry and light block.
@@ -348,6 +351,8 @@ struct GpuWorld {
     water: u32,
     /// Texture layer of flowing water (`block/water_flow`) + 1 when quads use it, else 0.
     water_flow: u32,
+    /// Bytes of the quad grid's pools and coarse array (part of `stats.gpu_bytes`).
+    grid_bytes: u64,
     stats: PtStats,
 }
 
@@ -852,7 +857,7 @@ impl PathTracer {
             specular_maps: textures::default_map(gpu, DEFAULT_SPECULAR),
             has_pbr: false,
             animator: textures::TextureAnimator::default(),
-            infos: Vec::new(),
+            layout: GridLayout::default(),
             layer_emission: Vec::new(),
             quad_info: quad_info_texture(gpu, &[[0, 0]]),
             lights: storage(device, "aktis pt lights", &[0; 16]),
@@ -870,6 +875,7 @@ impl PathTracer {
             has_refractive: false,
             water: 0,
             water_flow: 0,
+            grid_bytes: 0,
             stats: PtStats::default(),
         };
         Self {
@@ -1119,8 +1125,8 @@ impl PathTracer {
                 false,
             ),
         };
-        let water = water_layer(grid, textures, "minecraft:block/water_still");
-        let water_flow = water_layer(grid, textures, "minecraft:block/water_flow");
+        let water = water_layer(grid.infos(), textures, "minecraft:block/water_still");
+        let water_flow = water_layer(grid.infos(), textures, "minecraft:block/water_flow");
         let quad_count = grid.quads().len() as u32;
         let info_rows = quad_count.div_ceil(QUAD_INFO_WIDTH);
         if info_rows > limits.max_texture_dimension_2d {
@@ -1132,10 +1138,10 @@ impl PathTracer {
         }
         let quad_info = quad_info_texture(gpu, &vec![[0, 0]; quad_count as usize]);
         let layer_emission = layer_emission(textures);
-        let buffers = parts.map(|(what, data)| storage(device, what, data));
+        let buffers = parts.map(|(what, data)| pool_buffer(device, what, data));
         let [quads, bricks, brick_data, lists] = buffers;
         let stats = PtStats {
-            quads: grid.quads().len() as u64,
+            quads: grid.stats().quads as u64,
             gpu_bytes: grid.stats().bytes
                 + gpu_textures.bytes
                 + normal_maps.bytes
@@ -1163,7 +1169,7 @@ impl PathTracer {
             specular_maps,
             has_pbr,
             animator: textures::TextureAnimator::new(textures.animations().clone()),
-            infos: grid.infos().to_vec(),
+            layout: grid.layout().clone(),
             layer_emission,
             quad_info,
             lights: storage(device, "aktis pt lights", &[0; 16]),
@@ -1181,10 +1187,118 @@ impl PathTracer {
             has_refractive: false,
             water,
             water_flow,
+            grid_bytes: grid.stats().bytes,
             stats,
         });
         self.prepare_lights(gpu);
         self.props_stale = true;
+        self.restart();
+        Ok(())
+    }
+
+    /// Replaces the geometry of chunk columns `chunks` with their sections in `mesh` (a
+    /// live reload, M22 task 5): their quads and the bricks round them are written into the
+    /// pools (grown by copying where full), the light set is rebuilt and the accumulation
+    /// restarts. `mesh` must be the uploaded world's mesh with those chunks re-meshed
+    /// ([`WorldMesh::replace_chunks`]). On an error the caller uploads the world again:
+    /// after [`UpdateError::TooLarge`] the world is cleared.
+    ///
+    /// [`WorldMesh::replace_chunks`]: aktis_render::mesh::WorldMesh::replace_chunks
+    pub fn update_world(
+        &mut self,
+        gpu: &GpuContext,
+        mesh: &aktis_render::mesh::WorldMesh,
+        chunks: &std::collections::HashSet<glam::IVec2>,
+        textures: &TextureArray,
+    ) -> Result<(), UpdateError> {
+        let limits = gpu.device.limits();
+        let max = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        let world = self.world.as_mut().ok_or(UpdateError::NoWorld)?;
+        let patch = world.layout.update(mesh, chunks)?;
+        let [quads, bricks, lists] = patch.capacity.map(u64::from);
+        let rows = (quads as u32).div_ceil(QUAD_INFO_WIDTH);
+        let needs = [
+            (
+                "path-tracer quads",
+                quads * std::mem::size_of::<Quad>() as u64,
+                max,
+            ),
+            ("path-tracer brick data", bricks * 4, max),
+            ("path-tracer lists", lists * 4, max),
+            (
+                "path-tracer quad info rows",
+                u64::from(rows),
+                u64::from(limits.max_texture_dimension_2d),
+            ),
+        ];
+        if let Some(&(what, needed, available)) = needs.iter().find(|(_, n, a)| n > a) {
+            self.clear_world();
+            return Err(UpdateError::TooLarge {
+                what,
+                needed,
+                available,
+            });
+        }
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let swap = |b: &mut wgpu::Buffer, size: u64, label: &str, e: &mut wgpu::CommandEncoder| {
+            let old = std::mem::replace(
+                b,
+                gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: 4,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }),
+            );
+            *b = grown(gpu, e, old, size, label);
+        };
+        swap(&mut world.quads, needs[0].1, needs[0].0, &mut encoder);
+        swap(&mut world.brick_data, needs[1].1, needs[1].0, &mut encoder);
+        swap(&mut world.lists, needs[2].1, needs[2].0, &mut encoder);
+        // The copies go first: writes queued now land after this submission.
+        gpu.queue.submit([encoder.finish()]);
+        for (at, data) in &patch.quads {
+            let at = u64::from(*at) * std::mem::size_of::<Quad>() as u64;
+            gpu.queue
+                .write_buffer(&world.quads, at, bytemuck::cast_slice(data));
+        }
+        for (at, data) in &patch.brick_data {
+            gpu.queue.write_buffer(
+                &world.brick_data,
+                u64::from(*at) * 4,
+                bytemuck::cast_slice(data),
+            );
+        }
+        for (at, data) in &patch.lists {
+            gpu.queue
+                .write_buffer(&world.lists, u64::from(*at) * 4, bytemuck::cast_slice(data));
+        }
+        gpu.queue.write_buffer(
+            &world.bricks,
+            0,
+            bytemuck::cast_slice(world.layout.bricks()),
+        );
+        if rows > world.quad_info.0.height() {
+            world.quad_info = quad_info_texture(gpu, &vec![[0, 0]; quads as usize]);
+        }
+        world.quad_count = quads as u32;
+        world.water = water_layer(
+            world.layout.infos(),
+            textures,
+            "minecraft:block/water_still",
+        );
+        world.water_flow =
+            water_layer(world.layout.infos(), textures, "minecraft:block/water_flow");
+        let old_grid = world.stats.gpu_bytes;
+        world.stats.quads = u64::from(world.layout.quad_count());
+        world.stats.gpu_bytes = old_grid
+            .saturating_sub(world.grid_bytes)
+            .saturating_add(world.layout.bytes());
+        world.grid_bytes = world.layout.bytes();
+        world.light_key = None;
+        self.prepare_lights(gpu);
         self.restart();
         Ok(())
     }
@@ -1346,10 +1460,11 @@ impl PathTracer {
             return;
         }
         let map = &materials.0;
-        let mut info: Vec<[u32; 2]> = vec![[0, 0]; world.infos.len()];
+        let infos = world.layout.infos();
+        let mut info: Vec<[u32; 2]> = vec![[0, 0]; infos.len()];
         let mut emitters = Vec::new();
         let (mut any, mut refractive) = (false, false);
-        for (i, q) in world.infos.iter().enumerate() {
+        for (i, q) in infos.iter().enumerate() {
             let entry = map.entry(q.state);
             info[i][0] = u32::from(entry);
             let m = map.material(q.state);
@@ -2197,16 +2312,15 @@ impl PathTracer {
 /// Texture layer + 1 of a water texture (`block/water_still` or `block/water_flow`,
 /// translucent pass) if any quad of `grid` uses it, else 0. The shader treats those quads as
 /// water (ADR 0013).
-fn water_layer(grid: &QuadGrid, textures: &TextureArray, texture: &str) -> u32 {
+fn water_layer(infos: &[QuadInfo], textures: &TextureArray, texture: &str) -> u32 {
     let Ok(loc) = ResourceLocation::parse(texture) else {
         return 0;
     };
     let layer = textures.layer(&loc);
     let used = layer != MISSING_LAYER
-        && grid
-            .quads()
+        && infos
             .iter()
-            .any(|q| q.texture_layer() == layer && q.pass() == PASS_TRANSLUCENT);
+            .any(|q| u32::from(q.layer) == layer && u32::from(q.pass) == PASS_TRANSLUCENT);
     if used { layer + 1 } else { 0 }
 }
 
@@ -2344,6 +2458,40 @@ fn layer_emission(textures: &TextureArray) -> Vec<f32> {
         .collect()
 }
 
+/// A world pool's storage buffer: written in place and copied when it grows (M22 task 5).
+fn pool_buffer(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: data,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
+    })
+}
+
+/// `buffer` at `size` bytes or more (a new buffer with the old contents copied in), or
+/// `buffer` itself when it is large enough.
+fn grown(
+    gpu: &GpuContext,
+    encoder: &mut wgpu::CommandEncoder,
+    buffer: wgpu::Buffer,
+    size: u64,
+    label: &str,
+) -> wgpu::Buffer {
+    let size = size.next_multiple_of(4);
+    if size <= buffer.size() {
+        return buffer;
+    }
+    let new = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: buffer.usage(),
+        mapped_at_creation: false,
+    });
+    encoder.copy_buffer_to_buffer(&buffer, 0, &new, 0, buffer.size());
+    new
+}
+
 fn storage(device: &wgpu::Device, label: &str, data: &[u8]) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
@@ -2443,7 +2591,8 @@ impl RenderEngine for PathTracer {
             forward: rig.forward.extend(rig.aspect).to_array(),
             right: rig.right.extend(rig.shift.x).to_array(),
             up: rig.up.extend(rig.shift.y).to_array(),
-            grid_min: g.extend(0.0).to_array(),
+            // w: the ring round the chunks (the detail area is inside it, M22).
+            grid_min: g.extend(RING as f32).to_array(),
             dims: [
                 world.dims[0],
                 world.dims[1],

@@ -93,6 +93,12 @@ impl ShaderPackEngine {
         self.renderer.as_ref()
     }
 
+    /// The renderer to change in place (a live reload's chunk update, M22 task 5); call
+    /// [`Self::set_world`] afterwards so frames warm up again.
+    pub fn renderer_mut(&mut self) -> Option<&mut ShaderPackRenderer> {
+        self.renderer.as_mut()
+    }
+
     /// Whether a renderer is in place, so frames can be rendered.
     pub fn is_ready(&self) -> bool {
         self.renderer.is_some()

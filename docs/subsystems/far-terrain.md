@@ -34,7 +34,12 @@ holds). Tasks: [roadmap.md → M8](../roadmap.md#m8-big-worlds-done).
 | 10 | Final numbers, smoke-test rows | "M8 results", [testing.md](../dev/testing.md) |
 
 Packs without `dh_terrain` show no far terrain (as agreed for task 8). Not yet checked on
-Windows. Since M18 task 2 the detail area can be a chunk set ("Around a chunk set" below).
+Windows. Since M22 task 5 live reload also watches the far area's region headers and swaps
+far chunks the game saved into the far terrain (`World::reload_far`; see
+[app.md → Live reload](app.md#live-reload-m10-task-7-chunk-by-chunk-since-m22-task-5)):
+each engine holding far geometry gets it built again whole on the reload worker, and a
+shader pack's Distant Horizons mesh (which covers the detail area) also when detail chunks
+change. Since M18 task 2 the detail area can be a chunk set ("Around a chunk set" below).
 
 ## Design
 
@@ -258,15 +263,15 @@ What each part holds after a load (task 2a **Working**, details in
 | Data | Before M8 | Now |
 |---|---|---|
 | `BlockGrid` (detail) | CPU, kept | CPU, kept (source for re-meshing and Apply) |
-| `WorldMesh` (CPU) | Kept for shader-pack builds | Built only for the engines in use and dropped after the uploads; a shader-pack build meshes on its own worker; growth slack trimmed (100 → 70 bytes per quad) |
+| `WorldMesh` (CPU) | Kept for shader-pack builds | Kept whatever the engine since M22 task 5 (ADR 0051): every engine's geometry is derived from it chunk by chunk, and a live reload swaps chunks in; growth slack trimmed (100 → 70 bytes per quad). M8 to M21 built it only for the engines in use and dropped it after the uploads |
 | Preview vertex buffers | Always | While the Preview or Path Tracer engine is in use (the path tracer shows the preview while moving) |
 | Path tracer quads + quad grid | Always | Only while the Path Tracer engine is in use |
 | Shader-pack geometry | Kept after the first build | Only while the Shader Pack engine is in use (compiled programs kept) |
 | Far columns | — | CPU `FarTerrain` (10 bytes per column, kept for re-meshing and engine switches), plus each engine's far data while that engine is in use (preview far mesh, path-tracer far field, shader-pack far vertices) |
 
-"In use" includes the render queue's current job's engine. Switching engine costs a
-re-mesh plus an upload or a build, at radius 64: Path Tracer ~3 s (mesh 2.1 s, quad grid
-0.7 s, uploads 0.4 s), shader pack ~6 s (meshing included).
+"In use" includes the render queue's current job's engine. Switching engine costs an
+upload or a build from the kept mesh, at radius 64: Path Tracer ~1.3 s (quad grid 0.4 s,
+uploads 0.9 s), shader pack ~2.8 s (M8, with re-meshing: ~3 s and ~6 s).
 
 **Budget** (task 3, **Working**; details in
 [app.md → Memory budget](app.md#memory-budget-m8-task-3-adr-0020)): Project panel → Memory
@@ -299,7 +304,25 @@ Pack 1 180 KiB. The first try, built from the benchmark's per-structure bytes (f
 budget: the app holds more than the benchmark (window, pack targets and pipelines, the
 world mesh's growth while meshing).
 
-With the fitted costs, radius 64 requested on `Test`:
+**M22 task 5 (ADR 0051): the CPU keeps the mesh.** `m8_big_world` again (radius 64,
+6 820 chunks, 26.3 M quads, BSL, M5 Max, 2026-12-08), after the quad grid became chunk by
+chunk and its build went batch by batch (`BUILD_BATCH` 256 columns):
+
+| `m8_big_world`, radius 64 | M8 (after task 2c) | M22 task 5 |
+|---|---|---|
+| Quad grid build | 0.67 s, +2.8 GiB footprint | 0.38 s, +2.0 GiB (+4.4 GiB before batching) |
+| Process peak (the path-tracer upload) | 11.5 GiB | 11.9 GiB |
+| Steady: Path Tracer engine | 4.2–4.3 GiB | 9.7 GiB (mesh 1.7 GiB kept; malloc still holds the freed quad grid) |
+| Steady: Shader Pack engine | 5.5–5.6 GiB | 7.6 GiB (mesh kept) |
+| Shader-pack build | 4.8–5.2 s (meshing included) | 2.8 s (from the kept mesh) |
+
+Per loaded chunk: grid 80 KiB, mesh 268, quad grid 259, preview 265, path tracer 291, pack
+vertices 706. The budget's costs went up by the measured growth: Path Tracer 1 450 → 1 500
+KiB, Shader Pack 1 180 → 1 500 KiB (the mesh is no longer freed as the pack geometry
+streams); Preview stays at 600 (its peak already held the mesh). The app's own footprint
+wasn't measured again (open question).
+
+With the fitted costs (M8), radius 64 requested on `Test`:
 
 | Engine | Budget | Radius loaded | Saved chunks | Estimate | Peak measured |
 |---|---|---|---|---|---|
@@ -515,5 +538,10 @@ gigabytes, so a map can be shown far past what its blocks would fit in.
   playhead (`loader::keyed_centre`); queued jobs and headless renders use the camera at the
   job's in point. The stored request keeps no centre, so the world still counts as
   spawn-centred, follows the camera and matches the render queue's requests.
+- Live reload rebuilds an engine's far geometry whole when far chunks change (the far
+  mesh and field aren't kept chunk by chunk). (Default: accept; a far chunk is rare to
+  change while the game plays near the detail area.)
+- The budget's costs since M22 task 5 come from the benchmark's growth; the app's own
+  peak footprint wasn't measured again. (Default: measure it with the next budget change.)
 - Old project files without `far_radius` load with far terrain off, so M7 renders and queued
   jobs look as before; new projects write 64. (Default: off when missing.)

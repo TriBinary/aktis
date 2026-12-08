@@ -454,6 +454,17 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Live reload updates only what the game saved: changed chunks and the ring round them
+  are re-meshed and swapped into every engine in place, so the rest of the world stays
+  and nothing reloads. It also watches the far terrain's chunks and refreshes them. When
+  a change brings new block types or changed block entities, or touches more than a
+  quarter of the chunks, the world is rebuilt as before.
+
+- Switching engines no longer re-meshes the world: the mesh is kept, so the Path Tracer
+  and shader packs build their geometry from it (about half the time on big worlds). The
+  memory budget counts the kept mesh, so the estimate for the Path Tracer and shader packs
+  is a little higher.
+
 - All UI text now comes from one table (`crates/aktis-app/src/strings/`), ready for
   translations; English is the only language so far. A test fails on UI text written
   elsewhere.

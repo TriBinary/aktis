@@ -13,6 +13,7 @@ pub mod lod;
 pub mod map;
 pub mod mesh;
 pub mod path_overlay;
+pub mod pool;
 pub mod preview;
 pub mod readback;
 pub mod sky;

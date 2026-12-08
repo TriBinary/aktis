@@ -937,6 +937,7 @@ fn floor_world(gpu: &GpuContext, engines: &mut Engines, t: &crate::loader::tests
         &aktis_assets::Skins::new(),
         aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
     );
+    let mesh = std::sync::Arc::new(crate::loader::build_mesh(&grid, &[], &assets));
     let world = std::sync::Arc::new(crate::shader_pack::PackWorld {
         grid: std::sync::Arc::new(grid),
         entities: std::sync::Arc::default(),
@@ -945,6 +946,7 @@ fn floor_world(gpu: &GpuContext, engines: &mut Engines, t: &crate::loader::tests
         stack: std::sync::Arc::new(stack),
         render_distance: 24.0,
         far: None,
+        mesh,
     });
     let wanted = crate::loader::Residency {
         preview: false,

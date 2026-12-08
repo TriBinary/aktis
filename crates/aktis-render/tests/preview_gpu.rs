@@ -1000,3 +1000,128 @@ fn the_clip_box_hides_blocks_outside_it() {
     scene.clip.enabled = false;
     assert_eq!(centre(&scene), kept);
 }
+
+/// A live reload (M22 task 5): rewriting only the changed chunks' ranges draws exactly what
+/// a fresh upload of the new mesh draws, also when a chunk outgrows the pages' room.
+#[test]
+fn updating_changed_chunks_draws_like_a_fresh_upload() {
+    use aktis_render::mesh::{mesh_chunks, mesh_entities};
+    use std::collections::HashSet;
+    let Some(gpu) = gpu() else { return };
+    let pack = glass_pack();
+    for (rel, data) in [
+        (
+            "assets/minecraft/blockstates/water.json",
+            r#"{"variants": {"": {"model": "block/water"}}}"#,
+        ),
+        (
+            "assets/minecraft/models/block/water.json",
+            r#"{"textures": {"particle": "block/water_still"}}"#,
+        ),
+    ] {
+        let p = pack.0.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, data).unwrap();
+    }
+    image::RgbaImage::from_pixel(16, 16, image::Rgba([200, 200, 200, 170]))
+        .save(
+            pack.0
+                .join("assets/minecraft/textures/block/water_still.png"),
+        )
+        .unwrap();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+    let base = IVec3::new(-32, 60, -32);
+    let mut grid = BlockGrid::new(Selection::new(base, base + IVec3::new(63, 15, 63)));
+    let id = |grid: &mut BlockGrid, name: &str| {
+        grid.states_mut()
+            .intern(BlockState::new(format!("minecraft:{name}")))
+            .unwrap()
+    };
+    let [stone, red, blue, water] =
+        ["stone", "red_glass", "blue_glass", "water"].map(|n| id(&mut grid, n));
+    for x in 0..64 {
+        for z in 0..64 {
+            let p = base + IVec3::new(x, 0, z);
+            grid.set(p, stone);
+            if (x + z) % 7 == 0 {
+                grid.set(p + IVec3::Y, if x % 2 == 0 { red } else { blue });
+            }
+            if (20..28).contains(&x) && (30..40).contains(&z) {
+                grid.set(p + IVec3::Y, water);
+            }
+        }
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mut kept = mesh_world(&grid, &assets);
+
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(30.0, 14.0, -6.0);
+    scene.camera.yaw = 20.0;
+    scene.camera.pitch = 35.0;
+    scene.camera.fov_y = 80.0;
+    let mut partial = PreviewRenderer::new(&gpu);
+    partial
+        .upload_world(&gpu, &kept, assets.textures())
+        .unwrap();
+    draw(&gpu, &mut partial, &scene, (128, 96));
+
+    for step in 0..2 {
+        // Step 0 makes small changes; step 1 fills a chunk with glass columns, more quads
+        // than the pages' spare room.
+        let changed: Vec<glam::IVec2> = if step == 0 {
+            grid.set(base + IVec3::new(5, 0, 5), water);
+            grid.set(base + IVec3::new(40, 1, 40), stone);
+            grid.set(base + IVec3::new(41, 2, 40), red);
+            vec![(base + 5).truncate_xz(), (base + 40).truncate_xz()]
+        } else {
+            for x in 16..32 {
+                for z in 0..16 {
+                    for y in 1..12 {
+                        let glass = if (x + y + z) % 2 == 0 { red } else { blue };
+                        grid.set(base + IVec3::new(x, y, z), glass);
+                    }
+                }
+            }
+            vec![(base + IVec3::new(16, 0, 0)).truncate_xz()]
+        };
+        let chunks: HashSet<glam::IVec2> = changed
+            .iter()
+            .flat_map(|c| {
+                let c = glam::IVec2::new(c.x.div_euclid(16), c.y.div_euclid(16));
+                (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| c + glam::IVec2::new(dx, dz)))
+            })
+            .collect();
+        kept.replace_chunks(&chunks, mesh_chunks(&grid, &[], &assets, &chunks));
+        partial.update_world(&gpu, &kept, &chunks);
+
+        let mut fresh_mesh = mesh_world(&grid, &assets);
+        mesh_entities(&[], &assets, &mut fresh_mesh);
+        let mut fresh = PreviewRenderer::new(&gpu);
+        fresh
+            .upload_world(&gpu, &fresh_mesh, assets.textures())
+            .unwrap();
+        assert_eq!(partial.stats().quads, fresh.stats().quads, "step {step}");
+        assert_eq!(partial.stats().draws, fresh.stats().draws, "step {step}");
+        for yaw in [20.0, 200.0] {
+            scene.camera.yaw = yaw;
+            let a = draw(&gpu, &mut partial, &scene, (128, 96));
+            let b = draw(&gpu, &mut fresh, &scene, (128, 96));
+            let off = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+            assert_eq!(off, 0, "step {step}, yaw {yaw}: {off} bytes differ");
+        }
+        scene.camera.yaw = 20.0;
+    }
+}
+
+trait TruncateXz {
+    fn truncate_xz(self) -> glam::IVec2;
+}
+
+impl TruncateXz for IVec3 {
+    fn truncate_xz(self) -> glam::IVec2 {
+        glam::IVec2::new(self.x, self.z)
+    }
+}

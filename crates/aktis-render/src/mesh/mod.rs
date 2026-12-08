@@ -25,11 +25,11 @@ mod special_item;
 mod text;
 mod tint;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use aktis_assets::{AlphaKind, Direction};
-use aktis_world::{AIR, BlockGrid, BlockId, Section};
-use glam::{IVec3, Vec3};
+use aktis_world::{AIR, BlockGrid, BlockId, Entity, Section, Selection};
+use glam::{IVec2, IVec3, Vec3};
 use rayon::prelude::*;
 
 pub use aktis_world::light_level;
@@ -37,6 +37,7 @@ pub use assets::{MeshAssets, UnknownBlocks};
 pub use biome::BiomeTinting;
 pub use block_entity::{BlockEntityMeshStats, mesh_block_entities};
 pub use caves::{CaveMask, CaveSides};
+use entity::mesh_entities_where;
 pub use entity::{EntityMeshStats, mesh_entities};
 pub use props::{PropMeshes, PropSource, mesh_props, mob_kind, prop_entity, prop_item};
 pub use tint::{DRY_FOLIAGE, FOLIAGE, GRASS, TintKind, WATER, tint_color, tint_kind};
@@ -320,19 +321,72 @@ pub struct MeshStats {
     pub hidden: usize,
 }
 
+/// The chunk column `(x, z)` of a section key.
+pub fn chunk_of(key: IVec3) -> IVec2 {
+    IVec2::new(key.x, key.z)
+}
+
+/// Sort key of a section in a [`WorldMesh`]: by chunk column (z, then x), then height, so
+/// every chunk's sections are one run (M22, section-level engine geometry).
+pub fn section_order(key: IVec3) -> (i32, i32, i32) {
+    (key.z, key.x, key.y)
+}
+
 /// Meshes of a whole grid.
 #[derive(Debug, Clone, Default)]
 pub struct WorldMesh {
     /// World block position that offsets are measured from (the selection's minimum corner).
     /// A section's vertices are at `key × 16 − origin + local_position()`.
     pub origin: IVec3,
-    /// Non-empty section meshes, sorted by key.
+    /// Non-empty section meshes, sorted by [`section_order`]: each chunk column is one run.
     pub sections: Vec<SectionMesh>,
     /// Counters.
     pub stats: MeshStats,
+    /// The meshed selection, when the mesh came from a grid (engines lay out their
+    /// per-chunk geometry over it; `None` for hand-made meshes).
+    pub selection: Option<Selection>,
 }
 
 impl WorldMesh {
+    /// The chunk columns with sections, each with its run of sections, in mesh order.
+    pub fn chunks(&self) -> impl Iterator<Item = (IVec2, &[SectionMesh])> {
+        self.sections
+            .chunk_by(|a, b| chunk_of(a.key) == chunk_of(b.key))
+            .map(|run| (chunk_of(run[0].key), run))
+    }
+
+    /// The sections of chunk column `c` (empty if it has none).
+    pub fn chunk(&self, c: IVec2) -> &[SectionMesh] {
+        let order = |s: &SectionMesh| (s.key.z, s.key.x);
+        let from = self.sections.partition_point(|s| order(s) < (c.y, c.x));
+        let to = from + self.sections[from..].partition_point(|s| order(s) == (c.y, c.x));
+        &self.sections[from..to]
+    }
+
+    /// Replaces the sections of `chunks` with those `part` has in them (from
+    /// [`mesh_chunks`]); sections of other chunks in `part` are ignored. Updates the
+    /// section and quad counters.
+    pub fn replace_chunks(&mut self, chunks: &HashSet<IVec2>, part: WorldMesh) {
+        self.sections.retain(|s| !chunks.contains(&chunk_of(s.key)));
+        self.sections.extend(
+            part.sections
+                .into_iter()
+                .filter(|s| chunks.contains(&chunk_of(s.key))),
+        );
+        self.sections.sort_by_key(|s| section_order(s.key));
+        self.recount();
+    }
+
+    /// Sets [`MeshStats::sections`] and [`MeshStats::quads`] from the sections.
+    pub(crate) fn recount(&mut self) {
+        self.stats.sections = self.sections.len();
+        self.stats.quads = self
+            .sections
+            .iter()
+            .map(|s| s.opaque.quad_count() + s.cutout.quad_count() + s.translucent.quad_count())
+            .sum();
+    }
+
     /// Heap bytes of every section's vertices and quad origins, plus the section list.
     pub fn heap_bytes(&self) -> u64 {
         (self.sections.capacity() * std::mem::size_of::<SectionMesh>()) as u64
@@ -355,11 +409,12 @@ impl WorldMesh {
 pub fn mesh_world(grid: &BlockGrid, assets: &MeshAssets) -> WorldMesh {
     let origin = grid.selection().min;
     let mut keys: Vec<IVec3> = grid.sections().map(|(k, _)| k).collect();
-    keys.sort_by_key(|k| (k.y, k.z, k.x));
+    keys.sort_by_key(|&k| section_order(k));
 
+    let mask = assets.cave_mask();
     let results: Vec<(SectionMesh, usize, usize)> = keys
         .par_iter()
-        .map(|&key| mesh_section(grid, assets, key))
+        .map(|&key| mesh_section(grid, assets, mask.as_deref(), key))
         .collect();
 
     let mut stats = MeshStats::default();
@@ -385,10 +440,83 @@ pub fn mesh_world(grid: &BlockGrid, assets: &MeshAssets) -> WorldMesh {
         origin,
         sections,
         stats,
+        selection: Some(*grid.selection()),
     }
 }
 
-fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMesh, usize, usize) {
+/// Whether block position `p` is in one of `chunks` or a chunk next to one (diagonals too).
+fn near_chunks(chunks: &HashSet<IVec2>, p: IVec3) -> bool {
+    let c = IVec2::new(p.x.div_euclid(16), p.z.div_euclid(16));
+    (-1..=1).any(|dz| (-1..=1).any(|dx| chunks.contains(&(c + IVec2::new(dx, dz)))))
+}
+
+/// Meshes only the sections of chunk columns `chunks`, with the entities and block
+/// entities whose quads can land in them (those in the chunks and the ring round them),
+/// as [`mesh_world`] followed by [`mesh_entities`] and [`mesh_block_entities`] would for
+/// those chunks. The result holds the sections of `chunks` only, ready for
+/// [`WorldMesh::replace_chunks`]. Entity quads that spill more than a chunk are lost.
+pub fn mesh_chunks(
+    grid: &BlockGrid,
+    entities: &[Entity],
+    assets: &MeshAssets,
+    chunks: &HashSet<IVec2>,
+) -> WorldMesh {
+    mesh_chunks_masked(
+        grid,
+        entities,
+        assets,
+        assets.cave_mask().as_deref(),
+        chunks,
+    )
+}
+
+/// [`mesh_chunks`] with cave mask `mask` in place of the one set in `assets`: a live
+/// reload meshes with its new mask before the main thread swaps it in (M22 task 5).
+pub fn mesh_chunks_masked(
+    grid: &BlockGrid,
+    entities: &[Entity],
+    assets: &MeshAssets,
+    mask: Option<&CaveMask>,
+    chunks: &HashSet<IVec2>,
+) -> WorldMesh {
+    let mut keys: Vec<IVec3> = grid
+        .sections()
+        .map(|(k, _)| k)
+        .filter(|&k| chunks.contains(&chunk_of(k)))
+        .collect();
+    keys.sort_by_key(|&k| section_order(k));
+    let results: Vec<(SectionMesh, usize, usize)> = keys
+        .par_iter()
+        .map(|&key| mesh_section(grid, assets, mask, key))
+        .collect();
+    let mut mesh = WorldMesh {
+        origin: grid.selection().min,
+        selection: Some(*grid.selection()),
+        ..WorldMesh::default()
+    };
+    for (section, culled, hidden) in results {
+        mesh.stats.culled += culled;
+        mesh.stats.hidden += hidden;
+        if !section.is_empty() {
+            mesh.sections.push(section);
+        }
+    }
+    let near = |p: IVec3| near_chunks(chunks, p);
+    mesh_entities_where(entities, assets, &mut mesh, |e| {
+        near(e.pos.floor().as_ivec3())
+    });
+    block_entity::mesh_block_entities_where(grid, assets, &mut mesh, near);
+    mesh.sections.retain(|s| chunks.contains(&chunk_of(s.key)));
+    mesh.recount();
+    mesh
+}
+
+fn mesh_section(
+    grid: &BlockGrid,
+    assets: &MeshAssets,
+    mask: Option<&CaveMask>,
+    key: IVec3,
+) -> (SectionMesh, usize, usize) {
     let mut mesh = SectionMesh {
         key,
         ..SectionMesh::default()
@@ -400,7 +528,6 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
     if matches!(section, Section::Uniform(AIR)) {
         return (mesh, 0, 0);
     }
-    let mask = assets.cave_mask();
     let base = key * 16;
     let mut blender = biome::Blender::new(assets.biomes.as_ref(), grid, key);
     for y in 0..16 {

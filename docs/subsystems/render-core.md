@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, framed maps' pictures, text displays, item components, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames; since M17, mobs, armor stands with their armour and items, players with their skins, special item renderers and copper golem statues; since M22, the cave mask that hides faces only sealed caves show), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, framed maps' pictures, text displays, item components, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames; since M17, mobs, armor stands with their armour and items, players with their skins, special item renderers and copper golem statues; since M22, the cave mask that hides faces only sealed caves show and chunk-by-chunk re-meshing, ADR 0051), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
 since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
@@ -197,7 +197,23 @@ MeshAssets::build(stack, grid.states())   blockstates → baked models (every we
 mesh_world(&grid, &assets) → WorldMesh    sections in parallel (rayon) → SectionMesh
 mesh_entities(&entities, &assets, &mut m) entity quads added to the sections (M4)
 mesh_block_entities(&grid, &assets, &mut m) sign text, banner and head quads (M16)
+mesh_chunks(&grid, &entities, &assets, &chunks) → WorldMesh   only those chunk columns (M22)
+mesh.replace_chunks(&chunks, part)        swap re-meshed columns in (M22 task 5)
 ```
+
+**Chunk columns (M22 task 5, ADR 0051).** Sections are sorted by `section_order(key)` =
+`(z, x, y)`, so each chunk column (`chunk_of(key)`) is one run: `WorldMesh::chunks()` walks
+them and `chunk(c)` finds one by binary search. `WorldMesh::selection` records the meshed
+selection. `mesh_chunks` meshes the sections of the given columns plus the entities and
+block entities within one chunk of them, and keeps only those columns' sections, as
+`mesh_world` + `mesh_entities` + `mesh_block_entities` would. Quads of an entity more than a
+chunk from its column are lost. `mesh_chunks_masked` takes a cave mask in place of the
+assets' one: a live reload meshes with its new mask before swapping it in
+(`MeshAssets::replace_cave_mask`, behind a lock, so shared assets can take it). Test:
+`re_meshing_changed_chunks_matches_a_fresh_mesh`.
+
+**Pools (`pool.rs`, M22 task 5).** `RangeAlloc` is a first-fit allocator over `0..capacity`
+that coalesces freed ranges and can `grow`. Every engine uses it for its per-chunk ranges.
 
 `MeshAssets::build_capped(stack, states, max_texture_size)` limits the texture layer size
 (ADR 0009); `build` uses the default 128 px. `build_with_entities(stack, states, entities,
@@ -296,6 +312,7 @@ assets (preview, path tracer, shader packs) then agrees.
 | Fill | 6-connected through open cells; uniform and missing sections are one node, mixed ones keep a 4096-bit mask (512 bytes) |
 | Mesher | Skips a block in an unreached open cell, and a face towards an unreached cell; full opaque cubes are always meshed. Entities are kept. Counted in `MeshStats::hidden` |
 | Outside | Cells outside the selection count as seen |
+| Diff (M22 task 5) | `changed_chunks(&other)`: the columns whose sections see different cells (every column when the masks cover different sections). A live reload re-meshes them with their ring |
 
 Test save (radius 8, sides closed as under far terrain): 1.38 M → 0.73 M quads, 47 % fewer
 (below y 0: 536 k → 143 k); with the sides open 1.25 M (10 %). Radius 32, sides open: 12.5 %
@@ -742,8 +759,9 @@ grows.
 | Depth | `Depth32Float`, reverse-Z, infinite far plane (near 0.05), compare `GreaterEqual` (so coplanar faces drawn later, like the grass block's side overlay, cover the face below, as in the game), clear 0 |
 | Camera | `CameraRig::view_proj()` (see Camera above): view relative to the mesh origin, `glam::camera::rh` (`directx` projection = wgpu's 0..1 depth) |
 | Textures | One 2D array (`Rgba8UnormSrgb`, all mips), nearest mag/min, linear between mips, repeat. Upload fails with `DeviceLimit` if layers/size exceed the device limits. |
-| Geometry | Per pass, sections packed into vertex buffers of ≤ 128 MiB (and ≤ `max_buffer_size`); one shared `u32` quad index buffer for the opaque and cutout passes; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section). |
-| Translucent order (M14 task 8) | Each translucent batch has its own index buffer (`COPY_DST`), one range per section; the CPU keeps each section's centre and its quads' centres. Every frame the translucent sections are drawn back to front by centre distance from the eye. When the eye has moved more than `RESORT_STEP` (1 block) since the last sort, sections within `RESORT_RADIUS` (64 blocks) re-sort their quads back to front (`back_to_front`) and rewrite their index range; farther sections keep their last order. Faces that cross each other still can't blend right (no per-fragment sorting) |
+| Geometry | Per pass, pages of vertex buffers ≤ 128 MiB (and ≤ `max_buffer_size`), sized to the world plus 1/16 room. Each chunk column has one range per pass (`RangeAlloc`, M22 task 5, ADR 0051); a chunk that fits in no page opens a new one. One shared `u32` quad index buffer for the opaque and cutout passes; one instance buffer of section offsets. One `draw_indexed` per section and pass (`base_vertex`, instance = section), in mesh order. |
+| Chunk updates (M22 task 5) | `update_world(gpu, &mesh, &chunks)`: frees the chunks' ranges, places their sections from the updated mesh, and rebuilds the draw list and the instance buffer in mesh order. The result draws like a fresh `upload_world` (`updating_changed_chunks_draws_like_a_fresh_upload`: 0 bytes differ) |
+| Translucent order (M14 task 8) | Each translucent page has its own index buffer (`COPY_DST`), parallel to its vertices (quad k's indices start at k·6); ties in the sort keep mesh order; the CPU keeps each section's centre and its quads' centres. Every frame the translucent sections are drawn back to front by centre distance from the eye. When the eye has moved more than `RESORT_STEP` (1 block) since the last sort, sections within `RESORT_RADIUS` (64 blocks) re-sort their quads back to front (`back_to_front`) and rewrite their index range; farther sections keep their last order. Faces that cross each other still can't blend right (no per-fragment sorting) |
 | Passes | Opaque (no blend) → cutout (`discard` if alpha < 0.5) → translucent (alpha blend, no depth write; alpha composited "over" (`OVER`: one + one − source alpha), so it stays 1 over the world and builds up over a transparent background). Back faces culled (CCW front) in the opaque and cutout passes; the translucent pass culls in its shader (see "Water in the preview"). |
 | Lighting | Shaded faces: per-face brightness (up 1.0, down 0.5, N/S 0.8, W/E 0.6) × (0.6 + 0.4 × sun diffuse × intensity). Unshaded faces: 1.0. Emission raises the factor to at least light/15. Tint converted sRGB → linear. No shadows or AO. |
 | Fog | With `fog.density` > 0 or fog layers (M12 task 9; `fog.w` = layer count, `fog_layers` in the frame uniform) each fragment fades to `fog.color × sky colour` by the fog's transmittance between the eye and the fragment (`mix(fog, c, e^−τ)`, same optical depth as `aktis_render::fog`); the cleared sky behind isn't fogged. Frame uniform: `eye`, `fog`, `fog_color` (binding 0 visible to the fragment stage) |
@@ -831,6 +849,10 @@ playhead's frame (the viewport and jobs pass the frame's clock).
 - EXR is single-part with prefixed layers rather than one part per pass: the most widely read
   layout (Nuke, Blender, Resolve). Deep data and half floats aren't written. (Default: `f32`
   only.)
+
+- Chunk updates (ADR 0051): coplanar quads from two chunks can tie in another order than a
+  fresh mesh gives, and entity quads more than a chunk from their column are clipped by
+  `mesh_chunks`. Neither showed in the tests. (Default: accept.)
 
 - Block entities: the hanging-sign text's vertical centre is an approximation, and wall
   banner placement, the piglin's tusk and ear textures and the dragon head's scales haven't

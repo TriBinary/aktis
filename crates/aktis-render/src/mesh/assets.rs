@@ -122,8 +122,9 @@ pub struct MeshAssets {
     pub(crate) block_entities: BlockEntityAssets,
     /// Biome colours and blend (M10); `None`: plains colours everywhere.
     pub(crate) biomes: Option<BiomeTinting>,
-    /// Cells seen from outside the grid (M22 task 3); `None`: every face drawn.
-    pub(crate) cave_mask: Option<std::sync::Arc<super::caves::CaveMask>>,
+    /// Cells seen from outside the grid (M22 task 3); `None`: every face drawn. Behind a
+    /// lock so a live reload can swap it in shared assets ([`Self::replace_cave_mask`]).
+    pub(crate) cave_mask: std::sync::RwLock<Option<std::sync::Arc<super::caves::CaveMask>>>,
 }
 
 impl MeshAssets {
@@ -281,7 +282,7 @@ impl MeshAssets {
             entities: entity_assets,
             block_entities,
             biomes: None,
-            cave_mask: None,
+            cave_mask: std::sync::RwLock::new(None),
         };
         assets.set_unknown_blocks(UnknownBlocks::default());
         assets
@@ -331,12 +332,20 @@ impl MeshAssets {
     /// ([`super::CaveMask::build`], after [`Self::set_unknown_blocks`]), the mesher skips
     /// blocks and faces it marks unseen. `None` (the default) draws everything.
     pub fn set_cave_mask(&mut self, mask: Option<std::sync::Arc<super::CaveMask>>) {
-        self.cave_mask = mask;
+        self.replace_cave_mask(mask);
+    }
+
+    /// [`Self::set_cave_mask`] on shared assets (a live reload's new mask, M22 task 5).
+    pub fn replace_cave_mask(&self, mask: Option<std::sync::Arc<super::CaveMask>>) {
+        *self.cave_mask.write().unwrap_or_else(|e| e.into_inner()) = mask;
     }
 
     /// The mask set with [`Self::set_cave_mask`].
-    pub fn cave_mask(&self) -> Option<&super::CaveMask> {
-        self.cave_mask.as_deref()
+    pub fn cave_mask(&self) -> Option<std::sync::Arc<super::CaveMask>> {
+        self.cave_mask
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The texture array the meshes' `layer` values index.

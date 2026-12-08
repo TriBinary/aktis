@@ -33,8 +33,7 @@ impl PropMeshes {
     pub fn merged(&self) -> WorldMesh {
         let mut out = WorldMesh {
             origin: self.origin,
-            sections: Vec::new(),
-            stats: Default::default(),
+            ..WorldMesh::default()
         };
         for m in &self.props {
             for s in &m.sections {
@@ -49,7 +48,7 @@ impl PropMeshes {
             }
             out.stats.quads += m.stats.quads;
         }
-        out.sections.sort_by_key(|s| (s.key.y, s.key.z, s.key.x));
+        out.sections.sort_by_key(|s| super::section_order(s.key));
         out.stats.sections = out.sections.len();
         out
     }
@@ -195,8 +194,7 @@ pub fn mesh_props(props: &[Prop], assets: &MeshAssets, origin: IVec3) -> PropMes
             let e = prop_entity(p);
             let mut mesh = WorldMesh {
                 origin,
-                sections: Vec::new(),
-                stats: Default::default(),
+                ..WorldMesh::default()
             };
             let mut sink = Sink::new(assets, origin);
             sink.entity_type = super::EntityType::new(&e.id);

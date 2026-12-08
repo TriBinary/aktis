@@ -3176,6 +3176,27 @@ fn sealed_caves_are_hidden_and_open_ones_kept() {
 }
 
 #[test]
+fn changed_cave_views_are_found_by_chunk() {
+    let pack = Pack::new("caves-diff");
+    // Two chunks along x: the caves in the first, open air in the second.
+    let sel = Selection::new(IVec3::ZERO, IVec3::new(31, 15, 15));
+    let (_, assets, grid) = mesh_in(&pack, sel, &cave_blocks());
+    let sealed = CaveMask::build(&grid, &assets, CaveSides::ALL, None);
+    let seen = CaveMask::build(&grid, &assets, CaveSides::ALL, Some(IVec3::new(6, 4, 6)));
+    assert!(sealed.changed_chunks(&sealed.clone()).is_empty());
+    assert_eq!(sealed.changed_chunks(&seen), [IVec2::new(0, 0)]);
+    assert_eq!(seen.changed_chunks(&sealed), [IVec2::new(0, 0)]);
+    // A mask over other sections differs everywhere.
+    let small = Selection::new(IVec3::ZERO, IVec3::new(15, 15, 15));
+    let (_, small_assets, small_grid) = mesh_in(&pack, small, &cave_blocks());
+    let other = CaveMask::build(&small_grid, &small_assets, CaveSides::ALL, None);
+    assert_eq!(
+        sealed.changed_chunks(&other),
+        [IVec2::new(0, 0), IVec2::new(1, 0)]
+    );
+}
+
+#[test]
 fn the_camera_keeps_its_cave() {
     let pack = Pack::new("caves-camera");
     let (all, kept, mask) = mesh_caves(&pack, CaveSides::ALL, Some(IVec3::new(6, 4, 6)));
@@ -3201,4 +3222,92 @@ fn a_closed_side_hides_the_caves_it_cuts() {
         "the shaft still reaches the sky"
     );
     assert!(mask.visible(IVec3::new(-1, 2, 2)), "outside the selection");
+}
+
+#[test]
+fn sections_are_grouped_by_chunk_and_found_by_column() {
+    let pack = Pack::new("chunk_order");
+    let blocks: Vec<(IVec3, BlockState)> = [(0, 0, 0), (20, 0, 0), (0, 20, 0), (0, 0, 20)]
+        .into_iter()
+        .map(|(x, y, z)| (IVec3::new(x, y, z), b("stone")))
+        .collect();
+    let (m, _, _) = mesh(&pack, &blocks);
+    let keys: Vec<IVec3> = m.sections.iter().map(|s| s.key).collect();
+    assert_eq!(
+        keys,
+        [
+            IVec3::new(0, 0, 0),
+            IVec3::new(0, 1, 0),
+            IVec3::new(1, 0, 0),
+            IVec3::new(0, 0, 1)
+        ]
+    );
+    let columns: Vec<(IVec2, usize)> = m.chunks().map(|(c, s)| (c, s.len())).collect();
+    assert_eq!(
+        columns,
+        [
+            (IVec2::new(0, 0), 2),
+            (IVec2::new(1, 0), 1),
+            (IVec2::new(0, 1), 1)
+        ]
+    );
+    assert_eq!(m.chunk(IVec2::new(0, 0)).len(), 2);
+    assert_eq!(m.chunk(IVec2::new(1, 0))[0].key, IVec3::new(1, 0, 0));
+    assert!(m.chunk(IVec2::new(1, 1)).is_empty());
+    assert_eq!(
+        m.selection,
+        Some(Selection::new(IVec3::splat(-16), IVec3::splat(31)))
+    );
+}
+
+#[test]
+fn re_meshing_changed_chunks_matches_a_fresh_mesh() {
+    let pack = entity_pack("re_mesh");
+    let sel = Selection::new(IVec3::new(-16, 0, -16), IVec3::new(47, 15, 47));
+    let mut grid = BlockGrid::new(sel);
+    let stone = grid.states_mut().intern(b("stone")).unwrap();
+    let glass = grid.states_mut().intern(b("glass")).unwrap();
+    for x in -16..48 {
+        for z in -16..48 {
+            grid.set(IVec3::new(x, 0, z), stone);
+        }
+    }
+    // A frame on each side of the border between chunks (0, 0) and (1, 0), and one far off.
+    let entities = [
+        entity(
+            DVec3::new(15.5, 1.5, 3.5),
+            EntityKind::ItemFrame(frame(IVec3::new(15, 1, 3), Direction::East, Some("gem"))),
+        ),
+        entity(
+            DVec3::new(16.5, 1.5, 3.5),
+            EntityKind::ItemFrame(frame(IVec3::new(16, 1, 3), Direction::West, None)),
+        ),
+        entity(
+            DVec3::new(40.5, 1.5, 40.5),
+            EntityKind::ItemFrame(frame(IVec3::new(40, 1, 40), Direction::North, None)),
+        ),
+    ];
+    let stack = pack.stack();
+    let assets = MeshAssets::build_with_entities(&stack, grid.states(), &entities, 128);
+    let full = |grid: &BlockGrid| {
+        let mut m = mesh_world(grid, &assets);
+        mesh_entities(&entities, &assets, &mut m);
+        mesh_block_entities(grid, &assets, &mut m);
+        m
+    };
+    let mut kept = full(&grid);
+    // The game changes chunk (0, 0): a hole and a glass pillar at its east edge.
+    grid.set(IVec3::new(3, 0, 3), AIR);
+    for y in 1..4 {
+        grid.set(IVec3::new(15, y, 8), glass);
+    }
+    let changed = IVec2::new(0, 0);
+    let chunks: HashSet<IVec2> = (-1..=1)
+        .flat_map(|dz| (-1..=1).map(move |dx| changed + IVec2::new(dx, dz)))
+        .collect();
+    kept.replace_chunks(&chunks, mesh_chunks(&grid, &entities, &assets, &chunks));
+    let fresh = full(&grid);
+    assert_eq!(kept.sections, fresh.sections);
+    assert_eq!(kept.stats.quads, fresh.stats.quads);
+    assert_eq!(kept.stats.sections, fresh.stats.sections);
 }

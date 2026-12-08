@@ -417,19 +417,44 @@ them in `Reuse`; the load meshes `WorldLook::shown(&entities)` and keeps that li
 `LoadedWorld::shown_entities` for the engines' `PackWorld`, so a switch is applied by Apply
 without reading chunks again. Saved as `[world] mobs`, `armor_stands`, `players`.
 
-### Live reload (M10 task 7)
+### Live reload (M10 task 7, chunk by chunk since M22 task 5)
 
 `app/live_reload.rs`, on while `[world] watch` (Live reload) is set and a world is shown.
-Per world version it opens a `RegionWatcher` over the detail area's chunks. Every 2 s
-(`request_repaint_after`, so it runs while idle) it polls the region files; changed chunks
-are read into a copy of the shown grid on a worker thread (`World::reload_chunks`), then the
-world is rebuilt from those blocks like Apply (`start_load` with `Reuse`, camera kept, a
-re-centred world keeps following the camera). Engines restart their accumulation with the
-new world. Far terrain isn't refreshed. Paused while a load runs, during video renders and
-while the queue runs (`job_active`); chunks saved meanwhile are reported at the next poll.
-The whole detail area is re-meshed; only the changed chunks are read (re-meshing only
-their sections is planned, roadmap M22 task 5). A structure (M18 task 4) is watched by its
-file's modification time instead: when it changes the whole file loads again, camera kept.
+Per world version it opens a `RegionWatcher` over the detail area's chunks and, with far
+terrain, one over the far square (M22 decision 11; detail chunks filtered out). Every 2 s
+(`request_repaint_after`, so it runs while idle) it polls the region headers. Paused while a
+load runs, during video renders and while the queue runs (`job_active`); chunks saved
+meanwhile are reported at the next poll. A structure (M18 task 4) is watched by its file's
+modification time instead: when it changes the whole file loads again, camera kept.
+
+Changed chunks go to a worker thread (`reload`, ADR 0051):
+
+1. Read them into a copy of the grid (`World::reload_chunks`), and changed far chunks into a
+   copy of the far terrain (`World::reload_far`).
+2. Check a patch is safe, else rebuild whole (`Why`):
+   - no new block state or biome (`NewIds`);
+   - block entities unchanged in the changed chunks (`BlockEntities`);
+   - with Hide caves, a mask to compare with (`NoCaveMask`);
+   - at most a quarter of the loaded chunks to re-mesh (`TooManyChunks`).
+3. With Hide caves, build the cave mask again whole (seeded at the camera's block) and add
+   the chunks whose view changed (`CaveMask::changed_chunks`).
+4. Re-mesh the chunks with the ring round them (`mesh_chunks_masked`).
+5. Build far geometry for the engines holding it: preview far mesh and path-tracer far field
+   when far chunks changed; the shader pack's Distant Horizons mesh also when near chunks
+   changed (it covers the detail area).
+
+The main thread then swaps the result in (`apply_reload`), when no engine geometry is being
+built (`MeshTask`, shader-pack build) and nothing else holds the kept world:
+
+- the new cave mask into the assets, the new grid and far terrain into the kept world;
+- `WorldMesh::replace_chunks`;
+- `PreviewRenderer::update_world` (+ `upload_far`), `PathTracer::update_world` (+
+  `upload_far`), `ShaderPacks::update_world`; each engine restarts its accumulation.
+
+Otherwise, or when the path tracer's pools can't grow, the world is rebuilt from the new
+blocks like Apply (`start_load` with `Reuse`, camera kept, a re-centred world keeps
+following the camera). The world version doesn't change on a patch. Tests:
+`a_saved_chunk_is_patched_like_a_fresh_mesh`, `unsafe_patches_rebuild_the_world`.
 
 ### Player-head skins (M16 task 4, ADR 0036)
 
@@ -1016,7 +1041,7 @@ circle; the path overlay shows it after Create.
 ### Engine geometry (M8 task 2a, ADR 0020)
 
 Only the engines in use keep world geometry on the GPU; the CPU keeps the blocks, entities,
-far terrain and assets (`PackWorld`), not the mesh. The far terrain's preview mesh goes with
+far terrain, assets and, since M22 task 5 (ADR 0051), the mesh (`PackWorld::mesh`). The far terrain's preview mesh goes with
 the preview geometry and its path-tracer field (`build_far_field`, M8 task 7) with the
 path-tracer data (both built by the load or a `MeshTask`, uploaded with `upload_far`; a GPU
 out-of-memory failure there drops only that engine's far terrain, with a message).
@@ -1030,15 +1055,15 @@ out-of-memory failure there drops only that engine's far terrain, with a message
 "In use" = the viewport's engine plus the render queue's current job's engine while it
 prepares or renders (`queue_engine`). Each frame `sync_residency` asks `residency_plan` what
 to free (at once: `clear_world`, `ShaderPacks::release_world`) and what to build; missing
-preview or path-tracer geometry is meshed from the kept world on a worker
-(`MeshTask`, "Building the world's geometry for this engine…" in the viewport) and uploaded
-when done. A load builds only what is wanted when it starts; anything wanted later comes
+preview or path-tracer geometry is built from the kept mesh on a worker (`MeshTask`,
+"Building the world's geometry for this engine…" in the viewport; no re-meshing since
+ADR 0051) and uploaded when done. A load builds only what is wanted when it starts; anything wanted later comes
 from a `MeshTask`. A path tracer that couldn't hold the world isn't retried until the next
 load. The queue waits until its job's engine geometry is on the GPU before starting the job.
 
-Costs at radius 64 on the `Test` save (M5 Max): switching to the Path Tracer re-meshes
-(~2.1 s) and builds the quad grid (~0.7 s); switching to a shader pack meshes and builds its
-geometry (~6 s). Memory in the app with BSL: steady 6.2 GiB, peak 14.9 GiB (before: 14 /
+Costs at radius 64 on the `Test` save (M5 Max, M8): switching to the Path Tracer re-meshed
+(~2.1 s) and built the quad grid (~0.7 s); switching to a shader pack meshed and built its
+geometry (~6 s). Since ADR 0051 the meshing part is gone. Memory in the app with BSL: steady 6.2 GiB, peak 14.9 GiB (before: 14 /
 20 GiB); with the Path Tracer: 7.0 / 10.9 GiB.
 
 ### Memory budget (M8 task 3, ADR 0020)
@@ -1056,8 +1081,8 @@ shader packs' render distance use the radius loaded.
 
 The costs are fitted to the app's peak footprint on `Test` (see
 [far-terrain.md → Memory budget](far-terrain.md#memory-budget-measurements-task-3)):
-1.66 GiB fixed, per saved chunk 600 KiB (Preview), 1 450 KiB (Path Tracer), 1 180 KiB
-(Shader Pack). The engine is the one in use when the load starts: switching to a costlier
+1.66 GiB fixed, per saved chunk 600 KiB (Preview), 1 500 KiB (Path Tracer), 1 500 KiB
+(Shader Pack; both raised in M22 task 5, as the CPU keeps the mesh, ADR 0051). The engine is the one in use when the load starts: switching to a costlier
 engine later doesn't reload or re-check (open question).
 
 GPU uploads run inside `aktis_render::catch_out_of_memory` (a wgpu out-of-memory error

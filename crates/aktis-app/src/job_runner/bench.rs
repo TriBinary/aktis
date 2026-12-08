@@ -206,7 +206,7 @@ fn m7_frame_times() {
     pt.upload_world(&gpu, &quad_grid, mesh.origin, w.assets.textures())
         .unwrap();
     let eye = w.center.as_vec3() + Vec3::new(0.5, 24.0, 0.5);
-    drop((mesh, quad_grid));
+    drop(quad_grid);
     let pack_world = Arc::new(PackWorld {
         grid: Arc::clone(&w.grid),
         entities: Arc::clone(&w.shown_entities),
@@ -215,6 +215,7 @@ fn m7_frame_times() {
         stack: Arc::clone(&w.stack),
         render_distance: (radius as f32 + 0.5) * 16.0,
         far: None,
+        mesh: Arc::new(mesh),
     });
     let mut sp = ShaderPackEngine::default();
     let (scene, timeline) = flight(eye, frames);

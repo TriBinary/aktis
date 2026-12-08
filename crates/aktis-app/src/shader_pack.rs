@@ -5,14 +5,14 @@
 
 use crate::strings::{fill, tr};
 use crate::theme;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Instant;
 
-use aktis_render::mesh::{MeshAssets, mesh_block_entities, mesh_entities, mesh_world};
+use aktis_render::mesh::MeshAssets;
 use aktis_render::{GpuContext, RenderEngine};
 use aktis_sp::atlas::Atlas;
 use aktis_sp::menu::OptionMenu;
@@ -21,6 +21,7 @@ use aktis_sp::sky::CelestialTextures;
 use aktis_sp::{Environment, OptionValues, ShaderPack, ShaderPackEngine, geometry};
 use aktis_world::{BlockGrid, Entity};
 use anyhow::Context;
+use glam::IVec2;
 use serde::{Deserialize, Serialize};
 
 use crate::packs::pack_name;
@@ -66,9 +67,9 @@ impl ShaderPackChoice {
 /// is chosen).
 pub type SavedShaderPacks = BTreeMap<PathBuf, ShaderPackChoice>;
 
-/// What is kept of a loaded world on the CPU (ADR 0020): the blocks, drawable entities and
-/// block assets. Every engine's geometry is meshed from it when that engine needs it; the
-/// meshes themselves aren't kept.
+/// What is kept of a loaded world on the CPU (ADR 0020, amended by ADR 0051): the blocks,
+/// drawable entities, block assets and the mesh. Every engine's geometry is derived from
+/// the mesh when that engine needs it, chunk by chunk on a live reload.
 pub struct PackWorld {
     /// The selection's blocks (light and block ids).
     pub grid: Arc<BlockGrid>,
@@ -86,6 +87,8 @@ pub struct PackWorld {
     pub render_distance: f32,
     /// Far terrain around the selection (M8 task 6; drawn by the preview so far).
     pub far: Option<Arc<aktis_world::lod::FarTerrain>>,
+    /// The meshed selection with its entities and block entities (M22, ADR 0051).
+    pub mesh: Arc<aktis_render::mesh::WorldMesh>,
 }
 
 impl PackWorld {
@@ -275,12 +278,9 @@ fn build(
             gpu.device.limits().max_texture_dimension_2d,
         )
         .context("building the block atlas")?;
-        // The world mesh isn't kept after a load (ADR 0020): mesh it here, then stream it
-        // section by section into pack vertices and vertex buffers, freeing each section
-        // mesh as it goes, so the whole world's pack vertices never sit on the CPU.
-        let mut world_mesh = mesh_world(&w.grid, &w.assets);
-        mesh_entities(&w.entities, &w.assets, &mut world_mesh);
-        mesh_block_entities(&w.grid, &w.assets, &mut world_mesh);
+        // Stream the kept mesh (ADR 0051) section by section into pack vertices and
+        // vertex buffers, so the whole world's pack vertices never sit on the CPU.
+        let world_mesh = &w.mesh;
         let origin = world_mesh.origin;
         check()?;
         stage(BuildStage::Uploading);
@@ -291,16 +291,15 @@ fn build(
         // ending the app (ADR 0020).
         let uploaded = aktis_render::catch_out_of_memory(&gpu.device, || {
             let mut upload = ShaderPackRenderer::begin_world(gpu, world_mesh.origin);
-            for (i, section) in world_mesh.sections.drain(..).enumerate() {
+            for (i, section) in world_mesh.sections.iter().enumerate() {
                 if i % 1024 == 0 {
                     check()?;
                 }
-                upload.push(gpu, &builder.section(&section, world_mesh.origin));
+                upload.push(gpu, &builder.section(section, world_mesh.origin));
             }
             renderer.finish_world(gpu, upload, &atlas);
             anyhow::Ok(())
         });
-        drop(world_mesh);
         match uploaded {
             Ok(result) => result?,
             Err(e) => {
@@ -312,15 +311,7 @@ fn build(
         if let (Some(far), true) = (&w.far, renderer.has_dh_programs()) {
             check()?;
             let t = Instant::now();
-            let palette = aktis_render::lod::LodPalette::build_for(&w.assets, w.grid.states());
-            // Under the detail area too, as Distant Horizons covers the loaded chunks
-            // (packs hide the detail terrain past `far` and the far terrain within it).
-            let far_all = far.with_detail_area(&w.grid);
-            let far_mesh = geometry::FarPackMesh::build(
-                &aktis_render::lod::mesh_far(&far_all, &palette),
-                w.grid.states(),
-                origin,
-            );
+            let far_mesh = pack_far_mesh(far, &w.grid, &w.assets, origin);
             let distance = far.area().far_radius as f32 * 16.0;
             if let Err(e) = aktis_render::catch_out_of_memory(&gpu.device, || {
                 let sel = w.grid.selection();
@@ -355,6 +346,24 @@ fn build(
         compile_seconds,
         world_seconds: t.elapsed().as_secs_f32(),
     })
+}
+
+/// Far terrain for a pack's `dh_*` programs, positions relative to `origin` (the detail
+/// mesh's). It covers the detail area too, from `grid`, as Distant Horizons covers the
+/// loaded chunks (packs hide the detail terrain past `far` and the far terrain within it).
+pub fn pack_far_mesh(
+    far: &aktis_world::lod::FarTerrain,
+    grid: &BlockGrid,
+    assets: &MeshAssets,
+    origin: glam::IVec3,
+) -> geometry::FarPackMesh {
+    let palette = aktis_render::lod::LodPalette::build_for(assets, grid.states());
+    let far_all = far.with_detail_area(grid);
+    geometry::FarPackMesh::build(
+        &aktis_render::lod::mesh_far(&far_all, &palette),
+        grid.states(),
+        origin,
+    )
 }
 
 /// Builds `pack` with `options` for `world` on the calling thread and puts it into `engine`
@@ -558,6 +567,80 @@ impl ShaderPacks {
         self.engine.set_biomes(None);
         self.engine.set_prop_source(None);
         log::info!("shader pack: world geometry freed while another engine is in use");
+    }
+
+    /// Whether a build is running (a live reload then rebuilds the world whole).
+    pub fn building(&self) -> bool {
+        self.task.is_some()
+    }
+
+    /// Whether the built renderer holds world version `version`'s geometry and draws far
+    /// terrain through the pack's Distant Horizons programs.
+    pub fn renders_far(&self, version: u64) -> bool {
+        self.holds_world(version) && self.engine.renderer().is_some_and(|r| r.has_dh_programs())
+    }
+
+    fn holds_world(&self, version: u64) -> bool {
+        self.built
+            .as_ref()
+            .is_some_and(|b| b.0.world == Some(version))
+    }
+
+    /// Replaces the pack geometry of chunk columns `chunks` with their sections of `w`'s
+    /// mesh, and the far terrain with `far` when given (a live reload, M22 task 5; ADR
+    /// 0051). Does nothing when the renderer doesn't hold world version `version`.
+    pub fn update_world(
+        &mut self,
+        gpu: &GpuContext,
+        version: u64,
+        w: &PackWorld,
+        chunks: &HashSet<IVec2>,
+        far: Option<&geometry::FarPackMesh>,
+    ) {
+        if !self.holds_world(version) {
+            return;
+        }
+        let Some((_, pack, ..)) = &self.built else {
+            return;
+        };
+        let ids = pack.block_ids();
+        let Some(renderer) = self.engine.renderer() else {
+            return;
+        };
+        let Some(atlas) = renderer.atlas_layout() else {
+            return;
+        };
+        let origin = w.mesh.origin;
+        let builder = geometry::SectionBuilder::new(&w.grid, atlas, &ids, renderer.entity_ids());
+        let mut sorted: Vec<IVec2> = chunks.iter().copied().collect();
+        sorted.sort_by_key(|c| (c.y, c.x));
+        let sections: Vec<_> = sorted
+            .into_iter()
+            .map(|c| {
+                let built = w.mesh.chunk(c).iter().map(|s| builder.section(s, origin));
+                (c, built.collect())
+            })
+            .collect();
+        drop(builder);
+        let renderer = self.engine.renderer_mut().expect("checked above");
+        renderer.update_world(gpu, sections);
+        if let Some(far_mesh) = far
+            && renderer.has_dh_programs()
+        {
+            let distance = w
+                .far
+                .as_ref()
+                .map_or(0.0, |f| f.area().far_radius as f32 * 16.0);
+            let sel = w.grid.selection();
+            if let Err(e) = aktis_render::catch_out_of_memory(&gpu.device, || {
+                renderer.upload_far(gpu, origin, far_mesh, distance, (sel.min, sel.max))
+            }) {
+                renderer.clear_far();
+                log::error!("shader pack: the GPU can't hold the far terrain ({e})");
+            }
+        }
+        self.engine
+            .set_world(Some(Arc::clone(&w.grid)), w.render_distance);
     }
 
     /// Compiles the chosen pack again on the next [`Self::sync`] (after editing its files).

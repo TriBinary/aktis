@@ -465,10 +465,24 @@ pub fn mesh_entities(
     assets: &MeshAssets,
     mesh: &mut WorldMesh,
 ) -> EntityMeshStats {
+    mesh_entities_where(entities, assets, mesh, |_| true)
+}
+
+/// [`mesh_entities`] for the entities `keep` agrees to (indices stay those of `entities`,
+/// which the assets' pictures are keyed by).
+pub(crate) fn mesh_entities_where(
+    entities: &[Entity],
+    assets: &MeshAssets,
+    mesh: &mut WorldMesh,
+    keep: impl Fn(&Entity) -> bool,
+) -> EntityMeshStats {
     let mut sink = Sink::new(assets, mesh.origin);
     let mut stats = EntityMeshStats::default();
     let ea = &assets.entities;
     for (index, e) in entities.iter().enumerate() {
+        if !keep(e) {
+            continue;
+        }
         let before = sink.quads;
         sink.entity_type = super::EntityType::new(&e.id);
         let base = (e.pos - mesh.origin.as_dvec3()).as_vec3();
@@ -931,7 +945,7 @@ impl<'a> Sink<'a> {
             s.cutout.append(add.cutout);
             s.translucent.append(add.translucent);
         }
-        mesh.sections.sort_by_key(|s| (s.key.y, s.key.z, s.key.x));
+        mesh.sections.sort_by_key(|s| super::section_order(s.key));
         mesh.stats.quads += self.quads;
     }
 }

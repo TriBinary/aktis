@@ -402,6 +402,24 @@ impl World {
         lod::load(&dir, area, None, states, biomes, progress)
     }
 
+    /// `far` with `chunks` of `dim` read again after the game saved them (M22 task 5): the
+    /// far area's other chunks are kept as they are; chunks outside it or in its detail
+    /// set are ignored. New block states and biomes are interned into `states` and
+    /// `biomes` (a caller that can't take new ids compares their lengths).
+    pub fn reload_far(
+        &self,
+        dim: Dimension,
+        far: &lod::FarTerrain,
+        chunks: &[(i32, i32)],
+        states: &mut BlockStates,
+        biomes: &mut Biomes,
+    ) -> Result<lod::FarTerrain, WorldError> {
+        match self.region_dir(dim) {
+            Some(dir) => lod::reload(&dir, far, chunks, states, biomes),
+            None => Ok(far.clone()),
+        }
+    }
+
     /// [`Self::load_far`] around a detail chunk set (M18 task 2): `detail`'s chunks are left
     /// out of `area` and recorded in the far terrain ([`lod::FarTerrain::in_detail`]).
     pub fn load_far_around(

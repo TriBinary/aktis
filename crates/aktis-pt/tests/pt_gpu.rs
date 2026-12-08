@@ -5516,3 +5516,82 @@ fn far_lava_lights_the_terrain_round_it() {
         );
     }
 }
+
+/// A live reload (M22 task 5): patching the changed chunks into the pools traces the same
+/// image as uploading the new mesh, bit for bit without glowing blocks and within noise
+/// with one (the light set then lists quads at other indices).
+#[test]
+fn updating_changed_chunks_traces_like_a_fresh_upload() {
+    use aktis_render::mesh::mesh_chunks;
+    use std::collections::HashSet;
+    let Some(gpu) = gpu() else { return };
+    let pack = materials_pack();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.path().to_path_buf()))
+        .unwrap();
+    let base = IVec3::new(-32, 64, -32);
+    for glowing in [false, true] {
+        let mut grid = BlockGrid::new(Selection::new(base, base + IVec3::new(63, 15, 63)));
+        let [stone, glow] = ["stone", "glow"].map(|n| {
+            grid.states_mut()
+                .intern(BlockState::new(format!("minecraft:{n}")))
+                .unwrap()
+        });
+        for x in 0..64 {
+            for z in 0..64 {
+                grid.set(base + IVec3::new(x, 0, z), stone);
+                if (x * 7 + z * 3) % 11 == 0 {
+                    grid.set(base + IVec3::new(x, 1 + (x % 3), z), stone);
+                }
+            }
+        }
+        let assets = MeshAssets::build(&stack, grid.states());
+        let mut kept = mesh_world(&grid, &assets);
+        let mut patched = path_tracer(&gpu, &kept, &assets);
+        // The change: a tower in chunk (0, 0), many quads more than the pools hold.
+        for y in 1..14 {
+            for x in 2..14 {
+                if (x + y) % 3 != 0 {
+                    grid.set(IVec3::new(x, 64 + y, 5), stone);
+                }
+            }
+        }
+        if glowing {
+            grid.set(IVec3::new(4, 66, 4), glow);
+        }
+        let chunks: HashSet<glam::IVec2> = (-1..=1)
+            .flat_map(|dz| (-1..=1).map(move |dx| glam::IVec2::new(dx, dz)))
+            .collect();
+        kept.replace_chunks(&chunks, mesh_chunks(&grid, &[], &assets, &chunks));
+        patched
+            .update_world(&gpu, &kept, &chunks, assets.textures())
+            .unwrap();
+        let fresh_mesh = mesh_world(&grid, &assets);
+        let mut fresh = path_tracer(&gpu, &fresh_mesh, &assets);
+        assert_eq!(patched.stats().quads, fresh.stats().quads);
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(8.0, 75.0, -14.0);
+        scene.camera.yaw = 10.0;
+        scene.camera.pitch = 30.0;
+        scene.camera.fov_y = 70.0;
+        if glowing {
+            scene.sun.intensity = 0.0;
+            scene.sky.intensity = 0.1;
+        }
+        let n = if glowing { 64 } else { 4 };
+        passes(&gpu, &mut patched, &scene, (96, 64), n);
+        passes(&gpu, &mut fresh, &scene, (96, 64), n);
+        let a = readback::read_rgba8(&gpu, patched.output_texture().unwrap()).unwrap();
+        let b = readback::read_rgba8(&gpu, fresh.output_texture().unwrap()).unwrap();
+        if glowing {
+            let (ma, mb) = (mean_rgb(&a), mean_rgb(&b));
+            eprintln!("glowing: patched mean {ma:?}, fresh mean {mb:?}");
+            assert!(near3(ma, [mb[0], mb[1], mb[2]], 2), "{ma:?} vs {mb:?}");
+            assert!(differing(&a, &b, 40) < 0.02);
+        } else {
+            let off = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+            assert_eq!(off, 0, "{off} bytes differ");
+        }
+    }
+}

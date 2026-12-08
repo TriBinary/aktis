@@ -192,7 +192,7 @@ fn world(states: [BlockId; 3]) -> WorldMesh {
     WorldMesh {
         origin: IVec3::ZERO,
         sections: vec![section],
-        stats: Default::default(),
+        ..WorldMesh::default()
     }
 }
 

@@ -307,6 +307,11 @@ damage 14 shows as unknown), note-block instruments, vine tops, stems' attachmen
   biomes and reads it again; ids are interned into the grid's tables, so existing ids stay
   valid. Chunks gone from the file stay empty; chunks that fail or aren't fully generated
   keep what they had; chunks outside the selection are ignored.
+- `World::reload_far(dim, &far, &chunks, states, biomes)` (M22 task 5): a copy of `far` with
+  those chunks read again at their levels; chunks outside the far area or in its detail set
+  are ignored, and a chunk now missing or not fully generated is dropped. New ids are
+  interned into `states` and `biomes` (the app compares their lengths). Test:
+  `reloading_far_chunks_matches_a_fresh_load`.
 - `session_locked(root)`: the game holds a lock on `session.lock` while the world is open.
   Aktis takes a shared lock with `File::try_lock_shared` and drops it at once; `WouldBlock`
   means open. macOS (`flock`) and Windows (`LockFileEx`) both see the game's lock (Java

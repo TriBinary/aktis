@@ -21,7 +21,9 @@
 use std::time::{Duration, Instant};
 
 use aktis_render::mesh::{MeshData, Vertex, WorldMesh};
-use glam::{IVec3, UVec3, Vec2, Vec3};
+use aktis_render::pool::RangeAlloc;
+use bytemuck::Zeroable;
+use glam::{IVec2, IVec3, UVec2, UVec3, Vec2, Vec3};
 use rayon::prelude::*;
 
 /// Cells per brick side.
@@ -314,18 +316,466 @@ impl QuadInfo {
     }
 }
 
-/// The world's quads sorted into bricks and cells for ray traversal.
+/// Width (blocks) of the ring of chunk columns round the meshed chunks in a [`QuadGrid`]:
+/// quads that spill over the outer chunks' edges are listed there.
+pub const RING: i32 = 16;
+
+/// One chunk column's ranges in the pools: (start, length) of its quads, its brick data
+/// and its lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ChunkSlots {
+    quads: (u32, u32),
+    brick_data: (u32, u32),
+    lists: (u32, u32),
+}
+
+/// Where every chunk column's geometry is in a [`QuadGrid`]'s pools (M22, section-level
+/// engine geometry): the coarse array, the allocators and the quad infos, without the
+/// pools themselves. The engine keeps it after the upload to patch the pools when a live
+/// reload changes chunks ([`GridLayout::update`]).
+///
+/// The grid covers whole chunk columns (the meshed ones plus a ring of [`RING`]), from
+/// the lowest to the highest cell any quad or the selection touches. A chunk column owns
+/// its 2 × 2 columns of bricks; they list the quads of the chunk and of the 8 round it
+/// that reach into it. Each chunk's quads (opaque, cutout, then translucent, sections in
+/// mesh order), brick data and lists are one range of their pool; offsets inside them are
+/// absolute, so the traversal is the same as for one packed grid.
 #[derive(Debug, Clone, Default)]
-pub struct QuadGrid {
+pub struct GridLayout {
+    /// The mesh origin the quads are relative to.
+    origin: IVec3,
+    /// World chunk coordinates of the first chunk column.
+    chunk_min: IVec2,
+    /// Chunk columns along x and z.
+    chunks: UVec2,
     /// Mesh-origin position (blocks) of cell (0, 0, 0).
     grid_min: IVec3,
     /// Size in bricks.
     dims: UVec3,
+    /// Per chunk column (`x + chunks.x · z`).
+    slots: Vec<ChunkSlots>,
+    quad_alloc: RangeAlloc,
+    brick_alloc: RangeAlloc,
+    list_alloc: RangeAlloc,
     bricks: Vec<u32>,
+    /// One per quad slot (default in free slots).
+    infos: Vec<QuadInfo>,
+}
+
+/// GPU writes that bring the pools up to a changed mesh ([`GridLayout::update`]).
+#[derive(Debug, Clone, Default)]
+pub struct GridPatch {
+    /// Pool sizes after the update (quads, brick-data words, list words); a pool's buffer
+    /// grows to its size first, keeping its contents.
+    pub capacity: [u32; 3],
+    /// (first quad, quads) to write.
+    pub quads: Vec<(u32, Vec<Quad>)>,
+    /// (first word, words) of brick data to write.
+    pub brick_data: Vec<(u32, Vec<u32>)>,
+    /// (first word, words) of lists to write.
+    pub lists: Vec<(u32, Vec<u32>)>,
+}
+
+/// Why a [`GridLayout::update`] can't patch the grid; the caller rebuilds it whole.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum UpdateError {
+    /// A changed chunk is outside the grid's chunk columns.
+    #[error("chunk {0} is outside the grid")]
+    Outside(IVec2),
+    /// New quads reach above or below the grid's cells.
+    #[error("quads reach past the grid's height")]
+    Height,
+    /// A pool would outgrow the device's storage-buffer limit.
+    #[error("{what} would need {needed} bytes, the device allows {available}")]
+    TooLarge {
+        /// The pool.
+        what: &'static str,
+        /// Bytes it would need.
+        needed: u64,
+        /// The device's limit.
+        available: u64,
+    },
+    /// There is no uploaded world to update.
+    #[error("no world uploaded")]
+    NoWorld,
+}
+
+/// A chunk column's quads, built from its sections.
+struct ChunkQuads {
+    quads: Vec<Quad>,
+    infos: Vec<QuadInfo>,
+    skewed: usize,
+    degenerate: usize,
+}
+
+/// The quads of `sections` (one chunk column), opaque first, then cutout, then
+/// translucent, sections in mesh order; positions relative to `origin`.
+fn chunk_quads(sections: &[aktis_render::mesh::SectionMesh], origin: IVec3) -> ChunkQuads {
+    let mut out = ChunkQuads {
+        quads: Vec::new(),
+        infos: Vec::new(),
+        skewed: 0,
+        degenerate: 0,
+    };
+    let passes: [fn(&aktis_render::mesh::SectionMesh) -> &MeshData; 3] =
+        [|s| &s.opaque, |s| &s.cutout, |s| &s.translucent];
+    for (pass_index, pass) in passes.into_iter().enumerate() {
+        for section in sections {
+            let offset = (section.key * 16 - origin).as_vec3();
+            let data = pass(section);
+            for (k, v) in data.vertices.as_chunks::<4>().0.iter().enumerate() {
+                let info = |q: &Quad| {
+                    let o = data.origins.get(k);
+                    let block = o.map_or(IVec3::ZERO, |o| o.block_pos(section.key) - origin);
+                    let clamp = |x: i32| x.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
+                    QuadInfo {
+                        block: [clamp(block.x), clamp(block.y), clamp(block.z)],
+                        state: o.map_or(0, |o| o.state),
+                        layer: v[0].layer,
+                        level: v[0].emission(),
+                        pass: pass_index as u8,
+                        area: crate::lights::area(q),
+                    }
+                };
+                match Quad::from_vertices(v, offset, pass_index as u32) {
+                    Some((q, false)) => {
+                        out.infos.push(info(&q));
+                        out.quads.push(q);
+                    }
+                    Some((_, true)) => {
+                        out.skewed += 1;
+                        for t in Quad::triangles_from_vertices(v, offset, pass_index as u32) {
+                            match t {
+                                Some(t) => {
+                                    out.infos.push(info(&t));
+                                    out.quads.push(t);
+                                }
+                                None => out.degenerate += 1,
+                            }
+                        }
+                    }
+                    None => out.degenerate += 1,
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Chunk columns [`QuadGrid::build`] works on at once: enough to keep every thread busy,
+/// few enough that their temporaries stay small next to the pools.
+const BUILD_BATCH: usize = 256;
+
+/// Makes room in `v` for `more` items. When it must grow, it reserves for the rest of the
+/// build too, at the rate so far (`done` of `total` chunk columns, 5 % over), so a pool is
+/// reallocated about once instead of doubling.
+fn reserve_for<T>(v: &mut Vec<T>, more: usize, done: usize, total: usize) {
+    if v.capacity() - v.len() >= more {
+        return;
+    }
+    let after = (v.len() + more) as f64;
+    let rest = after / done.max(1) as f64 * total.saturating_sub(done) as f64 * 1.05;
+    v.reserve_exact(more + rest as usize);
+}
+
+/// A chunk column's bricks before its ranges are known: brick data with list offsets
+/// relative to its own lists, and where each filled brick's header is.
+#[derive(Default)]
+struct ChunkBricks {
+    data: Vec<u32>,
+    lists: Vec<u32>,
+    /// (brick index in the coarse array, header offset in `data`).
+    headers: Vec<(usize, u32)>,
+    cells: usize,
+}
+
+impl GridLayout {
+    /// Chunk-column index of world chunk `c`, if it is in the grid.
+    fn chunk_index(&self, c: IVec2) -> Option<usize> {
+        let l = c - self.chunk_min;
+        (l.x >= 0 && l.y >= 0 && (l.x as u32) < self.chunks.x && (l.y as u32) < self.chunks.y)
+            .then(|| (l.x as u32 + self.chunks.x * l.y as u32) as usize)
+    }
+
+    /// World chunk of chunk-column index `i`.
+    fn chunk_at(&self, i: usize) -> IVec2 {
+        let i = i as u32;
+        self.chunk_min + IVec2::new((i % self.chunks.x) as i32, (i / self.chunks.x) as i32)
+    }
+
+    /// The bricks of chunk column `c` (world chunk) from `quads`: (first quad index, quads)
+    /// of the chunks round it (itself included).
+    fn chunk_bricks(&self, c: IVec2, quads: &[(u32, &[Quad])]) -> ChunkBricks {
+        let l = c - self.chunk_min;
+        // The chunk's cells in grid coordinates.
+        let lo = IVec3::new(l.x * 16, 0, l.y * 16);
+        let hi = IVec3::new(lo.x + 15, self.dims.y as i32 * BRICK - 1, lo.z + 15);
+        let height = self.dims.y as i32;
+        let mut pairs: Vec<(u64, u32)> = Vec::new();
+        for &(base, list) in quads {
+            for (k, q) in list.iter().enumerate() {
+                let (a, b) = cell_range(q.bounds());
+                let a = (a - self.grid_min).max(lo);
+                let b = (b - self.grid_min).min(hi);
+                if a.cmpgt(b).any() {
+                    continue;
+                }
+                for z in a.z..=b.z {
+                    for y in a.y..=b.y {
+                        for x in a.x..=b.x {
+                            let cell = IVec3::new(x, y, z) - lo;
+                            let (bk, cl) = (cell / BRICK, cell % BRICK);
+                            let brick = (bk.x + 2 * (bk.y + height * bk.z)) as u64;
+                            let key = brick << 9 | (cl.x + 8 * (cl.y + 8 * cl.z)) as u64;
+                            pairs.push((key, base + k as u32));
+                        }
+                    }
+                }
+            }
+        }
+        pairs.sort_unstable();
+        let mut out = ChunkBricks {
+            lists: pairs.iter().map(|&(_, q)| q).collect(),
+            ..ChunkBricks::default()
+        };
+        let mut i = 0;
+        while i < pairs.len() {
+            let local = (pairs[i].0 >> 9) as i32;
+            let (bx, by, bz) = (local % 2, (local / 2) % height, local / (2 * height));
+            let b = IVec3::new(lo.x / BRICK + bx, by, lo.z / BRICK + bz).as_uvec3();
+            let brick = (b.x + self.dims.x * (b.y + self.dims.y * b.z)) as usize;
+            let header = out.data.len();
+            out.headers.push((brick, header as u32));
+            out.data.resize(header + MASK_WORDS, 0);
+            while i < pairs.len() && (pairs[i].0 >> 9) as i32 == local {
+                let cell = (pairs[i].0 & 511) as usize;
+                out.data[header + cell / 32] |= 1 << (cell % 32);
+                out.data.push(i as u32);
+                out.cells += 1;
+                let key = pairs[i].0;
+                while i < pairs.len() && pairs[i].0 == key {
+                    i += 1;
+                }
+            }
+            out.data.push(i as u32);
+        }
+        out
+    }
+
+    /// Puts chunk column `index`'s bricks at `brick_start` and lists at `list_start`:
+    /// list offsets made absolute, the coarse array pointed at its headers.
+    fn settle(&mut self, b: &mut ChunkBricks, brick_start: u32, list_start: u32) {
+        let mut h = 0;
+        while h < b.headers.len() {
+            let (brick, header) = b.headers[h];
+            self.bricks[brick] = brick_start + header;
+            let next = b
+                .headers
+                .get(h + 1)
+                .map_or(b.data.len(), |&(_, n)| n as usize);
+            for w in &mut b.data[header as usize + MASK_WORDS..next] {
+                *w += list_start;
+            }
+            h += 1;
+        }
+    }
+
+    /// Points chunk column `c`'s bricks at nothing.
+    fn clear_bricks(&mut self, c: IVec2) {
+        let l = c - self.chunk_min;
+        for bz in 0..2 {
+            for by in 0..self.dims.y {
+                for bx in 0..2 {
+                    let b = UVec3::new(l.x as u32 * 2 + bx, by, l.y as u32 * 2 + bz);
+                    self.bricks[(b.x + self.dims.x * (b.y + self.dims.y * b.z)) as usize] =
+                        EMPTY_BRICK;
+                }
+            }
+        }
+    }
+
+    /// One [`QuadInfo`] per quad slot (default in free slots).
+    pub fn infos(&self) -> &[QuadInfo] {
+        &self.infos
+    }
+
+    /// Quad slots in the pool (the quad buffer's length in quads).
+    pub fn quad_capacity(&self) -> u32 {
+        self.quad_alloc.capacity() as u32
+    }
+
+    /// Quads stored.
+    pub fn quad_count(&self) -> u32 {
+        self.quad_alloc.used() as u32
+    }
+
+    /// Mesh-origin position (blocks) of cell (0, 0, 0).
+    pub fn grid_min(&self) -> IVec3 {
+        self.grid_min
+    }
+
+    /// Size in bricks.
+    pub fn dims(&self) -> UVec3 {
+        self.dims
+    }
+
+    /// Coarse array: per brick (`x + dims.x·(y + dims.y·z)`), an offset into the brick
+    /// data or [`EMPTY_BRICK`].
+    pub fn bricks(&self) -> &[u32] {
+        &self.bricks
+    }
+
+    /// Bytes of the pools at their sizes and of the coarse array.
+    pub fn bytes(&self) -> u64 {
+        self.quad_alloc.capacity() * std::mem::size_of::<Quad>() as u64
+            + 4 * (self.bricks.len() as u64
+                + self.brick_alloc.capacity()
+                + self.list_alloc.capacity())
+    }
+
+    /// Re-derives the quads of chunk columns `chunks` from `mesh` (the same mesh with those
+    /// chunks re-meshed, [`WorldMesh::replace_chunks`]) and the bricks of every chunk
+    /// within one of them; returns what to write to the GPU pools. On an error nothing
+    /// changed.
+    pub fn update(
+        &mut self,
+        mesh: &WorldMesh,
+        chunks: &std::collections::HashSet<IVec2>,
+    ) -> Result<GridPatch, UpdateError> {
+        let start = Instant::now();
+        let mut changed: Vec<IVec2> = chunks.iter().copied().collect();
+        changed.sort_by_key(|c| (c.y, c.x));
+        for &c in &changed {
+            if self.chunk_index(c).is_none() {
+                return Err(UpdateError::Outside(c));
+            }
+        }
+        let new: Vec<ChunkQuads> = changed
+            .par_iter()
+            .map(|&c| chunk_quads(mesh.chunk(c), self.origin))
+            .collect();
+        let (y0, y1) = (
+            self.grid_min.y,
+            self.grid_min.y + self.dims.y as i32 * BRICK - 1,
+        );
+        let fits = |q: &Quad| {
+            let (a, b) = cell_range(q.bounds());
+            a.y >= y0 && b.y <= y1
+        };
+        if !new.iter().all(|n| n.quads.iter().all(fits)) {
+            return Err(UpdateError::Height);
+        }
+        let mut patch = GridPatch::default();
+        // New quad ranges.
+        for (&c, n) in changed.iter().zip(&new) {
+            let i = self.chunk_index(c).expect("checked");
+            let (from, len) = self.slots[i].quads;
+            self.quad_alloc.free(u64::from(from), u64::from(len));
+            self.infos[from as usize..(from + len) as usize].fill(QuadInfo::default());
+            let len = n.quads.len() as u32;
+            let at = alloc_growing(&mut self.quad_alloc, u64::from(len));
+            self.infos
+                .resize(self.quad_alloc.capacity() as usize, QuadInfo::default());
+            self.infos[at as usize..(at + len) as usize].copy_from_slice(&n.infos);
+            self.slots[i].quads = (at, len);
+            patch.quads.push((at, n.quads.clone()));
+        }
+        // Bricks of every chunk within one of a changed one.
+        let mut rebrick: Vec<IVec2> = changed
+            .iter()
+            .flat_map(|&c| {
+                (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| c + IVec2::new(dx, dz)))
+            })
+            .filter(|&c| self.chunk_index(c).is_some())
+            .collect();
+        rebrick.sort_by_key(|c| (c.y, c.x));
+        rebrick.dedup();
+        // Quads of the chunks those bricks list: the new ones, the rest derived again.
+        let mut around: std::collections::HashMap<IVec2, Vec<Quad>> = changed
+            .iter()
+            .zip(new)
+            .map(|(&c, n)| (c, n.quads))
+            .collect();
+        let missing: Vec<IVec2> = {
+            let mut m: Vec<IVec2> = rebrick
+                .iter()
+                .flat_map(|&c| {
+                    (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| c + IVec2::new(dx, dz)))
+                })
+                .filter(|c| self.chunk_index(*c).is_some() && !around.contains_key(c))
+                .collect();
+            m.sort_by_key(|c| (c.y, c.x));
+            m.dedup();
+            m
+        };
+        let derived: Vec<(IVec2, Vec<Quad>)> = missing
+            .par_iter()
+            .map(|&c| (c, chunk_quads(mesh.chunk(c), self.origin).quads))
+            .collect();
+        around.extend(derived);
+        let built: Vec<ChunkBricks> = rebrick
+            .par_iter()
+            .map(|&c| {
+                let lists: Vec<(u32, &[Quad])> = (-1..=1)
+                    .flat_map(|dz| (-1..=1).map(move |dx| c + IVec2::new(dx, dz)))
+                    .filter_map(|n| {
+                        let i = self.chunk_index(n)?;
+                        Some((self.slots[i].quads.0, around.get(&n)?.as_slice()))
+                    })
+                    .collect();
+                self.chunk_bricks(c, &lists)
+            })
+            .collect();
+        for (&c, mut b) in rebrick.iter().zip(built) {
+            let i = self.chunk_index(c).expect("in the grid");
+            let s = self.slots[i];
+            self.brick_alloc
+                .free(u64::from(s.brick_data.0), u64::from(s.brick_data.1));
+            self.list_alloc
+                .free(u64::from(s.lists.0), u64::from(s.lists.1));
+            self.clear_bricks(c);
+            let brick_at = alloc_growing(&mut self.brick_alloc, b.data.len() as u64);
+            let list_at = alloc_growing(&mut self.list_alloc, b.lists.len() as u64);
+            self.settle(&mut b, brick_at, list_at);
+            self.slots[i].brick_data = (brick_at, b.data.len() as u32);
+            self.slots[i].lists = (list_at, b.lists.len() as u32);
+            patch.brick_data.push((brick_at, b.data));
+            patch.lists.push((list_at, b.lists));
+        }
+        patch.capacity = [
+            self.quad_alloc.capacity() as u32,
+            self.brick_alloc.capacity() as u32,
+            self.list_alloc.capacity() as u32,
+        ];
+        log::info!(
+            "quad grid: {} chunks re-derived, bricks of {} rebuilt, {:?}",
+            changed.len(),
+            rebrick.len(),
+            start.elapsed()
+        );
+        Ok(patch)
+    }
+}
+
+/// Takes `len` units from `alloc`, growing it by a quarter (or by `len`) when no free
+/// range fits.
+fn alloc_growing(alloc: &mut RangeAlloc, len: u64) -> u32 {
+    if let Some(at) = alloc.alloc(len) {
+        return at as u32;
+    }
+    let cap = alloc.capacity();
+    alloc.grow(cap + (cap / 4).max(len));
+    alloc.alloc(len).expect("the new tail fits") as u32
+}
+
+/// The world's quads sorted into bricks and cells for ray traversal, with the pools on the
+/// CPU (see [`GridLayout`] for the layout).
+#[derive(Debug, Clone, Default)]
+pub struct QuadGrid {
+    layout: GridLayout,
     brick_data: Vec<u32>,
     lists: Vec<u32>,
     quads: Vec<Quad>,
-    infos: Vec<QuadInfo>,
     stats: GridStats,
 }
 
@@ -333,54 +783,50 @@ impl QuadGrid {
     /// Builds the grid from every quad of `mesh` (in parallel).
     pub fn build(mesh: &WorldMesh) -> Self {
         let start = Instant::now();
+        // Hand-made meshes may list sections in any order; chunks need them grouped.
+        let sorted_copy;
+        let order = aktis_render::mesh::section_order;
+        let mesh = if mesh.sections.is_sorted_by_key(|s| order(s.key)) {
+            mesh
+        } else {
+            let mut m = mesh.clone();
+            m.sections.sort_by_key(|s| order(s.key));
+            sorted_copy = m;
+            &sorted_copy
+        };
         let mut stats = GridStats::default();
-        let mut quads = Vec::with_capacity(mesh.stats.quads);
-        let mut infos = Vec::with_capacity(mesh.stats.quads);
-        let passes: [fn(&aktis_render::mesh::SectionMesh) -> &MeshData; 3] =
-            [|s| &s.opaque, |s| &s.cutout, |s| &s.translucent];
-        for (pass_index, pass) in passes.into_iter().enumerate() {
-            for section in &mesh.sections {
-                let offset = (section.key * 16 - mesh.origin).as_vec3();
-                let data = pass(section);
-                for (k, v) in data.vertices.as_chunks::<4>().0.iter().enumerate() {
-                    let info = |q: &Quad| {
-                        let origin = data.origins.get(k);
-                        let block =
-                            origin.map_or(IVec3::ZERO, |o| o.block_pos(section.key) - mesh.origin);
-                        let clamp = |x: i32| x.clamp(i16::MIN.into(), i16::MAX.into()) as i16;
-                        QuadInfo {
-                            block: [clamp(block.x), clamp(block.y), clamp(block.z)],
-                            state: origin.map_or(0, |o| o.state),
-                            layer: v[0].layer,
-                            level: v[0].emission(),
-                            pass: pass_index as u8,
-                            area: crate::lights::area(q),
-                        }
-                    };
-                    match Quad::from_vertices(v, offset, pass_index as u32) {
-                        Some((q, false)) => {
-                            infos.push(info(&q));
-                            quads.push(q);
-                        }
-                        Some((_, true)) => {
-                            stats.skewed += 1;
-                            for t in Quad::triangles_from_vertices(v, offset, pass_index as u32) {
-                                match t {
-                                    Some(t) => {
-                                        infos.push(info(&t));
-                                        quads.push(t);
-                                    }
-                                    None => stats.degenerate += 1,
-                                }
-                            }
-                        }
-                        None => stats.degenerate += 1,
-                    }
-                }
+        let origin = mesh.origin;
+        // Quads, a batch of chunk columns at a time, appended to the pool in mesh order, so
+        // only one batch's temporaries are alive next to it.
+        let columns: Vec<(IVec2, &[aktis_render::mesh::SectionMesh])> = mesh.chunks().collect();
+        let mesh_quads: usize = mesh
+            .sections
+            .iter()
+            .map(|s| s.opaque.quad_count() + s.cutout.quad_count() + s.translucent.quad_count())
+            .sum();
+        let mut quads: Vec<Quad> = Vec::with_capacity(mesh_quads + mesh_quads / 64);
+        let mut infos: Vec<QuadInfo> = Vec::with_capacity(quads.capacity());
+        let mut ranges: Vec<(IVec2, usize)> = Vec::with_capacity(columns.len());
+        let mut done = 0;
+        for batch in columns.chunks(BUILD_BATCH) {
+            let built: Vec<ChunkQuads> = batch
+                .par_iter()
+                .map(|(_, sections)| chunk_quads(sections, origin))
+                .collect();
+            done += batch.len();
+            let more = built.iter().map(|q| q.quads.len()).sum();
+            reserve_for(&mut quads, more, done, columns.len());
+            reserve_for(&mut infos, more, done, columns.len());
+            for ((c, _), q) in batch.iter().zip(built) {
+                stats.skewed += q.skewed;
+                stats.degenerate += q.degenerate;
+                ranges.push((*c, q.quads.len()));
+                quads.extend(q.quads);
+                infos.extend(q.infos);
             }
         }
         stats.quads = quads.len();
-        if quads.is_empty() {
+        if stats.quads == 0 {
             stats.build_time = start.elapsed();
             return Self {
                 stats,
@@ -388,58 +834,107 @@ impl QuadGrid {
             };
         }
 
-        // Grid bounds in cells, from the quads' bounding boxes.
-        let (grid_min, grid_max) = quads.par_iter().map(|q| cell_range(q.bounds())).reduce(
-            || (IVec3::MAX, IVec3::MIN),
-            |(a, b), (c, d)| (a.min(c), b.max(d)),
-        );
-        let extent = grid_max - grid_min + 1;
-        let dims = ((extent + BRICK - 1) / BRICK).as_uvec3();
-
-        // (brick × 512 + cell in brick, quad) for every cell a quad's box touches.
-        let mut pairs: Vec<(u64, u32)> = quads
+        // Chunk columns: the meshed ones and the selection's, plus the ring.
+        let to_chunk = |p: IVec3| IVec2::new(p.x.div_euclid(16), p.z.div_euclid(16));
+        let (mut cmin, mut cmax) = ranges
+            .iter()
+            .fold((IVec2::MAX, IVec2::MIN), |(a, b), (c, _)| {
+                (a.min(*c), b.max(*c))
+            });
+        // Cells (mesh coordinates) along y: the quads', and the selection's with a cell of
+        // room above and below for blocks a reload adds.
+        let (mut y0, mut y1) = quads
             .par_iter()
-            .enumerate()
-            .flat_map_iter(|(i, q)| {
-                let (a, b) = cell_range(q.bounds());
-                let a = (a - grid_min).max(IVec3::ZERO);
-                let b = (b - grid_min).min(extent - 1);
-                (a.z..=b.z).flat_map(move |z| {
-                    (a.y..=b.y).flat_map(move |y| {
-                        (a.x..=b.x).map(move |x| (cell_key(IVec3::new(x, y, z), dims), i as u32))
-                    })
-                })
-            })
-            .collect();
-        pairs.par_sort_unstable();
+            .map(|q| cell_range(q.bounds()))
+            .map(|(a, b)| (a.y, b.y))
+            .reduce(
+                || (i32::MAX, i32::MIN),
+                |(a, b), (c, d)| (a.min(c), b.max(d)),
+            );
+        if let Some(sel) = mesh.selection {
+            cmin = cmin.min(to_chunk(sel.min));
+            cmax = cmax.max(to_chunk(sel.max));
+            y0 = y0.min(sel.min.y - origin.y - 1);
+            y1 = y1.max(sel.max.y - origin.y + 1);
+        }
+        let (cmin, cmax) = (cmin - 1, cmax + 1);
+        let chunks = (cmax - cmin + 1).as_uvec2();
+        let dims = UVec3::new(
+            chunks.x * 2,
+            ((y1 - y0 + 1) as u32).div_ceil(BRICK as u32),
+            chunks.y * 2,
+        );
+        let mut layout = GridLayout {
+            origin,
+            chunk_min: cmin,
+            chunks,
+            grid_min: IVec3::new(cmin.x * 16 - origin.x, y0, cmin.y * 16 - origin.z),
+            dims,
+            slots: vec![ChunkSlots::default(); (chunks.x * chunks.y) as usize],
+            quad_alloc: RangeAlloc::new(stats.quads as u64),
+            bricks: vec![EMPTY_BRICK; dims.element_product() as usize],
+            ..GridLayout::default()
+        };
+        // Each chunk's quads are one range, in mesh order.
+        for (c, len) in ranges {
+            let i = layout.chunk_index(c).expect("inside");
+            let at = layout.quad_alloc.alloc(len as u64).expect("sized") as u32;
+            layout.slots[i].quads = (at, len as u32);
+        }
+        layout.infos = infos;
 
-        let mut bricks = vec![EMPTY_BRICK; dims.element_product() as usize];
-        let mut brick_data = Vec::new();
-        let lists: Vec<u32> = pairs.iter().map(|&(_, q)| q).collect();
-        let mut i = 0;
-        while i < pairs.len() {
-            let brick = (pairs[i].0 >> 9) as usize;
-            let header = brick_data.len();
-            bricks[brick] = header as u32;
-            brick_data.resize(header + MASK_WORDS, 0);
-            while i < pairs.len() && (pairs[i].0 >> 9) as usize == brick {
-                let cell = (pairs[i].0 & 511) as usize;
-                brick_data[header + cell / 32] |= 1 << (cell % 32);
-                brick_data.push(i as u32);
-                stats.cells += 1;
-                let key = pairs[i].0;
-                while i < pairs.len() && pairs[i].0 == key {
-                    i += 1;
-                }
+        // Bricks of every chunk column, ring included, a batch at a time like the quads.
+        let all: Vec<usize> = (0..layout.slots.len()).collect();
+        let mut brick_data: Vec<u32> = Vec::new();
+        let mut lists: Vec<u32> = Vec::new();
+        let mut done = 0;
+        for batch in all.chunks(BUILD_BATCH) {
+            let built: Vec<ChunkBricks> = batch
+                .par_iter()
+                .map(|&i| {
+                    let c = layout.chunk_at(i);
+                    let lists: Vec<(u32, &[Quad])> = (-1..=1)
+                        .flat_map(|dz| (-1..=1).map(move |dx| c + IVec2::new(dx, dz)))
+                        .filter_map(|n| layout.chunk_index(n))
+                        .map(|n| {
+                            let (from, len) = layout.slots[n].quads;
+                            (from, &quads[from as usize..(from + len) as usize])
+                        })
+                        .collect();
+                    layout.chunk_bricks(c, &lists)
+                })
+                .collect();
+            done += batch.len();
+            let brick_words: usize = built.iter().map(|b| b.data.len()).sum();
+            let list_words: usize = built.iter().map(|b| b.lists.len()).sum();
+            reserve_for(&mut brick_data, brick_words, done, all.len());
+            reserve_for(&mut lists, list_words, done, all.len());
+            layout
+                .brick_alloc
+                .grow((brick_data.len() + brick_words) as u64);
+            layout.list_alloc.grow((lists.len() + list_words) as u64);
+            for (&i, mut b) in batch.iter().zip(built) {
+                let brick_at = layout
+                    .brick_alloc
+                    .alloc(b.data.len() as u64)
+                    .expect("sized") as u32;
+                let list_at = layout
+                    .list_alloc
+                    .alloc(b.lists.len() as u64)
+                    .expect("sized") as u32;
+                layout.settle(&mut b, brick_at, list_at);
+                layout.slots[i].brick_data = (brick_at, b.data.len() as u32);
+                layout.slots[i].lists = (list_at, b.lists.len() as u32);
+                stats.cells += b.cells;
+                stats.filled_bricks += b.headers.len();
+                brick_data.extend(b.data);
+                lists.extend(b.lists);
             }
-            brick_data.push(i as u32);
-            stats.filled_bricks += 1;
         }
 
-        stats.bricks = bricks.len();
+        stats.bricks = layout.bricks.len();
         stats.list_entries = lists.len();
-        stats.bytes = (std::mem::size_of_val(quads.as_slice())
-            + 4 * (bricks.len() + brick_data.len() + lists.len())) as u64;
+        stats.bytes = layout.bytes();
         stats.build_time = start.elapsed();
         log::info!(
             "quad grid: {} quads, {}/{} bricks filled, {} cells, {} list entries, {:.1} MiB, {:?}",
@@ -455,36 +950,70 @@ impl QuadGrid {
             log::debug!("{} quads split into triangles", stats.skewed);
         }
         Self {
-            grid_min,
-            dims,
-            bricks,
+            layout,
             brick_data,
             lists,
             quads,
-            infos,
             stats,
         }
     }
 
+    /// The layout: where each chunk's geometry is.
+    pub fn layout(&self) -> &GridLayout {
+        &self.layout
+    }
+
+    /// Keeps the layout and drops the pools (after they are on the GPU).
+    pub fn into_layout(self) -> GridLayout {
+        self.layout
+    }
+
+    /// Applies a [`GridLayout::update`] to the CPU pools too (tests and the CPU
+    /// reference traversal).
+    pub fn update(
+        &mut self,
+        mesh: &WorldMesh,
+        chunks: &std::collections::HashSet<IVec2>,
+    ) -> Result<(), UpdateError> {
+        let patch = self.layout.update(mesh, chunks)?;
+        let [q, b, l] = patch.capacity.map(|c| c as usize);
+        self.quads.resize(q, Quad::zeroed());
+        self.brick_data.resize(b, 0);
+        self.lists.resize(l, 0);
+        for (at, data) in patch.quads {
+            self.quads[at as usize..at as usize + data.len()].copy_from_slice(&data);
+        }
+        for (at, data) in patch.brick_data {
+            self.brick_data[at as usize..at as usize + data.len()].copy_from_slice(&data);
+        }
+        for (at, data) in patch.lists {
+            self.lists[at as usize..at as usize + data.len()].copy_from_slice(&data);
+        }
+        self.stats.quads = self.layout.quad_count() as usize;
+        self.stats.list_entries = self.layout.list_alloc.used() as usize;
+        self.stats.bytes = self.layout.bytes();
+        Ok(())
+    }
+
     /// One [`QuadInfo`] per quad of [`Self::quads`].
     pub fn infos(&self) -> &[QuadInfo] {
-        &self.infos
+        &self.layout.infos
     }
 
     /// Mesh-origin position (blocks) of cell (0, 0, 0).
     pub fn grid_min(&self) -> IVec3 {
-        self.grid_min
+        self.layout.grid_min
     }
 
     /// Size in bricks.
     pub fn dims(&self) -> UVec3 {
-        self.dims
+        self.layout.dims
     }
 
     /// Coarse array: per brick (`x + dims.x·(y + dims.y·z)`), an offset into
     /// [`QuadGrid::brick_data`] or [`EMPTY_BRICK`].
     pub fn bricks(&self) -> &[u32] {
-        &self.bricks
+        &self.layout.bricks
     }
 
     /// Mask words and cell start offsets per filled brick (see the module docs).
@@ -497,7 +1026,8 @@ impl QuadGrid {
         &self.lists
     }
 
-    /// All quads, in the preview's draw order.
+    /// All quad slots: each chunk's quads in the preview's draw order (free slots after a
+    /// [`Self::update`] hold unlisted zeroes).
     pub fn quads(&self) -> &[Quad] {
         &self.quads
     }
@@ -521,9 +1051,9 @@ impl QuadGrid {
         if self.quads.is_empty() {
             return None;
         }
-        let ro = ray.origin - self.grid_min.as_vec3();
+        let ro = ray.origin - self.layout.grid_min.as_vec3();
         let d = ray.dir;
-        let size = (self.dims * BRICK as u32).as_vec3();
+        let size = (self.layout.dims * BRICK as u32).as_vec3();
 
         // Clip to the grid box.
         let (mut t0, mut t1) = (t_min, t_max);
@@ -549,12 +1079,12 @@ impl QuadGrid {
             t0,
             BRICK as f32,
             IVec3::ZERO,
-            self.dims.as_ivec3() - 1,
+            self.layout.dims.as_ivec3() - 1,
         );
         loop {
             let brick_exit = outer.exit().min(t1);
             let index = self.brick_index(outer.cell);
-            let entry = self.bricks[index];
+            let entry = self.layout.bricks[index];
             if entry != EMPTY_BRICK {
                 let lo = outer.cell * BRICK;
                 let mut inner = Dda::new(ro, d, outer.t, 1.0, lo, lo + BRICK - 1);
@@ -625,7 +1155,7 @@ impl QuadGrid {
     }
 
     fn brick_index(&self, b: IVec3) -> usize {
-        (b.x as u32 + self.dims.x * (b.y as u32 + self.dims.y * b.z as u32)) as usize
+        (b.x as u32 + self.layout.dims.x * (b.y as u32 + self.layout.dims.y * b.z as u32)) as usize
     }
 
     /// Reference result: tests every quad (slow; for tests).
@@ -674,14 +1204,6 @@ fn cell_range((min, max): (Vec3, Vec3)) -> (IVec3, IVec3) {
         }
     }
     (a, b)
-}
-
-/// `brick × 512 + cell within brick` for grid cell `c`.
-fn cell_key(c: IVec3, dims: UVec3) -> u64 {
-    let b = (c / BRICK).as_uvec3();
-    let l = (c % BRICK).as_uvec3();
-    let brick = u64::from(b.x + dims.x * (b.y + dims.y * b.z));
-    brick << 9 | u64::from(l.x + 8 * (l.y + 8 * l.z))
 }
 
 /// Amanatides–Woo grid walk over cells of `size` between `lo` and `hi` (inclusive).

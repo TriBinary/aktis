@@ -222,6 +222,8 @@ impl AktisApp {
             .set_cloud_map(gpu, w.clouds.clone());
         self.session.preview.set_cloud_map(gpu, w.clouds.clone());
         let pack_world_stack = Arc::clone(&w.stack);
+        // The mesh is kept with the blocks (ADR 0051).
+        let mesh = Arc::new(w.mesh.unwrap_or_default());
         let pack_world = Arc::new(PackWorld {
             grid: Arc::clone(&w.grid),
             entities: Arc::clone(&w.shown_entities),
@@ -230,6 +232,7 @@ impl AktisApp {
             stack: Arc::clone(&w.stack),
             render_distance: (w.radius as f32 + 0.5) * 16.0,
             far: w.far.clone(),
+            mesh: Arc::clone(&mesh),
         });
         // Props are meshed by each engine from the kept assets (ADR 0037).
         let props = pack_world.prop_source();
@@ -280,9 +283,9 @@ impl AktisApp {
         });
         self.session.world_version += 1;
         self.error = None;
-        if let Some(mesh) = w.mesh {
+        if w.wanted.preview || w.quad_grid.is_some() {
             let wanted = Residency {
-                preview: true,
+                preview: w.wanted.preview,
                 path_tracer: w.quad_grid.is_some(),
             };
             self.upload_geometry(

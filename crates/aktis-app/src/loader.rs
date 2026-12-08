@@ -230,11 +230,6 @@ impl Residency {
     pub fn is_empty(self) -> bool {
         !self.preview && !self.path_tracer
     }
-
-    /// Whether a mesh has to be built for this.
-    pub fn needs_mesh(self) -> bool {
-        !self.is_empty()
-    }
 }
 
 /// What to change on the GPU: `(free, build)` — the geometry held but no longer `wanted`,
@@ -302,10 +297,12 @@ pub struct LoadedWorld {
     pub reused: bool,
     /// What the structure file held, when the world is one (M18 task 4).
     pub structure: Option<StructureInfo>,
-    /// The meshed selection, if the [`Residency`] asked for any (dropped after the uploads).
+    /// The meshed selection (always built; kept by the app with the blocks, ADR 0051).
     pub mesh: Option<WorldMesh>,
     /// The mesh's quads sorted for the path tracer, if it was asked for.
     pub quad_grid: Option<QuadGrid>,
+    /// The engine geometry the load was asked to build.
+    pub wanted: Residency,
     /// Block assets (owns the texture array to upload).
     pub assets: MeshAssets,
     /// Sun and moon textures for shader packs (from the jar and resource packs).
@@ -548,13 +545,15 @@ fn load(
     let clouds = aktis_assets::CloudMap::load(&stack).map(Arc::new);
     let assets_ms = t.elapsed().as_secs_f64() * 1e3;
 
-    let (mut mesh_ms, mut grid_ms) = (0.0, 0.0);
-    let (mesh, quad_grid) = if wanted.needs_mesh() {
+    let (mesh_ms, mut grid_ms);
+    // The mesh is kept whatever the engines (ADR 0051).
+    let (mesh, quad_grid) = {
         check()?;
         stage(LoadStage::Meshing);
         let t = Instant::now();
         let mesh = build_mesh(&grid, &shown_entities, &assets);
         mesh_ms = t.elapsed().as_secs_f64() * 1e3;
+        grid_ms = 0.0;
         let quad_grid = if wanted.path_tracer {
             check()?;
             stage(LoadStage::Grid);
@@ -566,8 +565,6 @@ fn load(
             None
         };
         (Some(mesh), quad_grid)
-    } else {
-        (None, None)
     };
     let far_mesh = if wanted.preview {
         build_far_mesh(far.as_deref(), &grid, &assets)
@@ -598,6 +595,7 @@ fn load(
         structure,
         mesh,
         quad_grid,
+        wanted,
         assets,
         celestial,
         stack: Arc::new(stack),
@@ -638,7 +636,7 @@ pub fn recentre_target(camera: glam::Vec3, center: IVec3, radius: i32) -> Option
 /// The sides of `selection` the cave fill starts from (M22 task 3): those far terrain
 /// doesn't reach past. Far boxes stand down to the world's bottom right outside the
 /// selection, so caves cut by a covered side can't be seen.
-fn cave_sides(selection: &Selection, far: Option<&FarArea>) -> CaveSides {
+pub(crate) fn cave_sides(selection: &Selection, far: Option<&FarArea>) -> CaveSides {
     let Some(area) = far else {
         return CaveSides::ALL;
     };
@@ -709,8 +707,8 @@ pub fn build_mesh(grid: &BlockGrid, entities: &[Entity], assets: &MeshAssets) ->
 pub struct EngineGeometry {
     /// What it was built for.
     pub wanted: Residency,
-    /// The meshed selection.
-    pub mesh: WorldMesh,
+    /// The kept mesh it was built from.
+    pub mesh: Arc<WorldMesh>,
     /// The quad grid, if the path tracer is wanted.
     pub quad_grid: Option<QuadGrid>,
     /// The far terrain's preview mesh, if the world has far terrain.
@@ -752,7 +750,8 @@ impl MeshTask {
             .name("aktis-mesher".into())
             .spawn(move || {
                 let t = Instant::now();
-                let mesh = build_mesh(&world.grid, &world.entities, &world.assets);
+                // The kept mesh (ADR 0051): switching engines doesn't mesh again.
+                let mesh = Arc::clone(&world.mesh);
                 let far_mesh = build_far_mesh(world.far.as_deref(), &world.grid, &world.assets);
                 let far_field = if wanted.path_tracer {
                     build_far_field(
@@ -1291,6 +1290,7 @@ pub(crate) mod tests {
             &aktis_assets::Skins::new(),
             aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
         );
+        let mesh = Arc::new(build_mesh(&b.grid, &b.entities, &assets));
         Arc::new(crate::shader_pack::PackWorld {
             grid: b.grid,
             entities: b.entities,
@@ -1299,6 +1299,7 @@ pub(crate) mod tests {
             stack: Arc::new(stack),
             render_distance: 24.0,
             far: None,
+            mesh,
         })
     }
 
@@ -1394,7 +1395,7 @@ pub(crate) mod tests {
         );
         // The path tracer shows the preview while the camera moves.
         assert_eq!(pt, ALL);
-        assert!(sp.is_empty() && !sp.needs_mesh());
+        assert!(sp.is_empty());
         assert_eq!(sp.union(pt), ALL);
         assert_eq!(
             pt.missing_from(preview),
@@ -1435,7 +1436,8 @@ pub(crate) mod tests {
         let t = Temp::new("wanted");
         let jar = jar(&t);
         let sp = run_wanting(request(&jar, vec![]), Some(blocks()), Residency::default()).unwrap();
-        assert!(sp.mesh.is_none() && sp.quad_grid.is_none());
+        // The mesh is always built (ADR 0051); the quad grid only for the path tracer.
+        assert!(sp.mesh.is_some() && sp.quad_grid.is_none());
         let preview = Residency {
             preview: true,
             path_tracer: false,

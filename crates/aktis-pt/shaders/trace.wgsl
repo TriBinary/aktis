@@ -908,10 +908,11 @@ fn trace_far(origin: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32, both: bool
 }
 
 // Whether the water plane is hidden at mesh-relative `p` (x, z) because terrain is loaded
-// there: inside the quad grid's box, or in a far chunk that has columns.
+// there: inside the quad grid's box less its ring of chunks (`grid_min.w` blocks), or in a
+// far chunk that has columns.
 fn plane_clipped(p: vec2<f32>) -> bool {
-    let lo = frame.grid_min.xz;
-    let hi = lo + vec2<f32>(frame.dims.xz) * f32(BRICK);
+    let lo = frame.grid_min.xz + frame.grid_min.w;
+    let hi = frame.grid_min.xz + vec2<f32>(frame.dims.xz) * f32(BRICK) - frame.grid_min.w;
     if frame.dims.w > 0u && all(p >= lo) && all(p < hi) {
         return true;
     }

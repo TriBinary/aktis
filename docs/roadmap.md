@@ -3280,10 +3280,39 @@ hide what the cut shows (measured 47 % fewer quads at radius 8, against 10 % wit
       1 step (`tests/caves_real.rs`). Entities are kept.
 - [ ] 4. **Overhangs and caves far away** (world, render). *Verify:* an overhang shows in far
       terrain.
-- [ ] 5. **Section-level live reload** (render, pt, sp, app) *(M10 leftover)*: when the game
+- [x] 5. **Section-level live reload** (render, pt, sp, app) *(M10 leftover)*: when the game
       saves chunks, re-mesh and upload only their sections in each engine (M10 rebuilds the
       whole detail area from the reused blocks) and refresh their far columns. *Verify:*
       a changed chunk updates without a full rebuild; the image matches a fresh load.
+      Answers (maintainer, 2026-12-08, all defaults): the unit is the chunk column,
+      re-meshed with its 8 neighbours; the CPU keeps every chunk's `WorldMesh` sections
+      whatever the engine, and path-tracer quads and pack vertices are derived per chunk,
+      so switching engines no longer re-meshes (amends ADR 0020; budget per-chunk costs
+      re-measured); the cave mask is rebuilt whole on the worker and chunks whose mask
+      changed are re-meshed too; the path tracer keeps quads, brick data and quad info in
+      slot pools (one buffer each, grown by copy within `max_storage_buffer_binding_size`),
+      rebuilds the bricks of the changed chunks and their neighbours and the light set
+      whole, and restarts accumulation; preview and shader packs match a fresh load pixel
+      for pixel, the path tracer bit for bit without glowing blocks and within noise with
+      them; far columns of reloaded chunks refresh, with decision 11; a full rebuild when
+      more than 25 % of the area's chunks change or a pool can't grow; one task in steps,
+      one commit per step.
+      *Done:* 2026-12-08 (ADR 0051). Sections sorted by chunk column (`section_order`),
+      `mesh_chunks` / `replace_chunks`, the mesh kept in `PackWorld`; `RangeAlloc` pools in
+      the preview (pages per pass), the path tracer (`GridLayout`: chunk-aligned grid with
+      a ring, a slot per chunk in the quad, brick and list pools, built batch by batch) and
+      shader packs (pages, one draw list in mesh order); `update_world` in each engine. The
+      reload worker reads the chunks, checks a patch is safe (no new states or biomes,
+      block entities unchanged, at most a quarter of the chunks), rebuilds the cave mask
+      and adds the chunks it changed, re-meshes them with their ring and builds far
+      geometry; far chunks come from a second watcher over the far area
+      (`World::reload_far`, decision 11), and the shader pack's Distant Horizons mesh is
+      rebuilt when detail chunks change. Fresh-load equality checked in every engine on
+      Metal (preview and shader packs 0 bytes off; path tracer bit-equal, means equal with
+      glow). `m8_big_world` at radius 64: peak 11.5 → 11.9 GiB, shader-pack build 4.8 →
+      2.8 s; budget Path Tracer 1 450 → 1 500 KiB, Shader Pack 1 180 → 1 500 KiB per chunk.
+      Not done (accepted): far geometry is rebuilt whole when far chunks change; the app's
+      own footprint wasn't measured again.
 - [x] 6. **Lights in far terrain** (pt) *(M14 leftover; path-tracer.md "Glowing blocks as
       lights")*: glowing blocks beyond the detail area (lava, lit far columns) join the light
       grid. *Verify:* far lava lights the terrain round it; the sum of light unchanged within

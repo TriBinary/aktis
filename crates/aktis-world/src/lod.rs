@@ -491,6 +491,63 @@ pub(crate) fn load(
     ))
 }
 
+/// `far` with `chunks` read again (after the game saved them, M22 task 5): chunks outside
+/// its area, or in its detail set, are ignored; a chunk now missing or not fully generated
+/// is dropped. New block states and biomes are interned into `states` and `biomes`.
+pub(crate) fn reload(
+    region_dir: &Path,
+    far: &FarTerrain,
+    chunks: &[(i32, i32)],
+    states: &mut BlockStates,
+    biomes: &mut Biomes,
+) -> Result<FarTerrain, WorldError> {
+    let mut by_region: BTreeMap<(i32, i32), Vec<ChunkAt>> = BTreeMap::new();
+    for &(cx, cz) in chunks {
+        let Some(level) = far.area.level(cx, cz) else {
+            continue;
+        };
+        if far.in_detail(cx, cz) {
+            continue;
+        }
+        by_region
+            .entry((cx.div_euclid(32), cz.div_euclid(32)))
+            .or_default()
+            .push((cx, cz, level));
+    }
+    let regions: Vec<_> = by_region.into_iter().collect();
+    let read: Vec<Vec<FarRead>> = regions
+        .par_iter()
+        .map(|(r, chunks)| read_region(region_dir, *r, chunks))
+        .collect::<Result<_, _>>()?;
+    let mut fresh: BTreeMap<(i32, i32), (u8, Vec<Column>)> = BTreeMap::new();
+    let mut dropped = std::collections::BTreeSet::new();
+    for ((_, asked), got) in regions.iter().zip(read) {
+        for (&(cx, cz, _), chunk) in asked.iter().zip(got) {
+            match chunk {
+                FarRead::Parsed(p) => {
+                    let level = p.level;
+                    fresh.insert((cx, cz), (level, p.intern(states, biomes)?.collect()));
+                }
+                _ => {
+                    dropped.insert((cx, cz));
+                }
+            }
+        }
+    }
+    dropped.extend(fresh.keys().copied());
+    let kept = far
+        .chunks
+        .iter()
+        .filter(|c| !dropped.contains(&(c.cx, c.cz)))
+        .map(|c| (c.cx, c.cz, c.level, far.columns(c).to_vec()));
+    let read_again = fresh
+        .into_iter()
+        .map(|((cx, cz), (l, cols))| (cx, cz, l, cols));
+    let mut out = FarTerrain::from_chunks(far.area, kept.chain(read_again));
+    out.detail = far.detail.clone();
+    Ok(out)
+}
+
 /// Reads and parses one region's far chunks, one after another (regions run in parallel).
 fn read_region(
     region_dir: &Path,
@@ -1293,6 +1350,50 @@ pub(crate) mod tests {
         assert!(!whole.in_detail(0, 0), "radius −1: no detail area");
         let cut = whole.with_detail_set(set);
         assert_eq!(cut, far);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reloading_far_chunks_matches_a_fresh_load() {
+        let dir = std::env::temp_dir().join(format!("aktis-lod-reload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let partial = || {
+            fastnbt::to_bytes(&compound(vec![
+                ("Status", s("minecraft:features")),
+                ("sections", Value::List(vec![])),
+            ]))
+            .unwrap()
+        };
+        write_region(
+            &dir,
+            0,
+            0,
+            &[((0, 0), handmade_chunk(true)), ((1, 0), partial())],
+        );
+        let area = FarArea {
+            center: (0, 0),
+            detail_radius: -1,
+            far_radius: 4,
+        };
+        let mut states = BlockStates::default();
+        let mut biomes = Biomes::default();
+        let (far, _) = load(&dir, &area, None, &mut states, &mut biomes, |_, _| {}).unwrap();
+        assert_eq!(far.chunks().len(), 1);
+        // The game saves: (0, 0) is cut back to partial, (1, 0) is generated.
+        write_region(
+            &dir,
+            0,
+            0,
+            &[((0, 0), partial()), ((1, 0), handmade_chunk(false))],
+        );
+        let asked = [(0, 0), (1, 0), (2, 0), (40, 40)];
+        let again = reload(&dir, &far, &asked, &mut states, &mut biomes).unwrap();
+        let (fresh, _) = load(&dir, &area, None, &mut states, &mut biomes, |_, _| {}).unwrap();
+        assert_eq!(again, fresh);
+        assert!(again.get(0, 0).is_none() && again.get(1, 0).is_some());
+        // Chunks not asked for are kept as they were.
+        let kept = reload(&dir, &far, &[(2, 0)], &mut states, &mut biomes).unwrap();
+        assert_eq!(kept, far);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

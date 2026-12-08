@@ -26,7 +26,7 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0017](0017-shadow-compares.md) | Shadow compares stay manual, with GL's 2×2 filter emulated by a pipeline constant | Accepted |
 | [0018](0018-animation-tracks-and-frame-output.md) | Animation is per-property keyframe tracks evaluated in aktis-scene; frames go to disk and the user's own ffmpeg encodes them | Accepted; partly superseded by 0024 |
 | [0019](0019-far-terrain-heightfield.md) | Far terrain is a column heightfield in LOD rings, read from chunk heightmaps and drawn by every engine | Accepted |
-| [0020](0020-memory-budget-and-residency.md) | A memory budget sizes the detail area, and only the engine in use holds its geometry | Accepted |
+| [0020](0020-memory-budget-and-residency.md) | A memory budget sizes the detail area, and only the engine in use holds its geometry | Accepted (amended by 0051) |
 | [0021](0021-release-packaging.md) | Releases ship as a `.dmg` with an ad-hoc-signed `Aktis.app` and an Inno Setup installer `.exe` | Accepted |
 | [0022](0022-projects-and-workspaces.md) | The app opens on a Home screen of projects; each project is an Image or a Video project with its own workspace | Accepted |
 | [0023](0023-graphite-theme-and-plain-text.md) | The Graphite theme: one theme module, bundled OFL fonts, the ΑΚΤΙΣ banner, and plain UI text | Accepted |
@@ -57,3 +57,4 @@ To add one: copy `0000-template.md` to `NNNN-short-title.md` (next number) and a
 | [0048](0048-dockable-panels.md) | The Image workspace and Video › Animate dock their panes (Project, Views, Inspector, Renders / Timeline, viewport) with `egui_dock` 0.22; one versioned layout per mode in `app.ron`; Window menu with the panes and Reset Layout; the viewport can't be closed | Accepted |
 | [0049](0049-several-open-projects.md) | Up to 8 open projects as tabs in the workspace bar; only the front one keeps its world (switching reopens it like Open, reloading unless it's the same world); back projects keep scene, history, queue and render history; no switching while a render runs; not restored after a restart | Accepted |
 | [0050](0050-streamed-tiled-frames.md) | Tiled PNG and EXR frames stream to their files tile by tile (tiled EXR with the frame's tiles, PNG a row of tiles at a time); Image canvases go up to 65 536 px, Video stays 16 384; JPEG stops at 16 384; Stop finishes the files with the tiles done | Accepted |
+| [0051](0051-section-level-engine-geometry.md) | Engine geometry is kept chunk by chunk (the CPU mesh always, pooled GPU ranges per chunk in every engine), so a saved chunk is swapped in without a rebuild; amends 0020 | Accepted |

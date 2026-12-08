@@ -158,7 +158,7 @@ mod tests {
                 opaque: data,
                 ..Default::default()
             }],
-            stats: Default::default(),
+            ..WorldMesh::default()
         }
     }
 

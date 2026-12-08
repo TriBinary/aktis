@@ -609,10 +609,21 @@ pub fn mesh_block_entities(
     assets: &MeshAssets,
     mesh: &mut WorldMesh,
 ) -> BlockEntityMeshStats {
+    mesh_block_entities_where(grid, assets, mesh, |_| true)
+}
+
+/// [`mesh_block_entities`] for the block entities, beacons and portals at positions `keep`
+/// agrees to.
+pub(crate) fn mesh_block_entities_where(
+    grid: &BlockGrid,
+    assets: &MeshAssets,
+    mesh: &mut WorldMesh,
+    keep: impl Fn(IVec3) -> bool,
+) -> BlockEntityMeshStats {
     let mut sink = Sink::new(assets, mesh.origin);
     let mut stats = BlockEntityMeshStats::default();
     let be = &assets.block_entities;
-    for e in grid.block_entities() {
+    for e in grid.block_entities().filter(|e| keep(e.pos)) {
         let before = sink.quads;
         let state = grid.state(e.pos);
         sink.owner = Some((e.pos, grid.get(e.pos), QuadKind::BlockEntity));
@@ -657,7 +668,7 @@ pub fn mesh_block_entities(
         }
         stats.count(sink.quads > before);
     }
-    for &pos in &be.beacons {
+    for &pos in be.beacons.iter().filter(|&&p| keep(p)) {
         let before = sink.quads;
         if let (Some(rects), Some(segments)) = (be.beam, beacon::beam(grid, assets, pos)) {
             let id = grid.get(pos);
@@ -682,7 +693,7 @@ pub fn mesh_block_entities(
         }
         stats.count(sink.quads > before);
     }
-    for &(pos, kind) in &be.portals {
+    for &(pos, kind) in be.portals.iter().filter(|&&(p, _)| keep(p)) {
         let before = sink.quads;
         if let Some(rect) = be.portal_pictures[kind as usize] {
             sink.owner = Some((pos, grid.get(pos), QuadKind::BlockEntity));

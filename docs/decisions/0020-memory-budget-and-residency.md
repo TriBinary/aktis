@@ -63,6 +63,9 @@ Agreed with the maintainer on 2026-11-30 (M8 plan, all defaults). Details are in
   from `(2r + 1)²`; the estimate is the load's peak; queued jobs and the command line
   (`--memory-budget`) follow the budget too. Per-chunk costs are fitted to the app's
   measured peak footprint (`far-terrain.md` → "Memory budget measurements").
+- **2026-12-08 (M22 task 5, ADR 0051):** the CPU keeps the `WorldMesh` whatever the engine
+  (decision 1 no longer drops it), so every engine's geometry is derived from it chunk by
+  chunk and switching engines doesn't re-mesh. The per-chunk costs were re-measured.
 
 ## Alternatives considered
 

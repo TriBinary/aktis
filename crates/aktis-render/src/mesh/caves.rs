@@ -17,7 +17,7 @@
 //! that far terrain covers, since its boxes hide the cut down to the world's bottom.
 
 use aktis_world::{BlockGrid, Section};
-use glam::IVec3;
+use glam::{IVec2, IVec3};
 
 use super::MeshAssets;
 
@@ -283,6 +283,38 @@ impl CaveMask {
                 self.bits[b as usize][bit / 64] & (1 << (bit % 64)) != 0
             }
         }
+    }
+
+    /// The chunk columns where `self` and `other` see different cells, sorted: every
+    /// chunk of `self` when they cover different sections. A section with a changed
+    /// view also changes the faces of its neighbours' edge blocks, so a caller
+    /// re-meshes these chunks and the ring round them (M22 task 5).
+    pub fn changed_chunks(&self, other: &CaveMask) -> Vec<IVec2> {
+        let mut out = std::collections::BTreeSet::new();
+        let same_shape = self.min == other.min
+            && self.max == other.max
+            && self.key_min == other.key_min
+            && self.dims == other.dims;
+        for (i, &a) in self.nodes.iter().enumerate() {
+            let changed = !same_shape || {
+                let b = other.nodes[i];
+                let hidden = |n: u32| n == CLOSED || n == OPEN;
+                match (a, b) {
+                    _ if hidden(a) && hidden(b) => false,
+                    (REACHED, REACHED) => false,
+                    (REACHED, _) | (_, REACHED) => true,
+                    _ if hidden(a) || hidden(b) => true,
+                    _ => self.bits[a as usize] != other.bits[b as usize],
+                }
+            };
+            if changed {
+                let i = i as i32;
+                let x = i % self.dims.x;
+                let z = (i / self.dims.x) % self.dims.z;
+                out.insert((self.key_min.z + z, self.key_min.x + x));
+            }
+        }
+        out.into_iter().map(|(z, x)| IVec2::new(x, z)).collect()
     }
 
     /// Open cells the fill reached (a uniform section counts 4096).
