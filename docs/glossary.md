@@ -220,6 +220,7 @@
 | **Project hash** | A hash of the project settings that change a render's samples (not post, spp or output), stored in dumps; only dumps of the same hash continue or merge. |
 | **Adaptive sampling** | Stopping a pixel once its estimated noise (standard error of its mean luminance) is below a threshold, so samples go where the image is still noisy. |
 | **Tile (core, render rectangle)** | A part of an image the path tracer renders on its own when the whole is too large for the GPU; its core is the pixels it contributes, its render rectangle the core plus a margin for the denoiser (M15, ADR 0033). |
+| **Streamed frame** | A tiled PNG or EXR frame written to its files tile by tile (`TileStream`): a PNG a row of tiles at a time, an EXR as tiles; never whole in memory (M22 task 7, ADR 0050). |
 | **Equipment asset** | `assets/<ns>/equipment/<id>.json` (1.21.2+): the texture layers worn armour is drawn with, per layer type (`humanoid`, `humanoid_leggings`, …); an armour item names one through `equippable.asset_id` (`aktis_assets::EquipmentAsset`, M17). |
 | **Temporal denoising** | Blending each denoised animation frame with the previous one, moved to where the camera now sees it (reprojection), so the denoiser's blotches don't shimmer (M20 task 5, ADR 0045). |
 | **Depth feature** | The path tracer's per-pixel mean distance to the first hit, recorded only for temporal denoising (M20 task 5). |

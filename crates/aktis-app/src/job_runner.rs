@@ -17,12 +17,15 @@
 //!
 //! A path-traced frame too large for the GPU renders in tiles (M15 task 9,
 //! [`aktis_pt::tiles`]): one tile after the other to its spp, each read back, denoised on its
-//! own (with a margin) and pasted into the frame's [`Assembly`]; the whole frame is written
-//! when the last tile is in. A finished tile is dumped at once (with a dump plan), so a
-//! resume skips it; snapshots are off.
+//! own (with a margin). A frame saved as PNG or EXR is streamed (M22 task 7, `streamed`):
+//! each tile goes straight to the frame's files, which hold at most a row of tiles; a JPEG
+//! frame is pasted into an [`Assembly`] and written when the last tile is in. A finished
+//! tile is dumped at once (with a dump plan), so a resume skips it; snapshots are off.
 
 use crate::strings::{fill, tr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
@@ -40,10 +43,16 @@ use aktis_sp::engine::{ShaderPackEngine, WARM_UP_FRAMES};
 use eframe::egui_wgpu::wgpu;
 
 use crate::job::{self, JobSpec, JobStatus};
+
+mod streamed;
+
 use crate::project_file::EngineChoice;
+use streamed::{FrameStreams, StreamPlan, StreamTile};
 
 /// Frames rendered but not yet written (or denoised) before the next one waits.
 pub const MAX_IN_FLIGHT: usize = 2;
+/// Streamed tiles queued for the writer before a finished tile waits (M22 task 7).
+pub const MAX_QUEUED_TILES: usize = 1;
 /// GPU work per UI frame, so the window stays responsive.
 pub const STEP_BUDGET: Duration = Duration::from_millis(50);
 
@@ -116,6 +125,15 @@ enum WriteTask {
     Dump { path: PathBuf, dump: Box<Dump> },
     /// A finished frame's dump goes (after any dump of it queued before).
     RemoveDump(PathBuf),
+    /// A tiled frame streamed to its files (M22 task 7); they open at its first tile.
+    Begin(Box<StreamPlan>),
+    /// A tile of the streamed frame.
+    Tile(Box<StreamTile>),
+    /// The streamed frame's last tile came: close its files (a frame result).
+    End(u32),
+    /// Close the streamed frame's files now (Stop), the missing tiles transparent; the
+    /// answer goes to the sender.
+    Stop(u32, Sender<Result<(), String>>),
 }
 
 /// Writes the light passes among `passes` (the EXR layers, exposure applied) as PNGs next
@@ -208,6 +226,8 @@ fn write_task(task: WriteTask) -> Option<WriteResult> {
             }
             None
         }
+        // Streamed frames go through `write_streamed`.
+        WriteTask::Begin(_) | WriteTask::Tile(_) | WriteTask::End(_) | WriteTask::Stop(..) => None,
         WriteTask::Snapshot { path, size, rgba } => {
             if let Err(e) =
                 write_atomic(&path, |part| export::write_png(part, size.0, size.1, &rgba))
@@ -219,20 +239,67 @@ fn write_task(task: WriteTask) -> Option<WriteResult> {
     }
 }
 
+/// Writes `task`, the streamed frame's tasks through `streamed`; the answer as
+/// [`write_task`]'s.
+fn write_streamed(streamed: &mut Option<FrameStreams>, task: WriteTask) -> Option<WriteResult> {
+    match task {
+        WriteTask::Begin(plan) => {
+            *streamed = Some(FrameStreams::new(*plan));
+            None
+        }
+        WriteTask::Tile(tile) => {
+            let frame = tile.frame;
+            let stream = streamed.as_mut().filter(|s| s.frame() == frame)?;
+            match stream.tile(&tile) {
+                Ok(()) => None,
+                Err(e) => {
+                    *streamed = None;
+                    Some(Err((frame, e)))
+                }
+            }
+        }
+        WriteTask::End(frame) => {
+            let stream = streamed.take_if(|s| s.frame() == frame)?;
+            Some(stream.finish().map(|()| frame).map_err(|e| (frame, e)))
+        }
+        WriteTask::Stop(frame, done) => {
+            let result = match streamed.take_if(|s| s.frame() == frame) {
+                Some(stream) => stream.finish(),
+                None => Err(format!("frame {frame} isn't being written")),
+            };
+            let _ = done.send(result);
+            None
+        }
+        task => write_task(task),
+    }
+}
+
+/// The writer: its tasks, its answers, its thread, and the streamed tiles sent to it and
+/// not written yet.
 type Writer = (
     Sender<WriteTask>,
     Receiver<WriteResult>,
     std::thread::JoinHandle<()>,
+    Arc<AtomicUsize>,
 );
 
 fn spawn_writer() -> Writer {
     let (tx, tasks) = mpsc::channel::<WriteTask>();
     let (results_tx, results) = mpsc::channel();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let taken = Arc::clone(&queued);
     let thread = std::thread::Builder::new()
         .name("aktis frame writer".into())
         .spawn(move || {
+            // The streamed frame; dropping it (the job ended first) deletes its files.
+            let mut streamed: Option<FrameStreams> = None;
             for task in tasks {
-                if let Some(result) = write_task(task)
+                let tile = matches!(task, WriteTask::Tile(_));
+                let result = write_streamed(&mut streamed, task);
+                if tile {
+                    taken.fetch_sub(1, Ordering::Relaxed);
+                }
+                if let Some(result) = result
                     && results_tx.send(result).is_err()
                 {
                     break;
@@ -240,7 +307,7 @@ fn spawn_writer() -> Writer {
             }
         })
         .expect("spawning the frame writer thread");
-    (tx, results, thread)
+    (tx, results, thread, queued)
 }
 
 /// Writes a file under a temporary name (`<file>.part`), then renames it, so a frame cut
@@ -249,9 +316,7 @@ fn write_atomic(
     path: &Path,
     write: impl FnOnce(&Path) -> Result<(), export::ExportError>,
 ) -> Result<(), String> {
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
+    let part = streamed::part_path(path);
     let fail = |e: String| fill(tr().can_t_write, &[("path", &path.display()), ("e", &e)]);
     write(&part).map_err(|e| fail(e.to_string()))?;
     std::fs::rename(&part, path).map_err(|e| fail(e.to_string()))
@@ -270,7 +335,10 @@ struct Denoising {
     passes: PassLayers,
     /// A tile of a tiled frame: which, and for the last tile the frame's assembly (the
     /// frame is written when it comes back; earlier tiles paste into the current frame's).
+    /// A streamed frame has no assembly.
     tile: Option<(Tile, Option<Box<Assembly>>)>,
+    /// The tile is its frame's last.
+    last: bool,
     /// With temporal denoising: what the blend needs besides the denoised image.
     guide: Option<Guide>,
 }
@@ -402,6 +470,9 @@ pub struct JobRunner {
     written: Receiver<WriteResult>,
     /// The writer thread, joined by [`Self::wait_for_writes`].
     writer_thread: Option<std::thread::JoinHandle<()>>,
+    /// Streamed tiles the writer hasn't written yet: a finished tile waits while one is
+    /// queued, so tiles don't pile up in memory.
+    queued_tiles: Arc<AtomicUsize>,
     done: u32,
     /// Seconds from start to file of each written frame, in order written.
     frame_seconds: Vec<f64>,
@@ -416,8 +487,12 @@ pub struct JobRunner {
     tiles: Option<TilePlan>,
     /// Whether the tiles were planned.
     planned: bool,
-    /// The current tiled frame put together so far.
+    /// The current tiled frame put together so far (not when streamed).
     assembly: Option<Assembly>,
+    /// Tiled frames are streamed to their files (PNG and EXR; M22 task 7).
+    streaming: bool,
+    /// The streamed frame whose files the writer was told about.
+    begun: Option<u32>,
     /// Temporal denoising (path-traced, denoised animation jobs with it on).
     temporal: Option<Temporal>,
     /// A small picture of the current tiled frame.
@@ -437,7 +512,8 @@ impl std::fmt::Debug for JobRunner {
 impl JobRunner {
     /// Starts `spec`: the path tracer takes the job's settings (path view) until the job
     /// ends, and the preview drops its path overlay.
-    pub fn start(spec: JobSpec, engines: &mut JobEngines<'_>) -> Self {
+    pub fn start(mut spec: JobSpec, engines: &mut JobEngines<'_>) -> Self {
+        spec.jpeg_to_png();
         let mut saved_pt = None;
         if spec.engine == EngineChoice::PathTracer {
             saved_pt = Some((engines.pt.settings.clone(), engines.pt.frame_budget()));
@@ -458,7 +534,7 @@ impl JobRunner {
         });
         engines.pt.set_depth_feature(temporal.is_some());
         engines.preview.set_overlay(None);
-        let (writer, written, writer_thread) = spawn_writer();
+        let (writer, written, writer_thread, queued_tiles) = spawn_writer();
         let todo = spec.frames_to_render();
         log::info!(
             "job: {} of {} frame(s) {:?} at {}×{} with {:?} → {}",
@@ -485,6 +561,7 @@ impl JobRunner {
             writer: Some(writer),
             written,
             writer_thread: Some(writer_thread),
+            queued_tiles,
             done: 0,
             frame_seconds: Vec::new(),
             elapsed: Duration::ZERO,
@@ -493,6 +570,8 @@ impl JobRunner {
             tiles: None,
             planned: false,
             assembly: None,
+            streaming: false,
+            begun: None,
             temporal,
             overview: None,
         }
@@ -604,6 +683,9 @@ impl JobRunner {
                         break; // wait for the denoiser
                     }
                     if self.tiles.is_some() {
+                        if self.queued_tiles.load(Ordering::Relaxed) >= MAX_QUEUED_TILES {
+                            break; // wait for the writer
+                        }
                         match self.tile_done(gpu, engines, &mut cur) {
                             Ok(true) => self.current = None,
                             Ok(false) => self.current = Some(cur),
@@ -723,6 +805,7 @@ impl JobRunner {
                     plan.tiles.len()
                 );
                 self.tiles = Some(plan);
+                self.streaming = self.spec.output.format != ImageFormat::Jpeg;
                 // Tiles are denoised one by one: no temporal blend.
                 if self.temporal.take().is_some() {
                     log::info!("job: tiled frames aren't blended over time");
@@ -735,7 +818,9 @@ impl JobRunner {
             engines.pt.set_tile(first);
         }
         if first.is_some() {
-            self.assembly = Some(Assembly::new(self.spec.size));
+            if !self.streaming {
+                self.assembly = Some(Assembly::new(self.spec.size));
+            }
             self.overview = Some(Overview::new(self.spec.size));
         }
         let resumed = pt
@@ -780,8 +865,11 @@ impl JobRunner {
         let look = Look::of(&self.spec.scene_at(cur.frame));
         let raw = input.hdr(look.scale());
         let passes = input.pass_layers(look.scale());
+        if self.streaming {
+            self.begin_stream(cur.frame, look)?;
+        }
         if self.spec.pt.denoise && denoise::AVAILABLE {
-            let assembly = if last {
+            let assembly = if last && !self.streaming {
                 Some(Box::new(self.assembly.take().ok_or("no tiled frame")?))
             } else {
                 None
@@ -793,22 +881,27 @@ impl JobRunner {
                 raw,
                 passes,
                 tile: Some((tile, assembly)),
+                last,
                 guide: None,
             });
             self.denoiser
                 .get_or_insert_with(Denoiser::new)
                 .submit(input);
         } else {
-            self.assembly
-                .as_mut()
-                .ok_or("no tiled frame")?
-                .paste(&tile, &raw, None, &passes);
             if let Some(o) = &mut self.overview {
                 o.paste(&tile, &raw, look.tonemapper);
             }
-            if last {
-                let assembly = self.assembly.take().ok_or("no tiled frame")?;
-                self.finish_tiled(cur.frame, assembly, look)?;
+            if self.streaming {
+                self.stream_tile(cur.frame, tile, raw, None, passes, last)?;
+            } else {
+                self.assembly
+                    .as_mut()
+                    .ok_or("no tiled frame")?
+                    .paste(&tile, &raw, None, &passes);
+                if last {
+                    let assembly = self.assembly.take().ok_or("no tiled frame")?;
+                    self.finish_tiled(cur.frame, assembly, look)?;
+                }
             }
         }
         if last {
@@ -849,6 +942,110 @@ impl JobRunner {
             exr_copy: self.spec.exr_copy_path(frame),
             pass_pngs: self.spec.writes_pass_pngs(),
         })?;
+        self.remove_tile_dumps(frame)
+    }
+
+    /// Tells the writer about the streamed frame `frame` (once).
+    fn begin_stream(&mut self, frame: u32, look: Look) -> Result<(), String> {
+        if self.begun == Some(frame) {
+            return Ok(());
+        }
+        let plan = self.tiles.as_ref().ok_or("no tiles")?;
+        let core = plan.tiles[0].core;
+        self.send(WriteTask::Begin(Box::new(StreamPlan {
+            frame,
+            path: self.spec.path(frame),
+            format: self.spec.output.format,
+            image: self.spec.size,
+            tile: core.size(),
+            tonemapper: look.tonemapper,
+            exr_copy: self.spec.exr_copy_path(frame),
+            pass_pngs: self.spec.writes_pass_pngs(),
+        })))?;
+        self.begun = Some(frame);
+        Ok(())
+    }
+
+    /// Sends a tile of the streamed frame `frame` to its files; after the `last` one the
+    /// files close and the tiles' dumps go.
+    fn stream_tile(
+        &mut self,
+        frame: u32,
+        tile: Tile,
+        image: HdrImage,
+        noisy: Option<HdrImage>,
+        passes: PassLayers,
+        last: bool,
+    ) -> Result<(), String> {
+        self.queued_tiles.fetch_add(1, Ordering::Relaxed);
+        self.send(WriteTask::Tile(Box::new(StreamTile {
+            frame,
+            tile,
+            image,
+            noisy,
+            passes,
+        })))?;
+        if last {
+            self.send(WriteTask::End(frame))?;
+            self.begun = None;
+            self.remove_tile_dumps(frame)?;
+        }
+        Ok(())
+    }
+
+    /// Stop of a streamed frame (M22 task 7): its files are finished with the tiles done,
+    /// the tile with the denoiser (raw) and the current tile as far as it got, the rest
+    /// transparent. Blocks until the writer has written them; returns whether there was
+    /// a streamed frame. Cancel the job afterwards.
+    pub fn stop_streamed(
+        &mut self,
+        gpu: &GpuContext,
+        engines: &JobEngines<'_>,
+    ) -> Result<bool, String> {
+        if !self.streaming {
+            return Ok(false);
+        }
+        // The frame whose files are open: the one with a tile at the denoiser (its last tile
+        // may be there while the next frame starts), else the one being rendered.
+        let pending = self.denoising.take().filter(|d| d.tile.is_some());
+        let Some(frame) = pending
+            .as_ref()
+            .map(|d| d.frame)
+            .or(self.current.map(|c| c.frame))
+        else {
+            return Ok(false);
+        };
+        let look = Look::of(&self.spec.scene_at(frame));
+        let denoised = self.spec.pt.denoise && denoise::AVAILABLE;
+        self.begin_stream(frame, look)?;
+        if let Some(d) = pending
+            && let Some((tile, _)) = d.tile
+        {
+            let noisy = denoised.then(|| d.raw.clone());
+            self.stream_tile(frame, tile, d.raw, noisy, d.passes, false)?;
+        }
+        if let Some(tile) = self.current_tile()
+            && self.current.is_some_and(|c| c.frame == frame)
+            && let Some(input) = engines
+                .pt
+                .denoise_input(gpu)
+                .map_err(|e| format!("reading frame {frame} back failed: {e}"))?
+        {
+            let raw = input.hdr(look.scale());
+            let noisy = denoised.then(|| raw.clone());
+            let passes = input.pass_layers(look.scale());
+            self.stream_tile(frame, tile, raw, noisy, passes, false)?;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.send(WriteTask::Stop(frame, tx))?;
+        self.begun = None;
+        rx.recv()
+            .map_err(|_| "the frame writer stopped".to_owned())??;
+        Ok(true)
+    }
+
+    /// Drops the tiles' dumps of `frame` unless the dump plan keeps them.
+    fn remove_tile_dumps(&self, frame: u32) -> Result<(), String> {
         let count = self.tiles.as_ref().map_or(0, |p| p.tiles.len());
         if self.spec.dumps.as_ref().is_some_and(|p| !p.keep) {
             for i in 0..count {
@@ -869,7 +1066,7 @@ impl JobRunner {
         gpu: &GpuContext,
         engines: &JobEngines<'_>,
     ) -> Result<Option<(HdrImage, PassLayers, Tonemapper)>, String> {
-        if self.spec.engine != EngineChoice::PathTracer {
+        if self.spec.engine != EngineChoice::PathTracer || self.streaming {
             return Ok(None);
         }
         let frame = self.current.map_or(self.spec.frames.start, |c| c.frame);
@@ -1097,6 +1294,7 @@ impl JobRunner {
                     raw,
                     passes,
                     tile: None,
+                    last: false,
                     guide,
                 });
                 self.denoiser
@@ -1158,6 +1356,7 @@ impl JobRunner {
                 raw,
                 passes,
                 tile,
+                last: last_tile,
                 guide,
             } = self.denoising.take().ok_or("unexpected denoise")?;
             let image = result.map_err(|e| format!("denoising frame {frame} failed: {e}"))?;
@@ -1168,6 +1367,10 @@ impl JobRunner {
                 let denoised = image.hdr(look.scale(), &raw);
                 if let Some(o) = &mut self.overview {
                     o.paste(&tile, &denoised, look.tonemapper);
+                }
+                if self.streaming {
+                    self.stream_tile(frame, tile, denoised, Some(raw), passes, last_tile)?;
+                    return self.collect_written();
                 }
                 match last {
                     Some(mut assembly) => {

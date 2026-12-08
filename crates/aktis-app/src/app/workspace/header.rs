@@ -131,7 +131,7 @@ impl AktisApp {
             if ui
                 .add(
                     egui::DragValue::new(&mut w)
-                        .range(16..=16384)
+                        .range(crate::output::MIN_SIDE..=crate::output::max_side(self.mode))
                         .suffix(tr().sp_px),
                 )
                 .changed()
@@ -143,7 +143,7 @@ impl AktisApp {
             if ui
                 .add(
                     egui::DragValue::new(&mut h)
-                        .range(16..=16384)
+                        .range(crate::output::MIN_SIDE..=crate::output::max_side(self.mode))
                         .suffix(tr().sp_px),
                 )
                 .changed()

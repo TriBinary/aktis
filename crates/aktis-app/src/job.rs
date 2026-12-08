@@ -160,6 +160,26 @@ impl JobSpec {
         }
     }
 
+    /// A JPEG job larger than [`crate::output::MAX_JPEG_SIDE`] writes PNG instead (M22 task
+    /// 7): only PNG and EXR are streamed, and JPEG stops there. A `.jpg` file target becomes
+    /// `.png`. Logs when it changes anything.
+    pub fn jpeg_to_png(&mut self) {
+        if self.output.format != ImageFormat::Jpeg || crate::output::jpeg_fits(self.size) {
+            return;
+        }
+        self.output.format = ImageFormat::Png;
+        if let JobTarget::File(path) = &mut self.target {
+            path.set_extension(ImageFormat::Png.extension());
+        }
+        log::warn!(
+            "job: JPEG stops at {} px; writing {}×{} as PNG ({})",
+            crate::output::MAX_JPEG_SIDE,
+            self.size.0,
+            self.size.1,
+            self.path(self.frames.start).display()
+        );
+    }
+
     /// The EXR copy of `frame` ([`FrameOutput::exr_copy`]), if the job writes one.
     pub fn exr_copy_path(&self, frame: u32) -> Option<PathBuf> {
         let path = self.path(frame);

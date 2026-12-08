@@ -736,6 +736,8 @@ impl Stage {
             video,
             history,
         } = job;
+        let mut spec = spec;
+        spec.jpeg_to_png();
         self.prepare(&project, &spec)?;
         let started = Instant::now();
         let out = spec.path(spec.frames.start);

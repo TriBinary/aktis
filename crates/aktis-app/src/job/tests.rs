@@ -209,3 +209,16 @@ fn only_denoised_path_traced_animations_blend_over_time() {
     off(|o| o.pt.denoise = false);
     off(|o| o.pt.temporal_denoise = false);
 }
+
+#[test]
+fn big_jpeg_jobs_write_png() {
+    let mut s = spec(0..1, JobTarget::File(PathBuf::from("/out/a.jpg")));
+    s.output.format = ImageFormat::Jpeg;
+    s.size = (16384, 9216);
+    s.jpeg_to_png();
+    assert_eq!(s.output.format, ImageFormat::Jpeg, "16 384 fits");
+    s.size = (16385, 100);
+    s.jpeg_to_png();
+    assert_eq!(s.output.format, ImageFormat::Png);
+    assert_eq!(s.path(0), PathBuf::from("/out/a.png"));
+}

@@ -24,6 +24,7 @@ thiserror.workspace = true
 log.workspace = true
 image.workspace = true
 exr.workspace = true
+png.workspace = true
 serde.workspace = true
 pollster.workspace = true
 

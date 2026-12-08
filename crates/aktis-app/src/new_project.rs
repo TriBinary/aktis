@@ -79,7 +79,8 @@ pub fn default_canvas(mode: ProjectMode) -> (u32, u32) {
     }
 }
 
-/// A side clamped for `mode`: 16 to 16 384, rounded up to even for Video.
+/// A side clamped for `mode`: 16 to 65 536 for Image, 16 to 16 384 rounded up to even for
+/// Video.
 pub fn side(mode: ProjectMode, v: u32) -> u32 {
     mode_side(mode, v)
 }
@@ -342,7 +343,7 @@ pub fn default_location() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::output::{MAX_SIDE, MIN_SIDE};
+    use crate::output::{MIN_SIDE, max_side};
     use crate::world_look::{UnknownBlocksChoice, WorldLook};
     use aktis_scene::timeline::{Interp, Key, Property, Value};
 
@@ -351,7 +352,7 @@ mod tests {
         [ProjectMode::Image, ProjectMode::Video].iter().all(|&m| {
             presets(m).iter().all(|p| {
                 (side(m, p.width), side(m, p.height)) == (p.width, p.height)
-                    && (MIN_SIDE..=MAX_SIDE).contains(&p.width)
+                    && (MIN_SIDE..=max_side(m)).contains(&p.width)
             })
         })
     }

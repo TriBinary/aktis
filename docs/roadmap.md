@@ -3298,10 +3298,23 @@ hide what the cut shows (measured 47 % fewer quads at radius 8, against 10 % wit
       `far_lava_lights_the_terrain_round_it` (light sampling 0.2022 vs hit-only 0.2021) and
       unit tests; `Test` at far 128: 302 glowing columns, 1 ms. Path-tracer far estimate
       140 → 160 B per column.
-- [ ] 7. **Images past 16 384 px** (pt, render, app) *(M15 leftover; app.md "Render queue" →
+- [x] 7. **Images past 16 384 px** (pt, render, app) *(M15 leftover; app.md "Render queue" →
       Tiled frames)*: tiled frames written to disk tile by tile (EXR tiles, PNG rows) instead of
       put together in RAM, so the canvas cap can rise. *Verify:* a 32 768² render stays
       within a set memory bound and matches the in-RAM result at a size both can do.
+      *Done:* 2026-12-08 (ADR 0050). Image canvases 16–65 536 px, Video 16–16 384
+      (answer 13). `export::TileStream` (tiled EXR with the frame's tiles on its own
+      thread; PNG through `png`'s stream writer a row of tiles at a time, 8 or 16 bits);
+      every tiled PNG/EXR frame streams, with its EXR copy and pass PNGs, as `.part` files
+      renamed at the end; a tiled JPEG keeps the in-RAM `Assembly`, JPEG greyed out in
+      Export over 16 384 and big JPEG jobs write PNG (answer 14). Stop finishes the files
+      with the tiles done and the current one (`JobRunner::stop_streamed`); a finished tile
+      waits while one is queued for the writer. Checked by `export::stream` tests,
+      `streamed_tiled_frames_equal_whole_frames` and the opt-in 32 768²
+      `big_renders_stream_within_a_row_of_tiles` (Metal: 302 s in 4 096² tiles, the writer held at most 768 MiB, a band plus a tile;
+      peak resident 10.4 GiB with the GPU tile buffers; EXR copy 6.6 GiB). Not done (accepted): Export
+      from the history reads the whole file; a stopped denoised frame mixes denoised and
+      raw tiles.
 - [x] 8. **Pre-1.13 saves** (world) *(M18 leftover, answer 15; world.md "Older saves")*:
       numeric block ids and data values (`Blocks`, `Add`, `Data`) turned into today's
       block states through a handmade id table, with the old biome bytes, so 1.12 and older

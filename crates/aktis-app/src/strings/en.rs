@@ -280,6 +280,7 @@ strings! {
     esc: "Esc",
     export: "Export",
     needs_a_path_traced_render: "Needs a path-traced render",
+    too_large_for_jpeg: "Too large for JPEG",
     merging: "Merging",
     last_kept_right_click_to_compare: "Last {keep} kept · right-click to compare",
     save_the_project_to_keep_renders: "Save the project to keep renders",

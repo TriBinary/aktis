@@ -568,7 +568,7 @@ job runner drives it (`app.md` → "Render queue").
 | Plan | `TilePlan::new(image, limit, margin)`: one tile when the image fits; else equal tiles, sides at most `MAX_TILE_SIDE` (4096) and the limit, rows from the top. Each `Tile` has a `core` (its pixels) and a `render` rectangle (the core grown by the margin, clipped to the image). The margin (`DENOISE_MARGIN`, 64, when denoised) shrinks to a quarter of the tile side |
 | Engine | `set_tile(Some(tile))`: the output texture and accumulation cover `render`; the frame's `tile` uniform holds its origin and the whole image size. The shader's camera (`image_window`, `wide_dir`, `ods_ray`, mip footprint) uses the whole image, and pixel seeds use whole-image indices, so a tile traces exactly the untiled render's samples. `FrameInput::resolution` stays the whole image |
 | Dumps | `read_accumulation` records the `Placement` (tile and image size); `load_accumulation` takes only the dump of the tile being rendered. Format version 2 (`scene.md` → "Render dumps") |
-| Assembly | `Assembly::paste(tile, raw, denoised, passes)` copies each image's core into the whole image (pass layers too); tiles not pasted are transparent |
+| Assembly | `Assembly::paste(tile, raw, denoised, passes)` copies each image's core into the whole image (pass layers too); tiles not pasted are transparent. Since M22 task 7 only JPEG frames use it; PNG and EXR frames stream tile by tile (`app.md` → "Render queue", ADR 0050) |
 | Result | 40×30 in 2×2 tiles with a 4 px margin, passes on: beauty and every pass bit-identical to the untiled render (`pt_gpu.rs`) |
 
 ### Frame budget (`timer`, M15 task 8, Working)

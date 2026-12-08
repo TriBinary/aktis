@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::tonemap::{linear_to_srgb, tonemap};
 use crate::{GpuContext, RenderError, readback};
 
+mod stream;
+
+pub use stream::{PixelRect, TileStream};
+
 /// JPEG quality (fixed, M15 answer 8).
 pub const JPEG_QUALITY: u8 = 92;
 
@@ -45,6 +49,33 @@ pub enum ExportError {
         path: String,
         /// Underlying error.
         source: exr::error::Error,
+    },
+    /// Streaming a PNG failed (M22 task 7).
+    #[error("writing {path}: {source}")]
+    Png {
+        /// The file.
+        path: String,
+        /// Underlying error.
+        source: png::EncodingError,
+    },
+    /// Creating or writing a file failed.
+    #[error("writing {path}: {source}")]
+    Io {
+        /// The file.
+        path: String,
+        /// Underlying error.
+        source: std::io::Error,
+    },
+    /// A tile given to a [`TileStream`] isn't one of its grid's tiles, or its images don't
+    /// cover it.
+    #[error("{path}: the tile at {x}, {y} doesn't fit the image's tiles")]
+    Tile {
+        /// The file.
+        path: String,
+        /// The tile's left column.
+        x: u32,
+        /// The tile's top row.
+        y: u32,
     },
     /// An OpenEXR file without the R, G and B channels of the layer asked for.
     #[error("{path} has no R, G, B channels for that layer")]
@@ -138,20 +169,7 @@ impl HdrImage {
     /// The displayed colour of each pixel (sRGB-encoded 0–1) and its alpha: un-premultiplied,
     /// then `tonemapper`. Without a tonemapping curve values above 1 clip.
     fn display(&self, tonemapper: Option<Tonemapper>) -> impl Iterator<Item = [f32; 4]> + '_ {
-        self.rgba.iter().map(move |p| {
-            let a = p[3].clamp(0.0, 1.0);
-            let c = if a > 0.0 {
-                Vec3::new(p[0], p[1], p[2]) / a
-            } else {
-                Vec3::ZERO
-            };
-            let c = match tonemapper {
-                Some(t) => tonemap(c, t),
-                None => c,
-            };
-            let c = linear_to_srgb(c);
-            [c.x, c.y, c.z, a]
-        })
+        self.rgba.iter().map(move |p| display_pixel(*p, tonemapper))
     }
 
     /// 8-bit sRGB RGBA through `tonemapper` (`None`: the values are already display values,
@@ -172,6 +190,23 @@ impl HdrImage {
     fn check(&self) -> Result<(), ExportError> {
         check_len(self.size.0, self.size.1, self.rgba.len(), 1)
     }
+}
+
+/// The displayed colour of one pixel (see [`HdrImage::to_srgb8`]): sRGB-encoded 0–1 and
+/// its alpha.
+fn display_pixel(p: [f32; 4], tonemapper: Option<Tonemapper>) -> [f32; 4] {
+    let a = p[3].clamp(0.0, 1.0);
+    let c = if a > 0.0 {
+        Vec3::new(p[0], p[1], p[2]) / a
+    } else {
+        Vec3::ZERO
+    };
+    let c = match tonemapper {
+        Some(t) => tonemap(c, t),
+        None => c,
+    };
+    let c = linear_to_srgb(c);
+    [c.x, c.y, c.z, a]
 }
 
 /// `len` values make a `width` × `height` image with `per_pixel` values each.

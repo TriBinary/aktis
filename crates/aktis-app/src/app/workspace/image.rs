@@ -591,7 +591,7 @@ impl AktisApp {
             return;
         };
         let path = RenderHistory::path(&root, &render.file);
-        let Some(job) = self.session.job.as_ref() else {
+        let Some(job) = self.session.job.as_mut() else {
             return;
         };
         let gpu = &self.session.gpu;
@@ -604,8 +604,19 @@ impl AktisApp {
         if let Err(e) = job.dump_now(gpu, &engines) {
             log::warn!("stop: {e}");
         }
-        // The image as far as it got: a tiled render's done tiles and its current one.
-        match job.partial_image(gpu, &engines) {
+        // The image as far as it got: a tiled render's done tiles and its current one. A
+        // streamed render finishes its own files (M22 task 7).
+        let streamed = job.stop_streamed(gpu, &engines);
+        match &streamed {
+            Ok(true) => render.partial = true,
+            Ok(false) => {}
+            Err(e) => log::warn!("stop: {e}"),
+        }
+        let partial = match streamed {
+            Ok(false) => job.partial_image(gpu, &engines),
+            _ => Ok(None),
+        };
+        match partial {
             Ok(Some((image, passes, tonemapper))) => {
                 use aktis_render::export::{ImageFormat, save_hdr};
                 let copy = render_history::float_copy(&root, &render.file);
@@ -912,11 +923,20 @@ impl AktisApp {
                     let (Some(f), Some(root)) = (&shown_file, &root) else {
                         return;
                     };
+                    let size = self.image.history.get(f).map(|e| e.size);
                     for format in ImageFormat::ALL {
-                        let can = render_history::can_export(root, f, format);
+                        // JPEG stops at 16 384 px (M22 task 7).
+                        let too_large = format == ImageFormat::Jpeg
+                            && size.is_some_and(|s| !crate::output::jpeg_fits(s));
+                        let can = !too_large && render_history::can_export(root, f, format);
+                        let why = if too_large {
+                            tr().too_large_for_jpeg
+                        } else {
+                            tr().needs_a_path_traced_render
+                        };
                         let item = ui
                             .add_enabled(can, egui::Button::new(format.label()))
-                            .on_disabled_hover_text(tr().needs_a_path_traced_render);
+                            .on_disabled_hover_text(why);
                         if item.clicked() {
                             ui.close();
                             self.export_render(f, format);

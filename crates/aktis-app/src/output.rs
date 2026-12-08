@@ -12,8 +12,26 @@ use crate::project_file::ProjectMode;
 
 /// Smallest canvas side in pixels.
 pub const MIN_SIDE: u32 = 16;
-/// Largest canvas side accepted (the GPU may allow less; see [`Canvas::fitted`]).
+/// Largest Video canvas side (the GPU may allow less; see [`Canvas::fitted`]).
 pub const MAX_SIDE: u32 = 16384;
+/// Largest Image canvas side (M22 task 7): the path tracer renders it in tiles and streams
+/// PNG and EXR files; other engines render it fitted to the GPU.
+pub const MAX_IMAGE_SIDE: u32 = 65536;
+/// Largest side a JPEG is written at; larger frames are PNG (M22 task 7).
+pub const MAX_JPEG_SIDE: u32 = 16384;
+
+/// Largest canvas side for `mode`.
+pub fn max_side(mode: ProjectMode) -> u32 {
+    match mode {
+        ProjectMode::Image => MAX_IMAGE_SIDE,
+        ProjectMode::Video => MAX_SIDE,
+    }
+}
+
+/// Whether a frame of `size` can be a JPEG ([`MAX_JPEG_SIDE`]).
+pub fn jpeg_fits(size: (u32, u32)) -> bool {
+    size.0 <= MAX_JPEG_SIDE && size.1 <= MAX_JPEG_SIDE
+}
 
 /// `side` clamped to [`MIN_SIDE`]–[`MAX_SIDE`] and rounded up to even (H.264 and H.265
 /// need even sides).
@@ -21,9 +39,9 @@ pub fn even_side(side: u32) -> u32 {
     (side.clamp(MIN_SIDE, MAX_SIDE).saturating_add(1) & !1).min(MAX_SIDE)
 }
 
-/// `side` clamped to [`MIN_SIDE`]–[`MAX_SIDE`]; any parity (Image canvases).
+/// `side` clamped to [`MIN_SIDE`]–[`MAX_IMAGE_SIDE`]; any parity (Image canvases).
 pub fn image_side(side: u32) -> u32 {
-    side.clamp(MIN_SIDE, MAX_SIDE)
+    side.clamp(MIN_SIDE, MAX_IMAGE_SIDE)
 }
 
 /// A canvas side clamped for `mode`: [`image_side`] or [`even_side`] (Video).
@@ -100,8 +118,8 @@ impl Canvas {
         Self { width, height }
     }
 
-    /// The sides clamped for `mode`: 16–16 384, and for Video rounded up to even (H.264 and
-    /// H.265 need even sides); an Image canvas keeps odd sides.
+    /// The sides clamped for `mode`: 16–65 536 for Image (odd sides kept), 16–16 384 for
+    /// Video, rounded up to even (H.264 and H.265 need even sides).
     pub fn clamped_for(self, mode: ProjectMode) -> Self {
         Self::new(mode_side(mode, self.width), mode_side(mode, self.height))
     }
@@ -471,6 +489,20 @@ mod tests {
         assert_eq!(even_side(1920), 1920);
         assert_eq!(even_side(3), MIN_SIDE);
         assert_eq!(even_side(99_999), MAX_SIDE);
+        assert_eq!(image_side(99_999), MAX_IMAGE_SIDE);
+        assert_eq!(
+            Canvas::new(40_001, 99_999)
+                .clamped_for(ProjectMode::Image)
+                .size(),
+            (40_001, 65536)
+        );
+        assert_eq!(
+            Canvas::new(40_000, 30)
+                .clamped_for(ProjectMode::Video)
+                .size(),
+            (16384, 30)
+        );
+        assert!(jpeg_fits((16384, 9216)) && !jpeg_fits((16385, 100)));
         let c = Canvas::new(1001, 17).clamped_for(ProjectMode::Video);
         assert_eq!(c.size(), (1002, 18));
         let s = OutputSettings {

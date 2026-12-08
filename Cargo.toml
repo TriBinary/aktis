@@ -48,6 +48,9 @@ image = { version = "0.25", default-features = false, features = ["png", "hdr", 
 # Multi-layer OpenEXR output (M15 task 1): `image` writes only one RGBA layer. Same release
 # `image` already pulls in.
 exr = "1.74"
+# Streamed PNG output of tiled frames (M22 task 7): rows written as tiles finish. Same
+# release `image` already pulls in.
+png = "0.18"
 fastanvil = "0.32"
 fastnbt = "2"
 flate2 = "1"

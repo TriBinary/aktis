@@ -497,7 +497,8 @@ number doesn't change.
 
 Reading the rest of a project file clamps hand-edited values: radius 0–128, `y_range`
 into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 048 576,
-`bounces` 0–32, output sides 16–16 384 rounded up to even (video codecs need even sides),
+`bounces` 0–32, output sides 16–16 384 rounded up to even (video codecs need even sides;
+Image canvases: see below),
 `quality` 0–51. A `format` newer than this build's
 loads with a warning and is written back as this build's format. Output `format` is one of
 `png`, `mp4_h264` (default), `mp4_h265`, `mov_prores`; `quality` defaults to 18.
@@ -586,7 +587,8 @@ Reading format 1 (migration):
 
 A missing or unknown `mode` in a format-2 file reads as `video` with a warning; a missing
 `[canvas]` falls back to `[output]`'s `width`/`height`. Canvas sides are clamped to
-16–16 384; Video canvases are then rounded up to even, Image canvases keep odd sides.
+16–65 536 for Image (odd sides kept; M22 task 7) and 16–16 384 for Video, rounded up to
+even.
 `[[views]]` fields missing in a view take the default camera's values. Sections are written
 in this order: `[project]`, `[canvas]`, `[world]`, `[packs]`, `[engine]`, the scene tables,
 then `[timeline]` and `[output]` (Video) or `[[views]]` and `[[variants]]` (Image, each

@@ -8,6 +8,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Image renders up to 65 536 px a side (Video stays at 16 384). Path-traced frames too
+  large for the GPU are written to PNG and EXR tile by tile, so a frame never has to fit in
+  memory; JPEG stays limited to 16 384 px (larger JPEG jobs write PNG). Stop keeps the
+  tiles done so far.
+
 - Far lights in the path tracer: lava and other glowing blocks in far terrain now glow and
   light the terrain around them, sampled like near lights.
 

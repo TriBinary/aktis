@@ -35,7 +35,9 @@ Until now such canvases rendered smaller ("Over the GPU limit: renders at …").
 ## Consequences
 
 - The whole frame lives in RAM while it is put together (16 B per pixel, twice with
-  denoising, plus passes); the canvas stays capped at 16 384 px.
+  denoising, plus passes); the canvas stays capped at 16 384 px. (Since M22 task 7, ADR
+  0050, PNG and EXR frames stream to disk tile by tile and Image canvases go to 65 536 px;
+  only JPEG frames are still put together.)
 - Snapshots are off for tiled renders, adaptive sampling's progress is per tile, and Stop
   leaves later tiles transparent.
 - The margin costs extra samples (about 6 % for 4096 px tiles).

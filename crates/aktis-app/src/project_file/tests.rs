@@ -368,7 +368,7 @@ fn format_one_files_migrate() {
         "[project]\nformat = 2\nmode = \"image\"\n[canvas]\nwidth = 3\nheight = 99999\n",
     )
     .unwrap();
-    assert_eq!(f.canvas.size(), (16, 16384), "clamped");
+    assert_eq!(f.canvas.size(), (16, 65536), "clamped");
 }
 
 #[test]

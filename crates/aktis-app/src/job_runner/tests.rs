@@ -679,20 +679,61 @@ fn tiled_frames_equal_whole_frames_and_resume_by_tile() {
         "a finished frame drops its tiles' dumps"
     );
 
-    // Stop in the first tile (too many samples to finish): its pixels so far are in, the
-    // other tiles are transparent.
-    let mut job = JobRunner::start(still(1 << 20, "b.exr", None), &mut engines.borrow());
+    // Stop in the second tile (2048 spp: more than one step renders): the streamed file is
+    // finished with the first tile and the second as far as it got, the other tiles
+    // transparent.
+    let mut job = JobRunner::start(still(2048, "b.exr", None), &mut engines.borrow());
+    run_until(&mut job, &gpu, &mut engines, 4000, |j| {
+        j.tile_progress() == Some((2, 4))
+    });
+    while engines.pt.progress().map_or(0, |p| p.samples) < 2 {
+        job.step(&gpu, &mut engines.borrow());
+    }
+    assert!(job.overview().is_some());
+    assert_eq!(
+        job.partial_image(&gpu, &engines.borrow()).unwrap(),
+        None,
+        "a streamed frame keeps no image"
+    );
+    assert!(job.stop_streamed(&gpu, &engines.borrow()).unwrap());
+    job.cancel(&mut engines.borrow());
+    job.wait_for_writes();
+    assert_eq!(engines.pt.tile(), None, "the engine renders whole again");
+    let stopped = read("b.exr");
+    assert_eq!(stopped.size, (40, 30));
+    let plan = TilePlan::new((40, 30), tiles::Limit::of_device(24, u64::MAX, 1), 0);
+    let at = |t: usize| {
+        let c = plan.tiles[t].core;
+        (c.y * 40 + c.x) as usize
+    };
+    assert!(stopped.rgba[at(0)][3] > 0.0, "the first tile is in");
+    assert!(stopped.rgba[at(1)][3] > 0.0, "the current tile is in");
+    assert_eq!(stopped.rgba[at(3)], [0.0; 4], "the last tile isn't");
+    assert!(!t.0.join("b.exr.part").exists());
+
+    // Cancel without Stop leaves no file.
+    let mut job = JobRunner::start(still(2048, "gone.exr", None), &mut engines.borrow());
+    run_until(&mut job, &gpu, &mut engines, 4000, |j| {
+        j.tile_progress() == Some((2, 4))
+    });
+    job.cancel(&mut engines.borrow());
+    job.wait_for_writes();
+    assert!(!t.0.join("gone.exr").exists() && !t.0.join("gone.exr.part").exists());
+
+    // A JPEG frame is put together in memory: Stop takes its image from there.
+    let mut j = still(1 << 20, "d.jpg", None);
+    j.output.format = ImageFormat::Jpeg;
+    let mut job = JobRunner::start(j, &mut engines.borrow());
     while engines.pt.progress().map_or(0, |p| p.samples) < 2 {
         job.step(&gpu, &mut engines.borrow());
     }
     assert_eq!(job.tile_progress(), Some((1, 4)));
+    assert!(!job.stop_streamed(&gpu, &engines.borrow()).unwrap());
     let (image, _, _) = job.partial_image(&gpu, &engines.borrow()).unwrap().unwrap();
     assert_eq!(image.size, (40, 30));
     assert!(image.rgba[0][3] > 0.0, "the current tile is in");
     assert_eq!(*image.rgba.last().unwrap(), [0.0; 4], "the last tile isn't");
-    assert!(job.overview().is_some());
     job.cancel(&mut engines.borrow());
-    assert_eq!(engines.pt.tile(), None, "the engine renders whole again");
 
     // Denoised per tile (OIDN builds): the image is complete and has its noisy layer.
     if denoise::AVAILABLE {
@@ -706,6 +747,154 @@ fn tiled_frames_equal_whole_frames_and_resume_by_tile() {
         assert_eq!(noisy.rgba, read("whole.exr").rgba);
     }
     engines.pt.set_max_tile_side(None);
+}
+
+/// M22 task 7: streamed tiled frames (16-bit PNG, its EXR copy with the pass layers, the
+/// pass PNGs) and a tiled JPEG (put together in memory) equal the whole frames; the writer
+/// never holds more than a row of tiles per PNG and a tile per EXR.
+#[test]
+fn streamed_tiled_frames_equal_whole_frames() {
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("streamed");
+    let mut engines = Engines::new(&gpu);
+    let still = |file: &str, format: ImageFormat| {
+        let timeline = moving_timeline(glam::Vec3::new(0.0, 80.0, 0.0), 1);
+        let mut scene = Scene::default();
+        scene.camera.exposure = 0.5;
+        let mut s = spec(EngineChoice::PathTracer, scene, timeline, (41, 29), &t.0);
+        s.kind = JobKind::Still;
+        s.frames = 0..1;
+        s.target = JobTarget::File(t.0.join(file));
+        s.output.format = format;
+        s.output.exr_copy = true;
+        s.output.pass_pngs = true;
+        s.pt.lighting.passes = true;
+        s.pt.spp = 8;
+        s
+    };
+    let render = |engines: &mut Engines, s: JobSpec| {
+        let mut job = JobRunner::start(s, &mut engines.borrow());
+        run(&mut job, &gpu, engines, 4000);
+        assert_eq!(*job.status(), JobStatus::Done);
+        job.wait_for_writes();
+    };
+    let png16 = |name: &str| {
+        ::image::open(t.0.join(name))
+            .unwrap()
+            .to_rgba16()
+            .into_raw()
+    };
+    let png8 = |name: &str| ::image::open(t.0.join(name)).unwrap().to_rgba8().into_raw();
+    let layer = |name: &str, layer: &str| {
+        export::read_exr_channels(&t.0.join(name), layer, export::ExrLayer::RGB).unwrap()
+    };
+
+    render(&mut engines, still("whole.png", ImageFormat::Png16));
+    render(&mut engines, still("whole.jpg", ImageFormat::Jpeg));
+    engines.pt.set_max_tile_side(Some(16));
+    streamed::PEAK_BUFFERED.store(0, Ordering::Relaxed);
+    render(&mut engines, still("tiled.png", ImageFormat::Png16));
+    render(&mut engines, still("tiled.jpg", ImageFormat::Jpeg));
+    engines.pt.set_max_tile_side(None);
+
+    assert_eq!(png16("tiled.png"), png16("whole.png"));
+    assert_eq!(
+        export::read_exr(&t.0.join("tiled.exr")).unwrap(),
+        export::read_exr(&t.0.join("whole.exr")).unwrap()
+    );
+    for show in aktis_pt::passes::Show::PASSES {
+        let name = show.name();
+        assert_eq!(layer("tiled.exr", name), layer("whole.exr", name), "{name}");
+        let file = |stem: &str| format!("{stem}_{name}.png");
+        assert_eq!(png8(&file("tiled")), png8(&file("whole")), "{name}");
+    }
+    assert_eq!(png8("tiled.jpg"), png8("whole.jpg"));
+    let leftovers: Vec<_> = std::fs::read_dir(&t.0)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().is_some_and(|x| x == "part"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+
+    // 41 × 29 in 14 × 15 tiles: a band of a 16-bit PNG is 41 × 15 × 8 bytes, of an 8-bit
+    // pass PNG 41 × 15 × 4; an EXR tile is 14 × 15 pixels of its channels (fewer than 64).
+    let peak = streamed::PEAK_BUFFERED.load(Ordering::Relaxed);
+    let passes = aktis_pt::passes::Show::PASSES.len() as u64;
+    let bands = 41 * 15 * 8 + passes * 41 * 15 * 4;
+    let exr_tile = 14 * 15 * 4 * 64;
+    assert!(peak > 0 && peak <= bands + exr_tile, "{peak}");
+}
+
+/// The process's resident memory in KiB (`ps`; `None` where there is none, as on Windows).
+fn resident_kib() -> Option<u64> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok()
+}
+
+/// M22 task 7, opt-in (`AKTIS_TEST_BIG_RENDER=1`; minutes, and several GB of disk): a
+/// 32 768² still at 1 spp streams to a PNG and its EXR copy, and the writer never holds more
+/// than a row of tiles of the PNG and one tile of the EXR. Prints the peak resident memory.
+#[test]
+fn big_renders_stream_within_a_row_of_tiles() {
+    if std::env::var_os("AKTIS_TEST_BIG_RENDER").is_none() {
+        eprintln!("set AKTIS_TEST_BIG_RENDER=1 to run");
+        return;
+    }
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("big");
+    let mut engines = Engines::new(&gpu);
+    const SIDE: u32 = 32768;
+    let mut s = spec(
+        EngineChoice::PathTracer,
+        Scene::default(),
+        moving_timeline(glam::Vec3::new(0.0, 80.0, 0.0), 1),
+        (SIDE, SIDE),
+        &t.0,
+    );
+    s.kind = JobKind::Still;
+    s.frames = 0..1;
+    s.target = JobTarget::File(t.0.join("big.png"));
+    s.output.exr_copy = true;
+    s.pt.spp = 1;
+    streamed::PEAK_BUFFERED.store(0, Ordering::Relaxed);
+    let started = Instant::now();
+    let mut job = JobRunner::start(s, &mut engines.borrow());
+    let peak = std::cell::Cell::new(resident_kib().unwrap_or(0));
+    let steps = std::cell::Cell::new(0u32);
+    run_until(&mut job, &gpu, &mut engines, 10_000_000, |j| {
+        steps.set(steps.get() + 1);
+        if steps.get().is_multiple_of(16) {
+            peak.set(peak.get().max(resident_kib().unwrap_or(0)));
+        }
+        !j.status().is_active()
+    });
+    assert_eq!(*job.status(), JobStatus::Done);
+    let tile = job.tiles.as_ref().expect("tiled").tiles[0].core;
+    job.wait_for_writes();
+    assert_eq!(png_size(&t.0.join("big.png")), (SIDE, SIDE));
+    let buffered = streamed::PEAK_BUFFERED.load(Ordering::Relaxed);
+    let band = u64::from(SIDE) * u64::from(tile.height) * 4;
+    let exr_tile = tile.pixels() * 16;
+    eprintln!(
+        "{SIDE}² in {}×{} tiles: {:.0} s; writer held at most {} MiB (bound {} MiB); peak \
+         resident {} MiB; PNG {} MiB, EXR {} MiB",
+        tile.width,
+        tile.height,
+        started.elapsed().as_secs_f64(),
+        buffered >> 20,
+        (band + exr_tile) >> 20,
+        peak.get() >> 10,
+        std::fs::metadata(t.0.join("big.png")).map_or(0, |m| m.len() >> 20),
+        std::fs::metadata(t.0.join("big.exr")).map_or(0, |m| m.len() >> 20),
+    );
+    assert!(
+        buffered <= band + exr_tile,
+        "{buffered} > {}",
+        band + exr_tile
+    );
 }
 
 /// A handmade world for the path tracer: a stone floor (a noisy grey texture) from −8 to 23

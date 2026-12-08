@@ -775,7 +775,7 @@ outside; greyed while a job runs):
 | Control | Does |
 |---|---|
 | Presets | The mode's presets, as in the New Project dialog |
-| Width × height | 16–16 384 px; Video rounds up to even (H.264/H.265 need even sides), Image keeps odd sides |
+| Width × height | Image 16–65 536 px, odd sides kept (M22 task 7: the path tracer renders past the GPU in tiles and streams PNG and EXR; JPEG stops at 16 384); Video 16–16 384 px, rounded up to even (H.264/H.265 need even sides) |
 | Lock | Keep the aspect: the other side follows (not saved) |
 | Swap | Swap width and height |
 | Notes | "Aspect 16:9"; past the GPU's `max_texture_dimension_2d`, "renders at …" (the largest even size with the same aspect, `Canvas::fitted`; not with the path tracer, which renders full size in tiles, M15 task 9); "The vertical field of view stays: a wider canvas shows more at the sides." |
@@ -893,6 +893,8 @@ written). The latest failure's message shows under the list.
   (`job_runner/tests.rs`, GPU and OIDN builds): a slow pan over a handmade textured floor
   at 2 spp, the mean frame-to-frame difference at least halved (7.9 → 2.5 on Metal). Formats (M15 task 1,
   `JobSpec::output: FrameOutput`): PNG, PNG 16-bit, JPEG or EXR (`aktis_render::export`).
+  A JPEG job with a side over 16 384 px writes PNG instead (a `.jpg` file target becomes
+  `.png`; `aktis render` reports the PNG) and logs why (M22 task 7, `JobSpec::jpeg_to_png`).
   The path tracer's radiance is read back instead of the RGBA8 texture when the frame is
   denoised, the format keeps more than 8 bits, or the job writes an EXR copy; EXR frames
   hold the denoised beauty and a `noisy` layer, and with Passes the pass layers (`sun`,
@@ -911,15 +913,25 @@ written). The latest failure's message shows under the list.
   runner plans tiles (`aktis_pt::tiles::TilePlan` from `PathTracer::tile_limit`, with a
   64 px denoise margin when the job denoises). When the canvas fits the GPU there is one tile
   and nothing changes. Otherwise each tile renders to the spp in turn (`set_tile`), is read
-  back, denoised on its own (when denoised; the next tile renders meanwhile) and pasted into
-  the frame's `Assembly`; when the last tile is in, the frame is written from it (radiance,
-  in any format). With a dump plan each finished tile is dumped at once
+  back and denoised on its own (when denoised; the next tile renders meanwhile). A PNG,
+  16-bit PNG or EXR frame is **streamed** (M22 task 7, ADR 0050): each tile goes straight to
+  every file of the frame (the frame, its EXR copy, its pass PNGs) through
+  `aktis_render::export::TileStream`, written as `<file>.part` and renamed when the last
+  tile is in (`job_runner/streamed.rs`). A PNG goes out a row of tiles at a time (it holds
+  the band begun: ~2 GiB for a 16-bit band 65 536 px wide and 4 096 tall); an EXR is a tiled
+  EXR whose tiles are the frame's tiles (one in the writer at a time). A finished tile waits
+  while one is queued for the writer (`MAX_QUEUED_TILES`), so tiles don't pile up. A JPEG
+  frame is pasted into the frame's `Assembly` and written when the last tile is in (JPEG
+  stops at 16 384 px, see "Canvas"). With a dump plan each finished tile is dumped at once
   (`dumps/0004.t01.dump`…, `DumpPlan::tile_path`), and the periodic dumps, Stop and quit dump
   the current tile, so a resume reloads the finished tiles and goes on in the first
   unfinished one; the frame's tile dumps are deleted when it is written (unless kept).
   Snapshots are off for tiled frames. `JobRunner::tile_progress`, `current_tile`,
-  `overview` (a ≤ 1024 px picture of the tiles done) and `partial_image` (Stop's image: the
-  tiles done, also one with the denoiser, and the current one; the rest transparent).
+  `overview` (a ≤ 1024 px picture of the tiles done), `stop_streamed` (Stop of a streamed
+  frame: its files are finished with the tiles done, the one with the denoiser raw, and the
+  current one as far as it got; the rest transparent) and `partial_image` (the same image of
+  a JPEG frame, in memory). Cancel, a failure or quitting deletes a streamed frame's
+  `.part` files.
 - **While the queue runs** (also while loading or paused): the viewport shows the job's
   engine output, fitted, with "Render job · status · frame n / N (· tile t / T) (· spp)"
   (a tiled frame: the overview with the live tile's core drawn where it sits, outlined),
@@ -1540,7 +1552,8 @@ starts, so renders can run meanwhile. The result is picked up every frame on any
 formats: PNG, PNG 16-bit, JPEG, EXR; the chosen one saves the shown render anywhere
 (suggested "<project> 0004.png", the format's extension). Renders with an EXR convert from it
 (tonemapped with the curve they were made with, `RenderEntry::tonemapper`); older ones offer
-only PNG and JPEG (`render_history::can_export`). The last 20 unpinned renders are kept; older ones are
+only PNG and JPEG (`render_history::can_export`); JPEG is greyed out ("Too large for JPEG")
+for a render with a side over 16 384 px (M22 task 7). The last 20 unpinned renders are kept; older ones are
 deleted when a new one arrives; pinned ones never drop. `renders/index.toml` lists them;
 an entry whose file was deleted by hand is dropped, and numbers are never reused.
 
@@ -1577,7 +1590,7 @@ right.
 | Control | Image | Video |
 |---|---|---|
 | Presets | Wallpaper HD 1920 × 1080 (default), Wallpaper QHD 2560 × 1440, Wallpaper 4K 3840 × 2160, Ultrawide 3440 × 1440, Phone 1170 × 2532, Square 2048 × 2048, Portrait 1080 × 1350, Poster A4 (300 dpi) 2480 × 3508, Thumbnail 1280 × 720; Custom is shown when the size matches none | 720p, 1080p (default), 1440p, 4K, Vertical 1080 × 1920, Square 1080 × 1080; Custom |
-| Size | Width × height, 16–16 384 px, any parity; Lock keeps the aspect (the other side follows); Swap swaps; "Aspect 16:9" (long ratios as decimals: "2.39:1"); a note when a side is larger than the GPU's `max_texture_dimension_2d` (renders then fit it, as for the output today) | Same, rounded up to even ("Video sizes are rounded up to even") |
+| Size | Width × height, 16–65 536 px (M22 task 7), any parity; Lock keeps the aspect (the other side follows); Swap swaps; "Aspect 16:9" (long ratios as decimals: "2.39:1"); a note when a side is larger than the GPU's `max_texture_dimension_2d` (renders then fit it, as for the output today) | 16–16 384 px, rounded up to even ("Video sizes are rounded up to even") |
 | Frame rate, duration | — | 24 / 25 / 30 / 60 fps (default 30); duration 0.5–3 600 s (default 10); the render range is the whole duration |
 | Name, location | "Untitled" ("Untitled 2" … when taken); the folder `<Name>.aktis` goes in the location (default `~/Aktis Projects`, created when needed; the last one used is remembered) | Same |
 | World (optional) | Instance (only versions with a client jar) and its worlds, starting at the Project panel's choice; "None: choose later" | Same |
@@ -1771,9 +1784,14 @@ project file, if any, joins the recents).
 - M9: format-1 files open as Video when their timeline has keys, else Image; Save writes
   a project folder beside the old file and leaves the file alone. (Default: as written.)
 - M9: Preview scale is app-wide, not per project. (Default: app-wide.)
-- M15: a tiled frame is put together in RAM (16 B per pixel, twice with denoising, plus
-  the pass layers: ~13 GB for a 16 384² frame with denoise and passes). (Default:
-  accept; writing tiles straight to disk: M22 task 7.)
+- M22 task 7: a streamed PNG holds a row of tiles (~2 GiB for a 16-bit band 65 536 px
+  wide); a tiled JPEG frame is still put together in RAM (at most 16 384², ~13 GB with
+  denoise and passes). (Default: accept.)
+- M22 task 7: Export of a render from the history reads the whole file (16-bit PNG and EXR
+  from the EXR copy), so exporting a very large render needs that much memory. (Default:
+  accept; streaming exports can come later.)
+- M22 task 7: Stop of a denoised streamed frame writes the tile with the denoiser and the
+  current tile raw, the tiles before them denoised. (Default: accept.)
 - M15: the dump hash changes when a post setting is keyed on the timeline, so such dumps
   don't continue after a post edit. (Default: accept.)
 - M21 task 8 (ADR 0047): double-clicking a project in Finder starts Aktis on Home without

@@ -176,7 +176,18 @@ geometry (`mesh/special_item.rs`), and statue blocks and items share the golem's
   format, image, tonemapper, extra)` writes radiance in any format (extra layers only in EXR);
   `save_rgba8` writes an 8-bit image in any format (16-bit = value × 257; EXR from sRGB);
   `save_png(gpu, texture, path)` = readback + `write_png`. Errors: `ExportError::{Readback,
-  Size, Write, Exr, NoBeauty}` (the message names the file).
+  Size, Write, Png, Io, Tile, Exr, NoBeauty}` (the message names the file).
+- **Streamed output (`export::stream`, M22 task 7, ADR 0050):** `TileStream::png(path,
+  image, tile, sixteen, tonemapper)` / `TileStream::exr(path, image, tile, layers)` open a
+  file fed tile by tile; `tile(core, from, layers)` writes one tile of the grid (the tile size
+  from the top left, the edges cut; `core` inside `from`, the rectangle the layers' images
+  cover; else `ExportError::Tile`); `finish()` writes tiles that never came as transparent
+  black; `buffered_bytes()`. A PNG (through the `png` crate's stream writer, fast
+  compression) holds the bands (rows of tiles) begun and writes each in order once whole;
+  an EXR is tiled, its tiles the grid's, ZIP `f32` channels named and sorted as
+  `write_exr`'s, compressed on its own thread (a rendezvous channel: one tile waits at most),
+  in any order (line order unspecified). Dropping a stream unfinished leaves a broken file.
+  `PixelRect` is the rectangle type.
 
 ### CPU meshing (`mesh`)
 
