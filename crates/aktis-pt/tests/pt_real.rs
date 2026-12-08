@@ -127,10 +127,23 @@ fn albedo_view_matches_preview_on_real_world() {
     let quad_grid = QuadGrid::build(&mesh);
     let far_parts = far.as_ref().map(|far| {
         let palette = aktis_render::lod::LodPalette::build_for(&assets, grid.states());
-        (
-            aktis_render::lod::mesh_far(far, &palette),
-            aktis_pt::far::FarField::build(far, &palette, mesh.origin, aktis_render::mesh::WATER),
-        )
+        let field =
+            aktis_pt::far::FarField::build(far, &palette, mesh.origin, aktis_render::mesh::WATER);
+        // Far lights (M22 task 6): glowing far columns by their light level, as the engine
+        // makes them without material overrides.
+        let t = std::time::Instant::now();
+        let emitters = field.lights.emitters(|_, level| f32::from(level) / 15.0);
+        let set = aktis_pt::lights::LightSet::build_with_far(Vec::new(), emitters, Some(8));
+        eprintln!(
+            "far lights: {} of {} columns glow, light set {:.0} ms, far grid {:?} cells; \
+             light source {:.1} MiB",
+            set.far_len(),
+            field.lights.tops.len(),
+            t.elapsed().as_secs_f64() * 1e3,
+            set.far_grid().map(|g| g.dims),
+            field.lights.bytes() as f64 / 1048576.0
+        );
+        (aktis_render::lod::mesh_far(far, &palette), field)
     });
 
     // The app's overview camera.

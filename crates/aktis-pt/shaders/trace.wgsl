@@ -158,6 +158,11 @@ struct Frame {
     // mesh-relative min (xyz; w = 1 when on) and max block faces.
     clip_min: vec4<f32>,
     clip_max: vec4<f32>,
+    // Far grid (M22 task 6, LightSet::far_grid): mesh-relative x, z of cell (0, 0), size in
+    // cells (z, w).
+    far_light_grid: vec4<i32>,
+    // x = first far grid cell record (0 = no far grid), y = first far light block.
+    far_light_misc: vec4<u32>,
 }
 
 // The whole image's size in pixels (the camera's image; see `Frame::tile`).
@@ -791,7 +796,11 @@ fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f3
         return;
     }
     let tex = select(texel, frame.far_misc.z, water);
-    let q = far_quad(dir, x, z, y, tex, water, far[i + 2u]);
+    var q = far_quad(dir, x, z, y, tex, water, far[i + 2u]);
+    // A glowing top face carries its light block + 1 (M22 task 6).
+    if dir == 1u && !water && frame.far_misc.w != 0u {
+        q.uv_a = far[frame.far_misc.w + index];
+    }
     if clipped(q, p + vec3<f32>(corner.x, 0.0, corner.y) + d * t) {
         return;
     }
@@ -2527,6 +2536,10 @@ fn transmittance_to(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, medium: Mediu
 // around a light block's own cell that list it (GRID_REACH).
 const GRID_SHARE: f32 = 0.9;
 const GRID_REACH: f32 = 1.0;
+// Far lights (M22 task 6): the quad record of a far light block (lights::FAR_LIGHT) and the
+// far grid's cell size (lights::FAR_CELL).
+const FAR_LIGHT: u32 = 0xffffffffu;
+const FAR_CELL: f32 = 16.0;
 
 // The last scattering point a light sample was taken from (for the MIS density when a
 // bounce from there hits a glowing quad).
@@ -2560,39 +2573,85 @@ fn light_cell(p: vec3<f32>) -> i32 {
     return i32(index);
 }
 
-// Probability of picking light block `b` from a point in `cell` (light_cell; −1 = global
-// list only), LightSet::block_pmf.
-fn block_pmf(b: u32, cell: i32) -> f32 {
-    let global = block_power(b) / frame.params.y;
-    if cell < 0 {
-        return global;
+// The far-grid cell holding `p` if it has a list, else −1 (LightSet::listed_far_cell).
+fn far_light_cell(p: vec3<f32>) -> i32 {
+    if frame.far_light_misc.x == 0u {
+        return -1;
     }
-    let index = u32(cell);
-    let record = lights[frame.light_layout.y + index];
-    let dx = frame.light_dims.x;
-    let dy = frame.light_dims.y;
-    let c = vec3<f32>(vec3<u32>(index % dx, (index / dx) % dy, index / (dx * dy)));
-    let s = frame.light_grid.w;
-    let centre = block_centre(b);
-    let bc = floor((centre - frame.light_grid.xyz) / s);
-    let gap = abs(bc - c);
-    var listed = 0.0;
-    if max(gap.x, max(gap.y, gap.z)) <= GRID_REACH {
-        let cell_centre = frame.light_grid.xyz + (c + 0.5) * s;
-        let d = centre - cell_centre;
-        let half = s * 0.5;
-        listed = block_power(b) / max(dot(d, d), half * half) / bitcast<f32>(record.z);
+    let g = frame.far_light_grid;
+    let c = floor((p.xz - vec2<f32>(f32(g.x), f32(g.y))) / FAR_CELL);
+    if any(c < vec2<f32>(0.0)) || any(c >= vec2<f32>(f32(g.z), f32(g.w))) {
+        return -1;
     }
-    return GRID_SHARE * listed + (1.0 - GRID_SHARE) * global;
+    let ci = vec2<u32>(c);
+    let index = ci.x + u32(g.z) * ci.y;
+    if lights[frame.far_light_misc.x + index].y == 0u {
+        return -1;
+    }
+    return i32(index);
 }
 
-// Picks a light block from a point in `cell` (LightSet::pick_block): three random numbers.
-fn pick_block(cell: i32) -> u32 {
+// Probability of picking light block `b` from a point in light-grid `cell` and far-grid
+// `fcell` (−1: no list), LightSet::block_pmf: GRID_SHARE split between the lists there.
+fn block_pmf(b: u32, cell: i32, fcell: i32) -> f32 {
+    let global = block_power(b) / frame.params.y;
+    let lists = select(0.0, 1.0, cell >= 0) + select(0.0, 1.0, fcell >= 0);
+    if lists == 0.0 {
+        return global;
+    }
+    let far_block = b >= frame.far_light_misc.y;
+    let centre = block_centre(b);
+    var listed = 0.0;
+    if cell >= 0 && !far_block {
+        let index = u32(cell);
+        let record = lights[frame.light_layout.y + index];
+        let dx = frame.light_dims.x;
+        let dy = frame.light_dims.y;
+        let c = vec3<f32>(vec3<u32>(index % dx, (index / dx) % dy, index / (dx * dy)));
+        let s = frame.light_grid.w;
+        let bc = floor((centre - frame.light_grid.xyz) / s);
+        let gap = abs(bc - c);
+        if max(gap.x, max(gap.y, gap.z)) <= GRID_REACH {
+            let cell_centre = frame.light_grid.xyz + (c + 0.5) * s;
+            let d = centre - cell_centre;
+            let half = s * 0.5;
+            listed = block_power(b) / max(dot(d, d), half * half) / bitcast<f32>(record.z);
+        }
+    }
+    if fcell >= 0 && far_block {
+        let index = u32(fcell);
+        let record = lights[frame.far_light_misc.x + index];
+        let g = frame.far_light_grid;
+        let c = vec2<f32>(f32(index % u32(g.z)), f32(index / u32(g.z)));
+        let corner = vec2<f32>(f32(g.x), f32(g.y));
+        let bc = floor((centre.xz - corner) / FAR_CELL);
+        let gap = abs(bc - c);
+        if max(gap.x, gap.y) <= GRID_REACH {
+            let d = centre.xz - (corner + (c + 0.5) * FAR_CELL);
+            let half = FAR_CELL * 0.5;
+            listed = block_power(b) / max(dot(d, d), half * half) / bitcast<f32>(record.z);
+        }
+    }
+    return GRID_SHARE / lists * listed + (1.0 - GRID_SHARE) * global;
+}
+
+// Picks a light block from a point in `cell` and `fcell` (LightSet::pick_block): three
+// random numbers.
+fn pick_block(cell: i32, fcell: i32) -> u32 {
     let u_choice = rand();
     let u_bucket = rand();
     let u_coin = rand();
-    if cell >= 0 && u_choice < GRID_SHARE {
-        let record = lights[frame.light_layout.y + u32(cell)];
+    if (cell >= 0 || fcell >= 0) && u_choice < GRID_SHARE {
+        var use_far = fcell >= 0;
+        if cell >= 0 && fcell >= 0 {
+            use_far = u_choice >= GRID_SHARE * 0.5;
+        }
+        var record = vec4<u32>(0u);
+        if use_far {
+            record = lights[frame.far_light_misc.x + u32(fcell)];
+        } else {
+            record = lights[frame.light_layout.y + u32(cell)];
+        }
         let e = lights[record.x + min(u32(u_bucket * f32(record.y)), record.y - 1u)];
         if u_coin < bitcast<f32>(e.y) {
             return e.x;
@@ -2630,7 +2689,15 @@ fn quad_area(q: Quad) -> f32 {
 // share in mode one; 1 per quad in mode all) × d² / (area · |cos|).
 // 0 when light sampling is off or the quad isn't a light.
 fn light_pdf(qi: u32, q: Quad, dist: f32, cos_light: f32) -> f32 {
-    let info = quad_info(qi);
+    var info = quad_info(qi);
+    let fl = far_light_of(qi, q);
+    if fl != 0u {
+        // Mode all samples the near quads only: far lights are found by bounces alone.
+        if frame.lights.w == 3u {
+            return 0.0;
+        }
+        info = vec2<u32>(fl << 8u, bitcast<u32>(1.0));
+    }
     let c = abs(cos_light);
     if frame.lights.x == 0u || (info.x >> 8u) == 0u || c <= 1e-6 || frame.params.y <= 0.0 {
         return 0.0;
@@ -2638,7 +2705,7 @@ fn light_pdf(qi: u32, q: Quad, dist: f32, cos_light: f32) -> f32 {
     let b = (info.x >> 8u) - 1u;
     var pmf = 1.0;
     if frame.lights.w != 3u {
-        pmf = block_pmf(b, light_cell(last_p));
+        pmf = block_pmf(b, light_cell(last_p), far_light_cell(last_p));
         if frame.lights.w == 1u {
             pmf *= bitcast<f32>(info.y);
         }
@@ -2646,9 +2713,33 @@ fn light_pdf(qi: u32, q: Quad, dist: f32, cos_light: f32) -> f32 {
     return pmf * dist * dist / (quad_area(q) * c);
 }
 
+// Light block + 1 of a far hit's glowing top face (M22 task 6), else 0.
+fn far_light_of(qi: u32, q: Quad) -> u32 {
+    if qi != FAR_QUAD || (q.layer & FLAT_BIT) == 0u || (q.layer & FAR_WATER_BIT) != 0u
+        || ((q.color >> 24u) & 7u) != 1u {
+        return 0u;
+    }
+    return q.uv_a;
+}
+
+// The top face of far light block `b` from its quad record `r` (FAR_LIGHT, side, 1,
+// column), as far_cell would hit it.
+fn far_light_quad(b: u32, r: vec4<u32>) -> Quad {
+    let s = bitcast<f32>(r.y);
+    let o = block_centre(b) - vec3<f32>(0.5 * s, 0.0, 0.5 * s);
+    let texel = far[frame.far_misc.y + 3u * r.w + 1u];
+    return Quad(o.x, o.y, o.z, 0.0, 0.0, s, s, 0.0, 0.0, texel, b + 1u, 0u, FLAT_BIT,
+        0xffffffu | (9u << 24u));
+}
+
 // Emission 0–1 (× block light strength) of quad `qi` at a texel with `_s` texel `spec`:
 // the override's if set, else the brighter of the light level and (with PBR) the map.
 fn quad_emission(qi: u32, q: Quad, spec: vec4<f32>) -> f32 {
+    // A far light's emission is its power over its area (the override's or its level's).
+    let fl = far_light_of(qi, q);
+    if fl != 0u {
+        return block_power(fl - 1u) / quad_area(q) * frame.config3.x;
+    }
     var e = f32(q.color >> 28u) / 15.0;
     if frame.config.w != 0u {
         e = max(e, map_emission(spec));
@@ -2731,8 +2822,8 @@ fn shadow_origin(s: Shading, l: vec3<f32>) -> vec3<f32> {
 // One light sample on quad `qi`, picked with probability `pmf`: a point uniformly on it,
 // f · cos · L_e · T / pdf × the power-heuristic MIS weight against the BSDF's density (1
 // at the path's last vertex). Texels the alpha test removes give nothing.
-fn light_sample(qi: u32, pmf: f32, s: Shading, last: bool, medium: Medium) -> vec3<f32> {
-    let q = quads[qi];
+fn light_sample(qi: u32, q: Quad, pmf: f32, s: Shading, last: bool, medium: Medium)
+    -> vec3<f32> {
     var ab = vec2<f32>(rand(), rand());
     // Triangles: fold the far half of the parallelogram back onto the triangle.
     if (q.layer & TRIANGLE_BIT) != 0u && ab.x + ab.y > 1.0 {
@@ -2778,6 +2869,16 @@ fn light_sample(qi: u32, pmf: f32, s: Shading, last: bool, medium: Medium) -> ve
     return fp.xyz * emitted(qi, q, uv) * t * (w / pdf);
 }
 
+// A light sample on the quad of light block `b` with quad record `r` (a quad index, or a far
+// light's FAR_LIGHT record), picked with probability `pmf`.
+fn record_sample(b: u32, r: vec4<u32>, pmf: f32, s: Shading, last: bool, medium: Medium)
+    -> vec3<f32> {
+    if r.x == FAR_LIGHT {
+        return light_sample(FAR_QUAD, far_light_quad(b, r), pmf, s, last, medium);
+    }
+    return light_sample(r.x, quads[r.x], pmf, s, last, medium);
+}
+
 // Next event estimation for the glowing quads at shading point `s`, by the light mode:
 // one (a block from the light grid, one of its quads by share), one block (every quad of
 // the picked block) or all (every light quad). Records `last_p` for the hit side's MIS.
@@ -2787,24 +2888,31 @@ fn sample_lights(s: Shading, last: bool, medium: Medium) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     if mode == 3u {
         let first = frame.light_layout.x;
+        // The near quads only (far lights are left to bounces in this mode).
         for (var k = 0u; k < frame.light_layout.w; k++) {
-            sum += light_sample(lights[first + k].x, 1.0, s, last, medium);
+            let qi = lights[first + k].x;
+            sum += light_sample(qi, quads[qi], 1.0, s, last, medium);
         }
         return sum;
     }
     let cell = light_cell(s.p);
-    let b = pick_block(cell);
-    let pmf = block_pmf(b, cell);
+    let fcell = far_light_cell(s.p);
+    let b = pick_block(cell, fcell);
+    let pmf = block_pmf(b, cell, fcell);
     if mode == 2u {
         let block = lights[2u * b];
         let first = frame.light_layout.x + block.x;
         for (var k = 0u; k < block.y; k++) {
-            sum += light_sample(lights[first + k].x, pmf, s, last, medium);
+            sum += record_sample(b, lights[first + k], pmf, s, last, medium);
         }
         return sum;
     }
     let r = lights[pick_quad(b, rand())];
-    return light_sample(r.x, pmf * bitcast<f32>(r.y), s, last, medium);
+    var share = 1.0;
+    if r.x != FAR_LIGHT {
+        share = bitcast<f32>(r.y);
+    }
+    return record_sample(b, r, pmf * share, s, last, medium);
 }
 
 // Denoiser features of the current path sample (see path_radiance).

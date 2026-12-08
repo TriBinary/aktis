@@ -5393,3 +5393,126 @@ fn a_clipped_block_casts_no_shadow() {
         "where the block was {top:?} vs open {open:?}"
     );
 }
+
+// ---- Far lights (M22 task 6) ----
+
+/// A grey floor and a roof 5 blocks above it on chunk (`base` / 16), and a ring of far lava
+/// level with the floor in the eight chunks round it (level 0), whose glowing tops light the
+/// roof's underside. `glow`: the lava's light level; `near`: a glowing block on the floor
+/// too, so shading points have both a light-grid and a far-grid list.
+fn floor_in_far_lava(gpu: &GpuContext, base: IVec3, glow: u8, near: bool) -> PathTracer {
+    let pack = materials_pack();
+    let mut blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| {
+            (-8..8).flat_map(move |z| {
+                [
+                    ("stone", IVec3::new(x, 0, z)),
+                    ("stone", IVec3::new(x, 6, z)),
+                ]
+            })
+        })
+        .collect();
+    if near {
+        blocks.push(("glow", IVec3::new(4, 1, 4)));
+    }
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let area = aktis_world::lod::FarArea {
+        center: (base.x.div_euclid(16), base.z.div_euclid(16)),
+        detail_radius: 0,
+        far_radius: 1,
+    };
+    let lava = aktis_world::lod::Column {
+        top: base.y as i16,
+        state: 1,
+        floor: base.y as i16,
+        floor_state: aktis_world::AIR,
+        biome: aktis_world::PLAINS,
+    };
+    let mut chunks = Vec::new();
+    for cz in area.center.1 - 1..=area.center.1 + 1 {
+        for cx in area.center.0 - 1..=area.center.0 + 1 {
+            if let Some(level) = area.level(cx, cz) {
+                let n = aktis_world::lod::side(level);
+                chunks.push((cx, cz, level, vec![lava; n * n]));
+            }
+        }
+    }
+    let far = aktis_world::lod::FarTerrain::from_chunks(area, chunks);
+    let palette = aktis_render::lod::LodPalette::from_colors(
+        vec![[0.5; 3], [0.8, 0.3, 0.05]],
+        vec![false; 2],
+    )
+    .with_light(vec![0, glow]);
+    let field =
+        aktis_pt::far::FarField::build(&far, &palette, mesh.origin, aktis_render::mesh::WATER);
+    let mut pt = path_tracer(gpu, &mesh, &assets);
+    pt.upload_far(gpu, &field).unwrap();
+    pt
+}
+
+#[test]
+fn far_lava_lights_the_terrain_round_it() {
+    let Some(gpu) = gpu() else { return };
+    // The floor fills chunk (−100, 50) exactly.
+    let base = IVec3::new(-1592, 64, 808);
+    let mut scene = Scene::default();
+    scene.sun.intensity = 0.0;
+    scene.sky.intensity = 0.0;
+    // Looking up at the roof's underside.
+    vertical_camera(
+        &mut scene,
+        base.as_vec3() + Vec3::new(0.5, 3.0, 0.5),
+        false,
+        60.0,
+    );
+    let size = (32, 32);
+
+    let mut dark = floor_in_far_lava(&gpu, base, 0, false);
+    assert_eq!(dark.light_count(), 0);
+    let m_dark = mean_luma(&linear_image(&gpu, &mut dark, &scene, size, 64));
+    assert_eq!(
+        m_dark, 0.0,
+        "nothing lights the roof without the lava's glow"
+    );
+    for near in [false, true] {
+        let mut pt = floor_in_far_lava(&gpu, base, 15, near);
+        assert_eq!(
+            pt.light_count(),
+            if near { 5 } else { 0 },
+            "the count is the near quads only"
+        );
+        // As in light_sampling_matches_hit_only_light_with_far_less_noise: 3 bounces with light
+        // samples against 4 hit-only.
+        pt.settings.light_mode = aktis_pt::LightMode::One;
+        pt.settings.max_bounces = 3;
+        let reference = linear_image(&gpu, &mut pt, &scene, size, 4096);
+        let sampled = linear_image(&gpu, &mut pt, &scene, size, 16);
+        pt.settings.light_mode = aktis_pt::LightMode::None;
+        pt.settings.max_bounces = 4;
+        let hit_only = linear_image(&gpu, &mut pt, &scene, size, 8192);
+        let hit_only_16 = linear_image(&gpu, &mut pt, &scene, size, 16);
+
+        let (m_ref, m_hit) = (mean_luma(&reference), mean_luma(&hit_only));
+        let (e_sampled, e_hit) = (
+            linear_rmse(&sampled, &reference),
+            linear_rmse(&hit_only_16, &reference),
+        );
+        eprintln!(
+            "far lava (near light {near}): mean {m_ref:.5} sampled (4096 spp) vs {m_hit:.5} \
+         hit-only (8192 spp); 16 spp RMSE {e_sampled:.4} sampled vs {e_hit:.4} hit-only"
+        );
+        assert!(m_ref > 1e-3, "the far lava lights the roof ({m_ref})");
+        // The same light on average (no double counting at far hits) …
+        assert!((m_ref - m_hit).abs() < 0.03 * m_hit, "{m_ref} vs {m_hit}");
+        // … with less noise (the lava ring is big, so bounces find it often too).
+        assert!(e_sampled < 0.7 * e_hit, "{e_sampled} vs {e_hit}");
+        // Mode all leaves far lights to bounces: still the same mean.
+        pt.settings.light_mode = aktis_pt::LightMode::All;
+        pt.settings.max_bounces = 4;
+        let all = mean_luma(&linear_image(&gpu, &mut pt, &scene, size, 8192));
+        assert!(
+            (all - m_hit).abs() < 0.03 * m_hit,
+            "mode all {all} vs {m_hit}"
+        );
+    }
+}

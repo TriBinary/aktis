@@ -213,6 +213,7 @@
 | **Transmissivity cap** | Render › Tint cap: divides tinted glass's absorption, so light through it gets brighter (1 = physical; from Chunky's setting of that name). |
 | **Subsurface scattering** | Light entering a surface and leaving elsewhere; Aktis's thin version lets a share of light through to a block's back side, tinted by its colour (leaves, plants). |
 | **Light block / light grid** | Glowing quads grouped by block, sampled as one light; the light grid is a uniform grid whose cells list the light blocks near them, weighted by power ÷ squared distance (M14). |
+| **Far light / far grid** | A far column whose top block glows, sampled as one light on its top face; the far grid is a 2D grid of one cell per chunk listing the far lights near it (M22). |
 | **Caustics** | Light focused by refraction or reflection (bright patterns under water or glass); the path tracer renders them in the High sun mode. |
 | **Render dump** | A path-traced frame's sample sums saved to a `.dump` file, so the render can go on later or be merged with dumps rendered elsewhere (M15, ADR 0032). |
 | **Seed offset** | The first sample index a render traces; renders of one image with different offsets trace different samples, so their dumps can be added. |

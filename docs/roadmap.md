@@ -3284,10 +3284,20 @@ hide what the cut shows (measured 47 % fewer quads at radius 8, against 10 % wit
       saves chunks, re-mesh and upload only their sections in each engine (M10 rebuilds the
       whole detail area from the reused blocks) and refresh their far columns. *Verify:*
       a changed chunk updates without a full rebuild; the image matches a fresh load.
-- [ ] 6. **Lights in far terrain** (pt) *(M14 leftover; path-tracer.md "Glowing blocks as
+- [x] 6. **Lights in far terrain** (pt) *(M14 leftover; path-tracer.md "Glowing blocks as
       lights")*: glowing blocks beyond the detail area (lava, lit far columns) join the light
       grid. *Verify:* far lava lights the terrain round it; the sum of light unchanged within
       noise.
+      *Done:* 2026-12-08. Answers (maintainer, all defaults): emission = material override,
+      else light level ÷ 15 (no maps); far hits glow with MIS; `GRID_SHARE` split equally
+      between the 3D and far grids at a point; the far grid lists far lights only, reach 1
+      chunk; a light word per far column (+4 B); `light_count()` stays near quads, far
+      columns in the log; no extra cap. `FarLightSource` / `FarEmitter` (`far.rs`),
+      `LightSet::build_with_far` and `FarGrid` (`lights.rs`), the shader's far records, far
+      grid and far-hit emission; mode All leaves far lights to bounces. Checked by
+      `far_lava_lights_the_terrain_round_it` (light sampling 0.2022 vs hit-only 0.2021) and
+      unit tests; `Test` at far 128: 302 glowing columns, 1 ms. Path-tracer far estimate
+      140 → 160 B per column.
 - [ ] 7. **Images past 16 384 px** (pt, render, app) *(M15 leftover; app.md "Render queue" →
       Tiled frames)*: tiled frames written to disk tile by tile (EXR tiles, PNG rows) instead of
       put together in RAM, so the canvas cap can rise. *Verify:* a 32 768² render stays

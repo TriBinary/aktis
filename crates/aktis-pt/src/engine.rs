@@ -224,6 +224,10 @@ struct FrameUniform {
     /// Clip box ([`aktis_render::preview::clip_uniform`]).
     clip_min: [f32; 4],
     clip_max: [f32; 4],
+    /// Far grid (M22 task 6): mesh-relative x, z of cell (0, 0) and its size in cells.
+    far_light_grid: [i32; 4],
+    /// x = first far grid cell record (0 = none), y = first far light block.
+    far_light_misc: [u32; 4],
 }
 
 /// The water plane's texel for the albedo view without far terrain (sRGB rgba8: a mid grey
@@ -281,6 +285,12 @@ fn shutter_uniform(
 /// Uploaded far terrain ([`FarField`], M8 task 7).
 struct GpuFar {
     buffer: wgpu::Buffer,
+    /// Where the columns' light words start in the buffer, in words (M22 task 6).
+    light_offset: u32,
+    /// The columns as possible lights (M22 task 6).
+    source: crate::far::FarLightSource,
+    /// Counts uploads, so the lights know when to rebuild (never 0).
+    generation: u64,
     corner: [f32; 2],
     height_offset: f32,
     max_y: f32,
@@ -326,6 +336,11 @@ struct GpuWorld {
     light_layout: [u32; 4],
     light_grid: [f32; 4],
     light_dims: [u32; 4],
+    /// The far grid and first far block for the frame (M22 task 6).
+    far_light_grid: [i32; 4],
+    far_light_misc: [u32; 4],
+    /// Far lights in the light set.
+    far_lights: u32,
     /// Some quad has a material override / a refractive one.
     has_materials: bool,
     has_refractive: bool,
@@ -342,6 +357,8 @@ struct LightKey {
     materials: u64,
     pbr: bool,
     cell: u32,
+    /// [`GpuFar::generation`] of the far terrain the lights were built with (0 = none).
+    far: u64,
 }
 
 /// Output texture, accumulation buffer and per-band offsets.
@@ -392,6 +409,8 @@ pub struct PathTracer {
     empty: GpuWorld,
     /// Far terrain walked after the quad grid ([`Self::upload_far`]).
     far: Option<GpuFar>,
+    /// Far uploads so far ([`GpuFar::generation`]).
+    far_generation: u64,
     /// Bound when there's no far terrain.
     empty_far: wgpu::Buffer,
     target: Option<Target>,
@@ -844,6 +863,9 @@ impl PathTracer {
             light_layout: [0; 4],
             light_grid: [0.0; 4],
             light_dims: [0; 4],
+            far_light_grid: [0; 4],
+            far_light_misc: [0; 4],
+            far_lights: 0,
             has_materials: false,
             has_refractive: false,
             water: 0,
@@ -861,6 +883,7 @@ impl PathTracer {
             world: None,
             empty,
             far: None,
+            far_generation: 0,
             empty_far: storage(device, "aktis pt far terrain (none)", &[0; 4]),
             prop_source: None,
             props_stale: false,
@@ -1151,6 +1174,9 @@ impl PathTracer {
             light_layout: [0; 4],
             light_grid: [0.0; 4],
             light_dims: [0; 4],
+            far_light_grid: [0; 4],
+            far_light_misc: [0; 4],
+            far_lights: 0,
             has_materials: false,
             has_refractive: false,
             water,
@@ -1188,17 +1214,23 @@ impl PathTracer {
                 available: max,
             });
         }
+        self.far_generation += 1;
+        let generation = self.far_generation;
         self.far = (!field.is_empty()).then(|| {
             log::info!(
                 "path tracer far terrain: {:.1} MiB on the GPU",
                 field.bytes() as f64 / 1048576.0
             );
             GpuFar {
-                buffer: storage(
-                    device,
-                    "aktis pt far terrain",
-                    bytemuck::cast_slice(&field.data),
-                ),
+                // COPY_DST: the lights rewrite the columns' light words.
+                buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("aktis pt far terrain"),
+                    contents: bytemuck::cast_slice(&field.data),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                }),
+                light_offset: field.light_offset,
+                source: field.lights.clone(),
+                generation,
                 corner: field.corner,
                 height_offset: field.height_offset,
                 max_y: field.max_y,
@@ -1208,12 +1240,12 @@ impl PathTracer {
                     field.groups[0],
                     field.groups[1],
                 ],
-                // w is unused: each column carries its biome's water tint (M10).
+                // w: the columns' light words (M22 task 6).
                 misc: [
                     field.chunk_offset,
                     field.column_offset,
                     field.water_texel,
-                    0,
+                    field.light_offset,
                 ],
                 bytes: field.bytes(),
             }
@@ -1300,6 +1332,7 @@ impl PathTracer {
             ),
         };
         let materials = &self.materials;
+        let far = self.far.as_ref();
         let Some(world) = self.world.as_mut() else {
             return;
         };
@@ -1307,6 +1340,7 @@ impl PathTracer {
             materials: materials.1,
             pbr: pbr && world.has_pbr,
             cell,
+            far: far.map_or(0, |f| f.generation),
         };
         if world.light_key == Some(key) {
             return;
@@ -1341,7 +1375,16 @@ impl PathTracer {
                 });
             }
         }
-        let set = LightSet::build(emitters, (cell > 0).then_some(cell));
+        // Far columns whose top glows (M22 task 6): the override's emission, else the light
+        // level; no textures, so no map emission.
+        let far_emitters = far.map_or_else(Vec::new, |f| {
+            f.source.emitters(|state, level| {
+                map.material(state)
+                    .emission()
+                    .unwrap_or(f32::from(level) / 15.0)
+            })
+        });
+        let set = LightSet::build_with_far(emitters, far_emitters, (cell > 0).then_some(cell));
         for (quad, block, share) in set.quad_blocks() {
             let slot = &mut info[quad as usize];
             slot[0] |= (block + 1) << 8;
@@ -1363,20 +1406,38 @@ impl PathTracer {
             set
         };
         let (records, layout) = if set.is_empty() {
-            (vec![[0u32; 4]], [0; 4])
+            (vec![[0u32; 4]], crate::lights::RecordLayout::default())
         } else {
             (records, layout)
         };
+        if let Some(f) = far {
+            let words = f.source.light_words(set.far_columns());
+            gpu.queue.write_buffer(
+                &f.buffer,
+                u64::from(f.light_offset) * 4,
+                bytemuck::cast_slice(&words),
+            );
+        }
         write_quad_info(gpu, &world.quad_info.0, &info);
         world.lights = storage(
             &gpu.device,
             "aktis pt lights",
             bytemuck::cast_slice(&records),
         );
-        world.light_count = set.quads().len() as u32;
+        world.light_count = set.near_quads() as u32;
         world.light_blocks = set.len() as u32;
         world.light_power = set.total_power();
-        world.light_layout = layout;
+        world.light_layout = [
+            layout.quads,
+            layout.cells,
+            layout.entries,
+            layout.near_quads,
+        ];
+        world.far_lights = set.far_len() as u32;
+        world.far_light_grid = set.far_grid().map_or([0; 4], |g| {
+            [g.min.x, g.min.y, g.dims.x as i32, g.dims.y as i32]
+        });
+        world.far_light_misc = [layout.far_cells, layout.first_far, 0, 0];
         (world.light_grid, world.light_dims) = set.grid().map_or(([0.0; 4], [0; 4]), |g| {
             (
                 g.min.as_vec3().extend(g.cell as f32).to_array(),
@@ -1387,9 +1448,10 @@ impl PathTracer {
         world.has_refractive = refractive;
         world.light_key = Some(key);
         log::info!(
-            "path tracer lights: {} quads in {} blocks{}",
+            "path tracer lights: {} quads in {} blocks, {} far columns{}",
             world.light_count,
-            world.light_blocks,
+            world.light_blocks - world.far_lights,
+            world.far_lights,
             set.grid().map_or(String::new(), |g| format!(
                 ", grid {}×{}×{} cells of {}",
                 g.dims.x, g.dims.y, g.dims.z, g.cell
@@ -2405,6 +2467,8 @@ impl RenderEngine for PathTracer {
             light_layout: world.light_layout,
             light_grid: world.light_grid,
             light_dims: world.light_dims,
+            far_light_grid: world.far_light_grid,
+            far_light_misc: world.far_light_misc,
             config2: [
                 self.settings.sun_mode.code(),
                 u32::from(world.has_refractive),

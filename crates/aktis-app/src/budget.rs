@@ -160,12 +160,12 @@ pub fn detail_chunks(rings: &[u64], radius: i32) -> u64 {
 /// | Engine | What else is alive at the peak | B |
 /// |---|---|---|
 /// | Preview | the far mesh on the CPU before upload and on the GPU (2 × ~54 B) | 120 |
-/// | Path Tracer | the preview's, plus its packed column on the CPU and GPU (2 × 8 B; task 7) | 140 |
+/// | Path Tracer | the preview's, plus its packed column and light word on the CPU and GPU (2 × 16 B; task 7, M22 task 6) and its light source (2 × 4 B) | 160 |
 /// | Shader Pack | the far mesh (~54 B), its pack vertices on the CPU until upload and on the GPU (2 × ~194 B; task 8) | 460 |
 pub fn far_per_column(engine: EngineChoice) -> u64 {
     match engine {
         EngineChoice::Preview => 120,
-        EngineChoice::PathTracer => 140,
+        EngineChoice::PathTracer => 160,
         EngineChoice::ShaderPack => 460,
     }
 }

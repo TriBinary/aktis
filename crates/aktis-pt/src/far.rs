@@ -10,7 +10,12 @@
 //! [column_offset, + 3·columns)   per column: surface top | water top << 16 (+ BIAS; water 0 = dry),
 //!                                sRGB colour of the surface block (rgba8),
 //!                                sRGB water tint of the column's biome (rgb, M10)
+//! [light_offset, + columns)      per column: light block + 1 of its top face (0 = none; M22
+//!                                task 6), written by the engine when it builds its lights
 //! ```
+//!
+//! [`FarField::lights`] keeps what the engine needs to make the far columns lights
+//! ([`FarLightSource`]): each column's surface state and top, and the chunk table.
 //!
 //! Heights are block tops (a column's box spans [`WALL_BOTTOM`] up to its surface, the same
 //! boxes the preview draws), stored + [`BIAS`]. Water lies at the detail mesh's source height,
@@ -19,6 +24,7 @@
 //! (the max mips); keep the two in step.
 
 use aktis_render::lod::{LodPalette, WALL_BOTTOM, surface};
+use aktis_world::BlockId;
 use aktis_world::lod::{FarTerrain, side};
 use glam::{IVec3, Vec3};
 
@@ -50,11 +56,108 @@ pub struct FarField {
     pub chunk_offset: u32,
     /// See `chunk_offset`.
     pub column_offset: u32,
+    /// Where the columns' light words start in `data` (M22 task 6).
+    pub light_offset: u32,
     /// sRGB rgba8 texel of the water's texture (the palette's water colour ÷ the water tint;
     /// alpha = [`aktis_render::lod::WATER_ALPHA`]).
     pub water_texel: u32,
     /// The packed buffer.
     pub data: Vec<u32>,
+    /// The columns' surfaces, for far lights (M22 task 6; not uploaded).
+    pub lights: FarLightSource,
+}
+
+/// The far columns as possible lights (M22 task 6): kept on the CPU so the engine can make
+/// the glowing ones lights whenever its materials change. About 4 bytes per column.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FarLightSource {
+    /// Mesh-relative block x, z of the chunk grid's corner.
+    pub corner: [i32; 2],
+    /// Added to a stored top to get a mesh-relative y.
+    pub height_offset: i32,
+    /// Per chunk with columns: (grid x, grid z, level, first column).
+    pub chunks: Vec<(u32, u32, u8, u32)>,
+    /// Per column: the surface block's state (the floor under water).
+    pub states: Vec<BlockId>,
+    /// Per column: the surface top, stored as in the packed buffer (0 = empty).
+    pub tops: Vec<u16>,
+    /// Per state: light level 0–15 ([`LodPalette::light`]).
+    pub levels: Vec<u8>,
+}
+
+/// One far column whose top face glows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FarEmitter {
+    /// Column index (into the light words).
+    pub column: u32,
+    /// Mesh-relative corner of the top face (lowest x and z; y = the top).
+    pub corner: IVec3,
+    /// Side of the face in blocks (2ⁿ at level n).
+    pub size: u32,
+    /// Sampling power: size² × emission.
+    pub power: f32,
+}
+
+impl FarLightSource {
+    /// The columns whose top face glows: `emission(state, level)` gives a state's emission
+    /// (0 = none; `level` from [`Self::levels`]).
+    pub fn emitters(&self, mut emission: impl FnMut(BlockId, u8) -> f32) -> Vec<FarEmitter> {
+        let mut table: Vec<Option<f32>> = vec![None; self.levels.len().max(1)];
+        let mut e_of = |state: BlockId| -> f32 {
+            let level = self.levels.get(usize::from(state)).copied().unwrap_or(0);
+            match table.get_mut(usize::from(state)) {
+                Some(slot) => *slot.get_or_insert_with(|| emission(state, level)),
+                None => emission(state, level),
+            }
+        };
+        let mut out = Vec::new();
+        for &(gx, gz, level, start) in &self.chunks {
+            let n = side(level) as u32;
+            let size = 16 / n;
+            for j in 0..n {
+                for i in 0..n {
+                    let column = start + j * n + i;
+                    let top = self.tops[column as usize];
+                    if top == 0 {
+                        continue;
+                    }
+                    let e = e_of(self.states[column as usize]);
+                    if !(e > 0.0 && e.is_finite()) {
+                        continue;
+                    }
+                    out.push(FarEmitter {
+                        column,
+                        corner: IVec3::new(
+                            self.corner[0] + (gx * 16 + i * size) as i32,
+                            i32::from(top) + self.height_offset,
+                            self.corner[1] + (gz * 16 + j * size) as i32,
+                        ),
+                        size,
+                        power: (size * size) as f32 * e,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// The columns' light words ([`FarField::light_offset`] on): `blocks` gives (column,
+    /// light block index); every other column gets 0.
+    pub fn light_words(&self, blocks: impl IntoIterator<Item = (u32, u32)>) -> Vec<u32> {
+        let mut words = vec![0u32; self.tops.len()];
+        for (column, block) in blocks {
+            if let Some(w) = words.get_mut(column as usize) {
+                *w = block + 1;
+            }
+        }
+        words
+    }
+
+    /// Bytes kept.
+    pub fn bytes(&self) -> u64 {
+        (self.chunks.len() * 16 + self.states.len() * 2 + self.tops.len() * 2 + self.levels.len())
+            as u64
+    }
 }
 
 /// A far hit: the face of a column box or a water surface.
@@ -120,6 +223,14 @@ impl FarField {
         let mut water_texel = rgba([255, 255, 255], aktis_render::lod::WATER_ALPHA);
         let tint_lin = water_tint.map(aktis_render::lod::srgb_to_linear);
         let mut water_found = false;
+        let mut lights = FarLightSource {
+            corner: [cx0 * 16 - origin.x, cz0 * 16 - origin.z],
+            height_offset: -BIAS - origin.y,
+            levels: (0..palette.len())
+                .map(|id| palette.light(id as BlockId))
+                .collect(),
+            ..FarLightSource::default()
+        };
         for chunk in far.chunks() {
             let (gx, gz) = (chunk.cx - cx0, chunk.cz - cz0);
             if gx < 0 || gz < 0 || gx >= side_chunks as i32 || gz >= side_chunks as i32 {
@@ -129,8 +240,12 @@ impl FarField {
             let mut chunk_max = i32::MIN;
             for c in far.columns(chunk) {
                 let (top, water, color) = match surface(c, palette) {
-                    None => (0u32, 0u32, 0u32),
+                    None => {
+                        lights.states.push(0);
+                        (0u32, 0u32, 0u32)
+                    }
                     Some((y, state)) => {
+                        lights.states.push(state);
                         let s = y + 1;
                         let wet = c.is_wet() && palette.is_water(c.state);
                         let w = i32::from(c.top) + 1;
@@ -155,11 +270,15 @@ impl FarField {
                 data.push(top | (water << 16));
                 data.push(color);
                 data.push(rgba(palette.water_tint(c.biome), 0));
+                lights.tops.push(top as u16);
             }
             let i = (gz as u32 * side_chunks + gx as u32) as usize;
             if chunk_max == i32::MIN {
                 continue;
             }
+            lights
+                .chunks
+                .push((gx as u32, gz as u32, chunk.level, start));
             data[chunk_offset as usize + 2 * i] = start;
             data[chunk_offset as usize + 2 * i + 1] =
                 u32::from(chunk.level) | (((chunk_max + BIAS).clamp(1, 65535) as u32) << 16);
@@ -167,6 +286,8 @@ impl FarField {
             data[g] = data[g].max((chunk_max + BIAS).clamp(1, 65535) as u32);
             max_top = max_top.max(chunk_max);
         }
+        let light_offset = data.len() as u32;
+        data.resize(data.len() + lights.tops.len(), 0);
         data.shrink_to_fit();
         let height_offset = (-BIAS - origin.y) as f32;
         Self {
@@ -181,8 +302,10 @@ impl FarField {
             groups: [groups; 2],
             chunk_offset,
             column_offset,
+            light_offset,
             water_texel,
             data,
+            lights,
         }
     }
 
@@ -743,5 +866,44 @@ mod tests {
                 .is_none()
         );
         assert!(f.bytes() > 0);
+    }
+
+    #[test]
+    fn glowing_tops_become_emitters_with_their_light_words() {
+        let source = FarLightSource {
+            corner: [-32, 16],
+            height_offset: -BIAS - 10,
+            // Chunk (1, 0) at level 3 (2 × 2 columns of 8 blocks) and chunk (0, 2) at level 4.
+            chunks: vec![(1, 0, 3, 0), (0, 2, 4, 4)],
+            states: vec![1, 2, 1, 0, 2],
+            tops: vec![
+                (80 + BIAS) as u16,
+                (70 + BIAS) as u16,
+                0,
+                (60 + BIAS) as u16,
+                (90 + BIAS) as u16,
+            ],
+            levels: vec![0, 15, 3],
+        };
+        let mut asked = 0;
+        let e = source.emitters(|state, level| {
+            asked += 1;
+            if state == 2 {
+                2.0
+            } else {
+                f32::from(level) / 15.0
+            }
+        });
+        assert_eq!(asked, 3, "once per state");
+        // Column 2 is empty and column 3 holds state 0 (no light).
+        assert_eq!(e.iter().map(|x| x.column).collect::<Vec<_>>(), [0, 1, 4]);
+        assert_eq!(
+            (e[0].corner, e[0].size, e[0].power),
+            (IVec3::new(-16, 70, 16), 8, 64.0)
+        );
+        assert_eq!(e[1].corner, IVec3::new(-8, 60, 16));
+        assert_eq!(e[1].power, 128.0, "the override's emission");
+        assert_eq!((e[2].corner, e[2].size), (IVec3::new(-32, 80, 48), 16));
+        assert_eq!(source.light_words([(4, 9), (0, 0)]), [1, 0, 0, 0, 10]);
     }
 }

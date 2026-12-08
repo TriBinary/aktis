@@ -8,6 +8,9 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Far lights in the path tracer: lava and other glowing blocks in far terrain now glow and
+  light the terrain around them, sampled like near lights.
+
 - Hide caves (world look, on for new projects): faces that only sealed caves show are
   left out of the mesh, which cuts the quads by up to about half around spawn when far
   terrain surrounds the area. The camera's cave stays; older projects open with it off.

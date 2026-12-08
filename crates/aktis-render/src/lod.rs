@@ -45,6 +45,9 @@ pub struct LodPalette {
     /// Per biome: linear grass, foliage, dry foliage and water tints, and the sRGB water
     /// tint. Empty without biome colours.
     biomes: Vec<([LinearRgb; 4], [u8; 3])>,
+    /// Per state: light level 0–15 (M22 task 6), as the detail mesh's glow: the state's
+    /// level, lava's 15, or a model element's `light_emission`, whichever is brightest.
+    light: Vec<u8>,
 }
 
 impl LodPalette {
@@ -102,6 +105,23 @@ impl LodPalette {
                     .is_some_and(|f| f.kind == crate::mesh::fluid::FluidKind::Water)
             })
             .collect();
+        let light = (0..assets.state_count())
+            .map(|id| {
+                let e = assets.entry(id as BlockId);
+                let lava = e
+                    .fluid
+                    .is_some_and(|f| f.kind == crate::mesh::fluid::FluidKind::Lava);
+                let model = e
+                    .parts
+                    .iter()
+                    .flat_map(|p| &p.baked)
+                    .flat_map(|m| &m.quads)
+                    .map(|q| q.light_emission)
+                    .max()
+                    .unwrap_or(0);
+                e.light.max(model).max(if lava { 15 } else { 0 })
+            })
+            .collect();
         let biomes = assets.biomes().map_or_else(Vec::new, |b| {
             (0..b.biome_count())
                 .map(|i| {
@@ -126,6 +146,7 @@ impl LodPalette {
             water,
             split,
             biomes,
+            light,
         }
     }
 
@@ -136,7 +157,20 @@ impl LodPalette {
             water,
             split: Vec::new(),
             biomes: Vec::new(),
+            light: Vec::new(),
         }
+    }
+
+    /// Sets each state's light level (generated worlds, tests; [`Self::build`] reads them
+    /// from the assets).
+    pub fn with_light(mut self, light: Vec<u8>) -> Self {
+        self.light = light;
+        self
+    }
+
+    /// The light level 0–15 of state `id` (0 for ids it doesn't know).
+    pub fn light(&self, id: BlockId) -> u8 {
+        self.light.get(usize::from(id)).copied().unwrap_or(0)
     }
 
     /// The colour of block state `id` in biome `biome` (M10): its tinted share takes the

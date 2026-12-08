@@ -180,6 +180,10 @@ colours. `color(id)` is the plains colour.
 | Water, lava (no model geometry) | The still texture's mean × the fluid's tint (water: plains blue) |
 | No model, no usable texture, air | `LodPalette::GREY` (sRGB 128) |
 
+`light(id)` (M22 task 6) is each state's light level for far lights in the path tracer:
+the state's own level, lava's 15, or a model element's `light_emission`, whichever is
+brightest (`with_light` sets them for generated palettes).
+
 Means use the full texture (not the quad's UV rectangle) at mip 0, skipping the
 missing-texture layer, once per layer. Building takes 0.1–0.2 ms for the ~80–200 states of the
 test saves' far terrain.
@@ -236,7 +240,8 @@ peaked at 1.4 GB with the Preview engine (estimate 2.1 GB).
 Memory estimate (task 3's budget): each saved chunk of a far ring adds its level's columns
 × the costliest engine's bytes per column (`budget::far_per_column`): Preview 120 B (the
 column, the CPU mesh before upload and the GPU mesh, 1.05–1.18 quads of 48 B per column
-measured on `Test` and `Test2`), Path Tracer 140 B (plus its packed column, task 7), Shader
+measured on `Test` and `Test2`), Path Tracer 160 B (plus its packed column, light word and
+light source, task 7, M22 task 6), Shader
 Pack 460 B (the far pack vertices on the CPU until upload and on the GPU, task 8). The detail radius shrinks for the budget; the far
 terrain stays (and grows inwards as the detail radius shrinks).
 
