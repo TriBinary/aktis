@@ -328,6 +328,10 @@ pub struct WorldSection {
     pub armor_stands: bool,
     /// Draw the save's players (M17); missing = off.
     pub players: bool,
+    /// Hide faces only sealed caves see (M22 task 3); missing = off (older files mesh as
+    /// they did), new projects write true.
+    #[serde(default)]
+    pub hide_caves: bool,
     /// Reload chunks the game saves while the world is shown (M10); missing = off.
     pub watch: bool,
     /// Load the instance's mod jars from `game_folder`'s `mods/` (M18 task 6); missing =
@@ -357,6 +361,7 @@ impl Default for WorldSection {
             mobs: true,
             armor_stands: true,
             players: false,
+            hide_caves: true,
             watch: false,
             mods: true,
         }
@@ -372,6 +377,7 @@ impl WorldSection {
             mobs: self.mobs,
             armor_stands: self.armor_stands,
             players: self.players,
+            hide_caves: self.hide_caves,
         }
         .normalized()
     }
@@ -384,6 +390,7 @@ impl WorldSection {
         self.mobs = look.mobs;
         self.armor_stands = look.armor_stands;
         self.players = look.players;
+        self.hide_caves = look.hide_caves;
     }
 
     /// The selection, clamped.

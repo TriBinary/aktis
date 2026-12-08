@@ -10,6 +10,7 @@ pub(crate) mod assets;
 mod beacon;
 mod biome;
 mod block_entity;
+mod caves;
 mod copper_golem;
 mod cuboid;
 mod entity;
@@ -35,6 +36,7 @@ pub use aktis_world::light_level;
 pub use assets::{MeshAssets, UnknownBlocks};
 pub use biome::BiomeTinting;
 pub use block_entity::{BlockEntityMeshStats, mesh_block_entities};
+pub use caves::{CaveMask, CaveSides};
 pub use entity::{EntityMeshStats, mesh_entities};
 pub use props::{PropMeshes, PropSource, mesh_props, mob_kind, prop_entity, prop_item};
 pub use tint::{DRY_FOLIAGE, FOLIAGE, GRASS, TintKind, WATER, tint_color, tint_kind};
@@ -312,6 +314,10 @@ pub struct MeshStats {
     pub quads: usize,
     /// Quads skipped because a neighbour hides them.
     pub culled: usize,
+    /// Blocks and faces skipped because only sealed caves see them
+    /// ([`MeshAssets::set_cave_mask`], M22 task 3): a hidden block counts once, a hidden
+    /// face once.
+    pub hidden: usize,
 }
 
 /// Meshes of a whole grid.
@@ -343,20 +349,24 @@ impl WorldMesh {
 /// A face with a `cullface` is skipped when the neighbour in that direction has a full opaque
 /// face towards it, or is the same block state with a full face (glass next to glass).
 /// Blocks outside the selection count as air, so the selection's sides are drawn.
+///
+/// With a cave mask ([`MeshAssets::set_cave_mask`], M22 task 3), a block in an open cell
+/// the mask didn't reach is skipped, and a face towards a cell it doesn't see is dropped.
 pub fn mesh_world(grid: &BlockGrid, assets: &MeshAssets) -> WorldMesh {
     let origin = grid.selection().min;
     let mut keys: Vec<IVec3> = grid.sections().map(|(k, _)| k).collect();
     keys.sort_by_key(|k| (k.y, k.z, k.x));
 
-    let results: Vec<(SectionMesh, usize)> = keys
+    let results: Vec<(SectionMesh, usize, usize)> = keys
         .par_iter()
         .map(|&key| mesh_section(grid, assets, key))
         .collect();
 
     let mut stats = MeshStats::default();
     let mut sections = Vec::new();
-    for (mesh, culled) in results {
+    for (mesh, culled, hidden) in results {
         stats.culled += culled;
+        stats.hidden += hidden;
         if !mesh.is_empty() {
             stats.sections += 1;
             stats.quads +=
@@ -365,10 +375,11 @@ pub fn mesh_world(grid: &BlockGrid, assets: &MeshAssets) -> WorldMesh {
         }
     }
     log::info!(
-        "meshed {} sections: {} quads, {} culled",
+        "meshed {} sections: {} quads, {} culled, {} hidden (caves)",
         stats.sections,
         stats.quads,
-        stats.culled
+        stats.culled,
+        stats.hidden
     );
     WorldMesh {
         origin,
@@ -377,18 +388,19 @@ pub fn mesh_world(grid: &BlockGrid, assets: &MeshAssets) -> WorldMesh {
     }
 }
 
-fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMesh, usize) {
+fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMesh, usize, usize) {
     let mut mesh = SectionMesh {
         key,
         ..SectionMesh::default()
     };
-    let mut culled = 0;
+    let (mut culled, mut hidden) = (0, 0);
     let Some(section) = grid.section(key) else {
-        return (mesh, 0);
+        return (mesh, 0, 0);
     };
     if matches!(section, Section::Uniform(AIR)) {
-        return (mesh, 0);
+        return (mesh, 0, 0);
     }
+    let mask = assets.cave_mask();
     let base = key * 16;
     let mut blender = biome::Blender::new(assets.biomes.as_ref(), grid, key);
     for y in 0..16 {
@@ -404,6 +416,14 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
                 }
                 let entry = assets.entry(id);
                 if entry.parts.is_empty() && entry.fluid.is_none() {
+                    continue;
+                }
+                // An open cell only sealed caves see (M22 task 3).
+                if let Some(m) = mask
+                    && !entry.occludes.iter().all(|&o| o)
+                    && !m.visible(pos)
+                {
+                    hidden += 1;
                     continue;
                 }
                 let local = (pos - base).as_vec3();
@@ -430,6 +450,10 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
                                 culled += 1;
                                 continue;
                             }
+                            if mask.is_some_and(|m| !m.visible(npos)) {
+                                hidden += 1;
+                                continue;
+                            }
                         }
                         let (layer, alpha) = assets.pass(q);
                         let target = match alpha {
@@ -454,7 +478,7 @@ fn mesh_section(grid: &BlockGrid, assets: &MeshAssets, key: IVec3) -> (SectionMe
     }
     // Growing lists leave ~30 % spare capacity; drop it while the section is hot.
     mesh.shrink_to_fit();
-    (mesh, culled)
+    (mesh, culled, hidden)
 }
 
 /// Adds the visible faces of the fluid at `pos`; returns how many faces were culled.

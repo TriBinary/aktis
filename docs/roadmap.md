@@ -3259,14 +3259,25 @@ Decisions (the milestone had none listed; asked at its start):
 17. Platforms. [No wgpu feature missing on Metal or DX12/Vulkan; pooled buffers stay under
     `max_buffer_size`, like the streamed shader-pack upload]
 
-Answers (maintainer, 2026-12-08, all defaults).
+Answers (maintainer, 2026-12-08, all defaults). Amended in task 3 (maintainer,
+2026-12-08): decision 8 seeds a side only where no far terrain covers it, since far boxes
+hide what the cut shows (measured 47 % fewer quads at radius 8, against 10 % with the sides).
 
 - [ ] 1. **Re-centring that keeps the overlap** (world, render, pt, sp). *Verify:* chunks in
       both areas aren't re-read.
 - [ ] 2. **Chunk streaming** around the camera. *Verify:* memory stays inside the budget on a
       long camera path.
-- [ ] 3. **Hiding unseen cave faces** (render). *Verify:* fewer quads, same image from the
+- [x] 3. **Hiding unseen cave faces** (render). *Verify:* fewer quads, same image from the
       surface.
+      *Done:* 2026-12-08. `mesh/caves.rs`: `CaveMask` flood-fills every cell that isn't a
+      full opaque cube from the selection's top, its open sides (`CaveSides`: those far
+      terrain doesn't cover, amended decision 8) and the camera's cell (decision 9);
+      uniform sections are one node, mixed ones a 4096-bit mask (~7 KiB per chunk). The
+      mask rides in `MeshAssets`, so every later mesh agrees. Look setting Hide caves
+      (on for new projects, off when a file lacks it). Test save, radius 8: 1.38 M → 0.73 M
+      quads (47 %) with far terrain round it, 1.25 M (10 %) without; radius 32 with sides
+      open: 12.5 %, 1.4 s, 32 MiB. Preview from 3 surface cameras: no pixel off by more than
+      1 step (`tests/caves_real.rs`). Entities are kept.
 - [ ] 4. **Overhangs and caves far away** (world, render). *Verify:* an overhang shows in far
       terrain.
 - [ ] 5. **Section-level live reload** (render, pt, sp, app) *(M10 leftover)*: when the game

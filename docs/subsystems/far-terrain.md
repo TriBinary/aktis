@@ -487,8 +487,8 @@ gigabytes, so a map can be shown far past what its blocks would fit in.
 
 ## Open questions
 
-- Unseen cave faces (35–50 % of quads) stay in M8: hiding them by light or by a flood fill
-  from the surface risks holes. (Default: keep; revisit after M8.)
+- Unseen cave faces: answered in M22 task 3 by a flood fill (render-core.md "Hidden
+  caves"); far terrain closes the selection's sides it covers, so caves they cut are hidden.
 - Discrete GPUs on Windows have their own memory, which wgpu can't query. The budget
   counts CPU and GPU bytes together. (Default: one budget; a separate GPU cap later if
   needed.)

@@ -304,7 +304,7 @@ fn real_world_ten_frame_job() {
         path_tracer: true,
     };
     let mut task =
-        crate::loader::LoadTask::spawn(request, Default::default(), None, all, None, || {});
+        crate::loader::LoadTask::spawn(request, Default::default(), None, all, None, None, || {});
     let mut w = loop {
         match task.poll() {
             crate::loader::LoadPoll::Running => std::thread::sleep(Duration::from_millis(20)),

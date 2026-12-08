@@ -1,7 +1,8 @@
 //! How a loaded world looks beyond its blocks (M10): the biome blend radius, what unknown
-//! blocks show, and which save entities are drawn (M17). Saved in `[world]` (`biome_blend`,
-//! `unknown_blocks`, `mobs`, `armor_stands`, `players`); changing them reloads the world on
-//! screen without reading chunks again (Apply).
+//! blocks show, which save entities are drawn (M17) and whether unseen cave faces are
+//! hidden (M22 task 3). Saved in `[world]` (`biome_blend`, `unknown_blocks`, `mobs`,
+//! `armor_stands`, `players`, `hide_caves`); changing them reloads the world on screen
+//! without reading chunks again (Apply).
 
 use aktis_world::{Entity, EntityKind};
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,9 @@ pub struct WorldLook {
     pub armor_stands: bool,
     /// Draw the save's players (M17); off by default.
     pub players: bool,
+    /// Hide faces only sealed caves see (M22 task 3, `aktis_render::mesh::CaveMask`); on
+    /// by default.
+    pub hide_caves: bool,
 }
 
 impl Default for WorldLook {
@@ -54,6 +58,7 @@ impl Default for WorldLook {
             mobs: true,
             armor_stands: true,
             players: false,
+            hide_caves: true,
         }
     }
 }

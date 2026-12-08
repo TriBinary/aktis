@@ -103,6 +103,7 @@ fn full() -> ProjectFile {
             watch: true,
             chunks: None,
             mods: false,
+            hide_caves: false,
         },
         packs: PacksSection {
             enabled: vec![
@@ -530,6 +531,14 @@ fn out_of_range_values_are_clamped() {
         (f.world.mobs, f.world.armor_stands, f.world.players),
         (true, true, false),
         "missing = files from before M17"
+    );
+    assert!(
+        !f.world.hide_caves,
+        "missing = files from before M22: every face drawn"
+    );
+    assert!(
+        WorldSection::default().hide_caves,
+        "new projects hide unseen cave faces"
     );
     assert_eq!(
         (f.engine.spp, f.engine.bounces),

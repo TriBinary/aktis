@@ -8,7 +8,7 @@ reading images back.
 ## Status
 
 **Working** (0.1.0). Implemented: `GpuContext`, `FrameInput` (with `FrameClock` since M7), `RenderError`, the `RenderEngine`
-trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, framed maps' pictures, text displays, item components, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames; since M17, mobs, armor stands with their armour and items, players with their skins, special item renderers and copper golem statues), the rasterized
+trait (with `output()`, `reset()`, `progress()`, `warm_up()`), shared camera math (`camera`), the shared block texture upload (`textures`), CPU meshing (`mesh`, including water and lava and, since M4, paintings, item frames and display entities; since M16, framed maps' pictures, text displays, item components, sign text, banners, heads and skulls, chests and shulker boxes, decorated pots, bell bodies, lectern and enchanting-table books, conduit shells, beacon beams, end portals and gateways, and torch and candle flames; since M17, mobs, armor stands with their armour and items, players with their skins, special item renderers and copper golem statues; since M22, the cave mask that hides faces only sealed caves show), the rasterized
 preview engine (`preview`) with its camera-path overlay (`path_overlay`, M7), RGBA8 readback (`readback`), image export (`export`: PNG, 16-bit PNG, JPEG and multilayer EXR
 since M15 task 1) and the shared tonemappers (`tonemap`, M15 task 2). `catch_out_of_memory(device, f)` (M8
 task 3) runs uploads in a wgpu out-of-memory error scope and returns
@@ -270,6 +270,26 @@ pictures of the grid's block entities, player heads taking their skins from `ski
   fail) are listed in `MeshAssets::unknown_blocks()` and drawn by `UnknownBlocks`
   (`set_unknown_blocks`): `Mark` (default) is a full opaque cube with Aktis's magenta-black
   `MISSING_LAYER` texture that culls like stone; `Hide` draws nothing and hides nothing.
+
+### Hidden caves (`mesh/caves.rs`, M22 task 3)
+
+`CaveMask::build(&grid, &assets, sides, seed)` flood-fills the open cells (every block that
+isn't a full opaque cube: air, glass, leaves, slabs, fluids) so the mesher can skip what
+only sealed caves see. Set it with `MeshAssets::set_cave_mask`; every later mesh of those
+assets (preview, path tracer, shader packs) then agrees.
+
+| Piece | Rule |
+|---|---|
+| Seeds | The open cells of the selection's top layer, of each open side (`CaveSides`), and the camera's cell (`seed`) |
+| Sides | The loader closes a side that far terrain reaches past (far boxes stand down to the world's bottom there); without far terrain all four are open |
+| Fill | 6-connected through open cells; uniform and missing sections are one node, mixed ones keep a 4096-bit mask (512 bytes) |
+| Mesher | Skips a block in an unreached open cell, and a face towards an unreached cell; full opaque cubes are always meshed. Entities are kept. Counted in `MeshStats::hidden` |
+| Outside | Cells outside the selection count as seen |
+
+Test save (radius 8, sides closed as under far terrain): 1.38 M → 0.73 M quads, 47 % fewer
+(below y 0: 536 k → 143 k); with the sides open 1.25 M (10 %). Radius 32, sides open: 12.5 %
+fewer, mask 1.4 s and 32 MiB (~7 KiB per chunk). The preview from three surface cameras
+differs by at most 1 colour step, the same as rendering one mesh twice.
 
 ### Biome tints (`mesh/biome.rs`, M10 task 3)
 
@@ -847,9 +867,10 @@ playhead's frame (the viewport and jobs pass the frame's clock).
 - Every text display adds its own picture (tiles of up to 124 texels); thousands of long
   texts grow the texture array accordingly. (Default: accept, like sign text.)
 
-- Vertex memory: the 16-byte format halved it (radius 8 = 84 MiB), but most quads are still
-  cave walls (M8 keeps them; see [far-terrain.md](far-terrain.md#open-questions)). The selection's min Y (project panel, default −64) cuts them when needed; hiding
-  unlit caves is a later option. (Default: keep full height.)
+- Hidden caves: a cave that a chunk set's gap or an uncovered side opens still counts as
+  seen, and a cave seen only through glass from a sealed room is kept too (glass is
+  open). The mask isn't redone when the camera moves into a sealed cave after the load;
+  Apply rebuilds it. (Default: accept.)
 - Preview water: flow textures animate with the clock since M20 task 2; waves only shade (no
   reflections or refraction); the plane's "outside only" clip uses the detail sections'
   bounding box and the far chunk mask, while the path tracer uses its grid box and far chunk

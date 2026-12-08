@@ -8,6 +8,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Hide caves (world look, on for new projects): faces that only sealed caves show are
+  left out of the mesh, which cuts the quads by up to about half around spawn when far
+  terrain surrounds the area. The camera's cave stays; older projects open with it off.
+
 - Saves from before 1.13 (1.2–1.12.2) load: numeric block ids and data values become
   today's blocks through a handmade table, with fence, pane, wall, stair, chest, door and
   redstone connections worked out from their neighbours, bed, banner, skull and flower-pot

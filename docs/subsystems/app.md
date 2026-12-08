@@ -334,9 +334,10 @@ arguments or a missing project (`Failure::Args`).
 | Resource packs | See "Resource packs" below |
 | Biome blend | 0–7 blocks (default 2): the square grass, foliage and water colours are averaged over (see "World look") |
 | Unknown | Mark (default) / Hide: blocks without a model show as a magenta-black cube or nothing (hover: "Blocks without a model") |
+| Hide caves | On for new projects (M22 task 3): skips faces only sealed caves show (hover: "Skips faces only sealed caves show"; render-core.md → "Hidden caves"). The load seeds the fill with the camera's block, so a camera in a cave keeps it. `[world] hide_caves`; a change enables Apply |
 | Live reload | Off by default: reads chunks again when the game saves them (see "Live reload") |
 | Mods | Only when the instance has mod jars (M18 task 6): on by default, loads them between the jar and the packs (hover: "37 mod jars"); `[world] mods`. A change enables Apply. The list is read when instances are scanned (start, Add folder, Rescan) |
-| Apply | See "Resource packs" below: now also enabled when Biome blend or Unknown differ from the loaded world |
+| Apply | See "Resource packs" below: now also enabled when Biome blend, Unknown or Hide caves differ from the loaded world |
 | Floor | Only with a structure, in place of Chunks, Centre, Radius, Far, Height and the estimate (M18 task 4): grass under the structure and 32 blocks around it, on by default (`[world] floor`). Memory stays; a structure over the budget loads whole and warns |
 | Chunks | Only with a chunk set from the map (M18 task 2): the number of chunks and Clear (back to Centre and Radius). Centre and Radius are greyed out while a set is chosen |
 | Centre | Spawn (default) or Custom block X/Z; "From camera" copies the camera's column |
@@ -381,7 +382,7 @@ saved per instance (`project.packs`, keyed by game folder).
 | Add | Zip file… or Folder… (native dialog); the pack is remembered for this instance and enabled on top |
 | Rescan | Re-reads `resourcepacks/` and every pack's `pack.mcmeta` |
 | Max texture size | 16–512 px (default 128; `project.max_texture_size`, for all instances and also for command-line loads). Textures larger than this are scaled down (ADR 0009). With a world on screen it shows "Up to N MiB per texture map" for its layer count; warns above 256 px |
-| Apply | Below the section (M10: outside it, so it stays when the section is closed). Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled packs, the texture size or the world look (Biome blend, Unknown) differ from what it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and texture size and keeps the camera, without reading chunks again (see below) |
+| Apply | Below the section (M10: outside it, so it stays when the section is closed). Shown when the world on screen was loaded from this instance's jar and the chosen world; enabled when the enabled packs, the texture size or the world look (Biome blend, Unknown, Hide caves) differ from what it was loaded with. Reloads that world (its selection, not the panel's current one) with the new packs and texture size and keeps the camera, without reading chunks again (see below) |
 
 Each pack shows its file or folder name; hover for its description, path and any format note.
 A ⚠ in the warning colour marks a pack that is missing, can't be opened (it will be left out)

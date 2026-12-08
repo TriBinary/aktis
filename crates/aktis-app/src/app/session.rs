@@ -76,6 +76,7 @@ impl AktisApp {
                 reuse,
                 self.wanted_residency(),
                 Some(Budget::new(request.memory_budget_gb, self.engines_in_use())),
+                camera.as_ref().map(|c| c.position.floor().as_ivec3()),
                 move || ctx.request_repaint(),
             ),
             request,

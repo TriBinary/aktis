@@ -30,7 +30,8 @@ use aktis_pt::accel::QuadGrid;
 use aktis_pt::far::FarField;
 use aktis_render::lod::{FarMesh, LodPalette, mesh_far};
 use aktis_render::mesh::{
-    BiomeTinting, MeshAssets, WorldMesh, mesh_block_entities, mesh_entities, mesh_world,
+    BiomeTinting, CaveMask, CaveSides, MeshAssets, WorldMesh, mesh_block_entities, mesh_entities,
+    mesh_world,
 };
 use aktis_sp::sky::CelestialTextures;
 use aktis_world::lod::{FarArea, FarTerrain};
@@ -377,12 +378,15 @@ impl LoadTask {
     /// shrinks to the largest whose estimate fits it (ADR 0020). `wake` is called after every
     /// progress message (use it to request a repaint). `prop_assets` are read into the
     /// texture array (a missing or bad file is logged and the prop gets the default skin).
+    /// `seed`: the camera's block, whose cave stays shown with Hide caves (M22 task 3).
+    #[allow(clippy::too_many_arguments)]
     pub fn spawn(
         request: LoadRequest,
         prop_assets: PropAssets,
         reuse: Option<Reuse>,
         wanted: Residency,
         budget: Option<Budget>,
+        seed: Option<IVec3>,
         wake: impl Fn() + Send + 'static,
     ) -> Self {
         let (tx, rx) = channel();
@@ -402,6 +406,7 @@ impl LoadTask {
                     reuse,
                     wanted,
                     budget,
+                    seed,
                     &cancelled,
                     |stage| send(Message::Stage(stage)),
                 )
@@ -450,6 +455,7 @@ fn load(
     reuse: Option<Reuse>,
     wanted: Residency,
     budget: Option<Budget>,
+    seed: Option<IVec3>,
     cancel: &AtomicBool,
     mut stage: impl FnMut(LoadStage),
 ) -> anyhow::Result<LoadedWorld> {
@@ -524,6 +530,12 @@ fn load(
         grid.biome_map().biomes(),
         req.look.biome_blend,
     )));
+    // Hide caves (M22 task 3): after the unknown-block choice, which changes what closes a
+    // cell. Kept with the assets, so later meshes (shader packs, engine switches) agree.
+    if req.look.hide_caves {
+        let sides = cave_sides(grid.selection(), far.as_deref().map(FarTerrain::area));
+        assets.set_cave_mask(Some(Arc::new(CaveMask::build(&grid, &assets, sides, seed))));
+    }
     if !assets.unknown_blocks().is_empty() {
         log::warn!(
             "{} block states have no model: {:?}",
@@ -621,6 +633,28 @@ pub fn recentre_target(camera: glam::Vec3, center: IVec3, radius: i32) -> Option
         .abs()
         .max((z.div_euclid(16) - center.z.div_euclid(16)).abs());
     (d > (radius / 2).max(2)).then_some((x, z))
+}
+
+/// The sides of `selection` the cave fill starts from (M22 task 3): those far terrain
+/// doesn't reach past. Far boxes stand down to the world's bottom right outside the
+/// selection, so caves cut by a covered side can't be seen.
+fn cave_sides(selection: &Selection, far: Option<&FarArea>) -> CaveSides {
+    let Some(area) = far else {
+        return CaveSides::ALL;
+    };
+    if area.far_radius <= area.detail_radius {
+        return CaveSides::ALL;
+    }
+    // The far square's outer edges, in blocks.
+    let (cx, cz, r) = (area.center.0, area.center.1, area.far_radius);
+    let (lo_x, hi_x) = ((cx - r) * 16, (cx + r + 1) * 16 - 1);
+    let (lo_z, hi_z) = ((cz - r) * 16, (cz + r + 1) * 16 - 1);
+    CaveSides {
+        min_x: selection.min.x <= lo_x,
+        max_x: selection.max.x >= hi_x,
+        min_z: selection.min.z <= lo_z,
+        max_z: selection.max.z >= hi_z,
+    }
 }
 
 /// Meshes far terrain for the preview with colours from `assets` (`None` without far
@@ -1043,6 +1077,35 @@ pub(crate) mod tests {
     use aktis_world::BlockState;
     use std::path::Path;
 
+    #[test]
+    fn far_terrain_closes_the_cave_sides_it_covers() {
+        // Detail radius 2 around chunk (0, 0): blocks −32..=47.
+        let sel = Selection::around(glam::IVec3::new(8, 0, 8), 2, -64, 319);
+        assert_eq!(cave_sides(&sel, None), CaveSides::ALL, "no far terrain");
+        let area = FarArea {
+            center: (0, 0),
+            detail_radius: 2,
+            far_radius: 8,
+        };
+        assert_eq!(cave_sides(&sel, Some(&area)), CaveSides::NONE);
+        // A chunk set wider than the far square along +x: that side stays open.
+        let wide = Selection::new(
+            glam::IVec3::new(-32, -64, -32),
+            glam::IVec3::new(200, 319, 47),
+        );
+        let set_area = FarArea {
+            detail_radius: -1,
+            ..area
+        };
+        assert_eq!(
+            cave_sides(&wide, Some(&set_area)),
+            CaveSides {
+                max_x: true,
+                ..CaveSides::NONE
+            }
+        );
+    }
+
     /// Unique, self-cleaning temp folder.
     /// A temporary folder, removed on drop.
     pub(crate) struct Temp(pub(crate) PathBuf);
@@ -1204,7 +1267,7 @@ pub(crate) mod tests {
     };
 
     fn run(req: LoadRequest, reuse: Option<Reuse>) -> anyhow::Result<Box<LoadedWorld>> {
-        let mut task = LoadTask::spawn(req, Default::default(), reuse, ALL, None, || {});
+        let mut task = LoadTask::spawn(req, Default::default(), reuse, ALL, None, None, || {});
         loop {
             if let LoadPoll::Finished(r) = task.poll() {
                 return r;
@@ -1244,7 +1307,7 @@ pub(crate) mod tests {
         reuse: Option<Reuse>,
         wanted: Residency,
     ) -> anyhow::Result<Box<LoadedWorld>> {
-        let mut task = LoadTask::spawn(req, Default::default(), reuse, wanted, None, || {});
+        let mut task = LoadTask::spawn(req, Default::default(), reuse, wanted, None, None, || {});
         loop {
             if let LoadPoll::Finished(r) = task.poll() {
                 return r;

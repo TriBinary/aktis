@@ -471,7 +471,14 @@ impl Stage {
             if let Some(centre) = crate::loader::keyed_centre(&request, false, keyed) {
                 load.center = Some(centre);
             }
-            let world = load_world(load, skins.clone(), engine)?;
+            // Hide caves keeps the cave the job starts in (M22 task 3).
+            let seed = spec
+                .scene_at(spec.frames.start)
+                .camera
+                .position
+                .floor()
+                .as_ivec3();
+            let world = load_world(load, skins.clone(), engine, Some(seed))?;
             let mut data = self.upload(world, engine)?;
             data.prop_assets = skins;
             self.world = Some((request, engine, data));
@@ -847,6 +854,7 @@ fn load_world(
     request: LoadRequest,
     prop_assets: crate::loader::PropAssets,
     engine: EngineChoice,
+    seed: Option<glam::IVec3>,
 ) -> Result<LoadedWorld, Failure> {
     eprintln!("loading {}", request.world.display());
     let started = Instant::now();
@@ -856,6 +864,7 @@ fn load_world(
         None,
         Residency::for_engine(engine),
         None,
+        seed,
         || {},
     );
     loop {

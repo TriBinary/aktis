@@ -334,6 +334,7 @@ armor_stands = true              # draw the save's armor stands (M17)
 players = false                  # draw the save's players (M17)
 watch = false                    # live reload
 mods = false                     # the instance's mod jars (M18); missing = on, written only when off
+hide_caves = true                # skip faces only sealed caves show (M22); missing = false
 
 [packs]
 enabled = ["/path/to/pbr-pack.zip"]   # highest priority first
@@ -489,6 +490,10 @@ Files from before M10 open with these defaults; the format number stays 1.
 
 M17: `mobs`, `armor_stands` (missing = true) and `players` (missing = false), always
 written; they pick which save entities are drawn. The format number doesn't change.
+
+M22: `hide_caves` (always written) hides faces only sealed caves show. New projects write
+true; a file without it opens with false, so older projects render as before. The format
+number doesn't change.
 
 Reading the rest of a project file clamps hand-edited values: radius 0–128, `y_range`
 into −64…319 and ordered, `max_texture_size` to the cap range, `spp` 1–1 048 576,

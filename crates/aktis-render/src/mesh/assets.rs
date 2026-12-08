@@ -122,6 +122,8 @@ pub struct MeshAssets {
     pub(crate) block_entities: BlockEntityAssets,
     /// Biome colours and blend (M10); `None`: plains colours everywhere.
     pub(crate) biomes: Option<BiomeTinting>,
+    /// Cells seen from outside the grid (M22 task 3); `None`: every face drawn.
+    pub(crate) cave_mask: Option<std::sync::Arc<super::caves::CaveMask>>,
 }
 
 impl MeshAssets {
@@ -279,6 +281,7 @@ impl MeshAssets {
             entities: entity_assets,
             block_entities,
             biomes: None,
+            cave_mask: None,
         };
         assets.set_unknown_blocks(UnknownBlocks::default());
         assets
@@ -322,6 +325,18 @@ impl MeshAssets {
     /// The biome colours set with [`Self::set_biomes`].
     pub fn biomes(&self) -> Option<&BiomeTinting> {
         self.biomes.as_ref()
+    }
+
+    /// Hides unseen cave faces (M22 task 3): with a mask built for the grid being meshed
+    /// ([`super::CaveMask::build`], after [`Self::set_unknown_blocks`]), the mesher skips
+    /// blocks and faces it marks unseen. `None` (the default) draws everything.
+    pub fn set_cave_mask(&mut self, mask: Option<std::sync::Arc<super::CaveMask>>) {
+        self.cave_mask = mask;
+    }
+
+    /// The mask set with [`Self::set_cave_mask`].
+    pub fn cave_mask(&self) -> Option<&super::CaveMask> {
+        self.cave_mask.as_deref()
     }
 
     /// The texture array the meshes' `layer` values index.

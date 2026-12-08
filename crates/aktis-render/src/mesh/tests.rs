@@ -3103,3 +3103,102 @@ fn special_items_match_their_blocks() {
         corner_set(&block_quads(&statue_block), |p| p)
     );
 }
+
+/// Stone over 0..15 × 0..9 × 0..15 with a sealed 3³ pocket (a torch inside), a shaft
+/// open to the sky with a side room, and a tunnel 4 blocks into the low-x side (M22 task 3).
+fn cave_blocks() -> Vec<(IVec3, BlockState)> {
+    let pocket =
+        |p: IVec3| p.cmpge(IVec3::new(5, 3, 5)).all() && p.cmple(IVec3::new(7, 5, 7)).all();
+    let shaft = |p: IVec3| (p.x == 12 && p.z == 12 && p.y >= 1) || p == IVec3::new(11, 1, 12);
+    let tunnel = |p: IVec3| p.y == 2 && p.z == 2 && p.x <= 3;
+    let mut blocks = Vec::new();
+    for x in 0..16 {
+        for y in 0..10 {
+            for z in 0..16 {
+                let p = IVec3::new(x, y, z);
+                if !pocket(p) && !shaft(p) && !tunnel(p) {
+                    blocks.push((p, b("stone")));
+                }
+            }
+        }
+    }
+    blocks.push((IVec3::new(6, 3, 6), b("torch")));
+    blocks
+}
+
+fn mesh_caves(
+    pack: &Pack,
+    sides: CaveSides,
+    seed: Option<IVec3>,
+) -> (WorldMesh, WorldMesh, CaveMask) {
+    let sel = Selection::new(IVec3::ZERO, IVec3::new(15, 15, 15));
+    let (all, mut assets, grid) = mesh_in(pack, sel, &cave_blocks());
+    let mask = CaveMask::build(&grid, &assets, sides, seed);
+    assets.set_cave_mask(Some(std::sync::Arc::new(mask.clone())));
+    (all, mesh_world(&grid, &assets), mask)
+}
+
+#[test]
+fn sealed_caves_are_hidden_and_open_ones_kept() {
+    let pack = Pack::new("caves");
+    let (all, hidden, mask) = mesh_caves(&pack, CaveSides::ALL, None);
+    // The pocket's 6 walls of 9 faces and the torch (2 faces, 4 flame quads) go; nothing
+    // else changes.
+    assert_eq!(totals(&all).0, totals(&hidden).0 + 54 + 6);
+    assert_eq!(hidden.stats.hidden, 54 + 1, "54 faces and one block");
+    assert_eq!(all.stats.hidden, 0);
+    assert!(!mask.visible(IVec3::new(6, 4, 6)), "inside the pocket");
+    assert!(mask.visible(IVec3::new(11, 1, 12)), "the shaft's side room");
+    assert!(
+        mask.visible(IVec3::new(3, 2, 2)),
+        "the tunnel from an open side"
+    );
+    assert!(mask.visible(IVec3::new(8, 12, 8)), "above the ground");
+    assert!(!mask.visible(IVec3::new(2, 6, 10)), "solid stone");
+    assert!(mask.visible(IVec3::new(-1, 2, 2)), "outside the selection");
+    // Every quad left also exists without the mask (same faces from outside).
+    let quads = |m: &WorldMesh| {
+        let mut v: Vec<_> = m
+            .sections
+            .iter()
+            .flat_map(|s| s.opaque.vertices.chunks(4).map(|q| (s.key, q.to_vec())))
+            .collect();
+        v.sort_by_key(|(k, q)| {
+            (
+                k.to_array(),
+                q.iter().map(|v| v.position).collect::<Vec<_>>(),
+            )
+        });
+        v
+    };
+    let (a, h) = (quads(&all), quads(&hidden));
+    assert!(h.iter().all(|q| a.contains(q)));
+}
+
+#[test]
+fn the_camera_keeps_its_cave() {
+    let pack = Pack::new("caves-camera");
+    let (all, kept, mask) = mesh_caves(&pack, CaveSides::ALL, Some(IVec3::new(6, 4, 6)));
+    assert!(mask.visible(IVec3::new(5, 3, 5)));
+    assert_eq!(totals(&all), totals(&kept));
+    assert_eq!(kept.stats.hidden, 0);
+}
+
+#[test]
+fn a_closed_side_hides_the_caves_it_cuts() {
+    let pack = Pack::new("caves-sides");
+    let sides = CaveSides {
+        min_x: false,
+        ..CaveSides::ALL
+    };
+    let (all, hidden, mask) = mesh_caves(&pack, sides, None);
+    // The tunnel's 4 cells lose 4 walls each plus its end wall, on top of the pocket.
+    assert_eq!(totals(&all).0, totals(&hidden).0 + 54 + 6 + 17);
+    assert_eq!(hidden.stats.hidden, 54 + 1 + 17);
+    assert!(!mask.visible(IVec3::new(0, 2, 2)), "the tunnel's mouth");
+    assert!(
+        mask.visible(IVec3::new(11, 1, 12)),
+        "the shaft still reaches the sky"
+    );
+    assert!(mask.visible(IVec3::new(-1, 2, 2)), "outside the selection");
+}

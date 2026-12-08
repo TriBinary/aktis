@@ -1008,7 +1008,8 @@ fn texture_size_ui(ui: &mut egui::Ui, size: &mut u32, layers: Option<u32>) -> u3
     *size
 }
 
-/// The World section's look controls: biome blend radius, unknown blocks and entities.
+/// The World section's look controls: biome blend radius, unknown blocks, entities and
+/// Hide caves.
 fn look_ui(ui: &mut egui::Ui, look: &mut WorldLook) {
     theme::row(ui, tr().biome_blend, |ui| {
         ui.add(
@@ -1034,6 +1035,11 @@ fn look_ui(ui: &mut egui::Ui, look: &mut WorldLook) {
         ui.checkbox(&mut look.armor_stands, "")
     });
     theme::row(ui, tr().players, |ui| ui.checkbox(&mut look.players, ""));
+    theme::row(ui, tr().hide_caves, |ui| {
+        ui.checkbox(&mut look.hide_caves, "")
+    })
+    .response
+    .on_hover_text(tr().skips_faces_only_sealed_caves_show);
 }
 
 /// "26.3 (Minecraft)" or "Fabric · 1.21.4 (Prism)".

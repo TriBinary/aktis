@@ -770,6 +770,8 @@ strings! {
     mobs: "Mobs",
     armor_stands: "Armor stands",
     players: "Players",
+    hide_caves: "Hide caves",
+    skips_faces_only_sealed_caves_show: "Skips faces only sealed caves show",
     // project_dir.rs
     name_copy: "{name} copy",
     // project_file.rs
