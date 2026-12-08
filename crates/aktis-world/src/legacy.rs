@@ -1,8 +1,9 @@
-//! Chunks of 1.13–1.17 saves (M18 task 7), converted to the 1.18+ layout the readers know.
+//! Chunks of 1.2–1.17 saves (M18 task 7, M22 task 8), converted to the 1.18+ layout the
+//! readers know.
 //!
 //! | Data version | Change |
 //! |---|---|
-//! | < 1451 (before 17w47a, 1.13) | Numeric block ids: not supported |
+//! | < 1451 (before 17w47a, 1.13) | Numeric block ids and data values: `numeric` through the id table in `ids`, then `connect` over the grid (M22 task 8) |
 //! | < 2203 (before 19w36a, 1.15) | `Level.Biomes`: 256 ints, one per column |
 //! | < 2529 (before 20w17a, 1.16) | Packed block states and heightmaps span longs |
 //! | < 2681 (before 20w45a, 1.17) | Entities inside the chunk (`Level.Entities`) |
@@ -13,8 +14,12 @@
 //! and the far-terrain reader parse it as they parse new chunks. Biome ids become current
 //! names through [`biome_name`]; block names through [`rename`].
 
+mod ids;
+mod numeric;
+
+pub(crate) mod connect;
+
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use fastnbt::{LongArray, Value};
 
@@ -35,24 +40,14 @@ const NEW_STONE_SLAB: i32 = 1901;
 /// Why a legacy chunk can't be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LegacyError {
-    /// Saved before 1.13 (numeric block ids). Logged once per run, not per chunk.
-    PreFlattening,
     /// Malformed data.
     Bad(String),
 }
 
 impl LegacyError {
-    /// Logs the problem: a pre-1.13 chunk only the first time in a run.
+    /// Logs the problem.
     pub(crate) fn log(&self, cx: i32, cz: i32) {
-        static WARNED: AtomicBool = AtomicBool::new(false);
         match self {
-            Self::PreFlattening => {
-                if !WARNED.swap(true, Ordering::Relaxed) {
-                    log::warn!(
-                        "chunk {cx},{cz} (and others like it) was saved before 1.13: not supported"
-                    );
-                }
-            }
             Self::Bad(msg) => log::warn!("chunk {cx},{cz}: {msg}"),
         }
     }
@@ -75,7 +70,7 @@ pub(crate) fn modernize(level: &Value, data_version: Option<i32>) -> Result<Vec<
             .iter()
             .any(|s| field(s, "Blocks").is_some() && field(s, "Palette").is_none())
     {
-        return Err(LegacyError::PreFlattening);
+        return numeric::convert(level, data_version);
     }
     let status = match level.get("Status") {
         Some(Value::String(s)) if is_full(s) => "minecraft:full".to_owned(),
@@ -171,6 +166,73 @@ pub(crate) fn modernize(level: &Value, data_version: Option<i32>) -> Result<Vec<
         }
     }
     fastnbt::to_bytes(&Value::Compound(root)).map_err(|e| LegacyError::Bad(e.to_string()))
+}
+
+/// Brings one entity of a pre-1.13 chunk (and its passengers) to today's spelling (M22
+/// task 8): ids of before 1.11 (`Painting`, `ItemFrame`, `ArmorStand`, `MushroomCow`, `Cow`,
+/// …) get `minecraft:` names, item frames' 2D `Facing` (0 south, 1 west, 2 north, 3 east)
+/// becomes the 3D one, and old painting names (`Kebab`, `SkullAndRoses`) today's ids.
+pub(crate) fn modernize_entity(nbt: &mut Value) {
+    let Value::Compound(map) = nbt else {
+        return;
+    };
+    if let Some(Value::String(id)) = map.get_mut("id") {
+        let new = match id.as_str() {
+            "Painting" => Some("painting"),
+            "ItemFrame" => Some("item_frame"),
+            "ArmorStand" => Some("armor_stand"),
+            "MushroomCow" => Some("mooshroom"),
+            "Cow" => Some("cow"),
+            "Pig" => Some("pig"),
+            "Sheep" => Some("sheep"),
+            "Chicken" => Some("chicken"),
+            "Squid" => Some("squid"),
+            _ => None,
+        };
+        if let Some(new) = new {
+            *id = format!("minecraft:{new}");
+        }
+    }
+    let id = match map.get("id") {
+        Some(Value::String(s)) => s.clone(),
+        _ => String::new(),
+    };
+    if id == "minecraft:item_frame"
+        && let Some(f) = map.get("Facing").and_then(crate::entities::as_int)
+    {
+        let facing = match f {
+            0 => 3,
+            1 => 4,
+            2 => 2,
+            _ => 5,
+        };
+        map.insert("Facing".to_owned(), Value::Byte(facing));
+    }
+    if id == "minecraft:painting"
+        && let Some(Value::String(motive)) = map.get_mut("Motive")
+        && !motive.contains(':')
+    {
+        *motive = format!("minecraft:{}", snake_case(motive));
+    }
+    if let Some(Value::List(riders)) = map.get_mut("Passengers") {
+        riders.iter_mut().for_each(modernize_entity);
+    }
+}
+
+/// `SkullAndRoses` → `skull_and_roses`, `Aztec2` → `aztec2`.
+fn snake_case(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Statuses of a fully generated chunk in 1.13–1.17 (`postprocessed` and `fullchunk` are

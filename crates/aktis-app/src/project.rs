@@ -248,8 +248,8 @@ struct WorldSummary {
     name: String,
     version: Option<String>,
     spawn: Option<IVec3>,
-    /// Saved before 1.13 (numeric block ids, M18 task 7): its chunks can't be read.
-    pre_flattening: bool,
+    /// Saved before 1.2 (McRegion, M22 task 8): its chunks can't be read.
+    mc_region: bool,
 }
 
 /// Save folder and centre chunk the saved-chunk counts belong to.
@@ -330,10 +330,7 @@ impl ProjectPanel {
                     name: w.info().name.clone(),
                     version: w.info().version_name.clone(),
                     spawn: w.info().spawn,
-                    pre_flattening: w
-                        .info()
-                        .data_version
-                        .is_none_or(|v| v < aktis_world::legacy::FLATTENING),
+                    mc_region: w.info().format_version == Some(aktis_world::MC_REGION),
                 })
                 .map_err(|e| e.to_string())
         });
@@ -625,9 +622,9 @@ impl ProjectPanel {
             _ => None,
         };
         let open_in_game = summary_path.is_some_and(|p| self.session_locked(&p));
-        let pre_flattening = matches!(
+        let mc_region = matches!(
             &self.world_summary,
-            Some(Ok(w)) if w.pre_flattening && Some(&w.path) == self.settings.world.as_ref()
+            Some(Ok(w)) if w.mc_region && Some(&w.path) == self.settings.world.as_ref()
         );
         let spawn = match &self.world_summary {
             Some(Ok(w)) if Some(&w.path) == self.settings.world.as_ref() => {
@@ -650,8 +647,8 @@ impl ProjectPanel {
         if open_in_game {
             theme::warn(ui, tr().open_in_minecraft);
         }
-        if pre_flattening {
-            theme::warn(ui, tr().made_before_1_13_not_supported);
+        if mc_region {
+            theme::warn(ui, tr().made_before_1_2_not_supported);
         }
         if let Some(instance) = self.chosen_instance().cloned() {
             theme::rule(ui);

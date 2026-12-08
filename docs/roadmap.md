@@ -27,7 +27,7 @@ finishes.
 | M19 | Shader-pack compatibility II | Pack options UI, compute passes, more custom textures, `dh_shadow`, cloud/weather/entity programs, moon phase sprite | Done |
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Done |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Done |
-| M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Planned |
+| M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | In progress |
 | M23 | Platforms & signing | Windows smoke tests M3–M21, signed and notarized builds, Finder opening projects, Chinese UI | Planned |
 | M24 | Shader-pack compatibility III | Photon, Sildur's Vibrant and Complementary Unbound, Iris feature flags, image writes from vertex stages | Planned |
 
@@ -3208,9 +3208,58 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M22: Big worlds II (planned)
+### M22: Big worlds II (in progress)
 
 Goal: bigger and smoother worlds. Items from [far-terrain.md](subsystems/far-terrain.md#open-questions).
+
+Decisions (the milestone had none listed; asked at its start):
+1. Order of the tasks. [8, 3, 6, 7, then section-level engine geometry with 5, then 1, 2, 4;
+   a check-in after each task]
+2. ADRs. [Three: section-level engine geometry (1, 2, 5), far-terrain spans (4), images
+   written to disk (7)]
+3. What updates piece by piece. [A chunk column in every engine: pooled GPU buffers with a
+   range per chunk (preview, shader packs: a slot allocator per pass; path tracer: quads and
+   brick data in slot pools, the brick table rebuilt when the area moves); the CPU keeps
+   per-chunk meshes]
+4. Far terrain on re-centring. [Reuse the overlap: read only chunks that enter or get a
+   finer level; coarser levels come from the columns in hand]
+5. Chunk streaming. [In the editor the detail square slides ring by ring as the camera
+   crosses chunks, loading in the background and dropping a ring 1 chunk past the radius;
+   it replaces the full reload at `max(D/2, 2)`]
+6. Render jobs. [A per-job Follow camera option, off by default; each frame's area depends
+   only on its camera, so jobs stay deterministic]
+7. Memory while streaming. [The budget sizes the radius as today; a slide peaks at steady
+   plus one ring]
+8. Hiding cave faces. [Flood-fill air from above the highest block and from the selection's
+   sides through every block that isn't a full opaque cube; faces touching only unreached
+   air are dropped; entities kept]
+9. Camera in a cave; setting. [The camera's cell at load seeds the fill too; a project
+   toggle Hide caves, on for new projects, off when missing]
+10. Far overhangs. [Up to 4 solid spans per column in rings L0–L2 (a section scan), the
+    heightfield beyond; gaps smaller than the column dropped; every engine draws them, the
+    path tracer's max pyramid stays the bound]
+11. Live reload of far terrain. [Also watch the far area's region headers and refresh their
+    far columns]
+12. Far lights. [A far column whose top or floor block glows is an emitter on its top face
+    (area 2ⁿ × 2ⁿ), in the global alias table plus a 2D grid of one cell per chunk; the 3D
+    grid stays on the detail area]
+13. Canvas cap. [Image renders up to 65 536 px; video stays 16 384]
+14. Big-image formats. [Only PNG and EXR above 16 384: EXR tile by tile with its pass
+    layers, PNG row by row holding one tile row in 8 or 16 bits; `png` as a direct
+    dependency; Stop finishes the file with the rows done (the rest transparent); dumps
+    and resume per tile as now]
+15. Pre-1.13 id table. [Handmade from documentation, every 1.12.2 id and data value; states
+    from block entities (bed colour, flower pot, skull, banner, note block) read from them;
+    neighbour-dependent states (fence, wall, pane and bar connections, stair shape, upper
+    halves of doors and tall plants, snowy grass, chest type) set in one pass after the
+    load; the rest default]
+16. Pre-1.13 range. [Anvil saves 1.2–1.12.2; no McRegion (`.mcr`) or `.schematic`; old
+    biome bytes through `legacy::biome_name`; old entity ids renamed for paintings, item
+    frames and the seven mobs; a handmade NBT chunk as the fixture]
+17. Platforms. [No wgpu feature missing on Metal or DX12/Vulkan; pooled buffers stay under
+    `max_buffer_size`, like the streamed shader-pack upload]
+
+Answers (maintainer, 2026-12-08, all defaults).
 
 - [ ] 1. **Re-centring that keeps the overlap** (world, render, pt, sp). *Verify:* chunks in
       both areas aren't re-read.
@@ -3232,12 +3281,21 @@ Goal: bigger and smoother worlds. Items from [far-terrain.md](subsystems/far-ter
       Tiled frames)*: tiled frames written to disk tile by tile (EXR tiles, PNG rows) instead of
       put together in RAM, so the canvas cap can rise. *Verify:* a 32 768² render stays
       within a set memory bound and matches the in-RAM result at a size both can do.
-- [ ] 8. **Pre-1.13 saves** (world) *(M18 leftover, answer 15; world.md "Older saves")*:
+- [x] 8. **Pre-1.13 saves** (world) *(M18 leftover, answer 15; world.md "Older saves")*:
       numeric block ids and data values (`Blocks`, `Add`, `Data`) turned into today's
       block states through a handmade id table, with the old biome bytes, so 1.12 and older
       saves load (they fail with one log line since M18 task 7). The same table could
       later read MCEdit `.schematic` files (out of scope for M18, answer 3). *Verify:* a
       generated pre-1.13 chunk loads with today's names.
+      *Done:* 2026-12-08. `legacy/ids.rs` (every 1.12.2 id and data value, answer 15),
+      `legacy/numeric.rs` (chunk conversion; block-entity and vertical states),
+      `legacy/connect.rs` (fences, panes, walls, stairs, chests, redstone wire over the
+      grid after a load or live reload), `legacy::modernize_entity` (old entity ids, 2D
+      item-frame facing, painting names; answer 16). McRegion saves show "Made before 1.2:
+      not supported" (`LevelInfo::format_version`). Checked by `legacy/tests.rs` (a
+      handmade 1.12.2 chunk) and `ids.rs` tests; smoke-test row 136 is for the
+      maintainer. Not done (accepted): `.schematic`, item ids and damage values inside old
+      item frames, note-block instruments, vine tops and stem attachment.
 
 ### M23: Platforms & signing (planned)
 

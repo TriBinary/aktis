@@ -8,6 +8,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Saves from before 1.13 (1.2–1.12.2) load: numeric block ids and data values become
+  today's blocks through a handmade table, with fence, pane, wall, stair, chest, door and
+  redstone connections worked out from their neighbours, bed, banner, skull and flower-pot
+  looks from their block entities, old biomes, and old paintings, item frames, armor stands
+  and mobs. Saves from before 1.2 (McRegion) show "Made before 1.2: not supported".
+
 - Several open projects: up to 8 projects stay open as tabs in the workspace bar. New and
   Open add a tab instead of replacing the project; switching keeps each project's undo
   history, render queue and renders. Only the front project keeps its world loaded.

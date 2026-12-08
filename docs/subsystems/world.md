@@ -12,7 +12,8 @@ M10 (biomes, the saved player, live reload), M16 task 1 (block entities), M16 ta
 (item components, framed maps' pictures, text displays), M17 tasks 1–3 (mobs, armor
 stands, players, datapack painting variants), M17 task 6 (what special items carry:
 `ItemBlockData`), M18 task 1 (map tiles), M18 task 2 (chunk sets), M18 task 4
-(structure files), M18 task 7 (1.13–1.17 saves) and M18 task 8 (oversized chunks).
+(structure files), M18 task 7 (1.13–1.17 saves), M18 task 8 (oversized chunks) and M22
+task 8 (1.2–1.12.2 saves, see "Older saves").
 Implemented: `World::open` (reads `level.dat`), dimension folders, region reading, section
 palette decoding into a `BlockGrid` with interned block states, saved block and sky light
 (`BlockGrid::light`), `Selection` helpers, and reading paintings, item frames and display
@@ -40,7 +41,7 @@ its entities (see "Structure files"). The block light-level table lives here sin
 | Piece | Status | Notes |
 |---|---|---|
 | Save discovery | Working | Done in `aktis-assets` (`GameInstance::saves()`). |
-| `level.dat` | Working | Gzip NBT → `LevelInfo { name, data_version, version_name, spawn, spawn_dimension }`. |
+| `level.dat` | Working | Gzip NBT → `LevelInfo { name, data_version, version_name, spawn, spawn_dimension, format_version }` (`format_version`: `version`, `ANVIL` 19133 or `MC_REGION` 19132). |
 | Dimensions | Working | 26.x `dimensions/minecraft/{overworld,the_nether,the_end}/region/` first, then the older `region/`, `DIM-1/region/`, `DIM1/region/`. |
 | Region reading | Working | `fastanvil::Region` (zlib, gzip, uncompressed, LZ4). Each region file opened once per load. |
 | Section palettes | Working | See "File format" below. |
@@ -56,7 +57,7 @@ its entities (see "Structure files"). The block light-level table lives here sin
 | Far terrain (`lod`) | Working (M8 task 4) | Columns from `Heightmaps` + the two blocks they point at; see "Far terrain" below. |
 | Map tiles (`map`) | Working (M18 task 1) | One region file as far-terrain columns for the chunk map; see "Map tiles" below. |
 | Chunk sets (`chunks`) | Working (M18 task 2) | `ChunkSet`: free-shape selections, loaded through their bounding box; see "Chunk sets" below. |
-| Version range | Working (1.13–26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. 1.13–1.17 chunks are converted (M18 task 7, see "Older saves"). Pre-1.13 numeric ids `Planned` (roadmap M22 task 8). |
+| Version range | Working (1.2–26.3) | 1.18+ section layout; palette forms of 26.x and earlier both decode. 1.2–1.17 chunks are converted (M18 task 7, M22 task 8, see "Older saves"). McRegion saves (before 1.2) aren't read. |
 
 ### Loading
 
@@ -214,7 +215,7 @@ the far-terrain reader (so far terrain and the chunk map too) share it.
 
 | Data version | Layout | Handling |
 |---|---|---|
-| < 1451 (before 1.13) | `Blocks` byte arrays, numeric ids | Counted as `failed`; one log line per run. The Project panel says "Made before 1.13: not supported" (from `level.dat`) |
+| < 1451 (before 1.13; 1.2–1.12.2) | `Blocks` byte arrays, numeric ids | Converted through the id table (see "Before 1.13" below) |
 | 1451–2202 (1.13–1.14) | `Level.Biomes`: 256 ints, one per column | Each 4×4×4 cell takes the column near its middle |
 | 2203–2843 (1.15–1.17) | `Level.Biomes`: 1024 ints, cells `y·16 + z·4 + x` from y 0 | Section `Y` takes ints `Y·64…Y·64+63` |
 | < 2529 (before 1.16) | `BlockStates` and heightmaps span longs | Unpacked spanning (the other layout is tried if the length doesn't fit), packed again unspanned |
@@ -239,6 +240,39 @@ into, e.g. `mountains` → `windswept_hills`; others plains). Block names go thr
 
 A 26.x jar is assumed; older client jars aren't supported. Old worlds span y 0–255, so
 the default height of −64…319 finds nothing below 0.
+
+#### Before 1.13 (`legacy/ids.rs`, `legacy/numeric.rs`, `legacy/connect.rs`, M22 task 8)
+
+A chunk saved with numeric ids (data version below 1451, none before 1.9, or sections
+with `Blocks` and no `Palette`) goes through `numeric::convert` instead, into the same
+1.18+ NBT, so the detail loader, far terrain and the chunk map read it unchanged. Saves
+in the McRegion format (before 1.2: `.mcr` files, `level.dat` `version` 19132) aren't
+read; the Project panel says "Made before 1.2: not supported".
+
+| Old | Now |
+|---|---|
+| `Blocks` (4096 bytes) + `Add` (4096 nibbles, id bits 8–11) and `Data` (4096 nibbles), index `y·256 + z·16 + x` | `ids::flatten(id, data)`: one state per id and data value of 1.12.2, handmade from each id's documented data bits (colours, wood and stone types, facings, halves, axes, ages, levels, powered, …); one palette per section. Ids 1.12 doesn't define become `legacy:block_<id>` (shown as unknown) |
+| `Biomes`: 256 bytes, one per column (255 = unset → plains) | Like 1.13's 256 ints: each 4×4×4 cell takes the column near its middle, through `biome_name` |
+| `TerrainPopulated` 1 (or missing) / 0 | `Status` `minecraft:full` / not fully generated |
+| `LightPopulated` | `isLightOn` (only with light arrays); `BlockLight`, `SkyLight` as before |
+| `HeightMap` (light heights, not motion) | Dropped: far terrain scans the blocks |
+| `TileEntities`, ids `Sign`, `Banner`, `Skull`, `FlowerPot` before 1.11 | `block_entities`, `minecraft:` ids; skulls' `Owner` → `SkullOwner`; banner `Base` and pattern `Color` are dye-damage numbers (0 black … 15 white), turned into today's (15 − n); pattern codes (`bs`, `cbo`, …) into ids (`minecraft:stripe_bottom`, …) |
+
+States that 1.12 kept outside the id and data value:
+
+| From | States | Where |
+|---|---|---|
+| The block entity (same chunk) | Bed colour (`color`, default red), potted plant (`Item` name or old number + `Data`), skull type and floor rotation (`SkullType`, `Rot`), banner colour (`Base`) | `numeric` |
+| The block above or below (same chunk) | Door halves share facing and open (lower) with hinge and powered (upper); a tall plant's upper half takes the lower half's name (`tall_grass` without one); grass, podzol and mycelium are snowy under snow | `numeric` |
+| Sideways neighbours (maybe the next chunk) | Fences (same kind, gates across their opening, solid blocks), panes and bars (panes, walls, solid incl. glass), walls (`low`/`none`, `up` unless straight), stair shapes (inner/outer from the stairs in front and behind), chest pairs (`left`/`right`), redstone wire (`side`, `up`, a line with one connection) | `connect::connect` over the grid, after every load and live reload, for the converted chunks only (they carry an `AktisPreFlattening` tag); "solid" guessed from the name |
+
+Entities in old chunks (`modernize_entity`): ids before 1.11 (`Painting`, `ItemFrame`,
+`ArmorStand`, `MushroomCow`, `Cow`, `Pig`, `Sheep`, `Chicken`, `Squid`) get `minecraft:`
+ids; item frames' 2D `Facing` (0 south, 1 west, 2 north, 3 east) becomes the 3D byte;
+painting names (`SkullAndRoses`) become ids (`minecraft:skull_and_roses`). `level.dat`
+without a data version (before 1.9) also reads entities from the chunks. Not converted:
+item ids and damage values inside frames and on armor stands (`minecraft:wool` with
+damage 14 shows as unknown), note-block instruments, vine tops, stems' attachment.
 
 ### Block grid
 
@@ -433,8 +467,12 @@ entries inside the selection are kept; reloading a chunk (live reload) drops its
 - Older saves (M18 task 7): the rename table covers only renames that change a model;
   other old states (e.g. a property the game later changed) may show as unknown. Old
   entities and block entities go through today's readers; fields that changed name since
-  are lost. Pre-1.13 saves aren't read (roadmap M22 task 8). (Default: add renames when
-  seen.)
+  are lost. (Default: add renames when seen.)
+- Pre-1.13 saves (M22 task 8): items inside old item frames and on armor stands keep
+  their old ids and damage values, so flattened items (coloured wool, logs, dyes) show
+  as unknown; a reloaded chunk's neighbours keep their connections from the last load;
+  fences, panes and walls guess "solid" by name. Not checked against a real 1.12 save yet
+  (smoke-test row 136). (Default: accept; add an item table if frames show it.)
 - Oversized chunks (M18 task 8): the LZ4 and custom compressions of `.mcc` files aren't
   covered by a fixture (the game writes zlib by default). (Default: test LZ4 if a save uses
   it.)

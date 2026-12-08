@@ -5,7 +5,8 @@
 | **Back project** | An open project that isn't in front: its state is kept on the CPU and its world unloaded until its tab is clicked (`tabs::BackProject`, ADR 0049). |
 | **Client jar** | The Minecraft Java Edition client (vanilla: `versions/<v>/<v>.jar`; Prism and MultiMC forks: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`; CurseForge: `Install/versions/<v>/<v>.jar`; Modrinth App: `meta/versions/<v>/<v>.jar`); a zip with vanilla assets. |
 | **Game instance** | A game folder (`saves/`, `resourcepacks/`) plus the client jar of its version (`aktis_assets::GameInstance`). One per version for vanilla, one per instance or profile for the other launchers (Prism, MultiMC forks, CurseForge, Modrinth App). |
-| **Flattening** | The 1.13 change (data version 1451) from numeric block ids to named block states. Aktis reads saves from 1.13 on; 1.13–1.17 chunks are converted to the 1.18+ layout (`aktis_world::legacy`, M18 task 7). |
+| **Flattening** | The 1.13 change (data version 1451) from numeric block ids to named block states. Aktis reads saves from 1.2 on: 1.13–1.17 chunks are converted to the 1.18+ layout (`aktis_world::legacy`, M18 task 7), older ones through a numeric id table (M22 task 8). |
+| **McRegion** | The region format before 1.2 (`.mcr` files, `level.dat` `version` 19132). Not read; Anvil (`.mca`, 19133) is. |
 | **Oversized chunk** | A chunk over 255 sectors (about 1 MiB compressed), which the game saves in its own `c.<x>.<z>.mcc` file next to the region; read since M18 task 8 (`region.rs`). |
 | **Mod jar** | A jar in a game folder's `mods/` (Fabric, Forge, NeoForge, Quilt). Aktis reads only its `assets/` and `data/`, between the client jar and the resource packs (M18 task 6); it never runs mod code. |
 | **Game folder** | The folder holding `saves/` and `resourcepacks/` (vanilla root, a Prism or MultiMC instance's `.minecraft`/`minecraft`, or the CurseForge instance or Modrinth profile folder itself). |

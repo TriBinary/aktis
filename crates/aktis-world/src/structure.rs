@@ -13,7 +13,7 @@
 //! load (sky by column, block light spread from lamps): structures carry none. Block names
 //! are used as saved; biomes are plains. `structure_void` is air.
 
-mod light;
+pub(crate) mod light;
 mod litematica;
 mod sponge;
 mod vanilla;

@@ -55,7 +55,7 @@ pub use entities::{
     ItemFrame, ItemStack, Painting, PaintingRef, TextAlign, TextDisplay,
 };
 pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
-pub use level::LevelInfo;
+pub use level::{ANVIL, LevelInfo, MC_REGION};
 pub use light::{ChunkLight, Light, LightData, Nibbles, SectionLight};
 pub use living::{ArmorStand, Equipment, Mob, MobKind, PlayerData, Pose};
 pub use load::LoadStats;
@@ -307,7 +307,7 @@ impl World {
     /// save's map files). Painting variants the save's enabled datapacks define are resolved
     /// into [`PaintingRef::Inline`]. A dimension without an entity folder has no entities,
     /// unless the save is older than 20w45a: its entities are read from the chunks (M18
-    /// task 7). Unreadable chunks and entities are counted in [`EntityStats`].
+    /// task 7; saves without a data version, before 1.9, too). Unreadable chunks and entities are counted in [`EntityStats`].
     pub fn load_entities(
         &self,
         dim: Dimension,
@@ -316,7 +316,7 @@ impl World {
         let in_chunks = self
             .info
             .data_version
-            .is_some_and(|v| (legacy::FLATTENING..legacy::ENTITY_FILES).contains(&v));
+            .is_none_or(|v| v < legacy::ENTITY_FILES);
         let dir = self
             .entity_dir(dim)
             .or_else(|| self.region_dir(dim).filter(|_| in_chunks));

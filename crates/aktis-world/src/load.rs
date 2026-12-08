@@ -3,7 +3,7 @@
 //! Chunk format handled (1.18+ with 26.x palettes):
 //! `{Status, sections: [{Y, block_states: {palette, data}}]}`. Palette entries may be a plain
 //! string id, `{"": id}` (a string wrapped inside a mixed list), `{id, properties}` (26.x) or
-//! `{Name, Properties}` (before 26.x). 1.13–1.17 chunks (a `Level` compound) are converted
+//! `{Name, Properties}` (before 26.x). 1.2–1.17 chunks (a `Level` compound) are converted
 //! to this layout first ([`crate::legacy`], M18 task 7).
 
 use std::collections::BTreeMap;
@@ -67,6 +67,7 @@ fn load_batched(
     let mut done = 0;
     let mut grid = BlockGrid::new(*selection);
     let mut stats = LoadStats::default();
+    let mut pre_flattening = Vec::new();
 
     // Regions are read and their chunks parsed in parallel (decompression and NBT parsing
     // are most of the time), a batch at a time to bound memory and keep progress moving.
@@ -93,9 +94,13 @@ fn load_batched(
                 ChunkRead::Failed => stats.failed += 1,
                 ChunkRead::Parsed(c) => {
                     let (cx, cz) = (c.cx, c.cz);
+                    let old = c.pre_flattening;
                     match merge_chunk(c, &mut grid, &mut builds) {
                         Ok(()) => {
                             stats.loaded += 1;
+                            if old {
+                                pre_flattening.push((cx, cz));
+                            }
                             if !grid.light_data().has_chunk(cx, cz) {
                                 stats.unlit += 1;
                             }
@@ -118,6 +123,7 @@ fn load_batched(
         }
         start = end;
     }
+    crate::legacy::connect::connect(&mut grid, &pre_flattening)?;
     let (block_arrays, sky_arrays) = grid.light_data().array_count();
     log::info!(
         "loaded {} chunks ({} missing, {} not fully generated, {} failed, {} without light), {} sections, {} block states, {} block entities, light arrays {block_arrays} block / {sky_arrays} sky",
@@ -154,6 +160,7 @@ pub(crate) fn reload(
     }
     let mut stats = LoadStats::default();
     let mut builds = Vec::new();
+    let mut pre_flattening = Vec::new();
     for (r, chunks) in by_region {
         let read = read_region(region_dir, r, &chunks, &selection)?;
         for (&(cx, cz), chunk) in chunks.iter().zip(read) {
@@ -166,9 +173,13 @@ pub(crate) fn reload(
                 ChunkRead::Failed => stats.failed += 1,
                 ChunkRead::Parsed(c) => {
                     grid.clear_chunk(cx, cz);
+                    let old = c.pre_flattening;
                     match merge_chunk(c, grid, &mut builds) {
                         Ok(()) => {
                             stats.loaded += 1;
+                            if old {
+                                pre_flattening.push((cx, cz));
+                            }
                             if !grid.light_data().has_chunk(cx, cz) {
                                 stats.unlit += 1;
                             }
@@ -186,6 +197,7 @@ pub(crate) fn reload(
     for (key, section) in builds.into_iter().map(build_section) {
         grid.insert_section(key, section);
     }
+    crate::legacy::connect::connect(grid, &pre_flattening)?;
     log::info!(
         "reloaded {} chunks ({} gone, {} not fully generated, {} failed)",
         stats.loaded,
@@ -225,6 +237,9 @@ struct ParsedChunk {
     biomes: Vec<(i8, Vec<String>, Option<Vec<i64>>)>,
     /// Kept block entities inside the selection (M16).
     block_entities: Vec<crate::BlockEntity>,
+    /// Converted from numeric block ids (before 1.13): [`crate::legacy::connect`] runs over
+    /// it once the grid is loaded (M22 task 8).
+    pre_flattening: bool,
     /// The first invalid section's palette and why it's invalid: the chunk counts as failed
     /// after the sections before it (as the sequential loader did, which interned that
     /// palette before finding the problem and read no further).
@@ -416,6 +431,7 @@ fn parse_chunk(
         sections,
         biomes,
         block_entities,
+        pre_flattening: chunk.pre_flattening.unwrap_or(0) != 0,
         failure,
     }))
 }
@@ -566,6 +582,9 @@ struct RawChunk {
     status: Option<String>,
     #[serde(rename = "isLightOn")]
     is_light_on: Option<i8>,
+    /// Set on chunks converted from numeric ids (`legacy::numeric::PRE_FLATTENING_TAG`).
+    #[serde(rename = "AktisPreFlattening")]
+    pre_flattening: Option<i8>,
     #[serde(default)]
     sections: Vec<RawSection>,
     #[serde(default)]

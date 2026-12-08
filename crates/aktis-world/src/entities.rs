@@ -249,7 +249,7 @@ pub struct EntityStats {
 
 /// Reads the supported entities inside `selection` from the entity region files in `dir`
 /// (`Entities`), or from the chunk region files of a save before 20w45a, which keep them in
-/// `Level.Entities` (M18 task 7). A missing folder or region file just means no entities.
+/// `Level.Entities` (M18 task 7; before 1.13 through [`crate::legacy::modernize_entity`]). A missing folder or region file just means no entities.
 pub(crate) fn load(
     dir: &Path,
     selection: &Selection,
@@ -298,9 +298,19 @@ pub(crate) fn load(
             stats.chunks += 1;
             let list = get(&root, &["Entities"])
                 .or_else(|| get(&root, &["Level"]).and_then(|l| get(l, &["Entities"])));
+            // Before 1.13 (M22 task 8): old ids, 2D item-frame facing, old painting names.
+            let pre_flattening = get(&root, &["Level"]).is_some()
+                && int(&root, &["DataVersion"])
+                    .is_none_or(|v| v < i64::from(crate::legacy::FLATTENING));
             if let Some(Value::List(list)) = list {
                 for e in list {
-                    collect(e, selection, &mut entities, &mut stats);
+                    if pre_flattening {
+                        let mut e = e.clone();
+                        crate::legacy::modernize_entity(&mut e);
+                        collect(&e, selection, &mut entities, &mut stats);
+                    } else {
+                        collect(e, selection, &mut entities, &mut stats);
+                    }
                 }
             }
         }

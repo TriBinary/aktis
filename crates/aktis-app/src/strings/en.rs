@@ -730,7 +730,7 @@ strings! {
     clear: "Clear",
     file_not_found: "File not found",
     open_in_minecraft: "Open in Minecraft",
-    made_before_1_13_not_supported: "Made before 1.13: not supported",
+    made_before_1_2_not_supported: "Made before 1.2: not supported",
     mod_jars: "{mods} mod jars",
     live_reload_2: "Live reload",
     reads_chunks_again_when_the_game: "Reads chunks again when the game saves them",
