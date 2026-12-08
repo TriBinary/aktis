@@ -105,6 +105,9 @@ pub struct JobSpec {
     pub dumps: Option<crate::dumps::DumpPlan>,
     /// Path tracer: added to every sample index (the command line's `--seed-offset`).
     pub seed_offset: u32,
+    /// Each frame's detail area is centred on that frame's camera chunk (M22 task 2,
+    /// `[output] follow_camera`): the world moves before a frame whose chunk differs.
+    pub follow_camera: bool,
 }
 
 impl JobSpec {
@@ -142,6 +145,16 @@ impl JobSpec {
     /// The motion blur snapshots of `frame` (see [`crate::playback::shutter`]).
     pub fn shutter_at(&self, frame: u32) -> Vec<aktis_scene::Camera> {
         crate::playback::shutter(&self.timeline, &self.scene, frame, self.shutter_angle)
+    }
+
+    /// The chunk (x, z) of `frame`'s camera: where a [`Self::follow_camera`] job centres
+    /// the detail area for it, with no slack.
+    pub fn area_at(&self, frame: u32) -> (i32, i32) {
+        let p = self.scene_at(frame).camera.position;
+        (
+            (p.x.floor() as i32).div_euclid(16),
+            (p.z.floor() as i32).div_euclid(16),
+        )
     }
 
     /// The engines' clock for `frame`.

@@ -218,7 +218,7 @@ pub enum TextureMap {
 }
 
 /// One animated layer of one array.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Entry {
     layer: u32,
     map: TextureMap,
@@ -229,7 +229,7 @@ struct Entry {
 
 /// Every animated layer of a [`crate::TextureArray`] (albedo and LabPBR maps), with each
 /// frame's mips at the array's layer size. Empty when nothing animates.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct TextureAnimations {
     size: u32,
     entries: Vec<Entry>,

@@ -497,6 +497,10 @@ pub struct JobRunner {
     temporal: Option<Temporal>,
     /// A small picture of the current tiled frame.
     overview: Option<Overview>,
+    /// The chunk the world's detail area is centred on, as the app last said
+    /// ([`Self::set_area`]); `None` until it says. Only a [`JobSpec::follow_camera`] job
+    /// looks at it.
+    area: Option<(i32, i32)>,
 }
 
 impl std::fmt::Debug for JobRunner {
@@ -574,6 +578,42 @@ impl JobRunner {
             begun: None,
             temporal,
             overview: None,
+            area: None,
+        }
+    }
+
+    /// A [`JobSpec::follow_camera`] job about to start a frame whose camera chunk isn't
+    /// the area's centre: the frame and that chunk. The job waits until the app has moved the world
+    /// there and called [`Self::set_area`] (or [`Self::stop_following`]).
+    pub fn next_area(&self) -> Option<(u32, (i32, i32))> {
+        if !self.spec.follow_camera
+            || self.current.is_some()
+            || !matches!(self.status, JobStatus::Rendering)
+        {
+            return None;
+        }
+        let frame = *self.todo.get(self.next)?;
+        let wanted = self.spec.area_at(frame);
+        (self.area != Some(wanted)).then_some((frame, wanted))
+    }
+
+    /// The world's detail area is centred on `chunk` now.
+    pub fn set_area(&mut self, chunk: (i32, i32)) {
+        self.area = Some(chunk);
+    }
+
+    /// The world can't move (a chunk set or a structure): frames render where it is.
+    pub fn stop_following(&mut self) {
+        if self.spec.follow_camera {
+            log::info!("job: this world can't follow the camera");
+            self.spec.follow_camera = false;
+        }
+    }
+
+    /// Fails the job with `message` (the app couldn't prepare a frame).
+    pub fn abort(&mut self, message: String, engines: &mut JobEngines<'_>) {
+        if self.status.is_active() {
+            self.fail(message, engines);
         }
     }
 
@@ -745,6 +785,9 @@ impl JobRunner {
                     let holding = !matches!(self.status, JobStatus::Rendering);
                     if ending || holding || self.in_flight.len() >= MAX_IN_FLIGHT {
                         break;
+                    }
+                    if self.next_area().is_some() {
+                        break; // the app moves the world first
                     }
                     self.start_frame(gpu, engines);
                     if std::mem::take(&mut self.materials_changed) {

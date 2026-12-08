@@ -646,6 +646,31 @@ impl ShaderPacks {
         self.engine.set_prop_source(Some(w.prop_source()));
     }
 
+    /// Gives the renderer `w`'s grown texture array as its atlas, keeping the pack
+    /// geometry (M22 task 2): the atlas keeps the old grid while the new layers fit its
+    /// empty tiles. When they don't, the world geometry is released and built again on
+    /// the next [`Self::sync`]. Does nothing when the renderer doesn't hold world version
+    /// `version`.
+    pub fn set_textures(&mut self, gpu: &GpuContext, version: u64, w: &PackWorld) {
+        if !self.holds_world(version) {
+            return;
+        }
+        let Some(renderer) = self.engine.renderer_mut() else {
+            return;
+        };
+        let max = gpu.device.limits().max_texture_dimension_2d;
+        let grown = renderer
+            .atlas_layout()
+            .and_then(|old| Atlas::grown(w.assets.textures(), old, max));
+        match grown {
+            Some(atlas) => renderer.set_atlas(gpu, &atlas),
+            None => {
+                log::info!("shader pack: the grown textures need a new atlas; rebuilding");
+                self.release_world();
+            }
+        }
+    }
+
     /// Compiles the chosen pack again on the next [`Self::sync`] (after editing its files).
     pub fn reload(&mut self) {
         self.force = true;

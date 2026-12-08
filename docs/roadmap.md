@@ -3288,8 +3288,27 @@ hide what the cut shows (measured 47 % fewer quads at radius 8, against 10 % wit
       whole with changed chunks re-meshed; anything that can't patch rebuilds engine
       geometry from the merged blocks; the trigger stays `max(D/2, 2)` until task 2; a
       moved-equals-fresh test, the flight measured before and after, one commit message.
-- [ ] 2. **Chunk streaming** around the camera. *Verify:* memory stays inside the budget on a
-      long camera path.
+- [x] 2. **Chunk streaming** around the camera. *Verify:* memory stays inside the budget on a
+      long camera path. *Done (2026-12-08):* the area slides to the camera's chunk once the
+      camera is two chunks out; texture arrays grow in place (`TextureArray::extended`,
+      engines' `set_textures`, `Atlas::grown`); Follow camera jobs move the world before
+      each frame (app: a move, command line: a fresh load); `real_world_streaming_flight`
+      on `Test`: 62 slides over 2 000 blocks, none rebuilt, peak 542 MiB against a 1 994 MiB
+      estimate (far-terrain.md → "Re-centring"); ADR 0051 amended.
+      Answers (maintainer, 2026-12-08, all defaults): the detail square keeps
+      radius D and its centre moves to the camera's chunk once the camera is more than 1
+      chunk away (`recentre_target` becomes this rule); one slide at a time, the next
+      jumping to where the camera is then; far terrain moves with every slide, its engine
+      geometry rebuilt whole (measured; patching by chunk stays a follow-up); task 1's
+      default 3 amended: new texture layers are appended so old layer numbers stay valid,
+      engines upload only the new array and keep their geometry, a full rebuild only when
+      the layer size changes or the array passes the device limit; slides pause during a
+      load, playback, a queue run or a job, and with a custom Centre; render jobs get a
+      per-job Follow camera (`[output] follow_camera`, snapshotted into queued jobs, one
+      toggle, no CLI flag), each frame's area centred on its camera's chunk with no slack,
+      moved synchronously before the frame; an opt-in `real_world_streaming_flight`
+      (~2 000 blocks, macOS footprint under the budget estimate) and a handmade-save slide
+      test; no new indicator; ADR 0051 amended; one commit message.
 - [x] 3. **Hiding unseen cave faces** (render). *Verify:* fewer quads, same image from the
       surface.
       *Done:* 2026-12-08. `mesh/caves.rs`: `CaveMask` flood-fills every cell that isn't a

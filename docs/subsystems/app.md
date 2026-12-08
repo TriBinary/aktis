@@ -1093,11 +1093,12 @@ memory…", a path tracer is marked unavailable (the preview still works), and a
 build fails with "the GPU can't hold this world's shader-pack geometry" instead of the app
 ending on wgpu's uncaptured-error panic.
 
-### Re-centring (M8 task 9; keeps the overlap since M22 task 1)
+### Re-centring (M8 task 9; keeps the overlap since M22 task 1; streams since task 2)
 
-`maybe_recentre` runs each frame after `poll_load` and `poll_move`: when the shown camera is
-more than half the detail radius (at least 2 chunks) from the loaded centre
-(`loader::recentre_target`), it starts a move to the camera (`start_move`); the old world
+`maybe_recentre` runs each frame after `poll_load` and `poll_move`: when the shown camera's
+chunk is more than `SLIDE_SLACK` (1) chunk from the loaded centre's chunk
+(`loader::recentre_target`; half the detail radius before M22 task 2), it starts a move to
+the camera (`start_move`, seeded at the camera's block for the cave mask); the old world
 stays on screen meanwhile. It waits while a load, a move or a live reload runs, during
 playback, while the render queue or a job runs, and does nothing when the Project panel's
 Centre is custom (worlds loaded with Spawn, or already re-centred
@@ -1115,16 +1116,34 @@ leaving chunks emptied, the mesh's selection moved, then each resident engine's
 `update_world` and far upload, the prop sources, and material overrides resolved again. The
 world version doesn't change; live reload starts watching the new area.
 
-It rebuilds the world from the moved blocks instead (`start_load` with `Reuse`, no chunks
-read, camera kept) when the new texture array differs (`TextureArray::same_layers`: a new
-block texture, sign text, banner or head), when the selection's corner is more than
+The assets are built over the shown texture array (`mesh_assets` with a base,
+`MeshAssets::build_over`): new textures are appended as new layers (`TextureArray::extended`,
+M22 task 2), and `apply_move` uploads the grown array to each resident engine before the
+chunks (`PreviewRenderer::set_textures`, `PathTracer::set_textures`,
+`ShaderPacks::set_textures`, which keeps the pack's atlas grid while the new layers fit its
+spare tiles, `Atlas::grown`, and otherwise frees the pack's world geometry so it is built
+again). It rebuilds the world from the moved blocks instead (`start_load` with `Reuse`, no
+chunks read, camera kept) when the grown array doesn't keep the old layers or passes the
+GPU's layer limit (`TextureArray::keeps_layers`, `max_texture_array_layers`), when an engine
+can't take the new array, when the selection's corner is more than
 `MAX_ORIGIN_DRIFT` (4 096) blocks from the mesh origin, when engine geometry is being built
 or something else holds the kept mesh, or when the path tracer can't patch. A failed move
 records its chunk (`recentre_failed`) and isn't retried there; a move started before a load
 or another world is dropped. Tests: `a_moved_area_meshes_like_a_fresh_load` (only the
 entering column read, the patched mesh equal to a fresh load's, a new block state without a
-rebuild, the origin limit). Timings:
-[far-terrain.md → Re-centring](far-terrain.md#re-centring-task-9-working).
+rebuild, its texture appended, the origin limit). Timings:
+[far-terrain.md → Re-centring](far-terrain.md#re-centring-task-9-working-chunk-streaming-since-m22-task-2).
+
+**Follow camera jobs (M22 task 2).** A job with `[output] follow_camera` (the Deliver page's
+Follow camera toggle, snapshotted with the job and saved in `queue.toml` through its project
+text) stops before each frame whose camera chunk (`JobSpec::area_at`) isn't the area's
+centre (`JobRunner::next_area`). `step_queue` then calls `follow_job_camera`, which starts a
+move to that chunk (seeded at the frame's camera), waits for it (or its rebuild) and for the
+job's engine geometry or shader pack, and tells the job (`JobRunner::set_area`). The area
+moves even with a custom Centre; a chunk set or a structure doesn't follow
+(`stop_following`). A move or rebuild that leaves the area elsewhere fails the job ("moving
+the area failed: …"). The command line does the same with a fresh load round the chunk
+(`Stage::follow`). Test: `a_follow_camera_job_waits_for_each_new_chunk`.
 
 ### GPU device
 

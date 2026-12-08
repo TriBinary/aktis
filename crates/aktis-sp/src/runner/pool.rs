@@ -256,6 +256,15 @@ impl ShaderPackRenderer {
         self.resources.set_atlas(atlas.upload(gpu), atlas.size());
     }
 
+    /// Uploads `atlas` in place of the world's, keeping its geometry: it must lay every
+    /// tile out where the old one did ([`Atlas::grown`], M22 task 2).
+    pub fn set_atlas(&mut self, gpu: &GpuContext, atlas: &Atlas) {
+        self.atlas_layout = Some(atlas.layout());
+        self.atlas_animator =
+            aktis_render::textures::TextureAnimator::new(atlas.animations().clone());
+        self.resources.set_atlas(atlas.upload(gpu), atlas.size());
+    }
+
     /// Replaces the geometry of the given chunk columns with their sections (a live
     /// reload, M22 task 5): `chunks` lists each changed chunk with its pack sections in mesh
     /// order (none for a chunk that is now empty). Only their ranges are rewritten; a chunk

@@ -591,6 +591,8 @@ strings! {
     drops_transparency: "Drops transparency",
     crf: "CRF",
     keep_frames: "Keep frames",
+    follow_camera: "Follow camera",
+    moving_the_area_failed: "moving the area failed: {e}",
     not_found: "Not found",
     choose_ffmpeg: "Choose ffmpeg",
     auto: "Auto",

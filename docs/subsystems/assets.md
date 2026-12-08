@@ -399,10 +399,18 @@ one array with a cap: ADR 0009.
 Upload layout: `mip_data(level)` holds all layers back to back, `(size >> level)²` texels
 each, rows top to bottom; one `write_texture` per mip level.
 
-`same_layers(&other)` (M22 task 1): the same size, names, pixels, alpha kinds and LabPBR
-maps, so geometry built against one array draws right with the other uploaded. A moved
-selection keeps the engines' textures only when its new array passes; layers are sorted by
-name, so one new texture shifts the rest. Test: `same_layers_compares_names_and_pixels`.
+`keeps_layers(&old)` (M22 task 1, prefix check since task 2): the same size, LabPBR maps
+and mips, and every layer of `old` at the same index with the same name, pixels and alpha
+kind, so geometry built against `old` draws right with this array uploaded.
+
+`extended(stack, textures, images, max_size)` (M22 task 2): this array with the textures and
+generated images (sign text, banners, heads…) it lacks appended as new layers, in name
+order, so old layer numbers stay valid. Images already held are found by content
+(`image_key`: size and a hash of the pixels) and keep their rects. `None` when the array has
+LabPBR maps, when new layers would need a bigger layer size than the array's, or when the
+size is past `max_size`; the caller then builds a fresh array (layers sorted by name).
+Used by `MeshAssets::build_over` when a slide's blocks need new textures. Tests:
+`keeps_layers_compares_names_and_pixels`, `an_extended_array_keeps_its_layers_and_appends`.
 
 **Animated textures** (M20 task 2, `animation.rs`): `TextureArray::animations()` is an
 `Arc<TextureAnimations>` with one entry per animated layer and array (albedo, `_n`, `_s`):

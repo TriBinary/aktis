@@ -612,10 +612,17 @@ pub(crate) mod tests {
 
     /// A client jar where stone and dirt are full cubes (no textures).
     pub(in crate::app) fn write_jar(jar: &Path) {
+        write_jar_with(jar, false);
+    }
+
+    /// [`write_jar`]; `textured` gives each block its own 16 px texture (stone grey, dirt
+    /// brown) instead of the one missing texture they share.
+    pub(in crate::app) fn write_jar_with(jar: &Path, textured: bool) {
         let mut zip = zip::ZipWriter::new(std::fs::File::create(jar).unwrap());
         let opts = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
-        for block in ["stone", "dirt"] {
+        for (block, rgb) in [("stone", [128, 128, 128]), ("dirt", [134, 96, 67])] {
+            let texture = if textured { block } else { "x" };
             let files = [
                 (
                     format!("assets/minecraft/blockstates/{block}.json"),
@@ -623,19 +630,31 @@ pub(crate) mod tests {
                 ),
                 (
                     format!("assets/minecraft/models/block/{block}.json"),
-                    r##"{"textures": {"all": "block/x"}, "elements": [{"from": [0,0,0],
+                    r##"{"textures": {"all": "block/TEX"}, "elements": [{"from": [0,0,0],
                         "to": [16,16,16], "faces": {"up": {"texture": "#all", "cullface": "up"},
                         "down": {"texture": "#all", "cullface": "down"},
                         "north": {"texture": "#all", "cullface": "north"},
                         "south": {"texture": "#all", "cullface": "south"},
                         "west": {"texture": "#all", "cullface": "west"},
                         "east": {"texture": "#all", "cullface": "east"}}}]}"##
-                        .to_owned(),
+                        .replace("TEX", texture),
                 ),
             ];
             for (name, text) in files {
                 zip.start_file(name, opts).unwrap();
                 zip.write_all(text.as_bytes()).unwrap();
+            }
+            if textured {
+                let img = image::RgbaImage::from_pixel(
+                    16,
+                    16,
+                    image::Rgba([rgb[0], rgb[1], rgb[2], 255]),
+                );
+                let mut png = std::io::Cursor::new(Vec::new());
+                img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+                zip.start_file(format!("assets/minecraft/textures/block/{block}.png"), opts)
+                    .unwrap();
+                zip.write_all(&png.into_inner()).unwrap();
             }
         }
         zip.finish().unwrap();

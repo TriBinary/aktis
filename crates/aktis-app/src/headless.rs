@@ -404,6 +404,8 @@ struct LoadedWorldData {
     pack: Option<(PathBuf, aktis_sp::OptionValues)>,
     /// The prop skins loaded with it (M17 task 4).
     prop_assets: crate::loader::PropAssets,
+    /// The detail area's centre (block).
+    center: glam::IVec3,
 }
 
 /// A GPU device of its own, with every limit the adapter has and timestamps when there.
@@ -447,52 +449,8 @@ impl Stage {
     /// Loads `project`'s world for `engine` (unless it's on the engines already) and gives
     /// the engines the job's scene data.
     fn prepare(&mut self, project: &ProjectFile, spec: &JobSpec) -> Result<(), Failure> {
-        let request = project
-            .request()
-            .map_err(|missing| Failure::Render(missing.join(" ")))?;
-        let engine = spec.engine;
-        let skins = crate::loader::prop_assets(self.root.as_deref(), &spec.scene.props);
-        let loaded = self
-            .world
-            .as_ref()
-            .is_some_and(|(r, e, d)| *r == request && *e == engine && d.prop_assets == skins);
-        if !loaded {
-            self.world = None;
-            self.preview.clear_world();
-            self.pt.clear_world();
-            self.sp.set_renderer(None);
-            // A Spawn world loads around the keyed camera at the job's first frame (M20
-            // task 4); the request itself stays as the project wrote it.
-            let mut load = request.clone();
-            let keyed = spec
-                .timeline
-                .position_path()
-                .map(|_| spec.scene_at(spec.frames.start).camera.position);
-            if let Some(centre) = crate::loader::keyed_centre(&request, false, keyed) {
-                load.center = Some(centre);
-            }
-            // Hide caves keeps the cave the job starts in (M22 task 3).
-            let seed = spec
-                .scene_at(spec.frames.start)
-                .camera
-                .position
-                .floor()
-                .as_ivec3();
-            let world = load_world(load, skins.clone(), engine, Some(seed))?;
-            let mut data = self.upload(world, engine)?;
-            data.prop_assets = skins;
-            self.world = Some((request, engine, data));
-        }
-        let (_, _, data) = self.world.as_mut().expect("just loaded");
+        self.prepare_world(project, spec, None)?;
         let scene = &spec.scene;
-        if engine == EngineChoice::PathTracer {
-            self.pt
-                .set_materials(aktis_pt::materials::MaterialMap::resolve(
-                    &scene.materials,
-                    data.grid.states(),
-                    &data.tags,
-                ));
-        }
         let root = self.root.as_deref();
         let mask = crate::lens::resolve(&scene.camera.aperture_mask, root)
             .map(|p| crate::lens::load(&p))
@@ -518,6 +476,92 @@ impl Stage {
         .map_err(|e| fail(format!("sky image: {e}")))?;
         self.pt.set_sky_image(sky.clone());
         self.preview.set_sky_image(sky);
+        Ok(())
+    }
+
+    /// A Follow camera job waits for `frame` (M22 task 2): loads the world again with its
+    /// detail area centred on `chunk`, that frame's camera chunk, unless it is already.
+    /// `Ok(false)` when the world can't move (a chunk set or a structure).
+    fn follow(
+        &mut self,
+        project: &ProjectFile,
+        spec: &JobSpec,
+        frame: u32,
+        chunk: (i32, i32),
+    ) -> Result<bool, Failure> {
+        let request = project
+            .request()
+            .map_err(|missing| Failure::Render(missing.join(" ")))?;
+        if request.chunks.is_some() || request.structure.is_some() {
+            return Ok(false);
+        }
+        let at = self
+            .world
+            .as_ref()
+            .map(|(_, _, d)| (d.center.x.div_euclid(16), d.center.z.div_euclid(16)));
+        if at != Some(chunk) {
+            eprintln!("moving the detail area to chunk {}, {}", chunk.0, chunk.1);
+            self.prepare_world(project, spec, Some((frame, chunk)))?;
+        }
+        Ok(true)
+    }
+
+    /// The world part of [`Self::prepare`]: the world (centred on `follow`'s chunk, seeded
+    /// at its frame's camera, when given), the path tracer's materials and the shader pack.
+    fn prepare_world(
+        &mut self,
+        project: &ProjectFile,
+        spec: &JobSpec,
+        follow: Option<(u32, (i32, i32))>,
+    ) -> Result<(), Failure> {
+        let mut request = project
+            .request()
+            .map_err(|missing| Failure::Render(missing.join(" ")))?;
+        // A followed area is part of what's loaded.
+        if let Some((_, (x, z))) = follow {
+            request.center = Some((x * 16 + 8, z * 16 + 8));
+        }
+        let first = follow.map_or(spec.frames.start, |(frame, _)| frame);
+        let engine = spec.engine;
+        let skins = crate::loader::prop_assets(self.root.as_deref(), &spec.scene.props);
+        let loaded = self
+            .world
+            .as_ref()
+            .is_some_and(|(r, e, d)| *r == request && *e == engine && d.prop_assets == skins);
+        if !loaded {
+            self.world = None;
+            self.preview.clear_world();
+            self.pt.clear_world();
+            self.sp.set_renderer(None);
+            // A Spawn world loads around the keyed camera at the job's first frame (M20
+            // task 4); the request itself stays as the project wrote it.
+            let mut load = request.clone();
+            let keyed = spec
+                .timeline
+                .position_path()
+                .map(|_| spec.scene_at(spec.frames.start).camera.position);
+            if follow.is_none()
+                && let Some(centre) = crate::loader::keyed_centre(&request, false, keyed)
+            {
+                load.center = Some(centre);
+            }
+            // Hide caves keeps the cave the job starts in (M22 task 3).
+            let seed = spec.scene_at(first).camera.position.floor().as_ivec3();
+            let world = load_world(load, skins.clone(), engine, Some(seed))?;
+            let mut data = self.upload(world, engine)?;
+            data.prop_assets = skins;
+            self.world = Some((request, engine, data));
+        }
+        let (_, _, data) = self.world.as_mut().expect("just loaded");
+        let scene = &spec.scene;
+        if engine == EngineChoice::PathTracer {
+            self.pt
+                .set_materials(aktis_pt::materials::MaterialMap::resolve(
+                    &scene.materials,
+                    data.grid.states(),
+                    &data.tags,
+                ));
+        }
         if engine == EngineChoice::ShaderPack {
             let pack = project
                 .engine
@@ -597,6 +641,7 @@ impl Stage {
         self.preview.set_prop_source(Some(pack_world.prop_source()));
         self.pt.set_prop_source(Some(pack_world.prop_source()));
         Ok(LoadedWorldData {
+            center: w.center,
             grid: w.grid,
             tags: w.tags,
             pack_world,
@@ -625,8 +670,9 @@ impl Stage {
         }
     }
 
-    /// Runs `spec` to the end, with progress on stderr; `Ok` when every frame was written.
-    fn render(&mut self, spec: JobSpec) -> Result<(), Failure> {
+    /// Runs `spec` (a job of `project`) to the end, with progress on stderr; `Ok` when
+    /// every frame was written.
+    fn render(&mut self, project: &ProjectFile, spec: JobSpec) -> Result<(), Failure> {
         if let JobTarget::Sequence { dir, .. } = &spec.target {
             std::fs::create_dir_all(dir).map_err(|e| fail(format!("{}: {e}", dir.display())))?;
         }
@@ -638,14 +684,27 @@ impl Stage {
         eprintln!("rendering {total} frame(s)");
         let (mut done, mut tenth) = (0, 0);
         let started = Instant::now();
-        let mut materials = job.spec().scene.materials.clone();
+        let mut materials = Some(job.spec().scene.materials.clone());
         while job.status().is_active() {
+            // Follow camera (M22 task 2): the next frame's area first.
+            if let Some((frame, chunk)) = job.next_area() {
+                match self.follow(project, job.spec(), frame, chunk) {
+                    Ok(true) => job.set_area(chunk),
+                    Ok(false) => job.stop_following(),
+                    Err(e) => {
+                        job.abort(e.message().to_owned(), &mut self.engines());
+                        break;
+                    }
+                }
+                // A world loaded again resolves the frame's overrides again.
+                materials = None;
+            }
             // Animated material values (M20): each frame's overrides before it renders.
             if pt {
                 let now = job.materials();
-                if now != materials {
+                if materials.as_ref() != Some(&now) {
                     self.set_materials(&now);
-                    materials = now;
+                    materials = Some(now);
                 }
             }
             job.step(&gpu, &mut self.engines());
@@ -743,7 +802,7 @@ impl Stage {
         let out = spec.path(spec.frames.start);
         let engine = spec.engine;
         let size = spec.size;
-        self.render(spec.clone())?;
+        self.render(&project, spec.clone())?;
         if let Some(video) = &video {
             self.encode(&project, &spec, video)?;
         } else if spec.frame_count() == 1 {
@@ -827,7 +886,7 @@ impl Stage {
         self.prepare(&project, &spec)?;
         let started = Instant::now();
         let frames = spec.frames_to_render().len() as u32;
-        self.render(spec.clone())?;
+        self.render(&project, spec.clone())?;
         if let Some(video) = &entry.video
             && project.output.format.is_video()
         {

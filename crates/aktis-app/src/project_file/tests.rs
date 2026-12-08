@@ -153,6 +153,7 @@ fn full() -> ProjectFile {
             path: Some(PathBuf::from("/movies/flyover.mp4")),
             keep_frames: true,
             shutter_angle: 90,
+            follow_camera: true,
         },
         views: Vec::new(),
         variants: Vec::new(),

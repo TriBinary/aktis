@@ -326,6 +326,9 @@ pub struct OutputSettings {
     /// Motion blur (M11, Video projects, path tracer): how long the shutter stays open per
     /// frame, in degrees of a frame (360 = the whole frame); 0 = off. Not animatable.
     pub shutter_angle: u32,
+    /// Render jobs centre each frame's detail area on that frame's camera chunk (M22 task
+    /// 2), so a long camera path stays inside loaded terrain.
+    pub follow_camera: bool,
 }
 
 /// Shutter angle of a new project: half a frame, as film cameras.
@@ -339,6 +342,7 @@ impl Default for OutputSettings {
             path: None,
             keep_frames: false,
             shutter_angle: DEFAULT_SHUTTER_ANGLE,
+            follow_camera: false,
         }
     }
 }

@@ -944,6 +944,38 @@ impl PreviewRenderer {
         Ok(())
     }
 
+    /// Uploads `textures` in place of the world's texture array, keeping its geometry: the
+    /// array must keep every layer the geometry uses ([`TextureArray::keeps_layers`]), as a
+    /// grown one does (M22 task 2).
+    pub fn set_textures(
+        &mut self,
+        gpu: &GpuContext,
+        textures: &TextureArray,
+    ) -> Result<(), RenderError> {
+        let gpu_textures = textures::upload(gpu, textures)?;
+        let old = std::mem::replace(&mut self.texture_bytes, gpu_textures.bytes);
+        self.blocks_view = gpu_textures.view.clone();
+        self.blocks_texture = Some(gpu_textures.texture.clone());
+        self.animator = textures::TextureAnimator::new(textures.animations().clone());
+        self.rebind(&gpu.device);
+        // Water may have entered with the new layers.
+        self.water_layers =
+            ["minecraft:block/water_still", "minecraft:block/water_flow"].map(|t| {
+                aktis_assets::ResourceLocation::parse(t)
+                    .ok()
+                    .map(|loc| textures.layer(&loc))
+                    .filter(|&l| l != aktis_assets::MISSING_LAYER)
+                    .map_or(0, |l| l + 1)
+            });
+        if let Some(world) = &mut self.world {
+            world.stats.gpu_bytes = world.stats.gpu_bytes - old + self.texture_bytes;
+        }
+        if let Some(src) = &mut self.prop_source {
+            src.invalidate();
+        }
+        Ok(())
+    }
+
     /// Replaces the geometry of chunk columns `chunks` with their sections in `mesh` (a
     /// live reload, M22 task 5): only their ranges in the pooled pages are rewritten. `mesh`
     /// must be the uploaded world's mesh with those chunks re-meshed

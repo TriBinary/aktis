@@ -13,6 +13,10 @@ uses [Semantic Versioning](https://semver.org/).
   memory; JPEG stays limited to 16 384 px (larger JPEG jobs write PNG). Stop keeps the
   tiles done so far.
 
+- Follow camera for render jobs (Deliver page, `[output] follow_camera`): each frame's
+  detail area is centred on that frame's camera, so long camera paths stay in full detail.
+  It also works from the command line.
+
 - Far lights in the path tracer: lava and other glowing blocks in far terrain now glow and
   light the terrain around them, sampled like near lights.
 
@@ -458,8 +462,11 @@ uses [Semantic Versioning](https://semver.org/).
   only the chunks entering it are read and swapped into every engine, and the rest stays
   as it is. Far terrain reads only the chunks it lacks or needs finer. A re-centre takes
   about a third less time in the background, and the path tracer and shader packs no
-  longer rebuild their whole world afterwards. When the new chunks bring a block texture
-  the world didn't have, the world is still rebuilt, without reading chunks again.
+  longer rebuild their whole world afterwards.
+
+- Chunk streaming: the detail area now slides with the camera a chunk at a time, so it
+  stays centred on the camera as you fly. New block textures the chunks bring are added
+  to the engines' textures in place instead of rebuilding the world.
 
 - Live reload updates only what the game saved: changed chunks and the ring round them
   are re-meshed and swapped into every engine in place, so the rest of the world stays

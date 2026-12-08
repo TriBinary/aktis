@@ -124,6 +124,7 @@ fn spec(
         output: FrameOutput::default(),
         dumps: None,
         seed_offset: 0,
+        follow_camera: false,
     }
 }
 
@@ -177,6 +178,56 @@ fn renders_every_frame_to_numbered_pngs() {
     }
     // The path tracer's settings are back as they were.
     assert_eq!(engines.pt.settings, PathTracerSettings::default());
+}
+
+/// A Follow camera job (M22 task 2) waits before each frame whose camera chunk isn't the
+/// area's centre until the app says the world is there, and renders every frame.
+#[test]
+fn a_follow_camera_job_waits_for_each_new_chunk() {
+    let Some(gpu) = gpu() else { return };
+    let t = Temp::new("follow");
+    let mut engines = Engines::new(&gpu);
+    // x from 2 to 42 over 40 frames: chunks 0, 1 and 2.
+    let timeline = moving_timeline(glam::Vec3::new(2.0, 80.0, 0.0), 40);
+    let mut s = spec(
+        EngineChoice::Preview,
+        Scene::default(),
+        timeline,
+        (16, 9),
+        &t.0,
+    );
+    s.follow_camera = true;
+    let frames = s.frame_count();
+    assert_eq!(s.area_at(s.frames.start), (0, 0));
+    let mut job = JobRunner::start(s, &mut engines.borrow());
+    let mut slides = Vec::new();
+    for _ in 0..5000 {
+        if !job.status().is_active() {
+            break;
+        }
+        if let Some((frame, chunk)) = job.next_area() {
+            // The frame doesn't start while the area is elsewhere (frames before it may
+            // still be written).
+            for _ in 0..20 {
+                job.step(&gpu, &mut engines.borrow());
+            }
+            assert_eq!(job.next_area(), Some((frame, chunk)));
+            assert_eq!(job.done(), frame - job.spec().frames.start);
+            assert_eq!(job.spec().area_at(frame), chunk);
+            slides.push((frame, chunk));
+            job.set_area(chunk);
+        }
+        job.step(&gpu, &mut engines.borrow());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(*job.status(), JobStatus::Done);
+    assert_eq!(job.done(), frames);
+    let chunks: Vec<_> = slides.iter().map(|s| s.1).collect();
+    assert_eq!(chunks, [(0, 0), (1, 0), (2, 0)]);
+    // Each slide waits for the first frame in its chunk.
+    for (frame, chunk) in &slides[1..] {
+        assert_ne!(job.spec().area_at(frame - 1), *chunk);
+    }
 }
 
 #[test]

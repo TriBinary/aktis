@@ -247,6 +247,7 @@ fn m7_frame_times() {
             output: crate::job::FrameOutput::default(),
             dumps: None,
             seed_offset: 0,
+            follow_camera: false,
         }
     };
 

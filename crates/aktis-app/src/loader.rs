@@ -502,6 +502,7 @@ fn load(
         prop_assets,
         far_area,
         seed,
+        None,
     );
     if !assets.unknown_blocks().is_empty() {
         log::warn!(
@@ -581,7 +582,9 @@ fn load(
 
 /// Builds the block assets of `grid` for `req` (skins, prop items, unknown blocks, biome
 /// colours and the cave mask), as a load does: a moved selection (M22 task 1) builds them
-/// again for its new blocks with the same stack.
+/// again for its new blocks with the same stack, growing the texture array on the GPU
+/// (`base`) when it can (task 2).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn mesh_assets(
     req: &LoadRequest,
     stack: &AssetStack,
@@ -590,6 +593,7 @@ pub(crate) fn mesh_assets(
     prop_assets: &PropAssets,
     far: Option<FarArea>,
     seed: Option<IVec3>,
+    base: Option<&aktis_assets::TextureArray>,
 ) -> MeshAssets {
     // Player-head skins (M16 task 4): cached, or downloaded when the user allows it.
     let mut skins = crate::skins::gather(
@@ -609,14 +613,25 @@ pub(crate) fn mesh_assets(
             Err(e) => log::warn!("prop skin {}: {e:#}", file.display()),
         }
     }
-    let mut assets = MeshAssets::build_with_prop_items(
-        stack,
-        grid,
-        shown_entities,
-        &skins,
-        &prop_assets.items,
-        req.max_texture_size,
-    );
+    let mut assets = match base {
+        Some(base) => MeshAssets::build_over(
+            base,
+            stack,
+            grid,
+            shown_entities,
+            &skins,
+            &prop_assets.items,
+            req.max_texture_size,
+        ),
+        None => MeshAssets::build_with_prop_items(
+            stack,
+            grid,
+            shown_entities,
+            &skins,
+            &prop_assets.items,
+            req.max_texture_size,
+        ),
+    };
     assets.set_unknown_blocks(req.look.unknown_blocks.to_mesh());
     // Biome colours from the jar, the mods (M18 task 6) and the save's datapacks (M10).
     let colors = BiomeColors::load(stack, &BiomeColors::datapacks(&req.world));
@@ -647,15 +662,20 @@ pub fn keyed_centre(
         .then(|| (p.x.floor() as i32, p.z.floor() as i32))
 }
 
-/// Where to re-centre the detail area (M8 task 9): `Some(block x, z)` of the camera when its
-/// chunk is more than `max(radius / 2, 2)` chunks (Chebyshev) from the chunk of `center`,
-/// the detail area's centre; `None` while it's close enough.
-pub fn recentre_target(camera: glam::Vec3, center: IVec3, radius: i32) -> Option<(i32, i32)> {
+/// How many chunks (Chebyshev) the camera may stray from the detail centre's chunk before
+/// the area slides (M22 task 2): the "drop a ring 1 chunk past the radius" slack.
+pub const SLIDE_SLACK: i32 = 1;
+
+/// Where to slide the detail area (M8 task 9; chunk streaming since M22 task 2):
+/// `Some(block x, z)` of the camera when its chunk is more than [`SLIDE_SLACK`] chunks
+/// (Chebyshev) from the chunk of `center`, the detail area's centre; `None` while it's
+/// close enough.
+pub fn recentre_target(camera: glam::Vec3, center: IVec3) -> Option<(i32, i32)> {
     let (x, z) = (camera.x.floor() as i32, camera.z.floor() as i32);
     let d = (x.div_euclid(16) - center.x.div_euclid(16))
         .abs()
         .max((z.div_euclid(16) - center.z.div_euclid(16)).abs());
-    (d > (radius / 2).max(2)).then_some((x, z))
+    (d > SLIDE_SLACK).then_some((x, z))
 }
 
 /// The sides of `selection` the cave fill starts from (M22 task 3): those far terrain
@@ -1386,23 +1406,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn recentring_waits_until_the_camera_is_half_a_radius_out() {
+    fn the_area_slides_once_the_camera_is_a_chunk_out() {
         let c = IVec3::new(8, 64, 8); // chunk (0, 0)
         let at = |x: f32, z: f32| glam::Vec3::new(x, 80.0, z);
-        // Radius 8: up to 4 chunks away stays.
-        assert_eq!(recentre_target(at(4.0 * 16.0 + 15.9, 0.0), c, 8), None);
-        assert_eq!(recentre_target(at(5.0 * 16.0, -3.0), c, 8), Some((80, -3)));
-        assert_eq!(
-            recentre_target(at(8.5, -5.0 * 16.0 - 0.5), c, 8),
-            Some((8, -81))
-        );
-        // Small radii still allow 2 chunks of slack.
-        assert_eq!(recentre_target(at(2.0 * 16.0 + 1.0, 0.0), c, 1), None);
-        assert_eq!(recentre_target(at(3.0 * 16.0, 0.0), c, 1), Some((48, 0)));
+        // The next chunk stays; two chunks away slides.
+        assert_eq!(recentre_target(at(31.9, 31.9), c), None);
+        assert_eq!(recentre_target(at(-16.0, -1.0), c), None);
+        assert_eq!(recentre_target(at(32.0, -3.0), c), Some((32, -3)));
+        assert_eq!(recentre_target(at(8.5, -15.5), c), None);
+        assert_eq!(recentre_target(at(8.5, -32.5), c), Some((8, -33)));
         // Negative coordinates round towards −∞ (chunk −1 holds x −16..−1).
         let neg = IVec3::new(-1, 64, -1); // chunk (−1, −1)
-        assert_eq!(recentre_target(at(-4.0 * 16.0 - 1.0, -1.0), neg, 8), None);
-        assert!(recentre_target(at(-5.0 * 16.0 - 17.0, -1.0), neg, 8).is_some());
+        assert_eq!(recentre_target(at(-32.0, -1.0), neg), None);
+        assert!(recentre_target(at(-33.0, -1.0), neg).is_some());
     }
 
     #[test]

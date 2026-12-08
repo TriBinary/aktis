@@ -181,6 +181,7 @@ pub fn spec_from(
         },
         dumps: None,
         seed_offset: 0,
+        follow_camera: p.output.follow_camera,
     }
 }
 

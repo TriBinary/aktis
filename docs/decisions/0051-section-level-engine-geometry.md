@@ -73,6 +73,23 @@ defaults).
   keep their geometry only while the new assets' texture array has the same layers; else
   the world is rebuilt from the moved blocks.
 
+## Amendment (M22 task 2, 2026-12-08): chunk streaming
+
+1. **The area streams.** The detail square keeps radius D and slides to the camera's chunk
+   once the camera is more than one chunk from its centre, one slide at a time. Far terrain
+   moves with every slide and its engine geometry is rebuilt whole (patching it by chunk
+   is a follow-up).
+2. **Texture arrays grow in place.** New textures are appended as new layers, so old layer
+   numbers stay valid, and each engine uploads only the new array and keeps its geometry
+   (shader packs keep their atlas grid while the new layers fit its spare tiles, else
+   rebuild their world geometry). A full rebuild happens only when the layers would get
+   bigger, LabPBR maps appear, or the array passes the GPU's layer limit. This replaces
+   the "same layers" rule above. Layers no longer used stay until the next full load.
+3. **Render jobs may follow the camera** (`[output] follow_camera`): each frame's area is
+   centred on that frame's camera chunk with no slack, and the world moves before the
+   frame, so a frame depends only on its own camera. Without it, jobs keep their fixed
+   area as before.
+
 ## Alternatives considered
 
 - **Section (16³) units:** finer, but a face change crosses into 26 neighbours. Region and

@@ -331,6 +331,11 @@ denoised frame is then blended with the last (path-tracer.md → "Temporal denoi
   snapshots (eye and basis; lens, field of view and the rest come from the frame's scene).
   Only the camera moves; snapshots that are all the same are ignored, so frames without
   camera motion are exactly as before.
+- **Follow camera** (M22 task 2, `[output] follow_camera`, the Deliver page's toggle): the
+  job waits before a frame whose camera chunk isn't the detail area's centre until the
+  world has moved there (`JobRunner::next_area`, `set_area`), so a long camera path stays in
+  loaded terrain; off, the job keeps the area it started with. Details:
+  [app.md → Re-centring](app.md).
 - **Shader packs:** before the first frame, the 16 warm-up frames run at that frame's
   scene and time. After that, each output frame is exactly one pack frame. When `frame` is
   the previous frame plus one, the engine keeps its previous-frame matrices and camera

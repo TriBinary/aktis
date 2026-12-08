@@ -153,7 +153,7 @@ impl MeshAssets {
         entities: &[Entity],
         max_texture_size: u32,
     ) -> Self {
-        Self::build_inner(stack, states, entities, None, &[], max_texture_size)
+        Self::build_inner(stack, states, entities, None, &[], max_texture_size, None)
     }
 
     /// Like [`Self::build_with_entities`] for `grid`'s block states, also drawing the sign
@@ -188,9 +188,36 @@ impl MeshAssets {
             Some((grid, skins)),
             prop_items,
             max_texture_size,
+            None,
         )
     }
 
+    /// Like [`Self::build_with_prop_items`], growing `base` (the texture array of assets
+    /// already on the GPU) instead of building a new one when it can
+    /// ([`TextureArray::extended`]): a moved selection then keeps the engines' geometry,
+    /// with only the grown array to upload (M22 task 2). Check with
+    /// [`TextureArray::keeps_layers`].
+    pub fn build_over(
+        base: &TextureArray,
+        stack: &AssetStack,
+        grid: &BlockGrid,
+        entities: &[Entity],
+        skins: &Skins,
+        prop_items: &[String],
+        max_texture_size: u32,
+    ) -> Self {
+        Self::build_inner(
+            stack,
+            grid.states(),
+            entities,
+            Some((grid, skins)),
+            prop_items,
+            max_texture_size,
+            Some(base),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn build_inner(
         stack: &AssetStack,
         states: &BlockStates,
@@ -198,6 +225,7 @@ impl MeshAssets {
         grid: Option<(&BlockGrid, &Skins)>,
         prop_items: &[String],
         max_texture_size: u32,
+        base: Option<&TextureArray>,
     ) -> Self {
         let mut builder = EntryBuilder {
             stack,
@@ -246,8 +274,10 @@ impl MeshAssets {
         let mut images = std::mem::take(&mut prepared.images);
         let split = images.len();
         images.append(&mut entity_assets.images);
-        let (textures, packed) =
-            TextureArray::build_with_images(stack, wanted, &images, max_texture_size);
+        let grown = base.and_then(|b| b.extended(stack, wanted.clone(), &images, max_texture_size));
+        let (textures, packed) = grown.unwrap_or_else(|| {
+            TextureArray::build_with_images(stack, wanted, &images, max_texture_size)
+        });
         let block_entities = prepared.finish(&packed[..split]);
         entity_assets.finish(&packed[split..]);
         let layer = |loc: &ResourceLocation| {

@@ -574,6 +574,9 @@ pub struct AktisApp {
     recentre_failed: Option<(i32, i32)>,
     /// Re-centring that keeps the overlap (M22 task 1), while it runs.
     move_task: Option<move_area::MoveTask>,
+    /// The chunk a Follow camera job last asked the area to move to (M22 task 2); found
+    /// still elsewhere once the move or load is over, the job fails.
+    follow_asked: Option<(i32, i32)>,
     /// The queue's current job (preparing or rendering).
     queue_job: Option<u64>,
     /// The world load the queue started for its job.
@@ -746,6 +749,7 @@ impl AktisApp {
             queue_running: false,
             recentre_failed: None,
             move_task: None,
+            follow_asked: None,
             queue_job: None,
             queue_loading: None,
             queue_pack: None,

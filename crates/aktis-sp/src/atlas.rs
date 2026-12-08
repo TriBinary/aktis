@@ -61,10 +61,32 @@ impl Atlas {
     /// Lays the array's layers out as a grid at most `max_side` pixels wide and tall
     /// (the device's `max_texture_dimension_2d`).
     pub fn from_array(array: &TextureArray, max_side: u32) -> Result<Self, AtlasError> {
-        let tile = array.size();
         let layers = array.layer_count();
         let columns = (f64::from(layers).sqrt().ceil() as u32).max(1);
         let rows = layers.div_ceil(columns).max(1);
+        Self::with_grid(array, columns, rows, max_side)
+    }
+
+    /// The atlas of `array`, a grown copy of the array `old` was built from
+    /// ([`TextureArray::extended`], M22 task 2), on `old`'s grid, so every tile it has keeps
+    /// its place and texture coordinates: `None` when the new layers don't fit its empty
+    /// tiles or the tile size changed (build a new atlas and new geometry then).
+    pub fn grown(array: &TextureArray, old: &Atlas, max_side: u32) -> Option<Self> {
+        (array.size() == old.tile
+            && array.layer_count() <= old.columns * old.rows
+            && array.has_pbr() == old.maps)
+            .then(|| Self::with_grid(array, old.columns, old.rows, max_side).ok())
+            .flatten()
+    }
+
+    fn with_grid(
+        array: &TextureArray,
+        columns: u32,
+        rows: u32,
+        max_side: u32,
+    ) -> Result<Self, AtlasError> {
+        let tile = array.size();
+        let layers = array.layer_count();
         if columns * tile > max_side || rows * tile > max_side {
             return Err(AtlasError::TooLarge {
                 layers,

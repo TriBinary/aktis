@@ -22,6 +22,7 @@ fn spec(frames: Range<u32>, target: JobTarget) -> JobSpec {
         output: FrameOutput::default(),
         dumps: None,
         seed_offset: 0,
+        follow_camera: false,
     }
 }
 

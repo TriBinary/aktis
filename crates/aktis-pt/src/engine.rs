@@ -1317,6 +1317,50 @@ impl PathTracer {
         Ok(())
     }
 
+    /// Uploads `textures` in place of the world's texture array (and its LabPBR maps),
+    /// keeping its geometry: the array must keep every layer the quads use
+    /// ([`TextureArray::keeps_layers`]), as a grown one does (M22 task 2). The light set is
+    /// rebuilt (layer emission may change) and the accumulation restarts.
+    pub fn set_textures(
+        &mut self,
+        gpu: &GpuContext,
+        textures: &TextureArray,
+    ) -> Result<(), RenderError> {
+        let Some(world) = self.world.as_mut() else {
+            return Ok(());
+        };
+        let gpu_textures = textures::upload(gpu, textures)?;
+        let (normal_maps, specular_maps, has_pbr) = match textures::upload_pbr(gpu, textures)? {
+            Some((n, s)) => (n, s, true),
+            None => (
+                textures::default_map(gpu, DEFAULT_NORMAL),
+                textures::default_map(gpu, DEFAULT_SPECULAR),
+                false,
+            ),
+        };
+        let old = world.textures.bytes + world.normal_maps.bytes + world.specular_maps.bytes;
+        let new = gpu_textures.bytes + normal_maps.bytes + specular_maps.bytes;
+        world.stats.gpu_bytes = world.stats.gpu_bytes.saturating_sub(old) + new;
+        world.textures = gpu_textures;
+        world.normal_maps = normal_maps;
+        world.specular_maps = specular_maps;
+        world.has_pbr = has_pbr;
+        world.animator = textures::TextureAnimator::new(textures.animations().clone());
+        world.layer_emission = layer_emission(textures);
+        world.water = water_layer(
+            world.layout.infos(),
+            textures,
+            "minecraft:block/water_still",
+        );
+        world.water_flow =
+            water_layer(world.layout.infos(), textures, "minecraft:block/water_flow");
+        world.light_key = None;
+        self.prepare_lights(gpu);
+        self.props_stale = true;
+        self.restart();
+        Ok(())
+    }
+
     /// Drops the uploaded world and its far terrain (only the sky is drawn afterwards).
     pub fn clear_world(&mut self) {
         self.world = None;

@@ -53,6 +53,10 @@ impl AktisApp {
                 }
             }
         }
+        // A Follow camera job's next frame needs the area moved first (M22 task 2).
+        if let Some((frame, chunk)) = self.session.job.as_ref().and_then(|j| j.next_area()) {
+            self.follow_job_camera(frame, chunk, ctx);
+        }
         if let Some(job) = &mut self.session.job {
             let mut engines = JobEngines {
                 preview: &mut self.session.preview,
@@ -221,6 +225,7 @@ impl AktisApp {
             pt: &mut self.session.path_tracer,
             sp: &mut self.session.shader_packs.engine,
         };
+        self.follow_asked = None;
         self.session.job = Some(JobRunner::start(spec, &mut engines));
         self.session.viewport.invalidate();
         ctx.request_repaint();
@@ -1147,6 +1152,9 @@ impl AktisApp {
                 ui.checkbox(&mut self.output.keep_frames, tr().keep_frames)
             });
         }
+        theme::row(ui, "", |ui| {
+            ui.checkbox(&mut self.output.follow_camera, tr().follow_camera)
+        });
         theme::row(ui, "ffmpeg", |ui| {
             match &self.ffmpeg {
                 Ok(f) => {

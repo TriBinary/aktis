@@ -109,9 +109,7 @@ impl AktisApp {
             return;
         }
         let camera = self.shown_scene().camera;
-        let Some(target) =
-            crate::loader::recentre_target(camera.position, w.blocks.center, w.radius)
-        else {
+        let Some(target) = crate::loader::recentre_target(camera.position, w.blocks.center) else {
             return;
         };
         let chunk = (target.0.div_euclid(16), target.1.div_euclid(16));
@@ -128,7 +126,8 @@ impl AktisApp {
             target.1
         );
         // The overlap is kept (M22 task 1).
-        self.start_move(request, ctx);
+        let seed = camera.position.floor().as_ivec3();
+        self.start_move(request, seed, ctx);
     }
     /// Props use skin files or items the loaded world's assets lack (a skin was picked or
     /// downloaded, M17 task 4; an item picked, M20 task 6): reloads with the same blocks, keeping the camera. Not while

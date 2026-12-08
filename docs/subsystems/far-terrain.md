@@ -335,11 +335,15 @@ Counting the rings takes 0.7 ms at radius 64. Saved chunks include ones that are
 generated (`Test` has 11 095 saved, 6 820 full within radius 64), so sparse saves are
 estimated on the safe side.
 
-### Re-centring (task 9, working)
+### Re-centring (task 9, working; chunk streaming since M22 task 2)
 
-When the camera's chunk is more than `max(D / 2, 2)` chunks (Chebyshev) from the detail
-centre's chunk (`loader::recentre_target`), the app moves the detail area to the camera's
-block x, z in the background, keeping the radius it loaded with and the camera. Since M22
+When the camera's chunk is more than `SLIDE_SLACK` = 1 chunk (Chebyshev) from the detail
+centre's chunk (`loader::recentre_target`; `max(D / 2, 2)` chunks before M22 task 2), the
+app slides the detail area to the camera's block x, z in the background, keeping the radius
+it loaded with and the camera. The detail square keeps radius D round the camera, so the
+area streams: a slide fires when the camera is two chunks out, so it moves the square two
+chunks, reading two rows of 2D + 1 chunks and dropping the two far rows. One slide runs at a
+time; the next one goes to wherever the camera is then. Since M22
 task 1 the move keeps the overlap: the chunks both areas cover keep their blocks and their
 geometry in every engine; only entering chunks are read, and leaving ones are freed. Far
 terrain reads only the chunks that enter the far square or want a finer level; coarser
@@ -352,7 +356,16 @@ with a custom Centre in the Project panel (the user chose the area); worlds load
 the Spawn centre, and worlds already re-centred, follow the camera. A failed re-centring load
 isn't retried until the camera reaches another chunk. The Loaded box shows the actual centre
 ("…, … (follows the camera)"). Render jobs keep their own fixed detail and far areas
-(deterministic): a camera path leaving the detail area sees far terrain.
+(deterministic) unless the job has Follow camera on (`[output] follow_camera`, M22 task
+2): then each frame's area is centred on that frame's camera chunk with no slack, and the
+world moves before the frame (in the app with a move, on the command line with a fresh load
+round the chunk), so a frame depends only on its own camera.
+
+A slide whose blocks need new textures (a new block, sign text, a banner or a head) grows
+the engines' texture array in place since M22 task 2: new layers are appended, so the kept
+geometry's layer numbers stay valid, and the engines upload only the new array
+(`TextureArray::extended`). It rebuilds only when the layers would get bigger, LabPBR maps
+appear, or the array passes the GPU's layer limit.
 
 Flight east across `Test` (detail 8, far 128, preview geometry, release, M5 Max;
 `real_world_recentring_flight`): a re-centre every 80 blocks (5 chunks).
@@ -363,6 +376,16 @@ Flight east across `Test` (detail 8, far 128, preview geometry, release, M5 Max;
 | Chunks read | 289 detail, all far chunks | 85 detail (the entering columns), ~3 300 far |
 | Re-meshed | every chunk | 208–374 columns (entering, leaving, the ring, and cave views that changed) |
 | Main thread | whole upload (preview ~20 ms; a shader pack rebuilds its world geometry, ~1 s; the path tracer its quad grid) | the swapped chunks only |
+
+Chunk streaming (M22 task 2, 2026-12-08; `real_world_streaming_flight`, `Test`, detail 8,
+far 128, preview geometry, release, M5 Max): 2 000 blocks east of spawn in 4-block steps.
+
+| | Value |
+|---|---|
+| Slides | 62 (one every 32 blocks), 0 rebuilt: the texture array grew from 260 to 269 layers in place |
+| Worker time per slide | 0.32–0.40 s while both rows are saved, 0.08–0.30 s past the save's edge; 0.20 s on average |
+| Chunks read per slide | 34 detail (two rows of 17), 1 320 far |
+| Process memory (macOS footprint) | 280–540 MiB, peak 542 MiB; the budget's estimate for the area is 1 994 MiB |
 
 Two of the eight moves rebuilt instead: their entering chunks brought block textures the
 array lacked (raw iron, sand…), so the engines' texture arrays changed (0.58–0.63 s, like a
@@ -543,10 +566,11 @@ gigabytes, so a map can be shown far past what its blocks would fit in.
   can leave single-pixel cracks; none showed in the screenshots. (Default: split the merged
   tops along level and detail boundaries if they show.)
 - ~~Re-centring reloads the whole detail area and far terrain, though most of it overlaps
-  the old one~~: answered in M22 task 1 (see "Re-centring"). Still open: a move whose
-  entering chunks bring a new texture rebuilds every engine's geometry, and the far
-  geometry is built again whole on every move. (Default: accept; grow the texture array in
-  place and patch far geometry by chunk if flights still stall at large radii.)
+  the old one~~: answered in M22 task 1 (see "Re-centring"); new textures grow the array in
+  place since task 2. Still open: the far geometry is built again whole on every slide
+  (0.1–0.4 s of worker time at far radius 128), and a grown array keeps layers no longer
+  used until the next full load. (Default: accept; patch far geometry by chunk if flights
+  stall at large radii.)
 - ~~A world opened without a centre loads around spawn even when the timeline puts the
   shown camera elsewhere, so re-centring loads it a second time right away~~: answered in
   M20 task 4. In Video projects with an enabled, keyed camera position, a load without a

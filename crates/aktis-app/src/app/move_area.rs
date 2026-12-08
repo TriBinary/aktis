@@ -59,6 +59,8 @@ struct Input {
     origin: IVec3,
     /// The camera's block, for the cave mask.
     seed: Option<IVec3>,
+    /// Texture array layers the GPU allows: a grown array past them rebuilds.
+    max_layers: u32,
     /// Far geometry to build: the preview's, the path tracer's, the shader pack's.
     far_for: (bool, bool, bool),
 }
@@ -76,7 +78,8 @@ enum Moved {
 enum Why {
     /// The selection moved too far from the mesh origin.
     Origin,
-    /// The moved blocks need textures the engines' array lacks.
+    /// The moved blocks need textures the engines' array can't grow to hold (bigger
+    /// layers, LabPBR maps, or past the GPU's layer limit).
     Textures,
     /// Engine geometry is being built, or something else holds the kept mesh.
     Busy,
@@ -91,6 +94,8 @@ struct MovePatch {
     assets: MeshAssets,
     /// Chunks read (detail and far).
     read: (usize, usize),
+    /// The texture array grew: the engines upload it before the chunks.
+    textures_grew: bool,
     /// The chunk columns `mesh` replaces: the entering, leaving and re-meshed ones.
     chunks: HashSet<IVec2>,
     mesh: WorldMesh,
@@ -168,14 +173,26 @@ fn move_world(i: Input) -> anyhow::Result<Moved> {
     let grid = &*blocks.grid;
     let shown = Arc::new(req.look.shown(&blocks.entities));
     let area = blocks.far.as_deref().map(FarTerrain::area).copied();
-    let assets =
-        crate::loader::mesh_assets(req, &i.stack, grid, &shown, &i.prop_assets, area, i.seed);
-    if !assets.textures().same_layers(i.assets.textures()) {
+    // The array on the GPU grows when the moved blocks need more (M22 task 2).
+    let old_textures = i.assets.textures();
+    let assets = crate::loader::mesh_assets(
+        req,
+        &i.stack,
+        grid,
+        &shown,
+        &i.prop_assets,
+        area,
+        i.seed,
+        Some(old_textures),
+    );
+    let textures = assets.textures();
+    if !textures.keeps_layers(old_textures) || textures.layer_count() > i.max_layers {
         return Ok(Moved::Full {
             blocks,
             why: Why::Textures,
         });
     }
+    let textures_grew = textures.layer_count() > old_textures.layer_count();
     // Chunks to mesh: the entering ones, those whose cave view changed and those next to
     // a leaving one, with the ring round them (a block's faces reach the next chunk).
     let (was, now) = (chunk_set(old.selection()), chunk_set(&sel));
@@ -226,6 +243,7 @@ fn move_world(i: Input) -> anyhow::Result<Moved> {
         shown,
         assets,
         read: (stats.loaded, far_read),
+        textures_grew,
         chunks,
         mesh,
         far,
@@ -233,8 +251,14 @@ fn move_world(i: Input) -> anyhow::Result<Moved> {
 }
 
 impl AktisApp {
-    /// Starts moving the selection to `center` (block x, z), keeping the overlap.
-    pub(in crate::app) fn start_move(&mut self, request: LoadRequest, ctx: &egui::Context) {
+    /// Starts moving the selection to `center` (block x, z), keeping the overlap; `seed` is
+    /// the camera's block, for the cave mask.
+    pub(in crate::app) fn start_move(
+        &mut self,
+        request: LoadRequest,
+        seed: IVec3,
+        ctx: &egui::Context,
+    ) {
         let Some(w) = &self.session.world else { return };
         let center = request.center.expect("a move has a centre");
         let pw = &w.pack_world;
@@ -245,7 +269,8 @@ impl AktisApp {
             assets: Arc::clone(&pw.assets),
             stack: Arc::clone(&pw.stack),
             origin: pw.mesh.origin,
-            seed: Some(self.shown_scene().camera.position.floor().as_ivec3()),
+            seed: Some(seed),
+            max_layers: self.session.gpu.device.limits().max_texture_array_layers,
             far_for: (
                 w.resident.preview,
                 w.resident.path_tracer,
@@ -325,6 +350,27 @@ impl AktisApp {
         let props = pw.prop_source();
         self.session.preview.set_prop_source(Some(props.clone()));
         self.session.path_tracer.set_prop_source(Some(props));
+        // A grown texture array goes up first; the kept geometry's layers stay valid.
+        if patch.textures_grew {
+            let gpu = &self.session.gpu;
+            let textures = pw.assets.textures();
+            w.textures = TextureInfo::of(textures);
+            if w.resident.preview
+                && let Err(e) = self.session.preview.set_textures(gpu, textures)
+            {
+                log::info!("re-centring: rebuilding the world ({e})");
+                let blocks = patch.blocks.clone();
+                return self.rebuild_moved(blocks, center, Why::Textures);
+            }
+            if w.resident.path_tracer
+                && let Err(e) = self.session.path_tracer.set_textures(gpu, textures)
+            {
+                log::info!("re-centring: rebuilding the world ({e})");
+                let blocks = patch.blocks.clone();
+                return self.rebuild_moved(blocks, center, Why::Textures);
+            }
+            self.session.shader_packs.set_textures(gpu, version, pw);
+        }
         let mesh = Arc::get_mut(&mut pw.mesh).expect("checked above");
         mesh.replace_chunks(&patch.chunks, patch.mesh);
         mesh.selection = Some(sel);
@@ -386,6 +432,92 @@ impl AktisApp {
         self.session.viewport.invalidate();
     }
 
+    /// A Follow camera job waits for frame `frame` (M22 task 2): moves the detail area to
+    /// `chunk`, that frame's camera chunk, unless a load or a move runs; once it is there
+    /// and the job's engine is ready, tells the job. Call before each job step.
+    pub(in crate::app) fn follow_job_camera(
+        &mut self,
+        frame: u32,
+        chunk: (i32, i32),
+        ctx: &egui::Context,
+    ) {
+        if self.session.load.is_some() || self.moving() {
+            return;
+        }
+        let Some(job) = &self.session.job else { return };
+        let camera = job.spec().scene_at(frame).camera.position;
+        let Some(w) = &self.session.world else { return };
+        if w.request.chunks.is_some() || w.request.structure.is_some() {
+            // A chunk set or a structure is all there is (M18).
+            if let Some(job) = &mut self.session.job {
+                job.stop_following();
+            }
+            return;
+        }
+        let at = (
+            w.blocks.center.x.div_euclid(16),
+            w.blocks.center.z.div_euclid(16),
+        );
+        if at != chunk {
+            // Asked already and still elsewhere: the move or its rebuild failed.
+            if self.follow_asked == Some(chunk) {
+                self.follow_asked = None;
+                let why = self
+                    .error
+                    .take()
+                    .unwrap_or_else(|| tr().loading_the_world_failed.to_owned());
+                return self.abort_job(fill(tr().moving_the_area_failed, &[("e", &why)]));
+            }
+            let request = LoadRequest {
+                center: Some((chunk.0 * 16 + 8, chunk.1 * 16 + 8)),
+                ..w.request.clone()
+            };
+            log::info!(
+                "job: moving the detail area to chunk {}, {} for frame {frame}",
+                chunk.0,
+                chunk.1
+            );
+            self.follow_asked = Some(chunk);
+            self.recentre_failed = None;
+            return self.start_move(request, camera.floor().as_ivec3(), ctx);
+        }
+        // A rebuilt world builds the job's engine geometry or shader pack again.
+        let ready = match self.queue_engine {
+            Some(EngineChoice::ShaderPack) => match &self.queue_pack {
+                Some((pack, options)) => match self.session.shader_packs.ready_for(
+                    pack,
+                    options,
+                    self.session.world_version,
+                ) {
+                    None => false,
+                    Some(Ok(())) => true,
+                    Some(Err(e)) => {
+                        return self.abort_job(fill(tr().shader_pack_2, &[("e", &e)]));
+                    }
+                },
+                None => true,
+            },
+            Some(kind) => self.engine_resident(kind),
+            None => true,
+        };
+        if ready && let Some(job) = &mut self.session.job {
+            self.follow_asked = None;
+            job.set_area(chunk);
+        }
+    }
+
+    /// Fails the running job with `message`.
+    fn abort_job(&mut self, message: String) {
+        if let Some(job) = &mut self.session.job {
+            let mut engines = crate::job_runner::JobEngines {
+                preview: &mut self.session.preview,
+                pt: &mut self.session.path_tracer,
+                sp: &mut self.session.shader_packs.engine,
+            };
+            job.abort(message, &mut engines);
+        }
+    }
+
     /// Rebuilds the world from moved blocks (no chunks read), keeping the camera.
     fn rebuild_moved(&mut self, blocks: Reuse, center: (i32, i32), why: Why) {
         let Some(w) = &self.session.world else { return };
@@ -408,18 +540,19 @@ impl AktisApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::live_reload::tests::{write_jar, write_save};
+    use crate::app::live_reload::tests::{write_jar_with, write_save};
 
     /// Moving the selection reads only the entering chunks, and the kept mesh with the
     /// patch swapped in equals a fresh load's mesh of the moved area; a block state the
-    /// first area lacked (dirt) gets an entry without rebuilding.
+    /// first area lacked (dirt) gets an entry and its texture is appended to the array
+    /// without rebuilding (M22 task 2).
     #[test]
     fn a_moved_area_meshes_like_a_fresh_load() {
         let dir = std::env::temp_dir().join(format!("aktis-move-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (save, jar) = (dir.join("save"), dir.join("client.jar"));
-        write_jar(&jar);
+        write_jar_with(&jar, true);
         // Chunks 0..=4 × 0..=2: stone, dirt from x = 3, an empty chunk at (1, 1).
         let chunks: Vec<((i32, i32), &str)> = (0..3)
             .flat_map(|z| (0..5).map(move |x| (x, z)))
@@ -460,7 +593,8 @@ mod tests {
             let sel = Selection::around(IVec3::new(center.0, 70, center.1), 1, 60, 90);
             let (grid, _) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
             let req = request(center);
-            let assets = crate::loader::mesh_assets(&req, &stack, &grid, &[], &props, None, None);
+            let assets =
+                crate::loader::mesh_assets(&req, &stack, &grid, &[], &props, None, None, None);
             let mesh = aktis_render::mesh::mesh_world(&grid, &assets);
             (grid, assets, mesh)
         };
@@ -483,6 +617,7 @@ mod tests {
             stack: Arc::clone(&stack),
             origin,
             seed: None,
+            max_layers: 2048,
             far_for: (true, true, true),
         };
         // Too far from the mesh origin: rebuilt from the moved blocks.
@@ -497,14 +632,37 @@ mod tests {
         let Moved::Patch(patch) = move_world(input(kept.origin)).unwrap() else {
             panic!("expected a patch");
         };
-        // Chunk column x = 3 entered; x = 0 left.
+        // A slide of one chunk east (M22 task 2): only the entering column x = 3 is read
+        // (2 × radius + 1 chunks) and the column x = 0 is dropped.
         assert_eq!(patch.read, (3, 0));
+        let moved_sel = patch.blocks.grid.selection();
+        assert_eq!((moved_sel.min.x, moved_sel.max.x), (16, 63));
         let mut swapped: Vec<_> = patch.chunks.iter().map(|c| (c.x, c.y)).collect();
         swapped.sort_by_key(|&(x, z)| (z, x));
         assert!(swapped.contains(&(0, 1)) && swapped.contains(&(3, 1)));
+        // Dirt entered: its texture is appended after the old layers (M22 task 2).
+        assert!(patch.textures_grew);
+        assert!(patch.assets.textures().keeps_layers(assets.textures()));
         kept.replace_chunks(&patch.chunks, patch.mesh);
-        let (grid, _, moved) = fresh((40, 24));
+        let (grid, fresh_assets, mut moved) = fresh((40, 24));
         assert_eq!(patch.blocks.grid.selection(), grid.selection());
+        // A fresh array sorts dirt before stone: compare by texture.
+        let layer_map: std::collections::HashMap<u16, u16> = ["stone", "dirt"]
+            .into_iter()
+            .map(|b| {
+                let loc = aktis_assets::ResourceLocation::parse(&format!("block/{b}")).unwrap();
+                let layer = |a: &MeshAssets| a.textures().layer(&loc) as u16;
+                (layer(&fresh_assets), layer(&patch.assets))
+            })
+            .collect();
+        assert!(layer_map.iter().any(|(a, b)| a != b), "the orders differ");
+        for s in &mut moved.sections {
+            for pass in [&mut s.opaque, &mut s.cutout, &mut s.translucent] {
+                for v in &mut pass.vertices {
+                    v.layer = layer_map.get(&v.layer).copied().unwrap_or(v.layer);
+                }
+            }
+        }
         assert_eq!(kept.sections, moved.sections);
         assert_eq!(kept.stats.quads, moved.stats.quads);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -577,7 +735,7 @@ mod tests {
         let (mut moves, mut rebuilds) = (0, 0);
         for step in 1..=80 {
             let camera = start + glam::Vec3::new(step as f32 * 8.0, 40.0, 0.0);
-            let Some(target) = recentre_target(camera, blocks.center, blocks.radius) else {
+            let Some(target) = recentre_target(camera, blocks.center) else {
                 continue;
             };
             let request = LoadRequest {
@@ -596,6 +754,7 @@ mod tests {
                 stack: Arc::clone(&stack),
                 origin: mesh.origin,
                 seed: None,
+                max_layers: 2048,
                 far_for: (true, false, false),
             })
             .unwrap();
@@ -647,7 +806,7 @@ mod tests {
                 mesh.stats.quads
             );
             assert_eq!((p.blocks.center.x, p.blocks.center.z), target);
-            assert!(recentre_target(camera, p.blocks.center, p.blocks.radius).is_none());
+            assert!(recentre_target(camera, p.blocks.center).is_none());
             let fresh_quads = fresh.mesh.as_ref().map_or(0, |m| m.stats.quads);
             assert_eq!(mesh.stats.quads, fresh_quads);
             blocks = p.blocks;
@@ -657,6 +816,194 @@ mod tests {
         assert!(
             moves + rebuilds >= 2,
             "the flight should re-centre more than once"
+        );
+    }
+
+    /// The process's memory: its macOS footprint (`footprint`), else its resident size.
+    fn footprint_bytes() -> Option<u64> {
+        let pid = std::process::id().to_string();
+        if let Ok(out) = std::process::Command::new("footprint").arg(&pid).output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let after = text.split("Footprint:").nth(1)?;
+            let mut words = after.split_whitespace();
+            let n: f64 = words.next()?.parse().ok()?;
+            let unit = match words.next()? {
+                "B" => 1.0,
+                "KB" => 1024.0,
+                "MB" => 1024.0 * 1024.0,
+                "GB" => 1024.0 * 1024.0 * 1024.0,
+                _ => return None,
+            };
+            return Some((n * unit) as u64);
+        }
+        let out = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid])
+            .output()
+            .ok()?;
+        let kib: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
+        Some(kib * 1024)
+    }
+
+    /// M22 task 2, opt-in (`AKTIS_TEST_CLIENT_JAR` + `AKTIS_TEST_WORLD`;
+    /// `AKTIS_TEST_RADIUS` default 8, `AKTIS_TEST_FAR` default 64): streams chunks along a
+    /// ~2 000-block flight east of spawn in 4-block steps, sliding the area as the app does
+    /// (`recentre_target`, then a move; rebuilt from the moved blocks when the move can't
+    /// keep the geometry). Prints each slide and the process's peak memory, which must
+    /// stay under the memory budget's estimate for the area (the preview's costs).
+    #[test]
+    fn real_world_streaming_flight() {
+        use crate::budget::Budget;
+        use crate::loader::tests::run_wanting;
+        use crate::loader::{Residency, recentre_target};
+        use crate::project_file::EngineChoice;
+        let (Ok(jar), Ok(world)) = (
+            std::env::var("AKTIS_TEST_CLIENT_JAR"),
+            std::env::var("AKTIS_TEST_WORLD"),
+        ) else {
+            eprintln!("AKTIS_TEST_CLIENT_JAR / AKTIS_TEST_WORLD not set; skipping");
+            return;
+        };
+        let env_i32 = |n: &str, d: i32| {
+            std::env::var(n)
+                .ok()
+                .and_then(|r| r.parse().ok())
+                .unwrap_or(d)
+        };
+        let (radius, far_radius) = (
+            env_i32("AKTIS_TEST_RADIUS", 8),
+            env_i32("AKTIS_TEST_FAR", 64),
+        );
+        let req = LoadRequest {
+            mods: Vec::new(),
+            jar: jar.into(),
+            packs: Vec::new(),
+            max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
+            world: std::path::PathBuf::from(&world),
+            radius,
+            far_radius,
+            center: None,
+            min_y: -64,
+            max_y: 319,
+            memory_budget_gb: 0,
+            look: Default::default(),
+            chunks: None,
+            structure: None,
+        };
+        let preview_only = Residency {
+            preview: true,
+            path_tracer: false,
+        };
+        let save = World::open(std::path::Path::new(&world)).unwrap();
+        let budget = Budget::new(0, [EngineChoice::Preview]);
+        let estimate = |center: IVec3| {
+            let chunk = (center.x.div_euclid(16), center.z.div_euclid(16));
+            let rings = save
+                .chunk_rings(Dimension::Overworld, chunk, far_radius.max(radius))
+                .unwrap();
+            budget.total(&rings, radius, far_radius)
+        };
+        let t = Instant::now();
+        let first = run_wanting(req.clone(), None, preview_only).unwrap();
+        eprintln!(
+            "first load {:.2} s around {}",
+            t.elapsed().as_secs_f32(),
+            first.center
+        );
+        let stack = Arc::clone(&first.stack);
+        let mut blocks = Reuse {
+            name: first.name.clone(),
+            center: first.center,
+            grid: Arc::clone(&first.grid),
+            entities: Arc::clone(&first.entities),
+            radius: first.radius,
+            fitted: first.fitted.clone(),
+            far: first.far.clone(),
+            structure: None,
+        };
+        let start = first.center.as_vec3();
+        let mut mesh = first.mesh.expect("always meshed");
+        let mut assets = Arc::new(first.assets);
+        let mut most = estimate(blocks.center);
+        let mut peak = footprint_bytes().unwrap_or(0);
+        let (mut slides, mut rebuilds, mut seconds) = (0, 0, 0.0);
+        let mib = |b: u64| b as f64 / 1048576.0;
+        for step in 1..=500 {
+            let camera = start + glam::Vec3::new(step as f32 * 4.0, 40.0, 0.0);
+            let Some(target) = recentre_target(camera, blocks.center) else {
+                continue;
+            };
+            let request = LoadRequest {
+                center: Some(target),
+                ..req.clone()
+            };
+            let t = Instant::now();
+            let moved = move_world(Input {
+                request: request.clone(),
+                prop_assets: Default::default(),
+                blocks: blocks.clone(),
+                assets: Arc::clone(&assets),
+                stack: Arc::clone(&stack),
+                origin: mesh.origin,
+                seed: Some(camera.floor().as_ivec3()),
+                max_layers: 2048,
+                far_for: (true, false, false),
+            })
+            .unwrap();
+            let (read, why) = match moved {
+                Moved::Patch(p) => {
+                    mesh.replace_chunks(&p.chunks, p.mesh);
+                    mesh.selection = Some(*p.blocks.grid.selection());
+                    blocks = p.blocks;
+                    assets = Arc::new(p.assets);
+                    (p.read, None)
+                }
+                Moved::Full { blocks: moved, why } => {
+                    // Rebuilt from the moved blocks, as the app does.
+                    let w = run_wanting(request, Some(moved), preview_only).unwrap();
+                    mesh = w.mesh.expect("always meshed");
+                    blocks = Reuse {
+                        center: w.center,
+                        grid: Arc::clone(&w.grid),
+                        entities: Arc::clone(&w.entities),
+                        far: w.far.clone(),
+                        ..blocks
+                    };
+                    assets = Arc::new(w.assets);
+                    rebuilds += 1;
+                    ((0, 0), Some(why))
+                }
+            };
+            let took = t.elapsed().as_secs_f64();
+            seconds += took;
+            slides += 1;
+            assert!(recentre_target(camera, blocks.center).is_none());
+            most = most.max(estimate(blocks.center));
+            let now = footprint_bytes().unwrap_or(0);
+            peak = peak.max(now);
+            eprintln!(
+                "camera x {:.0}: slid to {target:?} in {:.0} ms ({} + {} far chunks read{}), \
+                 {:.0} MiB, {} layers",
+                camera.x - start.x,
+                took * 1e3,
+                read.0,
+                read.1,
+                why.map(|w| format!(", rebuilt: {w:?}")).unwrap_or_default(),
+                mib(now),
+                assets.textures().layer_count()
+            );
+        }
+        eprintln!(
+            "{slides} slides ({rebuilds} rebuilt), {:.0} ms each; peak {:.0} MiB, estimate {:.0} MiB",
+            seconds * 1e3 / f64::from(slides.max(1)),
+            mib(peak),
+            mib(most)
+        );
+        assert!(slides >= 20, "the flight should slide often");
+        assert!(
+            peak <= most,
+            "peak memory {:.0} MiB passed the estimate {:.0} MiB",
+            mib(peak),
+            mib(most)
         );
     }
 }

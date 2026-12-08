@@ -66,6 +66,9 @@ pub struct TextureArray {
     pbr: Option<PbrMaps>,
     /// Animated layers (M20 task 2), shared with the engines that upload frames.
     animations: Arc<TextureAnimations>,
+    /// Where each generated image went, by [`image_key`]: a grown array
+    /// ([`Self::extended`], M22 task 2) reuses the rectangles of images it already holds.
+    packed: HashMap<u64, PackedImage>,
 }
 
 impl TextureArray {
@@ -188,7 +191,134 @@ impl TextureArray {
             );
         }
         array.animations = Arc::new(anims);
+        array.packed = images
+            .iter()
+            .map(image_key)
+            .zip(packed.iter().copied())
+            .collect();
         (array, packed)
+    }
+
+    /// This array grown for `textures` and `images` (M22 task 2, chunk streaming): every
+    /// layer it has keeps its place and pixels, missing textures are appended in name
+    /// order, images it already holds keep their rectangles and new ones are packed into
+    /// new layers. Geometry built against `self` stays right with the result. `None` when a
+    /// fresh build would differ in more than added layers: bigger layers (under the cap of
+    /// `max_size`) or LabPBR maps (`self` has some, or a new texture does).
+    pub fn extended(
+        &self,
+        stack: &AssetStack,
+        textures: impl IntoIterator<Item = ResourceLocation>,
+        images: &[RgbaImage],
+        max_size: u32,
+    ) -> Option<(Self, Vec<PackedImage>)> {
+        let cap = clamp_texture_size_cap(max_size);
+        if self.pbr.is_some() || self.size > cap {
+            return None;
+        }
+        let fresh: BTreeSet<ResourceLocation> = textures
+            .into_iter()
+            .filter(|l| !self.index.contains_key(l))
+            .collect();
+        let first = self.layer_count();
+        let mut layers: Vec<Image> = Vec::new();
+        let mut sources = vec![None; first as usize];
+        let mut index = self.index.clone();
+        let mut animated = Vec::new();
+        for loc in fresh {
+            match load_animated(stack, &loc) {
+                Ok((img, frame, anim)) => {
+                    let layer = first + layers.len() as u32;
+                    index.insert(loc.clone(), layer);
+                    let source_anim = anim.as_ref().map(|a| AlbedoAnimation {
+                        meta: a.meta.clone(),
+                        timeline: a.timeline.clone(),
+                        width: a.image.width,
+                        height: a.image.height,
+                    });
+                    sources.push(Some((loc, frame, source_anim)));
+                    if let Some(a) = anim {
+                        animated.push((layer, a));
+                    }
+                    layers.push(img);
+                }
+                Err(e) => {
+                    log::warn!("texture {loc}: {e}; using the missing texture");
+                    index.insert(loc, MISSING_LAYER);
+                }
+            }
+        }
+        let own = layers
+            .iter()
+            .map(|i| i.width.max(i.height))
+            .max()
+            .unwrap_or(1)
+            .next_power_of_two();
+        // Images it holds keep their place; new ones (each once) go to new layers.
+        let mut packed = self.packed.clone();
+        let mut new_images: Vec<RgbaImage> = Vec::new();
+        let mut new_keys = Vec::new();
+        for img in images {
+            let key = image_key(img);
+            if !packed.contains_key(&key) && !new_keys.contains(&key) {
+                new_keys.push(key);
+                new_images.push(img.clone());
+            }
+        }
+        let image_need = new_images
+            .iter()
+            .map(|i| i.width.max(i.height).next_power_of_two())
+            .max()
+            .unwrap_or(1);
+        // A fresh build would pick bigger layers.
+        if own.max(image_need).min(cap) > self.size {
+            return None;
+        }
+        if !new_images.is_empty() {
+            let at = first + layers.len() as u32;
+            let (pages, rects) = pack_images(&new_images, self.size, at);
+            for page in pages {
+                layers.push(page);
+                sources.push(None);
+            }
+            packed.extend(new_keys.into_iter().zip(rects));
+        }
+        // New LabPBR maps would need maps for every layer: a fresh build instead.
+        let mut scratch = TextureAnimations::new(self.size);
+        if PbrMaps::build(stack, &sources, self.size, &mut scratch).is_some() {
+            return None;
+        }
+        let added = layers.len();
+        let (mips, alpha, downscaled) = layer_mips(layers, self.size);
+        let mut grown = self.clone();
+        for (level, data) in grown.mips.iter_mut().zip(mips) {
+            level.extend(data);
+        }
+        grown.alpha.extend(alpha);
+        grown.index = index;
+        grown.downscaled += downscaled;
+        grown.natural_size = self.natural_size.max(own).max(image_need);
+        let mut anims = (*self.animations).clone();
+        for (layer, a) in animated {
+            let Animated {
+                image,
+                meta,
+                timeline,
+            } = a;
+            anims.push(layer, TextureMap::Albedo, timeline, albedo_filter, |i| {
+                meta.rect(image.width, image.height, i)?.cut(&image)
+            });
+        }
+        grown.animations = Arc::new(anims);
+        let rects = images.iter().map(|i| packed[&image_key(i)]).collect();
+        grown.packed = packed;
+        if added > 0 {
+            log::info!(
+                "texture array grown by {added} layers to {}",
+                grown.layer_count()
+            );
+        }
+        Some((grown, rects))
     }
 
     fn from_images(images: Vec<Image>, index: HashMap<ResourceLocation, u32>, cap: u32) -> Self {
@@ -199,38 +329,12 @@ impl TextureArray {
             .unwrap_or(1)
             .next_power_of_two();
         let size = natural_size.min(cap);
-        let alpha = images.iter().map(Image::alpha_kind).collect();
-        let mut downscaled = 0;
-        let base: Vec<Image> = images
-            .into_iter()
-            .map(|i| {
-                let own = i.width.max(i.height).next_power_of_two();
-                if own <= size {
-                    return i.resize_nearest(size);
-                }
-                downscaled += 1;
-                i.fit(size, albedo_filter)
-            })
-            .collect();
+        let (mips, alpha, downscaled) = layer_mips(images, size);
         if downscaled > 0 {
             log::info!(
                 "{downscaled} textures scaled down to the {size} px layer size \
                  (largest needs {natural_size} px)"
             );
-        }
-
-        let mip_levels = size.ilog2() + 1;
-        let mut mips = Vec::with_capacity(mip_levels as usize);
-        let mut level = base;
-        loop {
-            mips.push(level.iter().flat_map(|i| i.rgba.iter().copied()).collect());
-            if level[0].width == 1 {
-                break;
-            }
-            level = level
-                .iter()
-                .map(|i| i.downsample_with(albedo_filter))
-                .collect();
         }
         Self {
             size,
@@ -241,6 +345,7 @@ impl TextureArray {
             index,
             pbr: None,
             animations: Arc::default(),
+            packed: HashMap::new(),
         }
     }
 
@@ -301,18 +406,24 @@ impl TextureArray {
         self.mips.iter().map(|m| m.len() as u64).sum::<u64>() + maps
     }
 
-    /// Whether `other` holds the same layers: the same size, names, pixels, alpha and
-    /// LabPBR maps, so geometry built against one draws right with the other uploaded (a
-    /// moved selection keeps the engines' textures when its new assets match, M22 task 1).
-    /// Animations follow the layers, so they aren't compared.
-    pub fn same_layers(&self, other: &Self) -> bool {
-        self.size == other.size
-            && self.natural_size == other.natural_size
-            && self.downscaled == other.downscaled
-            && self.alpha == other.alpha
-            && self.index == other.index
-            && self.pbr == other.pbr
-            && self.mips == other.mips
+    /// Whether this array holds every layer of `old` in its place with the same pixels,
+    /// alpha and names, at the same size, maybe with layers added after them
+    /// ([`Self::extended`]): geometry built against `old` then draws right with this one
+    /// uploaded (a moved selection keeps the engines' geometry, M22 tasks 1 and 2).
+    /// LabPBR maps must match whole. Animations follow the layers, so they aren't compared.
+    pub fn keeps_layers(&self, old: &Self) -> bool {
+        let n = old.layer_count() as usize;
+        self.size == old.size
+            && self.alpha.len() >= n
+            && self.alpha[..n] == old.alpha[..]
+            && old.index.iter().all(|(k, v)| self.index.get(k) == Some(v))
+            && self.pbr == old.pbr
+            && self.mips.len() == old.mips.len()
+            && self
+                .mips
+                .iter()
+                .zip(&old.mips)
+                .all(|(a, b)| a.len() >= b.len() && a[..b.len()] == b[..])
     }
 
     /// Edge length of mip level 0 in pixels (a power of two).
@@ -450,6 +561,50 @@ impl From<Image> for RgbaImage {
 /// cut out): font pages, banner patterns.
 pub fn read_image(stack: &AssetStack, loc: &ResourceLocation) -> Result<RgbaImage, AssetError> {
     read_png(stack, loc).map(RgbaImage::from)
+}
+
+/// `images` at `size` px layers with their mip chains (each level's layers back to back),
+/// alpha kinds and how many were scaled down.
+fn layer_mips(images: Vec<Image>, size: u32) -> (Vec<Vec<u8>>, Vec<AlphaKind>, u32) {
+    let alpha = images.iter().map(Image::alpha_kind).collect();
+    let mut downscaled = 0;
+    let base: Vec<Image> = images
+        .into_iter()
+        .map(|i| {
+            let own = i.width.max(i.height).next_power_of_two();
+            if own <= size {
+                return i.resize_nearest(size);
+            }
+            downscaled += 1;
+            i.fit(size, albedo_filter)
+        })
+        .collect();
+    let mip_levels = size.ilog2() + 1;
+    let mut mips = Vec::with_capacity(mip_levels as usize);
+    if base.is_empty() {
+        mips.resize(mip_levels as usize, Vec::new());
+        return (mips, alpha, downscaled);
+    }
+    let mut level = base;
+    loop {
+        mips.push(level.iter().flat_map(|i| i.rgba.iter().copied()).collect());
+        if level[0].width == 1 {
+            break;
+        }
+        level = level
+            .iter()
+            .map(|i| i.downsample_with(albedo_filter))
+            .collect();
+    }
+    (mips, alpha, downscaled)
+}
+
+/// A generated image's key for [`TextureArray::extended`]: its size and pixels, hashed.
+fn image_key(img: &RgbaImage) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (img.width, img.height, &img.rgba).hash(&mut h);
+    h.finish()
 }
 
 /// Where a packed image landed in the array.
@@ -1040,7 +1195,7 @@ mod tests {
     }
 
     #[test]
-    fn same_layers_compares_names_and_pixels() {
+    fn keeps_layers_compares_names_and_pixels() {
         let pack = Pack::new("same-layers");
         pack.png("block/red", 16, 16, |_, _| [255, 0, 0, 255]);
         pack.png("block/blue", 16, 16, |_, _| [0, 0, 255, 255]);
@@ -1050,9 +1205,10 @@ mod tests {
             TextureArray::build_with_images(&stack, [loc("block/red")], &images, 128).0
         };
         let a = red([1, 2, 3, 255]);
-        assert!(a.same_layers(&red([1, 2, 3, 255])));
-        // Other generated pixels (sign text, say) or another texture differ.
-        assert!(!a.same_layers(&red([9, 2, 3, 255])));
+        assert!(a.keeps_layers(&red([1, 2, 3, 255])));
+        // Other generated pixels (sign text, say) differ.
+        assert!(!a.keeps_layers(&red([9, 2, 3, 255])));
+        // Another texture sorted before the image page shifts it.
         let both = TextureArray::build_with_images(
             &stack,
             [loc("block/red"), loc("block/blue")],
@@ -1060,7 +1216,46 @@ mod tests {
             128,
         )
         .0;
-        assert!(!a.same_layers(&both));
+        assert!(!both.keeps_layers(&a));
+    }
+
+    #[test]
+    fn an_extended_array_keeps_its_layers_and_appends() {
+        let pack = Pack::new("extend");
+        pack.png("block/red", 16, 16, |_, _| [255, 0, 0, 255]);
+        pack.png("block/blue", 16, 16, |_, _| [0, 0, 255, 255]);
+        pack.png("block/big", 32, 32, |_, _| [0, 255, 0, 255]);
+        let stack = pack.stack();
+        let sign = solid_image(8, 8, [1, 2, 3, 255]);
+        let (a, rects) = TextureArray::build_with_images(
+            &stack,
+            [loc("block/red")],
+            std::slice::from_ref(&sign),
+            128,
+        );
+        let banner = solid_image(8, 8, [4, 5, 6, 255]);
+        let (b, moved) = a
+            .extended(
+                &stack,
+                [loc("block/red"), loc("block/blue")],
+                &[banner.clone(), sign.clone()],
+                128,
+            )
+            .unwrap();
+        assert!(b.keeps_layers(&a));
+        assert_eq!(b.layer(&loc("block/blue")), a.layer_count());
+        // The sign keeps its place; the banner goes to a new page after blue.
+        assert_eq!(moved[1], rects[0]);
+        assert_eq!(moved[0].layer, a.layer_count() + 1);
+        assert_eq!(b.layer_count(), a.layer_count() + 2);
+        // Nothing new: the same layers.
+        let (c, again) = b
+            .extended(&stack, [loc("block/blue")], &[sign], 128)
+            .unwrap();
+        assert_eq!(c.layer_count(), b.layer_count());
+        assert_eq!(again[0], rects[0]);
+        // A bigger texture would make bigger layers: a fresh build instead.
+        assert!(a.extended(&stack, [loc("block/big")], &[], 128).is_none());
     }
 
     #[test]

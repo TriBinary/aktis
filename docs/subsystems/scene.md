@@ -403,6 +403,7 @@ quality = 18                     # CRF for H.264/H.265
 path = "/Users/me/Movies/flyover.mp4"   # a folder for png
 keep_frames = false
 shutter_angle = 180              # motion blur, degrees of a frame; 0 = off (M11, Video only)
+follow_camera = false            # jobs centre each frame's detail area on its camera chunk (M22)
 ```
 
 Track values are a number, or `[x, y, z]` for vector properties (`camera.position`,
