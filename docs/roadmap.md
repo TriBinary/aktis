@@ -28,7 +28,7 @@ finishes.
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Done |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Done |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Done |
-| M23 | Platforms & signing | Windows smoke tests M3–M22, signed and notarized builds, Finder opening projects, Chinese UI | Planned |
+| M23 | Platforms & signing | Windows smoke tests M3–M22, signed and notarized builds, Finder opening projects, Chinese UI, native macOS menu bar | In progress |
 | M24 | Shader-pack compatibility III | Photon, Sildur's Vibrant and Complementary Unbound, Iris feature flags, image writes from vertex stages | Planned |
 
 ## Releases
@@ -3439,24 +3439,67 @@ Rules for building them:
 - New scene and project fields are optional and fall back to defaults, so older projects still
   open ([scene.md → File format](subsystems/scene.md#file-format)).
 
-### M23: Platforms & signing (planned)
+### M23: Platforms & signing (in progress)
 
 Goal: the Windows build checked by hand and both platforms signed. Needs the maintainer
 (hardware, certificates and a translator), so an agent can only prepare it. See
 [ci-and-release.md](dev/ci-and-release.md).
 
-- [ ] 1. **Windows smoke tests** for M3–M22 rows (DX12 and Vulkan; M21: rows 124–132,
-      134–135; M22: row 136).
-- [ ] 2. **Signed and notarized macOS builds** in the release workflow.
-- [ ] 3. **Authenticode-signed Windows installer** in the release workflow.
-- [ ] 4. **Finder opens projects** (app) *(M21 leftover, answer 11; ADR 0047, app.md)*:
+Decisions (answered 2026-12-10, all defaults):
+1. Task 1 is ticked (the maintainer ran the Windows smoke test); tasks 2–3 wait for
+   certificates and stay open.
+2. Finder opening: a macOS-only module installs an Apple-event handler for "open
+   documents" from `NSApplicationWillFinishLaunchingNotification`, leaving winit's delegate
+   alone; `objc2` 0.6 and `objc2-foundation` 0.3 become direct dependencies (AppKit's
+   notification name is spelled as a string, so `objc2-app-kit` isn't needed).
+3. A launch by double-click opens that project instead of the last one.
+4. While running: each project opens in a new tab, or its tab comes to the front; nothing
+   is asked.
+5. macOS only (a project is a plain folder on Windows); ADR 0047 is updated, no new ADR.
+6. Chinese is Simplified only (`Lang::ZhHans`).
+7. The agent drafts the table; a translator reviews it (app.md says so until then).
+8. Font: Noto Sans SC (OFL 1.1), one regular weight cut to GB2312 plus the table's
+   characters, compiled in and kept behind Inter in every language.
+9. Edit › Language next to Reduce motion, names in their own language, switching at once.
+10. English until a language is picked; no locale detection.
+11. Shader-pack option labels read the pack's `zh_cn.lang` in Chinese, else `en_us.lang`.
+12. Tests: placeholders match English; the font has every glyph the table uses.
+13. A new ADR for the CJK font.
+14. Native menu bar (task 6): macOS only; Windows and Linux keep the in-window menus.
+15. With `muda` (MIT/Apache-2.0), not hand-written `objc2` menus.
+16. Menus: Aktis (About, Hide, Hide Others, Show All, Quit), File and Edit as before,
+    Window as before plus Minimize; text from the strings table, rebuilt on a language
+    change.
+17. On Home the menu bar stays; items that need a project are greyed.
+18. Menu shortcuts are native and run the same actions; no Cut/Copy/Paste/Select All items
+    (text fields keep those keys); ⌘Z/⇧⌘Z go to a text field being edited, else the project.
+19. Panel menus (⋯, Add, Export, Mob) stay in the window.
+20. The workspace bar keeps the mark, project tabs and its other controls, without the
+    three menus.
+
+- [x] 1. **Windows smoke tests** for M3–M22 rows (DX12 and Vulkan; M21: rows 124–132,
+      134–135; M22: row 136). *Passed* (the maintainer, 2026-12-10).
+- [ ] 2. **Signed and notarized macOS builds** in the release workflow. *Waiting for an
+      Apple Developer ID certificate.*
+- [ ] 3. **Authenticode-signed Windows installer** in the release workflow. *Waiting for a
+      code-signing certificate.*
+- [x] 4. **Finder opens projects** (app) *(M21 leftover, answer 11; ADR 0047, app.md)*:
       handle macOS "open document" events, so a double-clicked `.aktis` package opens in
       Aktis (in a new tab when it's already running). *Verify:* with the installed app,
-      a double-click opens the project.
-- [ ] 5. **Chinese UI** (app) *(M21 leftover, answer 12; app.md "UI text")*: a Chinese
+      a double-click opens the project. *Done 2026-12-10:* `open_documents.rs`, ADR 0047
+      addendum; checked by hand with smoke-test row 137.
+- [x] 5. **Chinese UI** (app) *(M21 leftover, answer 12; app.md "UI text")*: a Chinese
       table (`Lang` variant, every `Strings` field filled), a language choice, and a UI
       font with CJK glyphs (licence checked, both platforms). *Verify:* the table
-      compiles and the UI shows Chinese without missing glyphs.
+      compiles and the UI shows Chinese without missing glyphs. *Done 2026-12-10:*
+      `strings/zh_hans.rs` (draft, awaiting a translator's review), Edit › Language, pack
+      labels from `zh_cn.lang`, Noto Sans SC cut to GB2312 (2.45 MB, ADR 0053); the glyph
+      test covers the table; smoke-test row 138.
+- [x] 6. **Native macOS menu bar** (app) *(added 2026-12-10, answers 14–20)*: File, Edit and
+      Window move from the workspace bar to the system menu bar on macOS, with an Aktis
+      app menu. *Verify:* the menus work from the menu bar on Home and in a workspace, and
+      their shortcuts still work. *Done 2026-12-10:* `menu_bar.rs` with `muda`,
+      `app/workspace/menus.rs`; smoke-test row 139.
 
 ### M24: Shader-pack compatibility III (planned)
 

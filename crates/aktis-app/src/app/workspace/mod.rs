@@ -9,6 +9,7 @@ mod header;
 mod image;
 mod inspector;
 mod materials;
+mod menus;
 mod panels;
 mod video;
 mod viewport;
@@ -196,92 +197,6 @@ impl AktisApp {
             );
         }
     }
-    /// The File and Edit menus.
-    pub(in crate::app) fn menus_ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        // Plain menu buttons, frameless like a menu bar's: a `MenuBar` would take the
-        // whole row of the workspace bar.
-        ui.scope(|ui| {
-            ui.visuals_mut().button_frame = false;
-            ui.menu_button(tr().file, |ui| {
-                let item = |ui: &mut egui::Ui, label: &str, shortcut: &egui::KeyboardShortcut| {
-                    ui.add(egui::Button::new(label).shortcut_text(ctx.format_shortcut(shortcut)))
-                        .clicked()
-                };
-                if ui.button(tr().home).clicked() {
-                    self.screen = Screen::Home;
-                }
-                ui.separator();
-                if item(ui, tr().new_dots, &SHORTCUT_NEW) {
-                    self.open_new_project(self.mode);
-                }
-                if item(ui, tr().open_dots, &SHORTCUT_OPEN) {
-                    self.request_replace(ReplaceProject::Open);
-                }
-                if ui.button(tr().open_file_dots).clicked() {
-                    self.request_replace(ReplaceProject::OpenFile);
-                }
-                if ui.button(tr().open_structure_dots).clicked() {
-                    self.choose_structure();
-                }
-                ui.separator();
-                if item(ui, tr().save, &SHORTCUT_SAVE) {
-                    self.save_project();
-                }
-                if item(ui, tr().save_as_dots, &SHORTCUT_SAVE_AS) {
-                    self.save_project_as();
-                }
-                if ui.button(tr().copy_settings_from_dots).clicked() {
-                    self.copy_settings = Some(crate::copy_settings::Dialog::default());
-                }
-                if ui.button(tr().save_as_template_dots).clicked() {
-                    let name = project_dir::display_name(self.project_path.as_deref());
-                    self.save_template = Some((name, false));
-                }
-            });
-            ui.menu_button(tr().edit, |ui| {
-                let item = |ui: &mut egui::Ui,
-                            enabled: bool,
-                            label: &str,
-                            shortcut: &egui::KeyboardShortcut| {
-                    ui.add_enabled(
-                        enabled,
-                        egui::Button::new(label).shortcut_text(ctx.format_shortcut(shortcut)),
-                    )
-                    .clicked()
-                };
-                let can_undo = self.history.can_undo(
-                    &self.scene,
-                    &self.timeline,
-                    self.canvas,
-                    &self.views,
-                    &self.variants,
-                );
-                let can_redo = self.history.can_redo(
-                    &self.scene,
-                    &self.timeline,
-                    self.canvas,
-                    &self.views,
-                    &self.variants,
-                );
-                if item(ui, can_undo, tr().undo, &SHORTCUT_UNDO) {
-                    self.undo_redo(false);
-                }
-                if item(ui, can_redo, tr().redo, &SHORTCUT_REDO) {
-                    self.undo_redo(true);
-                }
-                ui.separator();
-                if ui
-                    .checkbox(&mut self.reduce_motion, tr().reduce_motion)
-                    .changed()
-                {
-                    theme::set_reduce_motion(&ctx, self.reduce_motion);
-                }
-            });
-            self.window_menu_ui(ui);
-        });
-    }
-
     /// The project notes (missing world, read or write errors) with Dismiss.
     pub(in crate::app) fn notes_ui(&mut self, ui: &mut egui::Ui) {
         let mut dismiss = false;

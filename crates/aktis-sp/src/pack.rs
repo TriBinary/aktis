@@ -180,12 +180,29 @@ impl ShaderPack {
     /// The pack's option menu: screens, sliders, profiles and labels from
     /// `shaders.properties` and `lang/en_us.lang` (M19 task 1).
     pub fn menu(&self) -> OptionMenu {
-        let lang = self
-            .files
-            .keys()
-            .find(|p| p.eq_ignore_ascii_case("lang/en_us.lang"))
-            .and_then(|p| self.text(p))
-            .map(Cow::into_owned);
+        self.menu_for("en_us")
+    }
+
+    /// The option menu labelled in Minecraft language `code` (`zh_cn`, M23 task 5): labels
+    /// from `lang/<code>.lang`, and from `lang/en_us.lang` where it has none.
+    pub fn menu_for(&self, code: &str) -> OptionMenu {
+        let read = |code: &str| {
+            let name = format!("lang/{code}.lang");
+            self.files
+                .keys()
+                .find(|p| p.eq_ignore_ascii_case(&name))
+                .and_then(|p| self.text(p))
+                .map(Cow::into_owned)
+        };
+        let english = read("en_us");
+        let local = (!code.eq_ignore_ascii_case("en_us"))
+            .then(|| read(code))
+            .flatten();
+        // Later lines win, so the language's labels go after the English ones.
+        let lang = match (english, local) {
+            (Some(en), Some(local)) => Some(format!("{en}\n{local}")),
+            (en, local) => local.or(en),
+        };
         OptionMenu::build(&self.properties, &self.options, lang.as_deref())
     }
 
@@ -556,6 +573,25 @@ mod tests {
         assert_eq!(names, ["alpha.ZIP", "Beta", "nested"]);
         assert!(find_packs(&dir.join("missing")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn menu_labels_follow_the_language_with_english_behind() {
+        let files: BTreeMap<String, Vec<u8>> = [
+            ("lang/en_us.lang", "option.A=Shadows\noption.B=Water\n"),
+            ("lang/zh_CN.lang", "option.A=阴影\n"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+        .collect();
+        let pack = ShaderPack::from_files("t".into(), files, &Environment::default());
+        let zh = pack.menu_for("zh_cn");
+        assert_eq!(zh.lang.option("A"), "阴影");
+        assert_eq!(zh.lang.option("B"), "Water");
+        assert_eq!(zh.lang.option("C"), "C");
+        assert_eq!(pack.menu().lang.option("A"), "Shadows");
+        // A language the pack has no file for: English.
+        assert_eq!(pack.menu_for("de_de").lang.option("A"), "Shadows");
     }
 
     #[test]

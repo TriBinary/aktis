@@ -8,6 +8,19 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Chinese UI: Edit › Language › 简体中文 switches the whole interface to Simplified
+  Chinese at once, the macOS menu bar and shader-pack option labels (from the pack's
+  `zh_cn.lang`) included. The translation is a first draft awaiting review. A bundled Noto
+  Sans SC font (about 2.5 MB) draws Chinese text, so Chinese project and world names also
+  show in the English UI.
+
+- macOS: double-clicking a project in Finder opens it in Aktis, in a new tab when Aktis is
+  already running.
+
+- macOS: File, Edit and Window are in the system menu bar, with an Aktis menu (About,
+  Hide, Quit) and Window › Minimize; the workspace bar no longer holds them. ⌘Z in a text
+  field still undoes the typing, and Quit asks about unsaved changes and a running queue.
+
 - Overhangs far away: far terrain within about 112 chunks of the detail area now shows
   arches, overhangs, cliff caves and the space under tree canopies in every engine,
   instead of filling them in solid. Caves that are sealed off stay filled. Reading far

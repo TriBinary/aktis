@@ -76,6 +76,12 @@ trash = "5"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # Build-time only, Windows hosts: embeds the app icon and version info in aktis.exe.
 winresource = "0.1"
+# macOS only (M23): Finder's "open documents" Apple events (task 4, ADR 0047) and the
+# native menu bar (task 6). The same releases winit already pulls in.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSURL"] }
+# The native macOS menu bar (M23 task 6); no GTK (only built on macOS).
+muda = { version = "0.22", default-features = false }
 
 # shaderc: GLSL -> SPIR-V for shader packs (aktis-sp, ADR 0004). Always builds glslang from
 # source (no system/Vulkan SDK library); needs CMake, Python 3 and a C++ toolchain.

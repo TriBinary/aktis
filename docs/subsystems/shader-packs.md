@@ -122,7 +122,7 @@ ShaderPack::menu() → OptionMenu   screens, sliders, profiles, labels
 | Screens (`menu`) | `screen = …` is the main screen, `screen.<NAME> = …` the others. Items: an option name, `[NAME]` (a link; dropped if that screen doesn't exist), `<empty>`, `<profile>`, `*` (every option on no screen, by name). Names that aren't options are dropped. Without `screen` the main screen lists every option by name. `screen.*.columns` is ignored |
 | Sliders | `sliders = …`: value options shown as sliders over their allowed values |
 | Profiles | `profile.<NAME> = A !B C:v D=v profile.OTHER` (`A` on, `B` off, `C`/`D` set, `OTHER` first; 16 levels at most), in file order. The current profile is the first whose values all match (else "Custom"); applying one sets its values and keeps the others |
-| Labels (`menu::Lang`) | `lang/en_us.lang` (any case): `option.X`, `option.X.comment` (tooltip), `screen.X`, `value.X.v`, `profile.X`; `§` colour codes dropped. Missing labels show the raw name |
+| Labels (`menu::Lang`) | `lang/en_us.lang` (any case): `option.X`, `option.X.comment` (tooltip), `screen.X`, `value.X.v`, `profile.X`; `§` colour codes dropped. Missing labels show the raw name. `ShaderPack::menu_for(code)` (M23 task 5) reads `lang/<code>.lang` too, its labels over the English ones; the app passes `zh_cn` when the UI is Chinese |
 | Iris's file | `options::parse_iris_options` reads `shaderpacks/<pack>.txt` (`NAME=value`); the app seeds a project's values from it once (see [app.md → Shader packs](app.md#shader-packs)) |
 
 Tests: unit tests of values, cleaning, rewriting (every declaration kind, CRLF, nothing

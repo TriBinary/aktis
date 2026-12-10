@@ -69,6 +69,11 @@ macOS document package (task 8, see "Project files"); docked panes (task 7a, see
 "Workspace layout") and several open projects (task 7b, see "Open projects"); all UI text
 from one table (task 9, see "UI text").
 
+**Platforms (M23, in progress):** double-clicking a project in Finder opens it (task 4, see
+"Opening from Finder"); a Simplified Chinese UI with Edit › Language and a bundled CJK font
+(task 5, see "UI text"; ADR 0053); File, Edit and Window in the macOS menu bar (task 6, see
+"Menus"). Signed builds (tasks 2–3) wait for certificates.
+
 **Block entities (M16):** the loader meshes sign text, banners and heads; player-head skins
 come from the cache, or from Mojang when Home › Minecraft › Skins › Download is on (see
 "Player-head skins"; ADR 0036).
@@ -122,8 +127,11 @@ The Graphite theme (ADR 0023). Dark only; every colour, font and shared widget c
 | Numbers (`theme::num`), monospace | JetBrains Mono (variable, 400) | 12 pt |
 | Banner | GFS Didot (Greek and Latin subset), capitals, letter spacing 0.12 × size | 96 pt on Home, 20 pt in the bar |
 
+| Chinese, in every family and language | Noto Sans SC (regular, cut to GB2312 and the Chinese table; ADR 0053) | As the family |
+
 The fonts are bundled from `crates/aktis-app/assets/fonts/` (SIL OFL 1.1; how they were
-made is in that folder's `README.md`); egui's own fonts stay behind them as fallbacks.
+made is in that folder's `README.md`); egui's own fonts stay behind them as fallbacks, and
+Noto Sans SC comes last, so Chinese names show in English too.
 
 Style: square corners everywhere, 1 pt strokes, no shadows, outlined buttons, sliders with a
 2 pt rail and a rectangular handle. Shared widgets:
@@ -192,15 +200,24 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `strings/en.rs` | The English table: `strings! { save: "Save", … }`, one line per string, grouped by the file that first uses it. The macro defines `Strings` (one `&'static str` field per line) and `EN` |
 | `tr()` | The current language's table: `ui.button(tr().save)` |
 | `fill(template, &[("name", &value)])` | Fills `{name}` placeholders (`{{`/`}}` for braces): `fill(tr().save_changes_to, &[("name", &name)])`. Format numbers first (`&format!("{x:.1}")`) |
-| `Lang` | The UI's language, saved in `app.ron` (`lang`); only `En` so far, no picker yet |
+| `Lang` | The UI's language, saved in `app.ron` (`lang`): `En` or `ZhHans` (M23 task 5); `name()` is its name in its own words, `minecraft_code()` picks a shader pack's lang file |
+| `strings/zh_hans.rs` | The Simplified Chinese table (`ZH_HANS`), drafted from English; **awaiting a translator's review** |
+
+**Edit › Language** lists each language in its own words ("English", "简体中文"); the
+choice applies at once, without a restart, to the window, the macOS menu bar and the shader
+pack's option labels (the pack's `lang/zh_cn.lang`, falling back to `en_us.lang`).
 
 - **Adding text:** add a line to `en.rs` (field named after the words; reuse a field with
   the same English text) and read it with `tr()`. Placeholders are plain lowercase names.
 - **Plurals:** one field per form (`one_frame_already_there`, `frames_already_there`), not
   an `s` glued on.
 - **Another language** is a `const` of type `Strings` in its own file plus a `Lang`
-  variant; it doesn't compile until every field is filled. Chinese also needs a CJK font
-  (roadmap M21 decision 12).
+  variant (with `name` and `minecraft_code`); it doesn't compile until every field is
+  filled. Its characters need glyphs in a bundled font: Chinese uses Noto Sans SC (ADR
+  0053), and a character outside its cut means making the font again (`assets/fonts/README.md`).
+- `strings::tests::chinese_strings_keep_the_english_placeholders` checks every Chinese
+  string has its English one's `{placeholders}`; `theme::tests::the_chinese_table_has_every_glyph`
+  checks the fonts draw every character of the table.
 - **Not in the table:** log lines, `--help` and other command-line text (`cli.rs`,
   `headless.rs`), error chains (`anyhow` contexts, `map_err` messages, the library crates'
   errors, shown as they are), file names and keys, and names that never change (fonts,
@@ -213,7 +230,10 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | Module | Does |
 |---|---|
 | `theme.rs` | The Graphite theme: colour tokens, bundled fonts, type scale, egui style, shared widgets (see "Theme"), motion helpers and Reduce motion (see "Motion"), focus rings (see "Focus and screen readers") |
-| `main.rs` | Parses arguments, sets up eframe with the adapter's full wgpu limits, starts the app |
+| `main.rs` | Parses arguments, starts listening for Finder's "open documents" events, sets up eframe with the adapter's full wgpu limits, starts the app |
+| `open_documents.rs` | Opening from Finder (M23 task 4, ADR 0047): on macOS an Apple-event handler queues double-clicked projects' paths; `take` hands them to the app |
+| `menu_bar.rs` | Menus (M23 task 6): `MenuAction`, `MenuState` (what's greyed and checked), and on macOS `MenuBar`, the system menu bar built with `muda` |
+| `app/workspace/menus.rs` | The File, Edit and Window menus in the workspace bar (not macOS), the menu state each frame, the native bar's tick, and running a `MenuAction` |
 | `cli.rs` | Hand-parsed command line (no extra dependency); `Command::parse` picks the window or `render` (`RenderArgs`) |
 | `headless.rs` | `aktis render` (M15 task 11): plans the job from the project and flags, loads world and packs, runs `JobRunner` without a window; `--merge` |
 | `dumps.rs` | Render dumps in the app (M15 task 6): `dump_hash`, `DumpPlan`, `save_images`, `merge_files` |
@@ -233,14 +253,14 @@ Every label, button, tooltip and message keeps to these rules (ADR 0023):
 | `template.rs` | Project templates (M21 task 3): `dir` (`templates/` in the settings folder), `of` (what a template keeps), `save` (replacing one of the same name), `list` (by name), `copy_scene_files` (sky images into a template or a new project) |
 | `new_project.rs` | `NewProject`: per-mode presets, `take_template`, sides clamped for the mode, aspect lock, swap, aspect label, name ("Untitled 2" …), target folder and what stops Create, `build` (the new `ProjectFile`, with "Start from"), `world_sections` for a chosen save, the default location |
 | `app/home/library.rs` | Home › Minecraft: install folders (Add folder…, Rescan, Remove), Skins › Download (M16), each instance with its client jar and the resource and shader packs added to it (Forget) |
-| `app/workspace/mod.rs` | The workspace (`workspace_ui`: the bar, notes, then the page: Image and Video › Animate dock their panes, `dock.rs`), the File, Edit and Window menus and project notes, fly camera, undo/redo |
-| `app/workspace/dock.rs` | The docked panes (M21 task 7a): `egui_dock`'s tab viewer drawing each `layout::Pane` for the mode, and the Window menu |
+| `app/workspace/mod.rs` | The workspace (`workspace_ui`: the bar, notes, then the page: Image and Video › Animate dock their panes, `dock.rs`), project notes, fly camera, undo/redo; the menus are in `menus.rs` |
+| `app/workspace/dock.rs` | The docked panes (M21 task 7a): `egui_dock`'s tab viewer drawing each `layout::Pane` for the mode |
 | `layout.rs` | Workspace layout (M21 task 7a, ADR 0048): `Pane`, the default layout per mode, reopening a closed pane, checking a saved layout, `Layouts` (one per mode, versioned, in `app.ron`) |
-| `strings/` | UI text (M21 task 9, see "UI text"): `Lang`, `tr()`, `fill`, and the English table `en.rs` |
+| `strings/` | UI text (M21 task 9, see "UI text"): `Lang`, `tr()`, `fill`, the English table `en.rs` and the Chinese one `zh_hans.rs` (M23 task 5) |
 | `app/tabs.rs` | Open projects (M21 task 7b, ADR 0049): `Tabs` (order, front, at most 8), `BackProject` (a project in a back tab), parking and restoring the front project, switching, closing, the tabs in the bar |
 | `app/workspace/file.rs` | Project snapshots, unsaved changes, New/Open/Save/Save As, opening a path, the title |
 | `app/workspace/panels.rs` | The Project panel, the right panel (render, scene, fog, output settings) and Save PNG |
-| `app/workspace/header.rs` | The workspace bar: the ΑΚΤΙΣ mark (Home), File and Edit, name and `•` (or the project tabs, `tabs.rs`), mode, the canvas chip and its popover, Video's fps and length, the engine choice, and Render (Video: Animate / Deliver too) |
+| `app/workspace/header.rs` | The workspace bar: the ΑΚΤΙΣ mark (Home), File, Edit and Window (not on macOS, see "Menus"), name and `•` (or the project tabs, `tabs.rs`), mode, the canvas chip and its popover, Video's fps and length, the engine choice, and Render (Video: Animate / Deliver too) |
 | `app/workspace/inspector.rs` | The Inspector (right panel): Camera, Light, Materials, Render, Post tabs; ◆ key toggles in Video projects |
 | `app/workspace/materials.rs` | Inspector › Materials (M14): the override list, Add with its search, Remove, the chosen override's fields |
 | `autosave.rs` | Autosave timing (`Autosaver`: 30 s while dirty, never the same state twice), the autosave path (`.autosave.toml` in the folder, `untitled.autosave.toml` in the settings folder), writing, deleting, and what can be recovered (newer than the file) |
@@ -542,7 +562,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `mode`, `views` | The open project's mode and an Image project's views |
 | `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
 | `reduce_motion` | Edit › Reduce motion; missing = `false` |
-| `lang` | M21 task 9: the UI's language (`En`); missing = English |
+| `lang` | M21 task 9: the UI's language (`En`, or `ZhHans` since M23 task 5); missing = English |
 | `layouts` | M21 task 7a: the docked workspace's layout per mode (`image`, `video`; `egui_dock` trees) and `version`; missing or another version = the default layouts (see "Workspace layout") |
 | `autosave_era` | `true` from M9 task 9 on: the session's scene, timeline, canvas and output are no longer restored at start-up (the project file is). Missing in older state, whose untitled session is restored once |
 | `new_project_location` | Where the New Project dialog last created a project; missing = `~/Aktis Projects` |
@@ -578,9 +598,53 @@ doesn't decode, eframe logs that only at debug level and the app starts with def
 everything. `saved_state_round_trips_through_ron` guards this. (Until the fix in
 [Unreleased] the timeline's `in`/`out` never decoded, so no saved state was ever restored.)
 
+### Menus
+
+File, Edit and Window (M7 task 3; Window since M21 task 7a) sit in the workspace bar on
+Windows and Linux. On macOS (M23 task 6) they are in the system menu bar instead, built
+with `muda`, and the workspace bar has none. Both kinds run the same `MenuAction`s
+(`app/workspace/menus.rs`).
+
+| Menu | Items |
+|---|---|
+| Aktis (macOS only) | About Aktis, Hide Aktis ⌘H, Hide Others ⌥⌘H, Show All, Quit Aktis ⌘Q |
+| File | See "Project files" |
+| Edit | Undo ⌘Z, Redo ⇧⌘Z, Reduce motion, Language › English / 简体中文 |
+| Window | Minimize ⌘M (macOS only), the closable panes (checked when open), Reset Layout |
+
+- **Greyed (macOS):** on Home, Home, Open Structure…, Copy Settings From…, Save as
+  Template…, Undo, Redo and Window's panes; New, Open and Save work everywhere, as their
+  shortcuts always have. Window's panes also on Deliver (not docked).
+- **Shortcuts (macOS):** the menu takes ⌘N, ⌘O, ⌘S, ⇧⌘S, ⌘Z and ⇧⌘Z before egui sees them
+  and runs the item. While a text field is being typed in, Undo and Redo are enabled and
+  go back to the field as its own ⌘Z / ⇧⌘Z. There are no Cut, Copy, Paste or Select All
+  items, so those keys still reach text fields.
+- **Quit Aktis** closes the window, so a running queue and unsaved changes are asked
+  about as for the close button (not AppKit's immediate quit).
+- **While a dialog is open** only Quit, Reduce motion and Language run.
+- The menu bar shows the state of each frame (`MenuState`); only changed items are
+  updated, and it is rebuilt when the language changes.
+
+### Opening from Finder (M23 task 4, ADR 0047)
+
+On macOS, double-clicking a `.aktis` package (or choosing Open With › Aktis) opens it:
+
+- `main` installs `open_documents` before the event loop. At
+  `NSApplicationWillFinishLaunchingNotification` (AppKit's own handlers are in place) it
+  sets an Apple-event handler for "open documents" (`aevt`/`odoc`) in place of AppKit's;
+  winit's delegate is left alone. The handler queues each file URL's path and wakes the UI.
+- **Launched by a double-click:** the event arrives while the app finishes launching, so
+  start-up skips reopening the last project and the queued project opens on the first
+  frame.
+- **Already running:** each project opens in a new tab, or its tab comes to the front
+  (`ReplaceProject::OpenPath`, as dropping it on the window); nothing is asked. Not while a
+  render runs (a note says so).
+- Other systems: nothing (a project is a plain folder there).
+
 ### Project files
 
-A File menu at the top (M7 task 3; project folders since M9 task 2). The format and the
+A File menu (M7 task 3; project folders since M9 task 2; on macOS in the menu bar since
+M23 task 6, see "Menus"). The format and the
 folder layout are in [scene.md → Project file](scene.md#project-file) and
 [Project format 2](scene.md#project-format-2-m9).
 
@@ -734,13 +798,14 @@ and each finished drag is one undo step.
 
 ### Undo and redo
 
-An Edit menu next to File (M7 task 5c):
+An Edit menu next to File (M7 task 5c; in the macOS menu bar since M23 task 6, see "Menus"):
 
 | Item | Shortcut | Does |
 |---|---|---|
 | Undo | Cmd/Ctrl-Z | Goes back one step; greyed out when there is none |
 | Redo | Shift-Cmd/Ctrl-Z | Goes forward one step; greyed out when there is none |
 | Reduce motion | | A check: turns the UI's animations off (see "Motion") |
+| Language | | English or 简体中文 (M23 task 5, see "UI text") |
 
 - **What a step holds:** the base scene, the whole timeline (keys, stopwatches, modes,
   fps, duration, in/out), the canvas (M9 task 6) and an Image project's views with their
@@ -1170,7 +1235,8 @@ The app opens on Home (M9 task 4). A world on the command line (`--jar` and `--w
 skips Home and opens the workspace on it. Otherwise the last project opens from its file
 (M9 task 9; its world loads, an autosave newer than the file is offered for recovery) and
 Home shows it as the Continue card; without one, an untitled project starts empty (see
-"Autosave and recovery").
+"Autosave and recovery"). A launch by double-clicking a project in Finder (macOS, M23 task
+4) opens that project instead of the last one (see "Opening from Finder").
 
 With the `denoise` feature (on by default), `main` probes Open Image Denoise on a worker thread
 (`aktis_pt::denoise::probe`) and logs `denoiser: Open Image Denoise 2.5.1 (CPU)` or a warning
@@ -1843,8 +1909,16 @@ project file, if any, joins the recents).
   a big radius takes seconds.)
 - Raw mouse motion units differ by platform (macOS vs Windows raw input), so look speed may
   feel different on each. (Default: tune with a sensitivity setting if it does.)
-- Translations: English in one table since M21 task 9 (see "UI text"); Chinese is M23
-  task 5.
+- M23 task 5: the Chinese table is an agent's draft, waiting for a translator's review.
+  (Default: ship it marked as a draft in the changelog until reviewed.)
+- M23 task 5: Noto Sans SC is cut to GB2312 plus the table, so rarer characters in names
+  (outside GB2312) show as boxes. (Default: accept; ship the full font if users ask, ADR
+  0053.)
+- M23 task 6: the macOS menu items have native shortcuts, so the in-window shortcut text is
+  gone there and the menu runs New/Open/Save even while a non-modal popup is open.
+  (Default: accept.)
+- M23 task 4: Finder opening is checked by hand only (it needs the installed app); no
+  automated test sends an Apple event. (Default: accept.)
 - M9: the render queue becomes per project (saved as `queue.toml` in the project folder)
   and runs only while that project is open. (Default: accept; a global queue across
   projects can come later if needed.)
@@ -1861,8 +1935,6 @@ project file, if any, joins the recents).
   current tile raw, the tiles before them denoised. (Default: accept.)
 - M15: the dump hash changes when a post setting is keyed on the timeline, so such dumps
   don't continue after a post edit. (Default: accept.)
-- M21 task 8 (ADR 0047): double-clicking a project in Finder starts Aktis on Home without
-  opening it (Apple "open document" events aren't handled). (Moved to M23 task 4.)
 - M21 task 11: a merge that finishes after its project was closed leaves its PNG and EXR
   in `renders/` without a history entry. (Default: accept.)
 - M21 task 3: templates can't be renamed or deleted in the app (use the file manager in

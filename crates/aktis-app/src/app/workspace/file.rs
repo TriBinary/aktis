@@ -150,6 +150,14 @@ impl AktisApp {
         }
         self.replace_project(action);
     }
+    /// Projects double-clicked in Finder (M23 task 4, ADR 0047): each opens in a new tab,
+    /// or its tab comes to the front; nothing is asked.
+    pub(in crate::app) fn open_finder_documents(&mut self) {
+        for path in crate::open_documents::take() {
+            log::info!("opening {} from Finder", path.display());
+            self.request_replace(ReplaceProject::OpenPath(path));
+        }
+    }
     /// The "Save changes?" dialog for closing a project.
     pub(in crate::app) fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(action) = self.confirm.clone() else {

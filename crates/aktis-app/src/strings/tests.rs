@@ -53,6 +53,69 @@ fn english_placeholders_are_plain_names() {
     }
 }
 
+/// `name: "text"` lines of a table's source, as (name, text).
+fn table_entries(src: &str) -> Vec<(&str, &str)> {
+    src.lines()
+        .map(str::trim_start)
+        .filter(|l| l.starts_with(char::is_lowercase) && l.contains(": \""))
+        .map(|l| {
+            let (name, rest) = l.split_once(": ").unwrap();
+            (name, rest.trim_end_matches(','))
+        })
+        .collect()
+}
+
+/// The `{placeholders}` of a string, sorted.
+fn placeholders(text: &str) -> Vec<String> {
+    let mut rest = text.replace("{{", "").replace("}}", "");
+    let mut out = Vec::new();
+    while let Some(i) = rest.find('{') {
+        let Some(end) = rest[i..].find('}').map(|e| e + i) else {
+            break;
+        };
+        out.push(rest[i + 1..end].to_owned());
+        rest = rest[end + 1..].to_owned();
+    }
+    out.sort();
+    out
+}
+
+/// Every Chinese string (M23 task 5) has the English one's placeholders, so [`fill`]
+/// fills it the same way, and keeps a line break where the English starts with one.
+#[test]
+fn chinese_strings_keep_the_english_placeholders() {
+    let en = table_entries(include_str!("en.rs"));
+    let zh: std::collections::BTreeMap<_, _> = table_entries(include_str!("zh_hans.rs"))
+        .into_iter()
+        .collect();
+    assert_eq!(en.len(), zh.len(), "the tables list the same strings");
+    for (name, en_text) in en {
+        let zh_text = zh[name];
+        assert_eq!(
+            placeholders(en_text),
+            placeholders(zh_text),
+            "{name}: {en_text} vs {zh_text}"
+        );
+        assert_eq!(
+            en_text.starts_with("\"\\n"),
+            zh_text.starts_with("\"\\n"),
+            "{name}"
+        );
+        assert!(zh_text.len() > 2, "{name} is empty");
+    }
+}
+
+/// Every language has a name in its own words and a Minecraft language code.
+#[test]
+fn languages_have_names_and_codes() {
+    assert_eq!(Lang::ALL.len(), 2);
+    assert_eq!(Lang::ZhHans.name(), "简体中文");
+    assert_eq!(Lang::ZhHans.minecraft_code(), "zh_cn");
+    assert_eq!(Lang::ZhHans.strings().save, "保存");
+    let ron = ron::to_string(&Lang::ZhHans).unwrap();
+    assert_eq!(ron::from_str::<Lang>(&ron).unwrap(), Lang::ZhHans);
+}
+
 // --- The source check (M21 task 9: every UI string comes from this module) ---
 
 /// Files that show no UI text, or only command-line text (out of scope).
@@ -82,6 +145,7 @@ const NOT_UI_CALLS: &[&str] = &[
     "env!",
     "include_str!",
     "include_bytes!",
+    "ns_string!",
     "concat!",
     "matches!",
     "cfg!",

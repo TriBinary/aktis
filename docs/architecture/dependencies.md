@@ -56,6 +56,9 @@ used.
 | `directories` | 6 | assets, app | Used | OS-specific data folders for finding vanilla and Prism Launcher installs; app: the cache folder for player-head skins (M16). |
 | `ureq` | 3 | app | Used | Downloads player-head skins when the user turns it on (M16 task 4, ADR 0036). MIT/Apache-2.0. `default-features = false`, features `rustls` and `gzip`: pulls in `rustls` with `ring` (C and assembly built by `cc`; no OpenSSL, no extra tools on macOS or Windows MSVC) and `webpki-roots` (Mozilla's root certificates, CDLA-Permissive-2.0). |
 | `rfd` | 0.18 | app | Used | Native folder dialog ("Add folder…" in the project panel). |
+| `objc2` | 0.6 | app (macOS only) | Used | Objective-C runtime bindings: the Apple-event handler class that opens projects double-clicked in Finder (M23 task 4, ADR 0047). MIT. The release winit already pulls in. |
+| `objc2-foundation` | 0.3 | app (macOS only) | Used | Foundation bindings for that handler (`NSAppleEventManager`, `NSAppleEventDescriptor`, `NSNotificationCenter`, `NSURL`); default features off, only those classes. MIT. Already in the tree through winit. |
+| `muda` | 0.22 | app (macOS only) | Used | The native macOS menu bar (M23 task 6): File, Edit, Window and the app menu, with shortcuts. MIT/Apache-2.0 (Tauri). Default features off (no GTK); only built on macOS. Brings `crossbeam-channel`, `keyboard-types`, `dpi` and `objc2-app-kit`/`objc2-core-foundation` 0.3 (already in the tree through winit). |
 | `trash` | 5 | app | Used | Move to Trash / Recycle Bin for projects on the Home screen (M9 task 4). MIT. macOS asks Finder through `osascript` (the default; keeps "Put Back"), Windows uses the shell's `IFileOperation`; default features. |
 | `winresource` | 0.1 | app (build, Windows hosts) | Used | Embeds `aktis.ico` and version info in `aktis.exe` from `build.rs`. MIT. Needs the Windows SDK's `rc.exe` (MSVC toolchains have it); a build-dependency only on `cfg(windows)` hosts, so macOS builds never compile it. |
 | `sysinfo` | 0.40 | app | Used | Total system RAM for the memory budget's Auto setting (M8 task 3, ADR 0020). `default-features = false`, feature `system` only; read once. MIT. Pure Rust (on macOS through `objc2-core-foundation` / `objc2-io-kit` and `libc`; no C build). |
@@ -67,6 +70,7 @@ used.
 | Inter (variable) | SIL OFL 1.1 | app | UI text (`theme.rs`, ADR 0023). |
 | JetBrains Mono (variable) | SIL OFL 1.1 | app | Numbers and monospace. |
 | GFS Didot, Greek/Latin subset | SIL OFL 1.1 | app | The ΑΚΤΙΣ banner. Subset with fontTools; name table (with licence) kept. |
+| Noto Sans SC, regular, GB2312 subset | SIL OFL 1.1 | app | Chinese text (M23 task 5, ADR 0053), 2.45 MB. Pinned to weight 400 and subset with fontTools; name table (with licence) kept. |
 
 | ffmpeg 9.1 (LGPL build, executable) | GNU LGPL 2.1+ | app (child process) | Releases only, next to `aktis` (ADR 0024). Built by `scripts/build-ffmpeg.sh` from the pinned source (SHA-256 checked): no GPL or non-free parts, H.264/H.265 through VideoToolbox (macOS) or Media Foundation (Windows), ProRes with `prores_ks`. Licence texts and `SOURCE.txt` in `licenses/ffmpeg/`; the source archive is attached to each GitHub Release. Not a Cargo dependency, not in the repository. |
 

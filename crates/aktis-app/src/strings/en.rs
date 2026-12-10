@@ -490,7 +490,15 @@ strings! {
     undo: "Undo",
     redo: "Redo",
     reduce_motion: "Reduce motion",
+    language: "Language",
     dismiss: "Dismiss",
+    // menu_bar.rs
+    about_name: "About {name}",
+    hide_name: "Hide {name}",
+    hide_others: "Hide Others",
+    show_all: "Show All",
+    quit_name: "Quit {name}",
+    minimize: "Minimize",
     // app/workspace/panels.rs
     building: "Building",
     loaded: "Loaded",

@@ -579,6 +579,9 @@ impl AktisApp {
     /// starts one when the pack, its option values or the world changed.
     pub(in crate::app) fn sync_shader_pack(&mut self) {
         self.settle_shader_options();
+        self.session
+            .shader_packs
+            .relabel_menu(crate::strings::lang());
         let world = self
             .session
             .world

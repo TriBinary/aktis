@@ -22,7 +22,9 @@ mod layout;
 mod lens;
 mod loader;
 mod map_view;
+mod menu_bar;
 mod new_project;
+mod open_documents;
 mod orbit;
 mod output;
 mod pack_options;
@@ -104,6 +106,10 @@ fn main() -> anyhow::Result<()> {
             Err(e) => log::warn!("denoiser unavailable: {e}"),
         });
     }
+
+    // Finder's "open documents" events (M23 task 4): listened for before the event loop
+    // starts, since a launch by double-click sends one while the app finishes launching.
+    open_documents::install();
 
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

@@ -407,6 +407,8 @@ pub(in crate::app) enum ViewArea {
 }
 
 pub struct AktisApp {
+    /// The native menu bar (macOS, M23 task 6); does nothing elsewhere.
+    menu_bar: crate::menu_bar::MenuBar,
     /// The GPU, the engines and the world they draw (shared by every screen).
     session: Session,
     /// The screen shown (not saved: the app starts on Home).
@@ -615,6 +617,7 @@ impl AktisApp {
     /// the world from `args` if given, else the last session's world.
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args) -> anyhow::Result<Self> {
         crate::theme::install(&cc.egui_ctx);
+        crate::open_documents::set_context(&cc.egui_ctx);
         let render_state = cc
             .wgpu_render_state
             .clone()
@@ -652,6 +655,7 @@ impl AktisApp {
             }
         );
         let mut app = Self {
+            menu_bar: crate::menu_bar::MenuBar::new(&cc.egui_ctx),
             screen: Screen::default(),
             home: home::HomeState::new(saved.home),
             new_project: None,
@@ -773,8 +777,14 @@ impl AktisApp {
         // an autosave newer than the file is offered for recovery. A world on the command
         // line opens an untitled project instead.
         let cli_world = args.jar.is_some() && args.world.is_some();
+        // A launch by double-clicking a project in Finder (M23 task 4) opens that project
+        // on the first frame instead of the last one.
+        let from_finder = crate::open_documents::has_pending();
         let mut reopened = false;
-        if !cli_world && let Some(path) = app.project_path.clone() {
+        if !cli_world
+            && !from_finder
+            && let Some(path) = app.project_path.clone()
+        {
             match ProjectFile::read(&path) {
                 Ok(file) => {
                     // 0.1.0 kept one queue in app.ron: without a queue.toml it stays.
@@ -799,6 +809,9 @@ impl AktisApp {
                     ));
                 }
             }
+        } else if from_finder {
+            // The double-clicked project takes the place of an empty untitled one.
+            app.reset_untitled();
         } else if !cli_world && saved_autosave_era {
             // An untitled session isn't restored: quitting asked to save it, and a crash
             // left its autosave, offered here.
@@ -835,7 +848,7 @@ impl AktisApp {
                 structure,
             };
             app.start_load(request, false, None, None);
-        } else if app.project.settings.reopen && !reopened {
+        } else if app.project.settings.reopen && !reopened && !from_finder {
             match app.project.settings.request(app.project.instances()) {
                 Some(request) => {
                     // An untitled session starts fresh (the camera is placed); before M9
@@ -1084,6 +1097,8 @@ impl eframe::App for AktisApp {
         self.copy_settings_ui(ui.ctx());
         self.update_title(ui.ctx());
         self.file_shortcuts(ui.ctx());
+        self.open_finder_documents();
+        self.menu_bar_tick(ui.ctx());
         self.sync_queue_file();
         // A new screen fades in.
         let opacity =

@@ -29,8 +29,10 @@ macro_rules! strings {
 }
 
 mod en;
+mod zh_hans;
 
 pub(crate) use en::{EN, Strings};
+pub(crate) use zh_hans::ZH_HANS;
 
 /// A language the UI can be shown in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,16 +40,36 @@ pub enum Lang {
     /// English (the reference table).
     #[default]
     En,
+    /// Simplified Chinese (M23 task 5).
+    ZhHans,
 }
 
 impl Lang {
     /// Every language, in menu order.
-    pub const ALL: [Lang; 1] = [Lang::En];
+    pub const ALL: [Lang; 2] = [Lang::En, Lang::ZhHans];
+
+    /// Its name in its own language, as Edit › Language lists it (the same in every
+    /// table).
+    pub fn name(self) -> &'static str {
+        match self {
+            Lang::En => "English",
+            Lang::ZhHans => "简体中文",
+        }
+    }
+
+    /// Its Minecraft language code, which picks a shader pack's `lang/<code>.lang`.
+    pub fn minecraft_code(self) -> &'static str {
+        match self {
+            Lang::En => "en_us",
+            Lang::ZhHans => "zh_cn",
+        }
+    }
 
     /// Its table.
     pub(crate) fn strings(self) -> &'static Strings {
         match self {
             Lang::En => &EN,
+            Lang::ZhHans => &ZH_HANS,
         }
     }
 }

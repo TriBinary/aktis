@@ -60,6 +60,12 @@ default = ["denoise"]
 # `--no-default-features` leaves it out.
 denoise = ["aktis-pt/denoise"]
 
+# Finder opening projects and the native menu bar (M23 tasks 4 and 6).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+muda.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["x11", "wayland"] }
 

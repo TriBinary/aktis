@@ -16,6 +16,8 @@ use aktis_render::mesh::MeshAssets;
 use aktis_render::{GpuContext, RenderEngine};
 use aktis_sp::atlas::Atlas;
 use aktis_sp::menu::OptionMenu;
+
+use crate::strings::Lang;
 use aktis_sp::runner::ShaderPackRenderer;
 use aktis_sp::sky::CelestialTextures;
 use aktis_sp::{Environment, OptionValues, ShaderPack, ShaderPackEngine, geometry};
@@ -113,8 +115,10 @@ struct BuildKey {
 struct Built {
     key: BuildKey,
     pack: ShaderPack,
-    /// The pack's option menu at the built values.
+    /// The pack's option menu at the built values, labelled in `menu_lang`.
     menu: OptionMenu,
+    /// The UI language the menu's labels are in (M23 task 5).
+    menu_lang: Lang,
     renderer: ShaderPackRenderer,
     /// Seconds spent compiling (0 when the compiled pack was reused).
     compile_seconds: f32,
@@ -337,11 +341,13 @@ fn build(
             t.elapsed().as_secs_f32()
         );
     }
-    let menu = pack.menu();
+    let menu_lang = crate::strings::lang();
+    let menu = pack.menu_for(menu_lang.minecraft_code());
     Ok(Built {
         key,
         pack,
         menu,
+        menu_lang,
         renderer,
         compile_seconds,
         world_seconds: t.elapsed().as_secs_f32(),
@@ -431,6 +437,8 @@ pub struct ShaderPacks {
     pub engine: ShaderPackEngine,
     /// What the engine's renderer was built for, and the pack it came from.
     built: Option<(BuildKey, ShaderPack, f32, f32, OptionMenu)>,
+    /// The UI language the built menu's labels are in.
+    menu_lang: Lang,
     task: Option<BuildTask>,
     /// A failed build (not retried until the pack or world changes, or Reload).
     failed: Option<(BuildKey, String)>,
@@ -541,6 +549,7 @@ impl ShaderPacks {
                     }
                 }
                 self.built = Some((b.key, b.pack, b.compile_seconds, b.world_seconds, b.menu));
+                self.menu_lang = b.menu_lang;
             }
             Err(e) => self.failed = Some((key, format!("{e:#}"))),
         }
@@ -727,6 +736,18 @@ impl ShaderPacks {
     /// The built pack's name.
     pub fn built_name(&self) -> Option<String> {
         self.built.as_ref().map(|b| pack_name(&b.0.pack))
+    }
+
+    /// Labels the built pack's option menu in `lang` when it's in another language (M23
+    /// task 5): the pack's lang file for that language, falling back to `en_us.lang`.
+    pub fn relabel_menu(&mut self, lang: Lang) {
+        if self.menu_lang == lang {
+            return;
+        }
+        self.menu_lang = lang;
+        if let Some(b) = &mut self.built {
+            b.4 = b.1.menu_for(lang.minecraft_code());
+        }
     }
 
     /// The last pack built from `path` and its option menu, whatever its option values or

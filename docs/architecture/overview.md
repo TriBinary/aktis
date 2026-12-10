@@ -69,6 +69,7 @@ delta, frame index) in `FrameInput`; no other layer changes (ADR 0018,
 | Keep shader-pack translation backend-neutral (GLSL → SPIR-V → naga) | Same pipeline on Metal and DX12 |
 | Paths via `std::path` + `directories`; never hard-code `/` or `\` | Windows and macOS file layouts differ |
 | Native libraries behind a Cargo feature that `--no-default-features` turns off, with a pinned prebuilt package for each release platform that the build fetches itself (OIDN: feature `denoise`, on by default, ADR 0011, ADR 0024). Tools Aktis runs as a process (ffmpeg) ship next to `aktis` in releases and are found on `PATH` otherwise | `cargo build` must work on a fresh checkout on both platforms, and users install nothing extra |
+| OS integrations without a wgpu or egui equivalent go behind `cfg(target_os = …)` with a no-op elsewhere (macOS: Finder's "open documents" events, the native menu bar; M23) | Each platform keeps a working build; the in-window menus stay on Windows and Linux |
 | Find launcher folders per OS (vanilla `minecraft`/`.minecraft`, `PrismLauncher`) via `directories`; see [assets.md](../subsystems/assets.md#install-discovery) | Default asset discovery |
 
 ## Key decisions

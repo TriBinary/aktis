@@ -29,7 +29,7 @@ treat it: folder pickers can no longer choose a package, file pickers can.
   disk and on other systems.
 - Opening a project by double-clicking it in Finder is **not** handled: it needs the app to
   answer Apple's "open document" events, which winit/eframe don't pass on. Double-clicking
-  starts Aktis on the Home screen.
+  starts Aktis on the Home screen. (Superseded by the addendum below.)
 
 ## Consequences
 
@@ -53,3 +53,18 @@ treat it: folder pickers can no longer choose a package, file pickers can.
   would break for installed builds.
 - **Setting the folder's bundle bit (`SetFile -a B`) on save.** Works without the app, but
   per folder, lost when copied by some tools, and needs a non-standard tool.
+
+## Addendum (2026-12-10, M23 task 4): opening from Finder
+
+- `crates/aktis-app/src/open_documents.rs` handles "open documents" (`aevt`/`odoc`) itself.
+  `main` registers an observer for `NSApplicationWillFinishLaunchingNotification` before
+  the event loop; at that point AppKit has installed its own Apple-event handlers, and ours
+  replaces AppKit's "open documents" one through `NSAppleEventManager`. Winit's
+  application delegate is not touched (no method swizzling or added delegate methods).
+- The handler reads the event's direct-object list as file URLs, queues their paths and
+  wakes the UI. A launch by double-click skips reopening the last project; while running,
+  each project opens in a new tab or its tab comes to the front.
+- Dependencies: `objc2` 0.6 and `objc2-foundation` 0.3 (the releases winit already uses),
+  macOS only. AppKit's notification name is spelled as a string, so no AppKit binding
+  crate is needed for this.
+- The type identifier and `Info.plist` are unchanged.

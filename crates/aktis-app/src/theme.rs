@@ -62,6 +62,8 @@ pub const STRONG_FAMILY: &str = "strong";
 const INTER: &[u8] = include_bytes!("../assets/fonts/Inter-Variable.ttf");
 const MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMono-Variable.ttf");
 const BANNER_FONT: &[u8] = include_bytes!("../assets/fonts/GFSDidot-Regular-GreekLatin.ttf");
+/// Noto Sans SC, regular, cut to GB2312 and the Chinese table (M23 task 5, ADR 0053).
+const CJK_FONT: &[u8] = include_bytes!("../assets/fonts/NotoSansSC-Regular-GB2312.ttf");
 
 /// Installs the fonts and the dark Graphite style. The app has no light theme.
 pub fn install(ctx: &egui::Context) {
@@ -125,6 +127,24 @@ fn install_fonts(ctx: &egui::Context) {
             }],
         ));
     }
+    // Chinese (M23 task 5, ADR 0053): last in every family, in every language, so Chinese
+    // project and world names show too.
+    ctx.add_font(FontInsert::new(
+        "Noto Sans SC",
+        FontData::from_static(CJK_FONT),
+        [
+            FontFamily::Proportional,
+            FontFamily::Monospace,
+            FontFamily::Name(STRONG_FAMILY.into()),
+            FontFamily::Name(BANNER_FAMILY.into()),
+        ]
+        .into_iter()
+        .map(|family| InsertFontFamily {
+            family,
+            priority: Lowest,
+        })
+        .collect(),
+    ));
 }
 
 fn widget(
@@ -784,6 +804,36 @@ mod tests {
         let mut output = ctx.run_ui(input, |ui| out = Some(f(ui.ctx())));
         output.textures_delta.clear();
         out.expect("the frame ran")
+    }
+
+    /// Every character of the Chinese table (M23 task 5) has a glyph in the bundled fonts,
+    /// in body, strong and monospace text, so none shows as a hollow box.
+    #[test]
+    fn the_chinese_table_has_every_glyph() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        frame(&ctx, 0.0, |_| ());
+        let table = include_str!("strings/zh_hans.rs");
+        let chars: std::collections::BTreeSet<char> = table
+            .chars()
+            .filter(|c| !c.is_ascii() && !c.is_whitespace())
+            .collect();
+        assert!(chars.len() > 500, "the table has Chinese text");
+        let fonts = [
+            FontId::new(13.0, FontFamily::Proportional),
+            FontId::new(15.0, FontFamily::Name(STRONG_FAMILY.into())),
+            FontId::new(12.0, FontFamily::Monospace),
+        ];
+        // The check can fail: a character outside the cut has no glyph.
+        assert!(!ctx.fonts_mut(|f| f.has_glyph(&fonts[0], '\u{20000}')));
+        let missing: Vec<char> = ctx.fonts_mut(|f| {
+            chars
+                .iter()
+                .copied()
+                .filter(|&c| fonts.iter().any(|id| !f.has_glyph(id, c)))
+                .collect()
+        });
+        assert!(missing.is_empty(), "no glyph for {missing:?}");
     }
 
     #[test]

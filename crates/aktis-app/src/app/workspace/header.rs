@@ -35,8 +35,11 @@ impl AktisApp {
                 self.screen = Screen::Home;
             }
             divider(ui);
-            self.menus_ui(ui);
-            divider(ui);
+            // On macOS the menus are in the system menu bar (M23 task 6).
+            if !crate::menu_bar::NATIVE {
+                self.menus_ui(ui);
+                divider(ui);
+            }
             if self.tabs.len() > 1 {
                 // Several open projects (M21 task 7b): one tab each.
                 self.project_tabs_ui(ui);
