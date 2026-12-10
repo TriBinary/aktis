@@ -719,6 +719,8 @@ fn far_quad(dir: u32, x: vec2<f32>, z: vec2<f32>, y: vec2<f32>, texel: u32, wate
     var a = vec3<f32>(0.0, 0.0, sz);
     var b = vec3<f32>(sx, 0.0, 0.0);
     switch dir {
+        // An underside (M22 task 4): facing down.
+        case 0u: { a = vec3<f32>(sx, 0.0, 0.0); b = vec3<f32>(0.0, 0.0, sz); }
         case 4u: { a = vec3<f32>(0.0, 0.0, sz); b = vec3<f32>(0.0, h, 0.0); }
         case 5u: { o.x = x.y; a = vec3<f32>(0.0, h, 0.0); b = vec3<f32>(0.0, 0.0, sz); }
         case 2u: { a = vec3<f32>(0.0, h, 0.0); b = vec3<f32>(sx, 0.0, 0.0); }
@@ -735,10 +737,16 @@ fn far_quad(dir: u32, x: vec2<f32>, z: vec2<f32>, y: vec2<f32>, texel: u32, wate
     return Quad(o.x, o.y, o.z, a.x, a.y, a.z, b.x, b.y, b.z, texel, 0u, 0u, layer, color);
 }
 
-// The nearest hit inside one far cell between the walk's entry (cell.t) and `exit`.
+// Words per far column and per gap record (aktis_pt::far::COLUMN_WORDS, GAP_WORDS).
+const FAR_COLUMN_WORDS: u32 = 4u;
+const FAR_GAP_WORDS: u32 = 3u;
+
+// The nearest hit inside one far cell between the walk's entry (cell.t) and `exit`: each
+// of the column's spans (M22 task 4: cut by its gaps) can be hit on the side the walk came
+// in through, on its top from above or on its underside from below.
 fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f32,
             t_min: f32, both: bool, best: ptr<function, Hit>) {
-    let i = frame.far_misc.y + 3u * index;
+    let i = frame.far_misc.y + FAR_COLUMN_WORDS * index;
     let packed = far[i];
     let top_s = packed & 0xffffu;
     if top_s == 0u {
@@ -747,6 +755,7 @@ fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f3
     let top = far_height(top_s);
     let water_s = packed >> 16u;
     let texel = far[i + 1u];
+    let gaps = far[i + 3u];
     let enter = cell.t;
     let y_enter = p.y + d.y * enter;
     let corner = frame.far_min.xz;
@@ -756,26 +765,68 @@ fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f3
     var t = BIG;
     var dir = 0u;
     var y = vec2<f32>(0.0);
+    var color = texel;
     var water = false;
     var front = true;
-    if cell.axis >= 0 && y_enter <= top && y_enter >= bottom {
-        let k = select(2, 0, cell.axis == 0);
-        let positive = d[k] > 0.0;
-        if cell.axis == 0 {
-            dir = select(5u, 4u, positive);
-        } else {
-            dir = select(3u, 2u, positive);
+    // Whether the hit is the column's own top face (its light word applies to it only).
+    var surface_top = false;
+    // Spans from the top down: span k runs from its bottom (gap k's underside, or the
+    // bottom) up to span_top.
+    var span_top = top;
+    var span_color = texel;
+    let count = gaps >> 30u;
+    let first = gaps & 0x3fffffffu;
+    for (var k = 0u; k <= count; k++) {
+        var span_bottom = bottom;
+        var has_under = false;
+        var under = 0u;
+        var below = 0u;
+        var below_color = 0u;
+        if k < count {
+            let r = (first + k) * FAR_GAP_WORDS;
+            let ys = far[r];
+            span_bottom = far_height(ys & 0xffffu);
+            has_under = true;
+            under = far[r + 1u];
+            below = ys >> 16u;
+            below_color = far[r + 2u];
         }
-        t = enter;
-        y = vec2<f32>(bottom, top);
-    }
-    if d.y < 0.0 && y_enter >= top - FAR_HEIGHT_EPS {
-        let tt = (top - p.y) / d.y;
-        if tt < t {
-            t = tt;
-            dir = 1u;
-            y = vec2<f32>(top, top);
+        if cell.axis >= 0 && y_enter <= span_top && y_enter >= span_bottom && enter < t {
+            let kk = select(2, 0, cell.axis == 0);
+            let positive = d[kk] > 0.0;
+            if cell.axis == 0 {
+                dir = select(5u, 4u, positive);
+            } else {
+                dir = select(3u, 2u, positive);
+            }
+            t = enter;
+            y = vec2<f32>(span_bottom, span_top);
+            color = span_color;
         }
+        if d.y < 0.0 && y_enter >= span_top - FAR_HEIGHT_EPS {
+            let tt = (span_top - p.y) / d.y;
+            if tt < t && tt >= t_min {
+                t = tt;
+                dir = 1u;
+                y = vec2<f32>(span_top, span_top);
+                color = span_color;
+                surface_top = k == 0u;
+            }
+        }
+        if has_under && d.y > 0.0 && y_enter <= span_bottom + FAR_HEIGHT_EPS {
+            let tt = (span_bottom - p.y) / d.y;
+            if tt < t && tt >= t_min {
+                t = tt;
+                dir = 0u;
+                y = vec2<f32>(span_bottom, span_bottom);
+                color = under;
+            }
+        }
+        if k == count || below == 0u {
+            break;
+        }
+        span_top = far_height(below);
+        span_color = below_color;
     }
     if water_s != 0u && d.y != 0.0 {
         let w = far_height(water_s) - FAR_WATER_DROP;
@@ -795,10 +846,10 @@ fn far_cell(cell: Dda2, index: u32, s: f32, p: vec3<f32>, d: vec3<f32>, exit: f3
     if t < t_min || t > exit || t >= (*best).t {
         return;
     }
-    let tex = select(texel, frame.far_misc.z, water);
+    let tex = select(color, frame.far_misc.z, water);
     var q = far_quad(dir, x, z, y, tex, water, far[i + 2u]);
     // A glowing top face carries its light block + 1 (M22 task 6).
-    if dir == 1u && !water && frame.far_misc.w != 0u {
+    if dir == 1u && !water && surface_top && frame.far_misc.w != 0u {
         q.uv_a = far[frame.far_misc.w + index];
     }
     if clipped(q, p + vec3<f32>(corner.x, 0.0, corner.y) + d * t) {
@@ -2728,7 +2779,7 @@ fn far_light_of(qi: u32, q: Quad) -> u32 {
 fn far_light_quad(b: u32, r: vec4<u32>) -> Quad {
     let s = bitcast<f32>(r.y);
     let o = block_centre(b) - vec3<f32>(0.5 * s, 0.0, 0.5 * s);
-    let texel = far[frame.far_misc.y + 3u * r.w + 1u];
+    let texel = far[frame.far_misc.y + FAR_COLUMN_WORDS * r.w + 1u];
     return Quad(o.x, o.y, o.z, 0.0, 0.0, s, s, 0.0, 0.0, texel, b + 1u, 0u, FLAT_BIT,
         0xffffffu | (9u << 24u));
 }

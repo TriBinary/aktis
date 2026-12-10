@@ -10,8 +10,8 @@ use crate::mesh::{MeshAssets, TintKind};
 
 mod mesh;
 pub use mesh::{
-    ChunkMask, FarMesh, FarTile, FarVertex, SURFACE_FLAG, TILE_BLOCKS, TILE_CHUNKS, WALL_BOTTOM,
-    WATER_ALPHA, Y_BIAS, mesh_far, surface,
+    ChunkMask, FarMesh, FarTile, FarVertex, SURFACE_FLAG, Span, Spans, TILE_BLOCKS, TILE_CHUNKS,
+    WALL_BOTTOM, WATER_ALPHA, Y_BIAS, mesh_far, spans, surface,
 };
 
 /// Linear RGB colour of a far column's block.

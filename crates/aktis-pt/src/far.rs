@@ -7,12 +7,21 @@
 //! ```text
 //! [0, groups)                    max top per 8 × 8 chunks (+ BIAS; 0 = nothing)
 //! [chunk_offset, + 2·chunks)     per chunk: first column (u32::MAX = none), level | max top << 16
-//! [column_offset, + 3·columns)   per column: surface top | water top << 16 (+ BIAS; water 0 = dry),
+//! [column_offset, + 4·columns)   per column: surface top | water top << 16 (+ BIAS; water 0 = dry),
 //!                                sRGB colour of the surface block (rgba8),
-//!                                sRGB water tint of the column's biome (rgb, M10)
+//!                                sRGB water tint of the column's biome (rgb, M10),
+//!                                its gaps: first gap record | count << 30 (0 = none; M22
+//!                                task 4)
 //! [light_offset, + columns)      per column: light block + 1 of its top face (0 = none; M22
 //!                                task 6), written by the engine when it builds its lights
+//! [light_offset + columns, …)    gap records, 3 each: underside y | top y of the span under
+//!                                it << 16 (+ BIAS; 0 = no span under it), the underside's
+//!                                sRGB colour, the lower span's sRGB colour
 //! ```
+//!
+//! A column's gaps (M22 task 4, ADR 0052) cut its box into spans ([`aktis_render::lod::spans`],
+//! the boxes the preview draws): a ray in a cell can hit a span's side, its top from above
+//! or its underside from below.
 //!
 //! [`FarField::lights`] keeps what the engine needs to make the far columns lights
 //! ([`FarLightSource`]): each column's surface state and top, and the chunk table.
@@ -23,7 +32,7 @@
 //! `trace.wgsl`: a walk over groups, chunks and cells that skips whatever lies below the ray
 //! (the max mips); keep the two in step.
 
-use aktis_render::lod::{LodPalette, WALL_BOTTOM, surface};
+use aktis_render::lod::{LodPalette, WALL_BOTTOM, spans, surface};
 use aktis_world::BlockId;
 use aktis_world::lod::{FarTerrain, side};
 use glam::{IVec3, Vec3};
@@ -38,6 +47,12 @@ pub const HEIGHT_EPS: f32 = 1e-3;
 /// How far a water surface lies below its block top (the detail mesh's 8/9, rounded to
 /// 1/1024 block as it stores it).
 pub const WATER_DROP: f32 = 114.0 / 1024.0;
+/// Words per column in the packed buffer.
+pub const COLUMN_WORDS: u32 = 4;
+/// Words per gap record.
+pub const GAP_WORDS: u32 = 3;
+/// Gap records start below this word (the column word keeps the count in its top 2 bits).
+const GAP_INDEX_LIMIT: u32 = 1 << 30;
 
 /// The far terrain packed for the path tracer, positions relative to a mesh origin.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,7 +180,8 @@ impl FarLightSource {
 pub struct FarHit {
     /// Distance along the ray.
     pub t: f32,
-    /// Face direction (1 up, 2 north, 3 south, 4 west, 5 east; `aktis_assets::Direction`).
+    /// Face direction (0 down, 1 up, 2 north, 3 south, 4 west, 5 east;
+    /// `aktis_assets::Direction`).
     pub dir: u8,
     /// The cell's mesh-relative x range.
     pub x: [f32; 2],
@@ -223,6 +239,7 @@ impl FarField {
         let mut water_texel = rgba([255, 255, 255], aktis_render::lod::WATER_ALPHA);
         let tint_lin = water_tint.map(aktis_render::lod::srgb_to_linear);
         let mut water_found = false;
+        let mut gap_records: Vec<u32> = Vec::new();
         let mut lights = FarLightSource {
             corner: [cx0 * 16 - origin.x, cz0 * 16 - origin.z],
             height_offset: -BIAS - origin.y,
@@ -236,9 +253,39 @@ impl FarField {
             if gx < 0 || gz < 0 || gx >= side_chunks as i32 || gz >= side_chunks as i32 {
                 continue;
             }
-            let start = (data.len() as u32 - column_offset) / 3;
+            let start = (data.len() as u32 - column_offset) / COLUMN_WORDS;
             let mut chunk_max = i32::MIN;
-            for c in far.columns(chunk) {
+            let chunk_gaps = far.gaps(chunk);
+            for (ci, c) in far.columns(chunk).iter().enumerate() {
+                let mut gap_word = 0u32;
+                if let Some(col_spans) =
+                    spans(c, aktis_world::lod::column_gaps(chunk_gaps, ci), palette)
+                {
+                    let list = col_spans.as_slice();
+                    let first = gap_records.len() as u32 / GAP_WORDS;
+                    let mut count = 0u32;
+                    for (k, span) in list.iter().enumerate() {
+                        let Some(under) = span.under else {
+                            continue;
+                        };
+                        let below = list.get(k + 1);
+                        let below_top =
+                            below.map_or(0, |b| (b.top + 1 + BIAS).clamp(1, 65535) as u32);
+                        gap_records
+                            .push((span.bottom + BIAS).clamp(1, 65535) as u32 | (below_top << 16));
+                        gap_records.push(rgba(srgb8(palette.color_in(under, c.biome)), 255));
+                        gap_records.push(
+                            below.map_or(0, |b| {
+                                rgba(srgb8(palette.color_in(b.state, c.biome)), 255)
+                            }),
+                        );
+                        count += 1;
+                    }
+                    if count > 0 {
+                        // Relative for now; made absolute once the records' place is known.
+                        gap_word = first | (count << 30);
+                    }
+                }
                 let (top, water, color) = match surface(c, palette) {
                     None => {
                         lights.states.push(0);
@@ -270,6 +317,7 @@ impl FarField {
                 data.push(top | (water << 16));
                 data.push(color);
                 data.push(rgba(palette.water_tint(c.biome), 0));
+                data.push(gap_word);
                 lights.tops.push(top as u16);
             }
             let i = (gz as u32 * side_chunks + gx as u32) as usize;
@@ -288,6 +336,28 @@ impl FarField {
         }
         let light_offset = data.len() as u32;
         data.resize(data.len() + lights.tops.len(), 0);
+        // The gap records after the light words; the column words point at them.
+        let gap_offset = data.len() as u32 / GAP_WORDS + 1;
+        let gap_base = gap_offset * GAP_WORDS;
+        data.resize(gap_base as usize, 0);
+        let fits = gap_offset + (gap_records.len() as u32) / GAP_WORDS <= GAP_INDEX_LIMIT;
+        if !fits {
+            log::warn!("far terrain: too many gaps for the path tracer; drawn without them");
+        }
+        let columns = lights.tops.len() as u32;
+        for k in 0..columns {
+            let w = &mut data[(column_offset + COLUMN_WORDS * k + 3) as usize];
+            if *w != 0 {
+                *w = if fits {
+                    ((*w & !(3 << 30)) + gap_offset) | (*w & (3 << 30))
+                } else {
+                    0
+                };
+            }
+        }
+        if fits {
+            data.extend_from_slice(&gap_records);
+        }
         data.shrink_to_fit();
         let height_offset = (-BIAS - origin.y) as f32;
         Self {
@@ -327,10 +397,41 @@ impl FarField {
         stored as f32 + self.height_offset
     }
 
+    /// A column's spans from the top down (M22 task 4), mesh-relative: the first from the
+    /// surface `top` with the column's `color`, one more under each gap that has ground.
+    fn spans(&self, index: u32, top: f32, color: u32) -> ([CellSpan; 4], usize) {
+        let word = self.data[(self.column_offset + COLUMN_WORDS * index + 3) as usize];
+        let mut out = [CellSpan {
+            bottom: self.bottom(),
+            top,
+            color,
+            under: None,
+        }; 4];
+        let mut n = 1;
+        let first = word & (GAP_INDEX_LIMIT - 1);
+        for g in 0..word >> 30 {
+            let r = ((first + g) * GAP_WORDS) as usize;
+            let ys = self.data[r];
+            out[n - 1].bottom = self.height(ys & 0xffff);
+            out[n - 1].under = Some(self.data[r + 1]);
+            if ys >> 16 == 0 || n == 4 {
+                break;
+            }
+            out[n] = CellSpan {
+                bottom: self.bottom(),
+                top: self.height(ys >> 16),
+                color: self.data[r + 2],
+                under: None,
+            };
+            n += 1;
+        }
+        (out, n)
+    }
+
     /// (surface top, water surface or `None`, colour) of a column, mesh-relative; `None` for
     /// an empty column.
     fn column(&self, index: u32) -> Option<(f32, Option<f32>, u32)> {
-        let i = (self.column_offset + 3 * index) as usize;
+        let i = (self.column_offset + COLUMN_WORDS * index) as usize;
         let packed = self.data[i];
         let top = packed & 0xffff;
         if top == 0 {
@@ -472,48 +573,66 @@ impl FarField {
             cell.cell[1] as f32 * s + self.corner[1],
             (cell.cell[1] + 1) as f32 * s + self.corner[1],
         ];
-        let bottom = self.bottom();
         let mut best: Option<FarHit> = None;
         let mut offer = |h: FarHit| {
             if h.t >= t_min && h.t <= exit && best.is_none_or(|b| h.t < b.t) {
                 best = Some(h);
             }
         };
-        // The side the walk came in through.
-        if let Some(k) = cell.axis
-            && y_enter <= top
-            && y_enter >= bottom
-        {
-            let positive = d[k] > 0.0;
-            let dir = match (k, positive) {
-                (0, true) => 4, // entering from the west: the west face
-                (0, false) => 5,
-                (_, true) => 2, // entering from the north: the north face
-                _ => 3,
-            };
-            offer(FarHit {
-                t: enter,
-                dir,
-                x,
-                z,
-                y: [bottom, top],
-                color,
-                water: false,
-                front: true,
-            });
-        }
-        // The top, from above.
-        if d.y < 0.0 && y_enter >= top - HEIGHT_EPS {
-            offer(FarHit {
-                t: (top - p.y) / d.y,
-                dir: 1,
-                x,
-                z,
-                y: [top, top],
-                color,
-                water: false,
-                front: true,
-            });
+        let (list, n) = self.spans(index, top, color);
+        for span in &list[..n] {
+            // The side the walk came in through.
+            if let Some(k) = cell.axis
+                && y_enter <= span.top
+                && y_enter >= span.bottom
+            {
+                let positive = d[k] > 0.0;
+                let dir = match (k, positive) {
+                    (0, true) => 4, // entering from the west: the west face
+                    (0, false) => 5,
+                    (_, true) => 2, // entering from the north: the north face
+                    _ => 3,
+                };
+                offer(FarHit {
+                    t: enter,
+                    dir,
+                    x,
+                    z,
+                    y: [span.bottom, span.top],
+                    color: span.color,
+                    water: false,
+                    front: true,
+                });
+            }
+            // The top, from above.
+            if d.y < 0.0 && y_enter >= span.top - HEIGHT_EPS {
+                offer(FarHit {
+                    t: (span.top - p.y) / d.y,
+                    dir: 1,
+                    x,
+                    z,
+                    y: [span.top, span.top],
+                    color: span.color,
+                    water: false,
+                    front: true,
+                });
+            }
+            // The underside, from below (M22 task 4).
+            if let Some(under) = span.under
+                && d.y > 0.0
+                && y_enter <= span.bottom + HEIGHT_EPS
+            {
+                offer(FarHit {
+                    t: (span.bottom - p.y) / d.y,
+                    dir: 0,
+                    x,
+                    z,
+                    y: [span.bottom, span.bottom],
+                    color: under,
+                    water: false,
+                    front: true,
+                });
+            }
         }
         // The water surface, from above, or from below between the floor and the surface.
         if let Some(w) = water
@@ -536,6 +655,17 @@ impl FarField {
         }
         best
     }
+}
+
+/// One solid span of a far cell, mesh-relative (M22 task 4).
+#[derive(Debug, Clone, Copy)]
+struct CellSpan {
+    bottom: f32,
+    top: f32,
+    /// sRGB rgba8 colour of its top and sides.
+    color: u32,
+    /// sRGB rgba8 colour of its underside, when a gap lies under it.
+    under: Option<u32>,
 }
 
 /// A 2D grid walk over x and z (`size` blocks per cell).
@@ -609,7 +739,7 @@ impl Dda {
 mod tests {
     use super::*;
     use aktis_world::AIR;
-    use aktis_world::lod::{Column, FarArea};
+    use aktis_world::lod::{Column, FarArea, Gap};
 
     const STONE: u16 = 1;
     const WATER: u16 = 2;
@@ -669,11 +799,35 @@ mod tests {
                             }
                         }
                     })
-                    .collect();
-                chunks.push((cx, cz, level, cols));
+                    .collect::<Vec<_>>();
+                // Gaps under a third of the dry columns (M22 task 4): overhangs, a second
+                // one under some, and some reaching the bottom.
+                let mut gaps = Vec::new();
+                for (k, c) in cols.iter().enumerate() {
+                    if c.is_empty() || c.is_wet() || rand() % 3 != 0 {
+                        continue;
+                    }
+                    let mut hi = c.top - 2 - (rand() % 4) as i16;
+                    for _ in 0..1 + rand() % 2 {
+                        let lo = hi - 1 - (rand() % 5) as i16;
+                        let ground = if rand() % 10 == 0 { AIR } else { STONE };
+                        gaps.push(Gap {
+                            column: k as u16,
+                            hi,
+                            lo,
+                            roof: STONE,
+                            ground,
+                        });
+                        if ground == AIR {
+                            break;
+                        }
+                        hi = lo - 3 - (rand() % 3) as i16;
+                    }
+                }
+                chunks.push((cx, cz, level, cols, gaps));
             }
         }
-        FarTerrain::from_chunks(area, chunks)
+        FarTerrain::from_chunks_with_gaps(area, chunks)
     }
 
     /// Every column box and water plane, tested one by one.
@@ -694,50 +848,68 @@ mod tests {
             let n = side(chunk.level);
             let s = (16 / n) as f32;
             for (k, c) in far.columns(chunk).iter().enumerate() {
-                let Some((y, _)) = surface(c, palette) else {
+                let Some(col_spans) = spans(c, far.column_gaps(chunk, k), palette) else {
                     continue;
                 };
                 let x0 = (chunk.cx * 16 + ox) as f32 + (k % n) as f32 * s;
                 let z0 = (chunk.cz * 16 + oz) as f32 + (k / n) as f32 * s;
-                let top = (y + 1 - origin_y) as f32;
-                let lo = Vec3::new(x0, bottom, z0);
-                let hi = Vec3::new(x0 + s, top, z0 + s);
-                // Slab test: the entry face, if the ray starts outside the box.
-                let (mut tn, mut tf, mut face) = (f32::NEG_INFINITY, f32::INFINITY, 9u8);
-                let mut inside = true;
-                for a in 0..3 {
-                    if d[a] == 0.0 {
-                        if ro[a] < lo[a] || ro[a] > hi[a] {
-                            inside = false;
-                            tn = f32::INFINITY;
+                let top = (col_spans.as_slice()[0].top + 1 - origin_y) as f32;
+                for span in col_spans.as_slice() {
+                    let lo = Vec3::new(x0, (span.bottom - origin_y) as f32, z0);
+                    let hi = Vec3::new(x0 + s, (span.top + 1 - origin_y) as f32, z0 + s);
+                    // Slab test: the entry face, if the ray starts outside the box.
+                    let (mut tn, mut tf, mut face) = (f32::NEG_INFINITY, f32::INFINITY, 9u8);
+                    let mut inside = true;
+                    for a in 0..3 {
+                        if d[a] == 0.0 {
+                            if ro[a] < lo[a] || ro[a] > hi[a] {
+                                inside = false;
+                                tn = f32::INFINITY;
+                            }
+                            continue;
                         }
-                        continue;
+                        let (t1, t2) = ((lo[a] - ro[a]) / d[a], (hi[a] - ro[a]) / d[a]);
+                        let (near, far_) = (t1.min(t2), t1.max(t2));
+                        if near > tn {
+                            tn = near;
+                            face = match (a, d[a] > 0.0) {
+                                (0, true) => 4,
+                                (0, false) => 5,
+                                (1, true) => 0,
+                                (1, false) => 1,
+                                (_, true) => 2,
+                                _ => 3,
+                            };
+                        }
+                        tf = tf.min(far_);
                     }
-                    let (t1, t2) = ((lo[a] - ro[a]) / d[a], (hi[a] - ro[a]) / d[a]);
-                    let (near, far_) = (t1.min(t2), t1.max(t2));
-                    if near > tn {
-                        tn = near;
-                        face = match (a, d[a] > 0.0) {
-                            (0, true) => 4,
-                            (0, false) => 5,
-                            (1, true) => 0,
-                            (1, false) => 1,
-                            (_, true) => 2,
-                            _ => 3,
-                        };
+                    let _ = inside;
+                    // The lowest span has no underside.
+                    let underside = span.under.is_some() || lo.y > bottom;
+                    if tn <= tf
+                        && tn >= 0.0
+                        && (face != 0 || underside)
+                        && best.is_none_or(|b| tn < b.0)
+                    {
+                        best = Some((tn, face, false));
                     }
-                    tf = tf.min(far_);
-                }
-                let _ = inside;
-                if tn <= tf && tn >= 0.0 && face != 0 && best.is_none_or(|b| tn < b.0) {
-                    best = Some((tn, face, false));
                 }
                 if c.is_wet() && palette.is_water(c.state) && d.y != 0.0 {
                     let w = (i32::from(c.top) + 1 - origin_y) as f32 - WATER_DROP;
                     let t = (w - ro.y) / d.y;
                     let hp = ro + d * t;
                     let in_cell = hp.x >= x0 && hp.x <= x0 + s && hp.z >= z0 && hp.z <= z0 + s;
-                    let from_below_ok = d.y < 0.0 || (both && hp.y >= top);
+                    // From below only for a ray that enters the cell above its floor (as
+                    // the walk: not from inside the column).
+                    let mut enter = 0.0f32;
+                    for (a, (l, h)) in [(0usize, (x0, x0 + s)), (2, (z0, z0 + s))] {
+                        if d[a] != 0.0 {
+                            let (t1, t2) = ((l - ro[a]) / d[a], (h - ro[a]) / d[a]);
+                            enter = enter.max(t1.min(t2));
+                        }
+                    }
+                    let from_below_ok =
+                        d.y < 0.0 || (both && hp.y >= top && ro.y + d.y * enter >= top - 1e-3);
                     if t >= 0.0 && in_cell && from_below_ok && best.is_none_or(|b| t < b.0) {
                         best = Some((t, 1, true));
                     }
@@ -759,17 +931,28 @@ mod tests {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             (seed >> 8) as f32 / (1u32 << 24) as f32
         };
-        let (mut hits, mut water) = (0, 0);
-        for i in 0..800 {
+        let (mut hits, mut water, mut undersides) = (0, 0, 0);
+        for i in 0..1200 {
+            // Every other ray from low down (inside gaps or under the terrain), upwards: it
+            // meets undersides.
+            let low = i % 2 == 1;
             // From above the terrain (y 95..140 rel. world), anywhere over the area.
             let ro = Vec3::new(
                 -400.0 + 800.0 * r() - origin.x as f32 + 48.0,
-                80.0 + 45.0 * r() - origin.y as f32,
+                if low {
+                    55.0 + 20.0 * r()
+                } else {
+                    80.0 + 45.0 * r()
+                } - origin.y as f32,
                 -400.0 + 800.0 * r() - origin.z as f32 - 32.0,
             );
             let mut d = Vec3::new(
                 r() - 0.5,
-                -r() * 0.6 + if i % 5 == 0 { 0.2 } else { 0.0 },
+                if low {
+                    r() * 0.6
+                } else {
+                    -r() * 0.6 + if i % 5 == 0 { 0.2 } else { 0.0 }
+                },
                 r() - 0.5,
             );
             if i % 7 == 0 {
@@ -778,6 +961,9 @@ mod tests {
             let d = d.normalize();
             let got = field.trace(ro, d, 0.0, 1e30, true);
             let want = brute_force(&field, &far, &palette, ro, d, true);
+            if let Some(g) = got {
+                undersides += usize::from(g.dir == 0);
+            }
             match (got, want) {
                 (None, None) => {}
                 (Some(g), Some(w)) => {
@@ -798,7 +984,10 @@ mod tests {
                 (g, w) => panic!("ray {i} from {ro} dir {d}: walk {g:?}, brute force {w:?}"),
             }
         }
-        assert!(hits > 400 && water > 8, "{hits} hits, {water} on water");
+        assert!(
+            hits > 600 && water > 8 && undersides > 5,
+            "{hits} hits, {water} on water, {undersides} undersides"
+        );
     }
 
     #[test]

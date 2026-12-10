@@ -158,19 +158,21 @@ pub fn detail_chunks(rings: &[u64], radius: i32) -> u64 {
     rings.iter().take(radius.max(-1) as usize + 1).sum()
 }
 
-/// Peak bytes per far column for `engine`, rounded up. Every engine keeps the column (8 B);
-/// about 1.1 far quads per column were measured on the test saves (M8 task 6).
+/// Peak bytes per far column for `engine`, rounded up. Every engine keeps the column (10 B)
+/// and its gaps (M22 task 4: 10 B each, 0.06–0.23 per column on the test saves). Far
+/// overhangs raised the far quads from ~1.1 to 1.5–1.9 per column (`Test` 1.52, `Test2`
+/// 1.86 at far radius 64–128); the costs below use `Test2`'s.
 ///
 /// | Engine | What else is alive at the peak | B |
 /// |---|---|---|
-/// | Preview | the far mesh on the CPU before upload and on the GPU (2 × ~54 B) | 120 |
-/// | Path Tracer | the preview's, plus its packed column and light word on the CPU and GPU (2 × 16 B; task 7, M22 task 6) and its light source (2 × 4 B) | 160 |
-/// | Shader Pack | the far mesh (~54 B), its pack vertices on the CPU until upload and on the GPU (2 × ~194 B; task 8) | 460 |
+/// | Preview | the far mesh on the CPU before upload and on the GPU (2 × ~93 B) | 200 |
+/// | Path Tracer | the preview's, plus its packed column, gap word, light word and gap records on the CPU and GPU (2 × ~23 B; task 7, M22 tasks 4 and 6) and its light source (2 × 4 B) | 260 |
+/// | Shader Pack | the far mesh (~93 B), its pack vertices on the CPU until upload and on the GPU (2 × ~330 B; task 8) | 770 |
 pub fn far_per_column(engine: EngineChoice) -> u64 {
     match engine {
-        EngineChoice::Preview => 120,
-        EngineChoice::PathTracer => 160,
-        EngineChoice::ShaderPack => 460,
+        EngineChoice::Preview => 200,
+        EngineChoice::PathTracer => 260,
+        EngineChoice::ShaderPack => 770,
     }
 }
 

@@ -4023,6 +4023,140 @@ fn far_terrain_albedo_matches_the_preview() {
     }
 }
 
+/// A far ring around the 3 × 3 chunks at `base` (detail radius 1, far radius 5), a plateau
+/// 20 blocks up whose chunks with even `cx + cz` are open from 15 blocks up down to the
+/// ground at `base` (M22 task 4): roofs over a floor, seen from inside the detail area.
+/// With `gaps` false the same plateau is solid.
+fn far_overhangs(
+    base: IVec3,
+    palette_len: usize,
+    gaps: bool,
+) -> (aktis_world::lod::FarTerrain, aktis_render::lod::LodPalette) {
+    use aktis_world::lod::{Column, FarArea, FarTerrain, Gap, side};
+    let (land, roof, ground) = (
+        palette_len as u16,
+        palette_len as u16 + 1,
+        palette_len as u16 + 2,
+    );
+    let center = (base.x.div_euclid(16), base.z.div_euclid(16));
+    let area = FarArea {
+        center,
+        detail_radius: 1,
+        far_radius: 5,
+    };
+    let mut chunks = Vec::new();
+    for cz in center.1 - 5..=center.1 + 5 {
+        for cx in center.0 - 5..=center.0 + 5 {
+            let Some(level) = area.level(cx, cz) else {
+                continue;
+            };
+            let n = side(level) * side(level);
+            let col = Column {
+                top: (base.y + 20) as i16,
+                state: land,
+                floor: (base.y + 20) as i16,
+                floor_state: aktis_world::AIR,
+                biome: aktis_world::PLAINS,
+            };
+            let open = gaps && (cx + cz).rem_euclid(2) == 0;
+            let gaps: Vec<Gap> = if open {
+                (0..n as u16)
+                    .map(|column| Gap {
+                        column,
+                        hi: (base.y + 15) as i16,
+                        lo: (base.y + 1) as i16,
+                        roof,
+                        ground,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            chunks.push((cx, cz, level, vec![col; n], gaps));
+        }
+    }
+    let mut colors = vec![aktis_render::lod::LodPalette::GREY; palette_len + 3];
+    colors[usize::from(land)] = [0.2, 0.5, 0.1];
+    colors[usize::from(roof)] = [0.6, 0.1, 0.1];
+    colors[usize::from(ground)] = [0.7, 0.6, 0.1];
+    (
+        FarTerrain::from_chunks_with_gaps(area, chunks),
+        aktis_render::lod::LodPalette::from_colors(colors, vec![false; palette_len + 3]),
+    )
+}
+
+#[test]
+fn far_overhangs_match_the_preview() {
+    let Some(gpu) = gpu() else { return };
+    let pack = red_pack();
+    let base = IVec3::new(-800, 64, 1600);
+    let blocks: Vec<(&str, IVec3)> = (-8..8)
+        .flat_map(|x| (-8..8).map(move |z| ("stone", IVec3::new(x, -1, z))))
+        .collect();
+    let (mesh, assets) = world(&pack, base, &blocks);
+    let states = 8; // past the grid's few states
+    let (far, palette) = far_overhangs(base, states, true);
+    let (solid, _) = far_overhangs(base, states, false);
+    assert!(far.gap_count() > 0);
+    let far_mesh = aktis_render::lod::mesh_far(&far, &palette);
+    let field =
+        aktis_pt::far::FarField::build(&far, &palette, mesh.origin, aktis_render::mesh::WATER);
+    let solid_field =
+        aktis_pt::far::FarField::build(&solid, &palette, mesh.origin, aktis_render::mesh::WATER);
+
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+    preview.upload_far(&gpu, &far_mesh, mesh.origin);
+    let mut pt = PathTracer::new(&gpu);
+    pt.settings.view = PtView::Albedo;
+    pt.upload_world(
+        &gpu,
+        &QuadGrid::build(&mesh),
+        mesh.origin,
+        assets.textures(),
+    )
+    .unwrap();
+
+    // From inside the detail area at 8 blocks, under the roofs' height: looking out level,
+    // up at the undersides and down at the floors.
+    let mut scene = Scene::default();
+    for (yaw, pitch) in [(0.0, 0.0), (90.0, 20.0), (225.0, -15.0)] {
+        scene.camera.position = base.as_vec3() + Vec3::new(0.5, 8.0, 0.5);
+        scene.camera.yaw = yaw;
+        scene.camera.pitch = pitch;
+        scene.camera.fov_y = 70.0;
+        let size = (128, 96);
+        render(&gpu, &mut preview, &scene, size);
+        let a = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+        pt.upload_far(&gpu, &field).unwrap();
+        render(&gpu, &mut pt, &scene, size);
+        let b = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+        pt.upload_far(&gpu, &solid_field).unwrap();
+        render(&gpu, &mut pt, &scene, size);
+        let c = readback::read_rgba8(&gpu, pt.output_texture().unwrap()).unwrap();
+        if let Ok(dir) = std::env::var("AKTIS_TEST_PNG_DIR") {
+            for (name, px) in [("preview", &a), ("albedo", &b), ("solid", &c)] {
+                let path = Path::new(&dir).join(format!("pt_overhang_{name}_{yaw}.png"));
+                image::RgbaImage::from_raw(size.0, size.1, px.clone())
+                    .unwrap()
+                    .save(&path)
+                    .unwrap();
+            }
+        }
+        let d = differing(&a, &b, 3);
+        let shown = differing(&b, &c, 3);
+        eprintln!(
+            "yaw {yaw}: {:.2} % differ from the preview, {:.0} % from the solid plateau",
+            d * 100.0,
+            shown * 100.0
+        );
+        assert!(shown > 0.05, "the overhangs show");
+        assert!(d < 0.03, "{:.2} % of pixels differ", d * 100.0);
+    }
+}
+
 #[test]
 fn far_terrain_shades_the_detail_area() {
     let Some(gpu) = gpu() else { return };

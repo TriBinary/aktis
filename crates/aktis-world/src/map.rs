@@ -150,7 +150,7 @@ pub(crate) fn load_region(
         .par_iter()
         .map(|(lx, lz, bytes)| {
             let (cx, cz) = (bx + *lx as i32, bz + *lz as i32);
-            (*lx, *lz, lod::parse_read(cx, cz, level, bytes))
+            (*lx, *lz, lod::parse_read(cx, cz, level, bytes, false))
         })
         .collect();
     for (lx, lz, read) in parsed {
@@ -161,7 +161,7 @@ pub(crate) fn load_region(
             FarRead::Parsed(p) => {
                 out.stats.loaded += 1;
                 out.stats.from_blocks += usize::from(p.from_blocks);
-                let cols: Vec<Column> = p.intern(states, biomes)?.collect();
+                let (cols, _) = p.intern(states, biomes)?;
                 out.set_chunk(lx, lz, &cols);
             }
         }

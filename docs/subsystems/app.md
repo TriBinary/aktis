@@ -1076,8 +1076,8 @@ reading chunks the loader counts the save's chunks per ring from region headers
 (`World::chunk_rings`, under 1 ms at radius 64) and loads the largest radius up to the
 request whose estimate `FIXED_BYTES + saved chunks × peak_per_chunk(engine)` plus the far
 terrain's (`Budget::far`: each far ring's saved chunks × its level's columns × the costliest
-engine's bytes per column, 120 / 140 / 460 B for Preview / Path Tracer / Shader Pack, M8 tasks
-6–8) fits; radius 0 always loads, and the far terrain is kept. Reused blocks (Apply) keep their radius. The request keeps the radius asked
+engine's bytes per column, 200 / 260 / 770 B for Preview / Path Tracer / Shader Pack, M8 tasks
+6–8, raised for far overhangs in M22 task 4) fits; radius 0 always loads, and the far terrain is kept. Reused blocks (Apply) keep their radius. The request keeps the radius asked
 for (so the panel and queue don't see a change and reload); `WorldInfo.radius` and the
 shader packs' render distance use the radius loaded.
 

@@ -8,6 +8,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Overhangs far away: far terrain within about 112 chunks of the detail area now shows
+  arches, overhangs, cliff caves and the space under tree canopies in every engine,
+  instead of filling them in solid. Caves that are sealed off stay filled. Reading far
+  terrain takes about twice as long, and the memory estimate per far column is higher.
+
 - Image renders up to 65 536 px a side (Video stays at 16 384). Path-traced frames too
   large for the GPU are written to PNG and EXR tile by tile, so a frame never has to fit in
   memory; JPEG stays limited to 16 384 px (larger JPEG jobs write PNG). Stop keeps the

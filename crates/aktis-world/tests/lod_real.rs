@@ -7,7 +7,7 @@
 //!   block must be the grid's block there, with nothing but air or non-blocking blocks above.
 //! - `far_terrain_time_and_memory`: reads the far terrain around `AKTIS_TEST_CENTER` with
 //!   detail radius `AKTIS_TEST_DETAIL` (default 8) and far radius `AKTIS_TEST_FAR` (default
-//!   64) and prints time, counts and memory per level.
+//!   64) and prints time, counts and memory per level, and the gaps per level (M22 task 4).
 //! - `map_tiles_time`: reads every region as a map tile (M18) at levels 0, 2 and 4 and prints
 //!   the time per region.
 
@@ -159,9 +159,21 @@ fn far_terrain_time_and_memory() {
         .unwrap();
     let secs = t.elapsed().as_secs_f64();
     let mut per_level = [0usize; 5];
+    let mut gaps_per_level = [0usize; 5];
+    let mut gappy_per_level = [0usize; 5];
     for c in far.chunks() {
         per_level[usize::from(c.level)] += side(c.level) * side(c.level);
+        let gaps = far.gaps(c);
+        gaps_per_level[usize::from(c.level)] += gaps.len();
+        let mut cols: Vec<u16> = gaps.iter().map(|g| g.column).collect();
+        cols.dedup();
+        gappy_per_level[usize::from(c.level)] += cols.len();
     }
+    eprintln!(
+        "gaps (M22 task 4): {} in all, {gaps_per_level:?} per level, columns with gaps \
+         {gappy_per_level:?}",
+        far.gap_count()
+    );
     eprintln!(
         "{area:?}: {} chunks in the area; {stats:?}\n{} columns {per_level:?} per level, \
          {} block states, {:.2} MiB, {secs:.2} s ({:.0} µs per read chunk)",

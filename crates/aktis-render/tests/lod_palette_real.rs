@@ -3,7 +3,8 @@
 //! terrain within `AKTIS_TEST_FAR` chunks (default 32) of spawn, builds the palette of
 //! every state its columns use and prints the most common ones with their colours (sRGB
 //! hex). Checks that grass is green, water blue, sand yellowish and stone grey, and that
-//! no common state falls back to grey.
+//! no common state falls back to grey. Prints the far mesh's quads with and without the
+//! columns' gaps (M22 task 4).
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -80,6 +81,23 @@ fn far_colours_for_a_real_save() {
         far_mesh.heap_bytes() as f64 / 1048576.0,
         far_mesh.heap_bytes() as f64 / columns,
         far_mesh.tiles.len(),
+        t.elapsed().as_secs_f64() * 1e3
+    );
+    // The same columns without their gaps (M22 task 4): the heightfield's mesh.
+    let flat = aktis_world::lod::FarTerrain::from_chunks(
+        *terrain.area(),
+        terrain
+            .chunks()
+            .iter()
+            .map(|c| (c.cx, c.cz, c.level, terrain.columns(c).to_vec())),
+    );
+    let t = Instant::now();
+    let flat_mesh = aktis_render::lod::mesh_far(&flat, &palette);
+    eprintln!(
+        "without gaps ({} gaps): {} quads ({:.2} per column), {:.0} ms",
+        terrain.gap_count(),
+        flat_mesh.quad_count(),
+        flat_mesh.quad_count() as f64 / columns,
         t.elapsed().as_secs_f64() * 1e3
     );
 

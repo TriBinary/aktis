@@ -3320,8 +3320,30 @@ hide what the cut shows (measured 47 % fewer quads at radius 8, against 10 % wit
       quads (47 %) with far terrain round it, 1.25 M (10 %) without; radius 32 with sides
       open: 12.5 %, 1.4 s, 32 MiB. Preview from 3 surface cameras: no pixel off by more than
       1 step (`tests/caves_real.rs`). Entities are kept.
-- [ ] 4. **Overhangs and caves far away** (world, render). *Verify:* an overhang shows in far
-      terrain.
+- [x] 4. **Overhangs and caves far away** (world, render). *Verify:* an overhang shows in far
+      terrain. *Done (2026-12-10):* far columns in rings L0–L2 keep up to three air gaps
+      under their ground (`lod::Gap`, a section scan), and every engine draws the spans
+      between them (`aktis_render::lod::spans`: preview and shader-pack quads with
+      undersides, path-tracer gap records walked per cell); ADR 0052. `far_overhangs_match_the_preview`
+      (GPU: albedo view = preview, 0.00 % differ; 14–20 % differ from the solid plateau),
+      the brute-force walk with gaps and upward rays, a handmade arch chunk. `Test`, far 128:
+      1.52 far quads per column (1.18 without gaps), far read 0.25–0.28 s (0.13 s before);
+      `Test2` 1.86 (1.06); streaming slides 0.59–0.65 s of worker time (0.32–0.40 s), peak
+      548 MiB against 2 077 MiB; the budget's bytes per far column 200 / 260 / 770 B
+      (far-terrain.md → "Spans"). Not verified: in the app on a real world, and in a
+      shader pack by eye.
+      Answers (maintainer, 2026-12-10, all defaults, then one change): gaps in a per-chunk
+      side table (10 B each), the column stays the top span; solid = `MOTION_BLOCKING`
+      without fluids (leaves solid, plants and the like open); the first 3 gaps from the
+      top, the lowest kept span to the bottom; gaps lower than the column's width filled;
+      coarse cells open where all their columns are; heightmaps still give the top, the
+      section scan the gaps; no setting, every save kind; tops and walls in the span's top
+      block, undersides in the block over the gap; water unchanged; every engine draws
+      spans, far lights stay on the column's top, the max pyramid stays the bound; moves
+      and live reload carry gaps, the budget re-measured; ADR 0052, a handmade arch, one
+      commit message. Changed after measuring (maintainer, 2026-12-10): only gaps that open
+      air reaches within the chunk are kept ("sky-reached only"): every gap made 4.4× the
+      far quads on `Test` (5.1 per column) with no visible difference from the surface.
 - [x] 5. **Section-level live reload** (render, pt, sp, app) *(M10 leftover)*: when the game
       saves chunks, re-mesh and upload only their sections in each engine (M10 rebuilds the
       whole detail area from the reused blocks) and refresh their far columns. *Verify:*
