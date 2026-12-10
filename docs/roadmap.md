@@ -28,8 +28,9 @@ finishes.
 | M20 | Animation II | Graph editor, animated block textures, animating engine settings, props II | Done |
 | M21 | Projects II | Image variants, view pictures, templates, copy settings, dockable panels, several open projects | Done |
 | M22 | Big worlds II | Overlap-keeping re-centring, chunk streaming, cave culling, far overhangs, pre-1.13 saves | Done |
-| M23 | Platforms & signing | Windows smoke tests M3–M22, signed and notarized builds, Finder opening projects, Chinese UI, native macOS menu bar | In progress |
-| M24 | Shader-pack compatibility III | Photon, Sildur's Vibrant and Complementary Unbound, Iris feature flags, image writes from vertex stages | In progress |
+| M23 | Platforms & signing | Windows smoke tests M3–M24, signed and notarized builds, Finder opening projects, Chinese UI, native macOS menu bar | In progress |
+| M24 | Shader-pack compatibility III | Photon, Sildur's Vibrant and Complementary Unbound, Iris feature flags, image writes from vertex stages | Done |
+| M25 | Shader-pack compatibility IV | Photon's side lighting and coloured lights, storage buffers, vertex-stage atomics and entity voxels | Planned |
 
 ## Releases
 
@@ -38,7 +39,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
-What's planned next is under "Planned milestones (M23–M24)" at the end of this file.
+What's planned next is under "Planned milestones (M23, M25)" at the end of this file.
 
 ## M0: Scaffold (done)
 
@@ -3417,7 +3418,93 @@ limits stay documented where they are:
 - `world.md`: items inside old item frames and on armor stands keep their old ids;
   `.schematic` files, note-block instruments, vine tops and stem attachment aren't read.
 
-## Planned milestones (M23–M24)
+## M24: Shader-pack compatibility III (done)
+
+Goal: the packs named for M19 render fully, coloured light included. Items from M19's
+leftovers and [shader-packs.md](subsystems/shader-packs.md#open-questions).
+
+Decisions (answered 2026-12-10, all defaults):
+1. `IRIS_FEATURE_<X>` is defined only when the pack lists X in
+   `iris.features.required/optional` and Aktis supports it: `CUSTOM_IMAGES`,
+   `COMPUTE_SHADERS`, `PER_BUFFER_BLENDING`, `HIGHER_SHADOWCOLOR`, `ENTITY_TRANSLUCENT`,
+   plus `FADE_VARIABLE` and `BLOCK_EMISSION_ATTRIBUTE` (answer 3). A required flag Aktis
+   lacks fails the build with an error naming it.
+2. Vertex-stage image writes don't move to the fragment stage (a fragment exists only for
+   quads that reach the shadow map, and Complementary's voxel volume is wider than its
+   shadow distance). Instead the shadow vertex stage is compiled again as a compute
+   shader that reads the pack's vertex buffer and runs once per vertex before the shadow
+   pass, keeping only the image writes; the draw's vertex stage drops them. New ADR.
+3. `FADE_VARIABLE`: `mc_chunkFade` = 1 (chunks are always faded in).
+   `BLOCK_EMISSION_ATTRIBUTE`: `at_midBlock.w` = the quad's light emission 0–15.
+4. `MC_OS_MAC` is no longer defined on macOS (its workarounds are for Apple's OpenGL;
+   Complementary turns coloured light off with it). Windows and Linux keep theirs.
+5. Storage buffers (`bufferObject.N`, flag `SSBO`) are out of scope: the flag stays
+   undefined, so Unbound's world-space reflections stay off; recorded as an open
+   question.
+6. Packs: Photon v1.4, Sildur's Vibrant v2.02 High, Complementary Unbound r5.10.1 (from
+   Modrinth).
+7. Task 1: each pack at default options, plus the coloured-light options (Unbound
+   `COLORED_LIGHTING=256`, Photon `COLORED_LIGHTS`). Photon's newer Iris program names are
+   mapped as Iris does where Aktis has the geometry; Photonics and Voxy programs are
+   ignored. Anything that's a project of its own is recorded, not fixed.
+8. Order: task 2, then 3, then 1.
+9. Tests: compile tests for the flags; a handmade-pack GPU test whose vertex-stage write
+   lands, also for a quad outside the shadow frustum; census runs on the five packs; new
+   smoke-test rows for the three packs and BSL with `MULTICOLORED_BLOCKLIGHT` (macOS by
+   the maintainer; Windows rows join M23's list).
+
+- [x] 1. **Test packs** (sp) *(M19 leftover, answer 2)*: Photon (compute, images, many
+      options), Sildur's Vibrant (simple, classic) and Complementary Unbound (voxel coloured
+      light through `shadowcomp`) build and render; fix what they need or record it.
+      *Verify:* each builds without errors and renders a world (smoke-test rows).
+      **Done:** Sildur's Vibrant (21 of 21 programs) and Unbound (30 of 33, the same as
+      Reimagined) render cleanly; Photon builds 59 of 64 (the rest are disabled programs
+      that `#error`, an inactive one and `dh_water` without Distant Horizons) and renders,
+      with dark block sides away from the sun (recorded). Fixes: matrix and struct
+      varyings split, unfed fragment inputs, narrow fragment outputs widened, `OpSMod` →
+      `OpSRem`, stage files without `#version`, `SHADER_FLOAT16_IN_FLOAT32`, raw custom
+      textures matched by dimension and keyed up to the first dot, `m.c.r` custom uniforms
+      and `CAT_*`/`PPT_*`. Photon's program names already map (only Colorwheel, Photonics
+      and Voxy programs are left out). Coloured light: Unbound `COLORED_LIGHTING=256` works;
+      Photon `COLORED_LIGHTS` builds except `shadowcomp` (an image passed to a function
+      without a format; recorded). Checked with `pack_real` on Test (`AKTIS_TEST_SP_OPTIONS`
+      added there) and the census on all five packs; BSL and Reimagined unchanged at
+      defaults. Smoke rows 140–141 (macOS rows by the maintainer).
+- [x] 2. **Iris feature flags** (sp) *(M19 leftover; shader-packs.md)*:
+      `iris.features.required/optional` and the `IRIS_FEATURE_*` macros
+      (`IRIS_FEATURE_CUSTOM_IMAGES`, `IRIS_FEATURE_COMPUTE_SHADERS`, …) for what Aktis
+      supports; a pack requiring a missing feature gets an error. *Verify:* compile tests;
+      Complementary's `customTexture.textureAtlas` path is exercised.
+      **Done:** `macros::SUPPORTED_FEATURES`, properties read again with the flags,
+      `CompileError::MissingFeatures`; `MC_OS_MAC` dropped; `mc_chunkFade` = 1;
+      `at_midBlock.w` = emission. Compile tests pass. The `textureAtlas` line sits behind
+      `WORLD_SPACE_REFLECTIONS > 0`, which needs storage buffers (answer 5), so it isn't
+      exercised; the block-atlas custom texture keeps its M19 test.
+- [x] 3. **Image writes from vertex stages** (sp) *(M19 task 2 limit; shader-packs.md)*:
+      BSL's and Complementary's voxelisation writes images in the shadow vertex stage,
+      which wgpu forbids; move those writes to the fragment stage where possible, so
+      coloured block light works. *Verify:* a handmade pack's vertex-stage write lands;
+      BSL with `MULTICOLORED_BLOCKLIGHT` shows coloured light.
+      **Done:** as answer 2, a compute replay of the shadow vertex stage (ADR 0054).
+      `replay_gpu` lands writes inside and far outside the shadow distance (and fails
+      without the dispatch). BSL `MULTICOLORED_BLOCKLIGHT` and Complementary
+      `COLORED_LIGHTING=256` show coloured light at night. Vertex-stage image atomics are
+      no-ops; entity and `dh_shadow` writes are dropped (recorded).
+
+M24 closed on 2026-12-10 (maintainer): reviewed and smoke-tested on macOS (rows 140–141).
+Leftovers:
+- The Windows (DX12/Vulkan) smoke test of rows 140–141, with the inter-stage varying limit
+  Photon's `deferred4` needs (19 locations): M23 task 7.
+- Photon's dark block sides, Photon's coloured-light `shadowcomp` (an image passed to a
+  function without a format), storage buffers (Unbound's world-space reflections and its
+  `customTexture.textureAtlas`), and vertex-stage image atomics and entity shadow writes
+  (Complementary's coloured light from items and entities): M25 tasks 1–4.
+
+Accepted limits stay documented in `shader-packs.md` → Open questions: the vertex replay
+runs every frame over every terrain vertex; `dh_shadow` vertex-stage writes are dropped;
+`biome_category` is always 0.
+
+## Planned milestones (M23, M25)
 
 Everything planned after 0.1.0 lives here: the items from earlier milestones' out-of-scope notes
 and the subsystem docs' open questions, plus features studied in
@@ -3500,78 +3587,50 @@ Decisions (answered 2026-12-10, all defaults):
       app menu. *Verify:* the menus work from the menu bar on Home and in a workspace, and
       their shortcuts still work. *Done 2026-12-10:* `menu_bar.rs` with `muda`,
       `app/workspace/menus.rs`; smoke-test row 139.
+- [ ] 7. **Windows smoke test for M24** *(M24 leftover)*: rows 140–141 on DX12 and Vulkan
+      (Photon, Sildur's Vibrant and Complementary Unbound render; coloured block light in
+      Complementary and BSL). Check that Photon's `deferred4` pipeline builds: it needs 19
+      inter-stage locations (shader-packs.md → Open questions). *Verify:* the rows pass on
+      both backends.
 
-### M24: Shader-pack compatibility III (in progress)
+### M25: Shader-pack compatibility IV (planned)
 
-Goal: the packs named for M19 render fully, coloured light included. Items from M19's
-leftovers and [shader-packs.md](subsystems/shader-packs.md#open-questions).
+Goal: what M24 left of Photon and Complementary. Items from M24's leftovers and
+[shader-packs.md](subsystems/shader-packs.md#open-questions).
 
-Decisions (answered 2026-12-10, all defaults):
-1. `IRIS_FEATURE_<X>` is defined only when the pack lists X in
-   `iris.features.required/optional` and Aktis supports it: `CUSTOM_IMAGES`,
-   `COMPUTE_SHADERS`, `PER_BUFFER_BLENDING`, `HIGHER_SHADOWCOLOR`, `ENTITY_TRANSLUCENT`,
-   plus `FADE_VARIABLE` and `BLOCK_EMISSION_ATTRIBUTE` (answer 3). A required flag Aktis
-   lacks fails the build with an error naming it.
-2. Vertex-stage image writes don't move to the fragment stage (a fragment exists only for
-   quads that reach the shadow map, and Complementary's voxel volume is wider than its
-   shadow distance). Instead the shadow vertex stage is compiled again as a compute
-   shader that reads the pack's vertex buffer and runs once per vertex before the shadow
-   pass, keeping only the image writes; the draw's vertex stage drops them. New ADR.
-3. `FADE_VARIABLE`: `mc_chunkFade` = 1 (chunks are always faded in).
-   `BLOCK_EMISSION_ATTRIBUTE`: `at_midBlock.w` = the quad's light emission 0–15.
-4. `MC_OS_MAC` is no longer defined on macOS (its workarounds are for Apple's OpenGL;
-   Complementary turns coloured light off with it). Windows and Linux keep theirs.
-5. Storage buffers (`bufferObject.N`, flag `SSBO`) are out of scope: the flag stays
-   undefined, so Unbound's world-space reflections stay off; recorded as an open
-   question.
-6. Packs: Photon v1.4, Sildur's Vibrant v2.02 High, Complementary Unbound r5.10.1 (from
-   Modrinth).
-7. Task 1: each pack at default options, plus the coloured-light options (Unbound
-   `COLORED_LIGHTING=256`, Photon `COLORED_LIGHTS`). Photon's newer Iris program names are
-   mapped as Iris does where Aktis has the geometry; Photonics and Voxy programs are
-   ignored. Anything that's a project of its own is recorded, not fixed.
-8. Order: task 2, then 3, then 1.
-9. Tests: compile tests for the flags; a handmade-pack GPU test whose vertex-stage write
-   lands, also for a quad outside the shadow frustum; census runs on the five packs; new
-   smoke-test rows for the three packs and BSL with `MULTICOLORED_BLOCKLIGHT` (macOS by
-   the maintainer; Windows rows join M23's list).
+Decisions (defaults in brackets):
+1. Task 1: find the cause by rendering Photon in Iris side by side on the same world and
+   comparing `deferred4`'s inputs (normals, light levels, AO), then fix it in Aktis.
+   [Yes; if the cause is a pack bug that Iris hides, emulate what Iris does.]
+2. Task 2: inline a function that takes an image parameter at each call with a global
+   image, so the image keeps the global's format. [Yes, only when every call passes a
+   global image; otherwise keep the error.]
+3. Task 3: storage buffers (`bufferObject.N` as wgpu storage buffers, flag `SSBO`, M24
+   answer 5). [In scope only if tasks 1–2 leave room; sizes above the device's
+   `max_storage_buffer_binding_size` fail with a message. Needs an ADR.]
+4. Task 4: replay vertex-stage image atomics by turning them into compute atomics in the
+   replay (`atomicMax` on a storage buffer copy, or naga image atomics where the backend
+   has them), and replay the entity and block-entity shadow programs too. [Yes for the
+   entity replay; atomics only through what naga's SPIR-V reader accepts by then.]
+5. Tests: a handmade-pack GPU test per task; census and `pack_real` on Photon and
+   Complementary Unbound; smoke-test rows. [Yes.]
 
-- [x] 1. **Test packs** (sp) *(M19 leftover, answer 2)*: Photon (compute, images, many
-      options), Sildur's Vibrant (simple, classic) and Complementary Unbound (voxel coloured
-      light through `shadowcomp`) build and render; fix what they need or record it.
-      *Verify:* each builds without errors and renders a world (smoke-test rows).
-      **Done:** Sildur's Vibrant (21 of 21 programs) and Unbound (30 of 33, the same as
-      Reimagined) render cleanly; Photon builds 59 of 64 (the rest are disabled programs
-      that `#error`, an inactive one and `dh_water` without Distant Horizons) and renders,
-      with dark block sides away from the sun (recorded). Fixes: matrix and struct
-      varyings split, unfed fragment inputs, narrow fragment outputs widened, `OpSMod` →
-      `OpSRem`, stage files without `#version`, `SHADER_FLOAT16_IN_FLOAT32`, raw custom
-      textures matched by dimension and keyed up to the first dot, `m.c.r` custom uniforms
-      and `CAT_*`/`PPT_*`. Photon's program names already map (only Colorwheel, Photonics
-      and Voxy programs are left out). Coloured light: Unbound `COLORED_LIGHTING=256` works;
-      Photon `COLORED_LIGHTS` builds except `shadowcomp` (an image passed to a function
-      without a format; recorded). Checked with `pack_real` on Test (`AKTIS_TEST_SP_OPTIONS`
-      added there) and the census on all five packs; BSL and Reimagined unchanged at
-      defaults. Smoke rows 140–141 (macOS rows by the maintainer).
-- [x] 2. **Iris feature flags** (sp) *(M19 leftover; shader-packs.md)*:
-      `iris.features.required/optional` and the `IRIS_FEATURE_*` macros
-      (`IRIS_FEATURE_CUSTOM_IMAGES`, `IRIS_FEATURE_COMPUTE_SHADERS`, …) for what Aktis
-      supports; a pack requiring a missing feature gets an error. *Verify:* compile tests;
-      Complementary's `customTexture.textureAtlas` path is exercised.
-      **Done:** `macros::SUPPORTED_FEATURES`, properties read again with the flags,
-      `CompileError::MissingFeatures`; `MC_OS_MAC` dropped; `mc_chunkFade` = 1;
-      `at_midBlock.w` = emission. Compile tests pass. The `textureAtlas` line sits behind
-      `WORLD_SPACE_REFLECTIONS > 0`, which needs storage buffers (answer 5), so it isn't
-      exercised; the block-atlas custom texture keeps its M19 test.
-- [x] 3. **Image writes from vertex stages** (sp) *(M19 task 2 limit; shader-packs.md)*:
-      BSL's and Complementary's voxelisation writes images in the shadow vertex stage,
-      which wgpu forbids; move those writes to the fragment stage where possible, so
-      coloured block light works. *Verify:* a handmade pack's vertex-stage write lands;
-      BSL with `MULTICOLORED_BLOCKLIGHT` shows coloured light.
-      **Done:** as answer 2, a compute replay of the shadow vertex stage (ADR 0054).
-      `replay_gpu` lands writes inside and far outside the shadow distance (and fails
-      without the dispatch). BSL `MULTICOLORED_BLOCKLIGHT` and Complementary
-      `COLORED_LIGHTING=256` show coloured light at night. Vertex-stage image atomics are
-      no-ops; entity and `dh_shadow` writes are dropped (recorded).
+- [ ] 1. **Photon's side lighting** (sp) *(M24 leftover; shader-packs.md)*: block sides
+      facing away from the sun render nearly black in Photon v1.4, though the ambient and
+      sky SH values reach `deferred4`. *Verify:* Photon's sides look as in Iris on the
+      Test world.
+- [ ] 2. **Images passed to functions without a format** (sp) *(M24 leftover)*: Photon's
+      `COLORED_LIGHTS` `shadowcomp` passes `writeonly image3D` to a function; glslang
+      refuses a format on a parameter. *Verify:* a compile test; Photon's coloured lights
+      build and show.
+- [ ] 3. **Storage buffers** (sp) *(M24 answer 5)*: `bufferObject.N` and
+      `IRIS_FEATURE_SSBO`, so Complementary Unbound's world-space reflections (and its
+      `customTexture.textureAtlas` line) can run. *Verify:* a handmade pack reads back a
+      buffer a compute pass wrote; Unbound with `WORLD_SPACE_REFLECTIONS` renders.
+- [ ] 4. **Vertex-stage atomics and entity voxels** (sp) *(M24 leftover; ADR 0054)*:
+      `imageAtomic*` in vertex stages are no-ops and entity shadow writes are dropped, so
+      Complementary's dropped items and entities give no coloured light. *Verify:* a
+      handmade pack's vertex-stage `imageAtomicMax` lands; a dropped glowstone item lights
+      its surroundings in Complementary with `COLORED_LIGHTING`.
 
 Not planned: a plugin system (Chunky has JAR plugins; Aktis keeps features built in, ADR 0024).

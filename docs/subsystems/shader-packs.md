@@ -953,21 +953,22 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 ## Open questions
 
 - Storage buffers (`bufferObject.N`, `IRIS_FEATURE_SSBO`) aren't supported, so Unbound's
-  world-space reflections (and its `customTexture.textureAtlas`) stay off. (Default: keep,
-  M24 answer 5; a milestone of its own if wanted.)
+  world-space reflections (and its `customTexture.textureAtlas`) stay off. (Planned: M25
+  task 3.)
 - Vertex-stage image writes of entity, block-entity and `dh_shadow` programs are dropped,
   not replayed, and vertex-stage image atomics are no-ops everywhere (naga's SPIR-V reader
   can't read image atomics). Complementary's dropped items and entities give no coloured
-  light. (Default: keep until a pack voxelises terrain with them.)
+  light. (Planned: M25 task 4, atomics and the entity programs; `dh_shadow` writes stay
+  dropped.)
 - The vertex replay runs every frame over every terrain vertex in the shadow passes, though
   the volume only changes with the world. (Default: keep; skip it on frames whose world
   hasn't changed if profiling shows it.)
 - Photon: block sides facing away from the sun render nearly black; the ambient and sky SH
-  values reach `deferred4`, the cause is elsewhere. (Default: investigate in a later
-  milestone with Iris side by side.)
+  values reach `deferred4`, the cause is elsewhere. (Planned: M25 task 1, with Iris side by
+  side.)
 - An image passed to a function without a format can't be translated (glslang refuses a
   format qualifier on a parameter), so Photon's coloured-light `shadowcomp` fails.
-  (Default: keep; inline such calls if more packs do it.)
+  (Planned: M25 task 2, inlining such calls.)
 - `biome_category` is always 0 (`CAT_NONE`), so packs that pick weather or colours by
   category (Photon's sandstorms) take their default. (Default: map vanilla biomes to
   categories if a pack shows it.)
@@ -1035,7 +1036,7 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 - Inter-stage varyings: the app asks for the adapter's limit (31 on Apple GPUs); Photon's
   `deferred4` needs 19 locations once its matrices and structs are split (rule 17), so an
   adapter with wgpu's default 16 fails that pipeline. (Default: pack scalar varyings when a
-  pack needs it; not yet checked on Windows.)
+  pack needs it; the Windows check is M23 task 7.)
 - Sampler-name shadowing is tracked per function, not per block scope. (Default: keep.)
 - Smooth lighting and ambient occlusion (vertex colour alpha with `separateAo`) aren't
   computed; terrain gets flat light and AO 1. (Default: add after BSL renders, if the
