@@ -6,6 +6,16 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
+Milestones M10–M22 and M24: biomes and world look, camera and lens, sky and atmosphere,
+water, materials and lighting, output and render workflow, block entities, entities and
+players, selection and imports, animation II, projects II, big worlds II, and shader-pack
+compatibility II and III (Photon, Sildur's Vibrant, Complementary Unbound, coloured block
+light). It also brings the Chinese UI, the macOS menu bar and Finder opening of projects
+from M23. Tested by hand on macOS (Apple Silicon); Windows is built and tested in CI but not
+yet smoke-tested by hand (M23). Projects from 0.1.x still open.
+
 ### Added
 
 - Shader packs: coloured block light works in BSL (`MULTICOLORED_BLOCKLIGHT`) and

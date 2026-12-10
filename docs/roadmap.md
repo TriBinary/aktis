@@ -38,6 +38,7 @@ finishes.
 |---|---|---|---|
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
+| 0.2.0 | 2026-12-10 | M10–M22, M24; Chinese UI, macOS menu bar and Finder opening (M23 in part) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
 What's planned next is under "Planned milestones (M23, M25)" at the end of this file.
 

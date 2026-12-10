@@ -46,8 +46,7 @@ answer:
 1. **Summary paragraph** under the new changelog heading. Draft one from the Unreleased
    entries in the style of earlier releases (what the release is about, the milestones it
    finishes, how it was tested, compatibility with older projects) and show it.
-2. **Stage** (`beta` or otherwise), used in the README status line and the roadmap
-   "State" column. Default: the same as the previous release.
+2. **Stage** (`beta` or otherwise), used in the roadmap "State" column. Default: the same as the previous release.
 3. **Roadmap "Contents"** cell, e.g. `M10 (…), <notable fix>`. Default: drafted from
    `docs/roadmap.md` milestones marked done since the last release, plus notable fixes.
 4. **README features list**: only if the release adds a user-visible feature the list
@@ -62,7 +61,7 @@ Mirror the previous release commit (`git log --grep '^chore: release' -1 --stat`
 | `Cargo.toml` | `[workspace.package]` → `version = "X.Y.Z"` (only this line) |
 | `Cargo.lock` | Regenerate the workspace crates' versions: `cargo update --workspace --offline` (fallback without `--offline`). Only the seven `aktis-*` entries may change; if anything else changes, revert `Cargo.lock` and use `cargo metadata --format-version 1 >/dev/null` instead |
 | `CHANGELOG.md` | Below `## [Unreleased]` insert a blank line, `## [X.Y.Z] - YYYY-MM-DD`, a blank line and the summary paragraph, so all former Unreleased entries now sit under the new heading. Leave `## [Unreleased]` empty (heading only, followed by one blank line) |
-| `README.md` | Status line: `> **Status: <stage> (X.Y.Z).**` and update the milestone range (e.g. `M1–M10`) if new milestones finished. Feature list only if agreed in step 2 |
+| `README.md` | Feature list only if agreed in step 2 (the README has no status line) |
 | `docs/roadmap.md` | `## Releases` table: append `\| X.Y.Z \| YYYY-MM-DD \| <contents> \| <state> \|` |
 | `docs/dev/ci-and-release.md` | "How to release" → the "Released so far" sentence: the previous prepared version becomes released (list all tagged ones, e.g. `` `v0.1.0` (beta, 2026-12-01), `v0.1.1` (beta, 2026-12-02) ``), and X.Y.Z is the one "prepared in `CHANGELOG.md` → `## [X.Y.Z] - YYYY-MM-DD` and `Cargo.toml`, waiting for the `vX.Y.Z` tag" |
 
@@ -102,7 +101,7 @@ chore: release X.Y.Z
 
 Bump the workspace version to X.Y.Z and move the Unreleased changelog
 entries under [X.Y.Z] - YYYY-MM-DD (<one-line summary>). Update the
-README status, the roadmap's releases table and the release doc.
+roadmap's releases table and the release doc.
 ```
 
 Wrap the body at 72 columns, and add the `Co-Authored-By` trailer the session asks for.
