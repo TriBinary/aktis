@@ -143,6 +143,7 @@ fn shader_pack_census() {
                     CompileError::Naga { .. } => "naga",
                     CompileError::Unsupported { .. } => "unsupported",
                     CompileError::Init(_) => "init",
+                    CompileError::MissingFeatures(_) => "features",
                 };
                 (kind, short(&e.to_string()))
             }

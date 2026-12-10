@@ -406,11 +406,11 @@ fn packed_attributes_reach_the_pack_exactly() {
     let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
 
     for vsh in [
-        // Legacy: vec4 mc_Entity (z, w default to 0, 1).
+        // Legacy: vec4 mc_Entity (z, w default to 0, 1); at_midBlock.w = emission (stone 0).
         "#version 120\nattribute vec4 mc_Entity;\nattribute vec4 at_midBlock;\nvarying vec4 ok;\n\
          void main() { gl_Position = ftransform();\n\
            ok = vec4(float(mc_Entity == vec4(30001.0, -1.0, 0.0, 1.0)),\n\
-                     float(at_midBlock.w == -1.0 && abs(at_midBlock.x) == 32.0 && abs(at_midBlock.y) == 32.0),\n\
+                     float(at_midBlock.w == 0.0 && abs(at_midBlock.x) == 32.0 && abs(at_midBlock.y) == 32.0),\n\
                      float(abs(at_midBlock.z) == 32.0), 1.0); }\n",
         // Core: vec2 mc_Entity, vec3 at_midBlock.
         "#version 330 core\nin vec3 vaPosition;\nin vec2 mc_Entity;\nin vec3 at_midBlock;\n\

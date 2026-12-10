@@ -218,6 +218,15 @@ struct Program {
     /// the groups differ in `entityId` / `blockEntityId`, and every write lands before the
     /// frame's commands run, so they can't share [`Self::uniform_buffer`].
     group_uniforms: std::cell::RefCell<Vec<wgpu::Buffer>>,
+    /// The vertex replay (M24 task 3, ADR 0054): a compute program run over the draw's
+    /// vertices before it, doing the vertex stage's image writes.
+    replay: Option<Box<Program>>,
+    /// For a replay: the binding of the vertex storage buffer; the range uniform block is
+    /// the next one.
+    vertex_buffer: Option<u32>,
+    /// For a replay: the ranges of this frame's draws (first vertex, count), one per
+    /// [`replay_stride`] bytes.
+    ranges: std::cell::RefCell<Option<wgpu::Buffer>>,
 }
 
 impl Program {
@@ -624,6 +633,11 @@ impl ShaderPackRenderer {
         pack: &ShaderPack,
         assets: Option<&aktis_assets::AssetStack>,
     ) -> Result<Self, CompileError> {
+        if !pack.missing_features().is_empty() {
+            return Err(CompileError::MissingFeatures(
+                pack.missing_features().to_vec(),
+            ));
+        }
         let compiler = ProgramCompiler::new()?;
         let set = pack.programs("minecraft:overworld");
         let props = pack.properties();
@@ -660,6 +674,8 @@ impl ShaderPackRenderer {
                     alpha_test: source.and_then(|p| alpha(&p.name, default)),
                     clip: true,
                     hole: false,
+                    // Voxelising packs write images here (M24 task 3).
+                    replay_vertex_writes: true,
                 },
             );
         }
@@ -678,6 +694,7 @@ impl ShaderPackRenderer {
                     alpha_test: source.and_then(|p| alpha(&p.name, None)),
                     clip: false,
                     hole: false,
+                    replay_vertex_writes: false,
                 },
             );
         }
@@ -691,6 +708,7 @@ impl ShaderPackRenderer {
                 alpha_test: solid.and_then(|p| alpha(&p.name, None)),
                 clip: true,
                 hole: false,
+                replay_vertex_writes: false,
             },
         );
         compile(
@@ -700,6 +718,7 @@ impl ShaderPackRenderer {
                 alpha_test: cutout.and_then(|p| alpha(&p.name, Some(0.1))),
                 clip: true,
                 hole: false,
+                replay_vertex_writes: false,
             },
         );
         compile(
@@ -709,6 +728,7 @@ impl ShaderPackRenderer {
                 alpha_test: water.and_then(|p| alpha(&p.name, None)),
                 clip: true,
                 hole: false,
+                replay_vertex_writes: false,
             },
         );
         // Entities and block entities (M19 task 5): opaque and cutout quads with Iris's
@@ -759,6 +779,9 @@ impl ShaderPackRenderer {
                     alpha_test: source.and_then(|p| alpha(&p.name, default)),
                     clip: true,
                     hole: false,
+                    // The shadow programs fall back to `shadow`, which may voxelise (M24
+                    // task 3); their replay isn't run, so entities write no voxels.
+                    replay_vertex_writes: role.starts_with("shadow_"),
                 },
             );
         }
@@ -773,6 +796,7 @@ impl ShaderPackRenderer {
                     alpha_test: source.and_then(|p| alpha(&p.name, Some(0.1))),
                     clip: false,
                     hole: false,
+                    replay_vertex_writes: false,
                 },
             );
         }
@@ -785,6 +809,7 @@ impl ShaderPackRenderer {
                 alpha_test: source.and_then(|p| alpha(&p.name, Some(0.1))),
                 clip: false,
                 hole: false,
+                replay_vertex_writes: false,
             },
         );
         // Distant Horizons programs, when far terrain is drawn (`DISTANT_HORIZONS`, M8 task 8).
@@ -798,6 +823,7 @@ impl ShaderPackRenderer {
                         alpha_test: source.and_then(|p| alpha(&p.name, None)),
                         clip: true,
                         hole: false,
+                        replay_vertex_writes: false,
                     },
                 );
             }
@@ -816,6 +842,8 @@ impl ShaderPackRenderer {
                             alpha_test: source.and_then(|p| alpha(&p.name, None)),
                             clip: true,
                             hole: true,
+                            // As the entity shadow programs: writes dropped, not replayed.
+                            replay_vertex_writes: true,
                         },
                     );
                 }
@@ -880,7 +908,12 @@ impl ShaderPackRenderer {
         let mut alt_shadow = [false; SHADOW_COLORS];
         let mut image_storage = vec![false; image_specs.len()];
         let mut image_twins = vec![false; image_specs.len()];
-        for (role, p) in &compiled {
+        // A program's vertex replay (M24 task 3) binds images the program itself no longer
+        // does.
+        let with_replays = compiled.iter().flat_map(|(role, p)| {
+            std::iter::once((role, p)).chain(p.replay.as_deref().map(|r| (role, r)))
+        });
+        for (role, p) in with_replays {
             let phase = phase_of(role);
             let mut sampled = Vec::new();
             let mut written = Vec::new();
@@ -2224,6 +2257,13 @@ fn build_program(
     let device = &gpu.device;
     let phase = phase_of(role);
     let compute = p.stage(Stage::Compute).is_some();
+    let replay = match p.replay.take() {
+        Some(r) => Some(Box::new(
+            build_program(gpu, props, role, *r, input)
+                .map_err(|e| format!("{e} (vertex replay)"))?,
+        )),
+        None => None,
+    };
     // Format and dimension of a custom image's or custom texture's texture.
     let texture_of = |s: Source| -> Option<(wgpu::TextureFormat, wgpu::TextureDimension)> {
         match s {
@@ -2254,7 +2294,7 @@ fn build_program(
 
     // A custom texture replaces the sampler's usual source in its stage; the block atlas
     // by resource location binds the atlas (M19 task 3).
-    let source_of = |t: &TextureSlot| match customs.find(role, &t.name) {
+    let source_of = |t: &TextureSlot| match customs.find(role, &t.name, &t.ty) {
         Some(i) if customs.0[i].tex.is_none() => Source::Atlas,
         Some(i) => Source::Custom(i),
         None => match sampled_source(&t.name, phase, watershadow, images) {
@@ -2482,6 +2522,29 @@ fn build_program(
         });
     }
     entries.extend(image_entries);
+    if let Some(binding) = p.vertex_buffer {
+        // The replay's vertices and its draw range (M24 task 3).
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        });
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: binding + 1,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(REPLAY_RANGE_BYTES),
+            },
+            count: None,
+        });
+    }
     // Over the device's limits wgpu would raise an uncaptured error (a panic by default):
     // skip the program instead. Metal allows 16 samplers per stage.
     let limits = device.limits();
@@ -2794,7 +2857,19 @@ fn build_program(
         outputs,
         warned_missing: std::cell::Cell::new(false),
         group_uniforms: Default::default(),
+        replay,
+        vertex_buffer: p.vertex_buffer,
+        ranges: Default::default(),
     })
+}
+
+/// Bytes of a replay's range block (`aktis_ReplayFirst`, `aktis_ReplayCount`, padding).
+const REPLAY_RANGE_BYTES: u64 = 16;
+
+/// Bytes between two draws' ranges in a replay's range buffer (the device's dynamic
+/// uniform offset alignment).
+fn replay_stride(gpu: &GpuContext) -> u64 {
+    u64::from(gpu.device.limits().min_uniform_buffer_offset_alignment).max(REPLAY_RANGE_BYTES)
 }
 
 /// A helper pipeline drawing one full-screen triangle from one texture binding.
@@ -3050,7 +3125,7 @@ impl PassContext<'_> {
         flipped: &[bool; BUFFERS],
         writes: &[Option<usize>; BUFFERS],
     ) -> wgpu::BindGroup {
-        self.bind_group_with(p, flipped, writes, p.uniform_buffer.as_ref())
+        self.bind_group_with(p, flipped, writes, p.uniform_buffer.as_ref(), &[])
     }
 
     /// [`Self::bind_group`] with `uniforms` as the uniform block.
@@ -3060,6 +3135,7 @@ impl PassContext<'_> {
         flipped: &[bool; BUFFERS],
         writes: &[Option<usize>; BUFFERS],
         uniforms: Option<&wgpu::Buffer>,
+        extra: &[wgpu::BindGroupEntry<'_>],
     ) -> wgpu::BindGroup {
         let mut entries = Vec::new();
         if let Some(b) = uniforms {
@@ -3171,6 +3247,7 @@ impl PassContext<'_> {
                 resource: wgpu::BindingResource::Sampler(sampler),
             });
         }
+        entries.extend_from_slice(extra);
         self.gpu
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
@@ -3478,7 +3555,7 @@ impl PassContext<'_> {
         }
         let binds: Vec<wgpu::BindGroup> = uniforms
             .iter()
-            .map(|u| self.bind_group_with(p, flipped, &writes, u.as_ref()))
+            .map(|u| self.bind_group_with(p, flipped, &writes, u.as_ref(), &[]))
             .collect();
         let (attachments, depth) = match shadow_targets {
             Some(st) => {
@@ -3625,12 +3702,13 @@ impl PassContext<'_> {
         if batches.is_empty() {
             return;
         }
-        self.upload_uniforms(
-            p,
-            DrawKind::Shadow {
-                mesh_origin: world.origin,
-            },
-        );
+        let kind = DrawKind::Shadow {
+            mesh_origin: world.origin,
+        };
+        if let Some(r) = &p.replay {
+            self.replay(encoder, r, world, pass, kind);
+        }
+        self.upload_uniforms(p, kind);
         self.copy_conflicts(encoder, p, &[false; BUFFERS]);
         let bind = self.bind_group(p, &[false; BUFFERS], &[None; BUFFERS]);
         let max = p
@@ -3678,6 +3756,87 @@ impl PassContext<'_> {
                 bound = b;
             }
             rp.draw_indexed(0..quads * 6, (first * 4) as i32, 0..1);
+        }
+    }
+
+    /// Runs a vertex replay (M24 task 3, ADR 0054) over the vertices of one terrain pass's
+    /// draws: one dispatch per draw, its range picked by a dynamic offset into the replay's
+    /// range buffer, one invocation per vertex.
+    fn replay(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        r: &Program,
+        world: &GpuWorld,
+        pass: usize,
+        kind: DrawKind,
+    ) {
+        let (Pipeline::Compute(pipeline, ..), Some(binding)) = (&r.pipeline, r.vertex_buffer)
+        else {
+            return;
+        };
+        let draws = &world.draws[pass];
+        let batches = &world.passes[pass];
+        if draws.is_empty() {
+            return;
+        }
+        let gpu = self.gpu;
+        let stride = replay_stride(gpu);
+        let size = stride * draws.len() as u64;
+        let mut ranges = r.ranges.borrow_mut();
+        if ranges.as_ref().is_none_or(|b| b.size() < size) {
+            *ranges = Some(gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("vertex replay ranges"),
+                size: size.next_power_of_two(),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let ranges = ranges.as_ref().expect("range buffer");
+        let mut bytes = vec![0u8; size as usize];
+        for (i, &(_, first, quads)) in draws.iter().enumerate() {
+            let at = i * stride as usize;
+            bytes[at..at + 4].copy_from_slice(&(first * 4).to_le_bytes());
+            bytes[at + 4..at + 8].copy_from_slice(&(quads * 4).to_le_bytes());
+        }
+        gpu.queue.write_buffer(ranges, 0, &bytes);
+        self.upload_uniforms(r, kind);
+        let max = gpu.device.limits().max_compute_workgroups_per_dimension;
+        let group = crate::compile::REPLAY_GROUP_SIZE;
+        let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(&r.name),
+            timestamp_writes: None,
+        });
+        cp.set_pipeline(pipeline);
+        let mut bound: Option<(usize, wgpu::BindGroup)> = None;
+        for (i, &(b, _, quads)) in draws.iter().enumerate() {
+            if bound.as_ref().is_none_or(|(at, _)| *at != b) {
+                let extra = [
+                    wgpu::BindGroupEntry {
+                        binding,
+                        resource: batches[b].buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: binding + 1,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: ranges,
+                            offset: 0,
+                            size: wgpu::BufferSize::new(REPLAY_RANGE_BYTES),
+                        }),
+                    },
+                ];
+                let bind = self.bind_group_with(
+                    r,
+                    &[false; BUFFERS],
+                    &[None; BUFFERS],
+                    r.uniform_buffer.as_ref(),
+                    &extra,
+                );
+                bound = Some((b, bind));
+            }
+            let (_, bind) = bound.as_ref().expect("bind group");
+            cp.set_bind_group(0, bind, &[(i as u64 * stride) as u32]);
+            let groups = (quads * 4).div_ceil(group).min(max);
+            cp.dispatch_workgroups(groups, 1, 1);
         }
     }
 

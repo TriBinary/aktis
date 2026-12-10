@@ -96,6 +96,10 @@ pub struct ProgramLayout {
     pub varyings: Vec<(String, u32)>,
     /// Fragment output locations written by the fragment stage.
     pub fragment_outputs: Vec<u32>,
+    /// Fragment inputs no vertex output feeds (M24 task 1): declared as private globals,
+    /// which stay zero, since wgpu refuses a pipeline whose fragment reads an input the
+    /// vertex stage doesn't write.
+    pub unfed_varyings: BTreeSet<String>,
 }
 
 impl ProgramLayout {
@@ -124,6 +128,12 @@ pub struct InterfaceVar {
     pub location: Option<u32>,
 }
 
+/// A struct member: (type, name, array size).
+pub type StructMember = (String, String, Option<u32>);
+
+/// Struct types by name.
+pub type Structs = BTreeMap<String, Vec<StructMember>>;
+
 /// What one stage declares and uses.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StageInfo {
@@ -151,6 +161,9 @@ pub struct StageInfo {
     /// Iris core attributes the stage uses without declaring them (declared by the
     /// prelude, as Iris does).
     pub implicit_inputs: Vec<String>,
+    /// Struct types declared at global scope: name → members (type, name, array size), so
+    /// struct varyings can be split into one varying per member (M24 task 1).
+    pub structs: Structs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,6 +384,8 @@ const IRIS_CORE_UNIFORMS: &[(&str, &str)] = &[
     ("normalMatrix", "mat3"),
     ("textureMatrix", "mat4"),
     ("chunkOffset", "vec3"),
+    // Iris's chunk fade-in (`IRIS_FEATURE_FADE_VARIABLE`, M24 task 2); always 1 in Aktis.
+    ("mc_chunkFade", "float"),
 ];
 
 /// Iris's core-profile vertex attributes, declared the same way: (name, type).
@@ -1114,6 +1129,10 @@ fn analyse(src: &str, stage: Stage, info: &mut StageInfo) -> Result<(), String> 
             continue;
         }
         let body = &toks[st.start..st.end.saturating_sub(1).max(st.start)];
+        if let Some((name, members)) = parse_struct(body) {
+            info.structs.insert(name, members);
+            continue;
+        }
         let Some(decl) = parse_decl(body) else {
             continue;
         };
@@ -1184,24 +1203,126 @@ fn analyse(src: &str, stage: Stage, info: &mut StageInfo) -> Result<(), String> 
     Ok(())
 }
 
-/// Locations a varying takes (matrices one per column, arrays per element).
-fn slots(var: &InterfaceVar) -> u32 {
-    let per = match var.ty.as_str() {
-        t if t.starts_with("mat") || t.starts_with("dmat") => t
-            .trim_start_matches('d')
-            .trim_start_matches("mat")
-            .chars()
-            .next()
-            .and_then(|c| c.to_digit(10))
-            .unwrap_or(4),
-        _ => 1,
+/// `struct Name { members };` (tokens without the final `;`): the name and its members
+/// (type, name, array size). `None` for anything else, and for a struct that also declares
+/// variables.
+fn parse_struct(toks: &[Tok<'_>]) -> Option<(String, Vec<StructMember>)> {
+    let solid: Vec<usize> = (0..toks.len()).filter(|&i| !toks[i].is_space()).collect();
+    if !toks[*solid.first()?].is_ident("struct") {
+        return None;
+    }
+    let Tok::Ident(name) = toks[*solid.get(1)?] else {
+        return None;
     };
-    per * var.array.unwrap_or(1)
+    let open = *solid.get(2)?;
+    let close = *solid.last()?;
+    if !toks[open].is_punct("{") || !toks[close].is_punct("}") {
+        return None;
+    }
+    let mut members = Vec::new();
+    for member in toks[open + 1..close].split(|t| t.is_punct(";")) {
+        if member.iter().all(Tok::is_space) {
+            continue;
+        }
+        let decl = parse_decl(member)?;
+        for (m, array, _) in decl.vars {
+            let array = match array {
+                Some(a) => Some(a.trim().parse().ok()?),
+                None => None,
+            };
+            members.push((decl.ty.clone(), m, array));
+        }
+    }
+    Some((name.to_string(), members))
+}
+
+/// Columns and column type of a matrix type (`mat3` → 3, `vec3`; `mat2x4` → 2, `vec4`).
+fn matrix_columns(ty: &str) -> Option<(u32, String)> {
+    let (prefix, rest) = match ty.strip_prefix("dmat") {
+        Some(r) => ("dvec", r),
+        None => ("vec", ty.strip_prefix("mat")?),
+    };
+    let mut dims = rest.split('x').map(|d| d.parse::<u32>().ok());
+    let cols = dims.next()??;
+    let rows = dims.next().flatten().unwrap_or(cols);
+    (2..=4)
+        .contains(&cols)
+        .then(|| (cols, format!("{prefix}{rows}")))
+}
+
+/// Locations one value of type `ty` takes as a varying: matrices one per column, structs
+/// the sum of their members, anything else one.
+fn type_slots(ty: &str, structs: &Structs) -> u32 {
+    if let Some((cols, _)) = matrix_columns(ty) {
+        return cols;
+    }
+    match structs.get(ty) {
+        Some(members) => members
+            .iter()
+            .map(|(t, _, a)| type_slots(t, structs) * a.unwrap_or(1))
+            .sum(),
+        None => 1,
+    }
+}
+
+/// Locations a varying takes (matrices one per column, structs one per member, arrays per
+/// element).
+fn slots(var: &InterfaceVar, structs: &Structs) -> u32 {
+    type_slots(&var.ty, structs) * var.array.unwrap_or(1)
+}
+
+/// A matrix or struct varying split into the scalar and vector varyings wgpu allows
+/// (M24 task 1): (leaf type, path from the variable: `[1]`, `.member`, `.m[0]`), in
+/// location order. `None` when the type needs no split; an error for arrays of them.
+fn varying_leaves(ty: &str, structs: &Structs) -> Result<Option<Vec<(String, String)>>, String> {
+    if let Some((cols, column)) = matrix_columns(ty) {
+        return Ok(Some(
+            (0..cols)
+                .map(|j| (column.clone(), format!("[{j}]")))
+                .collect(),
+        ));
+    }
+    let Some(members) = structs.get(ty) else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    for (mty, m, array) in members {
+        if array.is_some() {
+            return Err(format!("struct {ty} varying member {m} is an array"));
+        }
+        match varying_leaves(mty, structs)? {
+            Some(leaves) => out.extend(
+                leaves
+                    .into_iter()
+                    .map(|(t, path)| (t, format!(".{m}{path}"))),
+            ),
+            None => out.push((mty.clone(), format!(".{m}"))),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The name of a split varying's leaf: `aktis_v_<name>` + the path with `.`, `[`, `]` made
+/// `_`.
+fn leaf_name(name: &str, path: &str) -> String {
+    let tail: String = path
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("aktis_v_{name}{tail}")
 }
 
 /// Builds the program's shared layout from its stages (vertex first).
 pub fn build_layout(stages: &[(Stage, &StageInfo)]) -> Result<ProgramLayout, String> {
     let mut layout = ProgramLayout::default();
+    let structs: Structs = stages.iter().flat_map(|(_, s)| s.structs.clone()).collect();
+    let slots = |v: &InterfaceVar| slots(v, &structs);
     let add_uniform = |layout: &mut ProgramLayout, u: UniformSlot| -> Result<(), String> {
         match layout.uniforms.iter().find(|x| x.name == u.name) {
             Some(x) if x.ty != u.ty || x.array != u.array => Err(format!(
@@ -1373,6 +1494,9 @@ pub fn build_layout(stages: &[(Stage, &StageInfo)]) -> Result<ProgramLayout, Str
     if let Some(fs) = fs {
         for i in &fs.inputs {
             add_varying(&mut layout, &i.name, slots(i));
+            if vs.is_some_and(|vs| !vs.outputs.iter().any(|o| o.name == i.name)) {
+                layout.unfed_varyings.insert(i.name.clone());
+            }
         }
         // Fragment outputs.
         let mut outs: BTreeSet<u32> = fs.frag_data.clone();
@@ -1399,12 +1523,18 @@ pub fn emit(
     layout: &ProgramLayout,
     alpha_test: Option<f32>,
     clip: Option<&ClipInject>,
+    strip_image_stores: bool,
 ) -> Result<String, String> {
     let vertex = stage == Stage::Vertex;
     let fragment = stage == Stage::Fragment;
     let toks = tokenize(src);
     let mut body = String::with_capacity(src.len() + 2048);
     let mut helpers: BTreeSet<&'static str> = BTreeSet::new();
+    // Split matrix and struct varyings (M24 task 1): (leaf varying, path in the variable).
+    let mut leaf_copies: Vec<(String, String)> = Vec::new();
+    // Fragment outputs narrower than four components, widened (M24 task 1): (output name,
+    // pack name, array size, widening expression for `{}`).
+    let mut widened: Vec<(String, String, Option<String>, String)> = Vec::new();
     let mut cursor = 0;
     for st in statements(&toks) {
         // Whitespace between statements.
@@ -1492,9 +1622,45 @@ pub fn emit(
                 .filter(|q| !matches!(*q, "in" | "out"))
                 .collect();
             let dir = if output { "out" } else { "in" };
+            let varying = !(vertex && !output) && !(fragment && output);
+            let leaves = if varying {
+                varying_leaves(&decl.ty, &info.structs)?
+            } else {
+                None
+            };
             for (name, array, init) in &decl.vars {
                 if init.is_some() {
                     return Err(format!("{dir} variable {name} has an initialiser"));
+                }
+                if fragment && !output && layout.unfed_varyings.contains(name) {
+                    let array = array.as_ref().map(|a| format!("[{a}]")).unwrap_or_default();
+                    body.push_str(&format!("{} {name}{array};", decl.ty));
+                    continue;
+                }
+                if let Some(leaves) = &leaves {
+                    // wgpu passes only scalars and vectors between stages: one varying per
+                    // column or member, at consecutive locations, copied to and from a
+                    // private variable of the declared type.
+                    if array.is_some() {
+                        return Err(format!(
+                            "{dir} variable {name}: arrays of {} aren't supported",
+                            decl.ty
+                        ));
+                    }
+                    let location = layout
+                        .varying_location(name)
+                        .ok_or_else(|| format!("{dir} variable {name} has no location"))?;
+                    for (k, (ty, path)) in leaves.iter().enumerate() {
+                        let leaf = leaf_name(name, path);
+                        body.push_str(&format!(
+                            "layout(location = {}) {} {dir} {ty} {leaf};",
+                            location + k as u32,
+                            quals.join(" "),
+                        ));
+                        leaf_copies.push((leaf, format!("{name}{path}")));
+                    }
+                    body.push_str(&format!("{} {name};", decl.ty));
+                    continue;
                 }
                 let location = if vertex && !output {
                     layout
@@ -1510,6 +1676,22 @@ pub fn emit(
                 };
                 let location =
                     location.ok_or_else(|| format!("{dir} variable {name} has no location"))?;
+                if fragment
+                    && output
+                    && let Some((wide, widen)) = widen_output(&decl.ty)
+                {
+                    // wgpu needs a fragment output with at least the colour buffer's
+                    // components; GL lets a pack write fewer.
+                    let out_name = format!("aktis_out_{name}");
+                    let suffix = array.as_ref().map(|a| format!("[{a}]")).unwrap_or_default();
+                    body.push_str(&format!(
+                        "layout(location = {location}) {} out {wide} {out_name}{suffix}; {} {name}{suffix};",
+                        quals.join(" "),
+                        decl.ty
+                    ));
+                    widened.push((out_name, name.clone(), array.clone(), widen));
+                    continue;
+                }
                 let array = array.as_ref().map(|a| format!("[{a}]")).unwrap_or_default();
                 // Packed inputs are declared raw; the prelude defines the name as the decode.
                 let name = if vertex && !output && packed_input(name, &decl.ty).is_some() {
@@ -1534,6 +1716,11 @@ pub fn emit(
     let mut p = String::from(
         "#version 450 core\n#extension GL_GOOGLE_cpp_style_line_directive : require\n",
     );
+    if strip_image_stores {
+        // The vertex stage's image writes run in its replay instead (M24 task 3, ADR 0054).
+        p.push_str("#define imageStore(aktis_image, aktis_coord, aktis_data)\n");
+        p.push_str(IMAGE_ATOMIC_STUBS);
+    }
     if !layout.uniforms.is_empty() {
         p.push_str("layout(std140, set = 0, binding = 0) uniform AktisUniforms {\n");
         for u in &layout.uniforms {
@@ -1638,8 +1825,12 @@ pub fn emit(
                 )
             })
             .unwrap_or_default();
+        let leaves: String = leaf_copies
+            .iter()
+            .map(|(leaf, path)| format!("    {leaf} = {path};\n"))
+            .collect();
         out.push_str(&format!(
-            "\nvoid main() {{\n    aktis_main();\n    gl_Position.y = -gl_Position.y;\n    \
+            "\nvoid main() {{\n    aktis_main();\n{leaves}    gl_Position.y = -gl_Position.y;\n    \
              gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n{clip_pos}}}\n",
         ));
     }
@@ -1652,8 +1843,25 @@ pub fn emit(
             info.outputs
                 .iter()
                 .find(|o| o.location.unwrap_or(0) == 0)
-                .map(|o| o.name.clone())
+                .map(|o| match widened.iter().find(|w| w.1 == o.name) {
+                    Some(w) if o.array.is_some() => format!("{}[0]", w.0),
+                    Some(w) => w.0.clone(),
+                    None => o.name.clone(),
+                })
         };
+        let mut widen_copies = String::new();
+        for (out_name, name, array, widen) in &widened {
+            match array {
+                Some(n) => widen_copies.push_str(&format!(
+                    "    for (int aktis_k = 0; aktis_k < {n}; aktis_k++) {out_name}[aktis_k] = {};\n",
+                    widen.replace("{}", &format!("{name}[aktis_k]"))
+                )),
+                None => widen_copies.push_str(&format!(
+                    "    {out_name} = {};\n",
+                    widen.replace("{}", name)
+                )),
+            }
+        }
         let test = match (alpha_test, first) {
             (Some(reference), Some(output)) => {
                 format!("    if ({output}.a < {reference:?}) discard;\n")
@@ -1674,10 +1882,245 @@ pub fn emit(
                  && all(lessThan({CLIP_POS}.xz, {HOLE_MAX}.xz))) discard;\n"
             ));
         }
+        let leaves: String = leaf_copies
+            .iter()
+            .map(|(leaf, path)| format!("    {path} = {leaf};\n"))
+            .collect();
         out.push_str(&format!(
-            "\nvoid main() {{\n{clip_test}    aktis_main();\n{test}}}\n"
+            "\nvoid main() {{\n{leaves}{clip_test}    aktis_main();\n{widen_copies}{test}}}\n"
         ));
     }
+    Ok(out)
+}
+
+/// A fragment output type narrower than four components: the four-component type and the
+/// widening of `{}` (missing colour components 0, alpha 1). `None` for four-component and
+/// non-numeric types.
+fn widen_output(ty: &str) -> Option<(String, String)> {
+    let (prefix, one, zero) = match ty.chars().next()? {
+        'i' => ("ivec", "1", "0"),
+        'u' => ("uvec", "1u", "0u"),
+        _ => ("vec", "1.0", "0.0"),
+    };
+    let size = match ty {
+        "float" | "int" | "uint" => 1,
+        t => match t.strip_prefix(prefix)?.parse::<usize>().ok()? {
+            n @ 2..=3 => n,
+            _ => return None,
+        },
+    };
+    let fill = match size {
+        1 => format!("{zero}, {zero}, {one}"),
+        2 => format!("{zero}, {one}"),
+        _ => one.to_string(),
+    };
+    Some((format!("{prefix}4"), format!("{prefix}4({{}}, {fill})")))
+}
+
+/// Vertex-stage image atomics made no-ops returning 0, in the draw and in its replay (M24
+/// task 1): naga's SPIR-V reader can't read image atomics. Complementary uses them only for
+/// dropped items and entities, whose shadow writes Aktis drops anyway.
+const IMAGE_ATOMIC_STUBS: &str = "\
+#define imageAtomicAdd(aktis_image, aktis_coord, aktis_data) 0
+#define imageAtomicMin(aktis_image, aktis_coord, aktis_data) 0
+#define imageAtomicMax(aktis_image, aktis_coord, aktis_data) 0
+#define imageAtomicAnd(aktis_image, aktis_coord, aktis_data) 0
+#define imageAtomicOr(aktis_image, aktis_coord, aktis_data) 0
+#define imageAtomicXor(aktis_image, aktis_coord, aktis_data) 0
+#define imageAtomicExchange(aktis_image, aktis_coord, aktis_data) 0
+#define imageAtomicCompSwap(aktis_image, aktis_coord, aktis_compare, aktis_data) 0
+";
+
+/// Vertex built-ins the replay keeps as private globals: (vertex name, replay name, type).
+const REPLAY_BUILTINS: &[(&str, &str, &str)] = &[
+    ("gl_Position", "aktis_Position", "vec4"),
+    ("gl_PointSize", "aktis_PointSize", "float"),
+    ("gl_ClipDistance", "aktis_ClipDistance", "float[8]"),
+    ("gl_VertexIndex", "aktis_VertexIndex", "int"),
+    ("gl_InstanceIndex", "aktis_InstanceIndex", "int"),
+];
+
+/// Bytes, and so 32-bit words, of one pack vertex in the replay's storage buffer
+/// ([`crate::geometry::PackVertex`]: 44 bytes).
+pub const REPLAY_VERTEX_WORDS: u32 = 11;
+
+/// Work-group size of a vertex replay (one invocation per vertex).
+pub const REPLAY_GROUP_SIZE: u32 = 64;
+
+/// The value at vertex attribute `location` of the pack vertex starting at word `o`, as a
+/// `vec4` filled the way vertex fetch fills it (missing components 0, w = 1); see
+/// [`crate::geometry::PackVertex::ATTRIBUTES`].
+fn replay_fetch(location: u32) -> Option<&'static str> {
+    Some(match location {
+        0 => {
+            "vec4(uintBitsToFloat(aktis_vertex_words[aktis_o]), \
+             uintBitsToFloat(aktis_vertex_words[aktis_o + 1u]), \
+             uintBitsToFloat(aktis_vertex_words[aktis_o + 2u]), 1.0)"
+        }
+        1 => "unpackUnorm4x8(aktis_vertex_words[aktis_o + 3u])",
+        2 => "vec4(unpackUnorm2x16(aktis_vertex_words[aktis_o + 4u]), 0.0, 1.0)",
+        3 => "vec4(unpackHalf2x16(aktis_vertex_words[aktis_o + 5u]), 0.0, 1.0)",
+        4 => "unpackSnorm4x8(aktis_vertex_words[aktis_o + 6u])",
+        6 => "vec4(unpackUnorm2x16(aktis_vertex_words[aktis_o + 7u]), 0.0, 1.0)",
+        7 => "vec4(unpackUnorm2x16(aktis_vertex_words[aktis_o + 8u]), 0.0, 1.0)",
+        8 => "unpackSnorm4x8(aktis_vertex_words[aktis_o + 9u])",
+        9 => "unpackSnorm4x8(aktis_vertex_words[aktis_o + 10u])",
+        _ => return None,
+    })
+}
+
+/// A `vec4` expression narrowed to a vertex input's declared type.
+fn replay_narrow(value: &str, ty: &str) -> Option<String> {
+    Some(match ty {
+        "vec4" => value.to_string(),
+        "vec3" => format!("({value}).xyz"),
+        "vec2" => format!("({value}).xy"),
+        "float" => format!("({value}).x"),
+        "ivec2" | "ivec3" | "ivec4" | "uvec2" | "uvec3" | "uvec4" => {
+            let n = &ty[4..];
+            let swizzle = &"xyzw"[..n.parse::<usize>().ok()?];
+            format!("{ty}(({value}).{swizzle})")
+        }
+        "int" | "uint" => format!("{ty}(({value}).x)"),
+        _ => return None,
+    })
+}
+
+/// The vertex replay (M24 task 3, ADR 0054): the patched vertex GLSL `glsl` (from [`emit`],
+/// writes kept) turned into a compute shader that runs the pack's vertex `main` once per
+/// pack vertex, so its image writes happen where wgpu allows them.
+///
+/// - Vertex inputs and outputs become private globals; inputs are read from the storage
+///   buffer `aktis_vertex_words` at `vertex_binding` (11 words per vertex), outputs are
+///   dropped. `gl_Position`, `gl_VertexIndex` and the other vertex built-ins become globals
+///   (`gl_VertexIndex` = the vertex's index in its buffer, as in the draw).
+/// - The uniform block at `vertex_binding + 1` holds `aktis_ReplayFirst` and
+///   `aktis_ReplayCount`: the draw's vertices in the buffer.
+/// - With `clip`, vertices outside the clip box are skipped, as the draw's fragments are.
+pub fn replay(
+    glsl: &str,
+    vertex_binding: u32,
+    clip: Option<&ClipInject>,
+) -> Result<String, String> {
+    let toks = tokenize(glsl);
+    let renamed = |toks: &[Tok<'_>]| -> String {
+        toks.iter()
+            .map(|t| match t {
+                Tok::Ident(name) => REPLAY_BUILTINS
+                    .iter()
+                    .find(|(from, _, _)| from == name)
+                    .map_or(*name, |(_, to, _)| to),
+                t => t.text(),
+            })
+            .collect()
+    };
+    let mut header = String::new();
+    let mut body = String::new();
+    let mut inputs: Vec<(u32, String, String)> = Vec::new();
+    let mut cursor = 0;
+    let mut in_header = true;
+    for st in statements(&toks) {
+        let gap = join(&toks[cursor..st.start]);
+        cursor = st.end;
+        let stoks = &toks[st.start..st.end];
+        if let Tok::Directive(d) = toks[st.start] {
+            let target = if in_header && (d.starts_with("#version") || d.starts_with("#extension"))
+            {
+                &mut header
+            } else {
+                in_header = false;
+                &mut body
+            };
+            target.push_str(&gap);
+            target.push_str(d);
+            continue;
+        }
+        in_header = false;
+        body.push_str(&gap);
+        if let Some(b) = st.body {
+            // The vertex epilogue (`main`) gives way to the compute entry point.
+            let name = toks[st.start..b]
+                .iter()
+                .filter(|t| matches!(t, Tok::Ident(_)))
+                .nth(1);
+            if name.is_some_and(|t| t.is_ident("main")) {
+                continue;
+            }
+            body.push_str(&renamed(stoks));
+            continue;
+        }
+        let decl = parse_decl(&stoks[..stoks.len().saturating_sub(1)]);
+        let interface = decl
+            .as_ref()
+            .filter(|d| (d.has("in") || d.has("out")) && d.layout.is_some());
+        let Some(decl) = interface else {
+            body.push_str(&renamed(stoks));
+            continue;
+        };
+        let newlines = "\n".repeat(join(stoks).matches('\n').count());
+        for (name, array, _) in &decl.vars {
+            let array = array.as_ref().map(|a| format!("[{a}]")).unwrap_or_default();
+            body.push_str(&format!("{} {name}{array};", decl.ty));
+            if decl.has("in") {
+                if !array.is_empty() {
+                    return Err(format!("vertex input {name} is an array"));
+                }
+                let location = decl
+                    .layout
+                    .as_deref()
+                    .and_then(|l| l.split('=').nth(1))
+                    .and_then(|v| v.trim().parse().ok())
+                    .ok_or_else(|| format!("vertex input {name} has no location"))?;
+                inputs.push((location, decl.ty.clone(), name.clone()));
+            }
+        }
+        body.push_str(&newlines);
+    }
+    body.push_str(&join(&toks[cursor..]));
+
+    let mut out = header;
+    out.push('\n');
+    out.push_str(IMAGE_ATOMIC_STUBS);
+    for (_, to, ty) in REPLAY_BUILTINS {
+        match ty.split_once('[') {
+            Some((base, n)) => out.push_str(&format!("{base} {to}[{n};\n")),
+            None => out.push_str(&format!("{ty} {to};\n")),
+        }
+    }
+    out.push_str(&format!(
+        "layout(std430, set = 0, binding = {vertex_binding}) readonly buffer AktisReplayVertices \
+         {{ uint aktis_vertex_words[]; }};\n\
+         layout(std140, set = 0, binding = {}) uniform AktisReplayRange \
+         {{ uint aktis_ReplayFirst; uint aktis_ReplayCount; }};\n",
+        vertex_binding + 1
+    ));
+    out.push_str(&body);
+    let mut main = format!(
+        "\nlayout(local_size_x = {REPLAY_GROUP_SIZE}) in;\nvoid main() {{\n    \
+         if (gl_GlobalInvocationID.x >= aktis_ReplayCount) return;\n    \
+         uint aktis_i = aktis_ReplayFirst + gl_GlobalInvocationID.x;\n    \
+         uint aktis_o = aktis_i * {REPLAY_VERTEX_WORDS}u;\n    \
+         aktis_VertexIndex = int(aktis_i);\n    aktis_InstanceIndex = 0;\n    \
+         aktis_Position = vec4(0.0, 0.0, 0.0, 1.0);\n"
+    );
+    for (location, ty, name) in &inputs {
+        let value = replay_fetch(*location)
+            .and_then(|v| replay_narrow(v, ty))
+            .ok_or_else(|| {
+                format!("vertex input {name} ({ty}, location {location}) has no data")
+            })?;
+        main.push_str(&format!("    {name} = {value};\n"));
+    }
+    if let Some(c) = clip {
+        main.push_str(&format!(
+            "    vec3 aktis_clip = {} + chunkOffset - {} * (1.0 / 256.0);\n    \
+             if ({CLIP_MIN}.w > 0.5 && (any(lessThan(aktis_clip, {CLIP_MIN}.xyz)) || \
+             any(greaterThanEqual(aktis_clip, {CLIP_MAX}.xyz)))) return;\n",
+            c.position, c.normal
+        ));
+    }
+    main.push_str("    aktis_main();\n}\n");
+    out.push_str(&main);
     Ok(out)
 }
 

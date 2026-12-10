@@ -228,7 +228,10 @@ fn new_page(gpu: &GpuContext, quads: u64) -> wgpu::Buffer {
     gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("shader-pack vertices"),
         size: quads * 4 * PackVertex::SIZE,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        // Storage too: vertex replays read the pages (M24 task 3).
+        usage: wgpu::BufferUsages::VERTEX
+            | wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }

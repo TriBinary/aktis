@@ -164,6 +164,9 @@ pub(super) fn parse(props: &ShaderProperties, features: wgpu::Features) -> Vec<C
                 continue;
             }
         };
+        // Iris keeps the sampler name up to its first dot: Photon's
+        // `texture.deferred.colortex6.1` is `colortex6` (M24 task 1).
+        let name = name.split('.').next().unwrap_or(name);
         push(Some(stage), name, value, &full);
     }
     for (name, value) in props.with_prefix("customTexture.") {
@@ -294,8 +297,27 @@ impl CustomTextures {
     }
 
     /// The custom texture a sampler of a program gets, if any (the first matching line).
-    pub(super) fn find(&self, role: &str, sampler: &str) -> Option<usize> {
-        self.0.iter().position(|c| c.spec.applies(role, sampler))
+    pub(super) fn find(&self, role: &str, sampler: &str, ty: &str) -> Option<usize> {
+        // A raw texture replaces only a sampler of its own dimension, as Iris keys raw
+        // textures by sampler name and type (M24 task 1: Photon binds 3D noise as
+        // `colortex6` for the programs that declare `sampler3D colortex6`, and the others
+        // keep the buffer).
+        let declared = sampler_dimension(ty);
+        self.0.iter().position(|c| {
+            c.spec.applies(role, sampler)
+                && c.spec.raw.as_ref().is_none_or(|r| r.dimension == declared)
+        })
+    }
+}
+
+/// The dimension of a declared sampler type (`sampler3D`, `usampler1D`, `sampler2DShadow`).
+fn sampler_dimension(ty: &str) -> wgpu::TextureDimension {
+    if ty.contains("1D") {
+        wgpu::TextureDimension::D1
+    } else if ty.contains("3D") {
+        wgpu::TextureDimension::D3
+    } else {
+        wgpu::TextureDimension::D2
     }
 }
 
@@ -441,6 +463,35 @@ mod tests {
                 (None, "cloudWaterTex", "lib/clouds.png", false),
             ]
         );
+    }
+
+    /// M24 task 1 (Photon): the key's sampler stops at its first dot, and a raw texture
+    /// replaces only samplers of its dimension.
+    #[test]
+    fn raw_textures_match_the_declared_dimension() {
+        let specs = parse(
+            &props(
+                "texture.deferred.colortex6.1 = noise.dat TEXTURE_3D R8 4 4 4 RED UNSIGNED_BYTE\n\
+                 texture.deferred.colortex13 = galaxy.png\n",
+            ),
+            wgpu::Features::empty(),
+        );
+        assert_eq!(specs[0].name, "colortex6");
+        let customs = CustomTextures(
+            specs
+                .into_iter()
+                .map(|spec| CustomTexture {
+                    spec,
+                    kind: SamplerKind::NearestRepeat,
+                    tex: None,
+                })
+                .collect(),
+        );
+        assert_eq!(customs.find("deferred", "colortex6", "sampler3D"), Some(0));
+        assert_eq!(customs.find("deferred", "colortex6", "sampler2D"), None);
+        assert_eq!(customs.find("composite", "colortex6", "sampler3D"), None);
+        // A PNG has no type to match: any sampler of its name.
+        assert_eq!(customs.find("deferred", "colortex13", "sampler2D"), Some(1));
     }
 
     #[test]

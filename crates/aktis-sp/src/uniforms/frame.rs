@@ -382,6 +382,10 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     u.set("shadowProjection", mat(shadow_proj));
     u.set("shadowProjectionInverse", mat(shadow_proj.inverse()));
 
+    // Chunks never fade in (Iris's `mc_chunkFade`, M24 task 2): every chunk is drawn in
+    // full.
+    u.set("mc_chunkFade", Value::Float(1.0));
+
     // Frame and time.
     u.set(
         "frameCounter",

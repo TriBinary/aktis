@@ -663,6 +663,20 @@ M21 task 2 (view pictures, undo for views) added:
 |---|---|
 | aktis-app | `view_pictures/tests.rs`: `names_are_checked` (only `views/NNNN.png`), `pictures_are_shrunk_and_never_renamed` (256 px, numbers past the views' and the memory's), `save_writes_named_pictures_and_keeps_deleted_ones_for_undo` (unnamed files deleted but kept in memory and written back after an undo; a reopened folder reads them and numbers on), `save_as_copies_pictures_into_the_new_folder` (old folder untouched, other files in `views/` kept, a folder renamed while open). `history/tests.rs`: `view_edits_are_steps` (Save view, Rename, Delete undone and redone, the picture coming back). `project_file/tests.rs`: Image round trip with a `picture`; `View::matches` ignores it. The Views list is checked by hand (smoke-test row 124) |
 
+
+M24 (shader-pack compatibility III) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-sp | `macros.rs`: `supported_features_are_matched_without_case`; the standard macros have no `MC_OS_MAC` and no `IRIS_FEATURE_*`. `custom.rs` (uniforms): `numeric_indexes_reach_matrix_elements` (`m.c.r`, vector `.n`, `CAT_*` + `PPT_*`). `runner/custom.rs`: `raw_textures_match_the_declared_dimension` (`colortex6.1` → `colortex6`; a 3D raw texture reaches `sampler3D` only, a PNG any sampler). `patch/tests.rs`: `varying_slots` (structs), `matrix_and_struct_varyings_split_into_leaves` |
+| aktis-sp | `tests/compile_rules.rs`: `iris_feature_flags_reach_properties_and_programs` (required and optional flags defined in properties and programs, unsupported ones not; a missing required flag reported), `vertex_image_writes_move_to_a_replay` (the draw's vertex stage drops `imageStore`, the replay is a compute program with the vertex buffer binding), `varyings_outputs_and_versions_of_newer_packs` (mat3 and struct varyings split, an unfed input made private, vec3/vec2 outputs widened, signed `%`, a fragment file that only includes a file with `#version`) |
+| aktis-sp | `tests/replay_gpu.rs` (GPU): `vertex_stage_image_writes_land_through_the_replay` (handmade pack: stones inside and far outside the shadow distance each write their `mc_Entity.x` into an `r32ui` image from the shadow vertex stage; both voxels are 7, nothing else written; fails without the replay dispatch). `tests/pack_geometry.rs`: `at_midBlock.w` = emission (stone 0, a level-9 element 9). `tests/runner_gpu.rs`: `packed_attributes_reach_the_pack_exactly` reads `at_midBlock.w` 0 |
+
+`pack_real.rs` now reads `AKTIS_TEST_SP_OPTIONS` (as `pack_census.rs`) and asks for
+`aktis_sp::OPTIONAL_FEATURES`, so images and compute run as in the app. M24's census packs:
+BSL v10.1.8, Complementary Reimagined r5.10 and Unbound r5.10.1, Photon v1.4, Sildur's
+Vibrant v2.02 High (downloaded from Modrinth; never committed).
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -816,5 +830,7 @@ cargo run --release
 | 137 | macOS, installed `Aktis.app` (row 133): with Aktis closed, double-click a project in Finder; then, with Aktis open on another project, double-click a second one, then the first again; select two projects and Open With › Aktis | The first launch opens the double-clicked project (not the last one, no Home first); the second opens in a new tab; the first again switches to its tab; two at once open two tabs; during a render a note says a render is running (M23 task 4) |
 | 138 | Edit › Language › 简体中文 on Home and in an Image and a Video workspace; open a few dialogs (New project, Save as template, Copy settings), the Inspector tabs, Render › Options of a pack with `lang/zh_cn.lang` (e.g. BSL); name a project 城堡; switch back to English | Everything switches at once without a restart, the macOS menu bar too; no hollow boxes anywhere, Chinese headings and numbers line up with Latin text; the pack's options show its Chinese labels (English where it has none); 城堡 shows on Home in both languages; the choice is kept after a restart (M23 task 5) |
 | 139 | macOS: look at the menu bar on Home and in a workspace; try every File, Edit and Window item and ⌘N, ⌘O, ⌘S, ⇧⌘S, ⌘Z, ⇧⌘Z, ⌘M, ⌘H, ⌘Q; type in a text field, then ⌘Z, ⌘C, ⌘V, ⌘A there; ⌘Q with unsaved changes and while the queue runs | Aktis, File, Edit, Window in the menu bar and none in the workspace bar; on Home the project items are greyed; each item does what it did in the window; ⌘Z in a text field undoes the typing, not the project, and copy/paste/select-all work there; ⌘Q asks about unsaved changes and the running queue like the close button (M23 task 6) |
+| 140 | Shader packs: load Photon v1.4, then Sildur's Vibrant v2.02 High, then Complementary Unbound r5.10.1 on a world with trees, water and a lava pool; render each by day and at night | Each builds without errors and renders the world with its sky, water and shadows; Photon's block sides away from the sun are dark (known, shader-packs.md → Open questions) (M24 task 1) |
+| 141 | Shader packs, night near lava, crying obsidian or glowstone: Complementary Unbound or Reimagined with Colored Lighting 256, then BSL with Multicolored Blocklight; compare with the option off | With the option the light takes the block's colour (purple by crying obsidian, orange by lava) and no program reports an error (M24 task 3) |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

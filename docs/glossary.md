@@ -232,3 +232,5 @@
 | **Prop layer** | An engine's own small copy of the props' geometry, kept beside the world's and rebuilt when the props change: buffers in the preview and shader packs, a box table and quad list in the path tracer (ADR 0037). |
 | **Rest pose** | How Aktis draws a mob from the save (M17): standing still, legs straight, turned by its saved yaw with the head tilted by its pitch; no walking or idle animation. |
 | **Weather streaks** | The rain or snow quads a shader pack draws with `gbuffers_weather` in the block columns round the camera while the scene's `[weather] rain` is above 0 (`aktis_sp::weather`, M19 task 5c, ADR 0043). |
+| **Iris feature flag** | A capability a shader pack asks for in `iris.features.required/optional` (`CUSTOM_IMAGES`, `FADE_VARIABLE`, …); Aktis defines `IRIS_FEATURE_<X>` for the ones it supports and refuses a pack that requires one it lacks (M24). |
+| **Vertex replay** | A shadow program's vertex stage compiled again as a compute shader and run over the pack vertex buffer before the shadow pass, so its image writes (a pack's light voxels) happen; wgpu forbids them in vertex stages (M24, ADR 0054). |

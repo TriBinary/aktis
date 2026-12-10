@@ -6,7 +6,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::cpp::Defines;
-use crate::macros::{Environment, standard_macros};
+use crate::macros::{Environment, feature_supported, standard_macros};
 use crate::menu::OptionMenu;
 use crate::options::{OptionSet, OptionValues};
 use crate::programs::{ProgramSet, Stage};
@@ -59,6 +59,8 @@ pub struct ShaderPack {
     /// Source files with option lines rewritten for `values` (path → text).
     rewritten: BTreeMap<String, String>,
     properties: ShaderProperties,
+    /// `iris.features.required` flags Aktis doesn't support (M24 task 2).
+    missing_features: Vec<String>,
 }
 
 impl ShaderPack {
@@ -92,6 +94,7 @@ impl ShaderPack {
             values: OptionValues::new(),
             rewritten: BTreeMap::new(),
             properties: ShaderProperties::default(),
+            missing_features: Vec::new(),
         };
         pack.dimensions = pack.read_dimensions();
         let sources: Vec<(String, String)> = pack
@@ -206,13 +209,49 @@ impl ShaderPack {
         OptionMenu::build(&self.properties, &self.options, lang.as_deref())
     }
 
-    /// Reads `shaders.properties` with the current macros.
+    /// Reads `shaders.properties` with the current macros. The Iris feature flags it lists
+    /// (M24 task 2) that Aktis supports become `IRIS_FEATURE_<NAME>` macros, and the file
+    /// is read again with them, as Iris does, so lines such as
+    /// `#if defined IRIS_FEATURE_CUSTOM_IMAGES` see them.
     fn read_properties(&mut self) {
-        let mut defines = self.defines();
-        self.properties = self
-            .properties_text("shaders.properties")
-            .map(|t| ShaderProperties::parse(&t, &mut defines))
-            .unwrap_or_default();
+        self.macros.retain(|k, _| !k.starts_with("IRIS_FEATURE_"));
+        let read = |pack: &Self| {
+            let mut defines = pack.defines();
+            pack.properties_text("shaders.properties")
+                .map(|t| ShaderProperties::parse(&t, &mut defines))
+                .unwrap_or_default()
+        };
+        self.properties = read(self);
+        let required = self.properties.feature_flags(true);
+        let optional = self.properties.feature_flags(false);
+        self.missing_features = required
+            .iter()
+            .filter(|f| !feature_supported(f))
+            .cloned()
+            .collect();
+        let mut defined = Vec::new();
+        for flag in required.iter().chain(&optional) {
+            if feature_supported(flag) {
+                self.macros
+                    .insert(format!("IRIS_FEATURE_{flag}"), String::new());
+                defined.push(flag.as_str());
+            } else if !required.contains(flag) {
+                log::info!(
+                    "shader pack {}: optional feature {flag} isn't supported",
+                    self.name
+                );
+            }
+        }
+        if !defined.is_empty() {
+            log::info!("shader pack {}: features {}", self.name, defined.join(" "));
+            self.properties = read(self);
+        }
+    }
+
+    /// The `iris.features.required` flags Aktis doesn't support (M24 task 2); building a
+    /// renderer for the pack fails while any are listed.
+    pub fn missing_features(&self) -> &[String] {
+        &self.missing_features
     }
 
     /// A properties file as text (ISO-8859-1, as Java reads them).

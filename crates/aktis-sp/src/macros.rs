@@ -24,6 +24,29 @@ impl Default for Environment {
 /// The Iris release whose behaviour Aktis follows (`IRIS_VERSION`).
 pub const IRIS_VERSION: &str = "1.11.4";
 
+/// Iris feature flags Aktis supports (M24 task 2): a pack listing one of these in
+/// `iris.features.required` or `iris.features.optional` gets `IRIS_FEATURE_<NAME>`
+/// defined; a required flag not in this list fails the build
+/// ([`crate::ShaderPack::missing_features`]). Not supported: `SSBO` (`bufferObject.N`),
+/// `TESSELLATION_SHADERS`, `SEPARATE_HARDWARE_SAMPLERS`, `REVERSED_CULLING`,
+/// `CAN_DISABLE_WEATHER`, `CUSTOM_TEXTURE_MIPMAPS` and any name Aktis doesn't know.
+pub const SUPPORTED_FEATURES: &[&str] = &[
+    "BLOCK_EMISSION_ATTRIBUTE",
+    "COMPUTE_SHADERS",
+    "CUSTOM_IMAGES",
+    "ENTITY_TRANSLUCENT",
+    "FADE_VARIABLE",
+    "HIGHER_SHADOWCOLOR",
+    "PER_BUFFER_BLENDING",
+];
+
+/// Whether Aktis supports Iris feature flag `name` (case-insensitive, as Iris reads them).
+pub fn feature_supported(name: &str) -> bool {
+    SUPPORTED_FEATURES
+        .iter()
+        .any(|f| f.eq_ignore_ascii_case(name))
+}
+
 /// Render stages in Iris's order; `MC_RENDER_STAGE_<NAME>` is the index.
 pub const RENDER_STAGES: &[&str] = &[
     "NONE",
@@ -96,7 +119,9 @@ pub fn version_number(version: &str) -> Option<String> {
 /// and `MC_GLSL_VERSION` are fixed at 460, the GPU is `MC_GL_VENDOR_OTHER` /
 /// `MC_GL_RENDERER_OTHER`, no `MC_GL_ARB_*` extension macros, no mod macros except
 /// `DISTANT_HORIZONS` when far terrain is drawn ([`Environment::distant_horizons`]; not
-/// `DISTANT_HORIZONS_TEXTURES`), and nothing Aktis can't honour yet
+/// `DISTANT_HORIZONS_TEXTURES`), no `MC_OS_MAC` on macOS (M24 task 2), no
+/// `IRIS_FEATURE_*` (the pack adds the ones it asks for, [`SUPPORTED_FEATURES`]), and
+/// nothing Aktis can't honour yet
 /// (`IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*`).
 pub fn standard_macros(env: &Environment) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -116,18 +141,16 @@ pub fn standard_macros(env: &Environment) -> Vec<(String, String)> {
     );
     define("MC_GL_VERSION", "460");
     define("MC_GLSL_VERSION", "460");
-    define(
-        if cfg!(target_os = "macos") {
-            "MC_OS_MAC"
-        } else if cfg!(target_os = "windows") {
-            "MC_OS_WINDOWS"
-        } else if cfg!(target_os = "linux") {
-            "MC_OS_LINUX"
-        } else {
-            "MC_OS_UNKNOWN"
-        },
-        "",
-    );
+    // `MC_OS_MAC` is left out on macOS (M24 task 2): packs use it to work round Apple's
+    // OpenGL 4.1 (no image writes, so Complementary turns coloured light off), which
+    // doesn't apply to Metal.
+    if cfg!(target_os = "windows") {
+        define("MC_OS_WINDOWS", "");
+    } else if cfg!(target_os = "linux") {
+        define("MC_OS_LINUX", "");
+    } else if !cfg!(target_os = "macos") {
+        define("MC_OS_UNKNOWN", "");
+    }
     define("MC_GL_VENDOR_OTHER", "");
     define("MC_GL_RENDERER_OTHER", "");
     define("IS_IRIS", "");
@@ -155,6 +178,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn supported_features_are_matched_without_case() {
+        assert!(feature_supported("CUSTOM_IMAGES"));
+        assert!(feature_supported("custom_images"));
+        assert!(feature_supported("FADE_VARIABLE"));
+        assert!(!feature_supported("SSBO"));
+        assert!(!feature_supported("TESSELLATION_SHADERS"));
+        assert!(!feature_supported("NOT_A_FLAG"));
+    }
+
+    #[test]
     fn version_numbers_follow_the_optifine_format() {
         assert_eq!(version_number("26.3").as_deref(), Some("260300"));
         assert_eq!(version_number("26.1.2").as_deref(), Some("260102"));
@@ -180,6 +213,8 @@ mod tests {
         let names: std::collections::BTreeSet<_> = m.iter().map(|(k, _)| k).collect();
         assert_eq!(names.len(), m.len(), "no duplicates");
         assert_eq!(get("DISTANT_HORIZONS"), None);
+        assert_eq!(get("MC_OS_MAC"), None, "Metal isn't Apple's OpenGL");
+        assert!(!m.iter().any(|(k, _)| k.starts_with("IRIS_FEATURE_")));
         let custom = standard_macros(&Environment {
             minecraft_version: "1.21.4".into(),
             distant_horizons: true,

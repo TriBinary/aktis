@@ -45,6 +45,11 @@ Props (M17 task 4, ADR 0037): entity quads (`mc_Entity` −1) drawn with the wor
 Clip box (M18 task 3, ADR 0039): the compiler injects a discard into terrain, water, `dh_*`
 and shadow programs (rule 16 under "Compiling"); `aktis_ClipMin`/`aktis_ClipMax` are filled
 each frame.
+M24: Iris feature flags (`IRIS_FEATURE_*`, see "Iris feature flags"), `mc_chunkFade` and
+`at_midBlock.w`; image writes in shadow vertex stages run through a compute replay (ADR
+0054, see "Vertex replay"), so BSL's and Complementary's coloured block light work; Photon
+v1.4, Sildur's Vibrant v2.02 and Complementary Unbound r5.10.1 build and render (see
+"Compatibility table").
 
 ## Loading (M5 task 2, working)
 
@@ -92,14 +97,35 @@ What Iris 1.11.4 defines, re-implemented (Iris is the behavioural reference, no 
 | `MC_VERSION` | From `Environment::minecraft_version`: `major` + minor and patch padded to 2 digits: 26.3 → `260300`, 1.21.4 → `12104` |
 | `IRIS_VERSION` | `11104` (1.11.4, same format) |
 | `MC_GL_VERSION`, `MC_GLSL_VERSION` | `460` (Aktis isn't OpenGL; Iris reports the driver's) |
-| `MC_OS_MAC` / `MC_OS_WINDOWS` / `MC_OS_LINUX` | By build target |
+| `MC_OS_WINDOWS` / `MC_OS_LINUX` / `MC_OS_UNKNOWN` | By build target. Nothing on macOS (M24 task 2): `MC_OS_MAC` workarounds are for Apple's OpenGL, and Complementary turns coloured light off with it |
+| `IRIS_FEATURE_<X>` | Only for flags the pack lists in `iris.features.required/optional` that Aktis supports (see "Iris feature flags") |
 | `MC_GL_VENDOR_OTHER`, `MC_GL_RENDERER_OTHER` | Always (no GL driver to ask) |
 | `IS_IRIS`, `IRIS_REQUIRES_SEPARATE_ENTITY_DRAWS`, `MC_NORMAL_MAP`, `MC_SPECULAR_MAP` | Defined |
 | `MAX_COLOR_BUFFERS` 16, `MC_MIPMAP_LEVEL` 4, `MC_RENDER_QUALITY` 1.0, `MC_SHADOW_QUALITY` 1.0, `MC_HAND_DEPTH` 0.125 | As Iris |
 | `DH_BLOCK_UNKNOWN` … `DH_BLOCK_ILLUMINATED` | 0–15 |
 | `MC_RENDER_STAGE_<NAME>` | Index in Iris's order: NONE 0, SKY, SUNSET, CUSTOM_SKY, SUN, MOON, STARS 6, VOID, TERRAIN_SOLID 8, TERRAIN_CUTOUT_MIPPED, TERRAIN_CUTOUT, ENTITIES 11, BLOCK_ENTITIES, DESTROY, OUTLINE, DEBUG, HAND_SOLID 16, TERRAIN_TRANSLUCENT 17, TRIPWIRE, PARTICLES, CLOUDS 20, RAIN_SNOW, WORLD_BORDER, HAND_TRANSLUCENT 23 |
 | `DISTANT_HORIZONS` | Defined while far terrain is drawn (`Environment::distant_horizons`, M8 task 8), for every program |
-| Not defined | `MC_GL_ARB_*` extensions, mod macros (`DISTANT_HORIZONS_TEXTURES`, …), `IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*` (until Aktis does what they promise) |
+| Not defined | `MC_OS_MAC`, `MC_GL_ARB_*` extensions, mod macros (`DISTANT_HORIZONS_TEXTURES`, …), `IRIS_HAS_TRANSLUCENCY_SORTING`, `IRIS_TAG_SUPPORT`, `MC_TEXTURE_FORMAT_*` (until Aktis does what they promise) |
+
+### Iris feature flags (M24 task 2, working)
+
+As Iris 1.11.4 (re-implemented): `shaders.properties` is read once, then again with
+`IRIS_FEATURE_<X>` defined for each flag of `iris.features.required` and
+`iris.features.optional` (names upper-cased, split on spaces and commas) that Aktis
+supports, so both the properties and every program see them (`ShaderPack::macros`).
+
+| | |
+|---|---|
+| Supported (`macros::SUPPORTED_FEATURES`) | `BLOCK_EMISSION_ATTRIBUTE`, `COMPUTE_SHADERS`, `CUSTOM_IMAGES`, `ENTITY_TRANSLUCENT`, `FADE_VARIABLE`, `HIGHER_SHADOWCOLOR`, `PER_BUFFER_BLENDING` |
+| Missing required flag | `ShaderPack::missing_features()`; building the renderer fails with `CompileError::MissingFeatures` ("the pack needs features Aktis doesn't support: …") |
+| Missing optional flag | Left undefined (the pack takes its fallback) |
+| `FADE_VARIABLE` | `mc_chunkFade` = 1 (chunks are always faded in) |
+| `BLOCK_EMISSION_ATTRIBUTE` | `at_midBlock.w` = the quad's light emission 0–15 (always filled, see "Geometry") |
+| Not supported | `SSBO` (`bufferObject.N`; Unbound's world-space reflections stay off), `CUSTOM_TEXTURE_NAME`, `SEPARATE_HARDWARE_SAMPLERS` and newer ones |
+
+Packs: BSL asks for `CUSTOM_IMAGES` and `FADE_VARIABLE` (optional), Complementary for
+`CUSTOM_IMAGES` (its coloured lighting needs it), Photon for `CUSTOM_IMAGES` and
+`ENTITY_TRANSLUCENT`; Sildur's for none.
 
 ## Options (M19 task 1, working)
 
@@ -167,7 +193,7 @@ then compiles in ~0.3 s (task 7 builds them once per pack).
 | `uniforms` | One `std140` block at group 0, binding 0. Used legacy built-ins first (`gl_ModelViewMatrix`, `gl_ProjectionMatrix`(+`Inverse`), `gl_ModelViewProjectionMatrix`, `gl_NormalMatrix` (mat3), `gl_TextureMatrix` (mat4[8]), `gl_Fog.*`), then the pack's loose uniforms in declaration order. `name` is what the engine fills (`viewWidth`, `gl_Fog.color`), `offset` / `size` come from naga; `bool` → `int` member (`is_bool`); initialisers kept in `default` |
 | `textures` | In declaration order from binding 1: a sampler takes two bindings (`texture_binding`, `sampler_binding`), an image one. `ty` is the declared type (`sampler2DShadow`, `usampler3D`, `image2D`). After compiling, textures no stage reaches are dropped (names in `unused_textures`) and a texture only read with `texelFetch`/`textureSize` has no sampler; `share_samplers` then points textures of one kind at one sampler binding |
 | `vertex_inputs` | Fixed locations by meaning: 0 `gl_Vertex`/`vaPosition`, 1 `gl_Color`/`vaColor`, 2 `gl_MultiTexCoord0`/`vaUV0`, 3 `gl_MultiTexCoord1`/`gl_MultiTexCoord2`/`vaUV2` (lightmap), 4 `gl_Normal`/`vaNormal`, 5 `vaUV1`, 6 `mc_Entity`, 7 `mc_midTexCoord`, 8 `at_tangent`, 9 `at_midBlock`, 10 `at_velocity`, other attributes from 11 (all < 16). Two names for one slot is an error |
-| `varyings` | Location by name: vertex outputs in declaration order, then built-in varyings (`gl_FrontColor`/`gl_Color`, `gl_TexCoord[k]`, `gl_FogFragCoord`), then fragment-only inputs; matrices and arrays take several |
+| `varyings` | Location by name: vertex outputs in declaration order, then built-in varyings (`gl_FrontColor`/`gl_Color`, `gl_TexCoord[k]`, `gl_FogFragCoord`), then fragment-only inputs; matrices and arrays take several, a struct one per member. A fragment input no vertex output feeds is in `unfed_varyings` (a private global, zero, M24 task 1) |
 | `fragment_outputs` | `gl_FragData[k]` / `gl_FragColor` → location k; declared `out`s keep their `layout(location)` (one without is location 0) |
 | `draw_buffers` | Last active `DRAWBUFFERS:<digits>` or `RENDERTARGETS: a,b` of the fragment stage: output location i → colour buffer `draw_buffers[i]` |
 | `consts` | `const` declarations in active code and in directive comments (`colortex0Format`, `shadowMapResolution`, …), last one wins in `const_value` |
@@ -193,11 +219,21 @@ unit tests):
 | 14 | Iris core uniforms (`modelViewMatrix`, `projectionMatrix`, their inverses, `normalMatrix`, `textureMatrix`, `chunkOffset`) and vertex attributes (`vaPosition`, `vaColor`, `vaUV0/1/2`, `vaNormal`) used without a global declaration get one; an attribute whose slot a legacy input already has (`vaNormal` with `gl_Normal`) becomes `#define vaNormal (aktis_Normal)` (M6 task 2) | Iris declares them for packs; Complementary's `gbuffers_line` relies on it. A local of the same name only hides the extra uniform |
 | 15 | `gl_VertexID` → `gl_VertexIndex`, `gl_InstanceID` → `gl_InstanceIndex` (M6 task 2) | Vulkan GLSL names; Aktis draws without base vertex or instance, so the values agree |
 | 16 | With `ProgramOptions::clip` (M18 task 3, ADR 0039; `ClipInject`): a vec3 varying `aktis_ClipPos` = the vertex position (`vaPosition.xyz` if the program declares it, else `aktis_Vertex.xyz`) + `chunkOffset` − the normal (`vaNormal` or `aktis_Normal`) / 256, written in the vertex epilogue; uniforms `aktis_ClipMin`, `aktis_ClipMax` (vec4); the fragment `main` first discards when `aktis_ClipMin.w > 0.5` and the position is outside `[min, max)`. On for `gbuffers_terrain`/`_water` and their fallbacks, `dh_terrain`, `dh_water` and the shadow programs; off for sky programs, composites and finals. If the varying's location would be 15 or more the program is compiled without it and a warning is logged With `ProgramOptions::hole` too (M19 task 4, `dh_shadow` only): uniforms `aktis_HoleMin`, `aktis_HoleMax` (vec4, the detail area's camera-relative block faces, w = 1 while far terrain is uploaded), and a second discard when `aktis_ClipPos.xz` lies inside them | The clip box, cut per fragment so depth and shadow maps leave cut blocks out. Tests: `the_clip_box_test_is_injected`, `the_detail_hole_test_is_injected` |
+| 17 | Matrix and struct varyings → one varying per column or member (`aktis_v_<name>_<path>`) at consecutive locations, copied to and from a private variable of the declared type in the new `main`s (M24 task 1; struct members can't be arrays) | wgpu passes only scalars and vectors between stages; Photon passes `flat mat3`, `mat2x4` and structs |
+| 18 | A fragment input no vertex output feeds → a private global (M24 task 1) | wgpu refuses such a pipeline; GL gives it no defined value. Sildur's declares inputs its vertex stage leaves out |
+| 19 | Fragment outputs of 1–3 components → a four-component output (`aktis_out_<name>`), filled from the pack's variable with 0s and alpha 1 after `aktis_main`; the alpha test reads the widened output (M24 task 1) | wgpu needs at least the colour buffer's components; Photon writes `vec3` |
+| 20 | A stage file without `#version` gets `#version 450 core` + `#line 1`; included files' `#version` lines are blanked (M24 task 1) | Sildur's stage files only `#include` a file that starts with `#version` |
+| 21 | SPIR-V `OpSMod` → `OpSRem` before naga (M24 task 1) | glslang writes signed `%` as `OpSMod`, which naga's reader lowers through `f64`; the two agree whenever GLSL's `%` is defined (non-negative operands) |
+| 22 | `ProgramOptions::replay_vertex_writes` (shadow programs, M24 task 3, ADR 0054): a vertex stage that uses `imageStore` or `imageAtomic*` is compiled twice, the draw with `imageStore` and `imageAtomic*` defined away, and a compute replay (see "Vertex replay") | wgpu has no vertex-stage storage writes |
 
 Rejected with an error: sampler arrays, `bool` uniform arrays, interface blocks, uniform
 blocks, non-constant `gl_FragData`/`gl_TexCoord` indices, geometry and tessellation stages,
 a uniform or texture declared with different types in two stages, several unplaced fragment
-outputs.
+outputs, arrays of matrix or struct varyings, an image passed to a function without a format
+(glslang refuses a format on a parameter; Photon's coloured-light `shadowcomp`).
+
+The validator allows `SHADER_FLOAT16_IN_FLOAT32` (`packHalf2x16`/`unpackHalf2x16`; wgpu grants
+it on Metal, DX12 and Vulkan through `DownlevelFlags::SHADER_F16_IN_F32`).
 
 ## Geometry (M5 task 5, working)
 
@@ -220,7 +256,7 @@ chunks in.
 | Piece | Rule |
 |---|---|
 | Atlas | Layer l at column `l % columns`, row `l / columns`, `columns = ⌈√layers⌉`; size `columns × tile` by `rows × tile` (`atlasSize`); mip k = each layer's mip k in the same grid; `Rgba8Unorm` colour, sampled raw (gamma-encoded, like the game's GL textures; packs linearize themselves), `Rgba8Unorm` normal/specular (only with LabPBR maps); `AtlasError::TooLarge` past the device limit. Animated textures (M20 task 2): `ShaderPackRenderer::animate_textures` rewrites a changed layer's tile at every mip level (`Atlas::write_tile`) before each frame; resource-location custom textures keep their first frame |
-| `PackVertex` (44 B) | Location 0 position (mesh-relative `Float32x3`), 1 colour (tint, the blended biome colour since M10; alpha = AO = 1), 2 atlas UV (`Unorm16x2`), 3 lightmap (block × 16, sky × 16 as `Float16x2`), 4 normal (`Snorm8x4`), 6 `mc_Entity` (id, render type −1 block / 1 fluid, stored + 1 as `Unorm16x2`, so −1..65534), 7 `mc_midTexCoord` (average of the quad's atlas UVs), 8 `at_tangent` (+u in the face plane, w handedness), 9 `at_midBlock` ((block centre − vertex) × 64 truncated and clamped to ±127, w −1, `Snorm8x4`). Nothing at 5 (`vaUV1`) or 10 (`at_velocity`). `PackVertex::attribute(location)` gives the wgpu attribute |
+| `PackVertex` (44 B) | Location 0 position (mesh-relative `Float32x3`), 1 colour (tint, the blended biome colour since M10; alpha = AO = 1), 2 atlas UV (`Unorm16x2`), 3 lightmap (block × 16, sky × 16 as `Float16x2`), 4 normal (`Snorm8x4`), 6 `mc_Entity` (id, render type −1 block / 1 fluid, stored + 1 as `Unorm16x2`, so −1..65534), 7 `mc_midTexCoord` (average of the quad's atlas UVs), 8 `at_tangent` (+u in the face plane, w handedness), 9 `at_midBlock` ((block centre − vertex) × 64 truncated and clamped to ±127, w = the quad's light emission 0–15 since M24 (was −1), `Snorm8x4`; far vertices 0). Nothing at 5 (`vaUV1`) or 10 (`at_velocity`). `PackVertex::attribute(location)` gives the wgpu attribute |
 | Packed inputs | `mc_Entity` and `at_midBlock` are whole numbers stored as normalised integers (M8 task 2c; 52 → 44 B). The patcher declares a pack's input as `aktis_raw_<name>` and defines the name as its decode (`compile::packed_input`): `round(raw × 65535) − 1` for `mc_Entity`'s first two components (z, w stay 0, 1), `round(raw × 127)` for `at_midBlock`. Packs see the same exact values as with float attributes, in legacy and core declarations of any float type. Iris passes both as integers too (shorts and bytes), so the ranges match |
 | Block ids | `block.<id>=entry…` after preprocessing; entry `name` / `ns:name` / `…:key=value[:…]` (values may list alternatives with commas); first matching entry wins; unlisted −1; tags (`%…`) skipped. Fluid faces use the `water`/`lava` id; entities −1; block-entity quads (sign text, banners, heads, decorated pots, end portals and gateways, M16) and beacon beams keep their block's id (they draw in their own groups since M19 task 5, see "Entities and block entities"); chests, shulker boxes, bell bodies, lectern and enchanting-table books, conduit shells and torch and candle flames are ordinary block models |
 | Lightmap | Flat: a face on its block's boundary takes the light of the block it faces, everything else its own block's (`BlockGrid::light`). No smooth lighting, no AO |
@@ -255,10 +291,12 @@ write_block(&program.layout, &values) → BlockData { bytes, missing, mismatched
 
 **Custom uniforms** (`uniforms::custom`): `uniform.<type>.<name>` (sent to shaders) and
 `variable.<type>.<name>` (helpers), evaluated in file order. Numbers, `true/false`, `pi`,
-vectors with swizzles; `! - + * / % < <= > >= == != && ||`; functions `sin cos tan asin acos
+vectors with swizzles and numeric indexes (`.1` is a vector's component; on a matrix a column, so `m.0.2` is GLSL's `m[0][2]`, as Photon writes; M24 task 1); `! - + * / % < <= > >= == != && ||`; functions `sin cos tan asin acos
 atan atan2 torad todeg min max clamp abs floor ceil round exp exp2 log log2 sqrt pow frac
 signum fmod if between equals in smooth random vec2 vec3 vec4`; names from earlier entries,
-the built-ins and `BIOME_*` (vanilla biomes in alphabetical order; unknown ones −1).
+the built-ins, `BIOME_*` (vanilla biomes in alphabetical order; unknown ones −1), `CAT_*`
+(`biome_category` values in OptiFine's order, `CAT_NONE` 0 … `CAT_UNDERGROUND` 18) and
+`PPT_NONE/RAIN/SNOW` 0–2 (M24 task 1). `mc_chunkFade` = 1 (M24 task 2).
 `smooth` returns its target, `random()` 0.5. Entries that fail evaluate to 0 and are
 reported.
 
@@ -379,7 +417,7 @@ reference; re-implemented, no code copied.
 | `shadowcolorimgN` | shadowcolorN's current side. The shadow targets also exist without shadow programs when `shadowcomp` or shadowcolor images need them |
 | `shadowcomp` full-screen | Reads one shadowcolor side, writes the other at the shadow map's size and flips; shadowcolors get an alt texture only where a `shadowcomp` pass writes them. Flipped shadowcolors that don't clear copy alt → main after the frame |
 | Custom images | `image.<name> = <sampler\|none> <format> <internalFormat> <pixelType> <clear> <relative> <w> [h] [d]` (at most 16). Relative: `w`, `h` scale the render size (2D, made again on resize); absolute: 1, 2 or 3 sizes → 1D, 2D, 3D, made once. `clear = true`: zeroed every frame (`clear_texture`, or made again without `CLEAR_TEXTURE`); else kept (zero on creation). Internal formats: `r8`…`rgba32ui`, `r11f_g11f_b10f`, `rgb10_a2(ui)` (`runner::images::image_format`); 16-bit normalised ones need `TEXTURE_FORMAT_16BIT_NORM`, else 16-bit float. The sampler name reads the image in every program (`sampler3D`, `usampler2D`, … matched to the format) |
-| Access | Narrowed after compiling to what the stage does (loads, stores, atomics; images passed to functions keep the declared access). Read-write in a format the device can't read-write, a vertex-stage write, or an image of a buffer the program renders into fail the program with an error |
+| Access | Narrowed after compiling to what the stage does (loads, stores, atomics; images passed to functions keep the declared access). Read-write in a format the device can't read-write, or an image of a buffer the program renders into fail the program with an error. Vertex-stage writes go through the vertex replay in shadow programs (see "Vertex replay"); elsewhere they still fail |
 | Formats | An image declared without a format gets `rgba32f`/`rgba32ui`/`rgba32i` in the patch; the runner then sets the bound texture's format (`set_image_format`), which must be of the same kind. A format must be a storage format here: guaranteed ones, or tested in an error scope with `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` |
 | Sample and write | A program that samples a texture it writes as an image samples a copy made just before it runs: the other side (colour buffers, shadowcolors) or a twin (custom images) |
 | Device features | `aktis_sp::OPTIONAL_FEATURES` (`TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`, `CLEAR_TEXTURE`), requested by the app and `aktis render` when the adapter has them |
@@ -391,9 +429,34 @@ after a resize), `shadowcomp` writing shadowcolor0 after the shadow clear,
 program sampling colortex2 while writing `colorimg2` (it reads the copy; without the copy
 the test fails). BSL v10.1.8 with `MULTICOLORED_BLOCKLIGHT` on
 (`AKTIS_TEST_SP_OPTIONS`): its `shadowcomp` (3D images without a format, `usampler3D`,
-`sampler3D`, both sampled and written) builds and runs without validation errors; its
-`shadow` program fails, because the vertex stage writes `voxelimg`. At default options
-both BSL and Complementary build the same programs as before (their `shadowcomp` is off).
+`sampler3D`, both sampled and written) builds and runs without validation errors; since M24
+its `shadow` program, whose vertex stage writes `voxelimg`, runs through the vertex replay
+and the coloured light shows. At default options both BSL and Complementary build the same
+programs as before (their `shadowcomp` is off).
+
+### Vertex replay (M24 task 3, ADR 0054, working)
+
+BSL and Complementary voxelise the world in the shadow program's vertex stage
+(`imageStore` once per quad, `gl_VertexID % 4 == 0`), over a volume wider than the shadow
+distance, so the writes can't move to the fragment stage. wgpu has no vertex-stage storage
+writes, so the vertex stage runs a second time as a compute shader:
+
+| Piece | Rule |
+|---|---|
+| Which programs | Terrain shadow passes (`shadow_solid`, `shadow_cutout`, `shadow_water` and their fallbacks) whose vertex stage uses `imageStore` or `imageAtomic*` (`ProgramOptions::replay_vertex_writes`) |
+| Draw | The vertex stage with `imageStore(…)` defined to nothing and `imageAtomic*(…)` to 0 |
+| Replay (`patch::replay`) | The patched vertex source with `main` → `aktis_main`, its inputs and outputs private globals, `gl_Position`/`gl_PointSize`/`gl_ClipDistance`/`gl_VertexIndex`/`gl_InstanceIndex` private globals; `local_size_x = 64`, one invocation per vertex. Inputs are decoded from the pack vertex buffer bound as a read-only storage buffer of `u32` (44-byte `PackVertex`, 11 words: `REPLAY_VERTEX_WORDS`); `gl_VertexIndex` = the vertex's index. Vertices outside the clip box return early. Image atomics are no-ops here too (naga's SPIR-V reader can't read them) |
+| Bindings | The draw's layout pruned to what the replay uses, plus the vertex buffer and a 16-byte range uniform (`aktis_ReplayFirst`, `aktis_ReplayCount`) with a dynamic offset |
+| Running | Before each terrain shadow pass's draws: one compute pass, one dispatch per draw (`ceil(vertices / 64)` groups), its range picked by the dynamic offset (stride: the device's uniform offset alignment, at least 16) |
+| Sampling | Every sample at mip level 0 (`zero_lod`): compute shaders can't pick a level by derivatives |
+| Vertex pages | Created with `STORAGE` usage too; pages stay at most 32 MiB, within every storage binding limit |
+| Not replayed | Entity and block-entity shadow programs and `dh_shadow` drop their vertex-stage writes (the draw part only): Complementary uses them only for dropped items and entities, and packs voxelise terrain |
+
+Checked by `tests/replay_gpu.rs` (handmade pack: a shadow vertex stage writes `mc_Entity.x`
+into an `r32ui` image for a stone inside the shadow distance and one far outside it; both
+voxels hold 7 and no other texel is written; without the replay dispatch the test fails)
+and by eye: Complementary Unbound and Reimagined with `COLORED_LIGHTING=256` and BSL with
+`MULTICOLORED_BLOCKLIGHT` tint the light around crying obsidian purple at night.
 
 ## Distant Horizons (M8 task 8, working)
 
@@ -489,7 +552,12 @@ How a line is matched and loaded:
   still exists, and other stages still read and write it.
 - **Sampler types:** custom textures may be 1D, 2D or 3D and float or integer. The
   declaration must fit (`sampler1D`, `sampler3D`, `usampler2D`, …), or the program fails
-  with an error.
+  with an error. A raw texture replaces only a sampler of its own dimension, as Iris keys
+  raw textures by name and type (M24 task 1): Photon's `texture.deferred.colortex6` (3D
+  noise) reaches the programs declaring `sampler3D colortex6`, the others keep the buffer.
+  A PNG has no type and replaces any sampler of its name.
+- **Key:** the sampler name stops at its first dot, as Iris: `texture.deferred.colortex6.1`
+  is `colortex6`.
 - **Sampling:** `<file>.mcmeta` (from the pack, or from the asset stack for resource
   locations) sets `texture.blur` (linear) and `texture.clamp` (clamp to edge). Without them
   it is nearest and repeating, as Iris. Unfilterable formats (integer, 32-bit float without
@@ -827,6 +895,10 @@ See "Compiling" below (ADR 0004, ADR 0014).
 | BSL | v10.1.8 | **Renders, with shadows** (M5 and M6 targets met) | Test and Test2 by day, sunset and night: trees, beach, snow, water with sky reflections, clouds, stars, block light. Shadows from trees, leaves and terrain, by the moon at night, no acne; 2048² shadow map, `shadowHardwareFiltering` (2×2 filter under BSL's own 9 samples). No validation errors, no unset uniforms. 19 draws (16 default-pipeline programs, `shadow` for solid, cutout and translucent terrain), at most 8 textures and 4 samplers in one program. Census: 29 of 32 programs to MSL and HLSL; the others are the Distant Horizons programs (`dhMaterialId`) and the disabled `shadowcomp`. Custom texture `texture.composite.colortex7` (lens dirt, off at defaults). Horizon from the game's `fogColor` (paler since M6 task 7). 2.6–2.9 ms per frame at radius 4 (see "Performance"). Loader: 32 programs in `world0`, 385 options, 17 custom uniforms. Missing: clouds drawn as geometry, entities beyond paintings, frames and displays |
 | Complementary Reimagined | r5.10 | **Renders** (M6 target met) | Test and Test2 by day, sunset and night: terrain, trees, beach, snow, water, shadows (2×2 filtered), light shafts, its blocky clouds (custom textures `texture.deferred.colortex3` and `texture.gbuffers.gaux4` = `cloud-water.png`, linear and repeating), stars. Per-buffer blends (`blend.gbuffers_water.colortex4/8`, `blend.gbuffers_textured.colortex4`) honoured. No validation errors. 18 draws (all 15 programs of its pipeline, `shadow` three times), at most 14 textures and 4 samplers in one program, though every program declares the same 24 (unused ones dropped, M6 task 1). Census: 30 of 33 programs (`modf`/`frexp` helpers, Iris core names, `gl_VertexIndex` from M6 task 2); the others are `dh_terrain`/`dh_water` (Distant Horizons, `dhProjection`) and the disabled `shadowcomp` (voxelisation, `voxel_sampler`). Its border fog fades the edge of the loaded area into the sky by day (M6 task 7, `fogColor`); a faint edge stays at sunset and night. 3.1–3.6 ms per frame at radius 4. Loader: 437 files, overworld through `*` → `world0`, 37 programs (composite3 and shadowcomp off at defaults), 411 options, 31 custom uniforms, Colorwheel programs (`clrwl_*`) ignored; `gbuffers_terrain` 89 uniforms (1824-byte block). Missing: as BSL, plus its options that need images or compute (off at defaults) |
 
+| Complementary Unbound | r5.10.1 | **Renders** (M24) | As Reimagined: 30 of 33 programs at defaults (the same three as Reimagined fail, as before). `COLORED_LIGHTING=256` builds and shows coloured block light (vertex replay). Its world-space reflections need storage buffers (`IRIS_FEATURE_SSBO`, `bufferObject.0` up to 810 MB), so they stay off, and with them its `customTexture.textureAtlas` line |
+| Sildur's Vibrant High | v2.02 | **Renders** (M24) | All 21 programs build (stage files without `#version`, matrix varyings, inputs its vertex stage leaves out: rules 17, 18, 20). Sky, trees, water, shadows look right; 5.3 ms per frame at radius 4. No feature flags |
+| Photon | v1.4 | **Renders, with faults** (M24) | 59 of 64 programs at defaults: the others are disabled ones that `#error` (`composite2`, `setup`, `shadowcomp`), `composite3` (inactive, mismatched `#endif`) and `dh_water` without `DISTANT_HORIZONS`. Needed rules 17, 19, 21, `mat.c.r` custom uniforms, `CAT_*`/`PPT_*` and 3D custom textures matched by dimension. Its clouds are checkerboard-upscaled over time (warm up 64+ frames). Fault: block sides facing away from the sun come out nearly black (ambient and sky SH reach `deferred4`; cause not found). `COLORED_LIGHTS` builds except `shadowcomp` (an image passed to a function without a format). Colorwheel (`clrwl_*`), Photonics and Voxy programs are ignored. 9.5–10.6 ms per frame at radius 4 |
+
 ## Spike results (M5 task 1, 2026-11-28)
 
 `tests/pack_census.rs` (gated by `AKTIS_TEST_SHADERPACK`, see `dev/testing.md`) runs every
@@ -880,15 +952,25 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
 
 ## Open questions
 
-- Packs that voxelise in the shadow program's vertex stage (BSL's and Complementary's
-  coloured block light) can't write images there in wgpu, so the whole shadow program
-  fails with that option on. (Default: leave it failing with its message; M24 task 3
-  moves the image writes to the fragment stage, where most of them can go.)
-- Iris's feature flags (`iris.features.required/optional` → `IRIS_FEATURE_CUSTOM_IMAGES`,
-  `IRIS_FEATURE_COMPUTE_SHADERS`, …) aren't defined, so packs that gate features on them
-  (Complementary's coloured lighting, and with it the reflections that read
-  `customTexture.textureAtlas`) leave them off even though compute and images now run.
-  (Default: define the flags Aktis supports in M24 task 2.)
+- Storage buffers (`bufferObject.N`, `IRIS_FEATURE_SSBO`) aren't supported, so Unbound's
+  world-space reflections (and its `customTexture.textureAtlas`) stay off. (Default: keep,
+  M24 answer 5; a milestone of its own if wanted.)
+- Vertex-stage image writes of entity, block-entity and `dh_shadow` programs are dropped,
+  not replayed, and vertex-stage image atomics are no-ops everywhere (naga's SPIR-V reader
+  can't read image atomics). Complementary's dropped items and entities give no coloured
+  light. (Default: keep until a pack voxelises terrain with them.)
+- The vertex replay runs every frame over every terrain vertex in the shadow passes, though
+  the volume only changes with the world. (Default: keep; skip it on frames whose world
+  hasn't changed if profiling shows it.)
+- Photon: block sides facing away from the sun render nearly black; the ambient and sky SH
+  values reach `deferred4`, the cause is elsewhere. (Default: investigate in a later
+  milestone with Iris side by side.)
+- An image passed to a function without a format can't be translated (glslang refuses a
+  format qualifier on a parameter), so Photon's coloured-light `shadowcomp` fails.
+  (Default: keep; inline such calls if more packs do it.)
+- `biome_category` is always 0 (`CAT_NONE`), so packs that pick weather or colours by
+  category (Photon's sandstorms) take their default. (Default: map vanilla biomes to
+  categories if a pack shows it.)
 - A resource-location texture that didn't load when the pack was built (no world yet)
   waits for the next build; a kept pack only reloads the ones that loaded. (Default: keep;
   the app builds the pack with the world's stack.)
@@ -950,8 +1032,10 @@ Remaining `gl_*` names left untouched in BSL: `gl_Position`, `gl_FragCoord`,
   program after includes. (Default: keep the simpler rule until a pack differs.)
 - `MC_GL_VERSION` 460 makes packs pick their newest GLSL paths, some of which may use
   features Aktis can't translate. (Default: keep 460; revisit if a pack breaks on it.)
-- wgpu's default limit of 16 inter-stage varyings: packs with more varyings fail at pipeline
-  creation. (Default: pack scalar varyings when a pack needs it.)
+- Inter-stage varyings: the app asks for the adapter's limit (31 on Apple GPUs); Photon's
+  `deferred4` needs 19 locations once its matrices and structs are split (rule 17), so an
+  adapter with wgpu's default 16 fails that pipeline. (Default: pack scalar varyings when a
+  pack needs it; not yet checked on Windows.)
 - Sampler-name shadowing is tracked per function, not per block scope. (Default: keep.)
 - Smooth lighting and ambient occlusion (vertex colour alpha with `separateAo`) aren't
   computed; terrain gets flat light and AO 1. (Default: add after BSL renders, if the

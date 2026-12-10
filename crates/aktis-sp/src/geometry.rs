@@ -29,7 +29,7 @@ use crate::block_ids::{BlockIdMap, EntityIdMap};
 /// | `entity` | `Unorm16x2` | 6 | `mc_Entity`: block id (−1 if unlisted), render type (−1 block, 1 fluid); stored + 1 |
 /// | `mid_uv` | `Unorm16x2` | 7 | `mc_midTexCoord`: centre of the quad's texture in the atlas |
 /// | `tangent` | `Snorm8x4` | 8 | `at_tangent`: xyz along +u, w handedness |
-/// | `mid_block` | `Snorm8x4` | 9 | `at_midBlock`: (block centre − vertex) × 64, w = −1 |
+/// | `mid_block` | `Snorm8x4` | 9 | `at_midBlock`: (block centre − vertex) × 64, w = the quad's light emission 0–15 (Iris's `BLOCK_EMISSION_ATTRIBUTE`, M24 task 2) |
 ///
 /// `mc_Entity` and `at_midBlock` are whole numbers stored as normalised integers; the
 /// patcher decodes them back to the exact values ([`crate::compile::packed_input`]), so
@@ -421,7 +421,7 @@ fn quad_vertices(
                 snorm8(tangent.z),
                 snorm8(tangent.w),
             ],
-            mid_block: PackVertex::mid_block_bits(mid.extend(-1.0)),
+            mid_block: PackVertex::mid_block_bits(mid.extend(f32::from(quad[i].emission()))),
         }
     })
 }

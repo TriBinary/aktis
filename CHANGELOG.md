@@ -8,6 +8,15 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Shader packs: coloured block light works in BSL (`MULTICOLORED_BLOCKLIGHT`) and
+  Complementary (`COLORED_LIGHTING`). Their shadow programs write the light voxels from
+  the vertex stage, which now runs again as a compute pass (ADR 0054).
+- Shader packs: Photon v1.4, Sildur's Vibrant v2.02 and Complementary Unbound r5.10.1
+  build and render. Photon still shows dark block sides away from the sun.
+- Shader packs: Iris feature flags (`iris.features.required/optional`) define
+  `IRIS_FEATURE_*` for what Aktis supports; a pack that requires a missing one fails with
+  an error naming it. `mc_chunkFade` and the block-emission `at_midBlock.w` are filled.
+
 - Chinese UI: Edit › Language › 简体中文 switches the whole interface to Simplified
   Chinese at once, the macOS menu bar and shader-pack option labels (from the pack's
   `zh_cn.lang`) included. The translation is a first draft awaiting review. A bundled Noto
@@ -454,6 +463,11 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Shader packs: matrix and struct varyings, fragment inputs the vertex stage doesn't
+  write, `vec3` fragment outputs, signed `%`, stage files without `#version`,
+  `packHalf2x16`, 3D custom textures named like a colour buffer, and custom uniforms with
+  `.0.1` matrix indexes or `CAT_*`/`PPT_*` names no longer break a pack.
+
 - Bed items (in frames, displays and hands) drew their foot over their head; the foot is
   now one block behind, as the 26.x item definitions place it.
 - Camera › To player found no player in 26.x saves, which keep player files in
@@ -475,6 +489,9 @@ uses [Semantic Versioning](https://semver.org/).
   instance's real data folder.
 
 ### Changed
+
+- Shader packs: `MC_OS_MAC` is no longer defined on macOS; packs used it to work around
+  Apple's OpenGL, and Complementary turned coloured light off with it.
 
 - Re-centring keeps the overlap: when the camera leaves the middle of the detail area,
   only the chunks entering it are read and swapped into every engine, and the rest stays
