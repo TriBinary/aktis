@@ -7,7 +7,32 @@ use eframe::egui_wgpu::wgpu;
 use super::*;
 use crate::job::{FrameOutput, JobKind, JobTarget, PtJobSettings};
 
-fn gpu() -> Option<GpuContext> {
+/// A test's GPU, held one test at a time. Every test here builds all three engines, and
+/// macOS CI's Metal compiler has failed the path tracer pipeline ("Compilation failed")
+/// when several tests compiled it at once.
+struct TestGpu {
+    ctx: GpuContext,
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+impl std::ops::Deref for TestGpu {
+    type Target = GpuContext;
+    fn deref(&self) -> &GpuContext {
+        &self.ctx
+    }
+}
+
+fn gpu() -> Option<TestGpu> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // A failed test poisons the lock; the next one still gets its turn.
+    let turn = TURN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ctx = device()?;
+    Some(TestGpu { ctx, _turn: turn })
+}
+
+fn device() -> Option<GpuContext> {
     let instance = wgpu::Instance::default();
     let adapter =
         match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))

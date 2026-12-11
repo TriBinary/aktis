@@ -17,6 +17,9 @@ macro_rules! strings {
     ($($name:ident: $en:expr,)*) => {
         /// The UI text of one language: one field per string, named after its English text.
         #[allow(missing_docs)]
+        // The macOS menu bar's strings (`menu_bar.rs`) are read only on macOS; the macOS
+        // build still reports a string nothing reads.
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
         pub(crate) struct Strings {
             $(pub(crate) $name: &'static str,)*
         }

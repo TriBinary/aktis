@@ -270,6 +270,11 @@ any adapter, software included, under a validation error scope and renders nothi
 Windows CI still compiles the WGSL with FXC (DX12). New GPU tests copy the skip from an
 existing `gpu()` helper.
 
+The job-runner tests (`job_runner/tests.rs`) build all three engines each, so their
+`gpu()` hands the GPU to one test at a time (a static lock, kept while the test runs): on
+the macOS runners, the Metal compiler once failed the path tracer pipeline ("Compilation
+failed") while several of them compiled it at the same time.
+
 Tests run in parallel in one process, so a temp folder named only after the process id is
 shared by every test that makes one. Helpers used by more than one test add a per-call
 counter (or a per-test tag) to the name, as `Pack::new` in `pt_gpu.rs` does.

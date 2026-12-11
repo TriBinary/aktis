@@ -123,13 +123,15 @@ jobs=$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)
   cd "$src"
   echo "build-ffmpeg: configuring for $platform" >&2
   ./configure "${common[@]}" "${extra[@]}" >&2
-  make -j"$jobs" ffmpeg >&2
+  # The program's make target carries the .exe suffix on Windows (FFmpeg's EXESUF).
+  make -j"$jobs" "$exe" >&2
 )
 
 tmp="$out.part"
 rm -rf "$tmp"
 mkdir -p "$tmp/licenses/ffmpeg"
-# `make ffmpeg` leaves the stripped binary as ffmpeg(.exe), the unstripped one as ffmpeg_g.
+# `make ffmpeg(.exe)` leaves the stripped binary as ffmpeg(.exe), the unstripped one as
+# ffmpeg_g(.exe).
 cp "$src/$exe" "$tmp/"
 cp "$src/COPYING.LGPLv2.1" "$src/LICENSE.md" "$tmp/licenses/ffmpeg/"
 # LGPL: say where the exact source is and how this binary was built.

@@ -473,6 +473,12 @@ yet smoke-tested by hand (M23). Projects from 0.1.x still open.
 
 ### Fixed
 
+- The bundled ffmpeg didn't build on Windows (`scripts/build-ffmpeg.sh` asked `make` for
+  `ffmpeg`, but on Windows FFmpeg's target is `ffmpeg.exe`), which failed CI's ffmpeg job
+  and would have failed the Windows release packages.
+- Windows clippy failed on the macOS menu bar's strings, which only macOS reads; CI's
+  job-runner GPU tests now take turns, after macOS CI's Metal compiler failed the path
+  tracer pipeline once while several tests compiled it at the same time.
 - Shader packs: matrix and struct varyings, fragment inputs the vertex stage doesn't
   write, `vec3` fragment outputs, signed `%`, stage files without `#version`,
   `packHalf2x16`, 3D custom textures named like a colour buffer, and custom uniforms with
