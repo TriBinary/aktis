@@ -3052,6 +3052,76 @@ mod tests {
         }
     }
 
+    /// Metal inlines every function call into the kernel, so each call site of the heavy
+    /// traversal is compiled again. At 25 copies of `trace_scene` the pipeline took 13 s on
+    /// an M-series Mac and failed on CI's paravirtual GPU ("Compilation failed"); keep the
+    /// copies the entry point reaches low (counted with every call inlined).
+    #[test]
+    fn heavy_functions_are_inlined_few_times() {
+        use std::collections::HashMap;
+
+        fn calls_in(block: &naga::Block, out: &mut HashMap<String, usize>, module: &naga::Module) {
+            for stmt in block.iter() {
+                match stmt {
+                    naga::Statement::Call { function, .. } => {
+                        let name = module.functions[*function].name.clone().unwrap_or_default();
+                        *out.entry(name).or_default() += 1;
+                    }
+                    naga::Statement::Block(b) => calls_in(b, out, module),
+                    naga::Statement::If { accept, reject, .. } => {
+                        calls_in(accept, out, module);
+                        calls_in(reject, out, module);
+                    }
+                    naga::Statement::Switch { cases, .. } => {
+                        for case in cases {
+                            calls_in(&case.body, out, module);
+                        }
+                    }
+                    naga::Statement::Loop {
+                        body, continuing, ..
+                    } => {
+                        calls_in(body, out, module);
+                        calls_in(continuing, out, module);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let source = super::trace_source();
+        let module = naga::front::wgsl::parse_str(&source).unwrap();
+        let mut graph: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        for (_, f) in module.functions.iter() {
+            let mut out = HashMap::new();
+            calls_in(&f.body, &mut out, &module);
+            graph.insert(f.name.clone().unwrap_or_default(), out);
+        }
+        let entry = module
+            .entry_points
+            .iter()
+            .find(|e| e.name == "main")
+            .unwrap();
+        let mut copies: HashMap<String, usize> = HashMap::new();
+        let mut stack: Vec<(String, usize)> = Vec::new();
+        let mut top = HashMap::new();
+        calls_in(&entry.function.body, &mut top, &module);
+        stack.extend(top);
+        while let Some((name, n)) = stack.pop() {
+            *copies.entry(name.clone()).or_default() += n;
+            for (callee, k) in &graph[&name] {
+                stack.push((callee.clone(), n * k));
+            }
+        }
+        for (name, budget) in [
+            ("trace_scene", 8),
+            ("transmittance_to", 3),
+            ("light_sample", 1),
+        ] {
+            let n = copies.get(name).copied().unwrap_or(0);
+            assert!(n <= budget, "{name} is inlined {n} times (budget {budget})");
+        }
+    }
+
     #[test]
     fn display_uniform_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<super::DisplayUniform>() % 16, 0);

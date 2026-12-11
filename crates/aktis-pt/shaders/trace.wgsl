@@ -2864,6 +2864,16 @@ fn shading_bsdf(s: Shading, l: vec3<f32>) -> vec4<f32> {
 }
 
 // Where a shadow ray towards `l` starts: `p`, or through the surface for back-side light.
+// `shading_bsdf` for one of `path_radiance`'s events: scattering in fog or murky water uses
+// the medium's own phase asymmetry `g` (`shading_bsdf` uses the fog's).
+fn event_bsdf(s: Shading, l: vec3<f32>, g: f32) -> vec4<f32> {
+    if s.fog_scatter {
+        let ph = hg_phase(dot(-s.v, l), g);
+        return vec4<f32>(vec3<f32>(ph), ph);
+    }
+    return shading_bsdf(s, l);
+}
+
 fn shadow_origin(s: Shading, l: vec3<f32>) -> vec3<f32> {
     if !s.fog_scatter && dot(s.ng, l) < 0.0 {
         return s.p - s.ng * (2.0 * RAY_OFFSET);
@@ -2921,50 +2931,58 @@ fn light_sample(qi: u32, q: Quad, pmf: f32, s: Shading, last: bool, medium: Medi
     return fp.xyz * emitted(qi, q, uv) * t * (w / pdf);
 }
 
-// A light sample on the quad of light block `b` with quad record `r` (a quad index, or a far
-// light's FAR_LIGHT record), picked with probability `pmf`.
-fn record_sample(b: u32, r: vec4<u32>, pmf: f32, s: Shading, last: bool, medium: Medium)
-    -> vec3<f32> {
-    if r.x == FAR_LIGHT {
-        return light_sample(FAR_QUAD, far_light_quad(b, r), pmf, s, last, medium);
-    }
-    return light_sample(r.x, quads[r.x], pmf, s, last, medium);
-}
-
 // Next event estimation for the glowing quads at shading point `s`, by the light mode:
 // one (a block from the light grid, one of its quads by share), one block (every quad of
 // the picked block) or all (every light quad). Records `last_p` for the hit side's MIS.
+// Every mode runs the one `light_sample` call in the loop below: Metal inlines each call
+// site of the shadow-ray code, and every copy adds to the kernel's compile time.
 fn sample_lights(s: Shading, last: bool, medium: Medium) -> vec3<f32> {
     last_p = s.p;
     let mode = frame.lights.w;
     var sum = vec3<f32>(0.0);
+    // The light records to sample: `count` of them from `first`, or the one in `single`.
+    var count = 1u;
+    var first = 0u;
+    var single = vec4<u32>(0u);
+    var pmf = 1.0;
+    var b = 0u;
     if mode == 3u {
-        let first = frame.light_layout.x;
         // The near quads only (far lights are left to bounces in this mode).
-        for (var k = 0u; k < frame.light_layout.w; k++) {
-            let qi = lights[first + k].x;
-            sum += light_sample(qi, quads[qi], 1.0, s, last, medium);
+        first = frame.light_layout.x;
+        count = frame.light_layout.w;
+    } else {
+        let cell = light_cell(s.p);
+        let fcell = far_light_cell(s.p);
+        b = pick_block(cell, fcell);
+        pmf = block_pmf(b, cell, fcell);
+        if mode == 2u {
+            let block = lights[2u * b];
+            first = frame.light_layout.x + block.x;
+            count = block.y;
+        } else {
+            single = lights[pick_quad(b, rand())];
+            if single.x != FAR_LIGHT {
+                pmf *= bitcast<f32>(single.y);
+            }
         }
-        return sum;
     }
-    let cell = light_cell(s.p);
-    let fcell = far_light_cell(s.p);
-    let b = pick_block(cell, fcell);
-    let pmf = block_pmf(b, cell, fcell);
-    if mode == 2u {
-        let block = lights[2u * b];
-        let first = frame.light_layout.x + block.x;
-        for (var k = 0u; k < block.y; k++) {
-            sum += record_sample(b, lights[first + k], pmf, s, last, medium);
+    for (var k = 0u; k < count; k++) {
+        var r = single;
+        if mode >= 2u {
+            r = lights[first + k];
         }
-        return sum;
+        // A quad index, or (not in mode 3) a far light's FAR_LIGHT record.
+        var qi = r.x;
+        var q: Quad;
+        if mode != 3u && r.x == FAR_LIGHT {
+            qi = FAR_QUAD;
+            q = far_light_quad(b, r);
+        } else {
+            q = quads[r.x];
+        }
+        sum += light_sample(qi, q, pmf, s, last, medium);
     }
-    let r = lights[pick_quad(b, rand())];
-    var share = 1.0;
-    if r.x != FAR_LIGHT {
-        share = bitcast<f32>(r.y);
-    }
-    return record_sample(b, r, pmf * share, s, last, medium);
+    return sum;
 }
 
 // Denoiser features of the current path sample (see path_radiance).
@@ -3127,6 +3145,11 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                 scatter_t = ts;
             }
         }
+        // Each event (fog or water scattering, a cloud box, a surface) sets up `sh`; one copy of
+        // the light sampling below then serves them all. Metal inlines every call, so each
+        // extra call site of the shadow-ray code multiplies the kernel's compile time.
+        var sh: Shading;
+        var surface_albedo = vec3<f32>(0.0);
         if scatter_t < BIG {
             let p = ro + rd * scatter_t;
             throughput *= scatter_albedo;
@@ -3139,36 +3162,250 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
                     break;
                 }
             }
-            if has_sun {
-                let l = sample_sun_dir();
-                let ph = hg_phase(dot(rd, l), g);
-                var w = 1.0;
-                if sun_mis && sun_pdf > 0.0 && bounce < frame.config.x {
-                    w = power_heuristic(sun_pdf, ph);
+            sh = Shading(p, rd, rd, -rd, lambert(vec3<f32>(1.0)), false, 0.0, true);
+        } else if cloud.t >= 0.0 {
+            // A cloud box's white diffuse surface: Lambert with the sun, image-sky and glowing
+            // quad samples a surface gets, then a cosine-sampled bounce.
+            let n = cloud.n;
+            let p = ro + rd * cloud.t + n * RAY_OFFSET;
+            let albedo = vec3<f32>(CLOUD_ALBEDO);
+            if !recorded {
+                recorded = true;
+                path_depth = distance(origin, ro + rd * cloud.t);
+                feature_albedo = clamp(throughput * albedo, vec3<f32>(0.0), vec3<f32>(1.0));
+                feature_normal = n;
+                if features_only {
+                    break;
                 }
-                radiance += to_sun(throughput * ph * sun * sun_transmittance(p, l, medium) * w);
             }
-            if env_sampling() {
-                // Image sky light, weighted against the phase-sampled bounce.
-                let es = sample_env();
-                if es.w > 0.0 {
-                    let ph = hg_phase(dot(rd, es.xyz), g);
-                    var w = 1.0;
-                    if bounce < frame.config.x {
-                        w = power_heuristic(es.w, ph);
+            sh = Shading(p, n, n, -rd, lambert(albedo), false, 0.0, false);
+        } else {
+            if !h.found {
+                if !recorded {
+                    feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
+                }
+                if bounce == 0u && frame.sky_mode.y != 0u {
+                    // Transparent background: nothing behind, alpha 0 (fog scattering before
+                    // this point made it 1, so the mean is 1 − the fog's transmittance).
+                    path_alpha = 0.0;
+                    break;
+                }
+                var sky = sky_radiance(rd);
+                if env_sampling() && bounce > 0u {
+                    // Also reached by the image sky's light samples: weighted against them. After
+                    // water since the last bounce: reflected, no sample takes that path (counts);
+                    // refracted, the unbent samples counted it (as for the sun disk).
+                    if spec_chain {
+                        sky *= select(1.0, 0.0, refracted);
+                    } else {
+                        sky *= power_heuristic(last_pdf, env_pdf(rd));
                     }
-                    radiance += to_sky(throughput * ph * sky_radiance(es.xyz)
-                        * transmittance(p, es.xyz, medium) * (w / es.w));
                 }
-            }
-            if frame.lights.x > 0u {
-                let last = bounce == frame.config.x;
-                radiance += to_block(throughput * sample_lights(Shading(p, rd, rd, -rd,
-                    lambert(vec3<f32>(1.0)), false, 0.0, true), last, medium));
-            }
-            if bounce == frame.config.x {
+                let in_disk = dot(rd, frame.light.xyz) >= frame.sun_light.w;
+                // The sun disk and the moon belong to the sun's light group, the rest to the sky's
+                // (M15 task 4).
+                var disk = vec3<f32>(0.0);
+                if bounce == 0u {
+                    // Seen directly (M12 task 6): the seen multipliers, not the lighting ones.
+                    // At night the moon's texture and the stars (M12 task 10).
+                    sky *= frame.sky_scale.y;
+                    if frame.light.w > 0.5 {
+                        disk = moon_seen(rd);
+                        sky += stars_seen(rd);
+                    } else if in_disk {
+                        disk = frame.sun_disk.rgb * frame.sky_scale.z;
+                    }
+                } else if spec_chain {
+                    // Reflected off water or glass after a bounce: no shadow ray takes that path,
+                    // count it. Refracted: the shadow rays (unbent) counted it already, except in
+                    // the high-quality sun mode, where they stop at water and glass (caustics).
+                    if in_disk && (!refracted || frame.config2.x == 2u) {
+                        disk = frame.sun_disk.rgb;
+                    }
+                } else if last_sun_mis && in_disk && sun_pdf > 0.0 {
+                    // A BRDF-sampled bounce found the sun: weighted against the sun's own samples.
+                    disk = frame.sun_disk.rgb * power_heuristic(last_pdf, sun_pdf);
+                }
+                radiance += to_sky(throughput * sky) + to_sun(throughput * disk);
                 break;
             }
+            let q = hit_quad(h);
+            if is_water(q) && passes < MAX_PASS_THROUGH {
+                passes++;
+                var nf = normalize(cross(quad_a(q), quad_b(q)));
+                let entering = dot(rd, nf) < 0.0;
+                if !entering {
+                    nf = -nf;
+                }
+                let eta = select(WATER_IOR, 1.0 / WATER_IOR, entering);
+                let hit_p = ro + rd * h.t;
+                seg_t += h.t;
+                spec_chain = true;
+                // Waves tilt the normal the path reflects and refracts about (M13 task 1); offsets
+                // keep using the flat one.
+                let ns = water_normal(hit_p, nf, rd, eta);
+                let refr = refract(rd, ns, eta);
+                if rand() < fresnel_dielectric(-dot(rd, ns), eta) || dot(refr, refr) == 0.0 {
+                    rd = reflect(rd, ns);
+                    ro = hit_p + nf * RAY_OFFSET;
+                } else {
+                    rd = normalize(refr);
+                    ro = hit_p - nf * RAY_OFFSET;
+                    refracted = true;
+                    if entering {
+                        medium = Medium(true, water_sigma(q), false);
+                    } else {
+                        medium = air();
+                    }
+                }
+                continue;
+            }
+            let c = hit_color(q, h);
+            let mi = material_index(h.quad);
+            let glass = mat_refractive(mi) && frame.config2.y != 0u;
+            if glass && passes < MAX_PASS_THROUGH && rand() >= c.a {
+                // Refractive glass (M14 task 2): a clear texel is a smooth dielectric surface,
+                // like water; inside, the glass's tint absorbs. Not a bounce.
+                passes++;
+                var nf = normalize(cross(quad_a(q), quad_b(q)));
+                let entering = dot(rd, nf) < 0.0;
+                if !entering {
+                    nf = -nf;
+                }
+                let ior = glass_ior(mi);
+                let eta = select(ior, 1.0 / ior, entering);
+                let hit_p = ro + rd * h.t;
+                seg_t += h.t;
+                spec_chain = true;
+                let refr = refract(rd, nf, eta);
+                if rand() < fresnel_dielectric(-dot(rd, nf), eta) || dot(refr, refr) == 0.0 {
+                    rd = reflect(rd, nf);
+                    ro = hit_p + nf * RAY_OFFSET;
+                } else {
+                    rd = normalize(refr);
+                    ro = hit_p - nf * RAY_OFFSET;
+                    refracted = true;
+                    if entering {
+                        outer = medium;
+                        medium = glass_medium(c);
+                    } else if medium.glass {
+                        medium = outer;
+                    }
+                }
+                continue;
+            }
+            if !glass && is_translucent(q) && passes < MAX_PASS_THROUGH && rand() >= c.a {
+                throughput *= c.rgb;
+                ro = ro + rd * (h.t + RAY_OFFSET);
+                seg_t += h.t + RAY_OFFSET;
+                passes++;
+                continue;
+            }
+            let albedo = c.rgb;
+            // LabPBR `_s` texel of the hit (the default, no emission, without PBR).
+            var spec = DEFAULT_SPECULAR;
+            if use_pbr {
+                spec = sample_specular_map(q, h.uv, 0.0);
+            }
+            // The block's light level or the map's emission, whichever is brighter, or the
+            // override's; × the block light strength.
+            let emission = quad_emission(h.quad, q, spec);
+            // After a bounce, a glowing quad that light sampling could have chosen is weighted
+            // against that strategy (power heuristic).
+            var emission_weight = 1.0;
+            if bounce > 0u && emission > 0.0 {
+                if spec_chain {
+                    // Through water: refracted paths were counted by the (unbent) light samples;
+                    // reflected ones can't be, so they count fully.
+                    if refracted && frame.lights.x > 0u {
+                        emission_weight = 0.0;
+                    }
+                } else {
+                    let lp = light_pdf(h.quad, q, seg_t + h.t,
+                        dot(normalize(cross(quad_a(q), quad_b(q))), rd));
+                    if lp > 0.0 {
+                        emission_weight = power_heuristic(last_pdf, lp);
+                    }
+                }
+            }
+            radiance += to_block_seen(throughput * albedo * (emission * EMISSION_RADIANCE) * emission_weight, bounce == 0u);
+
+            // Geometric normal on the ray's side: ray offsets and what's above the surface.
+            var ng = normalize(cross(quad_a(q), quad_b(q)));
+            if dot(ng, rd) > 0.0 {
+                ng = -ng;
+            }
+            // Shading normal and material: from the LabPBR maps when the world has them.
+            var n = ng;
+            var mat = lambert(albedo);
+            if use_pbr {
+                let m = decode_normal(sample_normal_map(q, h.uv, 0.0));
+                n = shading_normal(tangent_frame(q), m, ng, -rd);
+                mat = material_from(albedo, spec);
+            }
+            // Material overrides (M14 task 1): the BRDF code also runs without PBR for quads
+            // whose override sets smoothness, metalness or ior.
+            let mat_pbr = use_pbr || mat_shapes_brdf(mi);
+            mat = apply_override(mat, mi);
+            // Subsurface scattering (M14 task 3): the override's, else the LabPBR SSS channel.
+            var sss = 0.0;
+            if use_pbr {
+                sss = labpbr_sss(spec);
+            }
+            if mi != 0u && mat_b(mi).y >= 0.0 {
+                sss = mat_b(mi).y;
+            }
+            sh = Shading(ro + rd * h.t + ng * RAY_OFFSET, n, ng, -rd, mat, mat_pbr, sss, false);
+            surface_albedo = albedo;
+            if !recorded {
+                recorded = true;
+                path_depth = distance(origin, ro + rd * h.t);
+                feature_albedo = clamp(throughput * feature_reflectance(mat), vec3<f32>(0.0),
+                    vec3<f32>(1.0));
+                feature_normal = n;
+                if features_only {
+                    break;
+                }
+            }
+        }
+        if has_sun {
+            let l = sample_sun_dir();
+            let fp = event_bsdf(sh, l, g);
+            if fp.w > 0.0 {
+                var w = 1.0;
+                if (sun_mis || sh.use_pbr) && sun_pdf > 0.0 && bounce < frame.config.x {
+                    w = power_heuristic(sun_pdf, fp.w);
+                }
+                radiance += to_sun(throughput * fp.xyz * sun
+                    * sun_transmittance(shadow_origin(sh, l), l, medium) * w);
+            }
+        }
+        if env_sampling() {
+            // Image sky light (M12 task 2), weighted against the sampled bounce (full weight
+            // at the last vertex, which doesn't bounce).
+            let es = sample_env();
+            let l = es.xyz;
+            if es.w > 0.0 {
+                let fp = event_bsdf(sh, l, g);
+                if fp.w > 0.0 {
+                    var w = 1.0;
+                    if bounce < frame.config.x {
+                        w = power_heuristic(es.w, fp.w);
+                    }
+                    radiance += to_sky(throughput * fp.xyz * sky_radiance(l)
+                        * transmittance(shadow_origin(sh, l), l, medium) * (w / es.w));
+                }
+            }
+        }
+        if frame.lights.x > 0u {
+            let last = bounce == frame.config.x;
+            radiance += to_block(throughput * sample_lights(sh, last, medium));
+        }
+        if bounce == frame.config.x {
+            break;
+        }
+        if scatter_t < BIG {
+            let p = sh.p;
             last_sun_mis = sun_mis;
             let nd = hg_sample(rd, g);
             last_pdf = hg_phase(dot(rd, nd), g);
@@ -3189,52 +3426,9 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             continue;
         }
         if cloud.t >= 0.0 {
-            // A cloud box's white diffuse surface: Lambert with the sun, image-sky and glowing
-            // quad samples a surface gets, then a cosine-sampled bounce.
-            let n = cloud.n;
-            let p = ro + rd * cloud.t + n * RAY_OFFSET;
-            let albedo = vec3<f32>(CLOUD_ALBEDO);
-            if !recorded {
-                recorded = true;
-                path_depth = distance(origin, ro + rd * cloud.t);
-                feature_albedo = clamp(throughput * albedo, vec3<f32>(0.0), vec3<f32>(1.0));
-                feature_normal = n;
-                if features_only {
-                    break;
-                }
-            }
-            if has_sun {
-                let l = sample_sun_dir();
-                let c = dot(n, l);
-                if c > 0.0 {
-                    var w = 1.0;
-                    if sun_mis && sun_pdf > 0.0 && bounce < frame.config.x {
-                        w = power_heuristic(sun_pdf, c / PI);
-                    }
-                    radiance += to_sun(throughput * albedo / PI * c * sun
-                        * sun_transmittance(p, l, medium) * w);
-                }
-            }
-            if env_sampling() {
-                let es = sample_env();
-                let c = dot(n, es.xyz);
-                if es.w > 0.0 && c > 0.0 {
-                    var w = 1.0;
-                    if bounce < frame.config.x {
-                        w = power_heuristic(es.w, c / PI);
-                    }
-                    radiance += to_sky(throughput * albedo / PI * c * sky_radiance(es.xyz)
-                        * transmittance(p, es.xyz, medium) * (w / es.w));
-                }
-            }
-            if frame.lights.x > 0u {
-                let last = bounce == frame.config.x;
-                radiance += to_block(throughput * sample_lights(Shading(p, n, n, -rd, lambert(albedo),
-                    false, 0.0, false), last, medium));
-            }
-            if bounce == frame.config.x {
-                break;
-            }
+            let n = sh.n;
+            let p = sh.p;
+            let albedo = sh.mat.albedo;
             last_sun_mis = sun_mis;
             let nd = cosine_dir(n);
             last_pdf = max(dot(n, nd), 0.0) / PI;
@@ -3255,232 +3449,14 @@ fn path_radiance(origin: vec3<f32>, dir: vec3<f32>, features_only: bool) -> vec3
             bounce++;
             continue;
         }
-        if !h.found {
-            if !recorded {
-                feature_albedo = clamp(throughput, vec3<f32>(0.0), vec3<f32>(1.0));
-            }
-            if bounce == 0u && frame.sky_mode.y != 0u {
-                // Transparent background: nothing behind, alpha 0 (fog scattering before
-                // this point made it 1, so the mean is 1 − the fog's transmittance).
-                path_alpha = 0.0;
-                break;
-            }
-            var sky = sky_radiance(rd);
-            if env_sampling() && bounce > 0u {
-                // Also reached by the image sky's light samples: weighted against them. After
-                // water since the last bounce: reflected, no sample takes that path (counts);
-                // refracted, the unbent samples counted it (as for the sun disk).
-                if spec_chain {
-                    sky *= select(1.0, 0.0, refracted);
-                } else {
-                    sky *= power_heuristic(last_pdf, env_pdf(rd));
-                }
-            }
-            let in_disk = dot(rd, frame.light.xyz) >= frame.sun_light.w;
-            // The sun disk and the moon belong to the sun's light group, the rest to the sky's
-            // (M15 task 4).
-            var disk = vec3<f32>(0.0);
-            if bounce == 0u {
-                // Seen directly (M12 task 6): the seen multipliers, not the lighting ones.
-                // At night the moon's texture and the stars (M12 task 10).
-                sky *= frame.sky_scale.y;
-                if frame.light.w > 0.5 {
-                    disk = moon_seen(rd);
-                    sky += stars_seen(rd);
-                } else if in_disk {
-                    disk = frame.sun_disk.rgb * frame.sky_scale.z;
-                }
-            } else if spec_chain {
-                // Reflected off water or glass after a bounce: no shadow ray takes that path,
-                // count it. Refracted: the shadow rays (unbent) counted it already, except in
-                // the high-quality sun mode, where they stop at water and glass (caustics).
-                if in_disk && (!refracted || frame.config2.x == 2u) {
-                    disk = frame.sun_disk.rgb;
-                }
-            } else if last_sun_mis && in_disk && sun_pdf > 0.0 {
-                // A BRDF-sampled bounce found the sun: weighted against the sun's own samples.
-                disk = frame.sun_disk.rgb * power_heuristic(last_pdf, sun_pdf);
-            }
-            radiance += to_sky(throughput * sky) + to_sun(throughput * disk);
-            break;
-        }
-        let q = hit_quad(h);
-        if is_water(q) && passes < MAX_PASS_THROUGH {
-            passes++;
-            var nf = normalize(cross(quad_a(q), quad_b(q)));
-            let entering = dot(rd, nf) < 0.0;
-            if !entering {
-                nf = -nf;
-            }
-            let eta = select(WATER_IOR, 1.0 / WATER_IOR, entering);
-            let hit_p = ro + rd * h.t;
-            seg_t += h.t;
-            spec_chain = true;
-            // Waves tilt the normal the path reflects and refracts about (M13 task 1); offsets
-            // keep using the flat one.
-            let ns = water_normal(hit_p, nf, rd, eta);
-            let refr = refract(rd, ns, eta);
-            if rand() < fresnel_dielectric(-dot(rd, ns), eta) || dot(refr, refr) == 0.0 {
-                rd = reflect(rd, ns);
-                ro = hit_p + nf * RAY_OFFSET;
-            } else {
-                rd = normalize(refr);
-                ro = hit_p - nf * RAY_OFFSET;
-                refracted = true;
-                if entering {
-                    medium = Medium(true, water_sigma(q), false);
-                } else {
-                    medium = air();
-                }
-            }
-            continue;
-        }
-        let c = hit_color(q, h);
-        let mi = material_index(h.quad);
-        let glass = mat_refractive(mi) && frame.config2.y != 0u;
-        if glass && passes < MAX_PASS_THROUGH && rand() >= c.a {
-            // Refractive glass (M14 task 2): a clear texel is a smooth dielectric surface,
-            // like water; inside, the glass's tint absorbs. Not a bounce.
-            passes++;
-            var nf = normalize(cross(quad_a(q), quad_b(q)));
-            let entering = dot(rd, nf) < 0.0;
-            if !entering {
-                nf = -nf;
-            }
-            let ior = glass_ior(mi);
-            let eta = select(ior, 1.0 / ior, entering);
-            let hit_p = ro + rd * h.t;
-            seg_t += h.t;
-            spec_chain = true;
-            let refr = refract(rd, nf, eta);
-            if rand() < fresnel_dielectric(-dot(rd, nf), eta) || dot(refr, refr) == 0.0 {
-                rd = reflect(rd, nf);
-                ro = hit_p + nf * RAY_OFFSET;
-            } else {
-                rd = normalize(refr);
-                ro = hit_p - nf * RAY_OFFSET;
-                refracted = true;
-                if entering {
-                    outer = medium;
-                    medium = glass_medium(c);
-                } else if medium.glass {
-                    medium = outer;
-                }
-            }
-            continue;
-        }
-        if !glass && is_translucent(q) && passes < MAX_PASS_THROUGH && rand() >= c.a {
-            throughput *= c.rgb;
-            ro = ro + rd * (h.t + RAY_OFFSET);
-            seg_t += h.t + RAY_OFFSET;
-            passes++;
-            continue;
-        }
-        let albedo = c.rgb;
-        // LabPBR `_s` texel of the hit (the default, no emission, without PBR).
-        var spec = DEFAULT_SPECULAR;
-        if use_pbr {
-            spec = sample_specular_map(q, h.uv, 0.0);
-        }
-        // The block's light level or the map's emission, whichever is brighter, or the
-        // override's; × the block light strength.
-        let emission = quad_emission(h.quad, q, spec);
-        // After a bounce, a glowing quad that light sampling could have chosen is weighted
-        // against that strategy (power heuristic).
-        var emission_weight = 1.0;
-        if bounce > 0u && emission > 0.0 {
-            if spec_chain {
-                // Through water: refracted paths were counted by the (unbent) light samples;
-                // reflected ones can't be, so they count fully.
-                if refracted && frame.lights.x > 0u {
-                    emission_weight = 0.0;
-                }
-            } else {
-                let lp = light_pdf(h.quad, q, seg_t + h.t,
-                    dot(normalize(cross(quad_a(q), quad_b(q))), rd));
-                if lp > 0.0 {
-                    emission_weight = power_heuristic(last_pdf, lp);
-                }
-            }
-        }
-        radiance += to_block_seen(throughput * albedo * (emission * EMISSION_RADIANCE) * emission_weight, bounce == 0u);
-
-        // Geometric normal on the ray's side: ray offsets and what's above the surface.
-        var ng = normalize(cross(quad_a(q), quad_b(q)));
-        if dot(ng, rd) > 0.0 {
-            ng = -ng;
-        }
-        // Shading normal and material: from the LabPBR maps when the world has them.
-        var n = ng;
-        var mat = lambert(albedo);
-        if use_pbr {
-            let m = decode_normal(sample_normal_map(q, h.uv, 0.0));
-            n = shading_normal(tangent_frame(q), m, ng, -rd);
-            mat = material_from(albedo, spec);
-        }
-        // Material overrides (M14 task 1): the BRDF code also runs without PBR for quads
-        // whose override sets smoothness, metalness or ior.
-        let mat_pbr = use_pbr || mat_shapes_brdf(mi);
-        mat = apply_override(mat, mi);
-        // Subsurface scattering (M14 task 3): the override's, else the LabPBR SSS channel.
-        var sss = 0.0;
-        if use_pbr {
-            sss = labpbr_sss(spec);
-        }
-        if mi != 0u && mat_b(mi).y >= 0.0 {
-            sss = mat_b(mi).y;
-        }
-        let sh = Shading(ro + rd * h.t + ng * RAY_OFFSET, n, ng, -rd, mat, mat_pbr, sss, false);
-        if !recorded {
-            recorded = true;
-            path_depth = distance(origin, ro + rd * h.t);
-            feature_albedo = clamp(throughput * feature_reflectance(mat), vec3<f32>(0.0),
-                vec3<f32>(1.0));
-            feature_normal = n;
-            if features_only {
-                break;
-            }
-        }
-        let v = -rd;
+        let v = sh.v;
         let p = sh.p;
-        if has_sun {
-            let l = sample_sun_dir();
-            // Light from below the geometric surface reaches it only through subsurface
-            // scattering, whatever the normal map says.
-            let fp = shading_bsdf(sh, l);
-            if fp.w > 0.0 {
-                var w = 1.0;
-                if (sun_mis || mat_pbr) && sun_pdf > 0.0 && bounce < frame.config.x {
-                    w = power_heuristic(sun_pdf, fp.w);
-                }
-                radiance += to_sun(throughput * fp.xyz * sun
-                    * sun_transmittance(shadow_origin(sh, l), l, medium) * w);
-            }
-        }
-        if env_sampling() {
-            // Image sky light (M12 task 2), weighted against the BRDF-sampled bounce (full
-            // weight at the last vertex, which doesn't bounce).
-            let es = sample_env();
-            let l = es.xyz;
-            if es.w > 0.0 {
-                let fp = shading_bsdf(sh, l);
-                if fp.w > 0.0 {
-                    var w = 1.0;
-                    if bounce < frame.config.x {
-                        w = power_heuristic(es.w, fp.w);
-                    }
-                    radiance += to_sky(throughput * fp.xyz * sky_radiance(l)
-                        * transmittance(shadow_origin(sh, l), l, medium) * (w / es.w));
-                }
-            }
-        }
-        if frame.lights.x > 0u {
-            let last = bounce == frame.config.x;
-            radiance += to_block(throughput * sample_lights(sh, last, medium));
-        }
-        if bounce == frame.config.x {
-            break;
-        }
+        let n = sh.n;
+        let ng = sh.ng;
+        let mat = sh.mat;
+        let mat_pbr = sh.use_pbr;
+        let sss = sh.sss;
+        let albedo = surface_albedo;
         // Subsurface: with probability sss the bounce leaves through the back (diffuse).
         var back = false;
         if sss > 0.0 {

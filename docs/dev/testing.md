@@ -274,9 +274,15 @@ existing `gpu()` helper.
 In `aktis-app`, every test that makes a device takes a turn first
 (`crate::gpu_turn::take()`, a lock held while the test runs): the job-runner tests (in their
 `gpu()`), `renders_a_project_without_a_window` and
-`released_geometry_is_rebuilt_without_compiling_again`. On the macOS runners' paravirtual GPU,
-several of them building the path tracer at once made the Metal compiler fail
-("Compilation failed") and lost devices. New GPU tests in `aktis-app` take a turn too.
+`released_geometry_is_rebuilt_without_compiling_again`, so only one device builds pipelines on
+the macOS runners' paravirtual GPU at a time. New GPU tests in `aktis-app` take a turn too.
+
+Metal inlines every function call, so each call site of the path tracer's traversal is
+compiled again. With 25 inlined copies of `trace_scene` the path tracer's pipeline took 13 s
+on an M-series Mac, and the macOS runners' Metal compiler gave up ("Compilation failed", then
+a lost device). `aktis-pt`'s `heavy_functions_are_inlined_few_times` counts, with naga, how
+many copies the entry point reaches with every call inlined and fails above a budget
+(`trace_scene` 8, `transmittance_to` 3, `light_sample` 1).
 
 Tests run in parallel in one process, so a temp folder named only after the process id is
 shared by every test that makes one. Helpers used by more than one test add a per-call

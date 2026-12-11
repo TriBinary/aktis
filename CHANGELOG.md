@@ -481,8 +481,12 @@ yet smoke-tested by hand (M23). Projects from 0.1.x still open.
   minutes to compile, which hung CI's Windows tests and would have stalled the first
   path-traced render. ADR 0055.
 - Windows clippy failed on the macOS menu bar's strings, which only macOS reads.
-- For contributors: `aktis-app`'s GPU tests take turns, after several of them building the
-  path tracer at once made macOS CI's Metal compiler fail and lost the GPU device.
+- The path tracer's shader compiles about 8× faster on macOS (1.7 s instead of 13 s on an
+  M-series Mac): fog, cloud and surface events share one copy of the sun, sky-image and
+  glowing-block sampling, and every light mode one light sample. Metal had compiled the
+  scene traversal 25 times; on CI's virtual GPU it gave up. Renders are unchanged.
+- For contributors: `aktis-app`'s GPU tests take turns, and a test keeps the number of
+  inlined copies of the path tracer's heavy functions under a budget.
 - Shader packs: matrix and struct varyings, fragment inputs the vertex stage doesn't
   write, `vec3` fragment outputs, signed `%`, stage files without `#version`,
   `packHalf2x16`, 3D custom textures named like a colour buffer, and custom uniforms with
