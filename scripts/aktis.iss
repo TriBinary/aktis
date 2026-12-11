@@ -4,8 +4,8 @@
 ;        /DOutputBaseFilename=<name> scripts\aktis.iss
 ;
 ; <folder with aktis.exe> is the packaged release folder: the binary, the OIDN DLLs
-; (scripts/bundle-oidn.sh), ffmpeg.exe (scripts/build-ffmpeg.sh), README, CHANGELOG, the
-; licences, licenses/fonts/ and licenses/ffmpeg/.
+; (scripts/bundle-oidn.sh), ffmpeg.exe (scripts/build-ffmpeg.sh), dxcompiler.dll (ADR 0055),
+; README, CHANGELOG, the licences, licenses/fonts/, licenses/ffmpeg/ and licenses/dxc/.
 
 #ifndef AppVersion
   #error Pass /DAppVersion=<version>

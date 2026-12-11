@@ -7,9 +7,8 @@ use eframe::egui_wgpu::wgpu;
 use super::*;
 use crate::job::{FrameOutput, JobKind, JobTarget, PtJobSettings};
 
-/// A test's GPU, held one test at a time. Every test here builds all three engines, and
-/// macOS CI's Metal compiler has failed the path tracer pipeline ("Compilation failed")
-/// when several tests compiled it at once.
+/// A test's GPU with its turn ([`crate::gpu_turn`]): every test here builds all three
+/// engines.
 struct TestGpu {
     ctx: GpuContext,
     _turn: std::sync::MutexGuard<'static, ()>,
@@ -23,11 +22,7 @@ impl std::ops::Deref for TestGpu {
 }
 
 fn gpu() -> Option<TestGpu> {
-    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    // A failed test poisons the lock; the next one still gets its turn.
-    let turn = TURN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let turn = crate::gpu_turn::take();
     let ctx = device()?;
     Some(TestGpu { ctx, _turn: turn })
 }

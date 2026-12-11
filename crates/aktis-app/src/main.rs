@@ -12,6 +12,8 @@ mod ffmpeg;
 mod fly;
 mod focus;
 mod gizmo;
+#[cfg(test)]
+mod gpu_turn;
 mod headless;
 mod history;
 mod inspect;

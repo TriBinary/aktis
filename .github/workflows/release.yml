@@ -125,6 +125,13 @@ jobs:
         run: |
           dir=$(scripts/build-ffmpeg.sh ${{ matrix.ffmpeg }})
           echo "FFMPEG_DIR=$(cygpath -m "$dir")" >> "$GITHUB_ENV"
+      # DXC for DX12 shaders: crates/aktis-render/build.rs downloads the pinned release into
+      # .dxc/auto on Windows builds (ADR 0055).
+      - uses: actions/cache@v4
+        if: runner.os == 'Windows'
+        with:
+          path: .dxc
+          key: dxc-${{ hashFiles('crates/aktis-render/build.rs') }}
       # `denoise` is a default feature; OIDN_DIR above replaces .cargo/config.toml's.
       - name: Build
         run: cargo build --release --locked -p aktis-app --target ${{ matrix.target }}
@@ -147,6 +154,10 @@ jobs:
           scripts/bundle-oidn.sh "$OIDN_POSIX_DIR" "stage/$name"
           # Video export: aktis.exe finds ffmpeg.exe next to itself (ADR 0024).
           cp "$FFMPEG_DIR/ffmpeg.exe" "stage/$name/"
+          # DX12 shaders: wgpu loads dxcompiler.dll from next to aktis.exe (ADR 0055).
+          cp .dxc/auto/bin/x64/dxcompiler.dll "stage/$name/"
+          mkdir -p "stage/$name/licenses/dxc"
+          cp .dxc/auto/LICENSE*.txt "stage/$name/licenses/dxc/"
           mkdir -p "stage/$name/licenses/ffmpeg"
           cp "$FFMPEG_DIR"/licenses/ffmpeg/* "stage/$name/licenses/ffmpeg/"
           # The bundled fonts' SIL OFL texts (ADR 0023).

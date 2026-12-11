@@ -72,6 +72,7 @@ used.
 | GFS Didot, Greek/Latin subset | SIL OFL 1.1 | app | The ΑΚΤΙΣ banner. Subset with fontTools; name table (with licence) kept. |
 | Noto Sans SC, regular, GB2312 subset | SIL OFL 1.1 | app | Chinese text (M23 task 5, ADR 0053), 2.45 MB. Pinned to weight 400 and subset with fontTools; name table (with licence) kept. |
 
+| DXC `dxcompiler.dll` v1.9.2609 (Windows) | LLVM Release License (NCSA) and MIT, per the archive's licence files | render (loaded by wgpu at run time) | Windows only (ADR 0055). `crates/aktis-render/build.rs` downloads Microsoft's release archive into `.dxc/auto` (SHA-256 checked) and puts the DLL next to the binaries; releases ship it next to `aktis.exe` with the licence files in `licenses/dxc/`. Without it wgpu uses FXC. Not a Cargo dependency, not in the repository. |
 | ffmpeg 9.1 (LGPL build, executable) | GNU LGPL 2.1+ | app (child process) | Releases only, next to `aktis` (ADR 0024). Built by `scripts/build-ffmpeg.sh` from the pinned source (SHA-256 checked): no GPL or non-free parts, H.264/H.265 through VideoToolbox (macOS) or Media Foundation (Windows), ProRes with `prores_ks`. Licence texts and `SOURCE.txt` in `licenses/ffmpeg/`; the source archive is attached to each GitHub Release. Not a Cargo dependency, not in the repository. |
 
 The fonts live in `crates/aktis-app/assets/fonts/` with their licence texts and a README giving

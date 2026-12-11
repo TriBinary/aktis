@@ -65,7 +65,8 @@ delta, frame index) in `FrameInput`; no other layer changes (ADR 0018,
 | Check `adapter.features()` / `limits()` before using optional features, and provide a fallback | Metal and DX12 differ (e.g. binding limits, hardware ray queries) |
 | Direct draws use `base_vertex` and a non-zero first instance (preview, ADR 0006) | Supported on Metal, DX12 and Vulkan |
 | No hardware ray-tracing requirement | Voxel traversal works on every GPU; hardware RT may be an optional speed-up later |
-| In WGSL, never write a vector component with a runtime index (`v[k] = …`); use a masked `select` | FXC (DX12) fails with X3500 "array reference cannot be used as an l-value"; Metal accepts it, so only Windows CI catches it |
+| In WGSL, never write a vector component with a runtime index (`v[k] = …`); use a masked `select` | FXC (DX12) fails with X3500 "array reference cannot be used as an l-value"; Metal accepts it, so only Windows CI catches it. FXC is only the fallback since ADR 0055, but it still runs when DXC is missing |
+| On Windows, DX12 shaders compile with DXC: `aktis-render`'s build script fetches the pinned `dxcompiler.dll` and releases ship it next to `aktis.exe` (ADR 0055) | wgpu falls back to FXC without it, which takes many minutes on the path tracer |
 | Keep shader-pack translation backend-neutral (GLSL → SPIR-V → naga) | Same pipeline on Metal and DX12 |
 | Paths via `std::path` + `directories`; never hard-code `/` or `\` | Windows and macOS file layouts differ |
 | Native libraries behind a Cargo feature that `--no-default-features` turns off, with a pinned prebuilt package for each release platform that the build fetches itself (OIDN: feature `denoise`, on by default, ADR 0011, ADR 0024). Tools Aktis runs as a process (ffmpeg) ship next to `aktis` in releases and are found on `PATH` otherwise | `cargo build` must work on a fresh checkout on both platforms, and users install nothing extra |

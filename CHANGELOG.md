@@ -476,9 +476,13 @@ yet smoke-tested by hand (M23). Projects from 0.1.x still open.
 - The bundled ffmpeg didn't build on Windows (`scripts/build-ffmpeg.sh` asked `make` for
   `ffmpeg`, but on Windows FFmpeg's target is `ffmpeg.exe`), which failed CI's ffmpeg job
   and would have failed the Windows release packages.
-- Windows clippy failed on the macOS menu bar's strings, which only macOS reads; CI's
-  job-runner GPU tests now take turns, after macOS CI's Metal compiler failed the path
-  tracer pipeline once while several tests compiled it at the same time.
+- Windows: DX12 now compiles shaders with Microsoft's DXC (`dxcompiler.dll`, shipped next
+  to `aktis.exe` and fetched by the build). With the old FXC the path tracer took many
+  minutes to compile, which hung CI's Windows tests and would have stalled the first
+  path-traced render. ADR 0055.
+- Windows clippy failed on the macOS menu bar's strings, which only macOS reads.
+- For contributors: `aktis-app`'s GPU tests take turns, after several of them building the
+  path tracer at once made macOS CI's Metal compiler fail and lost the GPU device.
 - Shader packs: matrix and struct varyings, fragment inputs the vertex stage doesn't
   write, `vec3` fragment outputs, signed `%`, stage files without `#version`,
   `packHalf2x16`, 3D custom textures named like a colour buffer, and custom uniforms with

@@ -1036,6 +1036,7 @@ mod tests {
     #[test]
     fn released_geometry_is_rebuilt_without_compiling_again() {
         use eframe::egui_wgpu::wgpu;
+        let _turn = crate::gpu_turn::take();
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             eprintln!("no GPU adapter; skipping");

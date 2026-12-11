@@ -15,3 +15,6 @@
 
 # The bundled ffmpeg built by scripts/build-ffmpeg.sh
 /.ffmpeg/
+
+# The DXC shader compiler for Windows builds (crates/aktis-render/build.rs)
+/.dxc/

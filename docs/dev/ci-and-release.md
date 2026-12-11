@@ -4,7 +4,7 @@
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | push to `main`, every PR | `fmt --check`, `clippy -D warnings`, `test` and `cargo doc` (`RUSTDOCFLAGS=-D warnings`) on **macOS (arm64)** and **Windows (x64)**, with the default `denoise` feature (the OIDN download in `.oidn/` is cached), plus clippy with `--no-default-features`; job `ffmpeg` builds the bundled LGPL ffmpeg (`scripts/build-ffmpeg.sh`, cached; MSYS2 on Windows) and runs the encode test with it (`AKTIS_TEST_FFMPEG`); docs check on PRs. The tests build glslang from source for `shaderc` (CMake and Python come with the runners; `Swatinem/rust-cache` keeps the build) |
+| `ci.yml` | push to `main`, every PR | `fmt --check`, `clippy -D warnings`, `test` and `cargo doc` (`RUSTDOCFLAGS=-D warnings`) on **macOS (arm64)** and **Windows (x64)**, with the default `denoise` feature (the OIDN download in `.oidn/` is cached, and on Windows the DXC download in `.dxc/`, ADR 0055), plus clippy with `--no-default-features`; job `ffmpeg` builds the bundled LGPL ffmpeg (`scripts/build-ffmpeg.sh`, cached; MSYS2 on Windows) and runs the encode test with it (`AKTIS_TEST_FFMPEG`); docs check on PRs. The tests build glslang from source for `shaderc` (CMake and Python come with the runners; `Swatinem/rust-cache` keeps the build) |
 | `release.yml` | push of tag `v*.*.*` (**upstream only**); manual run (dry run, any fork) | Builds release binaries (the denoiser is a default feature) and the LGPL ffmpeg, packages them with the OIDN runtime (a `.dmg` on macOS, an installer `.exe` and a `.zip` on Windows), creates a GitHub Release with notes taken from `CHANGELOG.md` and attaches the ffmpeg source archive. A dry run builds and packages every platform as workflow artifacts (`aktis-<version>-dryrun-…`) and publishes nothing |
 
 Forks run CI too (useful before opening a PR), but `release.yml` is skipped unless
@@ -31,7 +31,9 @@ Packaging is described in ADR 0021; the bundled ffmpeg in ADR 0024.
 Every package carries the binary, `README.md`, `CHANGELOG.md`, the licences, and the
 Intel Open Image Denoise runtime (`scripts/bundle-oidn.sh`, ADR 0011): the OIDN core and
 CPU device libraries (plus the Metal device on macOS), TBB, and OIDN's licence and
-third-party notices in `licenses/oidn/`. This adds ~53 MB per package. The SIL OFL texts
+third-party notices in `licenses/oidn/`. This adds ~53 MB per package. Windows packages also
+carry DXC's `dxcompiler.dll` next to `aktis.exe` (from `.dxc/auto`, which the build fetches;
+ADR 0055), with its licence files in `licenses/dxc/`. The SIL OFL texts
 of the bundled fonts (ADR 0023) go in `licenses/fonts/`. Every package also has **ffmpeg**
 next to the binary (`ffmpeg` / `ffmpeg.exe`, ~5 MB; ADR 0024), built by
 `scripts/build-ffmpeg.sh` from the pinned FFmpeg 9.1 source with only the parts Aktis uses

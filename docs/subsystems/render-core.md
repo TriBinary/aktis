@@ -51,6 +51,10 @@ geometry (`mesh/special_item.rs`), and statue blocks and items share the golem's
 
 - **One device.** The app gets the wgpu device from eframe's render state and wraps it in
   `GpuContext`, so engines render into textures the egui viewport can show without copies.
+- **DXC on Windows (ADR 0055).** `build.rs` fetches Microsoft's pinned `dxcompiler.dll` for
+  Windows targets into `.dxc/auto` and copies it next to the binaries and into a link-search
+  folder, so wgpu compiles DX12 shaders with DXC in `cargo run`, `cargo test` and releases.
+  A failed download only warns; wgpu then uses FXC. Other targets skip the script.
 - **`FrameInput`:** `scene`, `resolution`, `clock: FrameClock` (M7 task 4, ADR 0018) and
   `shutter: &[Camera]` (M11 task 8, ADR 0025): for motion blur, the camera at
   `SHUTTER_SAMPLES` (8) evenly spaced times while the shutter is open, empty for none; the

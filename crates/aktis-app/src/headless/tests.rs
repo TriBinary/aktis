@@ -283,6 +283,7 @@ fn handmade_world(t: &Temp) -> (PathBuf, PathBuf) {
 /// history, and the render-farm flow (two `--dump`s at different seed offsets, `--merge`).
 #[test]
 fn renders_a_project_without_a_window() {
+    let _turn = crate::gpu_turn::take();
     if !has_gpu() {
         return;
     }

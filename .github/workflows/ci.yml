@@ -52,6 +52,13 @@ jobs:
         with:
           path: .oidn
           key: oidn-auto-${{ runner.os }}-${{ hashFiles('crates/aktis-pt/build.rs') }}
+      # Windows: crates/aktis-render/build.rs downloads the pinned DXC into .dxc/ so DX12
+      # compiles shaders with DXC, not FXC (ADR 0055).
+      - uses: actions/cache@v4
+        if: runner.os == 'Windows'
+        with:
+          path: .dxc
+          key: dxc-${{ hashFiles('crates/aktis-render/build.rs') }}
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Clippy (no default features, no denoiser)

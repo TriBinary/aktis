@@ -67,6 +67,14 @@ Windows because the DLLs are copied next to the binaries.
 With `RUST_LOG=info` the app logs `denoiser: Open Image Denoise 2.5.1 (CPU)` at start-up when
 the library loads.
 
+## DX12 shader compiler (Windows)
+
+On Windows targets, `crates/aktis-render/build.rs` downloads Microsoft's DXC (`v1.9.2609`,
+~31 MB archive, SHA-256 checked) into the git-ignored `.dxc/auto` on the first build and copies
+`dxcompiler.dll` next to the binaries, so `cargo run` and `cargo test` compile DX12 shaders
+with DXC (ADR 0055). Without it (offline, or the download failed: the build warns) wgpu uses
+FXC, which takes many minutes on the path tracer. To fetch again, delete `.dxc/`.
+
 ## Video export (ffmpeg)
 
 Releases ship a small LGPL ffmpeg next to `aktis` (ADR 0024). A `cargo run` build has no

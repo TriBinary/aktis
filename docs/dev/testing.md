@@ -267,13 +267,16 @@ violation / heap corruption). The macOS runners do have a (paravirtual) GPU, so 
 GPU tests run there. The one exception is `aktis-pt/tests/pt_gpu.rs` →
 `shaders_compile_on_any_adapter`: it builds the path tracer's and the preview's pipelines on
 any adapter, software included, under a validation error scope and renders nothing, so
-Windows CI still compiles the WGSL with FXC (DX12). New GPU tests copy the skip from an
+Windows CI still compiles the WGSL for DX12, with DXC (ADR 0055; FXC if `dxcompiler.dll` is
+missing). New GPU tests copy the skip from an
 existing `gpu()` helper.
 
-The job-runner tests (`job_runner/tests.rs`) build all three engines each, so their
-`gpu()` hands the GPU to one test at a time (a static lock, kept while the test runs): on
-the macOS runners, the Metal compiler once failed the path tracer pipeline ("Compilation
-failed") while several of them compiled it at the same time.
+In `aktis-app`, every test that makes a device takes a turn first
+(`crate::gpu_turn::take()`, a lock held while the test runs): the job-runner tests (in their
+`gpu()`), `renders_a_project_without_a_window` and
+`released_geometry_is_rebuilt_without_compiling_again`. On the macOS runners' paravirtual GPU,
+several of them building the path tracer at once made the Metal compiler fail
+("Compilation failed") and lost devices. New GPU tests in `aktis-app` take a turn too.
 
 Tests run in parallel in one process, so a temp folder named only after the process id is
 shared by every test that makes one. Helpers used by more than one test add a per-call

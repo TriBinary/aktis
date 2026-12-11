@@ -196,8 +196,8 @@ fn red_pack() -> Pack {
 
 /// Builds the path tracer's and the preview's pipelines on whatever adapter there is,
 /// software ones included (WARP on Windows CI, where `gpu()` skips). Nothing is rendered:
-/// this only checks that each backend's shader compiler accepts the WGSL (FXC on DX12
-/// rejects things Metal and naga allow).
+/// this only checks that each backend's shader compiler accepts the WGSL (DXC on DX12, or FXC
+/// without `dxcompiler.dll`, rejects things Metal and naga allow; ADR 0055).
 #[test]
 fn shaders_compile_on_any_adapter() {
     let instance = wgpu::Instance::default();
