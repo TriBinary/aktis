@@ -64,7 +64,8 @@ jobs:
       - name: Clippy (no default features, no denoiser)
         run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        # Keep going after a failing test binary, so one run shows every failure.
+        run: cargo test --workspace --no-fail-fast
       - name: Docs build
         run: cargo doc --workspace --no-deps
         env:
