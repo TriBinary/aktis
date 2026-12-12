@@ -277,6 +277,11 @@ In `aktis-app`, every test that makes a device takes a turn first
 `released_geometry_is_rebuilt_without_compiling_again`, so only one device builds pipelines on
 the macOS runners' paravirtual GPU at a time. New GPU tests in `aktis-app` take a turn too.
 
+The macOS runners' paravirtual GPU keeps only the low 16 bits of an indexed draw's base vertex:
+draws that start past vertex 65 535 of a buffer show other geometry. Truncating it the same way
+on an M-series Mac gives CI's wrong image pixel for pixel; real GPUs draw it correctly. Tests
+that compare preview images must keep each pass under 65 536 vertices (16 384 quads).
+
 Metal inlines every function call, so each call site of the path tracer's traversal is
 compiled again. With 25 inlined copies of `trace_scene` the path tracer's pipeline took 13 s
 on an M-series Mac, and the macOS runners' Metal compiler gave up ("Compilation failed", then

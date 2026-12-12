@@ -1073,7 +1073,7 @@ fn updating_changed_chunks_draws_like_a_fresh_upload() {
     let mut failures = Vec::new();
     for step in 0..2 {
         // Step 0 makes small changes; step 1 fills a chunk with glass columns, more quads
-        // than the pages' spare room.
+        // than the pages' spare room (but see the vertex limit below).
         let changed: Vec<glam::IVec2> = if step == 0 {
             grid.set(base + IVec3::new(5, 0, 5), water);
             grid.set(base + IVec3::new(40, 1, 40), stone);
@@ -1082,7 +1082,7 @@ fn updating_changed_chunks_draws_like_a_fresh_upload() {
         } else {
             for x in 16..32 {
                 for z in 0..16 {
-                    for y in 1..12 {
+                    for y in 1..8 {
                         let glass = if (x + y + z) % 2 == 0 { red } else { blue };
                         grid.set(base + IVec3::new(x, y, z), glass);
                     }
@@ -1099,6 +1099,14 @@ fn updating_changed_chunks_draws_like_a_fresh_upload() {
             .collect();
         kept.replace_chunks(&chunks, mesh_chunks(&grid, &[], &assets, &chunks));
         partial.update_world(&gpu, &kept, &chunks);
+        // macOS CI's virtual GPU keeps only 16 bits of a draw's base vertex, so there a page
+        // with more vertices draws wrongly, in a fresh upload too.
+        let translucent: usize = kept
+            .sections
+            .iter()
+            .map(|s| s.translucent.vertices.len())
+            .sum();
+        assert!(translucent <= 1 << 16, "{translucent} vertices");
 
         let mut fresh_mesh = mesh_world(&grid, &assets);
         mesh_entities(&[], &assets, &mut fresh_mesh);
