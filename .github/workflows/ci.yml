@@ -48,13 +48,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The `denoise` feature is on by default: crates/aktis-pt/build.rs downloads the
       # pinned OIDN package into .oidn/ (ADR 0024).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .oidn
           key: oidn-auto-${{ runner.os }}-${{ hashFiles('crates/aktis-pt/build.rs') }}
       # Windows: crates/aktis-render/build.rs downloads the pinned DXC into .dxc/ so DX12
       # compiles shaders with DXC, not FXC (ADR 0055).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: runner.os == 'Windows'
         with:
           path: .dxc
@@ -97,11 +97,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .oidn
           key: oidn-auto-${{ runner.os }}-${{ hashFiles('crates/aktis-pt/build.rs') }}
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .ffmpeg
           key: ffmpeg-${{ matrix.ffmpeg }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
