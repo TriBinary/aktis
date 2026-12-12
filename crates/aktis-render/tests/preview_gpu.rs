@@ -1066,8 +1066,10 @@ fn updating_changed_chunks_draws_like_a_fresh_upload() {
     partial
         .upload_world(&gpu, &kept, assets.textures())
         .unwrap();
-    draw(&gpu, &mut partial, &scene, (128, 96));
+    let size = (128, 96);
+    draw(&gpu, &mut partial, &scene, size);
 
+    let mut failures = Vec::new();
     for step in 0..2 {
         // Step 0 makes small changes; step 1 fills a chunk with glass columns, more quads
         // than the pages' spare room.
@@ -1107,13 +1109,53 @@ fn updating_changed_chunks_draws_like_a_fresh_upload() {
         assert_eq!(partial.stats().draws, fresh.stats().draws, "step {step}");
         for yaw in [20.0, 200.0] {
             scene.camera.yaw = yaw;
-            let a = draw(&gpu, &mut partial, &scene, (128, 96));
-            let b = draw(&gpu, &mut fresh, &scene, (128, 96));
-            let off = a.iter().zip(&b).filter(|(x, y)| x != y).count();
-            assert_eq!(off, 0, "step {step}, yaw {yaw}: {off} bytes differ");
+            let a = draw(&gpu, &mut partial, &scene, size);
+            let b = draw(&gpu, &mut fresh, &scene, size);
+            if a == b {
+                continue;
+            }
+            // Say whether the update is wrong or the GPU doesn't repeat itself: draw both
+            // again, and the updated mesh from a full upload.
+            let a2 = draw(&gpu, &mut partial, &scene, size);
+            let b2 = draw(&gpu, &mut fresh, &scene, size);
+            let mut full = PreviewRenderer::new(&gpu);
+            full.upload_world(&gpu, &kept, assets.textures()).unwrap();
+            let c = draw(&gpu, &mut full, &scene, size);
+            failures.push(format!(
+                "step {step}, yaw {yaw}:\n  updated / fresh: {}\n  updated / itself redrawn: {}\n  \
+                 fresh / itself redrawn: {}\n  redrawn updated / redrawn fresh: {}\n  \
+                 updated mesh uploaded in full / fresh: {}",
+                difference(&a, &b, size.0),
+                difference(&a, &a2, size.0),
+                difference(&b, &b2, size.0),
+                difference(&a2, &b2, size.0),
+                difference(&c, &b, size.0),
+            ));
         }
         scene.camera.yaw = 20.0;
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// How two RGBA images differ: pixels, the largest channel difference and the area.
+fn difference(a: &[u8], b: &[u8], width: u32) -> String {
+    let (mut pixels, mut most) = (0, 0);
+    let (mut min, mut max) = ((u32::MAX, u32::MAX), (0, 0));
+    let (a, b) = (a.as_chunks::<4>().0, b.as_chunks::<4>().0);
+    for (i, (p, q)) in a.iter().zip(b).enumerate() {
+        let d = p.iter().zip(q).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+        if d > 0 {
+            let (x, y) = (i as u32 % width, i as u32 / width);
+            pixels += 1;
+            most = most.max(d);
+            min = (min.0.min(x), min.1.min(y));
+            max = (max.0.max(x), max.1.max(y));
+        }
+    }
+    if pixels == 0 {
+        return "same".into();
+    }
+    format!("{pixels} pixels differ by up to {most}/255, in {min:?}..={max:?}")
 }
 
 trait TruncateXz {
