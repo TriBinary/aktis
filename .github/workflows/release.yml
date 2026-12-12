@@ -103,7 +103,7 @@ jobs:
           echo "AKTIS_OIDN_RELEASE=1" >> "$GITHUB_ENV"
       # The LGPL ffmpeg for video export (ADR 0024), built from the pinned source; cached
       # until scripts/build-ffmpeg.sh changes.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: .ffmpeg
           key: ffmpeg-${{ matrix.ffmpeg }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
@@ -127,7 +127,7 @@ jobs:
           echo "FFMPEG_DIR=$(cygpath -m "$dir")" >> "$GITHUB_ENV"
       # DXC for DX12 shaders: crates/aktis-render/build.rs downloads the pinned release into
       # .dxc/auto on Windows builds (ADR 0055).
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         if: runner.os == 'Windows'
         with:
           path: .dxc
