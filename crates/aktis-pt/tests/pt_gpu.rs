@@ -848,6 +848,8 @@ fn path_view_sky_floor_and_exposure_match_expected_radiance() {
 /// M15 task 8: under a frame budget several passes go into one `render`; the image is the
 /// same as one pass per call (each pass keeps its own sample index), reached in fewer calls.
 /// Run with GPU timestamps where the adapter has them and with the work-done fallback.
+/// The budget is far above any pass time, so the count ramps up on slow GPUs too (macOS CI's
+/// takes over 20 ms a pass); `timer.rs` tests how the count follows the budget.
 #[test]
 fn a_frame_budget_traces_several_passes_with_the_same_result() {
     for features in [wgpu::Features::empty(), wgpu::Features::TIMESTAMP_QUERY] {
@@ -862,6 +864,7 @@ fn a_frame_budget_traces_several_passes_with_the_same_result() {
         scene.camera.pitch = 30.0;
         let size = (32, 24);
         let target = 48;
+        let budget = std::time::Duration::from_secs(10);
 
         let mut one = path_tracer(&gpu, &mesh, &assets);
         one.settings.target_spp = target;
@@ -870,7 +873,7 @@ fn a_frame_budget_traces_several_passes_with_the_same_result() {
 
         let mut many = path_tracer(&gpu, &mesh, &assets);
         many.settings.target_spp = target;
-        many.set_frame_budget(Some(std::time::Duration::from_millis(12)));
+        many.set_frame_budget(Some(budget));
         let mut calls = 0;
         while !many.progress().unwrap().is_done() {
             render(&gpu, &mut many, &scene, size);
@@ -888,7 +891,7 @@ fn a_frame_budget_traces_several_passes_with_the_same_result() {
             many.passes_per_frame()
         );
         assert!(
-            per_pass > std::time::Duration::ZERO && per_pass < std::time::Duration::from_millis(12),
+            per_pass > std::time::Duration::ZERO && per_pass < budget,
             "{per_pass:?}"
         );
         assert!(calls < target / 2, "{calls} calls for {target} passes");

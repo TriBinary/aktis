@@ -486,7 +486,8 @@ yet smoke-tested by hand (M23). Projects from 0.1.x still open.
   glowing-block sampling, and every light mode one light sample. Metal had compiled the
   scene traversal 25 times; on CI's virtual GPU it gave up. Renders are unchanged.
 - For contributors: `aktis-app`'s GPU tests take turns, and a test keeps the number of
-  inlined copies of the path tracer's heavy functions under a budget.
+  inlined copies of the path tracer's heavy functions under a budget. The frame-budget test
+  no longer depends on how fast the GPU is.
 - Shader packs: matrix and struct varyings, fragment inputs the vertex stage doesn't
   write, `vec3` fragment outputs, signed `%`, stage files without `#version`,
   `packHalf2x16`, 3D custom textures named like a colour buffer, and custom uniforms with

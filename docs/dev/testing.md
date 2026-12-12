@@ -284,6 +284,11 @@ a lost device). `aktis-pt`'s `heavy_functions_are_inlined_few_times` counts, wit
 many copies the entry point reaches with every call inlined and fails above a budget
 (`trace_scene` 8, `transmittance_to` 3, `light_sample` 1).
 
+Don't assert how fast a GPU is: the macOS runners' takes over 20 ms for a path-traced pass
+that takes 0.15 ms on an M-series Mac.
+`a_frame_budget_traces_several_passes_with_the_same_result` uses a 10 s budget for that
+reason; `timer.rs` unit-tests the budget arithmetic.
+
 Tests run in parallel in one process, so a temp folder named only after the process id is
 shared by every test that makes one. Helpers used by more than one test add a per-call
 counter (or a per-test tag) to the name, as `Pack::new` in `pt_gpu.rs` does.
