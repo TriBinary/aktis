@@ -1056,6 +1056,7 @@ fn updating_changed_chunks_draws_like_a_fresh_upload() {
     }
     let assets = MeshAssets::build(&stack, grid.states());
     let mut kept = mesh_world(&grid, &assets);
+    let start = kept.clone();
 
     let mut scene = Scene::default();
     scene.camera.position = base.as_vec3() + Vec3::new(30.0, 14.0, -6.0);
@@ -1114,27 +1115,67 @@ fn updating_changed_chunks_draws_like_a_fresh_upload() {
             if a == b {
                 continue;
             }
-            // Say whether the update is wrong or the GPU doesn't repeat itself: draw both
-            // again, and the updated mesh from a full upload.
-            let a2 = draw(&gpu, &mut partial, &scene, size);
-            let b2 = draw(&gpu, &mut fresh, &scene, size);
-            let mut full = PreviewRenderer::new(&gpu);
-            full.upload_world(&gpu, &kept, assets.textures()).unwrap();
-            let c = draw(&gpu, &mut full, &scene, size);
-            failures.push(format!(
-                "step {step}, yaw {yaw}:\n  updated / fresh: {}\n  updated / itself redrawn: {}\n  \
-                 fresh / itself redrawn: {}\n  redrawn updated / redrawn fresh: {}\n  \
-                 updated mesh uploaded in full / fresh: {}",
-                difference(&a, &b, size.0),
-                difference(&a, &a2, size.0),
-                difference(&b, &b2, size.0),
-                difference(&a2, &b2, size.0),
-                difference(&c, &b, size.0),
-            ));
+            // Narrow it down: save both images (CI keeps them), and compare other ways to
+            // reach the same geometry with the fresh upload.
+            let name = format!("chunk_update_step{step}_yaw{yaw}");
+            save_failed(&format!("{name}_updated"), &a, size);
+            save_failed(&format!("{name}_fresh"), &b, size);
+            let all: HashSet<glam::IVec2> = kept.chunks().map(|(c, _)| c).collect();
+            let mut report = vec![format!("step {step}, yaw {yaw}:")];
+            let mut note = |what: &str, image: Vec<u8>| {
+                let d = difference(&image, &b, size.0);
+                report.push(format!("  {what} / fresh: {d}"));
+            };
+            note("updated", a);
+            note("updated, redrawn", draw(&gpu, &mut partial, &scene, size));
+            note("fresh, redrawn", draw(&gpu, &mut fresh, &scene, size));
+            gpu.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            // Another size in between makes new colour and depth targets.
+            draw(&gpu, &mut partial, &scene, (64, 48));
+            note(
+                "updated, new targets",
+                draw(&gpu, &mut partial, &scene, size),
+            );
+            let mut other = PreviewRenderer::new(&gpu);
+            other.upload_world(&gpu, &kept, assets.textures()).unwrap();
+            note("updated mesh in full", draw(&gpu, &mut other, &scene, size));
+            other.update_world(&gpu, &kept, &HashSet::new());
+            note(
+                "... draw list rebuilt",
+                draw(&gpu, &mut other, &scene, size),
+            );
+            other.update_world(&gpu, &kept, &all);
+            note(
+                "... every chunk rewritten",
+                draw(&gpu, &mut other, &scene, size),
+            );
+            let mut other = PreviewRenderer::new(&gpu);
+            other.upload_world(&gpu, &start, assets.textures()).unwrap();
+            other.update_world(&gpu, &kept, &all);
+            note(
+                "one update, never drawn before",
+                draw(&gpu, &mut other, &scene, size),
+            );
+            partial.update_world(&gpu, &kept, &all);
+            note(
+                "updated, every chunk rewritten",
+                draw(&gpu, &mut partial, &scene, size),
+            );
+            failures.push(report.join("\n"));
         }
         scene.camera.yaw = 20.0;
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Writes an image of a failed comparison to `target/tmp/<name>.png`, which CI uploads.
+fn save_failed(name: &str, rgba: &[u8], (width, height): (u32, u32)) {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.png"));
+    if let Err(e) = image::save_buffer(&path, rgba, width, height, image::ColorType::Rgba8) {
+        eprintln!("can't save {}: {e}", path.display());
+    }
 }
 
 /// How two RGBA images differ: pixels, the largest channel difference and the area.
